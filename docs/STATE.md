@@ -7,30 +7,32 @@ Read this file on every resume, and nothing else by default. **Rewrite it in pla
 - Detail for queue items: docs/v13_vs_v30_detail_diff.md (§ numbers below).
 
 ## Baseline & Primary Gate (committed `be0c9536`, `19dc4cd5b`, `3a2dacc4a`)
-- **Board:** v13 .529 (top ~.578, pubnb .531), v8 .526, v7-fix .518, v15.9 .495, **v31_f010 (`59690969`) .494** (`+0.088` vs v30, `+0.063` vs v28, `-0.035` vs v13), **v31_f035 (`59690972`) .488** (keep `f=0.10`), v28 .431, v30 .406. Quota `2026-12-11 UTC`: **3/5 left**.
-- **Pre-registered ZERO-FIT primary gate (`E` grid + Part 6 LOCO):**
-  - **`BoardClassMix_v13cond = 0.85 * MRR(v13_C1 ∪ v13_C2) + 0.15 * MRR(v13_C3 | v13_cond)`** (`eval_f=0.00`) + **`BoardClassMix_exact = 0.85 * C1C2 + 0.15 * C3_238`**: **10/10** on `6_clean` (`rho=1.000`, `LOO RMSE=.0186`).
-  - **EXACT like-for-like anchor (`v31_anchor`, `mlq 35660`, `eval_1012_v13cond + extra_2148`, `f=0.10`):** **`BCM_v13cond = 0.7336`**, **`BCM_exact = 0.7447`** (`C1C2 .7758` [`C1 .9255 / C2 .7630`], `C3 .4946` [`C3_238 .5680 / C3_167 .3900`], `pub .6348`, `lowlit .5158`, `C2(t=0) .6214`) -> **strictly anchored to `LB = 0.494`**.
-  - **Mandatory pure-physics guardrail:** `v13_C2(zp)` / `C2(t=0)` (`score - log_pi`). All 7 Rule-1 cells reported with paired family-cluster bootstrap CIs.
-- **Optimum:** `score(key) = logsumexp_{distinct s in key} [log L_E(bag|s) + log pi(s|q) + detached pi(q)]`, where `E` is ONE prior-free per-peak evidence network reading physics + query-retrieved spectral-library template alignments and `pi` is a low-DOF monotone prior head.
+- **Board:** v13 .529 (top ~.578, pubnb .531), v8 .526, v7-fix .518, v15.9 .495, **v31_f010 (`59690969`) .494**, **v31_f035 (`59690972`) .488** (keep `f=0.10`), v28 .431, v30 .406. Quota `2026-12-11 UTC`: **3/5 left**.
+- **Pre-registered ZERO-FIT primary gate:** **`BoardClassMix_v13cond = 0.85 * MRR(v13_C1 ∪ v13_C2) + 0.15 * MRR(v13_C3 | v13_cond)`** (`eval_f=0.00`) + **`BoardClassMix_exact = 0.85 * C1C2 + 0.15 * C3_238`** (10/10 on `6_clean`, `LOO RMSE=.0186`), strictly anchored to **`v31_anchor (35660) = 0.7336 / 0.7447 <-> LB 0.494`**. Mandatory physics guardrail: `v13_C2(zp)` / `C2(t=0)`.
+- **Global Optimum (`JointForwardPairformerV33` — NO frozen hand-offs, NO hardcoded gates):**
+  1. Generative pretrain of `Forward-v10` on **100% of clean spectra** (`1.55M` scans, H2 + `eval_1012` + `extra_2148` excluded, `0` `ik14`/`skel` overlap).
+  2. **ONE end-to-end differentiable model:** `Forward-v10` runs LIVE inside `BilateralPairformerV33` (bilateral `P_obs ∪ P_pred_absent`, learned detection head, `h_post(c,p)` live posterior fragment states, `M=8` pure-similarity `reflib_v2` AF3 template cross-attention with `q_unif` sketches, candidate-axis attention over the full union, dual-stream context-gated head with continuous `c1_*` & zero C3 `np_likeness`), trained listwise with hybrid bitwise-identical `K_grad / K_nograd` + L2-SP + aux NLL. Detached `E-v33-v1` (on 2-fold OOF `Forward-v10`) is our baseline & "detached Forward" ablation arm.
 
-## Active: Ship `v32_zeroshot` -> Build `v33` (`Forward-v10` + AF3 Template-Aligned `E-v33` on 80k)
-- **`v32_zeroshot + --disable-alt-hyps` LOCKED FOR SUBMIT (`docs/experiments/2026-12-11_v32_c2-decomp-and-c3-arbitration.md`, `mlq 35704`):**
-  - Exact `E1_IDXS`-OFF Part-5 refit + `--drop-alt-hyps` + canonical `metric_key(smiles)` (`arm1_mkey`, matching Kaggle serve B6; `b_c3_prior_shift = 0.0`, zero regret at 15% and 30% C3): **`BCM_v13cond = 0.7590 (+0.0254 [+0.0089,+0.0405] vs 35660)`**, **`BCM_exact = 0.7703 (+0.0256 [+0.0100,+0.0397])`**, **`v13_C2 = 0.7992 (+0.0362)`** (`C2 theft 5.2% = -0.0133`, `DB-only 0.8125`), **`pub = 0.6801 (+0.0453 [+0.0129,+0.0790])`**, **`np_lowlit = 0.5779 (+0.0622)`**, **`e180 = 0.7869 (+0.0287)`**, `C3_238 = 0.5484`.
-  - **16 missing `v13_C2` formulas audited (`0` timsTOF DB gaps):** `13/16` are W1 `candidates.py:60-73` `eval_masses` oracle-`pmz` asymmetry on `pub` (`8` raw `pmz` 21–373 ppm + `5` adduct/Br-isotope/in-source-loss), `2/16` are permanent `[M]+` cations (`v13=v32=0`), `1/16` (`w1:68239`) is ALREADY `#1` under raw `ik14=NHXQADGIHQRKNO -> metric_key(smiles)=HASMFBAQDWMFGW`. Vs precursor-matched `v13_nowrites`, `arm1_mkey` reaches exact `C2` parity (`-0.0016`, `+0.0117` DB-only), beats `pub` (`+0.0078`), beats `C3_238` (`+0.0991 [+0.0076,+0.1873]`), and leads `BCM_exact` (`+0.0149`).
-  - **Re-anchored LB prediction:** **`0.513–0.519 [0.503, 0.529]`** (`+0.019–0.025` vs `v31_f010 = 0.494`). Stage (`e_ensemble.pt` with `zero_init_untrained_pretrain_cols` + `s_ret_recenter_to=4.76`), pass Gate 2 (`Serve==Eval >= 0.99`), submit (`3/5` slots open).
-- **RUNNING ON GPU (`35705..35708`, `.worktrees/v33-forward-v10` `a49dce2e`):** **Clean `v33 Forward-v10` 2-fold OOF** on `forward_v6_libopen2_epoch_v3_clean_b4` (`1,547,387` clean scans, `0` contradictory duplicates, `ITEMS=64`, local-only 36-dim FG, `22.5M`, `4-CE` stepped MLP, `L_peak_contrast`, `edge_mult=2.5`, per-energy pooled checkpointing + `--checkpoint-cascade`, `~5.0 GPU-h`).
-- **RUNNING ON CPU IN PARALLEL:**
-  1. **Track 245 (subagent `94b4cab6`):** Conservative CPU probe of AF3 **Fragment-Level Peak-Shift Template Alignment** (posterior-weighted `Forward-v8` fragment sketches + `reflib_v2` `eval_exclusions`, neutral `dpmz` + offset set, ALL ~850 same-formula pairs, permuted-template control, asymmetric gate keeping learned `(c,p) <-> template` cross-attention alive for `E-v33`).
-  2. **Priority-1 CPU `pt80k` (`35632..35637`):** `80k` real family-disjoint owner Stage-1 slates + `reflib_v2` C1 features (`data/tmp/pretrain_slates_80k_20261211/`) -> ready for `Forward-v10` OOF scoring + `E-v33` listwise full-union (DB+C3) training with per-step cosine + warmup + separated WD + EMA (+ NorMuon).
+## Active Pipeline (`2026-12-11 12:15 MST`)
+- **`v32_zeroshot + --disable-alt-hyps` STAGED & QUEUED FOR GATE 2 -> SUBMIT (`3.561 GB`, `.worktrees/v6-makefast-p2` `407936f6`):**
+  - Re-anchored LB prereg: **`0.511–0.519 [0.503, 0.529]`** (`BCM_v13cond 0.7590`, `BCM_exact 0.7703`, `+0.0254` vs `35660`; pure-parity fix `IsoRefine` outside 608 cap + `e_ensemble.pt` `pearson_r=1.0000000`, `v32_factorised_params_f010.json` SHA-verified).
+  - **`mlq 35788` (`v32-gate2-replay`, `--after-success 35758`, ~3m GPU):** Check 1 (`python -I`), Check 2d (10-bag heavy stress), Check 2e (30q `Serve==Eval >= 0.99`, exact `casmi_v32_full.py` flags) -> push & submit on Kaggle immediately after PASS.
+- **Track 245 AF3 Template Probe — CLEAR PASS (`docs/experiments/2026-12-11_v33_t245-af3-template-probe.md`):**
+  - Pre-spec primary `mixed_sym_both`: `+21` flips (`+0.0096 [+0.0018,+0.0164]` dMRR, perm `+0`). Post-hoc serving-pure shifted-analog (`c1_share=0, |dM|>=0.05 Da`): **`+35` flips (`+0.0175 [+0.0050,+0.0276]` dMRR, Perm AUC `0.5006`)**; both Tanimoto bins `>=0.6` (`0.720`) & `0.4-0.6` (`0.692`) strictly positive; `q_unif` matches Forward-v8 posterior (`0.6816` vs `0.6781` -> `<15m` CPU `reflib_v2` sketch cache!).
+- **GPU Chain (`.worktrees/v33-forward-v10` `35a2dcc7`, fused Triton + fold-filtered `foldB`):**
+  - `35705` (`foldA-s1`) DONE (`nll_obs=-0.38`, `explained=0.80`, `0` overlap).
+  - `35758` (`foldA-s2`, 800 steps, `step_ms=2.03s`, `wait_ms=0.1ms`) RUNNING -> `35788` (`v32` Gate 2, ~3m) -> `35776` (`foldB-s1` on half-batch `epoch_v3_clean_b4_foldB`, ~14m) -> `35777` (`foldB-s2`, ~24m) -> **`35789` (`fwd-v10-full-alldata-s1`, 100% clean spectra, `eval_1012`+`extra_2148` excluded)**!
+- **Code Built / Building in Parallel (ZERO GPU wait):**
+  - **DONE (`29aaafd7`, `.worktrees/v33-e-pairformer`, `17/17` tests):** Frozen `BilateralPairformerV33` spec v1 + `bilateral_packer.py` + NorMuon/WSD/EMA `train_e_v33.py` (all 12 Rule-8 arms).
+  - **Track 247 (`5bed6ba2`):** `eval_forward_v10_oof.py` + `build_reflib_v2_v10_sketches.py` (`q_unif` `<15m` CPU) + `score_and_pack_v33_bilateral.py` (pure-sim `M=8`, `--export-pass1-ll-parquet`, C3 `curated_missing` leak guard).
+  - **Track 248 (`b6bc6e4c`, `.worktrees/v33-joint-e2e`):** `JointForwardPairformerV33` (end-to-end differentiable Forward-v10 LIVE inside `BilateralPairformerV33`, bitwise `K_grad==K_nograd`, `h_post(c,p)`, joint swap + train-truth rival bias gates).
+  - **Colleague `136b6f7a` + `pt80k` (`35635..35637`):** Streaming context-token table (`35761`) + union generators (`35764..35771`) + final 80k slate chunk.
 
 ## Settled (reopen only with new evidence)
-- **Panel fine-tuning on full-`v8` `extra_2148` (`35640` 10ep & `35671->35678` 3ep masked L2-SP):** Both regressed vs zero-shot (`-0.0139` and `-0.0162 BCM`, `-0.020..-0.036 pub`). Ship zero-shot OOF `E` for `v32`.
-- **Linear Part-5 C3-arbitration add-ons (`c3_excess_*`, `sf_db_*`, `drop_guided`, `35704`):** Strictly falsified (`-0.0059 [-0.0115,-0.0015] BCM`, loses across entire `d_c3` Pareto curve). Remaining `-0.0133` C3 theft is zero-shot `E`'s `1.51x` off-dist `delta_E` bias (drops to `1.02x` with C3 negatives in training -> fixed in `E-v33`).
-- **Alt-precursor-hypothesis candidates without `hyp_*` penalties:** `38/38` false-positive rank-1 thefts (`-0.0205 pub`). Disabled (`--disable-alt-hyps`).
-- **Track 240 standalone `v33-(a)/(b1)` hand-crafted scalars:** NO-GO; positive leak-free signals moved into `Forward-v10`; learned template cross-attention lives in `E-v33`.
-- **`DecoySubtractedFragHead` (Top-7):** Dropped from `v32` (`35%` peak coverage); provenance UNTESTED at adequate coverage.
-- **KILL `E + Motif` (`T216` FAIL `.8155`); REVERT `A1/A4/A5/B8` (`T225` 0/5 FAIL); KILL blind serve-time Saerens EM (`T244` `-0.226` bias); KILL `Forward-v9`, `IonizeBayesNet`, `QueryNet v1`.**
+- **Additive `reflib_v2 c1_log_lr` (w=1) & `c1_min_cos=0.98` gate:** Falsified (`-0.036` all_1012; 0.98 gate zeroed 572k rows). Feed continuous `c1_*` as learned Stream B / context inputs.
+- **Panel fine-tuning on full-`v8` `extra_2148` (`35640`/`35678`) & linear Part-5 C3 add-ons (`35704`):** Falsified (`-0.014..-0.016 BCM`; `-0.0059 BCM`). Ship zero-shot OOF `E` for `v32`; learn union arbitration in `v33`.
+- **Unpenalized alt-hyps (`38/38` FP thefts, `-0.0205 pub`):** Disabled (`--disable-alt-hyps`).
+- **Track 240 standalone scalars / Top-7 `FragHead` (35% coverage, untested at high coverage) / `E+Motif` / `A1,A4,A5,B8` / blind serve EM / `Forward-v9` / `IonizeBayesNet` / `QueryNet v1`:** Dropped/killed.
 
 ## Rules (each one was a repeated correction)
 1. Every result reports paired family-cluster bootstrap CIs on **all** of np250, np_lowlit, np_highlit, heavy550, pub, e180 and c3, never a chosen subset.
@@ -41,3 +43,4 @@ Read this file on every resume, and nothing else by default. **Rewrite it in pla
 6. Judge against v13 per cell (`BoardClassMix_v13cond` + `v13_C2(zp)` primary). H1/H2 never decide.
 7. No final-selection talk, no LB hacks, no fusion with public notebooks.
 8. No marginal-first sequencing: build the full version, then ablate. A ~.007 gain is not news.
+9. Never hardcode thresholds/windows/gates when a learned function or continuous input works; cover true hyperparameters in the Rule-8 ablation batch.
