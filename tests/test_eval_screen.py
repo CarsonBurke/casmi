@@ -1,0 +1,113 @@
+"""Attacks on the public-transfer development screen using tiny in-memory inputs."""
+
+import json
+
+import numpy as np
+import polars as pl
+import pytest
+
+from casmi.eval import screen
+from casmi.eval.replay import Judge
+from casmi.receipt import file_digest
+
+
+@pytest.fixture
+def gate():
+    check = dict(same_formula_n_pairs=7, same_formula_auroc=0.5, per_bag_auroc=0.5, overall_auroc=0.5)
+    checks = dict(
+        all_gates_passed=True,
+        failed_gates=[],
+        n_gate_bags=1012,
+        train_truth_rival_bias=dict(n_compared_bags=1, mean_bag_bias_nats=-0.02),
+        joint_same_formula_swap={"ll_phys": check, "ll_total": check.copy()},
+    )
+    m = dict(
+        schema="casmi.v33.panel.v1",
+        diagnostic_only=True,
+        n_bags=1012,
+        n_rows=572179,
+        n_gate_bags=1012,
+        used_ema=True,
+        prior_clear_col_indices=list(range(1, 12)),
+        checkpoint={"path": "/test.pt"},
+        all_gates_passed=True,
+        failed_gates=[],
+    )
+    report = dict(
+        n_bags=1012,
+        n_rows=572179,
+        checkpoint=dict(used_ema=True, step=1, ckpt_path="/test.pt"),
+        validation_gates=checks,
+        all_gates_passed=True,
+    )
+    screen.check_report(m, report)
+    return m, report
+
+
+def test_fails_relaxed_numeric_gates_even_if_report_claims_success(gate):
+    m, report = gate
+    report["validation_gates"]["joint_same_formula_swap"]["ll_total"]["per_bag_auroc"] = 0.54
+    with pytest.raises(ValueError, match="swap"):
+        screen.check_report(m, report)
+    report["validation_gates"]["joint_same_formula_swap"]["ll_total"]["per_bag_auroc"] = 0.5
+    report["validation_gates"]["train_truth_rival_bias"]["mean_bag_bias_nats"] = -0.16
+    with pytest.raises(ValueError, match="bias"):
+        screen.check_report(m, report)
+
+
+@pytest.mark.parametrize(
+    ("key", "change"),
+    [
+        ("n_gate_bags", 200),
+        ("n_rows", 572178),
+        ("used_ema", False),
+        ("all_gates_passed", False),
+        ("prior_clear_col_indices", [2, 3, 4, 5]),
+    ],
+)
+def test_reject_partial_or_wrong_arm(gate, key, change):
+    m, report = gate
+    m[key] = change
+    with pytest.raises(ValueError):
+        screen.check_report(m, report)
+
+
+def test_stale_receipt_and_swapped_inputs(tmp_path, monkeypatch, gate):
+    def f(name):
+        p = tmp_path / name
+        p.write_bytes(name.encode())
+        return {"path": str(p), **file_digest(p)}
+
+    m, report = gate
+    m.update({k: f(k) for k in screen.PINS})
+    monkeypatch.setattr(screen, "PINS", {k: m[k]["sha256"] for k in screen.PINS})
+    m["shards"] = [f("shard1"), f("shard2")]
+    with pytest.raises(ValueError, match="different shards"):
+        name = tmp_path / "receipt.json"
+        name.write_text(json.dumps(m))
+        screen.read_release(name)
+    (tmp_path / "issued_keys").write_bytes(b"stale")
+    with pytest.raises(ValueError, match="protocol input changed"):
+        screen.read_release(name)
+
+
+def test_reject_hidden_prior_contamination_or_false_alias():
+    panel = pl.DataFrame(dict(uid=["a"], truth_key=["real"]))
+    census = pl.DataFrame(
+        dict(uid=["a", "a"], metric_key=["k1", "k2"], smiles=["B", "C"], mk=["real", "wrong"])
+    )
+    judge = Judge.build(panel, census)
+    census = census.rename({"mk": "issued_key"})
+    scores = census.with_columns(
+        ll_total=pl.Series([2.0, 1.0]),
+        cleared_ll_total=pl.Series([0.0, 1.0]),
+        ll_phys=pl.Series([0.0, 1.0]),
+        cleared_ll_phys=pl.Series([0.0, 1.0]),
+    )
+    result = screen.bound_scores(judge, census, scores, "new")
+    np.testing.assert_array_equal(result["new"], [1])
+    np.testing.assert_array_equal(result["new_clear"], [0.5])
+    with pytest.raises(ValueError, match="unregistered"):
+        screen.bound_scores(judge, census, scores.with_columns(issued_key=pl.lit("real")), "new")
+    with pytest.raises(ValueError, match="physical"):
+        screen.bound_scores(judge, census, scores.with_columns(cleared_ll_phys=pl.lit(0.0)), "new")

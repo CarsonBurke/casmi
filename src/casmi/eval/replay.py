@@ -51,6 +51,10 @@ def roster(data: Path) -> tuple[pl.DataFrame, dict[str, np.ndarray]]:
     for col, key in [("truth_key", "truth_key_by_uid"), ("family", "uid_to_family")]:
         require(dict(zip(ids, panel[col], strict=True)) == meta[key], f"panel {col} mismatch")
     require(panel.height == 1012 and panel["truth_key"].n_unique() == 954, "incomplete panel")
+    require(
+        panel.select("truth_key", "family").n_unique() == panel["truth_key"].n_unique(),
+        "same truth in multiple bootstrap families",
+    )
     folds = pl.Series("fold", [meta["uid_to_fold"][u] for u in ids])
     for col in ("truth_key", "family"):
         require(
@@ -102,10 +106,15 @@ class Judge:
         """census includes every proposed row. Each uid must have a record, even on failure."""
         keys = ["uid", "metric_key"]
         require(
-            panel["uid"].n_unique() == panel.height and panel["truth_key"].null_count() == 0,
+            panel.height
+            and panel["uid"].n_unique() == panel.height
+            and all(
+                not panel[col].null_count() and not (panel[col] == "").any() for col in ("uid", "truth_key")
+            ),
             "ambiguous roster",
         )
         require(not any(census.select(*keys, "mk").null_count().row(0)), "missing candidate identity")
+        require(not any((census[c] == "").any() for c in [*keys, "mk"]), "empty identity")
         require(census.select(keys).n_unique() == census.height, "duplicate source rows")
         rows = census.select(*keys, "mk").sort(keys)
         sizes = rows.group_by("uid", maintain_order=True).len()
@@ -132,6 +141,8 @@ def paired(
     rr: Mapping[str, np.ndarray],
     contrasts: list[tuple[str, str]],
     draws: int = 4096,
+    *,
+    interactions: tuple[tuple[str, str, str, str], ...] = (),
 ) -> dict:
     """One family draw across all arms and cells. Re-normalize each component before mixing."""
     names = list(rr)
@@ -160,14 +171,16 @@ def paired(
     }
     for k, x in metrics.items():
         result["scores"][k] = dict(zip(names, x[0].tolist(), strict=True))
-    for candidate, control in contrasts:
-        label = f"{candidate} - {control}"
+    tests = {f"{a} - {b}": [(a, b)] for a, b in contrasts}
+    for a, b, c, d in interactions:
+        tests[f"({a} - {b}) - ({c} - {d})"] = [(a, b), (d, c)]
+    for label, pairs in tests.items():
         result["contrasts"][label] = {}
         for k, x in metrics.items():
-            dx = x[:, names.index(candidate)] - x[:, names.index(control)]
+            dx = sum(x[:, names.index(a)] - x[:, names.index(b)] for a, b in pairs)
             rec = {"delta": float(dx[0]), "ci95": np.quantile(dx[1:], [0.025, 0.975]).tolist()}
             if k == "exact":
-                tail = 0.025 / len(contrasts)
+                tail = 0.025 / len(tests)
                 rec["simultaneous95"] = np.quantile(dx[1:], [tail, 1 - tail]).tolist()
             result["contrasts"][label][k] = rec
     return result

@@ -62,6 +62,8 @@ class History:
             return np.array([y.mean()])
         if x.shape[1] == 1:
             return np.linalg.lstsq(np.c_[np.ones(len(y)), x], y, rcond=None)[0]
+        if x.shape[1] != len(CELLS):
+            raise ValueError("ridge requires the four registered strata")
         _, inv, count = np.unique(f, return_inverse=True, return_counts=True)
         weights = 1.0 / count[inv]
         mx, my = np.average(x, axis=0, weights=weights), np.average(y, weights=weights)
@@ -166,6 +168,52 @@ def probe_backtest(data: Path) -> dict:
     return result
 
 
+def prior_sensitivity(data: Path, full: dict[str, float], cleared_c2: float) -> dict[str, float]:
+    """Development-only stresses. The v13 reference has only a DB-only physical tape."""
+    archive = json.loads(checked(data / TABLE, TABLE_HASH).read_text())["system_metrics"]
+    ref = archive["v13_shipped"]
+    phys = archive["v13_pure_phys_db"]
+    y = FAMILIES["writer"]["v13_shipped"]
+    scale = y * (0.444 / 0.518) * (559 / 607) / ref["v13_C1C2"]
+    other = 0.25 * (0.85 * (48 / 607) * (full["v13_C1"] - ref["v13_C1"]) + 0.15 * (full["c3"] - ref["c3"]))
+    clean = y + scale * (cleared_c2 - phys["v13_C2"])
+    direct = y + scale * (full["v13_C2"] - ref["v13_C2"])
+    return {
+        "cleared_c2": clean,
+        "cleared_plus_other": clean + other,
+        "full_c2": direct,
+        "full_plus_other": direct + other,
+    }
+
+
+def intervention_backtest(data: Path) -> dict:
+    """No missing intervention is inferred from an ordinary release."""
+    archive = json.loads(checked(data / TABLE, TABLE_HASH).read_text())["system_metrics"]
+    modern = FAMILIES["modern"]
+    estimates = {
+        name: prior_sensitivity(
+            data, archive[name + "__v13_cond_f00"], archive[name + "__v13_cond_zp"]["v13_C2"]
+        )
+        for name in modern
+    }
+    actual = np.array(list(modern.values()))
+    result = {}
+    i, j = np.triu_indices(len(modern), 1)
+    for key in next(iter(estimates.values())):
+        y = np.array([v[key] for v in estimates.values()])
+        result[key] = {
+            **errors(y, actual),
+            "ordered": float((0.5 + 0.5 * np.sign((actual[i] - actual[j]) * (y[i] - y[j]))).sum()),
+            "predictions": dict(zip(modern, y.tolist(), strict=True)),
+        }
+    return {
+        "condition": "full and all-candidate DB priors cleared, modern v13-conditioned slates",
+        "unsupported_as_test": [name for group in FAMILIES.values() for name in group if name not in modern],
+        "controls": result,
+        "allow_promotion": False,
+    }
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -177,7 +225,13 @@ if __name__ == "__main__":
     out = {name: backtest(history(data, c)) for name, c in MODELS.items()}
     print(
         json.dumps(
-            {"models": out, "probe": probe_backtest(data), "usage": process(), "archive_sha256": TABLE_HASH},
+            {
+                "models": out,
+                "probe": probe_backtest(data),
+                "intervention": intervention_backtest(data),
+                "usage": process(),
+                "archive_sha256": TABLE_HASH,
+            },
             indent=2,
             allow_nan=False,
         )
