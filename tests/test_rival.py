@@ -50,3 +50,90 @@ def test_family_namespace_and_key_aliases():
         "uid_to_family": dict(enumerate(["ex_fam:k", "d", "e", "f"])),
     }
     assert exclusions(meta, panel, set()) == {0, 1, 2}
+
+
+def test_evidence_gradient_not_scaled_by_absent_targets():
+    gradients = []
+    for include in (False, True):
+        evidence = torch.tensor([[1.0, 2.0], [0.0, 1.0], [1.0, 0.0]], requires_grad=True)
+        loss = objective(
+            evidence.detach(), evidence, torch.zeros(3, 1), torch.tensor([1, 2, -100]), torch.tensor(include)
+        )
+        loss.backward()
+        gradients.append(evidence.grad)
+    torch.testing.assert_close(*gradients, atol=0, rtol=0)
+    assert not gradients[0][1:].any()
+
+
+def test_popularity_cannot_change_probability_of_either_route():
+    m = RivalPosterior()
+    x = torch.zeros(3, 4, 16)
+    gen = torch.tensor([[True, False, True, False], [True] * 4, [False] * 4])
+    valid = torch.ones_like(gen)
+    valid[:, -1] = False
+
+    def mass(x):
+        logits, _, outside = m(x, gen, valid, True, True, True)
+        probs = torch.cat((logits, outside), -1).softmax(-1)
+        return torch.stack((probs[:, :-1].masked_fill(~gen, 0).sum(-1), probs[:, -1]), -1)
+
+    a = mass(x)
+    x[:, 1, 8:] = 5
+    b = mass(x)
+    torch.testing.assert_close(a, b)
+    assert b[-1, 0].item() == 0
+    b.sum().backward()
+    assert all(torch.isfinite(p.grad).all() for p in m.parameters() if p.grad is not None)
+
+
+def test_positive_reference_likelihood():
+    m = RivalPosterior()
+    x = torch.zeros(1, 4, 16)
+    x[0, :, 5:7] = torch.tensor([0, 0.2, 0.8, 1.0])[:, None]
+    x[0, :, 7] = 3
+    valid = torch.ones((1, 4), dtype=torch.bool)
+    _, e, _ = m(x, ~valid, valid, True, True, False)
+    assert (e.diff() > 0).all() and torch.isfinite(e).all()
+
+
+def test_alias_map_keeps_highest_likelihood_then_first_slot():
+    from scripts.posterior.prepare import canonical_slots
+
+    features = {k: [0.2] * 5 for k in OBS + PRIOR}
+    features["log_L_E"] = [0, 1, 1, 1, 2]
+    df = pl.DataFrame(
+        {**features, "query_id": ["a"] * 4 + ["b"], "metric_key": list("abcda"), "is_c3": [0] * 5}
+    )
+    mk = df.select("query_id", "metric_key").with_columns(mk=pl.Series(list("TTTST")))
+    ledger, z = canonical_slots(df.reverse(), mk)
+    assert ledger["representative"].to_list() == [1, 1, 1, 3, 4]
+    assert z["slots"][z["valid"]].tolist() == [1, 3, 4]
+    assert z["questions"].tolist() == [0, 4]
+    assert "target" not in z
+
+
+def test_changed_checkpoint_scores_and_prediction_slots_rejected(tmp_path):
+    import numpy as np
+    import pytest
+
+    from scripts.posterior.protocol import ARTIFACTS, bind_slots, recipe, seal, verify_run
+
+    for artifact in ARTIFACTS:
+        (tmp_path / artifact).write_bytes(artifact.encode())
+    seal(tmp_path, dict(receipt="abc", **recipe()))
+    verify_run(tmp_path, "abc")
+    with pytest.raises(ValueError, match="stale"):
+        verify_run(tmp_path, "def")
+    for artifact in ("rivals.pt", "scores.npz"):
+        (tmp_path / artifact).write_bytes(b"changed")
+        with pytest.raises(ValueError, match="changed"):
+            verify_run(tmp_path, "abc")
+        (tmp_path / artifact).write_bytes(artifact.encode())
+    i = np.array([1, 3, 4])
+    q = np.array([0, 4])
+    rep = np.array([1, 1, 1, 3, 4])
+    assert bind_slots(i, q, rep, q).tolist() == [0, 0, 0, 1, 2]
+    with pytest.raises(ValueError, match="candidate slot"):
+        bind_slots(i[::-1], q, rep, q)
+    with pytest.raises(ValueError, match="question order"):
+        bind_slots(i, q[::-1], rep, q)

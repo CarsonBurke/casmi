@@ -1,10 +1,8 @@
-"""Run the fixed 3-arm factorial on the GPU, without access to validation labels."""
+"""Run the fixed factorial on the GPU, without access to validation labels."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import math
 import time
 from pathlib import Path
@@ -15,10 +13,7 @@ import torch
 from casmi.eval.transfer import checked
 from casmi.rival import RivalPosterior, objective
 from casmi.usage import process
-
-BATCH = 64
-EPOCHS = 32
-ARMS = {"local": (False, False), "rivals": (True, False), "open": (True, True)}
+from scripts.posterior.protocol import ARMS, BATCH, EPOCHS, recipe, seal, verify_inputs
 
 
 def load(path: Path, sha: str):
@@ -26,7 +21,8 @@ def load(path: Path, sha: str):
         return {k: torch.from_numpy(data[k]).to("cuda") for k in data.files}
 
 
-def fit(model, net, train, attend, include, batches):
+def fit(model, net, train, flags, batches):
+    attend, include, reference, separate = flags
     lr = torch.tensor(0.003, device="cuda")
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01, fused=True, capturable=True)
     idx = torch.empty(BATCH, dtype=torch.long, device="cuda")
@@ -37,7 +33,14 @@ def fit(model, net, train, attend, include, batches):
         x = train["x"].index_select(0, idx)
         x[..., 8:] *= keep
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            result = net(x, train["gen"].index_select(0, idx), train["valid"].index_select(0, idx), attend)
+            result = net(
+                x,
+                train["gen"].index_select(0, idx),
+                train["valid"].index_select(0, idx),
+                attend,
+                reference,
+                separate,
+            )
             loss = objective(*result, train["target"].index_select(0, idx), include)
         loss.backward()
         opt.step()
@@ -79,8 +82,8 @@ def main(root: Path, out: Path):
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("BF16 CUDA required")
     out.mkdir(parents=True, exist_ok=False)
-    raw = (root / "prepare.json").read_bytes()
-    hashes = json.loads(raw)["outputs"]
+    audit, receipt = verify_inputs(root)
+    hashes = audit["outputs"]
     train = load(root / "train.npz", hashes["train.npz"])
     test = load(root / "test.npz", hashes["test.npz"])
     n = len(train["target"])
@@ -99,7 +102,8 @@ def main(root: Path, out: Path):
     initial = {k: v.clone() for k, v in model.state_dict().items()}
     net = torch.compile(model, dynamic=False, fullgraph=True)
     info = {
-        "receipt": hashlib.sha256(raw).hexdigest(),
+        "receipt": receipt,
+        **recipe(),
         "torch": str(torch.__version__),
         "gpu": torch.cuda.get_device_name(),
         "arms": {},
@@ -108,36 +112,38 @@ def main(root: Path, out: Path):
         "steps": len(batches),
     }
     # Evaluate all frozen checkpoints after every arm has finished fitting.
-    for name, (attention, open_set) in ARMS.items():
+    for name, flags in ARMS.items():
         model.load_state_dict(initial)
         model.train()
-        attend = torch.tensor(attention, device="cuda")
-        include = torch.tensor(open_set, device="cuda")
-        report = fit(model, net, train, attend, include, batches)
+        switches = torch.tensor(flags, device="cuda").unbind()
+        report = fit(model, net, train, switches, batches)
         print(name, report, flush=True)
         info["arms"][name] = report
         torch.save(model.state_dict(), out / f"{name}.pt")
     model.eval()
-    outputs = {}
+    outputs = {
+        "slots": test["slots"][test["valid"]].cpu().numpy(),
+        "questions": test["questions"].cpu().numpy(),
+    }
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-        for name, (attention, open_set) in ARMS.items():
+        for name, flags in ARMS.items():
             model.load_state_dict(torch.load(out / f"{name}.pt", weights_only=True))
-            attend = torch.tensor(attention, device="cuda")
+            attend, _, reference, separate = torch.tensor(flags, device="cuda").unbind()
             for clear in (False, True):
                 x = test["x"].clone()
                 if clear:
                     x[..., 8:] = 0
-                scores, spectral, outside = net(x, test["gen"], test["valid"], attend)
+                scores, spectral, outside = net(x, test["gen"], test["valid"], attend, reference, separate)
                 key = name + ("_clear" if clear else "")
                 outputs[key] = scores[test["valid"]].cpu().numpy()
                 if not clear:
                     outputs[name + "_evidence"] = spectral[test["valid"]].cpu().numpy()
-                if open_set:
+                if flags[1]:
                     outputs[key + "_miss"] = (outside[:, 0] - scores.logsumexp(1)).sigmoid().cpu().numpy()
     np.savez(out / "scores.npz", **outputs)
     info["peak_vram_gib"] = torch.cuda.max_memory_allocated() / 2**30
     info["process"] = process()
-    (out / "train.json").write_text(json.dumps(info, indent=2))
+    seal(out, info)
     print("done", info["peak_vram_gib"], info["process"])
 
 

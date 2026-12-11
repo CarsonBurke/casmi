@@ -56,6 +56,15 @@ PRIOR = [
     "patents",
 ]
 KEY = ["query_id", "metric_key"]
+TRAIN_SHA = "ae67b5ec954497cf508f1acbeefeb5a36eaffc538b6109b69f38e949a98260a7"
+TRAIN_COUNTS = {
+    "train_source": 2146,
+    "train_excluded": 119,
+    "rival_quarantine": 219,
+    "train": 1808,
+    "train_supported": 1581,
+    "train_duplicates": 193,
+}
 
 
 def digest(path: Path) -> str:
@@ -169,21 +178,52 @@ def tensors(df: pl.DataFrame) -> dict:
     return result
 
 
-def main(out: Path, root: Path = Path("data/tmp")):
-    out.mkdir(exist_ok=True, parents=True)
+def canonical_slots(test: pl.DataFrame, mapping: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    """Run attention once per key. Keep all raw slots for external judging."""
+    test = (
+        test.sort(KEY)
+        .with_row_index("slot")
+        .join(mapping.select(*KEY, "mk"), on=KEY, how="left", validate="1:1", maintain_order="left")
+    )
+    require(not test["mk"].null_count(), "missing canonical mapping")
+    group = ["query_id", "mk"]
+    # Same tiebreak as train_rows, before *any* within-query normalization.
+    reps = test.sort(["log_L_E", "slot"], descending=[True, False]).unique(group, keep="first").sort("slot")
+    ledger = test.select("slot", *KEY, "mk").join(
+        reps.select(*group, representative="slot"), on=group, validate="m:1", maintain_order="left"
+    )
+    result = tensors(reps)
+    index = np.full_like(result["valid"], -1, dtype=np.int64)
+    index[result["valid"]] = reps["slot"].to_numpy()
+    result["slots"] = index
+    # Carry the first raw ledger slot for each query, including the outside event.
+    result["questions"] = test["slot"].to_numpy()[test["query_id"].is_first_distinct()].astype(np.int64)
+    return ledger, result
+
+
+def main(out: Path, root: Path = Path("data/tmp"), *, reuse_train: Path | None = None):
+    out.mkdir(exist_ok=False, parents=True)
     for path, sha in INPUTS.items():
         checked(root / path, sha)
     panel = pl.read_parquet(root / PANEL)
     audit = {"inputs": INPUTS, "features": OBS + PRIOR}
-    train = train_rows(root, panel, audit)
-    print(audit, flush=True)
-    np.savez(out / "train.npz", **tensors(train))
-    del train
+    if reuse_train:
+        (out / "train.npz").symlink_to(checked(reuse_train, TRAIN_SHA).resolve())
+        audit.update(TRAIN_COUNTS)
+    else:
+        train = train_rows(root, panel, audit)
+        require(all(audit[k] == n for k, n in TRAIN_COUNTS.items()), "changed train roster")
+        np.savez(out / "train.npz", **tensors(train))
+        del train
+    checked(out / "train.npz", TRAIN_SHA)
     test = candidates(root, TEST)
     require(set(test["query_id"]) == set(panel["uid"]), "incomplete panel")
-    # Consumer binds every score to the ordered, external row ledger before judging.
-    test.select(KEY).write_parquet(out / "rows.parquet")
-    np.savez(out / "test.npz", **tensors(test))
+    mapping = pl.read_parquet(root / CANON, columns=["uid", "metric_key", "mk"]).rename({"uid": "query_id"})
+    ledger, test_set = canonical_slots(test, mapping)
+    ledger.write_parquet(out / "rows.parquet")
+    np.savez(out / "test.npz", **test_set)
+    audit["raw_slots"] = ledger.height
+    audit["eval_duplicates"] = ledger.height - int(test_set["valid"].sum())
     audit["outputs"] = {name: digest(out / name) for name in ["train.npz", "test.npz", "rows.parquet"]}
     audit["usage"] = usage.process()
     (out / "prepare.json").write_text(json.dumps(audit, indent=2))
@@ -193,4 +233,6 @@ def main(out: Path, root: Path = Path("data/tmp")):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    main(parser.parse_args().out)
+    parser.add_argument("--reuse-train", type=Path)
+    args = parser.parse_args()
+    main(args.out, reuse_train=args.reuse_train)
