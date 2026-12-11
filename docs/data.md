@@ -5928,3 +5928,19 @@ Written atomically and read by `casmi.v10_native.serve.score_v10_native_specuni`
 in `scripts/v10_native/eval_h1_np500_w1.py`, disable via `--no-model-cache`).
 [Experiment](experiments/2026-12-03_makefast_specuni-serve-speedup.md)
 
+## Reflib v2 Per-Peak Fragment & Complement Sketch Store (`q_unif`, v33)
+
+`data/cache/reflib_v2_v10_sketches/` (`4.6 GiB`: `spec_off.npy` `11M`, `peak_mz.npy` `136M`,
+`peak_in.npy` `68M`, `frag_sketch_32.npy` `2.2G` float16, `comp_sketch_32.npy` `2.2G` float16,
+`peak_matched.npy` `34M` uint8, `peak_entropy.npy` `68M` float16, `meta.json`) stores basis-invariant
+32-dim `r1+r2` WL CountSketch + substructure provenance + scale-free elemental fragment and complement
+sketches for the top-32 fragment peaks of all `1,328,084` spectra (`285,488` molecules, `35,506,445`
+peaks, `27,872,641` matched = `78.5%`) in `data/reflib_v2/`.
+Built once via `scripts/v33/build_reflib_v2_v10_sketches.py --mode q_unif --max-peaks 32 --workers 8`
+(8-process `forkserver` over `mol_cache()` 64-lane v10 items, `mlq 35793`, `1500.8s` wall, `5.0G` peak
+anon, `0` GPU, 100% fold- and model-invariant). Consumed via zero-copy mmap (`ReflibV10SketchStore`) by
+`scripts/v33/score_and_pack_v33_bilateral.py`, `scripts/v33/build_joint_bags_from_slates.py`,
+`BilateralPairformerV33`, and `JointForwardPairformerV33`.
+[Experiment](experiments/2026-12-11_v33_t245-af3-template-probe.md)
+
+
