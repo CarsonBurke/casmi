@@ -179,3 +179,114 @@ def test_two_files_import_in_isolation_without_the_training_stack():
         ],
         check=True,
     )
+
+
+def test_one_shot_iterators_create_reusable_shortlist_with_alias_precedence():
+    search, writer, data = requests()
+    menu = issuer.Menu(iter(search), iter(writer))
+    assert menu.slate.keys == (A, B, C)
+    assert menu.generated.tolist() == [False, True, True]
+    assert not menu.generated.flags.writeable
+    assert menu.mixed and menu.both_sources
+    # Reuse the full physical projection even when only retrieval is needed.
+    for variant in ("global", "direct"):
+        model = issuer.LeaderIssuer(package(), variant=variant)
+        expected = model.issue(search, writer, data[variant])
+        assert model.rank(menu, data["direct"]) == expected
+        assert model.rank(menu, data["direct"], limit=1) == expected[:1]
+        np.testing.assert_array_equal(
+            model.score(menu, data["direct"]), [dict(expected)[k] for k in menu.slate.keys]
+        )
+
+
+def test_shared_direct_projection_handles_deep_shared_keys_and_duplicate_hits():
+    rng = np.random.default_rng(45)
+    keys = [chr(65 + i // 26) + chr(65 + i % 26) + "A" * 12 for i in range(45)]
+    search = [issuer.SearchHit(k, -float(i), i % 2 == 0) for i, k in enumerate(keys)]
+    search.extend([issuer.SearchHit(keys[0], -1.0, False), issuer.SearchHit(keys[28], -25.0, True)])
+    writer = [keys[0], keys[44], C, C]
+    menu = issuer.Menu(search, writer)
+    rows = menu.slate
+    assert {keys[25], keys[28], keys[44], C} <= set(rows.keys)
+    assert not menu.generated[0]
+    assert rows.search_rank[rows.keys.index(keys[44])] == 45
+    projection = base.InverseProjection(
+        rng.normal(size=(2048, 256)).astype(np.float32), rng.normal(size=256).astype(np.float32), 2.5, 0.04
+    )
+    projected = projection.evidence(
+        rows,
+        {k: rng.integers(0, 256, size=256, dtype=np.uint8) for k in rows.keys},
+        {k: (-0.2, -0.5, -3.0) for k in rows.keys if k != C},
+        z_spec=rng.normal(size=256).astype(np.float32),
+        z_rank=rng.normal(size=2048).astype(np.float32),
+    )
+    slim = {k: issuer.Retrieval(row.retrieval) for k, row in projected.items()}
+    packet = package()
+    models = json.loads(packet)
+    for variant in ("global", "direct"):
+        receiver = base.DirectIssuer(json.dumps(models["receiver"]).encode(), variant=variant, fold=3)
+        original = receiver.score(rows, projected)
+        price = issuer.LeaderIssuer(packet, variant=variant, fold=3)
+        actual = price.score(menu, projected)
+        np.testing.assert_array_equal(actual[~menu.generated], original[~menu.generated])
+        changed = (actual - original)[menu.generated]
+        np.testing.assert_allclose(changed, changed[0], atol=1e-14)
+        assert price.rank(menu, projected) == price.issue(
+            search, writer, slim if variant == "global" else projected
+        )
+
+
+@pytest.mark.parametrize("fold", [None, 3])
+def test_parse_and_validate_observations_once_per_priced_call(monkeypatch, fold):
+    from unittest.mock import Mock
+
+    search, writer, data = requests()
+    menu = issuer.Menu(search, writer)
+    projection = Mock(wraps=base._features)
+    validation = Mock(wraps=base._observations)
+    read = Mock(wraps=issuer.DirectIssuer)
+    monkeypatch.setattr(base, "_features", projection)
+    monkeypatch.setattr(base, "_observations", validation)
+    monkeypatch.setattr(issuer, "DirectIssuer", read)
+    model = issuer.LeaderIssuer(package(8), variant="direct", fold=fold)
+    assert len(model.rank(menu, data["direct"])) == 3
+    assert read.call_count == projection.call_count == validation.call_count == 1
+
+
+def test_wrong_or_partial_full_evidence_fails_even_when_only_retrieval_is_used():
+    search, writer, data = requests()
+    menu = issuer.Menu(search, writer)
+    model = issuer.LeaderIssuer(package(), variant="global")
+    for bad in (
+        data["direct"] | {"uid": 1},
+        data["direct"] | {A: data["global"][A]},
+        data["global"] | {C: data["direct"][C]},
+        data["direct"] | {B: data["direct"][B]._replace(ppm=None)},
+        data["direct"] | {C: data["direct"][C]._replace(isotope=0.3)},
+        data["direct"] | {A: data["direct"][A]._replace(agreement=float("nan"))},
+    ):
+        with pytest.raises(ValueError):
+            model.rank(menu, bad)
+    with pytest.raises(ValueError):
+        model.rank(menu.slate, data["direct"])
+
+
+def test_shared_projections_with_absent_sources_and_single_channel_abstention():
+    search, writer, data = requests()
+    packet = package()
+    for variant in ("global", "direct"):
+        model = issuer.LeaderIssuer(packet, variant=variant)
+        # The score still needs the mixed channel price when V5 is empty.
+        menu = issuer.Menu(search, [])
+        full = {k: data["direct"][k] for k in menu.slate.keys}
+        slim = {k: data["global"][k] for k in menu.slate.keys}
+        assert model.rank(menu, full) == model.rank(menu, slim)
+        assert model.rank(issuer.Menu([], [C]), {C: data["direct"][C]}) == [(C, 1.0)]
+        assert model.rank(issuer.Menu([], []), {}) == []
+        generated_only = issuer.Menu([x._replace(generated=True) for x in search], writer)
+        receiver = json.dumps(json.loads(packet)["receiver"]).encode()
+        expected = np.zeros(len(generated_only.slate.keys))
+        for fold in range(5):
+            unpriced = base.DirectIssuer(receiver, variant=variant, fold=fold)
+            expected += unpriced.score(generated_only.slate, data["direct"])
+        np.testing.assert_array_equal(model.score(generated_only, data["direct"]), expected / 5)

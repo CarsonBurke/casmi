@@ -1,9 +1,9 @@
 """Standalone inference for the frozen pooled-pair leader price.
 
-Ship alongside direct_issue.py. One call handles one anonymous acquisition.
-Pass every primary search hit before canonical alias removal, V5's ordered
-canonical keys, then observations only for retained_keys(search, writer).
-No family, query identity or training target crosses this interface.
+Prepare one Menu from the complete primary search and ordered writer offers.
+Its slate is a direct_issue.Shortlist, so the same projected Evidence mapping
+works for both the receiver and the priced variant. No family, query identity
+or training target crosses the inference interface.
 """
 
 from __future__ import annotations
@@ -12,19 +12,20 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping
-from numbers import Real
 from typing import NamedTuple
 
 import numpy as np
 
 if __package__:
-    from .direct_issue import DirectIssuer, Evidence, shortlist
+    from . import direct_issue as direct
 else:
-    from direct_issue import DirectIssuer, Evidence, shortlist
-
+    import direct_issue as direct
 
 SCHEMA = "casmi.pooled-leader.v1"
-DEPTH = 25
+DEPTH = direct.DEPTH
+Evidence = direct.Evidence
+DirectIssuer = direct.DirectIssuer
+shortlist = direct.shortlist
 VIEWS = ("search", "writer", "inverse")
 COLUMNS = (
     *(f"{view}_{part}" for view in VIEWS for part in ("first", "advantage")),
@@ -74,7 +75,7 @@ def pack(receiver: bytes, global_price, direct_price) -> bytes:
     return _wire(dict(payload, digest=hashlib.sha256(_wire(payload)).hexdigest()))
 
 
-def _read(package):
+def _read(package, variant, fold):
     if type(package) is not bytes:
         raise ValueError("expected serialized coefficient package")
     data = json.loads(package, object_pairs_hook=_unique)
@@ -87,66 +88,83 @@ def _read(package):
         raise ValueError("invalid leader package")
     if data.pop("digest") != hashlib.sha256(_wire(data)).hexdigest():
         raise ValueError("changed receiver or price")
-    if (
-        not isinstance(data["global"], list)
-        or not isinstance(data["direct"], list)
-        or len(data["global"]) != len(data["direct"])
-        or len(data["direct"]) not in (5, 8)
-        or not isinstance(data["receiver"], dict)
-        or not isinstance(data["receiver"].get("direct"), list)
-        or len(data["receiver"]["direct"]) != len(data["direct"])
-    ):
-        raise ValueError("invalid price fold count")
-    for row in data["global"] + data["direct"]:
-        if (
-            not isinstance(row, list)
-            or len(row) != 2 + len(COLUMNS)
-            or any(type(v) not in (int, float) or not math.isfinite(v) for v in row)
-            or row[1] < 0
-        ):
-            raise ValueError("invalid pooled coefficients")
-    return data
+    # Let the Direct decoder check both receiver matrices, its basis, the
+    # variant and the requested fold once, independent of ensemble size.
+    receiver = DirectIssuer(_wire(data["receiver"]), variant=variant, fold=fold)
+    count = len(data["receiver"][variant])
+    for name in ("direct", "global"):
+        rows = data[name]
+        if not isinstance(rows, list) or len(rows) != count:
+            raise ValueError("invalid price fold count")
+        for row in rows:
+            if (
+                not isinstance(row, list)
+                or len(row) != 2 + len(COLUMNS)
+                or any(type(v) not in (int, float) or not math.isfinite(v) for v in row)
+                or row[1] < 0
+            ):
+                raise ValueError("invalid pooled coefficients")
+    take = slice(None) if fold is None else slice(fold, fold + 1)
+    weights = np.asarray(data["receiver"][variant][take], dtype=np.float64)
+    prices = np.asarray(data[variant][take], dtype=np.float64)
+    weights.setflags(write=False)
+    prices.setflags(write=False)
+    return receiver, weights, prices
 
 
-def _menu(search, writer):
-    member = set()
-    rows = []
-    if isinstance(search, (Mapping, str, bytes)) or isinstance(writer, (Mapping, str, bytes)):
-        raise ValueError("expected search and writer lists")
-    for item in search:
-        if type(item) is not SearchHit or type(item.generated) is not bool:
-            raise ValueError("expected exact SearchHit rows with Boolean provenance")
-        if not item.generated:
-            member.add(item.key)
-        rows.append((item.key, item.score))
-    slate = shortlist(rows, writer)
-    # Any retrieved alias has precedence, even when another drawing scores better.
-    generated = np.fromiter((k not in member for k in slate.keys), bool, len(slate.keys))
-    return slate, generated
+def _retrieval(slate, evidence):
+    if evidence.keys() != set(slate.keys) or any(type(v) is not Retrieval for v in evidence.values()):
+        raise ValueError("expected retrieval evidence for each retained key")
+    return [direct._number(evidence[k].retrieval) for k in slate.keys]
+
+
+class Menu:
+    """Build once, then use menu.slate for evidence gathering and base scoring."""
+
+    __slots__ = ("slate", "generated", "mixed", "both_sources")
+
+    def __init__(self, search, writer):
+        if isinstance(search, (Mapping, str, bytes)):
+            raise ValueError("expected search hits")
+        members = set()
+
+        def scored():
+            for hit in search:
+                if type(hit) is not SearchHit or type(hit.generated) is not bool:
+                    raise ValueError("expected SearchHit rows with Boolean provenance")
+                # A lower-scoring retrieved alias still proves membership.
+                if not hit.generated:
+                    members.add(hit.key)
+                yield hit.key, hit.score
+
+        self.slate = slate = shortlist(scored(), writer)
+        self.generated = g = np.fromiter((k not in members for k in slate.keys), bool, len(slate.keys))
+        g.setflags(write=False)
+        self.mixed = bool(g.any() and not g.all())
+        self.both_sources = bool(
+            np.isfinite(slate.search_rank).any() and np.isfinite(slate.writer_rank).any()
+        )
+
+    def _design(self, evidence, *, physical):
+        """Validate the live projection once. Global can also consume retrieval alone."""
+        slate = self.slate
+        if physical or (evidence and type(next(iter(evidence.values()))) is Evidence):
+            observed = direct._observations(slate, evidence)
+            x = direct._features(slate, observed) if physical else slate.origin
+            inverse = observed[0][:, 0]
+        else:
+            x = slate.origin
+            inverse = _retrieval(slate, evidence) if evidence or self.mixed else None
+        if not self.mixed:
+            return x, None
+        # The archived inverse ranks and gap use float32 before concatenation
+        # with float64 features. Direct's own basis stays in float64.
+        return x, _contrasts(slate, self.generated, np.asarray(inverse, dtype=np.float32))
 
 
 def retained_keys(search, writer) -> tuple[str, ...]:
     """Select the exact observation requests, including tied boundary rows."""
-    return _menu(search, writer)[0].keys
-
-
-def _inverse(keys, evidence, direct):
-    retrieval = []
-    for key in keys:
-        value = evidence[key]
-        if (
-            type(value) is not (Evidence if direct else Retrieval)
-            or not isinstance(value.retrieval, Real)
-            or isinstance(value.retrieval, bool)
-            or not math.isfinite(value.retrieval)
-        ):
-            raise ValueError("expected finite inverse retrieval for each retained key")
-        retrieval.append(value.retrieval)
-    # The archived inverse columns are float32. Leader selection and the
-    # difference followed by arcsinh ran in that dtype before concatenation
-    # into the float64 price design. Direct's separate model uses float64.
-    with np.errstate(over="raise"):
-        return np.asarray(retrieval, dtype=np.float32)
+    return Menu(search, writer).slate.keys
 
 
 def _contrasts(slate, generated, inverse):
@@ -190,56 +208,43 @@ def _mass(score):
 class LeaderIssuer:
     """A single held model for verification, or adjusted-logit mean for unseen lists."""
 
-    __slots__ = ("_models", "_variant")
+    __slots__ = ("_receiver", "_weights", "_prices", "_direct")
 
     def __init__(self, package: bytes, *, variant: str, fold: int | None = None):
-        if variant not in ("global", "direct"):
-            raise ValueError("unknown receiver")
-        data = _read(package)
-        receiver = _wire(data["receiver"])
-        rows = data[variant]
-        if fold is not None and (type(fold) is not int or not 0 <= fold < len(rows)):
-            raise ValueError("unknown fold")
-        self._models = tuple(
-            (DirectIssuer(receiver, variant=variant, fold=i), np.array(row, dtype=np.float64))
-            for i, row in enumerate(rows)
-            if fold is None or fold == i
-        )
-        self._variant = variant
+        self._receiver, self._weights, self._prices = _read(package, variant, fold)
+        self._direct = variant == "direct"
 
-    def issue(self, search, writer, evidence: dict[str, Evidence | Retrieval], *, limit: int | None = DEPTH):
-        """Return unique canonical keys by adjusted logit then ascending key.
-
-        A mixed menu needs inverse retrieval on all retained keys.
-        A direct receiver with both sources additionally needs the other
-        Direct observations. With no learned operation, pass an empty dict.
-        """
-        if limit is not None and (type(limit) is not int or limit <= 0):
-            raise ValueError("bad limit")
-        slate, generated = _menu(search, writer)
-        mixed = generated.any() and not generated.all()
-        direct = (
-            self._variant == "direct"
-            and np.isfinite(slate.writer_rank).any()
-            and np.isfinite(slate.search_rank).any()
-        )
-        if type(evidence) is not dict or ((mixed or direct or evidence) and set(evidence) != set(slate.keys)):
-            raise ValueError("evidence must cover exactly the retained keys")
-        inverse = _inverse(slate.keys, evidence, direct) if evidence else None
-        if not slate.keys:
-            return []
+    def score(self, menu: Menu, evidence: dict[str, Evidence | Retrieval]) -> np.ndarray:
+        """Return logits in menu.slate.keys order. No labels or identity metadata."""
+        if type(menu) is not Menu or type(evidence) is not dict:
+            raise ValueError("expected a prepared menu and per-key evidence")
+        slate = menu.slate
         with np.errstate(over="raise", invalid="raise"):
-            features = _contrasts(slate, generated, inverse) if mixed else None
+            x, contrasts = menu._design(evidence, physical=self._direct and menu.both_sources)
+            g = menu.generated
+            fallback = None if menu.both_sources else self._receiver.score(slate, {})
             total = np.zeros(len(slate.keys))
-            for model, beta in self._models:
-                score = model.score(slate, evidence if direct else {})
-                if mixed:
-                    odds = _mass(score[generated]) - _mass(score[~generated])
-                    shift = beta[0] + (beta[1] - 1) * odds + beta[2:] @ features
-                    score = score + generated * shift
+            for weights, beta in zip(self._weights, self._prices, strict=True):
+                score = x @ weights if fallback is None else fallback
+                if contrasts is not None:
+                    odds = _mass(score[g]) - _mass(score[~g])
+                    shift = beta[0] + (beta[1] - 1) * odds + beta[2:] @ contrasts
+                    score = score + g * shift
                 total += score
-            total /= len(self._models)
+            total /= len(self._weights)
         if not np.isfinite(total).all():
             raise ValueError("nonfinite channel score")
-        order = np.lexsort((slate.keys, -total))[:limit]
-        return [RankedKey(slate.keys[i], float(total[i])) for i in order]
+        return total
+
+    def rank(self, menu: Menu, evidence: dict[str, Evidence | Retrieval], *, limit: int | None = DEPTH):
+        """Order canonical keys by adjusted score then ascending key."""
+        if limit is not None and (type(limit) is not int or limit <= 0):
+            raise ValueError("bad limit")
+        total = self.score(menu, evidence)
+        keys = menu.slate.keys
+        order = np.lexsort((keys, -total))[:limit]
+        return [RankedKey(keys[i], float(total[i])) for i in order]
+
+    def issue(self, search, writer, evidence: dict[str, Evidence | Retrieval], *, limit: int | None = DEPTH):
+        """One-shot interface for callers with observations already gathered."""
+        return self.rank(Menu(search, writer), evidence, limit=limit)
