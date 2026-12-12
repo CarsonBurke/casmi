@@ -1,0 +1,75 @@
+"""Physical drawing and evidence reader. The same assets serve arbitrary raw inputs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+
+PHYSICAL = 90_821_723
+TILE = 65_536
+FORMAT = "casmi.smiles.public.v1"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def unpack(kind, raw, count, rows):
+    if kind == "public":
+        require(len(raw) == count * 7, "malformed public block")
+        return np.frombuffer(raw, np.uint8).reshape(count, 7)[rows]
+    require(kind == "smiles" and len(raw) > 2 * count, "malformed drawing block")
+    sizes = np.frombuffer(raw, "<u2", count)
+    off = np.empty(count + 1, np.int64)
+    off[0] = 2 * count
+    np.cumsum(sizes, dtype=np.int64, out=off[1:])
+    off[1:] += off[0]
+    require(np.all(sizes > 0) and off[-1] == len(raw), "corrupt drawing offsets")
+    return [raw[off[r] : off[r + 1]].decode("ascii") for r in rows]
+
+
+def _read(root, kind, sid, pin):
+    """Sequential mount traffic. Restore only required blocks, preserving arbitrary request order."""
+    root = Path(root)
+    p = root / "identity.json"
+    require(p.stat().st_size < 2**20, "oversize asset proof")
+    meta = p.read_bytes()
+    require(hashlib.sha256(meta).hexdigest() == pin, "changed asset proof")
+    doc = json.loads(meta)
+    require(doc["schema"] == FORMAT and doc["tile"] == TILE and doc["physical"] == PHYSICAL, "wrong assets")
+    part = doc[kind]
+    sid = np.asarray(sid)
+    require(sid.dtype.kind in "iu" and np.all((sid >= 0) & (sid < PHYSICAL)), "invalid physical id")
+    flat = sid.ravel().astype(np.int64, copy=False)
+    order = np.argsort(flat)
+    ranked = flat[order]
+    target = np.empty((len(flat), 7), np.uint8) if kind == "public" else np.empty(len(flat), object)
+    path = root / f"{kind}.zst"
+    cuts = np.searchsorted(ranked, np.arange(0, PHYSICAL + TILE, TILE))
+    require(path.stat().st_size == part["bytes"] and len(part["blocks"]) == len(cuts) - 1, "asset size")
+    with path.open("rb", buffering=16 * 2**20) as stream:
+        for t, (size, decoded, proof) in enumerate(part["blocks"]):
+            a, b = cuts[t : t + 2]
+            if a == len(ranked):
+                break
+            blob = stream.read(size)
+            if a == b:
+                continue
+            require(len(blob) == size and hashlib.sha256(blob).hexdigest() == proof, "changed physical block")
+            raw = pa.decompress(blob, decoded, codec="zstd", asbytes=True)
+            take = ranked[a:b] - t * TILE
+            target[order[a:b]] = unpack(kind, raw, min(TILE, PHYSICAL - t * TILE), take)
+    return target.reshape(sid.shape + target.shape[1:])
+
+
+def read_smiles(root, sid, pin):
+    return _read(root, "smiles", sid, pin)
+
+
+def read_public(root, sid, pin):
+    return _read(root, "public", sid, pin)
