@@ -50,7 +50,8 @@ def mixture_likelihood(batch: dict[str, torch.Tensor], row_logits: torch.Tensor,
     `log_extra` (spectra,): per spectrum the log of an item mass no row carries (-inf none), in the item normaliser
     alone (it matches no peak); the last spectrum, the dummy, ignores it.
     """
-    item_valid = ((batch["item_valid"][:, None] >> torch.arange(ITEMS, device=row_logits.device)) & 1) == 1
+    n_items = row_logits.shape[1]
+    item_valid = ((batch["item_valid"][:, None] >> torch.arange(n_items, device=row_logits.device)) & 1) == 1
     row_logits = row_logits.masked_fill(~item_valid, -torch.inf)
     row_spec = batch["row_spec"]
     S = batch["spec_valid"].shape[0] if per_peak else t.shape[0]

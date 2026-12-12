@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Dedicated Kaggle Serving Runner for ``JointForwardPairformerV33`` (v33-joint).
+
+Unified single-model serving pipeline (NO stale Forward-v8 checkpoint or detached v32 ranker):
+  1. Input sanitization & deduplication (abs CE, uncut isotope window, <= pmz+2.0 MS2 peaks).
+  2. Matched ``sigma_ppm`` precursor calibration (``--ppm-sigma-floor 2.0`` / ``--pin-ppm-cal``).
+  3. Stage-1 Whole-DB retrieval + Curated-Missing + ``reflib_v2`` C1 inject & 6-ch C1 features + Pass-1 ADM.
+  4. Live Pass-1 ``Forward-v10`` scoring (using ``JointForwardPairformerV33.forward_model``) over an
+     on-the-fly ``MolStore`` (zero RDKit on cached rows) + compact ``PackedSpectra``.
+  5. Pass-2 C3 generators (``move_regio``, ``Beam-2Step``, ``BRICS``, ``guided``) + ``IsoRefine``
+     (outside ``max_candidates`` cap, ``s_c1 >= 0.98`` skip).
+  6. Pure-similarity ``M=8`` template retrieval from ``reflib_v2`` + ``reflib_v2_v10_sketches``
+     (mmap-backed ``q_unif`` sketches, ZERO ``eval_exclusions`` at serve).
+  7. Context tokens (24-dim ``ctx_feat`` with Rule-5 hard lock ``np_likeness=0`` on ``is_c3==1``) +
+     static physics (12-dim ``cand_phys_extra`` with 6-dim Spec2FP bit agreement).
+  8. Unified ``JointForwardPairformerV33`` ``eval()`` + ``torch.no_grad()`` scoring (``identical_numerics=True``,
+     S9 T4-safe AMP + OOM bisection), writing atomic ``submission.csv`` (``molecule_id,smiles``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from casmi.c3.brics_synthon import BRICSSynthonIndex
+from casmi.retrieval.spec2fp_window import Spec2FPv4WindowScorer
+from casmi.v32.input import discover_input_file, load_test_bags
+from casmi.v32.retrieval import CuratedCatalogue, DualSourceAnalogStore, WholeDBRetriever
+from casmi.v33.forward_scoring import ReflibV10SketchStore
+from casmi.v33.serve_pipeline import (
+    DEFAULT_STAGE_DEADLINE_S,
+    build_joint_v33_from_forward_ckpt,
+    load_joint_v33_checkpoint,
+    resolve_serve_amp_dtype,
+    run_v33_serving,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Dedicated v33 JointForwardPairformerV33 Kaggle Serving Runner")
+    p.add_argument("--input-dir", type=Path, default=Path("/kaggle/input"))
+    p.add_argument("--test-parquet", type=Path, default=None)
+    p.add_argument("--output-csv", type=Path, default=Path("submission.csv"))
+    p.add_argument("--report-json", type=Path, default=None)
+
+    # Core v33 joint checkpoint (or Forward-v10 init for dry/verification runs)
+    p.add_argument("--joint-ckpt", type=Path, default=None, help="Path to JointForwardPairformerV33 checkpoint (.pt)")
+    p.add_argument(
+        "--init-from-forward-ckpt",
+        type=Path,
+        default=None,
+        help="Optional Forward-v10 ckpt to instantiate a fresh JointForwardPairformerV33 (verification only)",
+    )
+    p.add_argument("--no-ema", action="store_true", help="Load raw model_state_dict instead of ema_model_state_dict")
+    p.add_argument("--spec2fp-ckpt", type=Path, default=None, help="Path to Spec2FP-v4 checkpoint")
+
+    # Retrieval, template & reference stores
+    p.add_argument("--isomers-index-dir", type=Path, default=None)
+    p.add_argument("--isomers-morgan2-dir", type=Path, default=None)
+    p.add_argument("--a1-priors", type=Path, default=None)
+    p.add_argument("--curated-prior", type=Path, default=None)
+    p.add_argument("--curated-missing", type=Path, default=None)
+    p.add_argument("--reflib-v2", type=Path, default=None, help="Path to reflib_v2/ directory or reflib_v2.npz")
+    p.add_argument(
+        "--templates-store",
+        type=Path,
+        default=None,
+        help="Path to reflib_v2_v10_sketches/ mmap store for pure-sim M=8 template retrieval",
+    )
+    p.add_argument("--analog-store", type=Path, default=None, help="Optional fallback DualSourceAnalogStore .npz")
+    p.add_argument("--mol-store", type=Path, default=None, help="Optional persistent MolStore dir (default: temp dir)")
+
+    # C3 generators
+    p.add_argument("--brics-index", type=Path, default=None)
+    p.add_argument("--isorefine-ckpt", type=Path, default=None)
+    p.add_argument("--isorefine-trunk-ckpt", type=Path, default=None)
+    p.add_argument("--disable-adm", action="store_true")
+    p.add_argument("--disable-move-regio", action="store_true")
+    p.add_argument("--disable-beam2step", action="store_true")
+    p.add_argument("--enable-guided", dest="enable_guided", action="store_true", default=True)
+    p.add_argument("--disable-guided", dest="enable_guided", action="store_false")
+    p.add_argument("--disable-alt-hyps", action="store_true")
+
+    # Matched sigma_ppm & Stage-1/2 budgets
+    p.add_argument("--ppm-tol", type=float, default=20.0)
+    p.add_argument("--ppm-sigma-floor", type=float, default=2.0)
+    p.add_argument("--pin-ppm-cal", action="store_true")
+    p.add_argument("--top-k", type=int, default=25)
+    p.add_argument("--max-db-candidates", type=int, default=256)
+    p.add_argument("--max-candidates", type=int, default=608)
+    p.add_argument("--curated-missing-min-cap", type=int, default=16)
+    p.add_argument("--c3-max-candidates", type=int, default=48)
+    p.add_argument("--move-top-seeds", type=int, default=5)
+    p.add_argument("--move-top-k", type=int, default=16)
+    p.add_argument("--beam2step-max-candidates", type=int, default=32)
+    p.add_argument("--brics-max-candidates", type=int, default=64)
+    p.add_argument("--max-guided-cands", type=int, default=48)
+    p.add_argument("--guided-top-refs", type=int, default=8)
+    p.add_argument("--guided-top-k-per-delta", type=int, default=12)
+    p.add_argument("--guided-ppm-tol", type=float, default=12.0)
+    p.add_argument("--isorefine-max-candidates", type=int, default=32)
+
+    # Runtime & fail-safe controls
+    p.add_argument("--max-queries", type=int, default=None)
+    p.add_argument("--chunk-size", type=int, default=32)
+    p.add_argument("--joint-batch-size", type=int, default=1)
+    p.add_argument("--pass1-max-inst", type=int, default=1024)
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--device", type=str, default="auto")
+    p.add_argument("--amp-dtype", type=str, default="auto", choices=("auto", "none", "fp32", "fp16", "bf16"))
+    p.add_argument("--stage-deadline-s", type=float, default=DEFAULT_STAGE_DEADLINE_S)
+    p.add_argument("--strict-no-failsafe", action="store_true")
+    return p
+
+
+def _load_reflib_v2(path: Path | None) -> Any:
+    if path is None or not path.exists():
+        return None
+    from casmi.retrieval.reflib_v2 import Reflib
+
+    return Reflib(path)
+
+
+def _load_isorefine_runner(ckpt: Path | None, trunk_ckpt: Path | None, *, device: str) -> Any:
+    if ckpt is None or not ckpt.is_file():
+        return None
+    from casmi.c3gen.isorefine_serve import IsoRefineServeRunner
+
+    return IsoRefineServeRunner.load(ckpt, specuni_ckpt_path=trunk_ckpt, device=device)
+
+
+def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    args = build_parser().parse_args(argv)
+    eff_dev_str = ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else str(args.device)
+    eff_device = torch.device(eff_dev_str)
+    amp_dtype = resolve_serve_amp_dtype(args.amp_dtype, eff_device)
+
+    test_pq = args.test_parquet or discover_input_file(args.input_dir, "test.parquet")
+    if test_pq is None or not test_pq.is_file():
+        raise FileNotFoundError(f"Could not locate test.parquet (checked {args.test_parquet} and {args.input_dir})")
+
+    bags = load_test_bags(test_pq, max_queries=args.max_queries)
+    logger.info("Loaded %d sanitized query bags from %s", len(bags), test_pq)
+
+    min_k = int(args.max_candidates) + max(0, int(args.isorefine_max_candidates))
+    if args.joint_ckpt is not None and args.joint_ckpt.is_file():
+        joint_model, adducts, ckpt_meta = load_joint_v33_checkpoint(
+            args.joint_ckpt,
+            device=eff_device,
+            prefer_ema=(not args.no_ema),
+            min_k_total=min_k,
+        )
+    elif args.init_from_forward_ckpt is not None and args.init_from_forward_ckpt.is_file():
+        joint_model, adducts, ckpt_meta = build_joint_v33_from_forward_ckpt(
+            args.init_from_forward_ckpt,
+            device=eff_device,
+            min_k_total=min_k,
+        )
+    else:
+        raise FileNotFoundError("Provide --joint-ckpt (or --init-from-forward-ckpt for verification)")
+    logger.info("Loaded JointForwardPairformerV33: %s (amp=%s)", json.dumps(ckpt_meta), amp_dtype)
+
+    spec2fp_scorer = (
+        Spec2FPv4WindowScorer.from_checkpoint(args.spec2fp_ckpt, device=eff_dev_str)
+        if (args.spec2fp_ckpt is not None and args.spec2fp_ckpt.is_file())
+        else None
+    )
+    curated = CuratedCatalogue.load(args.curated_prior, args.curated_missing)
+    retriever = WholeDBRetriever.load(
+        args.isomers_index_dir,
+        isomers_morgan2_dir=args.isomers_morgan2_dir,
+        a1_priors_path=args.a1_priors,
+    )
+    reflib = _load_reflib_v2(args.reflib_v2)
+    if reflib_exclude_fn is not None and reflib is None:
+        raise ValueError("Masked replay requires the reference library")
+    sketch_store = (
+        ReflibV10SketchStore(args.templates_store)
+        if (args.templates_store is not None and args.templates_store.is_dir())
+        else None
+    )
+    analog_store = None if reflib is not None else DualSourceAnalogStore.load(args.analog_store)
+    brics_index = (
+        BRICSSynthonIndex.load(args.brics_index)
+        if (args.brics_index is not None and args.brics_index.is_file())
+        else None
+    )
+    isorefine_runner = _load_isorefine_runner(args.isorefine_ckpt, args.isorefine_trunk_ckpt, device=eff_dev_str)
+
+    report = run_v33_serving(
+        bags=bags,
+        joint_model=joint_model,
+        adduct_vocab=adducts,
+        curated=curated,
+        retriever=retriever,
+        reflib=reflib,
+        reflib_exclude_fn=reflib_exclude_fn,
+        sketch_store=sketch_store,
+        analog_store=analog_store,
+        spec2fp_scorer=spec2fp_scorer,
+        brics_index=brics_index,
+        isorefine_runner=isorefine_runner,
+        mol_store_dir=args.mol_store,
+        output_csv=args.output_csv,
+        top_k=args.top_k,
+        ppm_tol=args.ppm_tol,
+        ppm_sigma_floor=args.ppm_sigma_floor,
+        pin_ppm_cal=args.pin_ppm_cal,
+        max_db_candidates=args.max_db_candidates,
+        max_candidates=args.max_candidates,
+        curated_missing_min_cap=args.curated_missing_min_cap,
+        c3_max_candidates=args.c3_max_candidates,
+        use_c3_analog_delta_m=(not args.disable_adm),
+        enable_move_regioisomers=(not args.disable_move_regio),
+        move_top_seeds=args.move_top_seeds,
+        move_top_k=args.move_top_k,
+        enable_beam2step=(not args.disable_beam2step),
+        beam2step_max_candidates=args.beam2step_max_candidates,
+        brics_max_candidates=args.brics_max_candidates,
+        enable_guided=bool(args.enable_guided),
+        guided_top_refs=args.guided_top_refs,
+        guided_top_k_per_delta=args.guided_top_k_per_delta,
+        guided_ppm_tol=args.guided_ppm_tol,
+        max_guided_cands=args.max_guided_cands,
+        isorefine_max_candidates=args.isorefine_max_candidates,
+        enable_alt_hypotheses=(not args.disable_alt_hyps),
+        chunk_size=args.chunk_size,
+        joint_batch_size=args.joint_batch_size,
+        pass1_max_inst=args.pass1_max_inst,
+        workers=args.workers,
+        use_heavy_3cut=True,
+        device=eff_dev_str,
+        amp_dtype=amp_dtype,
+        stage_deadline_s=args.stage_deadline_s,
+        strict_no_failsafe=args.strict_no_failsafe,
+    )
+    report["checkpoint_meta"] = ckpt_meta
+    if args.report_json is not None:
+        args.report_json.parent.mkdir(parents=True, exist_ok=True)
+        args.report_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    logger.info(
+        "v33 serving done: %d queries, %d fallbacks, %d fp32_fb, %.2fs (peak RSS %.1f MB, VRAM %.1f MB) -> %s",
+        report["n_queries"],
+        report["n_fallbacks"],
+        report["n_fp32_fallbacks"],
+        report["total_wall_s"],
+        report["peak_rss_mb"],
+        report["peak_vram_mb"],
+        report["output_csv"],
+    )
+    print(json.dumps(report), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

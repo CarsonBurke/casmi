@@ -8,6 +8,7 @@ the existing KV cache; no cache object or device allocation changes at replay.
 from __future__ import annotations
 
 from collections import OrderedDict
+import math
 
 import torch
 import torch.nn.functional as F
@@ -280,7 +281,9 @@ class GuidedDecodeWorkspace:
         self.q_batch = int(memory_cond.shape[0])
         self.width, self.length = width, length
         self.total = self.q_batch * width
-        self.temperature = temperature
+        t_init = float(temperature)
+        if not (t_init > 0.0):
+            raise ValueError(f"temperature must be positive, got {temperature!r}")
         self.graph_chunk = graph_chunk
         self.use_prior = bool(use_prior)
         self.compact_cross = compact_cross and self.q_batch > 1
@@ -288,6 +291,7 @@ class GuidedDecodeWorkspace:
             raise ValueError("grouped cross-attention needs query-owned KV")
         self.grouped_cross = grouped_cross
         device = memory_cond.device
+        self.temperature = torch.tensor(t_init, device=device, dtype=torch.float32)
         self.guidance = torch.tensor(float(guidance), device=device, dtype=torch.float32)
         self.rng = torch.Generator(device=device)
         self.dtype = autocast_dtype if (autocast_dtype is not None and not fp32) else inference_autocast_dtype(device, fp32=fp32)
@@ -453,6 +457,13 @@ class GuidedDecodeWorkspace:
             raise ValueError('use_prior=False requires guidance == 0.0')
         self.guidance.fill_(float(guidance))
 
+    def set_temperature(self, temperature: float) -> None:
+        """Update sampling temperature in-place without re-capturing CUDA graphs."""
+        t = float(temperature)
+        if not (t > 0.0):
+            raise ValueError(f"temperature must be positive, got {temperature!r}")
+        self.temperature.fill_(t)
+
     def reset(self, heavy: torch.Tensor, hydrogens: torch.Tensor | None = None):
         self.cond_cache.position.zero_()
         if self.prior_cache is not None:
@@ -541,19 +552,25 @@ class GuidedDecodeWorkspace:
                 self._copy_tiled(self.cond_cache.ctx_some, some)
         self._copy_tiled(self.cond_cache.mask, mask_cond, self.cond_pad)
 
-    def sample_rounds(self, heavy: torch.Tensor, rounds: int, *, hydrogens: torch.Tensor | None = None
+    def sample_rounds(self, heavy: torch.Tensor, rounds: int, *, hydrogens: torch.Tensor | None = None,
+                      max_steps: int | None = None, early_exit_frac: float = 1.0,
                       ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         if self.grammar is not None and (hydrogens is None or hydrogens.shape != (self.q_batch,)):
             raise ValueError("strict SMILES sampling requires one hydrogen count per query")
         self.capture(heavy, hydrogens)
+        full_steps = self.length - 1
+        eff_steps = full_steps if max_steps is None else max(1, min(int(max_steps), full_steps))
+        n_full_chunks = full_steps // self.graph_chunk
+        max_chunks = min(n_full_chunks, (eff_steps + self.graph_chunk - 1) // self.graph_chunk)
+        run_remainder = (self.remainder_graph is not None) and (eff_steps >= full_steps)
         ids, sc, sp, done = [], [], [], []
         for _ in range(rounds):
             self.reset(heavy, hydrogens)
-            for _ in range((self.length - 1) // self.graph_chunk):
+            for _ in range(max_chunks):
                 self.graph.replay()
-                if self._all_finished():
+                if self._enough_finished(early_exit_frac):
                     break
-            if self.remainder_graph is not None and not self._all_finished():
+            if run_remainder and not self._enough_finished(early_exit_frac):
                 self.remainder_graph.replay()
             if self.q_batch == 1:
                 ids.append(self.ids.to(torch.uint8).cpu())
@@ -583,6 +600,13 @@ class GuidedDecodeWorkspace:
         if self.grammar is None:
             return bool(self.done.all())
         return bool((self.done | ~self.score_cond.isfinite()).all())
+
+    def _enough_finished(self, frac: float) -> bool:
+        if frac >= 1.0:
+            return self._all_finished()
+        finished = self.done if self.grammar is None else (self.done | ~self.score_cond.isfinite())
+        target = max(1, math.ceil(float(frac) * self.total))
+        return int(finished.sum().item()) >= target
 
     def close(self):
         self.graph = None
