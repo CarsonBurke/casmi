@@ -126,6 +126,7 @@ class Catalogue:
         self.ext_fp = np.load(DIR / "ext_fp.npy")
         self.ext_formula = np.load(DIR / "ext_formula.npy")
         self.ext_mass = np.load(DIR / "ext_mass.npy")
+        self.ext_ok = np.load(DIR / "ext_ok.npy")
 
     @cached_property
     def ext(self) -> pl.DataFrame:
