@@ -19,3 +19,9 @@ Train the writer inside the scoring network to explain a spectrum after assignin
 [Writer closure](../experiments/2026-12-12_discovery_writer-closure.md) tests the necessary condition for repairing an incorrect generated proposal by retaining a single rooted component.
 
 Failure locus: pending
+
+### 2026-12-12: Blindly select supported ends from the actual 38424 menus
+
+[38454](../experiments/2026-12-12_discovery_writer-closure.md) found that 150 of 186 absent targets missing from every proposed drawing have at least one intact balanced side in those proposals. [38476](../experiments/2026-12-12_discovery_terminal-start.md) selected 16 exact rooted ends from the top 25 generated drawings. The coverage rule includes a correct end for 314/446, among them 72 whole-graph misses, 35 outside the two-donor grammar. A source of new exact structures must infer the residual under its own constraints. This is the open task in the [writer audit](../reports/opt-writer-2026-12-12.md).
+
+Failure locus: inputs

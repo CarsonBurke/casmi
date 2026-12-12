@@ -5999,3 +5999,45 @@ Use these inventories as part of the registry. They bind row populations, builde
 * `data/tmp/v35_nested_20261211/{fit,held}/` has five files, 2,351,343 bytes. [Trainer](../scripts/v35/nested_train.py) uses the original uniform V35 fit grid for 27,292 acquisitions. [Issuer](../scripts/v35/nested_issue.py) freezes all 29,448 positions for 6,408 scans. [Judge](../scripts/v35/nested_grade.py) verifies hidden positions and compares reveal policies on component zero. Weights, two receipts, scores.npz and grade.json are retained. No deployment or reserve claims.
 
 These supplements describe the same outputs as any earlier inline entries with identical paths. Count each file once.
+
+## Standalone catalogue inverse and conditional writing
+
+[Refit and release artifacts](reports/refit-artifacts-2026-12-11.md) cover the physical split, priors, per-scan inputs, early refits and deployment tests. The additional signed products below live under `data/tmp/`. Builder and reader names are modules under `scripts/discovery/`. A directory includes its receipts and retained child files. All sizes are bytes. The training role has 70,902 owners and 424,020 scans. Receiver means 18,038 owner-disjoint TRAIN queries with 106,004 scans, supplied composition and zero RR for 446 absent answers. Historical lists use a different [protocol](validation.md#single-inverse-and-de-novo-search). Multiple rows in a weights file are separate experiments with separately scored outputs.
+
+| Directory | Bytes | Rows and purpose | Builders → consumers |
+|---|---:|---|---|
+| `discovery_catalogue_replay_20261211/` | 23,945,267,297 | 20,785,817 distinct indexed structures, 88,171,434 query positions | `catalogue_replay_issue → catalogue_replay and all catalogue issuers` |
+| `discovery_continuous_spectra_20261211/` | 399,603,319 | FIT and receiver, interpolated fragment and loss bins | `continuous_spectra_issue → round_fit, round_grade_issue` |
+| `discovery_view_spectra_20261211/` | 590,378,619 | FIT paired measurement views | `view_spectra_issue → round_fit, challenge_fit` |
+| `discovery_round_fit_20261211/` | 543,360,561 | Six independent FIT networks | `round_fit → round_grade_issue` |
+| `discovery_round_grade_20261211/` | 2,483,603,181 | Receiver scores, positions and grade for the round controls | `round_grade_issue → round_grade and rotation_grade` |
+| `discovery_round_diversity_20261211/` | 436,777 | Historical dependence analysis on receiver lists | `round_diversity → diagnostic only` |
+| `discovery_rotation_support_20261211/` | 10,641,616,370 | 9,220,484 added packed drawings for 9,808,756 distinct negatives | `rotation_build and rotation_plan → rotation_inputs` |
+| `discovery_rotation_fit_20261211/` | 182,337,743 | Two FIT networks with changing catalogue negatives | `rotation_fit → rotation_grade_issue, unified_projection` |
+| `discovery_rotation_grade_20261211/` | 713,869,226 | Two full receiver tapes, ranks and summaries | `rotation_grade_issue → rotation_grade, challenge_grade, unified_grade` |
+| `discovery_inverse_live_20261211/` | 168,824,246 | 845 archived groups, 2,053 scans, 34,615 positions and 88,562 others. Includes the 11,163-record fingerprint overlay | `inverse_live_inputs, inverse_live_issue and inverse_live_rotate → inverse_live_grade, challenge_live, mass_live` |
+| `discovery_inverse_writer_20261211/` | 454,376,045 | 79 small CHNO receivers with known inventory | `inverse_writer and inverse_writer_score → inverse_writer_grade` |
+| `discovery_inverse_writer_absent_20261211/` | 3,959,235,557 | 446 receiver misses, 392,689 donor fragments and 1,187,105 exact products | `inverse_writer_absent* → inverse_writer_comp* and unified_projection` |
+| `discovery_inverse_cross_20261212/` | 2,532,344 | 845 exposed owners on retained positions | `inverse_cross → comparison and attribution` |
+| `discovery_challenge_fit_20261212/` | 974,592,023 | Five training variants on FIT | `challenge_fit → challenge_issue and challenge_live` |
+| `discovery_challenge_grade_20261212/` | 1,776,291,132 | Five full receiver rankings | `challenge_issue → challenge_grade, adaptive_grade` |
+| `discovery_challenge_live_20261212/` | 39,802,962 | 845 owners on retained and extended lists, controlled precision and context interventions | `challenge_live, challenge_live_adaptive, challenge_live_{pack,perturb,precision} → corresponding grades and mass_live` |
+| `discovery_exchange_read_20261212/` | 224,463,037 | 804 unique endpoints of the 169 and 438 pair sets | `exchange_roster and exchange_read → exchange_scale and paired audits` |
+| `discovery_recurrence_spectra_20261212/` | 550,326,337 | FIT and receiver, additional weak repeated ions | `recurrence_spectra_issue → adaptive_fit and adaptive_issue` |
+| `discovery_adaptive_fit_20261212/` | 2,724,190,797 | Five FIT networks, including Structure | `adaptive_fit → adaptive_issue, challenge_live_adaptive and join_proposals` |
+| `discovery_adaptive_grade_20261212/` | 1,776,322,837 | Five full receiver tapes, rank counts and grades | `adaptive_issue → adaptive_grade, join_grade and mass_grade` |
+| `discovery_unified_writer_20261212/` | 4,648,956,490 | 1,024 indexed and 446 absent receivers. Original 1,397,206 slots, signed graph inventory, judgments and 22,758 decisive comparisons | `unified_projection, unified_menus and unified_writer → unified_grade, unified_conditional, unified_opportunity*, join_fixed and join_decisions` |
+| `discovery_unified_swap_20261212/` | 8,505,833 | 411 receivers, 624 directed swaps, 987,757 scored slots | `unified_swap → unified_swap_grade` |
+| `discovery_counterjoin_20261212/` | 314,299,437 | 70,902 FIT owners, 105,255 reciprocal pairs, 207,520 physical negatives | `counterjoin_vocab and counterjoin_issue → counterjoin, join_fit, join_decisions` |
+| `discovery_join_fit_20261212/` | 1,199,244,583 | Three independent exchange objectives on FIT | `join_fit → join_issue and join_proposals` |
+| `discovery_join_grade_20261212/` | 1,066,619,785 | Three full receiver tapes and the Structure reference axis | `join_issue and catalogue_trial → join_grade and join_fixed` |
+| `discovery_join_proposals_20261212/` | 4,688,345,896 | 1,470 owners per policy. Structure 1,378,003 positions, both 1,382,370. Fixed prices retained, two scratch fragment matrices retired | `join_{proposals,graphs,prices,proposal_audit} → join_fixed and join_decisions` |
+| `discovery_join_fixed_20261212/` | 11,191,446 | Two score rows on the original 1,397,206 positions, 2,940 probes and immutable links to two other rows | `join_fixed → join_decisions` |
+| `discovery_join_decisions_20261212/` | 1,151,253 | 1,470 physical decisions under fixed and fresh offers | `join_decisions → decision and reach audits` |
+| `discovery_mass_grid_20261212/` | 263,587 | 32,767 boundaries from 69,648,363 FIT peaks | `mass_grid_issue → mass_grid and mass_spectra_issue` |
+| `discovery_mass_spectra_20261212/` | 391,697,973 | FIT and receiver with the seven other channels unchanged | `mass_spectra_issue → mass_fit, mass_issue and overlap diagnostics` |
+| `discovery_mass_fit_20261212/` | 1,199,242,711 | Three independent networks with crossed observation and loss changes | `catalogue_fit and mass_fit → mass_issue, mass_live` |
+| `discovery_mass_grade_20261212/` | 1,066,635,181 | Three full receiver tapes and six paired contrasts | `mass_issue → mass_grade` |
+| `discovery_mass_live_20261212/` | 11,151,606 | 845 historical acquisition groups with m/z overlays and 123,177 positions | `mass_live_inputs and mass_live → mass_live_grade` |
+| `discovery_raw_gate_20261212/` | 44,043 | 18,038 selected receiver bags and 845 historically exposed acquisition groups | `raw_gate, raw_gate_shift, raw_gate_center → opt-reach audit` |
+| `discovery_prefix_coverage_20261212/` | 1,390,957 | 1,470 Structure cases, coverage of two ranked prefixes and calibrated policies | `prefix_coverage → prefix_bound and opt-decision audit` |
