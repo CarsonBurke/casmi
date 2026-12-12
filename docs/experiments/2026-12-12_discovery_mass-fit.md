@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: mass-fit
-status: running
-result: unknown
+status: completed
+result: "38468 TRAIN 18,038 supplied formula. Structure .576972 vs mass .568604 (−.00837 [−.01438,−.00235]), anchor .560656 and joint .558600. 38459 no established benefit on historical 845."
 topics: training-recipe, inverse, architecture, dev-panels
 code: scripts/discovery/mass_fit.py
 scratch: data/tmp/discovery_mass_fit_20261212/
@@ -26,3 +26,9 @@ Use that Structure control, architecture, in-batch groups, same 1,680 updates an
 ### 2026-12-12 · 38446 training
 
 The authenticated [receipt](../../data/tmp/discovery_mass_fit_20261212/fit/fit.json) is `3399248635034230cf3a4688f1b52051a8733cec0cf87874c637ecf24ad5bfaf`. Same 1,680 updates in each release. Replay 26.467/25.404/25.416s. Total 84.183s including preparation, 88.146 scope CPU-s. Worker peak RSS 2.782 GiB, controller 3.743 GiB, 2.849 GiB sampled anonymous, device allocated 14.617 GiB and reserved 20.186 GiB. Final Morgan-2 fitting BCE .02460/.01683/.00838, sampled expansion .01673/.02208/.01359. The auxiliary interventions change the fitting losses and their interpretation. Select only by the held readouts.
+
+### 2026-12-12 · 38459 and 38468
+
+The [held catalogue](2026-12-12_discovery_mass-grade.md) contradicted all three forecasts. Effects vs Structure were −.00837, −.01632 and −.01837 with simultaneous 95% intervals [−.01438,−.00235], [−.02118,−.01145] and [−.02468,−.01206] across the six declared effects. The grid effect was −.00041 on unseen compositions and −.01775 for widths of at least 10,000. Perfect correction of all ≥.65 rivals leaves all three deficits. The [historical 845](2026-12-12_discovery_mass-live.md) showed .182112 control and .183995/.184289/.179996. None of the differences excluded zero. The joint objective's .00838 fitting Morgan-2 BCE compared with .13768 in that historical transfer. Earlier evidence of sensitivity to mass rounding measured degradation when an existing model's input changed at test time.
+
+Preserve Structure. Under the new grid, 96.03% of FIT power receives cells narrower than 10 mDa, but the [observation audit](2026-12-12_discovery_ion-transfer.md) measures inconsistent addresses on 9.235% vs .847% of weighted ≤5 ppm repeat pairs. [Lost occurrences](2026-12-12_discovery_mass-displacement.md) and [rare addresses](2026-12-12_discovery_mass-allocation-grade.md) are additional concrete costs. The strata alone cannot identify which cost caused the ranking loss. Retain both precision and repeatability, and bind each ion to its own context before pooling.
