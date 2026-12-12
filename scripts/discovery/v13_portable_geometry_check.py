@@ -11,21 +11,23 @@ import polars as pl
 import torch
 
 from casmi import usage
-from scripts.discovery import atom_literal_council as literal
-from scripts.discovery import atom_three_store as store
-from scripts.discovery import atom_three_verify as check3
-from scripts.discovery import atom_two_oracle as check2
-from scripts.discovery import v13_portable_geometry as geometry
-from scripts.discovery import v13_portable_ion as ion
-from scripts.discovery import v13_portable_verify as verify
-from scripts.discovery import writer_balanced as archive
-from scripts.discovery.refit_model_data import require
-from scripts.discovery.rotation_grade_issue import read_receipt
 
 ROOT = Path("data/tmp/discovery_v13_portable_geometry_20261212")
 
 
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
 def known():
+    from scripts.discovery import atom_literal_council as literal
+    from scripts.discovery import atom_three_store as store
+    from scripts.discovery import v13_portable_ion as ion
+    from scripts.discovery import v13_portable_verify as verify
+    from scripts.discovery import writer_balanced as archive
+    from scripts.discovery.rotation_grade_issue import read_receipt
+
     local = literal.issued.inputs
     spec = read_receipt(local.data.ROOT / "inputs.json", local.local.literal.INPUT)
     g = archive.load(local.data.ROOT / "graphs.npz", spec["files"]["graphs"])
@@ -65,13 +67,16 @@ def compare(names, expected, ref, result):
     h, x, y, z = arrays(result)
     graph = tuple(getattr(h, k).numpy() for k in ("atom_off", "bond_off", "atom", "bond"))
 
-    def equal(l, r, key):
-        require(np.array_equal(l, r), "different " + key)
+    def equal(left, right, key):
+        require(np.array_equal(left, right), "different " + key)
 
     checks = extra = ties = products = 0
     for name, d in zip(names, h.index.numpy(), strict=True):
         if name not in expected:
             if d > 0:
+                from scripts.discovery import atom_three_verify as check3
+                from scripts.discovery import atom_two_oracle as check2
+
                 check2.compare(graph, x, y, d)
                 check3.verify(np.array([d], np.int32), graph, z.offsets, z.path, z.mass)
                 extra += 1
@@ -106,6 +111,8 @@ def compare(names, expected, ref, result):
 
 
 def run(tmp):
+    from scripts.discovery import v13_portable_geometry as geometry
+
     package = Path(tmp) / "portable_geometry"
     package.mkdir()
     files = geometry.modules()
