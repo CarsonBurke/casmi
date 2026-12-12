@@ -351,7 +351,8 @@ def _kept_by(path: str, own: str | None, link: bool = False) -> bool:
 
 
 def _cited_and_linked(roots: list[Path]) -> tuple[set[str], set[str]]:
-    """(cited, linked): the data paths cited in docs/ and AGENTS.md of every checkout and in the notes and scripts
+    """(cited, linked): the data paths cited in results/, AGENTS.md and the citations of the retired docs/
+    (src/casmi/core/cited.txt) of every checkout and in the notes and scripts
     under data/tmp, and those symlinks under data/ (outside cache/) and runs/ point to; each as `_kept_by` keeps it.
     One walk of data/."""
     cited: set[str] = set()
@@ -363,7 +364,7 @@ def _cited_and_linked(roots: list[Path]) -> tuple[set[str], set[str]]:
                 cited.update(p for p in data_paths(f.read_text(errors="ignore")) if _kept_by(p, own))
 
     for root in roots:
-        for f in [root / "AGENTS.md", *root.glob("docs/**/*.md")]:
+        for f in [root / "AGENTS.md", root / "src/casmi/core/cited.txt", *root.glob("results/*.md")]:
             cite(f, None)
     for alias in (DATA / "cache").glob("*/*"):
         with contextlib.suppress(OSError, RuntimeError):

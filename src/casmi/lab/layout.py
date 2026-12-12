@@ -4,7 +4,7 @@ files where they belong.
 `casmi` is five layers. A module imports only from its own layer and those below it; `models` and `pipeline` are
 peers and may import each other:
 
-    lab        the research harness: studies, experiment records and ideas, this layout
+    lab        the research harness: studies and this layout
     pipeline   models composed into a ranking and a submission: retrieval stages, rankers, fusion, serving engines
     models     the learned and physical models: forward, inverse, omni, e2s, writers and the rest
     nn         training machinery: transformer blocks, optimisers, CUDA graphs, batch buffers, checkpoints
@@ -58,7 +58,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "pipeline": ("analog_evidence", "analogs", "analogs_c2", "bench", "crossfit", "forest", "fusion", "gate", "poe",
                  "prior_shift", "rank", "ranker_artifact", "roster", "setrank_features", "setrank_nomination",
                  "stage1_unified", "stage2_v5", "submit", "v10_native", "v15_clean", "v8_unify", "xgbrank"),
-    "lab": ("ideas", "layout", "records", "studies"),
+    "lab": ("layout", "studies"),
 }
 RANK = {"core": 0, "nn": 1, "models": 2, "pipeline": 2, "lab": 3}
 LAYER_DOCS = {
@@ -66,7 +66,7 @@ LAYER_DOCS = {
     "nn": "Training machinery shared by the models: blocks, optimisers, CUDA graphs, batch buffers, checkpoints.",
     "models": "The learned and physical models of spectra and structures.",
     "pipeline": "Models composed into a ranking and a submission: retrieval stages, rankers, fusion, serving engines.",
-    "lab": "The research harness: studies, experiment records and ideas, the repository's layout.",
+    "lab": "The research harness: studies and the repository's layout.",
 }
 SRC_KEEP = frozenset({"__init__.py", "_moved.py", *LAYERS})
 OWNER = {name: layer for layer, names in LAYERS.items() for name in names}
@@ -762,7 +762,7 @@ def rewrite(root: Path = ROOT, paths: Iterable[str] | None = None) -> list[str]:
     return changed
 
 
-REPIN = ROOT / "docs/history/layout-repin.json"
+REPIN = ROOT / "src/casmi/lab/layout-repin.json"
 _SHA = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
 
 
@@ -791,7 +791,7 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
     former bytes (a script checking the code it runs, a release closure) would refuse it. Each pin of a former
     digest, in a file not frozen, becomes the current one, and a byte size beside it the current size. Re-pinning
     edits the pinning file, whose own pins then follow, to a fixed point. Records and frozen kernels keep the
-    digests of their day: the ledger (`docs/history/layout-repin.json`, path, former path, digests and sizes)
+    digests of their day: the ledger (`src/casmi/lab/layout-repin.json`, path, former path, digests and sizes)
     translates them, and each entry's diff from `base` is the layout's edits alone."""
     ledger = {e["path"]: e for e in json.loads(REPIN.read_text())} if REPIN.exists() else {}
     status = git("diff", "-M", "--name-status", "-z", base, cwd=root).split("\0")

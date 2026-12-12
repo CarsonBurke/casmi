@@ -13,8 +13,7 @@ A former name resolves through the longest moved prefix in `MOVED` (`casmi.inver
 is that group's `__init__.py`, so its name never changed.
 
 `canonical` gives a module's current name, the key under which receipts (`casmi.core.receipt`) and caches
-(`casmi.core.numba_cache`) compare modules. `former_paths` gives a file's earlier repository paths, which
-experiment records written before the move cite (`casmi.lab.records find`).
+(`casmi.core.numba_cache`) compare modules. `former_paths` gives a file's earlier repository paths.
 """
 
 from __future__ import annotations
@@ -69,7 +68,6 @@ MOVED: dict[str, str] = {
     "casmi.graph_records": "casmi.core.graph_records",
     "casmi.heavy_overlay": "casmi.core.heavy_overlay",
     "casmi.holdout": "casmi.core.holdout",
-    "casmi.ideas": "casmi.lab.ideas",
     "casmi.input_digest": "casmi.nn.input_digest",
     "casmi.inverse": "casmi.models.inverse",
     "casmi.ionize": "casmi.models.ionize",
@@ -95,7 +93,6 @@ MOVED: dict[str, str] = {
     "casmi.rank": "casmi.pipeline.rank",
     "casmi.ranker_artifact": "casmi.pipeline.ranker_artifact",
     "casmi.receipt": "casmi.core.receipt",
-    "casmi.records": "casmi.lab.records",
     "casmi.retrieval": "casmi.models.retrieval",
     "casmi.rival": "casmi.models.rival",
     "casmi.rival_v2": "casmi.models.rival_v2",
@@ -241,11 +238,11 @@ _LEDGER: dict[str, dict] | None = None
 def recorded(path: Path | str, digest: str) -> tuple[str, str]:
     """The repository path and sha256 a record from before the layout names the file at `path` by, given `digest`,
     its sha256 now: its former path, and its former digest when the layout's edits are all that changed it (the
-    ledger `docs/history/layout-repin.json`). A file edited since keeps its digest, which no old record matches."""
+    ledger `src/casmi/lab/layout-repin.json`). A file edited since keeps its digest, which no old record matches."""
     global _LEDGER
     root = Path(__file__).resolve().parents[2]
     if _LEDGER is None:
-        ledger = root / "docs/history/layout-repin.json"
+        ledger = root / "src/casmi/lab/layout-repin.json"
         _LEDGER = {e["path"]: e for e in json.loads(ledger.read_text())} if ledger.is_file() else {}
     try:
         rel = Path(path).resolve().relative_to(root).as_posix()
