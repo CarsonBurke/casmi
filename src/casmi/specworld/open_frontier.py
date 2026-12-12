@@ -158,6 +158,60 @@ def _row_ceiling(edges, u, v):
     return order if first == second else 3
 
 
+@njit(cache=True)
+def _shells(off, nbr, degree, depth, width):
+    n = len(degree)
+    out = np.zeros((depth, width, width), np.int64)
+    queue = np.empty(n, np.int64)
+    distance = np.empty(n, np.int64)
+    for start in range(n):
+        distance.fill(-1)
+        distance[start] = 0
+        queue[0] = start
+        head, tail = 0, 1
+        while head < tail:
+            u = queue[head]
+            head += 1
+            d = distance[u] + 1
+            for e in range(off[u], off[u + 1]):
+                v = nbr[e]
+                if distance[v] >= 0:
+                    continue
+                distance[v] = d
+                if v > start:
+                    i, j = degree[start], degree[v]
+                    out[d - 1, min(i, j), max(i, j)] += 1
+                if d < depth:
+                    queue[tail] = v
+                    tail += 1
+    return out
+
+
+def _histogram(edges, degree, depth, width):
+    off, nbr, _ = csr(len(degree), [(i, j) for i, j, _ in edges], [d for _, _, d in edges])
+    return _shells(off, nbr, np.asarray(degree, np.int64), depth, width)
+
+
+def distance_counts(drawing: Drawing, depth: int, *, width: int = 7) -> np.ndarray:
+    """Local graph supervision invariant to atom ordering.
+
+    Bin [d-1,a,b] counts unordered pairs at shortest path length d through
+    heavy-atom edges whose total occupied orders are a <= b. Disconnected
+    pairs and distances greater than depth are omitted.
+    """
+    if any(not isinstance(v, int) or v <= 0 for v in (depth, width)):
+        raise ValueError("expected positive depth and histogram width")
+    degree = [0] * len(drawing.atoms)
+    for i, j, d in drawing.edges:
+        if not 0 <= i < j < len(degree) or d not in (1, 2, 3):
+            raise ValueError("invalid edge")
+        degree[i] += d
+        degree[j] += d
+    if not degree or max(degree) >= width:
+        raise ValueError("occupied orders outside histogram")
+    return _histogram(drawing.edges, degree, depth, width)
+
+
 def decode(
     atoms,
     hydrogens: int,
@@ -167,6 +221,7 @@ def decode(
     valence_logits=None,
     hydrogen_logits=None,
     degree_pair_scores=None,
+    expected_distance_counts=None,
     quotient: bool = True,
     net_charges=(0,),
     local_charges=(0, -1, 1),
@@ -183,7 +238,9 @@ def decode(
 
     Scores sum categorical logits after subtracting row maxima. Optional
     symmetric nonpositive degree_pair_scores add one term per occupied edge,
-    indexed by the total occupied bond order at either endpoint. Quotient
+    indexed by the total occupied bond order at either endpoint. Optional
+    predicted distance_counts incur one unit of cost per absolute count error.
+    Supply only predictions from observable inputs at inference. Quotient
     prunes redundant prefixes only under complete slot exchangeability.
     Each drawing receives the score of its best ordering. Ties may be output
     in any order. remaining_upper bounds the score of every unexplored state
@@ -240,6 +297,19 @@ def decode(
             or not np.array_equal(relation, relation.T)
         ):
             raise ValueError("expected symmetric nonpositive occupied-degree scores")
+    counts = None
+    if expected_distance_counts is not None:
+        counts = np.asarray(expected_distance_counts, dtype=np.float64)
+        if (
+            counts.ndim != 3
+            or counts.shape[0] < 1
+            or counts.shape[1] != counts.shape[2]
+            or counts.shape[1] <= max(capacity)
+            or not np.isfinite(counts).all()
+            or (counts < 0).any()
+            or np.tril(counts, -1).any()
+        ):
+            raise ValueError("expected nonnegative upper triangular distance counts")
     allowed = tuple(
         tuple((q, v, charges[i, q + 2] + valence[i, v]) for q, v in opts) for i, opts in enumerate(possible)
     )
@@ -266,6 +336,10 @@ def decode(
     perm = np.argsort(scores[:, 0] - scores[:, 1:].max(1), kind="stable")
     ends = tuple(zip(i[perm].tolist(), j[perm].tolist(), strict=True))
     scores = scores[perm]
+    last_pair = [-1] * n
+    for k, (u, v) in enumerate(ends):
+        last_pair[u] = last_pair[v] = k
+    fewest, most = min(parts), max(parts)
     bound = _bounds(scores, budgets[-1])
     agenda = []
     serial = count()
@@ -311,6 +385,9 @@ def decode(
             topology_score = -neg_upper
             if relation is not None:
                 topology_score += sum(relation[state.degree[i], state.degree[j]] for i, j, _ in state.edges)
+            if counts is not None:
+                observed = _histogram(state.edges, state.degree, counts.shape[0], counts.shape[1])
+                topology_score -= np.abs(observed - counts).sum()
             if fixed:
                 hs = tuple(v - d for v, d in zip(capacity, state.degree, strict=True))
                 total = topology_score + fixed_site_score + sum(h_scores[i, k] for i, k in enumerate(hs))
@@ -335,11 +412,17 @@ def decode(
         max_d = min(3, state.left, capacity[u] - degrees[u], capacity[v] - degrees[v])
         if exchangeable and max_d:
             max_d = min(max_d, _row_ceiling(state.edges, u, v))
-        for d in range(max_d + 1):
+        # Favor a link over an absence only when the admissible score
+        # bounds tie. Prune isolated vertices as soon as their last option
+        # disappears under the connected-only contract.
+        isolated = most == 1 and (
+            (degrees[u] == 0 and last_pair[u] == k) or (degrees[v] == 0 and last_pair[v] == k)
+        )
+        for d in range(max_d, int(isolated) - 1, -1):
             rem = state.left - d
             tail = bound[k + 1, rem]
             count_after = state.components - int(d > 0 and ru != rv)
-            if count_after < min(parts) or count_after - rem > max(parts) or tail == -np.inf:
+            if count_after < fewest or count_after - rem > most or tail == -np.inf:
                 continue
             new_degree, roots, edges = degrees, state.roots, state.edges
             if d:

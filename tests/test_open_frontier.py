@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from casmi.specworld.bond_frontier import BondFrontierState
-from casmi.specworld.open_frontier import decode
+from casmi.specworld.open_frontier import Drawing, decode, distance_counts
 
 
 def _scores(n, edges, gap=10.0):
@@ -229,3 +229,65 @@ def test_quotient_does_not_merge_slot_specific_hydrogen_evidence():
 def test_positive_or_malformed_potential_cannot_invalidate_bounds(penalty):
     with pytest.raises(ValueError, match="nonpositive"):
         decode([6] * 4, 8, _scores(4, []), degree_pair_scores=penalty)
+
+
+def _tree(n, links):
+    edges = tuple((*sorted(pair), 1) for pair in links)
+    h = tuple(4 - sum(k in (i, j) for i, j, _ in edges) for k in range(n))
+    return Drawing((6,) * n, edges, (0,) * n, h, 0.0)
+
+
+def test_distance_supervision_distinguishes_an_adjacency_collision():
+    chain = [(i, i + 1) for i in range(6)]
+    left = _tree(8, chain + [(2, 7)])
+    right = _tree(8, chain + [(3, 7)])
+    assert left.key() != right.key()
+    np.testing.assert_array_equal(distance_counts(left, 1), distance_counts(right, 1))
+    assert not np.array_equal(distance_counts(left, 7), distance_counts(right, 7))
+    for graph in (left, right):
+        observed = distance_counts(graph, 7)
+        assert observed.sum() == 28
+        out = decode(
+            [6] * 8, 18, np.zeros((8, 8, 4)), local_charges=(0,), limit=32, expected_distance_counts=observed
+        )
+        assert out.remaining_upper == -np.inf and len(out.drawings) == 18
+        assert out.drawings[0].key() == graph.key()
+        assert out.drawings[0].score == 0 and out.drawings[1].score < 0
+
+
+def test_distance_target_and_its_ceiling_on_all_exhausted_ten_carbon_trees():
+    out = decode([6] * 10, 22, np.zeros((10, 10, 4)), local_charges=(0,), limit=100, max_nodes=100000)
+    assert out.remaining_upper == -np.inf and len(out.drawings) == 75
+    signatures = [set() for _ in range(4)]
+    for graph in out.drawings:
+        expected = distance_counts(graph, 9)
+        # Floyd-Warshall gives an independent check of every count and degree bin.
+        d = np.full((10, 10), 10)
+        np.fill_diagonal(d, 0)
+        for u, v, _ in graph.edges:
+            d[u, v] = d[v, u] = 1
+        for j in range(10):
+            d = np.minimum(d, d[:, j, None] + d[None, j, :])
+        actual = np.zeros_like(expected)
+        for i, j in combinations(range(10), 2):
+            a, b = sorted((4 - graph.hydrogen[i], 4 - graph.hydrogen[j]))
+            actual[d[i, j] - 1, a, b] += 1
+        np.testing.assert_array_equal(expected, actual)
+        for depth, group in zip((0, 1, 2, 9), signatures, strict=True):
+            group.add((tuple(sorted(graph.hydrogen)), actual[:depth].tobytes()))
+    assert list(map(len, signatures)) == [10, 49, 73, 75]
+
+
+def test_all_distances_still_lose_joint_information_in_rings():
+    prism = _tree(6, [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)])
+    biclique = _tree(6, list(product(range(3), range(3, 6))))
+    assert prism.key() != biclique.key()
+    count = distance_counts(prism, 5)
+    np.testing.assert_array_equal(count, distance_counts(biclique, 5))
+    np.testing.assert_array_equal(count[:, 3, 3], [9, 6, 0, 0, 0])
+
+
+def test_invalid_predicted_distance_counts_rejected():
+    for bad in (np.zeros((1, 4, 4)), np.ones((2, 7, 7)), np.zeros((0, 7, 7)), np.full((2, 7, 7), -1.0)):
+        with pytest.raises(ValueError, match="distance counts"):
+            decode([6] * 4, 10, _scores(4, []), expected_distance_counts=bad)

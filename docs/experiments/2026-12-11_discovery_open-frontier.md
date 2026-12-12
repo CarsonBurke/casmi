@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: open-frontier
-status: running
-result: unknown
+status: completed
+result: 22 synthetic checks. New search resolves a strict pair-mode failure and joint charge example. On 75 C10 trees exact degree, adjacent-degree, distance-two and full-distance histograms distinguish 10, 49, 73 and 75 classes.
 topics: generation, writer, architecture, toy, training-recipe
 code: src/casmi/specworld/open_frontier.py, tests/test_open_frontier.py
 ---
@@ -31,3 +31,49 @@ Clarify the planned checks above. Test permutation and upper bounds. There is no
 
 Add a separately supplied nonpositive interaction between the total occupied bond orders at the two ends of each edge. A penalty on terminal-to-secondary adjacency versus one on secondary-to-secondary adjacency should swap the winner between these two trees when high branches are disfavored. This is a deliberately constructed observation. It tests whether retained relation information can change the answer. Also prune atom permutations only for fully exchangeable score tables. Predict identical distinct C6 results and a greater than 4× reduction in search expansions at equal flat scores. Reject any pruning under asymmetric score rows. Same CPU fixture budget. Check an interleaved expansion count profile of C6–C10 trees where tractable, synthetic CPUjob 2 threads, 3G, 45s cap. Forecast 3–12 CPU-s, .5 GiB resident against ~1 CPU-s and .15 GiB imports. Bound expansion counts at 100,000 per inventory. No accelerator or physical data.
 
+### 2026-12-11 · Search profile and remaining information ceiling
+
+37853 passed 18/18 in .76 s. Both joint witnesses switch the preferred C6 winner. 37854 (1.298 CPU-s, .263 GiB process RSS) compared flat scores with local charge fixed to neutral, limit 1,024 and 100,000 search nodes. The original tie order spent entire visits on already isolated vertices. Add an early rejection when an unconnected atom loses its last possible edge and prefer positive decisions when upper bounds are exactly tied. Neither can remove a feasible connected graph. Remeasure the same test and expansion profile with the same bounds.
+
+| Carbon atoms | Labelled expansions | Labelled distinct | Symmetry-pruned expansions | Symmetry-pruned distinct |
+|---|---:|---:|---:|---:|
+| 6 | 6788 | 5 | 334 | 5 |
+| 7 | 92695 | 9 | 1088 | 9 |
+| 8 | 100000 | 12 | 3571 | 18 |
+| 9 | 100000 | 0 | 11800 | 35 |
+| 10 | 100000 | 0 | 39205 | 75 |
+
+Count equivalence classes under exact degree histograms, adjacent degree pairs, and additional pairs at graph distance two on each exhausted synthetic tree set. Under a uniform prior over distinct trees, K different exact signatures on N graphs give an oracle top-one ceiling K/N if these signatures are everything observed. Predict C6 resolves under adjacent pairs but C10 still has multiple collisions, e.g. moving a methyl branch from site three to four on a seven-carbon backbone. Include a full distance histogram comparison. This is a loss of information under the named observation, with no assumed relationship to a physical spectrum.
+### 2026-12-11 · Extend the measured relation before the final tests
+
+37860 passed 18/18 in .75 s. 37861 used 1.878 CPU-s, .264 GiB process RSS. Positive-first tie order and rejecting isolated vertices improved the unpruned C10 result from 0 to 38, and the exact symmetry search exhausted all 75 in 25,122 expansions. Under a uniform prior over these 75 trees the top-one oracle ceilings were 10/75 using only occupied degrees, 49/75 adding degrees of directly linked pairs, 73/75 including distance two, and 75/75 with the full joint histogram over distances and endpoint degrees.
+
+Add an explicit permutation-invariant learning target from the drawing and allow predicted counts as an input to static search. Use the negative L1 error on counts, preserving the search bound. This is an uncalibrated shape constraint. Predict oracle histograms will distinguish 3- and 4-methylheptane even though adjacency histograms coincide. The all-distance histogram cannot encode every graph. A triangular prism and a complete bipartite three-by-three graph both have nine adjacent and six distance-two pairs, every atom degree three, despite different triangle counts. These are synthetic graph cases, independent of physical feasibility. Same CPU-only bounds.
+### 2026-12-11 · Final evidence
+
+[Decoder](../../src/casmi/specworld/open_frontier.py) and [fixtures](../../tests/test_open_frontier.py). 37865 passed 22/22 in 1.07 s pytest, .12 GB peak anonymous and .13 GB resident. CPU arrays only. No new corpus read, molecular rendering, held grade, model fit or active policy change. Reproduce with `scripts/host/cpujob --mem 3G --threads 2 --name v35-open-frontier --time-limit 60s -- env CUDA_VISIBLE_DEVICES='' .venv/bin/python -m pytest -q tests/test_open_frontier.py`.
+
+- **Hard exclusions.** The earlier neutral initialization fails C4H12N, although the same lower-level state accepts a +1 target. Given symmetric synthetic scores the new search resolves a central N+ and four methyl groups when allowed total charge −1, 0 or +1. Two disconnected methane components require allowing two components. For neutral CH3NO2 the first weak preference for neutral N commits the old frontier to valence three and excludes the remaining true link. Deferred atom-state scoring resolves the charge-separated drawing N+ O−. Charge-state and component coverage say little about the observed masked population, whose [V5 grammar audit](2026-12-11_discovery_writer-grammar.md) found no net-charged answers.
+- **Greedy loss.** The existing first greedy action chooses a C–C bond on the seven-atom C4H11NOS case, although the highest-probability class is correct on every pair. The whole-graph search recovers all six target links with shifted score zero and a strictly negative remaining upper bound. This is a first-step test. Subsequent core rewriting could recover, and sampling has alternative trajectories.
+- **Search correctness.** On a four-carbon fixture, independent enumeration over 4,096 possible order patterns and 24 atom permutations matched all five C4H8 scores and their order. Truncation kept the same ranked prefix and bounded each unreturned score. A synthetic 98-carbon chain is admitted when given its 98-slot scores. The old decoder's learned 96-slot embedding still cannot furnish those larger tables without model changes.
+- **Readout.** Two methylpentanes have the same unlabelled atom statistics and each pair has single-bond probability 1/3 under 720 uniform atom permutations. Different penalties on neighboring degrees identify either winner. Likewise 3- and 4-methylheptane have identical adjacency histograms. Supplying each exact distance histogram switches the winner between them. All C10 counts agree with an independent shortest-path implementation. Entire distance histograms still alias the triangular prism and complete bipartite three-by-three graphs. These cases concern graph identity, without claims of physical realizability.
+
+The revised 37861 profile below used this module's flat neutral CₙH₂ₙ₊₂ search with `local_charges=(0,), limit=1024, max_nodes=100000`, first `quotient=False`, then `True`. The latter exhausts every column's trees. The times are single illustrative CPU observations excluding imports. The signature counts imply a top-one bound K/N for K exact signatures of N equiprobable distinct trees observed through those signatures alone. They are not estimates of what can be inferred from a spectrum.
+
+| C | Unpruned expansions / distinct | Pruned expansions / distinct | Pruned ms | Degrees | + adjacency | Through 2 | Full distances |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 6 | 5,384 / 5 | 238 / 5 | .89 | 4 | 5 | 5 | 5 |
+| 7 | 70,989 / 9 | 748 / 9 | 2.28 | 5 | 9 | 9 | 9 |
+| 8 | 100,000 / 18 | 2,386 / 18 | 6.88 | 7 | 16 | 18 | 18 |
+| 9 | 100,000 / 34 | 7,707 / 35 | 22.00 | 8 | 28 | 35 | 35 |
+| 10 | 100,000 / 38 | 25,122 / 75 | 70.49 | 10 | 49 | 73 | 75 |
+
+### Interpretation and integration boundary
+
+`decode` takes a heavy inventory, total H, symmetric bond logits including absent links and optional atom, degree-pair and distance terms. The graph starts empty. The recurrence keeps every possible total bond budget allowed by certified atom states. At a partial assignment, the best unconstrained suffix with the remaining budget bounds the score. Atom scores have their row maxima subtracted and all relation corrections are nonpositive, so an unexamined contribution cannot raise that bound. At a completed topology, an exact suffix program branches over charge, H and valence assignments compatible with that drawing. Retain the highest scoring atom ordering per certificate. The output is a ranked list of maximum scores. It does not sum probabilities over orderings.
+
+The symmetry reduction is exact only for completely exchangeable slots. In row-major order, swapping consecutive vertices with identical earlier histories cannot change the objective. The lexicographically largest representative must assign the larger current order first. Any asymmetric atom, H or pair evidence disables this pruning. The dominant remaining computational ceiling is exponential search when those tables are nearly tied yet asymmetric. At 100,000 expansions even ten atoms gave just 38/75 under the unpruned tie order. The suffix table consumes O(number of heavy pairs × maximum total bond units), independent of the graph agenda. A node limit does not bound atom-state table size. Real-scale scoring needs a separate memory profile and a better joint upper bound before training or deployment.
+
+A direct training target is the upper-triangular `distance_counts` tensor indexed by distance minus one and the two occupied bond-order sums. Predict these counts from the observed acquisition and inventory only. At inference the optional L1 term must use predictions. Exact graph counts in the tests are oracle demonstrations of distinguishability. The implied ≈97% (73/75) top-one ceiling through distance two is confined to the uniform ten-carbon tree experiment. A learned likelihood needs measurement uncertainty and a check for double counting with bond logits. The triangle collision motivates retaining true joint relations for cyclic structures. Existing fixed-score tests cannot establish that the physical input contains this signal.
+
+No score improvements on V5 or v13 are implied. The prior [paired draw audit](2026-12-11_discovery_draw-survival.md) still bounds the union on the particular available trajectories at 210/238 eligible and 206/238 issued, including three eligible and one issued among 13 historical misses. A reordering of those same trajectories alone can recover at most four further masked keys. Blank graph search requires a compatible inventory, representable charges and valences, and score tables. It cannot restore a missing formula. The implementation handles certified integer-order labelled drawings. It provides no stereochemical, tautomer, metric-key, sanitization or leaderboard guarantee.
