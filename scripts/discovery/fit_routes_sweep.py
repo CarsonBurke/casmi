@@ -13,7 +13,7 @@ from torch.nn import functional as F
 
 from casmi.compile_cache import grant
 from casmi.inverse import refit
-from scripts.discovery import fit_routes, fit_routes_extend, observed_early, rel_issue_oof
+from scripts.discovery import fit_prior, fit_routes, fit_routes_extend, observed_early, rel_issue_oof
 from scripts.discovery import fit_routes_stream as feed
 from scripts.discovery import observed_search_crossfit_values as products
 from scripts.discovery import refit_model_data as data
@@ -38,6 +38,7 @@ def _combine(
     MARGIN,
     ADJUST,
     SCORE,
+    TRANSFER,
     N,
     K: tl.constexpr,
     R: tl.constexpr,
@@ -50,23 +51,36 @@ def _combine(
     stop = tl.load(JOBS + i + 3)
     owner = tl.load(ROWS + u)
     fold = tl.load(FOLD + owner).to(tl.int32)
-    coeff = tl.load(SLOPE + owner).to(tl.float64)
+    coeff = tl.load(SLOPE + 2 * owner).to(tl.float64)
+    alt_coeff = tl.load(SLOPE + 2 * owner + 1).to(tl.float64)
     shift = tl.load(MARGIN + route)
     adjustment = tl.load(ADJUST + route).to(tl.float64)
     pos = start + tl.arange(0, R)
     valid = pos < stop
     lo = tl.load(OFF + pos, valid, 0)
     hi = tl.load(OFF + pos + 1, valid, 0)
-    idx = lo[:, None] + tl.arange(0, C)[None, :]
-    live = idx < hi[:, None]
-    code = tl.load(ROOTS + idx, live, 0).to(tl.int32)
-    terms = tl.load(LUT + owner.to(tl.int64) * 16384 + code, live, 0.0)
-    graph = tl.sum(terms.to(tl.float64), axis=1).to(tl.float32)
+    # The matched arm costs one extra reduction. Both FP32 responses
+    # share the same random 64-bit read and owner-specific memory cell.
+    graph_sum = tl.full((R,), 0.0, tl.float64)
+    alt_sum = tl.full((R,), 0.0, tl.float64)
+    for k in range(0, tl.max(hi - lo, 0), C):
+        idx = lo[:, None] + k + tl.arange(0, C)[None, :]
+        live = idx < hi[:, None]
+        code = tl.load(ROOTS + idx, live, 0).to(tl.int32)
+        pair = tl.load(LUT + owner.to(tl.int64) * 16384 + code, live, 0)
+        terms = pair.to(tl.uint32).to(tl.float32, bitcast=True)
+        alternate = (pair >> 32).to(tl.uint32).to(tl.float32, bitcast=True)
+        graph_sum += tl.sum(terms.to(tl.float64), axis=1)
+        alt_sum += tl.sum(alternate.to(tl.float64), axis=1)
+    graph = graph_sum.to(tl.float32)
+    alt_graph = alt_sum.to(tl.float32)
     value = tl.load(NATIVE + u * N + pos, valid, 0.0)
     public = tl.load(PUB + fold * N + pos, valid, 0.0)
     energy = value.to(tl.float64) * coeff + shift
     energy = energy + public.to(tl.float64) + graph.to(tl.float64) + adjustment
     tl.store(SCORE + u * (N + K) + K + pos, energy, valid)
+    control = value.to(tl.float64) * alt_coeff + shift + alt_graph.to(tl.float64) + adjustment
+    tl.store(TRANSFER + u * N + pos, control, valid)
 
 
 def upload(x):
@@ -125,13 +139,45 @@ class Priors:
     adjustment: torch.Tensor
 
 
+def dual(bank, rows, *, verify):
+    """One ion-memory projection, two donor-only linear forms on exactly the same codes."""
+    out = torch.empty((len(rows), observed_early.VOCAB, 2), dtype=torch.float32, device="cuda")
+    arms = ("joint", "transfer")
+    for k in range(1, 5):
+        selected = np.flatnonzero(bank.folds[rows] == k)
+        memory, active, params = bank.models[k]
+        slopes = [fit_prior._slopes(params[arm]["coeff"]) for arm in arms]
+        destination = upload(selected)
+        for start in range(0, len(selected), 1024):
+            take = selected[start : start + 1024]
+            chunk = upload(bank.ions[rows[take]])
+            cells = fit_prior.model.ion_cells(chunk, chunk[..., 0] > 0).index_select(1, active)
+            for j in range(0, len(cells), 256):
+                context = observed_early.core._table(memory, cells[j : j + 256])
+                ids = destination[start + j : start + j + len(context)]
+                out[ids] = torch.stack([(context * w).sum(-1) for w in slopes], -1)
+    if verify:
+        # Compare identical GEMM extents. A truncated last block can change
+        # cuBLAS's BF16 reduction even when the adjacent owners are disjoint.
+        sample = np.concatenate([np.flatnonzero(bank.folds[rows] == k)[:256] for k in range(1, 5)])
+        for i, arm in enumerate(arms):
+            ref = fit_prior.scalar_tables(bank, rows[sample], arm=arm, tensor=True)
+            require(torch.equal(ref, out[upload(sample), :, i]), "fused memory basis mismatch")
+            tail = fit_prior.scalar_tables(bank, rows[:1024], arm=arm, tensor=True)
+            discrepancy = (tail - out[:1024, :, i]).abs()
+            print("partial cuBLAS", arm, discrepancy.max().item(), int((discrepancy > 0).sum()), flush=True)
+    return out
+
+
 class Prefix:
     def __init__(self, n):
         self.score = torch.full((n, KEEP), -torch.inf, dtype=torch.float64, device="cuda")
         self.address = torch.full((n, KEEP), -1, dtype=torch.int32, device="cuda")
         self.native = torch.zeros((n, KEEP), device="cuda")
+        self.transfer = torch.full((n, KEEP), -torch.inf, device="cuda")
+        self.flags = torch.zeros((n, KEEP), dtype=torch.uint8, device="cuda")
 
-    def update(self, frame, owners, e, raw):
+    def update(self, frame, owners, e, raw, control, flags):
         # Earlier blocks have smaller physical ids. Preserving order on ties
         # is therefore equivalent to sorting the full list in physical order.
         e[:, :KEEP] = self.score[owners]
@@ -144,13 +190,37 @@ class Prefix:
         ids = torch.where(
             new, order.int() - KEEP + frame.block * feed.TILE, self.address[owners].gather(1, saved)
         )
-        value = torch.where(
-            new, raw.gather(1, (order - KEEP).clamp_min(0)), self.native[owners].gather(1, saved)
-        )
+        loc = (order - KEEP).clamp_min(0)
+        value = torch.where(new, raw.gather(1, loc), self.native[owners].gather(1, saved))
+        transfer = torch.where(new, control.gather(1, loc), self.transfer[owners].gather(1, saved))
+        members = torch.where(new, flags.byte()[loc], self.flags[owners].gather(1, saved))
         valid = torch.isfinite(z)
         self.score[owners] = z
         self.address[owners] = torch.where(valid, ids, -1)
         self.native[owners] = torch.where(valid, value, 0.0)
+        self.transfer[owners] = torch.where(valid, transfer, -torch.inf)
+        self.flags[owners] = torch.where(valid, members, 0)
+
+    def outside(self, rows, ions, coeff):
+        """Only complete retained supports may enter the transported miss model."""
+        joint = self.score[:, :DEPTH].float()
+        alt = self.transfer[:, :DEPTH]
+        live = self.address[:, :DEPTH] >= 0
+        require(
+            live.any(1).all().item()
+            and torch.equal(live, torch.isfinite(joint))
+            and torch.equal(live, torch.isfinite(alt)),
+            "invalid conditional support",
+        )
+        result = joint.new_empty((len(rows), 2))
+        for start in range(0, len(rows), 2048):
+            s = slice(start, start + 2048)
+            observed = upload(ions[rows[s]])
+            for i, z in enumerate((joint[s], alt[s])):
+                x = fit_prior.model.null_features(z, live[s], self.native[s, :DEPTH], observed)
+                result[s, i] = z.logsumexp(1) + (x * upload(coeff[i][s])).sum(1)
+        require(result.isfinite().all().item(), "invalid outside energy")
+        return result
 
 
 def projection(query, models, shifts, packed, split, *, verify=False):
@@ -168,7 +238,7 @@ def projection(query, models, shifts, packed, split, *, verify=False):
     return native
 
 
-def compare(frame, bias, native, score):
+def compare(frame, bias, native, score, transfer):
     """Independent float64 NumPy composition over sampled real sparse spans."""
     probe = frame.jobs[np.linspace(0, len(frame.jobs) - 1, min(1024, len(frame.jobs)), dtype=int)]
     u, branch, j, end = probe.T
@@ -184,12 +254,13 @@ def compare(frame, bias, native, score):
     on = pos < frame.ptr[ix + 1, None]
     local = np.where(on, frame.codes[np.where(on, pos, 0)], 0)
     response = bias.lut[upload(owner[:, None]), upload(local.astype(np.int32))].cpu().numpy()
-    graph = np.where(on, response, 0).sum(1, dtype=np.float64).astype(np.float32)
+    graph = np.where(on[..., None], response, 0).sum(1, dtype=np.float64).astype(np.float32)
     offset = frame.public[fold, ix]
-    expected = (
-        native[upload(u), upload(ix)].cpu().numpy().astype(np.float64) * w + before + offset + graph + adj
-    )
+    value = native[upload(u), upload(ix)].cpu().numpy().astype(np.float64)
+    expected = value * w[:, 0] + before + offset + graph[:, 0] + adj
     actual = score[upload(u), upload(ix + KEEP)].cpu().numpy()
+    control = (value * w[:, 1] + before + graph[:, 1] + adj).astype(np.float32)
+    require(np.array_equal(transfer[upload(u), upload(ix)].cpu().numpy(), control), "control mismatch")
     error = float(abs(actual - expected).max())
     require(error <= 3e-6, "sparse graph price mismatch")
     return error
@@ -222,31 +293,33 @@ def sweep(models, q, bias, catalogue, indices, tiles, routes, windows, *, verify
         if verify:
             clock[2].record()
         score = torch.full((u, n + KEEP), -torch.inf, dtype=torch.float64, device="cuda")
+        control = torch.empty_like(native)
         _combine[(len(chunks),)](
             chunks,
             owners,
             bias.slope,
             bias.fold,
             codes,
-            bias.lut,
+            bias.lut.view(torch.int64),
             off,
             public,
             native,
             bias.margin,
             bias.adjustment,
             score,
+            control,
             n,
             KEEP,
             feed.CHUNK,
-            256,
+            64,
             num_warps=4,
             enable_fp_fusion=False,
         )
         if verify:
             clock[3].record()
             if validate:
-                measured.append(compare(frame, bias, native, score))
-        winners.update(frame, owners, score, native)
+                measured.append(compare(frame, bias, native, score, control))
+        winners.update(frame, owners, score, native, control, public[4])
         if verify:
             clock[4].record()
             if not validate:
@@ -282,6 +355,10 @@ def now():
 
 @torch.inference_mode()
 def run(structure, teacher, prior, head, products_pin, *, profile):
+    if not profile:
+        from scripts.discovery import fit_prior_honest, fit_structure
+
+        require(structure is fit_structure and prior is fit_prior_honest, "profile-only calibration")
     torch.set_float32_matmul_precision("highest")
     start = now()
     tiles = feed.layout.load(feed.LAYOUT)
@@ -304,8 +381,13 @@ def run(structure, teacher, prior, head, products_pin, *, profile):
         np.array_equal(bank.owners, owners) and np.array_equal(routes, (bank.folds > 2).astype(np.uint8)),
         "mixed calibration or search exclusion",
     )
-    table = prior.scalar_tables(bank, rows, tensor=True)
-    coeff = bank.coefficients(rows, "joint")
+    if not profile:
+        require(bank.oof == teacher, "different donor fits")
+    table = dual(bank, rows, verify=profile)
+    arms = ("joint", "transfer")
+    coeff = np.stack([bank.coefficients(rows, a)[:, 0] for a in arms], axis=1)
+    null = [bank.outside(rows, a) for a in arms]
+    ions = bank.ions
     terms = np.stack(
         [
             observed_early.public_table(bank.coefficients(np.flatnonzero(bank.folds == k)[:1])[0, -12:])
@@ -316,7 +398,7 @@ def run(structure, teacher, prior, head, products_pin, *, profile):
     del bank
     bias = Priors(
         table,
-        upload(coeff[:, 0]),
+        upload(coeff),
         fold,
         upload(tiles["margin"]),
         upload(product_array(tiles, products_pin, profile)),
@@ -325,6 +407,9 @@ def run(structure, teacher, prior, head, products_pin, *, profile):
     prices = now()
     print("context", prices - projected, flush=True)
     selected, info = sweep(models, q, bias, catalogue, indices, tiles, routes, windows, verify=profile)
+    del q, models, bias, table
+    if not profile:
+        selected.miss = selected.outside(rows, ions, null)
     end = now()
     info.update(
         inputs_s=projected - start,

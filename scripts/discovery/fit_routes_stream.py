@@ -53,7 +53,7 @@ def restore(begin, ids, ptr, src, public, off, codes, prices):
             codes[p] = src[k]
             p += 1
         off[begin + j + 1] = p
-        for k in range(4):
+        for k in range(len(public)):
             prices[k, begin + j] = public[k, i]
 
 
@@ -69,7 +69,8 @@ class Catalogue:
     def _load(self, i):
         n = min(graph.stream.TILE, graph.stream.N - i * graph.stream.TILE)
         offsets, codes, public = graph.read(self.files[i], n)
-        prices = np.stack([observed_early.public_prices(public, x) for x in self.tables])
+        # A fifth read-only column carries the six public membership bits.
+        prices = np.stack([*[observed_early.public_prices(public, x) for x in self.tables], public[:, 6]])
         return offsets, codes, prices
 
     def gather(self, physical):
@@ -77,7 +78,7 @@ class Catalogue:
         out = np.empty(n + 1, np.int32)
         out[0] = 0
         codes = np.empty(n * 192, np.int16)
-        prices = np.empty((4, n), np.float32)
+        prices = np.empty((5, n), np.float32)
         tile = graph.stream.TILE
         at = 0
         while at < n:

@@ -92,7 +92,7 @@ def verify(bank, lex, donor, positives, draws):
         positives=int(hits.sum()),
         unique=int(size.sum()),
         comparisons=int(EPOCHS * (count @ k)),
-        weight_changed=int((pop > K).sum()),
+        importance_groups=int((pop > K).sum()),
     )
 
 
@@ -111,11 +111,18 @@ def audit(pin):
     lex = np.unique(bank.formula, axis=0, return_index=True)[1]
     _, route, _ = fit_prior_exposure.assignments(bank, lex)
     slots = rel_bank.answers(bank)
+    proof = fit_structure_bank.receipt(pin)
     report = []
     for i in (0, 1):
         donor = np.flatnonzero(route != i)
         draws = fit_structure_bank.read(i, pin)
         info = verify(bank, lex, donor, slots[donor], draws)
+        signed = proof["draws"][i]
+        require(
+            signed["donor_slots"] == hashlib.sha256(slots[donor]).hexdigest()
+            and signed["drawn"] == info["comparisons"],
+            "wrong signed direct witness or comparison count",
+        )
         times = contact(draws, slots)
         require(not times[donor].any(), "sampled a direct positive")
         n = np.bincount(bank.group[donor], minlength=len(lex))[bank.group]

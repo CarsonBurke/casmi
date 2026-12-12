@@ -124,3 +124,121 @@ def test_only_unchanged_owner_structure_and_assignment_are_reusable():
     bad.values[1, 0, 0] += 1
     with pytest.raises(ValueError, match="source peaks"):
         projection.assign(raw, bad, np.arange(3, dtype=np.int32), 1, 4)
+
+
+@pytest.mark.slow(
+    reason="Signed projection, issuance and model-stage preflight with immutable synthetic data"
+)
+def test_issued_k1_and_aux_roundtrip(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    import scripts.discovery as discovery
+    from scripts.discovery import fit_routes_bridge as release
+    from scripts.discovery import fit_routes_bridge_issue as issue
+    from scripts.discovery import refit_model_data as data
+
+    raw = physical()
+    off, hits = bridge.incidence(raw.index, raw.values, raw)
+    owners = np.arange(len(raw.index), dtype=np.uint32)
+    base = replace(
+        raw,
+        sites=np.zeros((3, 48, 8), np.uint8),
+        mask=np.array([[2, 0], [2, 0]], np.uint64),
+        hit_off=off,
+        hits=hits,
+        owners=owners,
+    )
+    base.sites[1:, 0, 0] = 4
+    code = "f" * 64
+    sid = np.array([-1, 14, 21], np.int32)
+    menu = SimpleNamespace(
+        sid=sid[raw.index],
+        sha256=code,
+        valid=raw.index > 0,
+        native=np.zeros_like(raw.index, dtype=np.float32),
+        scores=np.zeros_like(raw.index, dtype=np.float64),
+        groups=np.zeros_like(raw.index),
+        role="fit",
+        owners=owners,
+    )
+    monkeypatch.setattr(discovery, "fit_routes_menu", SimpleNamespace(load=lambda pin: menu), raising=False)
+    monkeypatch.setattr(release, "N", len(raw.index))
+    monkeypatch.setattr(release, "K", raw.index.shape[1])
+    monkeypatch.setattr(release, "ISSUE", tmp_path)
+    monkeypatch.setattr(issue, "binding", lambda pin: dict(menu=pin, ions=release.rel_ions.FIT))
+    monkeypatch.setattr(
+        release.rel_ions,
+        "load_fit",
+        lambda: SimpleNamespace(owners=owners, values=raw.values, sha256=release.rel_ions.FIT),
+    )
+
+    def pieces(ids, cache):
+        np.testing.assert_array_equal(ids, [21])
+        inv = issue._range(base, 2, 3)
+        fake = (
+            np.array([0, 1], np.int32),
+            np.zeros((1, 24), np.uint8),
+            np.zeros(1, np.uint8),
+            np.zeros((1, 2), np.int32),
+        )
+        yield slice(0, 1), inv, base.sites[2:], fake, np.empty((0, 5), np.int32)
+
+    monkeypatch.setattr(geometry, "portions", pieces)
+    existing = geometry.addresses(base.sid, sid)
+    stats = {}
+    sid.tofile(tmp_path / "sid")
+    raw.index.tofile(tmp_path / "physical")
+    size = issue.draw(tmp_path, base, sid, existing, None, stats)
+    table = issue.raw_table(tmp_path, size, base, sid, raw.index, menu)
+    extra, values = issue.project(tmp_path, table, base, existing, stats)
+    size.update(extra)
+    files = issue.finalize(tmp_path, size, stats)
+    path = tmp_path / "receipt.json"
+    path.write_text(
+        json.dumps(
+            dict(
+                binding=issue.binding(code),
+                files=files,
+                size=size,
+                sid=files["sid"],
+                index=files["index"],
+                values=values,
+            )
+        )
+    )
+    path.chmod(0o444)
+    pin = data.digest(path)
+    stage = {}
+    seen = {}
+
+    class Buffer:
+        def __init__(self):
+            self.data = bytearray()
+
+        def write(self, start, block):
+            assert start == len(self.data)
+            self.data.extend(block.tobytes())
+
+    restored = release.load(
+        pin,
+        stage=lambda col: Buffer() if col.key == ("bridge", "cuts") else None,
+        workers=1,
+        staged=stage,
+        menu_out=seen,
+    )
+    assert seen["menu"] is menu
+    assert hashlib.sha256(stage["bridge", "cuts"].data).hexdigest() == files["cuts"]
+    expected = channel.condition(raw)
+    for key in ("index", "owner", "position", "hits", "values", "isotope", "hit_off"):
+        np.testing.assert_array_equal(getattr(restored, key), getattr(expected, key))
+    np.testing.assert_array_equal(release.novel(pin, restored).sid, [21])
+    assert release.reused(pin, restored)[restored.position == 3][0] == 3
+    with pytest.raises(ValueError, match="receipt"):
+        release.load("c" * 64)
+    changed = tmp_path / "cuts"
+    changed.chmod(0o644)
+    changed.write_bytes(bytes(changed.stat().st_size))
+    changed.chmod(0o444)
+    with pytest.raises(ValueError, match="changed physical payload"):
+        release.load(pin)
