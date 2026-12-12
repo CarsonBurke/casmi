@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: portfolio-response
-status: running
-result: unknown
+status: completed
+result: "41876 all 19 releases match at ESS 271 of 845, raw leave-lineage RMSE .07099. Six legacy systems Δ−.029 to −.009. Answer oracle +.08363 [.05075,.12562] under .05 TV."
 topics: dev-panels, eval-protocol, decision-layer-2q
 code: scripts/discovery/portfolio_response.py
 scratch: data/tmp/discovery_portfolio_ceiling_20261212/
@@ -20,3 +20,9 @@ Use the 845 aligned exposed targets, 85/15 weights and six fixed SU34–37 late 
 Determine exact minimum and maximum gains at total variation distance ≤.05 from each full projection while preserving all included moments, for all SU challengers and a per-answer portfolio oracle. Optimize difference of complete scores. Separately stress adding the v7 head .440 and reach .78944. Report baseline-relative ESS, weight concentration and masked share. If exact moments are infeasible, publish minimum L-infinity error and repeat with only the known complete W1, c2, rel510, v7, v8, v13, v15.9 and scalar. No fallback with targeted release omissions. Prediction full projection feasible but ESS <350, blocked RMSE >.025, missed reversal, no single robustly positive challenger and at least one owner oracle projection <+.121. Recovered directions would justify investigating release-scale challengers. Identification of archive mixtures gives no evidence that actual hidden owners follow the mixture or the registration's implicit equivalence between public and proxy designs.
 
 Implementation uses the exponential-family dual on at most 21 moments over 845 owners and sparse LPs with 1,690 columns. CPU 2 threads 1G, profile exact fixture plus historical projection .0006 CPU-h and .30 GiB RSS .16 anon, then full .003 CPU-h .38 GiB .22 anon, 0 GPU-s. Minimum one read of projected columns, small Hessian factorizations, ~30 sparse LPs with shared structure, estimated .6 CPU-s import plus .025–.10s each. Limits 10s and 23s. No changes to signed inputs, no protected roles, submissions or training.
+
+### 2026-12-12 · Aggregate response stress
+
+[41875 profile](../../data/tmp/discovery_portfolio_ceiling_20261212/response_profile.json) .624 CPU-s .295 GiB RSS/.134 anon. [41876 full](../../data/tmp/discovery_portfolio_ceiling_20261212/response.json) c695b575, 2.266 CPU-s .298 GiB RSS/.135 anon. All included 19 historical score columns complete on 845. Numerical residuals below 1e−7. ESS 271.31 (85/15 baseline 778.32), KL .668, total variation .479, max single weight .01463, masked weight .22307. Raw leave-lineage RMSE .07099, held writer predicts .66672 for v15.9 vs .56069 for v13. Even holding out only v15.9 predicts .64223 vs .495. Held scalar .35890 vs .335. With the oracle mass window, ESS 285.32, RMSE .07194 and held v15.9 .63192. An exact common distribution exists, but its predictive check fails.
+
+Raw v13 anchored. Projected gains of all six legacy systems range −.02871 to −.00929, favorable .05 TV value at most +.03228 holding all 19 moments fixed. Privileged owner selection gain +.08363 [.05075,.12562]. With v7 head and reach also fixed, ESS 230.43, oracle +.09547 [.06194,.13735]. Changing to the oracle mass window gives +.08557 [.05237,.12777] and +.09636 [.06234,.13855] respectively. Ranges are exact LP sensitivities conditional on this owner support and moments, without statistical confidence interpretation. The +.121 target is near the favorable extreme of **perfect selection**. This contradicts treating the high W1 rank-only extrapolation in 41855 as evidence that ordinary system routing could reach it. The results leave room for new proposals or scoring signals independent of the pre-existing systems. Using the .495 response despite the model-provenance differences in 41855 is itself a stress.

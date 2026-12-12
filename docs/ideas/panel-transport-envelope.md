@@ -25,3 +25,7 @@ Failure locus: comparison
 [Portfolio response](../experiments/2026-12-12_discovery_portfolio-response.md) holds complete release moments fixed while allowing redistribution among historical owners. Test whether shared variation identifies subsequent challengers even after matching publicly rewarded and penalized interventions.
 
 Failure locus: pending
+
+[41876](../experiments/2026-12-12_discovery_portfolio-response.md) exactly reproduced 19 scores with shared owner weights while misleading about the v15.9 reversal when held, .642 predicted versus .495. All later fixed SU34–37 replacement gains lost sign identification under .05 further TV movement. A release with independent evidence should survive this sensitivity and still needs direct evaluation.
+
+Failure locus: comparison
