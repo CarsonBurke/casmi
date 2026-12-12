@@ -140,7 +140,7 @@ def _compare(lib, scans, exclude, refs, templates):
         print(len(ids), _digest(hits), Counter(row["route"] for item in hits for row in item), flush=True)
 
 
-def _guided(root, lib, bags, exclude, refs):
+def _masked_stores(root):
     data = root / "data"
     inputs = data / "tmp/v33_training_slates_20261211/inputs"
     dataset = data / "tmp/v33_joint_stage_20261211/dataset"
@@ -165,6 +165,11 @@ def _guided(root, lib, bags, exclude, refs):
         exclude_prior_rows=masks["curated_prior_rows"],
         exclude_missing_rows=masks["curated_missing_rows"],
     )
+    return store, curated
+
+
+def _guided(root, lib, bags, exclude, refs):
+    store, curated = _masked_stores(root)
     digest = None
     for fused in (False, True):
         mk_fn = cached_metric_key_fn()
