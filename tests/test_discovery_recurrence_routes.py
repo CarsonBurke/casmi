@@ -101,3 +101,55 @@ def test_displacement_bits_agree_with_published_incidence():
         h = np.zeros(8, np.uint8)
         h[4:] = np.array([d, c], "<i2").view(np.uint8)
         assert r._phase(d * 1e-5, c * 1e-5, row) == (r.windows.passband(h, *row[:2]) >> 2) & 7
+
+
+@pytest.mark.slow(reason="Compile trajectory and sibling support kernels")
+def test_context_preserves_orientation_and_counts_each_candidate_once_per_window():
+    from scripts.discovery import recurrence_routes_context as context
+
+    data, _, _, source = setup()
+    source = source._replace(index=np.array([[0, 0, 0]], np.int32))
+    scan = np.zeros((2, 16), np.float32)
+    scan[:, 1] = 1
+    scan[:, 11] = 0.0005
+    pmz = data.row.observed[:, 1]
+    curves = context._curves(data, source, scan, pmz, np.array([10.0, 30.0]))
+    assert curves.shape == (1, 16)
+    np.testing.assert_allclose(curves[0, [3, 5, 11, 12, 13, 14]], [1, 1, 1, 0.4, 0.4, 1], atol=1e-6)
+    records = np.zeros((6, 10), np.uint8)
+    records[:, 5] = [0, 0, 1, 0, 1, 2]
+    records[:, 7] = 2
+    cells, support = context.annotate(
+        source,
+        data,
+        np.array([[4, 4, 8]], np.int32),
+        np.array([[1, 0, 2]], np.int32),
+        np.array([0, 3, 4, 6], np.int32),
+        records,
+    )
+    np.testing.assert_array_equal(cells[:, 10], [2, 2, 1, 2, 1, 1])
+    np.testing.assert_array_equal(cells[:, 11], np.ones(6))
+    np.testing.assert_array_equal(support[0], [2, 2, 1])
+
+
+def test_writer_rebases_without_touching_virtual_order(tmp_path):
+    from scripts.discovery import recurrence_routes_issue as issue
+
+    writer = issue.Writer(tmp_path)
+    for _ in range(2):
+        cols = {
+            name: np.zeros(shape, dtype) for name, (dtype, shape) in issue.layout(1, 1, 1, 2, 2, 1).items()
+        }
+        cols["off"][1:] = 1
+        cols["axis"][1] = 1
+        cols["starts"][1] = cols["scans"][1] = 2
+        cols["member_scan"][1] = 1
+        cols["occurrence"][:] = [0, 3]
+        writer.append(cols, 4, 0)
+    owner = issue.metadata.sha(np.arange(2, dtype=np.int32))
+    result = writer.finish({"virtual": owner})
+    assert result["files"]["owner"] == owner
+    np.testing.assert_array_equal(np.fromfile(tmp_path / "occurrence", np.int32), [0, 3, 4, 7])
+    np.testing.assert_array_equal(np.fromfile(tmp_path / "starts", np.int32), [0, 2, 4])
+    np.testing.assert_array_equal(np.fromfile(tmp_path / "member_scan", np.int32), [0, 1, 2, 3])
+    np.testing.assert_array_equal(np.fromfile(tmp_path / "off", np.int32)[::128], [0, 1, 2])

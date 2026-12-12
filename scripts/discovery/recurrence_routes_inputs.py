@@ -90,7 +90,7 @@ def local(source, selected, b):
     retained = source.retained[selected]
     disp = peaks[scans[:-1]] - source.peaks[source.scans[selected]]
     retained = np.where(retained >= 0, retained + disp[:, None], np.int32(-1))
-    where = np.searchsorted(peaks[1:], np.maximum(0, retained))
+    where = np.searchsorted(peaks[1:], np.maximum(0, retained), side="right")
     src = source.ions.values[selected]
     supported = retained >= 0
     require(

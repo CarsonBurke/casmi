@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from time import perf_counter
@@ -134,8 +135,11 @@ def fit():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fit-only", action="store_true")
+    fit_only = parser.parse_args().fit_only
     with usage.Scope() as scope:
-        summary = {role: raw(role) for role in ("history", "prospective")}
+        summary = {} if fit_only else {role: raw(role) for role in ("history", "prospective")}
         summary["fit"] = fit()
     doc = dict(results=summary, usage=usage.process(), scope=scope.report())
     with (ROOT / "profile.json").open("x") as f:
