@@ -90,7 +90,9 @@ def test_reuse_one_device_table_without_fitting_a_forbidden_row(monkeypatch):
 
 def test_profile_cannot_be_overwritten_or_advertised_as_fit(tmp_path):
     path = tmp_path / "profile"
-    doc = {"profile": True, "binding": train.binding("a" * 64)}
+    with pytest.raises(ValueError, match="geometry receipt"):
+        train.binding("a" * 64)
+    doc = {"profile": True, "binding": train.binding(train.PATH)}
     train.save(path, {}, doc)
     assert train.read(path, train.data.digest(path / "receipt.json")) == doc
     assert not (path / "weights.pt").exists()

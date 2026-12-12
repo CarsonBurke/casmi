@@ -58,6 +58,7 @@ from scripts.discovery import (
 from scripts.discovery.refit_model_data import require
 
 ROOT = Path("data/tmp/discovery_deployment_repeat_20261212")
+PATH = "e2958ed80812fcdc72bde0599b24318aaf2977fc4884bb5428e2dc97e91068eb"
 LABELS = "7522721a812608a513394f6606baf2b119f746a66817619d2ce428ef3c451ed8"
 BASELINE = "6a22030c494c2027fe3c4ae48086ce4af538481d1114a3a276a8bd6d694464a9"
 EPOCHS, BATCH, METRICS = yield_reader_fit.EPOCHS, yield_reader_fit.BATCH, yield_reader_fit.METRICS
@@ -67,7 +68,7 @@ POLICY = dict(deployment_only=True, allow_evaluation=False, allow_promotion=Fals
 
 
 def binding(path_pin):
-    require(len(path_pin) == 64 and bytes.fromhex(path_pin).hex() == path_pin, "invalid geometry receipt")
+    require(path_pin == PATH, "invalid geometry receipt")
     modules = (
         chem,
         cleavage_base,
@@ -185,7 +186,10 @@ def audit(initial):
     p = initial.proof
     require(
         p["all"] == [70902, 70662]
-        and p["selected"][1] == 63190
+        and p["selected"] == [64302, 63190]
+        and p["order"] == "30486db73788daea0454a1fef843c6db6eea3c2719bf4067131610547ddeea37"
+        and p["index"] == "92d95046ba10e243913e9f0248438d7d142c4a7077718f5473f3e6cb996717a0"
+        and p["formula"] == "f1a9dbc3a5d802a632472aa1adf2231a0c6b1dc78dcc2e70f4f6c45177137be9"
         and p["include_inactive"] is False
         and p["labels"] == LABELS
         and right.menu.sha256 == deployment_targets.MENU
