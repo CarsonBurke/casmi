@@ -20,3 +20,9 @@ The same measured ion can support a common formula with thousands of nearly exch
 [Physical frontier](../experiments/2026-12-12_discovery_raw-gate.md) checks two label-free priority rules against full exposure of declared mass windows and the original supplied inventory.
 
 Failure locus: pending
+
+### 2026-12-12: Measured cost of local priority rules
+
+[38464, 38480, 38481](../experiments/2026-12-12_discovery_raw-gate.md) measured that a 5 ppm window kept 17,999/18,038 supplied formulas at 127.47M representative slots. The five formulas favored by a mass likelihood times catalogue count kept only 17,346 at 160.45M slots. The first method loses 41 additional formulas versus 20 ppm in historical raw data. Neither estimates downstream rank value. The isolated neutral token retained 114/823 reachable raw formulas if treated as an exact center. Preserve the measured values in the policy inputs. The learned branch policy itself is untested.
+
+Failure locus: objective

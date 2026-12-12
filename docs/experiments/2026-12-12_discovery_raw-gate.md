@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: raw-gate
-status: running
-result: unknown
+status: completed
+result: "38464 supply 18,038/18,038 formulas in already ppm-selected TRAIN for 316.75M slots vs 88.17M given formula. 38480 exposed 845 visible formulas 823→782 from 20 to 5 ppm, 496→492 timsTOF. 38481 isolated bin center retains 114/823."
 topics: eval-protocol, formula-adduct, retrieval-recall, dev-panels
 code: scripts/discovery/raw_gate.py, tests/test_discovery_raw_gate.py
 scratch: data/tmp/discovery_raw_gate_20261212/
@@ -49,3 +49,33 @@ A structural selection concern follows the TRAIN source chain through [allowlist
 Search for 5 ppm + acquisition found no counterpart on this roster. Measure the same interventions on all 845 previously inspected raw owners under the signed 238-owner global exclusion. Deduct every removed physical representative from the formula's size, and drop zero-size branches when ordering by database size. Score formula presence in the visible isomer catalogue only. Preserve a separate measured-window compatibility count when the roster has a formula with no visible member. Assess 5 ppm for the 496 timsTOF and the remainder. Count how often a rule widening to 20 ppm on a single scan or multiple inferred mass clusters recovers narrow-gate losses. This selective rule is a diagnostic motivated by the previous TRAIN result, no transfer guarantee. Expect 5 ppm to remove >10 additional observable formulas vs 20 ppm over 845, ≤6 timsTOF losses, and adaptive widening to recover at least half the gap. The absolute prior comparison is conditional on an exposed panel and acquisition process.
 
 cpujob 2 CPUs 4 GiB 39s, estimate 4–13 CPU-s (.0037 CPU-h), 1.7 GiB process RSS and .75 GiB anonymous against 2.4s, .5 GiB imports, signed raw bags and grouped index. No GPU, no training or labels outside historical 845. Retain aggregates only.
+
+### 2026-12-12 · 38480 shift
+
+[Raw replay](../../scripts/discovery/raw_gate_shift.py) projected [historical evidence](../../data/tmp/discovery_raw_gate_20261212/historical.json), SHA-256 51152e0b01004e1816d3f7109a5351933f9bbfceccd65bcad3d235e8e92fb98b. Compared with TRAIN, these 845 bags pass through the actual historical raw parser and production hypothesis deduplication. All 238 globally withheld cases retain visible candidate formulas, only 603 of 607 historical controls do. Four controls have no exact visible catalogue formula. This comparison omits charge-corrected curated fallback. For formulas in the index, 20 ppm eligibility checked exactly against [36391](2026-12-11_discovery_upstream-loss.md). 2.89 CPU-s, .58 scoped, 1.14 GiB RSS and .59 GiB peak anonymous.
+
+| Formula policy | Members /607 | Masked /238 | Total /845 | timsTOF /496 | All comparisons | timsTOF comparisons |
+|---|---:|---:|---:|---:|---:|---:|
+| Declared 20 ppm | 585 | 238 | 823 | 496 | 10,231,329 | 7,483,566 |
+| Declared 5 ppm | 546 | 236 | 782 | 492 | 4,045,400 | 3,160,793 |
+| Selective widening | 569 | 237 | 806 | 495 | 5,464,054 | 3,784,203 |
+| Include alternates | 589 | 238 | 827 | 496 | 40,608,625 | 29,551,637 |
+| Closest one | 163 | 38 | 201 | 79 |  |  |
+| Closest five | 367 | 130 | 497 | 273 |  |  |
+| Size five | 522 | 228 | 750 | 476 |  |  |
+
+All 41 lost visible formulas had historical candidate witnesses. 37 come from the 349 public-library cases. Selective widening recovers 24 of 41 including three of four timsTOF. The one missed timsTOF case has multiple scans in one cluster. These opportunities apply only to a hard formula route constrained to that catalogue. A different drawing or open formula writer may bypass it.
+
+### 2026-12-12 · Before isolating neutral-mass quantization at retrieval
+
+Records search for neutral bin found no count of the cost of discarding raw neutral centers. [38428](2026-12-12_discovery_challenge-live.md) perturbed precision inside a frozen model and does not bound a hard gate. On the same historical masked apparatus, trace the exact mass feature at [refit_spectra_features](../../scripts/discovery/refit_spectra_features.py). For each declared scan take all exact measured neutral masses, decode each through only its 0.1 Da or 0.5 Da mass token, or include the entire preimage of each token. Report the distinct owner-formula representative counts in a 20 ppm/4 mDa window at raw center, decoded center, and any plausible preimage center. Keep full per-scan admission even where the deployed 16-token budget may drop a token. Use independent group membership with existing numeric exclusions. Assert every raw group survives the preimage union. Predict <25% of raw formula hits at decoded centers and >5× raw comparisons at lossless preimage. Other features may encode additional mass clues. This hypothetical tests a retrieval based on the neutral channel alone. No scoring. CPU via cpujob 2 CPUs 4 GiB 38s, estimated 3–11 CPU-s (.0031 CPU-h), 1.6 GiB RSS, .75 GiB anonymous vs 2.4s/.5 GiB for previous signed imports and index lookup.
+
+### 2026-12-12 · 38481 neutral token alone
+
+[Script](../../scripts/discovery/raw_gate_center.py) and [quantized.json](../../data/tmp/discovery_raw_gate_20261212/quantized.json), SHA-256 2c03b5fc65c4c084901e22875a29cffb89425c6936c41fc850a5ee01dd47ebda. Exact per-scan windows retained 823 visible reference formulas for 10,430,781 representative comparisons. Decoded mass-bin centers retained 114 of these 823 and picked up two others by coincidence for 9,697,680 comparisons. Admitting the whole mass interval for each token plus the measurement tolerance retained every original group and six additional reference formulas for 77,398,781 comparisons (7.42×). timsTOF exact 496, decoded 64, whole 496. Masked exact 238, decoded 29, whole 238. The per-scan union is larger than the clustered window in 38480. This measures a retrieval design relying on a single channel. Neither the other model channels nor current retrieval were switched to a rounded precursor. 3.24 process CPU-s, .84 scoped, 1.18 GiB peak RSS and .62 GiB sampled anonymous.
+
+Add boundary fixtures for crossing the switch from 0.1 to 0.5 Da, clipping the last token and preserving the union on a synthetic precursor. Same budget as 38461. See [interpretation and raw protocol](../reports/opt-reach-2026-12-12.md).
+
+### 2026-12-12 · 38487 fixtures
+
+Six checks passed in 2.74s, .53 GiB sampled anonymous including the mixed-width quantization boundary, saturated bin and overlapping windows.
