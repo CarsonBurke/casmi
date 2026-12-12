@@ -151,3 +151,17 @@ def test_visible_coverage_counts_every_slot_and_binds_new_rows():
     idx, meta = coverage(slots, PartialCache(), True)
     assert idx.tolist() == [1, 0, 1]
     assert meta == dict(added=1, distinct=2, status=[1, 0, 2], owner_failures=2)
+
+
+def test_unscoreable_drawing_keeps_the_slot_and_all_other_positions():
+    from scripts.v35.layout_cost_visible import grid
+
+    slots = pl.DataFrame(dict(qid=[1, 0, 0, 1]))
+    axes = dict(owner=np.array([1, 0, 1]), peaks=np.array([3, 0, 5]), ions=np.array([2, 0, 2]))
+    out = grid(slots, np.array([8, 10, 8, -1]), axes, 2)
+    assert out["ids"].tolist() == [0, 1, 1, 2]
+    assert out["rows"].tolist() == [8, 8, 10, 8]
+    with pytest.raises(ValueError, match="occupied slot"):
+        grid(slots.head(3), np.array([8, 10, 8]), axes, 2)
+    with pytest.raises(ValueError, match="whole roster"):
+        grid(slots, np.array([-1, 10, 8, -1]), axes, 2)

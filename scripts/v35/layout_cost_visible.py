@@ -60,10 +60,14 @@ def coverage(data, cache, fill):
 
 def grid(data, rows, axes, width):
     owner = axes["owner"]
-    request = source.grid.schedule(data["qid"].to_numpy(), rows, owner, len(np.unique(owner)))
+    slot = data["qid"].to_numpy()
+    require(np.all(np.bincount(slot) == width), "archive lost an occupied slot")
+    missing = np.bincount(slot[rows < 0], minlength=len(np.unique(owner)))
+    require((missing < width).all(), "unsupported whole roster")
+    request = source.grid.schedule(slot, rows, owner, len(np.unique(owner)))
     require(
-        len(request["rows"]) == width * len(owner)
-        and np.array_equal(np.bincount(request["scan_ids"]), np.full(len(owner), width))
+        np.array_equal(np.bincount(request["scan_ids"]), width - missing[owner])
+        and np.array_equal(np.diff(request["slot_off"]), np.where(rows < 0, 0, np.bincount(owner)[slot]))
         and np.array_equal(
             request["rows"][request["slot_instance"]], np.repeat(rows, np.diff(request["slot_off"]))
         ),
@@ -98,14 +102,26 @@ def run(fill):
     if fill:
         print(process())
         return
-    require(not support["owner_failures"], "historical support is incomplete for this reader")
+    unsupported = cache.columns()["status"][rows] == 2
+    require(
+        support["status"] == [199999, 0, 1]
+        and tab.filter(unsupported).select("qid", "ik14").rows() == [(127, "MNRVSHWKBBPHRD")],
+        "changed historical exception",
+    )
+    rows[unsupported] = -1
     require(census.check_source() == previous["kernel"], "other packing kernel")
     axes = source.visible(cache)
     require(axes["proof"] == previous["subset"], "other sampled roster")
     g = census.Geometry.build(grid(tab, rows, axes, 500), cache)
     population = g.population()
+    scan = axes["owner"] == 127
+    p, n = axes["peaks"][scan], axes["ions"][scan]
+    nominal, actual = (census.evidence(np.full(len(p), w), p, n) for w in (500, 499))
+    missing = {k: int((nominal[k] - actual[k]).sum()) for k in nominal}
     for key, total in previous["visible_width"]["500"].items():
-        require(population["acquisition"][key]["sum"] == total, "nominal and actual support differ")
+        require(
+            population["acquisition"][key]["sum"] + missing[key] == total, "nominal and actual support differ"
+        )
     counts = g.evaluate(next(g.groups()), "current")
     dual = [g.evaluate(q, "current") for q in g.groups("count")]
     candidate = planner.coalesce(g.owner[g.ids], g.rows, g.fragments[g.rows], workers=2)
@@ -122,6 +138,7 @@ def run(fill):
         roster=source.V8,
         slots=source.grid_slots(tab),
         coverage=support,
+        unavailable=dict(qid=127, ik14="MNRVSHWKBBPHRD", work=missing),
         population=population,
         single=counts,
         count=dual,

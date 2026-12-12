@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v35
 arm: layout-cost
-status: running
-result: unknown
+status: completed
+result: "Direct 845 requires 705 blocks vs 700 floor. Width bins cut padded atom attention 1.67×. V8 visible 199,999/200,000 graph-eligible, 303.71M fragments and 6.786B edge-ions. CPU workload only."
 topics: speed, forward-model, kaggle-serving, shortlist
 code: scripts/v35/layout_cost.py
 scratch: data/tmp/v35_layout_cost_20261211/
@@ -69,3 +69,27 @@ Cache fill 3 CPUs / 5G / 89s, estimate 23–50 CPU-s (.014 CPU-h), 2.7 GiB proce
 ### 2026-12-11 · Unsupported drawing
 
 37431 filled 33,849 remaining records through the shared store, 16.74 CPU-s and 2.26 GiB process RSS, .59 GiB anonymous, 4.75 GiB including mapped cache. 37432 passed 17 fixtures. Of 200,000 slots, 199,999 have status zero and one status two. This invalidates the assumption that the unchanged 500-slot roster can be fed through the reader unconditionally. Inspect only the failed drawing's source spelling, key, graph status and any matching spelling with the same key in the historical roster. Use one CPU / 4G / 29s, expected 1–4 CPU-s and 1.8 GiB RSS vs index and imports ~1 CPU-s/.2 GiB anonymous. Continue with exact full support only if a trustworthy exact alternative is proven. Otherwise report separate geometry on all scoreable slots including the affected owner, disclose every omission and keep the complete archive denominator.
+
+### 2026-12-11 · Exact occupied position
+
+37436 identified qid 127, key MNRVSHWKBBPHRD with a Br=C substructure, cache graph 99755527 status NONE with zero atoms, MolStore 14264521 status two and no other spelling with that key among the visible releases inspected. 1.15 process CPU-s / 1.23 GiB RSS, .22 GiB scope anonymous. Do not infer a unique parse failure mechanism from that cache flag. Keep this position in the ordered slot axis, mark its physical feature unavailable on all of its owner's scans, and authenticate its identity explicitly. Reconcile every workload dimension against 500 minus 499 on the affected scans only. This measures a policy for absent physical features. It does not change the strict raw reader. Same registered budget.
+
+### 2026-12-11 · Full visible workload and decision
+
+37444 passed all 18 [fixtures](../../tests/test_v35_layout_cost.py), .23 s pytest body, .01 GB sampled resident. 37445 measured the [actual roster](../../data/tmp/v35_layout_cost_20261211/full.json) SHA-256 bd9a9fcff42dd67126622f2b42dc541d2eece622ec4170de49fca5d7fc5f65bd. 5.25 scope CPU-s, 1.87 GiB peak process RSS, .66 GiB anonymous. Nominal requirements differ only by the unsupported drawing on two accepted acquisitions, comprising 32 selected ions, 998 edges and 15,968 edge-ion positions.
+
+| Available physical work | V8 visible full | Relative to width-41 sample |
+| --- | ---: | ---: |
+| Owner acquisition × graph keys | 606,498 | 12.20× |
+| Expanded fragments | 303,708,411 | 12.17× |
+| Selected ion rows | 27,196,468 | 12.20× |
+| Complete unordered edges | 151,320,752 | 152.13× |
+| Edge × ion positions | 6,785,510,782 | 152.13× |
+| Flat return | 1,750.28 MB | 12.20× |
+| Padded host input | 5,874.50 MB | 11.46× |
+
+All 400 visible owners and 1,213 acquisitions are represented. 191,274 distinct drawings are eligible out of 191,275. Median, 99th percentile and max per-owner expanded fragments are 730,040, 2,152,576 and 2,716,984. The full historical workloads require 2,344 batches vs 2,340 floor on the frozen planner, ~168–184 local accelerator scoring seconds using the two earlier per-batch references alone. No assertion about T4 throughput or eligible runtime without the abstention policy. The two-way component and width plan gives maximum worker batches 1,173→1,172, H2D 2,947→2,887 MB and gathered fragments 50.83M→49.56M. It increases padded matching edges by 1.37%.
+
+At this width, preserving complete competition with a [linear-in-candidates ion head](2026-12-11_v35_choices.md) avoids the 152× edge growth. Physical evidence still needs the 12× workload. Unit-count reductions within the pinned batch caps have little scope for fresh visible 400. For Direct the most promising low-level intervention is stable width binning. Keep connected-cell scheduling for repacking heavily reused local comparisons. Reassess that recommendation only with actual target-device score parity and measured end-to-end timings. This record establishes no leaderboard prediction, rank improvement or submission gate.
+
+[Inputs](../../scripts/v35/layout_cost_inputs.py) read only historical release structure columns and accepted acquisitions, signed development axes and the local component-zero acquisition design. The only durable additions are shared MolStore and drawing-cache records through the normal append path. The three aggregate JSON files above are experiment scratch. No candidate cache, answer, fitted parameter, score or owner-level export was written.
