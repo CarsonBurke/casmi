@@ -19,7 +19,7 @@ from test_v33_confirm_pair import _checkpoint
 from test_v33_serve import _make_tiny_joint_model
 
 from casmi.v33 import serve_pipeline as serving
-from casmi.v33.validation_gates import checkpoint_gate_failures
+from casmi.v33.validation_gates import check_all_validation_gates, checkpoint_gate_failures
 from kaggle.v33_joint import casmi_v33_joint as kernel
 from scripts.kaggle import run_v33_gate2_replay as gate
 from scripts.kaggle import run_v33_serve as runner
@@ -417,6 +417,97 @@ def test_joint_gates_belong_to_the_exact_checkpoint():
     assert checkpoint_gate_failures(final)  # A stale pass cannot overrule the underlying report.
 
 
+def _trainer_checkpoint():
+    ckpt, _ = _checkpoint(step=3350)
+    ckpt["training_args"].update(k_grad_max_auroc=0.52, swap_max_auroc=0.52, rival_bias_max_nats=0.15)
+    report = ckpt["history"][-1]["val"]
+    report["k_grad_probe_auc"].update(
+        train_mode_tested=True, per_key_diff={"ll_fwd": 0.0}, pre_sub_max_abs_diff=0.0, pre_sub_max_abs_limit=0.01
+    )
+    swap = report["joint_sf_swap"]
+    swap.update(n_matched_bags=7, n_pairs=7)
+    for name in ("ll_total", "ll_phys"):
+        swap[name]["n_pairs"] = 7
+    report["train_truth_rival_bias"].update(n_seen_rivals=10, n_unseen_rivals=40)
+    return ckpt
+
+
+@pytest.mark.parametrize(
+    "arg,section,limit,relaxed",
+    [
+        ("swap_max_auroc", "joint_sf_swap", "max_auroc_threshold", 0.8),
+        ("rival_bias_max_nats", "train_truth_rival_bias", "max_bias_threshold_nats", 0.5),
+        ("k_grad_max_auroc", "k_grad_probe_auc", "max_auroc_threshold", 0.6),
+    ],
+)
+def test_staging_rejects_relaxed_or_unbound_limits_even_when_rounded_values_pass(arg, section, limit, relaxed):
+    ckpt = _trainer_checkpoint()
+    final = ckpt["history"][-1]
+    args = ckpt["training_args"]
+    metrics = final["val"][section]
+    best = {"training_args": args, **final}
+    args[arg] = relaxed
+    assert checkpoint_gate_failures(ckpt) and checkpoint_gate_failures(best)
+    metrics[limit] = relaxed
+    assert check_all_validation_gates(final["val"]) == (True, [])
+    assert checkpoint_gate_failures(ckpt) and checkpoint_gate_failures(best)
+    del args[arg]
+    assert checkpoint_gate_failures(ckpt)
+
+
+@pytest.mark.parametrize("head", ["ll_phys", "ll_total"])
+@pytest.mark.parametrize("metric", ["overall_auroc", "per_bag_auroc", "same_formula_auroc"])
+def test_both_swap_heads_recheck_every_measurement(head, metric):
+    ckpt = _trainer_checkpoint()
+    scores = ckpt["history"][-1]["val"]["joint_sf_swap"][head]
+    scores[metric] = 0.52
+    assert checkpoint_gate_failures(ckpt) == []
+    for bad in (0.5201, -0.01, float("nan"), float("inf"), None):
+        scores[metric] = bad
+        assert checkpoint_gate_failures(ckpt)
+
+
+@pytest.mark.parametrize(
+    "path,bad",
+    [
+        ("k_grad_probe_auc.probe_auroc", 0.53),
+        ("k_grad_probe_auc.max_abs_diff", float("nan")),
+        ("k_grad_probe_auc.pre_sub_max_rel_diff", 0.051),
+        ("k_grad_probe_auc.pre_sub_max_abs_diff", float("inf")),
+        ("k_grad_probe_auc.per_key_diff", {}),
+        ("train_truth_rival_bias.mean_bag_bias_nats", 0.1501),
+        ("train_truth_rival_bias.mean_bag_bias_nats", -0.1501),
+        ("train_truth_rival_bias.mean_bag_bias_nats", float("nan")),
+        ("train_truth_rival_bias.n_compared_bags", 0),
+        ("train_truth_rival_bias.n_seen_rivals", 0),
+        ("joint_sf_swap.ll_total.same_formula_n_pairs", 0),
+        ("joint_sf_swap.ll_phys.same_formula_n_pairs", True),
+        ("joint_sf_swap.n_matched_bags", 0),
+        ("eval.full_total.n_scored", 0),
+    ],
+)
+def test_positive_flags_cannot_qualify_invalid_or_vacuous_evidence(path, bad):
+    ckpt = _trainer_checkpoint()
+    row = ckpt["history"][-1]["val"]
+    *parts, field = path.split(".")
+    for key in parts:
+        row = row[key]
+    row[field] = bad
+    assert checkpoint_gate_failures(ckpt)
+
+
+def test_accepts_inclusive_and_stricter_limits():
+    ckpt = _trainer_checkpoint()
+    report = ckpt["history"][-1]["val"]
+    report["train_truth_rival_bias"]["mean_bag_bias_nats"] = -0.15
+    report["k_grad_probe_auc"].update(probe_auroc=0.52, pre_sub_max_abs_diff=0.1, pre_sub_max_rel_diff=0.05)
+    assert checkpoint_gate_failures(ckpt) == []
+    ckpt["training_args"]["swap_max_auroc"] = report["joint_sf_swap"]["max_auroc_threshold"] = 0.51
+    assert checkpoint_gate_failures(ckpt) == []
+    report["joint_sf_swap"]["ll_phys"]["per_bag_auroc"] = 0.515
+    assert checkpoint_gate_failures(ckpt)
+
+
 @pytest.mark.slow(reason="Assemble a synthetic release from git and run isolated Gate-2 contracts")
 @pytest.mark.parametrize(
     "scan_selection,disable_alt_hyps,format_name",
@@ -434,16 +525,21 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
 
     model = _make_tiny_joint_model()
     ckpt = tmp_path / "trained.pt"
-    saved, _ = _checkpoint(step=3350)
+    saved = _trainer_checkpoint()
     final = saved["history"][-1]
     metadata = {"step": saved["step"], "epoch": saved["epoch"]}
+    if format_name != "legacy":
+        metadata["training_args"] = saved["training_args"]
     if format_name == "best":
         metadata.update({k: final[k] for k in ("val", "gates_passed", "failed_gates")})
     elif format_name in ("last", "failed"):
         metadata["history"] = saved["history"]
         if format_name == "failed":
-            final["val"]["joint_sf_swap"]["ll_total"]["passed"] = False
-            final.update(gates_passed=False, failed_gates=["joint_sf_swap"])
+            # A trainer configured with a permissive limit can legitimately record a pass.
+            swap = final["val"]["joint_sf_swap"]
+            saved["training_args"]["swap_max_auroc"] = swap["max_auroc_threshold"] = 0.8
+            swap["ll_total"]["same_formula_auroc"] = 0.623
+            assert check_all_validation_gates(final["val"]) == (True, [])
     torch.save(
         {
             "ema_model_state_dict": model.state_dict(),
