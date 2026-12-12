@@ -128,3 +128,21 @@ Failure locus: none for geometry. [Endpoint attention](../experiments/2026-12-12
 [Two-boundary store](../experiments/2026-12-12_discovery_atom-two-store.md) derives retained and lost atom endpoints for arbitrary ion support. A DFS interval per bridge and an ordered prefix per cyclic series edge suffice. Identical class sizes share an expansion layout across candidate graphs.
 
 Failure locus: pending.
+
+### 2026-12-12: Two-cut coordinate checks
+
+[41424/25, 41429, 41435](../experiments/2026-12-12_discovery_atom-two-store.md) address 668,195,924 FIT K2 products in 727 MB beyond the one-cut table. Direct deletion over 135 sampled native graphs verified 63,596 directed products and both retained and lost endpoints.
+
+Failure locus: none. No sampled topology error. The payload exceeded the initial 700 MB projection. Storage and endpoint fidelity leave the value of K2 attention to [the separate reader experiment](../experiments/2026-12-12_discovery_atom-segment.md).
+
+### 2026-12-12: Generated FIT alternatives at the same physical coordinates
+
+[Generated-rival support](../experiments/2026-12-12_discovery_atom-sibling-store.md) appends new rival drawings to the segment reader under the same bridge and cyclic conventions. Preserve each source slot and its native coordinates.
+
+Failure locus: pending.
+
+### 2026-12-12: Sibling extension readback
+
+[41453/55/57](../experiments/2026-12-12_discovery_atom-sibling-store.md) joined every original and generated FIT position exactly, with 825,570 additional slots. All 6,048 sampled directed products agreed with direct deletion.
+
+Failure locus: data. Available edits inherit pooled roster precursor mass coverage despite no direct training-generation reads of those queries. Treat any reader assessment using these proposals as exposed to this support.

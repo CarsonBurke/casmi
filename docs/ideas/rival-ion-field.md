@@ -1,0 +1,21 @@
+---
+idea: rival-ion-field
+title: Compare the ion assignments of every plausible molecule at once
+status: open
+since: 2026-12-12
+pitch: Recover discriminating reactions by letting all candidate molecules compete for every ion and iteratively repricing the shared explanations.
+---
+
+# Compare the ion assignments of every plausible molecule at once
+
+## Claim
+
+A molecule explains many peaks simply because its formula or scaffold makes them inevitable. The informative observation can be a faint peak at which two otherwise convincing molecules differ. For each observed ion infer the distribution of plausible assignments in each structure. Let the competitive molecules define the expected chemical explanation at every peak. Update the identity distribution by conditioning on the distinguishing observations, and repeat as the relevant rivals change. Use disagreement to request additional molecules and to supervise hypotheses about the unresolved region of an incomplete graph.
+
+## Attempts
+
+### 2026-12-12: Complete ion competition
+
+[atom-council](../experiments/2026-12-12_discovery_atom-council.md) trains a dense comparison over the joint assignments of every real slot, peak and chemical head with a normalization over both leaders and all live alternatives.
+
+Failure locus: pending.

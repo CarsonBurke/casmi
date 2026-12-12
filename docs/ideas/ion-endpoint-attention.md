@@ -49,3 +49,15 @@ Failure locus: pending.
 [41415–16](../experiments/2026-12-12_discovery_atom-literal-endpoint.md) grounded .25 intact minus count changes H1 +.00626 and NP500 −.00005 at preserved source and formula mass. Fixed positions yield +.00099 and zero. Among 478 NP500 listed hits, 41394 intact over count +.02618 [.00016,.05219] standalone.
 
 Failure locus: comparison and transfer. A gain in the restricted member comparison did not identify a reliable addition to the much stronger v13 policy. Most of the H1 point gain depends on allowing offers to cross source or formula positions.
+
+### 2026-12-12: Stronger fit and isolated evidence
+
+[41400](../experiments/2026-12-12_discovery_atom-grounded.md) prospective .60323 and .02961 ahead of count. [41402/14](../experiments/2026-12-12_discovery_endpoint-residual.md) count-subtracted score applied to v13 changes W1 by +.00071 and +.00007.
+
+Failure locus: comparison. Additional ranking value on the exposed incumbent. Evidence for localization survives the larger training set but neither direct addition nor differencing against the randomized assignment expectation improves W1 reliably.
+
+### 2026-12-12: Separate new fragment incidence from counts
+
+[41448/58](../experiments/2026-12-12_discovery_atom-segment.md) prospective .02696 above separately trained K1 and .01656 above K2 count-only with exact K1 assignments. Ring removal costs .04264.
+
+Failure locus: comparison. Better raw prospective scores and sensitivity to the correct physical location do not yet predict gains on v13 competitors.

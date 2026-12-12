@@ -43,3 +43,21 @@ Failure locus: objective. Exact correction addresses sampling bias but does not 
 [41419](../experiments/2026-12-12_discovery_retrieval-race.md) estimates only +.00347 [−.00074,.00768] race mixture vs three old models. Five vs three old +.00977 [.00691,.01264]. Generic diversity remains a major competing explanation.
 
 Failure locus: comparison. A single model undercounts gains possible from other training diversity.
+
+### 2026-12-12: Regenerated deployment searches
+
+[41450/49](../experiments/2026-12-12_discovery_retrieval-race-production.md) three equal readers vs Free +.01504/.02135 exposed historical/prospective products, +4/+5 retained targets. NP membership 381 +.02472. Original v13 score-slot swaps unresolved. Physical source and competitor checks are diagnostic, public performance unknown.
+
+Failure locus: comparison. A complete raw products ranking gain does not establish gain after the physical reader or the writer.
+
+### 2026-12-12: Include generated competitors
+
+[41464](../experiments/2026-12-12_discovery_atom-neighbors.md) adds unlisted structures sharing routes with frozen FIT rivals to the conditional sample.
+
+Failure locus: pending.
+
+### 2026-12-12: Reassignment after admission
+
+[Physical reader and generated competition](../experiments/2026-12-12_discovery_retrieval-race-physical.md) re-evaluates the complete deployment reader on new physical prefixes.
+
+Failure locus: pending.
