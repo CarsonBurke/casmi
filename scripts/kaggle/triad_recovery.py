@@ -15,12 +15,12 @@ def run_bounded(cmd, *, cwd, env, timeout):
     with subprocess.Popen(cmd, cwd=cwd, env=env, start_new_session=True) as proc:
         try:
             status = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+            if status:
+                raise subprocess.CalledProcessError(status, cmd)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             raise
-        if status:
-            raise subprocess.CalledProcessError(status, cmd)
 
 
 def publish_checkpoint(checkpoint, sample, out, publish):

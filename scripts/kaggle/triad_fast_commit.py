@@ -27,6 +27,16 @@ def scoring_source(live):
         j = live.index(end, i)
         live = live[:i] + replacement + live[j:]
 
+    replace("    out = WORK /", "    stage_a_out = TREE /", "")
+    replace("    ledger.unlink(missing_ok=True)", "    writer_env[LEDGER]", "")
+    replace(
+        "    rerun = _parse_rerun_flag()",
+        "    allow_fb = True",
+        """    rerun = _parse_rerun_flag()
+    out = WORK / "submission.csv"
+    out.unlink(missing_ok=True)
+""",
+    )
     runtime = Path(__file__).with_name("triad_recovery.py").read_text()
     replace("def events(ledger:", "def note(ledger:", runtime + "\n\n")
     replace('    """Run Stage B', "    v8_marker = find(V8_RELEASE)", "")
@@ -96,15 +106,19 @@ def render():
     assert provider.count(call) == live.count(repr(provider)) == 1
     guarded = provider.replace(
         call,
-        b"""    try:
-        final, values, issued, keys, audit = replay(selected, None)
-    except Exception:
-        if visible:
-            raise
-        import traceback
-        print("Triad failed, issuing original v13 scores", flush=True)
-        traceback.print_exc()
-        final, values, issued, keys, audit = replay("original", None)""",
+        b"""    def select_ranking():
+        try:
+            return replay(selected, None)
+        except Exception:
+            if visible:
+                raise
+            import traceback
+            print("Triad failed, issuing original v13 scores", flush=True)
+            traceback.print_exc()
+        tape.clear()
+        return replay("original", None)
+
+    final, values, issued, keys, audit = select_ranking()""",
     )
     compile(guarded, "discovery_provider.py", "exec")
     live = live.replace(repr(provider), repr(guarded))

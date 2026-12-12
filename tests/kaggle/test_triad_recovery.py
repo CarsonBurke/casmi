@@ -212,3 +212,69 @@ def test_generated_release_receipt(kernel, tmp_path):
     candidate.write_bytes(raw)
     release()
     assert output.read_bytes() == raw
+
+
+@pytest.mark.parametrize("fault", ["writer", "stage_b", "setup", None])
+def test_generated_scoring_path(kernel, monkeypatch, tmp_path, fault):
+    ns = kernel["main"].__globals__
+    monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", "1")
+    tree = tmp_path / "tree"
+    root = tmp_path / "mount"
+    (root / "src").mkdir(parents=True)
+    (root / "data").mkdir()
+    (root / "casmi-writer.json").write_text("{}")
+    (root / "casmi-overlay.json").write_text('{"mode":"ranker"}')
+    (root / "sample_submission.csv").write_text(HEADER + "a,CCO\nb,CCO\n")
+    out = tmp_path / "submission.csv"
+
+    def find(name, required=True, **kwargs):
+        return root / name if required else None
+
+    def run(cmd, *, cwd, env, timeout):
+        assert cwd == tree and timeout > 0
+        if "-m" in cmd:
+            assert "casmi.data.test_set" in cmd
+            if fault == "setup":
+                raise RuntimeError("convert")
+            return
+        assert cmd[1] == str(root / "w1.py")
+        (tree / "writer/stage_a_submission.csv").write_text(RANKED)
+        assert env["CASMI_LEDGER"] == str(tree / "ledger.jsonl")
+        ns["note"](tree / "ledger.jsonl", "reached", "stage2")
+        if fault == "writer":
+            ns["note"](tree / "ledger.jsonl", "fell_back", "writer")
+
+    def release(**kwargs):
+        assert kwargs["rerun"] and kwargs["out"] == out
+        assert out.read_text() == RANKED
+        if fault == "stage_b":
+            raise ValueError("receipt")
+        src = tree / "result.csv"
+        src.write_text(FINAL)
+        ns["atomic_publish"](src, out, hashlib.sha256(src.read_bytes()).hexdigest(), src.stat().st_size)
+
+    stages = Mock(side_effect=release)
+    for key, value in {
+        "TREE": tree,
+        "WORK": tmp_path,
+        "find": find,
+        "verify": Mock(),
+        "install_runtime": Mock(),
+        "start_mirror": Mock(return_value=(None, {})),
+        "mount_isomers": Mock(return_value=None),
+        "harden": Mock(return_value=root / "test.parquet"),
+        "mount_entropy_reference": Mock(),
+        "run_bounded": run,
+        "run_v8_release_stage": stages,
+        "subprocess": Mock(),
+    }.items():
+        monkeypatch.setitem(ns, key, value)
+    out.write_text("stale")
+    if fault == "setup":
+        with pytest.raises(RuntimeError, match="convert"):
+            kernel["main"]()
+        assert not out.exists()
+    else:
+        kernel["main"]()
+        assert out.read_text() == (FINAL if fault is None else RANKED)
+    assert stages.call_count == int(fault not in ("setup", "writer"))
