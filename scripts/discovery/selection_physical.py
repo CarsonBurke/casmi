@@ -17,7 +17,7 @@ from scripts.discovery import path_marginal_replay as replay
 from scripts.discovery import selection_physical_inputs as inputs
 from scripts.discovery.refit_model_data import digest, require, sha
 
-PIN = "TBD"
+PIN = "7cf0207c4997903708f0ff9a923e568408c4e2acc5c0e35aa7d6bad219d6f1f2"
 ROOT = inputs.ROOT / "effects"
 
 
