@@ -12,6 +12,7 @@ from casmi.cache import random_access
 from casmi.e2s.kpack import PackedSpectra
 from casmi.eval.replay import require, roster
 from casmi.eval.transfer import checked
+from casmi.forward.serve_scorer import _map_domain_name
 from casmi.molstore import mol_cache
 from casmi.oof_folds import resolve_ik14_to_skel
 from casmi.retrieval.reflib_v2 import (
@@ -123,11 +124,20 @@ def query_data(panel):
 
 
 class Physical:
-    def __init__(self, raw):
+    def __init__(self, raw, *, legacy_zero_domain: bool = False):
+        """Map the measured instrument exactly as serving does. Only old replays use all-zero domains."""
         names = checked(LIB / "spectra_store/adducts.txt", ADDUCT_SHA).read_text().splitlines()
         self.adducts = AdductVocab(names)
         self.adduct_id = np.array([self.adducts.index[s] for s in raw["adduct"]])
-        self.lib_id = self.domain_id = np.zeros(len(raw), np.int64)
+        self.lib_id = np.zeros(len(raw), np.int64)
+        if legacy_zero_domain:
+            self.domain_id = np.zeros(len(raw), np.int64)
+        else:
+            require(
+                "instrument_type" in raw.columns and not raw["instrument_type"].null_count(),
+                "missing measured instrument",
+            )
+            self.domain_id = np.array([_map_domain_name(name) for name in raw["instrument_type"]], np.int64)
         self.precursor_mz = raw["precursor_mz"].to_numpy()
         self.ce = np.full((len(raw), 6), np.nan, np.float32)
         for i, values in enumerate(raw["collision_energy_ev"]):
@@ -206,11 +216,11 @@ def closed_family(family, mask):
     return np.isin(family, family[mask])
 
 
-def measure(panel, rows, issued, duels):
+def measure(panel, rows, issued, duels, *, legacy_zero_domain: bool = False):
     train, scans, library = read_ancestors()
     query, raw, md, index, family = query_data(panel)
     selection = train["fold"].to_numpy() == 0
-    physical = Physical(raw)
+    physical = Physical(raw, legacy_zero_domain=legacy_zero_domain)
     copy = copies(physical, md, scans.with_columns(selection=pl.Series(selection)))
     conditions = set(scans.filter(~selection).select("domain", "adduct").iter_rows())
     compatible = np.array([pair in conditions for pair in md.select("domain", "adduct").iter_rows()])

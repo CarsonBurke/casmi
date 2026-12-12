@@ -12,6 +12,7 @@ from casmi.eval.replay import require
 from casmi.usage import Scope, process
 from scripts.discovery import ion_transfer_ancestry as audit
 from scripts.discovery import ion_transfer_policy as policy
+from scripts.discovery.ion_transfer_sources import checked_source
 from scripts.v33 import response_transfer_closure as closure
 from scripts.v33 import response_transfer_forward as forward
 from scripts.v34 import slate_inputs as grid
@@ -79,7 +80,7 @@ def run():
     manifest = json.loads(grid.checked(ROOT / "receipt.json", PROJECTION).read_bytes())
     d, _ = grid.load(PROJECTION)
     for name, path in ((audit, audit.__file__), (policy, policy.__file__), (grid, grid.__file__)):
-        grid.checked(Path(path), manifest["sources"][Path(name.__file__).name])
+        checked_source(Path(path), manifest["sources"][Path(name.__file__).name])
     prev = json.loads(grid.checked(grid.TRANSFER / "receipt.json", grid.TRANSFER_SHA).read_bytes())
     with np.load(grid.checked(grid.TRANSFER / "judge.npz", prev["judge"]), allow_pickle=False) as f:
         fixed = dict(f)

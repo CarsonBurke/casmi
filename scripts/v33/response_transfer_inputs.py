@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from casmi.usage import Scope, process
 from scripts.discovery import ion_transfer as transfer
 from scripts.discovery import ion_transfer_policy as policy
 from scripts.discovery import ion_transfer_score as legacy
+from scripts.discovery.ion_transfer_sources import checked_source
 from scripts.v33 import ion_direction_score as scorer
 from scripts.v33 import response_inputs as base
 from scripts.v33.blind_split import _sha
@@ -95,10 +97,10 @@ def gates(d, pairs):
     return strict, skeleton
 
 
-def project():
+def project(*, legacy_zero_domain: bool = False):
     ancestor = json.loads(checked(transfer.AUDIT, legacy.AUDIT_SHA).read_bytes())
     for filename, digest in ancestor["sources"].items():
-        checked(Path(policy.__file__).with_name(filename), digest)
+        checked_source(Path(policy.__file__).with_name(filename), digest)
     manifest = json.loads(checked(base.ROOT / "receipt.json", TRAINING).read_bytes())
     checked(Path(base.__file__), manifest["sources"]["projection"])
     checked(Path(scorer.__file__), legacy.ADAPTER_SHA)
@@ -109,7 +111,7 @@ def project():
     generated = rows["generated"].to_numpy()
     pairs, rules = nominate(menu.start, rows["formula"].to_numpy(), generated, direct, keys)
     require(set(map(tuple, pairs[rules["within"]])) == set(map(tuple, within)), "changed within comparisons")
-    d = transfer.ancestry.measure(panel, rows, issued, pairs)
+    d = transfer.ancestry.measure(panel, rows, issued, pairs, legacy_zero_domain=legacy_zero_domain)
     strict, skeleton = gates(d, pairs)
     # Only technical availability determines which rows enter the inference files.
     eligible = policy.supported_pairs(direct, pairs) & d["graphs"] & (d["sizes"][pairs[:, 0]] > 0)
@@ -189,15 +191,15 @@ def load(receipt_sha, root=ROOT):
     return inputs, PackedSpectra.load(root / "spectra")
 
 
-def run():
-    require(not ROOT.exists(), "transfer already published")
+def run(*, root=ROOT, legacy_zero_domain: bool = False):
+    require(not root.exists(), "transfer already published")
     torch.set_num_threads(grant())
-    spectra, ids, rows, duel_off, judge, coverage = project()
+    spectra, ids, rows, duel_off, judge, coverage = project(legacy_zero_domain=legacy_zero_domain)
     print(coverage, process(), flush=True)
     store = MolStore(mol_cache())
     data = project_features(store, spectra, ids, rows)
     data["duel_off"] = duel_off
-    with TemporaryDirectory(dir=ROOT.parent) as scratch:
+    with TemporaryDirectory(dir=root.parent) as scratch:
         target = Path(scratch)
         for name, a in data.items():
             np.save(target / (name + ".npy"), a, allow_pickle=False)
@@ -208,6 +210,8 @@ def run():
             training=TRAINING,
             audit=legacy.AUDIT_SHA,
             projection=_sha(Path(__file__)),
+            ancestry=_sha(Path(transfer.ancestry.__file__)),
+            instrument_mode="legacy-zero" if legacy_zero_domain else "measured",
             store=store.root.name,
             coverage=coverage,
             scans=len(ids),
@@ -220,11 +224,19 @@ def run():
             allow_promotion=False,
         )
         (target / "receipt.json").write_text(json.dumps(receipt, indent=2, allow_nan=False) + "\n")
-        os.rename(target, ROOT)
-    print(_sha(ROOT / "receipt.json"), receipt["shapes"], process())
+        os.rename(target, root)
+    print(_sha(root / "receipt.json"), receipt["shapes"], process())
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-dir", type=Path, default=ROOT)
+    parser.add_argument(
+        "--legacy-zero-domain",
+        action="store_true",
+        help="Reproduce historical all-timsTOF inputs in a separate export.",
+    )
+    args = parser.parse_args()
     with Scope() as usage:
-        run()
+        run(root=args.output_dir, legacy_zero_domain=args.legacy_zero_domain)
     print(usage.report())

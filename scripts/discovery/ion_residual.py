@@ -22,6 +22,7 @@ from scripts.discovery import ion_residual_oracle as bound
 from scripts.discovery import ion_transfer as audit
 from scripts.discovery import ion_transfer_policy as policy
 from scripts.discovery import ion_transfer_score as scorer
+from scripts.discovery.ion_transfer_sources import checked_source
 from scripts.posterior.domains import _design
 from scripts.v33 import ion_direction_score as adapter
 from scripts.v33.blind_split import _sha
@@ -35,9 +36,9 @@ def replay():
     """Recompute only previously used inputs and verify every old breakdown."""
     previous = json.loads(checked(audit.RESULT, SCORES_SHA).read_bytes())
     for name, sha in previous["sources"].items():
-        checked(Path(__file__).with_name(name), sha)
+        checked_source(Path(__file__).with_name(name), sha)
     result = previous["report"]
-    checked(Path(scorer.__file__), result["study"])
+    checked_source(Path(scorer.__file__), result["study"])
     checked(Path(adapter.__file__), result["adapter"])
     require(result["trained"] == adapter.FIT_SHA and result["checkpoint"] == "local_query", "wrong arm")
     support = json.loads(checked(audit.AUDIT, result["support"]).read_bytes())["report"]

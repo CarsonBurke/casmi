@@ -13,6 +13,7 @@ from casmi.usage import Scope, process
 from scripts.discovery import ion_transfer as audit
 from scripts.discovery import ion_transfer_ancestry as ancestry
 from scripts.discovery import ion_transfer_policy as policy
+from scripts.discovery.ion_transfer_sources import checked_source
 from scripts.v33.blind_split import _sha
 
 AUDIT_SHA = "9ef314da24b1d61209bfa9c6de631d36769c36d2bdb13ada711d6625ffc8ffc1"
@@ -47,7 +48,7 @@ def deeper(start, formula, generated, score, keys, leaders):
 def measure():
     old = json.loads(checked(audit.AUDIT, AUDIT_SHA).read_bytes())
     for name, sha in old["sources"].items():
-        checked(Path(__file__).with_name(name), sha)
+        checked_source(Path(__file__).with_name(name), sha)
     panel, rows, issued, menu, score, leaders, truth, weight, detail = policy.direct()
     duels, rank = deeper(
         menu.start,
