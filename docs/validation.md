@@ -4,6 +4,20 @@ Bind every result to query IDs/acquisitions, code/config/checkpoints, candidate/
 metric keys/exclusions, folds, weights, checkpoint selection, ranker dependencies and compute budget.
 Historical settings/calibration are [below](validation.md#historical-validation-protocol-moved-from-ablationsmd-2026-11-21).
 
+## Single inverse and de novo search
+
+Use the [physically isolated fit projection](experiments/2026-12-11_discovery_fit-projection.md) for fitting. The 70,902 FIT owners supply 424,020 scans. The 18,038 TRAIN development owners supply 106,004 scans. Their positive molecules and families are held out of FIT positives. [Rotation exposure](experiments/2026-12-11_discovery_rotation-exposure.md) still finds 5,003 receiver answers sampled as unlabelled negative structures. Preserve these owners in the denominator and report separate overlap checks. Model choices have repeatedly used these outcomes. This is development data.
+
+| Question | Eligible evidence | Condition that limits interpretation |
+|---|---|---|
+| Can the energy order a chemical inventory? | [Complete 88,171,434 positions](experiments/2026-12-11_discovery_catalogue-replay.md), 18,038 queries with 446 absent scored zero, mean RR through rank 25 | Correct composition supplied. No formula recovery, adduct search or generated competition. |
+| Can one network propose and order missing answers? | [Fresh proposals and common opponents](experiments/2026-12-12_discovery_join-decisions.md), all 446 missing and a fixed 1,024 indexed sample, actual scan groups, correct inventory | Report reach, firsts and paid answers. Charge lost indexed ranks. The raw mean of 1,470 oversamples misses. Report paired effects at 446/18,038 and at an illustrative .15 separately. |
+| Does evidence transfer to actual search rivals? | [845 archived menus](experiments/2026-12-12_discovery_challenge-live.md) and [fixed interventions](experiments/2026-12-12_discovery_mass-live.md), including extended positions | Historical models chose rivals and saw some targets. The .85/.15 score is conditional on that search. Neither this comparison nor supplied-formula RR estimates the public score. |
+
+Lock both a score tape and its ordered candidate identity before the judge opens answers. Keep missing answers, ties and the physical drawing deduplication rule identical. Report the exact training denominator, family-clustered paired intervals and the full contrast family. For a changed observation, verify the unchanged channels and owner/scan order. A frozen model with altered inputs estimates its sensitivity, including distribution shift. A matched refit tests the change in representation. For a changed objective, verify full-list placements even when pair assignments improve. A lower displacement relative to a weaker database score can hide an absolute loss.
+
+The 992-owner reserve remains separate and unopened for these experiments. Promotion requires rerunning the complete candidate policy on raw acquisitions and evaluating its own outputs. The [historical public transfer error](experiments/2026-12-11_board_blind-replay.md) is larger than most model differences discussed here.
+
 ## Current V34 and V35 evidence
 
 [Reproduction commands](reports/current-replay-2026-12-11.md) · [Signed inputs and costs](data.md#v34-v35-and-discovery-evidence-2026-12-11) · [Development comparisons](optimum-2026-12-11.md)
