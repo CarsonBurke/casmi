@@ -37,8 +37,15 @@ from typing import Any
 import numpy as np
 import torch
 
+from casmi.forward.serve_scorer import POST_ATTR_CHANNELS
+
+# Observed cells use the Forward scorer's exact channel order. The sparse
+# packed path fills only slots 2..4 for absent ions (lane flags and row cuts).
+# The joint path also fills absent slots 0, 1 and 5 with log(1-p)/log_range,
+# clipped -log(p) and edge entropy, and uses edge posteriors for slots 2..4.
+ATTRIB_CHANNEL_NAMES: tuple[str, ...] = POST_ATTR_CHANNELS
+ATTRIB_DIM: int = len(ATTRIB_CHANNEL_NAMES)
 PEAK_STATIC_DIM: int = 15
-ATTRIB_DIM: int = 6
 TMPL_PEAK_FEAT_DIM: int = 8
 DEFAULT_SKETCH_DIM: int = 32
 DEFAULT_MAX_OBS_PEAKS: int = 64
@@ -62,16 +69,6 @@ COMMON_TEMPLATE_EDIT_OFFSETS_DA: tuple[float, ...] = (
     146.057909,  # Deoxyhexose
     162.052824,  # Hexose
     176.032088,  # Glucuronic acid
-)
-
-# Canonical 6-channel Forward-v10 per-(c, p) posterior attribution schema.
-ATTRIB_CHANNEL_NAMES: tuple[str, ...] = (
-    "cleavage_depth",
-    "ring_chain_frac",
-    "heteroatom_frac",
-    "nl_rearr_mass",
-    "posterior_entropy",
-    "local_fg_reactivity",
 )
 
 
