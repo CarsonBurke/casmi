@@ -1,0 +1,943 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="An illustrated audit of the CASMI v13 release, its dual-Forward variant and the Direct, V34 and V35 research models.">
+<title>From spectrum to structure · CASMI model guide</title>
+<style>
+:root{
+ --paper:#f7f7f2;--ink:#162f32;--muted:#516569;--rule:#d1dbd6;--forest:#075f59;
+ --mint:#dff2eb;--amber:#a74412;--peach:#fceadd;--indigo:#514086;--iris:#ece9fa;--white:#fff;
+ --serif:Georgia,"Times New Roman",serif;--mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+ --sans:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+ --max:1136px
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:84px}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.58 var(--sans);font-variant-numeric:tabular-nums}
+::selection{background:#b9ebde;color:#143835}
+a{color:var(--forest);text-underline-offset:3px;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+button,input,summary{font:inherit}
+button{cursor:pointer;color:inherit}
+button:hover{border-color:var(--forest)}
+:focus-visible{outline:3px solid #bd6c04;outline-offset:4px}
+.skip{position:absolute;top:-200px;background:#fff;padding:12px;z-index:10}
+.skip:focus{top:3px}
+.page{width:min(var(--max),92%);margin:auto}
+h1,h2,h3,h4,p,figure,dl,dd{margin:0}
+h1,h2{font:normal clamp(2.3rem,4.2vw,3.55rem)/1.05 var(--serif);letter-spacing:-.042em;text-wrap:balance}
+h1{font-size:clamp(2.9rem,5.3vw,4.75rem)}
+h3{font-size:1.23rem;line-height:1.28;letter-spacing:-.02em}
+h4{font-size:1rem;line-height:1.35}
+p+p,details p+p{margin-top:.66rem}
+code,.mono{font: .91em var(--mono)}
+code{background:#ebefed;border-radius:4px;padding:.12em .28em;overflow-wrap:anywhere}
+small,.small,figcaption,.source{font-size:.875rem;line-height:1.52;color:var(--muted)}
+.kicker,.tag,.label{font:600 .75rem/1.5 var(--mono);letter-spacing:.085em;text-transform:uppercase}
+.kicker{color:var(--forest);margin-bottom:14px}
+.tag{display:inline-block;padding:.24rem .5rem;border-radius:5px;letter-spacing:.025em}
+.member{color:var(--forest);background:var(--mint)}
+.hyp{color:var(--amber);background:var(--peach)}
+.lab{color:var(--indigo);background:var(--iris)}
+.dim{color:var(--muted)}
+header{position:sticky;top:0;z-index:5;background:var(--ink);color:#e1f3ed}
+header .page,nav,.brand,.links,.line,.flex,.seg{display:flex;align-items:center}
+header .page{justify-content:space-between;gap:30px}
+nav{gap:25px;overflow:auto;scrollbar-width:thin;white-space:nowrap}
+nav a,.brand{font-weight:600;line-height:1.4;font-size:.87rem;color:inherit;text-decoration:none}
+nav a{padding:19px 0 16px;border-bottom:3px solid transparent}
+nav a:hover,nav a[aria-current]{color:#fff;border-color:#8cd7bd}
+.brand{font:600 .9rem var(--mono);letter-spacing:.07em;gap:11px;white-space:nowrap}
+.brand svg{width:34px}
+.jump{display:none}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:50px;align-items:center;padding:40px 0 26px}
+.intro{font-size:clamp(1.08rem,1.6vw,1.29rem);max-width:68ch;line-height:1.48;color:#3d5659;margin-top:18px}
+.tally{border-left:1px solid #b2c5bf;padding-left:28px}
+.tally>div{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:16px}
+.tally>div+div{padding-top:18px;margin-top:17px;border-top:1px solid var(--rule)}
+.tally b{font:normal 2.65rem/1 var(--serif);letter-spacing:-.03em;color:var(--forest)}
+.tally b.predict{color:var(--amber)}
+.tally span{font-size:.864rem;line-height:1.4}
+.tally strong{display:block;font-size:.95rem}
+.frame{background:var(--white);border:1px solid var(--rule);border-radius:16px;padding:clamp(18px,2.35vw,30px)}
+.map{padding:25px 26px 20px;border-radius:19px;background:#fff;border:1px solid var(--rule)}
+.flex{justify-content:space-between;gap:12px;flex-wrap:wrap}
+.seg{border:1px solid #c7d4d0;padding:3px;border-radius:10px;background:#f3f6f4;gap:2px;flex-wrap:wrap}
+.seg button{font-size:.86rem;line-height:1.4;font-weight:600;border:1px solid transparent;padding:.44rem .8rem;border-radius:7px;background:transparent}
+.seg button[aria-pressed="true"]{background:var(--ink);color:#fff}
+.seg button:hover{border-color:#5f8179}
+svg{display:block;max-width:100%;height:auto}
+svg text{font-family:var(--sans)}
+.flow{margin:22px 0 14px;width:100%}
+.flow text{font-size:15px;fill:var(--ink);font-weight:650}
+.flow .sub{fill:#41575b;font-size:13px;font-weight:450}
+.flow .cap{font:600 12px var(--mono);letter-spacing:.06em;fill:var(--muted)}
+.flow .m{fill:var(--forest)}
+.flow .h{fill:var(--amber)}
+.mobile-flow{display:none}
+.note{padding:16px 20px;border-left:4px solid var(--forest);background:#edf6f2;font-size:.96rem;border-radius:0 9px 9px 0}
+.note.hot{border-color:var(--amber);background:#fdf1e6}
+.note.purple{border-color:var(--indigo);background:#f1effb}
+.note b{color:var(--ink)}
+.links{gap:5px 18px;flex-wrap:wrap;font-size:.84rem;margin-top:19px}
+.links a{overflow-wrap:anywhere}
+section{border-top:1px solid #bacbc5;margin-top:63px;padding-top:43px}
+.title{display:grid;grid-template-columns:1.05fr 1fr;gap:45px;align-items:end;margin-bottom:28px}
+.title>p{font-size:1.07rem;color:#385254;max-width:64ch}
+.columns,.three,.split,.two{display:grid;gap:20px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.columns{grid-template-columns:1.12fr 1fr;align-items:stretch}
+.three{grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch}
+.split{grid-template-columns:.85fr 1.15fr;align-items:stretch}
+.stack>*+*,.stack>details+details{margin-top:17px}
+.frame h3+p,.tile h3+p,.tile h4+p,.frame h4+p{margin-top:8px}
+.spacer{margin-top:22px}
+.research .kicker{color:var(--indigo)}
+.tile{padding:20px 0 0;border-top:3px solid #72968c}
+.tile.orange{border-color:#d9895b}
+.tile.violet{border-color:#8e83b8}
+.tile p,.tile li,.frame p{font-size:.95rem}
+details{border:1px solid var(--rule);border-radius:11px;background:white}
+summary{padding:15px 18px;cursor:pointer;font-weight:650;font-size:.97rem}
+summary::marker{color:var(--forest)}
+details[open] summary{border-bottom:1px solid var(--rule)}
+details>div{padding:18px;font-size:.94rem}
+details+details{margin-top:10px}
+.formula{font:500 .92rem/1.6 var(--mono);color:#e8fbf6;background:#183a3b;border-radius:9px;padding:14px 16px;overflow-wrap:anywhere}
+.formula strong{color:#a5edce}
+.spectrum{width:100%;margin:10px 0}
+.chemistry path,.chemistry polygon,.chemistry line{stroke:currentColor;stroke-width:2.5;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.chemistry text{font:bold 16px var(--sans);fill:currentColor}
+.bond-figure{display:grid;grid-template-columns:1fr 1fr;gap:14px;text-align:center}
+.bond-figure figure{min-width:0;padding:8px;border-radius:10px}
+.bond-figure svg{margin:auto;width:100%;max-width:210px}
+.bond-figure figcaption{color:inherit;font-weight:650}
+.bond-figure code{background:transparent;padding:0;font-weight:450}
+.inline-label{font-weight:650;margin-right:6px}
+.arrow-down{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:.86rem;line-height:1.35}
+.arrow-down:before{content:"↓";font-size:1.65rem;color:var(--forest)}
+.stage{display:grid;grid-template-columns:40px 1fr;gap:11px}
+.stage b.no{display:grid;place-items:center;width:34px;height:34px;background:#e0efea;border-radius:50%;color:var(--forest);font:600 .86rem var(--mono)}
+.stage+.stage{margin-top:20px}
+.stage p{font-size:.94rem;color:#385052}
+.enginebar{display:flex;min-height:64px;color:#fff;font-size:.93rem;text-align:center;overflow:hidden;border-radius:9px;font-weight:650}
+.enginebar>div{display:grid;place-content:center;line-height:1.4;padding:8px 0;box-shadow:inset -1px 0 #ffffff40}
+.enginebar b{font:600 1rem var(--mono)}
+.bar-key{font:.82rem/1.45 var(--mono);margin:14px 0 7px;color:var(--muted)}
+.weight{font:600 1.06rem var(--mono);color:var(--forest)}
+.rollup{display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap}
+.rollup .big{font:normal 2.2rem var(--serif);color:var(--forest)}
+.range{width:100%;accent-color:var(--forest);min-height:34px;margin:0}
+input[type=range]{cursor:ew-resize}
+.sides{display:flex;justify-content:space-between;color:var(--muted);font-size:.85rem}
+.contrast{background:#193b3c;color:#f1f7f4}
+.contrast .label,.contrast p{color:#c6e8df}
+.rankbox{display:grid;gap:10px}
+.rankline{display:grid;grid-template-columns:24px 1fr 60px;gap:10px;align-items:center}
+.rankline .key{display:flex;align-items:center;justify-content:space-between;gap:8px;line-height:1.3;font-size:.88rem;font-weight:650}
+.rankline .rail{margin-top:6px}
+.rail{background:#edf0ee;overflow:hidden;height:9px;border-radius:5px}
+.fill{height:100%;background:var(--forest);border-radius:5px}
+.hfill{background:var(--amber)}
+.vfill{background:var(--indigo)}
+.answer{display:inline-block;font:600 .72rem var(--mono);border:1px solid #72552e;border-radius:5px;padding:3px 6px;color:#72552e}
+.tablebox{max-width:100%;overflow:auto;container-type:inline-size}
+table{border-collapse:collapse;width:100%;text-align:left;font-size:.91rem}
+th,td{border-bottom:1px solid var(--rule);padding:12px 14px 12px 0;vertical-align:top}
+th{font-weight:650;color:var(--muted)}
+td:last-child,th:last-child{padding-right:0}
+tr:last-child td{border:none}
+td.num,th.num{text-align:right;white-space:nowrap}
+.survive{list-style:none;margin:0;padding:0}
+.survive li{display:grid;grid-template-columns:160px 1fr 47px;gap:14px;align-items:center}
+.survive li+li{margin-top:14px}
+.survive .rail{height:19px}
+.survive b{text-align:right;font-family:var(--mono)}
+.survive span{font-size:.9rem}
+.trace{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:12px;align-items:center;text-align:center}
+.trace .node{border-radius:12px;padding:17px 11px;line-height:1.45}
+.trace .node strong{font-size:.98rem;display:block}
+.trace .node span{font-size:.875rem}
+.trace .arr{font-size:1.3rem}
+.var{font-family:var(--mono);font-size:.95em}
+#matrix{width:100%;max-width:450px;margin:auto}
+dl{display:grid;grid-template-columns:minmax(112px,.28fr) 1fr;gap:14px 18px;font-size:.92rem}
+dt{font-weight:650;color:var(--forest)}
+footer{border-top:1px solid var(--rule);padding:28px 0 50px;margin-top:50px;font-size:.88rem;color:var(--muted)}
+footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
+@container (max-width:510px){
+ table.responsive,.responsive tbody,.responsive tr{display:block}
+ .responsive thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .responsive tr{border-top:1px solid var(--rule);padding:7px 0}
+ .responsive td{display:flex;align-items:baseline;justify-content:space-between;gap:9px;border:none;padding:3px 0;font-size:.88rem;white-space:normal}
+ .responsive td:first-child{font-weight:700;color:var(--ink)}
+ .responsive td.num:before{content:attr(data-label);color:var(--muted);text-align:left;font-size:.84rem}
+}
+@media(max-width:940px){
+ .hero{gap:25px;grid-template-columns:minmax(0,1fr) 250px;padding-top:39px}
+ .tally{padding-left:20px}
+ .tally b{font-size:2rem}
+ .title{gap:24px}
+ header .page{gap:22px}
+ nav{gap:19px}
+ header.has-jump nav{display:none}
+ header.has-jump .jump{display:block;max-width:55%;margin:10px 0;color:white;background:#244a4c;border-radius:7px;font:600 .86rem var(--sans);padding:7px 10px;border:1px solid #86a79b}
+ .three{grid-template-columns:1fr}
+ .flow{display:none}
+ .mobile-flow{display:grid;gap:10px;margin:18px 0}
+ .mobile-flow>div{border-radius:8px;padding:13px 15px;font-size:.92rem}
+ .mobile-flow>div:first-child,.mobile-flow>div:last-child{background:#eff3f2}
+ .mobile-flow>div strong{display:block}
+ .columns,.split{grid-template-columns:1fr}
+ .rankbox{gap:15px}
+}
+@media(max-width:710px){
+ .hero,.title,.two{grid-template-columns:minmax(0,1fr)}
+ .title{gap:14px}
+ .hero{padding:31px 0 25px}
+ .tally{display:grid;grid-template-columns:1fr 1fr;padding:0;border:0;gap:12px}
+ .tally>div{display:flex;flex-direction:column;align-items:start;gap:6px}
+ .tally>div+div{border:0;padding:0;margin:0}
+ .tally>div{border-top:1px solid var(--rule)!important;padding-top:12px!important}
+ .tally span{font-size:.82rem}
+ .map{padding:18px}
+ .brand{font-size:.8rem}
+ .brand svg{width:27px}
+ nav{gap:20px}
+ nav a{padding:14px 0 11px;font-size:.83rem}
+ .page{width:91%}
+ section{margin-top:42px;padding-top:28px}
+ .tile{padding-top:14px}
+ .seg button{font-size:.83rem;padding:.45rem .55rem}
+ .enginebar>div{font-size:.75rem}
+ .enginebar b{font-size:.75rem}
+ .short{display:none}
+ .survive li{grid-template-columns:105px 1fr 35px;gap:8px}
+ .survive span{font-size:.82rem}
+ .survive .rail{height:13px}
+ .trace{grid-template-columns:1fr;gap:6px}
+ .trace .arr{transform:rotate(90deg);line-height:1}
+ .trace .node{padding:13px}
+ table{font-size:.85rem}
+ th,td{padding-right:9px}
+ dl{grid-template-columns:1fr;gap:2px}
+ dd+dt{margin-top:10px}
+}
+@media print{
+ body{font-size:11pt;background:white}
+ header,.skip,.seg,.range,.sides,footer a{display:none}
+ .hero,.title{display:block;padding:16px 0}
+ .tally{margin-top:20px;display:flex;gap:30px;padding:0;border:0}
+ .tally>div+div{margin:0;border:0;padding:0}
+ .page{width:100%}
+ .flow{display:block}
+ .mobile-flow{display:none}
+ h2,h3,h4{break-after:avoid}
+ .frame,details,.map,figure,.note,tr{break-inside:avoid}
+ details:not([open])>div{display:block!important}
+ section{margin-top:24px;padding-top:20px}
+ *{print-color-adjust:exact}
+}
+</style>
+</head>
+<body>
+<a href="#main" class="skip">Skip to the guide</a>
+<header>
+ <div class="page">
+  <a class="brand" href="#main" aria-label="CASMI 2026 home">
+   <svg viewBox="0 0 39 28" aria-hidden="true"><path d="M2 26V18M8 26V5M14 26V20M20 26V11M26 26V16M32 26V2M38 26V19" stroke="#93e5c7" stroke-width="2.6"/></svg>
+   CASMI 26
+  </a>
+  <nav aria-label="Guide sections">
+   <a href="#map">Overview</a><a href="#signal">Input</a><a href="#offer">Search</a><a href="#reader">Scoring</a><a href="#merge">Ranking</a><a href="#changes">Release</a><a href="#direct">Research</a><a href="#loss">Losses</a><a href="#evaluation">Evaluation</a><a href="#terms">Glossary</a>
+  </nav>
+ </div>
+</header>
+<main id="main" class="page">
+ <div class="hero">
+  <div>
+   <p class="kicker">Model guide &nbsp; / &nbsp; 11 December 2026</p>
+   <h1>From spectrum<br>to structure</h1>
+   <p class="intro">A measured spectrum can fit many molecules. We search for known structures, write new ones and rank up to 25 guesses. The first correct guess earns 1 divided by its rank.</p>
+  </div>
+  <aside class="tally" aria-label="Leaderboard evidence">
+   <div><b>.529</b><span><strong>v13 public score</strong>Measured on Kaggle</span></div>
+   <div><b class="predict">.530</b><span><strong>Dual Forward forecast</strong>Submission 59734098</span></div>
+  </aside>
+ </div>
+ <div class="two" style="margin-bottom:24px">
+  <div class="note"><b>What ran on Kaggle?</b> v13 scored .529. The <a href="#changes">new entry</a> uses the same search and writer, with one fewer spectrum predictor and refitted ranking weights. Its .530 is a prediction.</div>
+  <div class="note purple"><b>What is Direct?</b> An <a href="#direct">experimental sorting model</a>. A search engine and a molecule writer give it guesses. It scores them together using the spectrum and their original ranks. <a href="#target">Why is .90 hard?</a></div>
+ </div>
+ <figure class="map" id="map">
+  <div class="flex">
+   <h3>How one query travels through the release</h3>
+   <div class="seg" role="group" aria-label="Release configuration" data-control="release">
+    <button aria-pressed="false" data-value="base">v13 original</button>
+    <button aria-pressed="true" data-value="dual">Dual Forward</button>
+   </div>
+  </div>
+  <svg class="flow" viewBox="0 0 1080 305" role="img" aria-labelledby="flow-title flow-desc">
+   <title id="flow-title">Two ways to propose a structure and two channels for ranking it</title>
+   <desc id="flow-desc">Measured spectra feed the S2 search and the c2 writer. Listed catalogue structures and edits can receive the expensive models. New written structures bypass these models. Catalogue members and hypotheses are ordered separately then interleaved for a single top 25.</desc>
+   <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#607d78"/></marker>
+    <marker id="arrH" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#b45728"/></marker>
+   </defs>
+   <g class="cap" text-anchor="middle">
+    <text x="68" y="12" class="cap">Measure</text><text x="275" y="12" class="cap">Stage A · propose</text>
+    <text x="510" y="12" class="cap">Stage B · rescore</text><text x="749" y="12" class="cap">Arm 1 · order</text><text x="998" y="12" class="cap">Arm 2 · merge</text>
+   </g>
+   <g fill="none" stroke="#607d78" stroke-width="2" marker-end="url(#arr)">
+    <path d="M134 149H154V85H179"/><path d="M154 149V238H179"/>
+    <path d="M368 85H405"/><path d="M611 85H653"/>
+    <path d="M274 136V184" stroke-dasharray="4 4"/>
+    <path d="M841 85H874Q890 85 890 102V135H917"/>
+    <path d="M841 238H874Q890 238 890 220V179H917"/>
+   </g>
+   <g stroke="#b45728" stroke-width="2" fill="none" marker-end="url(#arrH)">
+    <path d="M368 238H653"/><path d="M554 135V159Q554 171 568 171H620Q633 171 633 182V209H653"/>
+   </g>
+   <circle cx="154" cy="149" r="4" fill="#607d78"/>
+   <rect x="0" y="74" width="134" height="152" rx="12" fill="#eff3f2"/>
+   <g stroke="#0c7669" stroke-width="3"><path d="M19 148V133M26 148V118M33 148V139M40 148V100M47 148V138M54 148V121M61 148V137M68 148V93M75 148V140M82 148V129M89 148V138M96 148V111M103 148V136M110 148V119M117 148V137"/></g>
+   <g text-anchor="middle">
+    <text x="67" y="178">MS/MS scans</text><text class="sub" x="67" y="199">One unknown</text>
+    <rect x="181" y="35" width="187" height="100" rx="12" fill="#eaf3ef" stroke="#b3cdc2"/>
+    <text x="274" y="63">S2 shortlist</text><text class="sub" x="274" y="87">Catalogue + edits</text><text class="sub" x="274" y="108">Writer scores listed rows</text>
+    <text x="288" y="165" class="sub" text-anchor="start">Best formula</text>
+    <rect x="181" y="186" width="187" height="104" rx="12" fill="#fceadd" stroke="#f2c2a5"/>
+    <text class="h" x="274" y="216">c2 writer</text><text class="sub" x="274" y="240">512 draws</text><text class="sub" x="274" y="261">Up to 50 new guesses</text>
+    <rect x="407" y="35" width="204" height="100" rx="12" fill="#eaf3ef" stroke="#b3cdc2"/>
+    <text x="509" y="63">Selected listed rows</text><text class="sub" x="509" y="87">E2E + TreeCross</text><text class="sub" id="mapForward" x="509" y="108">2 Forward models</text>
+    <text x="522" y="160" class="sub h" text-anchor="end">Listed edits</text>
+    <text x="502" y="225" class="sub h">Written rows bypass Stage B engines</text>
+    <rect x="655" y="35" width="186" height="100" rx="12" fill="#dff2eb" stroke="#a5cebe"/>
+    <text class="m" x="748" y="63">Members</text><text class="sub" x="748" y="87">Rerank within</text><text class="sub" x="748" y="108">each formula</text>
+    <rect x="655" y="186" width="186" height="104" rx="12" fill="#fceadd" stroke="#f2c2a5"/>
+    <text class="h" x="748" y="216">Hypotheses</text><text class="sub" x="748" y="240">SlotFill + F0</text><text class="sub" x="748" y="261">Listed or written</text>
+    <rect x="919" y="74" width="160" height="160" rx="12" fill="#163e3e"/>
+    <text x="999" y="103" style="fill:white">Top 25</text>
+    <g stroke-linecap="round" stroke-width="6"><path d="M946 125H1044M946 161H1014M946 179H988" stroke="#8cd7bd"/><path d="M946 143H1024M946 197H978" stroke="#f4b08b"/></g>
+    <text x="999" y="220" class="sub" style="fill:#cef3e5">Ordered SMILES</text>
+   </g>
+  </svg>
+  <div class="mobile-flow">
+   <div><strong>1 · Measure</strong>One unknown molecule, one or more MS/MS scans.</div>
+   <div class="member"><strong>2 · List and rescore</strong>S2 finds catalogue members and structural edits. E2E, TreeCross and <span id="mobileForward">two Forward models</span> rescore selected listed rows.</div>
+   <div class="hyp"><strong>3 · Write</strong>From the leading formula the c2 writer samples 512 drawings and can insert 50 new guesses. They bypass the expensive Stage B models.</div>
+   <div><strong>4 · Order and merge</strong>Arm 1 ranks members within formula and hypotheses through SlotFill. Arm 2 interleaves the channels for the top 25.</div>
+  </div>
+  <figcaption class="note" aria-live="polite" id="releaseNote"><b>Dual Forward changes the reader.</b> It removes Forward v5 and refits Arm 1. The proposal mechanism and Arm 2 are identical to v13. New fixes elsewhere in the repository cannot change these frozen components.</figcaption>
+  <div class="links"><a href="#signal">Follow one example</a><a href="#changes">What actually changed?</a><a href="#direct">Skip to Direct, V34 and V35</a><a href="#terms">Decode the names</a></div>
+ </figure>
+ <section id="signal">
+  <div class="title">
+   <div><div class="kicker">01 &nbsp; Input and target</div><h2>One mass, two structures</h2></div>
+   <p>The instrument isolates a charged molecule, breaks it apart and measures the products. Each vertical line records mass divided by charge and the strength of the signal. The experiment hides which atoms made each line.</p>
+  </div>
+  <div class="columns">
+   <figure class="frame stack">
+    <div class="flex"><h3>One positive scan</h3><span class="tag member">Illustration</span></div>
+    <svg class="spectrum" viewBox="0 0 520 236" role="img" aria-label="Illustrative spectrum with a protonated precursor at 111.0441 and a possible water loss at 93.0335. Other peaks are schematic.">
+     <g stroke="#dbe4df" stroke-width="1"><path d="M39 39H503M39 116H503M39 192H503"/></g>
+     <g font-size="12" fill="#586968"><text x="7" y="43">100</text><text x="14" y="120">50</text><text x="21" y="196">0</text><text x="39" y="16">Relative intensity (%)</text><text x="39" y="213">30</text><text x="193" y="213">60</text><text x="347" y="213">90</text><text x="476" y="213">m/z</text></g>
+     <g fill="none" stroke-linecap="round">
+      <path d="M39 39V192H503" stroke="#516969"/>
+      <path d="M53 191V171M76 191V155M87 191V178M117 191V142M144 191V181M164 191V154M190 191V177M213 191V124M253 191V182M272 191V147M283 191V98M301 191V163M340 191V178M357 191V167M394 191V176M434 191V169M482 191V184" stroke="#8a9e9b" stroke-width="3"/>
+      <path d="M222 190V55" stroke="#514086" stroke-width="5"/>
+      <path d="M364 190V78" stroke="#ab4617" stroke-width="5"/>
+      <path d="M457 190V119" stroke="#075f59" stroke-width="5"/>
+      <path d="M364 53V47H457V53" stroke="#a74412" stroke-width="1.5"/>
+     </g>
+     <g text-anchor="middle" font-size="14" font-weight="650"><text x="222" y="42" fill="#514086">Another ion</text><text x="410" y="34" fill="#a74412">−18.0106</text><text x="364" y="69" fill="#a74412">93.0335</text><text x="457" y="110" fill="#075f59">111.0441</text></g>
+    </svg>
+    <div class="seg" role="group" data-control="peak" aria-label="Examine the peaks">
+     <button data-value="precursor" aria-pressed="true">Precursor</button><button data-value="fragment" aria-pressed="false">Neutral loss</button><button data-value="other" aria-pressed="false">Other ions</button>
+    </div>
+    <p id="peakCopy" aria-live="polite">Assume a single proton was added. Subtracting 1.0073 from 111.0441 leaves a neutral mass near 110.0368. C₆H₆O₂ fits. Changing the ion assignment changes the inferred mass.</p>
+    <figcaption>Synthetic heights and peak positions illustrate the arithmetic. No reference spectrum or fitted prediction is shown.</figcaption>
+   </figure>
+   <div class="frame stack">
+    <h3>Same formula, different connectivity</h3>
+    <div class="bond-figure">
+     <figure class="member">
+      <svg class="chemistry" viewBox="0 0 176 144" role="img" aria-label="Catechol, two adjacent hydroxyl groups">
+       <polygon points="80,40 116,61 116,103 80,124 44,103 44,61"/>
+       <path d="M80 48L109 65M109 99L80 116M51 99V65M80 40V24M116 61L133 51"/>
+       <text x="68" y="19">OH</text><text x="135" y="54">OH</text>
+      </svg>
+      <figcaption>1,2 · Catechol<br><code>Oc1ccccc1O</code></figcaption>
+     </figure>
+     <figure class="lab">
+      <svg class="chemistry" viewBox="0 0 176 144" role="img" aria-label="Resorcinol, one carbon between the two hydroxyl groups">
+       <polygon points="80,40 116,61 116,103 80,124 44,103 44,61"/>
+       <path d="M80 48L109 65M109 99L80 116M51 99V65M80 40V24M116 103L133 113"/>
+       <text x="68" y="19">OH</text><text x="135" y="120">OH</text>
+      </svg>
+      <figcaption>1,3 · Resorcinol<br><code>Oc1cccc(O)c1</code></figcaption>
+     </figure>
+    </div>
+    <p>Each corner is a carbon. Move one OH by a single bond and the elemental counts stay exactly the same. The two molecules may share many possible fragments. Their relative intensities and behavior under different collision energies can still differ.</p>
+    <p>The answer is a molecular graph written as text, a <strong>SMILES</strong> string. Equivalent spellings can earn the same credit. These two structures have different connectivity and earn different answers.</p>
+   </div>
+  </div>
+  <div class="three spacer">
+   <div class="tile"><h3>One query, several scans</h3><p>A query groups measurements of one unknown. The model can see precursor m/z, ion type, polarity, collision energy, peak masses and intensities. Replicates may share noise.</p></div>
+   <div class="tile"><h3>One key per answer</h3><p>The grader canonicalizes tautomers and compares the first 14 characters of the InChIKey. Stereochemistry does not distinguish answers. The first matching connectivity counts. Invalid guesses still consume positions.</p></div>
+   <div class="tile orange"><h3>First place matters most</h3><p>A hit at rank 1 earns 1. Rank 2 earns ½, rank 5 earns ⅕ and rank 25 earns .04. Beyond 25 earns zero. The mean over queries is <strong>MRR@25</strong>. Moving one hit from second to first earns as much as adding ten hits at rank 20.</p></div>
+  </div>
+  <div class="links"><a href="../DESIGN.md">Problem definition</a><a href="../../src/casmi/metric.py">Metric implementation</a><a href="../validation.md">Evaluation contract</a></div>
+ </section>
+ <section id="offer">
+  <div class="title">
+   <div><div class="kicker">02 &nbsp; Release · Stage A</div><h2>Where the guesses come from</h2></div>
+   <p>The release starts with a list and also writes structures from scratch. The writer can help twice. It can recognize a good existing guess and it can supply a missing one.</p>
+  </div>
+  <div class="two">
+   <article class="frame stack">
+    <span class="tag member">Listed route</span>
+    <h3>Retrieve and edit</h3>
+    <div class="stage"><b class="no">1</b><div><h4>Find mass-compatible structures</h4><p>Search the structure catalogue, including PubChem, COCONUT and LOTUS. Nearby spectral references offer another route to a seed. Structural edits of seeds can create candidates outside the catalogue.</p></div></div>
+    <div class="stage"><b class="no">2</b><div><h4>Collect different kinds of evidence</h4><p>The inverse model predicts molecular features from peaks. A Forward v2 model asks how well each molecule predicts the scan. Full and fragment-only library matches, a learned readout and Omni supply additional compatibility signals.</p></div></div>
+    <div class="stage"><b class="no">3</b><div><h4>Score with S2</h4><p>Five LightGBM tree models read 184 features each. They combine spectral scores, mass error, formula prevalence, seed support, edit routes and catalogue or literature information. A popular structure can gain an advantage before the final neural scoring pass.</p></div></div>
+    <p class="note">The writer reads a shortlist of up to <b>500</b> ranked candidates. The leading row supplies the formula used for new draws.</p>
+   </article>
+   <article class="frame stack">
+    <span class="tag hyp">Written route</span>
+    <h3>Generate a constrained SMILES</h3>
+    <svg viewBox="0 0 460 156" role="img" aria-label="Formula, scan and peak tokens feed a writer. It attends to these and previous tokens before emitting each next SMILES token.">
+     <g fill="#fceadd"><rect x="1" width="131" height="38" rx="7"/><rect x="141" width="143" height="38" rx="7"/><rect x="293" width="166" height="38" rx="7"/></g>
+     <g fill="#8d3c14" text-anchor="middle" font-size="14" font-weight="600"><text x="66" y="24">Formula</text><text x="212" y="24">Scan tokens</text><text x="375" y="24">Peak tokens</text></g>
+     <path d="M66 38V49H375V38M212 38V62" stroke="#a74412" fill="none" stroke-width="1.8"/>
+     <rect x="64" y="62" rx="8" width="332" height="41" fill="#173e3d"/>
+     <text x="230" y="87" text-anchor="middle" font-size="14" fill="white">Attention + remaining atom counts</text>
+     <path d="M134 125V103M327 103V122" stroke="#607d78" stroke-width="1.9" fill="none" marker-end="url(#arr)"/>
+     <g font-size="14" text-anchor="middle"><text x="134" y="146" fill="#163436">Previous tokens · O c 1</text><text x="327" y="146" fill="#a74412">Next token · c</text></g>
+    </svg>
+    <p><strong>c2</strong> encodes the proposed formula, scan conditions and peak tokens. A token can include possible fragment formulas, complementary losses and mass error. A decoder reads previous tokens and this memory to predict the next symbol while tracking heavy atoms left to place.</p>
+    <p>Scoring an existing structure sums the log probabilities of its known tokens. Sampling a new one follows successive predictions. The release takes <b>512 draws</b> and allows up to <b>50 new insertions</b>.</p>
+    <p class="note hot">If the top formula is wrong, constrained generation cannot write a structure of a different composition. Listed candidates may still offer a route.</p>
+   </article>
+  </div>
+  <details class="spacer"><summary>How Stage A creates the first ordering</summary><div>
+   <p>c2 supplies a score <span class="var">q</span> given the spectrum and formula. It can also score the string given only its formula. Their log difference, called <span class="var">PMI</span> here, estimates the extra support from the measurement. The same-formula fusion uses the writer to reorder listed rows. An insertion rule maps unseen guesses into the existing score scale.</p>
+   <p><strong>SlotFill</strong> keeps the positions assigned to each channel in this first ordering and sorts hypotheses within their positions. It reads the primary writer, an independent second writer <strong>A′</strong>, a separate structure-to-spectrum model <strong>F0</strong>, relative ranks, gaps and missing evidence. Stage B later revisits both the rankings and the interleaving.</p>
+   <p>“Listed” is a route. “Member” is a catalogue status. A listed candidate may be a member or a generated edit. A newly inserted writer row enters the hypothesis channel. A shared key already on the list can still benefit from the writer’s likelihood.</p>
+  </div></details>
+  <div class="links"><a href="../v13-capability-audit-2026-12-11.md">Release trace</a><a href="../../data/kaggle/casmi-writer-c2-slotfill-safe-nr/casmi-writer.json">Writer manifest</a><a href="../../data/kaggle/casmi-writer-c2-slotfill-safe-nr/src/casmi/aligned/writer.py">Decoder</a><a href="../../data/kaggle/casmi-writer-c2-slotfill-safe-nr/src/casmi/aligned/serve.py">Insertion and SlotFill</a></div>
+ </section>
+ <section id="reader">
+  <div class="title">
+   <div><div class="kicker">03 &nbsp; Release · Stage B</div><h2>Does the spectrum fit?</h2></div>
+   <p>The second stage spends most work on likely candidates. It combines three views of the same evidence. An individual structure can receive only those scores for which it has a valid row.</p>
+  </div>
+  <div class="trace frame">
+   <div class="node member"><strong>Top 64 by S2</strong><span>Initial tree ranking</span></div><div class="arr">∪</div>
+   <div class="node member"><strong>Top 64 by release</strong><span>First combined ranking</span></div><div class="arr">→</div>
+   <div class="node member"><strong>Union64</strong><span>Up to 128 distinct listed candidates</span></div>
+  </div>
+  <p class="small spacer">Written-only rows bypass these engines. A listed row outside this union can still rank using earlier evidence. The compact scan pack caps each query at 16 scans. Individual models may select fewer.</p>
+  <div class="three spacer">
+   <article class="tile"><h3>40% · E2E</h3><p><strong>Which candidate fits each peak?</strong> The comparative readers use spectrum and molecular representations, including interactions between peaks and atoms. They can compare rival explanations at the same peak. One output also estimates whether the answer is absent from the list.</p></article>
+   <article class="tile violet"><h3>20% · TreeCross</h3><p><strong>How could this molecule break?</strong> Peak-to-atom attention, formula differences, fragment relationships and the chemistry of cleaved bonds link a measured spectrum to a graph. One branch uses retrieved reference context. The second omits it.</p></article>
+   <article class="tile orange"><h3>40% · Forward family</h3><p><strong>What should this molecule produce?</strong> Score the measurement under each candidate’s predicted fragmentation. A bilateral score also asks which strong predictions are missing. Uncertain collision energy and instrument conditions motivate averaging alternative evaluations.</p></article>
+  </div>
+  <figure class="frame stack spacer">
+   <div class="flex">
+    <h3>How the physics score is mixed</h3>
+    <div role="group" class="seg" data-control="release" aria-label="Physics score version"><button data-value="base" aria-pressed="false">v13 original</button><button data-value="dual" aria-pressed="true">Dual Forward</button></div>
+   </div>
+   <p class="bar-key">01 &nbsp; Fixed weights across five input scores</p>
+   <div class="enginebar" aria-label="22 percent E2E, 18 percent E2E version 2, 12 percent TreeCross RAG, 8 percent TreeCross v3 without RAG, 40 percent Forward">
+    <div style="width:22%;background:#075f59">E2E<b>22%</b></div>
+    <div style="width:18%;background:#23776e"><span><span class="short">E2E </span>v2</span><b>18%</b></div>
+    <div style="width:12%;background:#514086"><span>TC<span class="short"> + RAG</span></span><b>12%</b></div>
+    <div style="width:8%;background:#685a9a"><span><span class="short">TC </span>v3</span><b>8%</b></div>
+    <div style="width:40%;background:#974015">Forward<b>40%</b></div>
+   </div>
+   <p class="bar-key">02 &nbsp; Inside the Forward family, assuming full coverage</p>
+   <div class="enginebar" id="forwardBar">
+    <div style="width:48.148%;background:#96411d">v6b<b>48.15%</b></div>
+    <div style="width:51.852%;background:#b45928">v4.5<b>51.85%</b></div>
+   </div>
+   <figcaption id="forwardCopy" aria-live="polite">The v5 branch is removed. Divide the original .325 and .35 by their sum of .675. A lone valid engine receives the entire family weight.</figcaption>
+   <p>Separate score scales matter. The model standardizes engine outputs against other candidates, aligns partially covered rows to a higher-coverage input and reweights finite values. These are mixing coefficients. A 40% coefficient does not imply 40% of correct guesses.</p>
+  </figure>
+  <details class="spacer"><summary>What happens when there are too many candidates for one comparison?</summary><div>
+   <p>E2E scores chunks of up to 64. It repeats 16 anchor candidates in later chunks and aligns each chunk to the first using the median anchor score difference. Without shared anchors, raw scores from separate comparisons could live on different scales.</p>
+   <p>Repeated evaluation under selected input conditions is called test-time augmentation, or TTA. The Forward v6b path can infer collision energy as a latent variable. The v4.5 path uses its augmented likelihood. The Stage A Forward v2 and F0 paths are separate from this family.</p>
+  </div></details>
+  <div class="links"><a href="../../configs/v13_v8contract_cleanlib_bundle.json">v13 configuration</a><a href="../../data/kaggle/casmi-v13-v8contract/src/casmi/v8_unify/serve_engines.py">Union64 and live engines</a><a href="../../data/kaggle/casmi-v13-v8contract/src/casmi/treecross/model.py">TreeCross</a><a href="../../scripts/kaggle/v13_no_fwd5.py">Dual Forward build</a></div>
+ </section>
+ <section id="merge">
+  <div class="title">
+   <div><div class="kicker">04 &nbsp; Release · Decision</div><h2>Which answer gets first place?</h2></div>
+   <p>Arm 1 decides the order within two groups. Arm 2 decides how the two ordered lists fit together. This separation limits the mistakes the last step can fix.</p>
+  </div>
+  <div class="two">
+   <div class="frame stack">
+    <span class="tag member">M · Catalogue members</span>
+    <h3>Rerank within a formula</h3>
+    <p>Arm 1 rewards S2, the lead over its runner-up, c2 likelihood and a standardized physics score. The writer gets more weight when its evidence is strong and agrees with the first ranking.</p>
+    <div class="formula" id="memberEq">u ≈ z(S2) + .4720 × lead<br> &nbsp; + w(query) × z(c2)<br> &nbsp; + <strong>.50742 × z(physics)</strong></div>
+    <p>The best-ranked formula in the member channel keeps its position. Its preferred structure can change. Here <span class="var">z</span> measures a score relative to its peers. The formula omits a term with weight below .000002.</p>
+    <details><summary>Inside the writer gate</summary><div><p>The reliability signal reads the top 20 listed candidates by S2. It uses median and maximum PMI, the correlation of S2 with writer scores, and maximum writer score. A learned sigmoid interpolates between approximately .726 and 2.380. With the deployed blend set to 1, c2’s conditional score enters directly and PMI still affects its gate.</p></div></details>
+   </div>
+   <div class="frame stack">
+    <span class="tag hyp">H · Hypotheses</span>
+    <h3>Order the proposed structures</h3>
+    <p>The SlotFill model learns how to compare a listed edit with a new written structure using the evidence available for each. Arm 1 adds F0 gap and rank corrections and a small physics adjustment for listed hypotheses.</p>
+    <div class="formula" id="hypEq">m ≈ SlotFill + .03089 × F0 gap<br> &nbsp; − .16858 × F0 rank feature<br> &nbsp; + <strong>.03148 × listed residual</strong></div>
+    <p>For a covered listed hypothesis the residual measures physics support relative to S2. A new written structure gets no such correction. The apparent strength of each candidate depends partly on what was measured for it.</p>
+    <details><summary>Why missing measurements matter</summary><div><p>SlotFill has 15 learned coefficients, including terms for being written, generation, scores from the two writers and F0. The deployed missing-F0 coefficient is −6.026. Unavailable evidence can change a rank sharply. Inferring a correction’s impact requires a replay with the same rival list.</p></div></details>
+   </div>
+  </div>
+  <figure class="frame stack spacer">
+   <div class="flex"><h3>Arm 2 simulator</h3><span class="tag lab">Real coefficients · synthetic gaps</span></div>
+   <div class="split">
+    <div class="stack">
+     <p>Move the probability assigned to hypotheses. The six input features normally set this value. Here you control it directly. Suppose <b>H1 is the right structure</b>.</p>
+     <label for="pi" class="rollup"><span class="big" id="piLabel">35%</span>hypothesis share, π</label>
+     <input class="range" type="range" min="1" max="99" step="1" value="35" id="pi" aria-describedby="simNote">
+     <div class="sides"><span>Favor members</span><span>Favor hypotheses</span></div>
+     <div role="group" class="seg" aria-label="Try a hypothesis share" data-control="pi"><button data-value="20" aria-pressed="false">20%</button><button data-value="35" aria-pressed="true">35%</button><button data-value="50" aria-pressed="false">50%</button><button data-value="80" aria-pressed="false">80%</button></div>
+    </div>
+    <div class="stack">
+     <div class="rankbox" id="ranking"></div>
+     <p class="note" id="simNote" aria-live="polite">The two lists keep their internal order as probability moves between them.</p>
+    </div>
+   </div>
+   <figcaption>Four example candidates. The probabilities shown use the actual v8 merger retained in both releases. The gaps are illustrative. The slider changes a single query and gives no estimate of public score.</figcaption>
+  </figure>
+  <details class="spacer"><summary>Reproduce the merger arithmetic</summary><div>
+   <p>Arm 2 estimates π with a logistic model. The six inputs summarize the competing leaders’ original position and rank advantage, their F0 gap, E2E absence probability, the member S2 margin and the top hypothesis’s score level. The leader identities come from the reranked lists, which matters when interpreting those positions.</p>
+   <p>Within each channel, let <span class="var">r</span> be one-based rank and <span class="var">g</span> a nonpositive score gap made monotone along that order. The model forms a weight proportional to <span class="var">exp(τ × g) / r<sup>γ</sup></span>. The member parameters are 1.391865 and .818030. The hypothesis parameters are 1.891194 and 1.125878. The simulator uses member gaps 0 and −.11, and hypothesis gaps 0 and −.64.</p>
+   <p>Normalize by the first 25 weights in each channel. Multiply member probabilities by <span class="var">1 − π</span> and hypothesis probabilities by <span class="var">π</span>. Sort both lists together, deduplicate by answer key and emit up to 25 ordered SMILES. If H2 should beat H1, changing π alone cannot help.</p>
+  </div></details>
+  <div class="links"><a href="../../data/kaggle/casmi-v13-v8contract/src/casmi/v8_unify/decision.py">Exact decision code</a><a href="../../data/kaggle/casmi-writer-c2-slotfill-safe-nr/slot_fill.json">SlotFill weights</a><a href="../experiments/2026-12-11_discovery_v13-weights.md">Weight attribution and rank semantics</a></div>
+ </section>
+ <section id="changes">
+  <div class="title">
+   <div><div class="kicker">05 &nbsp; Release · Evidence</div><h2>Which fixes affect the forecast?</h2></div>
+   <p>The new entry has one linked intervention. Remove Forward v5, then relearn Arm 1 with the two remaining Forward scores. Generation, catalogue, writer, SlotFill and the six-input Arm 2 model stay fixed.</p>
+  </div>
+  <div class="columns">
+   <article class="frame stack">
+    <h3>What the refit reproduced</h3>
+    <div class="tablebox">
+     <table>
+      <thead><tr><th>Archive</th><th class="num">Queries</th><th class="num">v13</th><th class="num">Dual</th><th class="num">Change</th></tr></thead>
+      <tbody>
+       <tr><td>W1</td><td class="num">2,736</td><td class="num">.74076</td><td class="num">.74090</td><td class="num">+.00014</td></tr>
+       <tr><td>H1</td><td class="num">154</td><td class="num">.55767</td><td class="num">.55781</td><td class="num">+.00014</td></tr>
+       <tr><td>NP500</td><td class="num">500</td><td class="num">.83368</td><td class="num">.83625</td><td class="num">+.00257</td></tr>
+      </tbody>
+     </table>
+    </div>
+    <p>Five family folds train the Arm 1 refit on W1. Each W1 grade uses a fit that excludes its fold. The release averages five sets of coefficients. The physics coefficient moves from .51762 to .50742. All nine archived checks match at five decimal places.</p>
+    <p class="small">Only this layer is out of fold here. The archived comparisons already influenced design. Reproducing the numbers verifies the historical comparison and gives limited evidence of transfer.</p>
+   </article>
+   <article class="frame stack contrast">
+    <span class="label">Forecast registered before scoring</span>
+    <h3 style="font:normal 2.6rem var(--serif)">.530 vs .529</h3>
+    <div class="enginebar" aria-label="40 percent better, 28 percent tied after rounding and 32 percent lower">
+     <div style="width:40%;background:#177060">Higher<b>40%</b></div>
+     <div style="width:28%;background:#475c60">Tied<b>28%</b></div>
+     <div style="width:32%;background:#a94819">Lower<b>32%</b></div>
+    </div>
+    <p>These are judgment calls about rounded public scores. The historical aggregate gained .00165, with little movement on two of the three archives. The release could easily tie or lose.</p>
+    <p>The original .529 is measured. The .530 is the forecast at build time. Follow the release record for the actual Kaggle result.</p>
+   </article>
+  </div>
+  <div class="frame spacer stack">
+   <h3>Follow the executable path before assigning credit</h3>
+   <p class="note hot"><b>Archive correction after the forecast.</b> H1 and NP500 requested different TreeCross column names from the ones exported. With the W1 mapping applied to both models, the NP500 advantage shrank from +.00257 to <b>+.00120</b>. H1 stayed near +.00014. The W1 fit and deployed engine use the intended columns. This correction weakens the evidence for an improvement. See the <a href="../experiments/2026-12-11_discovery_v13-ko-rank.md">matched replay</a>.</p>
+   <div class="stage"><b class="no">1</b><div><h4>Already in the .529 reference</h4><p>The centered physics correction for listed hypotheses was enabled in the original bundle. Both releases retain it. Its contribution belongs to the starting score.</p></div></div>
+   <div class="stage"><b class="no">2</b><div><h4>Changed in the new entry</h4><p>The launcher removes v5 inputs and checks the refit, model files and engine reports. The two remaining Forward models are required. These checks reduce the risk of running the wrong recipe. Their presence alone adds no expected rank credit.</p></div></div>
+   <div class="stage"><b class="no">3</b><div><h4>Fixed or tested elsewhere</h4><p>The 11 live C3 fixes concern a different second-pass writer hybrid. The newer V5 writer, corrected retrieval centering, V34 and V35 use different code paths. The new kernel still starts from the pinned v13 launcher. A repair that changes the offline comparison can change our confidence even when it changes no deployed prediction.</p></div></div>
+   <p class="note hot"><b>Example of a real tradeoff.</b> Changing the merger to use the original channel heads helped the masked group by .01223 and hurt members by .00555. The mixed change was −.00288 [−.00618, +.00031]. The deployed merger retains its original behavior.</p>
+  </div>
+  <div class="links"><a href="../experiments/2026-12-11_kaggle_v13-no-fwd5.md">Release record and forecast</a><a href="../experiments/2026-12-11_kaggle_v13-ko-refit.md">Five-fold refit</a><a href="../experiments/2026-12-05_audit_stack-knockout-s2-dissection.md">Knockout audit</a><a href="../experiments/2026-12-04_v13_v8contract-cleanlib.md">v13 reference</a><a href="../experiments/2026-12-04_v13_live-c3-verify.md">Separate C3 hybrid</a></div>
+ </section>
+ <section class="research" id="direct">
+  <div class="title">
+   <div><div class="kicker">06 &nbsp; Research only · Direct</div><h2>Let every guess compete</h2></div>
+   <p>Direct is the development comparison for a different design. It combines a broad search with a separate writer and fits a single choice model over the retained candidates. The v13 submission uses neither Direct nor the experiments below.</p>
+  </div>
+  <div class="frame stack">
+   <div class="two">
+    <div class="stack">
+     <h3>Two independent proposal routes</h3>
+     <div class="note"><b>v32 primary search.</b> Predictions of molecular fingerprints guide retrieval. The search uses catalogue entries, reference hits, edits and a second pass seeded by Forward scores. The archived score contains information about how each candidate reached the list.</div>
+     <div class="note purple"><b>V5 sequence writer.</b> A separate formula-conditioned decoder supplies up to 16 guesses. It can score a text drawing given formula alone, with spectral evidence, or with additional donor context. Its name is unrelated to the removed Forward v5.</div>
+     <p>Merge by canonical answer key. Keep every writer offer and the best 25 search-only ranks, including boundary ties. This produces <strong>34,615 candidate positions for 845 queries</strong>. On queries without writer offers, Direct keeps the search scores.</p>
+    </div>
+    <figure>
+     <svg viewBox="0 0 480 303" role="img" aria-labelledby="unTitle unDesc">
+      <title id="unTitle">Availability of the answer in 238 masked cases</title><desc id="unDesc">Search alone found 193 and the writer alone found 204. Both found 172. Search alone contributed 21 unique hits, the writer contributed 32, and 13 remained missing.</desc>
+      <rect x="1" y="3" width="478" height="295" rx="12" fill="#f4f6f4"/>
+      <g text-anchor="middle" font-size="15" font-weight="600"><text x="122" y="34" fill="#075f59">v32 search · 193</text><text x="358" y="34" fill="#514086">V5 writer · 204</text></g>
+      <ellipse cx="177" cy="142" rx="137" ry="94" fill="#a1decf" fill-opacity=".68" stroke="#408173" stroke-width="1.6"/>
+      <ellipse cx="303" cy="142" rx="137" ry="94" fill="#c4b7ed" fill-opacity=".6" stroke="#786ba9" stroke-width="1.6"/>
+      <g fill="#163436" text-anchor="middle">
+       <g font-size="32" font-weight="650"><text x="105" y="140">21</text><text x="240" y="140">172</text><text x="375" y="140">32</text></g>
+       <g font-size="14"><text x="105" y="162">Search only</text><text x="240" y="162">Both</text><text x="375" y="162">Writer only</text></g>
+       <text x="240" y="274" font-size="16" font-weight="600">13 missing from both routes</text>
+      </g>
+     </svg>
+     <figcaption>Answer availability before shortlisting on 238 masked development queries. Areas are schematic. The counts are measured.</figcaption>
+    </figure>
+   </div>
+   <div class="trace">
+    <div class="node member"><strong>6 origin features</strong><span>Search rank and gap, exclusive or shared writer rank</span></div><div class="arr">+</div>
+    <div class="node lab"><strong>10 evidence features</strong><span>Inverse scores, search evidence, mass, isotope and interactions</span></div><div class="arr">→</div>
+    <div class="node member"><strong>One score per key</strong><span>Fit against the full list plus one “none of these” option</span></div>
+   </div>
+   <p>During fitting, a missing answer trains the outside option. The model learns from misses without adding the true answer to the list. At prediction time its outside probability alone cannot reorder any pair or create a new molecule.</p>
+  </div>
+  <div class="two spacer">
+   <div class="tile violet">
+    <h3>A practically tied result</h3>
+    <p>Across 839 reused development cases after six exposure exclusions, adding canonical writer evidence gave <b>.78190 vs .78118</b> for Direct when holding out libraries at the final fit. The difference was +.00072 with a simultaneous 95% interval of [−.00415, +.00558]. That comparison cannot establish improvement.</p>
+    <p>The writer alone placed 13 of 31 writer-exclusive answers first. The combined fit placed zero first. It learned to penalize a source that supplies uncommon but sometimes correct structures.</p>
+   </div>
+   <div class="tile violet">
+    <h3>What the original fit could not see</h3>
+    <p>All candidates had inverse evidence. Only search candidates had the original physical likelihood and mass terms. The newer common reader computes the same Forward and spectral likelihood inputs for all <b>34,615</b> positions, including 10,385 writer-only positions.</p>
+    <p>The full v8 computation covers 84,107 scan–structure pairs. Recomputing all rivals preserves 93.86% of shared same-formula pair order. Agreement with an earlier score checks consistency. It does not measure correct identification.</p>
+   </div>
+  </div>
+  <div class="frame spacer stack" id="target">
+   <div class="flex"><h3>Why can’t we just reach .90?</h3><span class="tag lab">839 development queries · offline</span></div>
+   <p>Direct scores <b>.781177</b> here. A newer ranker called <b>Conditional</b> uses the same spectral reader on every candidate and asks how strongly it beats its rivals. It scores <b>.786987</b>. The correct structure is missing on 52 lists, and the ranker often places a plausible rival first on the others.</p>
+   <div class="tablebox">
+    <table>
+     <thead><tr><th>Frozen ranker</th><th class="num">Members</th><th class="num">Masked</th><th class="num">Mixed</th><th class="num">Writer-only firsts</th></tr></thead>
+     <tbody>
+      <tr><td>Direct</td><td class="num">.81223</td><td class="num">.60521</td><td class="num">.78118</td><td class="num">0 / 31</td></tr>
+      <tr><td>Conditional</td><td class="num">.81469</td><td class="num">.63001</td><td class="num">.78699</td><td class="num">2 / 31</td></tr>
+      <tr><td>Neutral</td><td class="num">.57509</td><td class="num">.75534</td><td class="num">.60213</td><td class="num">15 / 31</td></tr>
+     </tbody>
+    </table>
+   </div>
+   <p>Neutral removes the proposal source and other evidence together. It helps when only the writer found the answer, but loses far more on catalogue members. We cannot attribute that tradeoff to original ranks alone. Conditional minus Direct is +.00581, with a simultaneous 95% interval of [−.00354, +.01516] over 72 comparisons.</p>
+   <div class="two">
+    <div class="stack">
+     <h4>Recover part of the ranking error</h4>
+     <p>Imagine correcting ranks without adding any new answers. The best possible score on the fixed lists is .939894. The weighted gap between this ceiling and .786987 is .152907.</p>
+     <label for="recovery" class="rollup"><span class="big" id="recoveryText">74%</span>of remaining order loss recovered</label>
+     <input class="range" type="range" id="recovery" min="0" max="100" value="74" aria-describedby="recoveryNote">
+     <div class="sides"><span>Today’s order</span><span>Perfect order</span></div>
+    </div>
+    <div class="stack">
+     <div class="rollup"><span class="big" id="counterScore">.90014</span>hypothetical offline score</div>
+     <div style="position:relative;padding:8px 0 28px">
+      <div style="height:24px;display:flex;border-radius:5px;overflow:hidden;background:#cddbd6">
+       <div style="width:78.6987%;background:#075f59"></div><div id="recoveryBar" style="width:11.315%;background:#7762ae"></div>
+      </div>
+      <div style="position:absolute;left:90%;top:2px;height:37px;border-left:2px solid #142e32"></div>
+      <div class="small" style="position:absolute;right:0;top:39px">.90 target</div>
+     </div>
+     <p class="note purple" id="recoveryNote" aria-live="polite">Recovering 74% of lost rank credit would just clear .90 on this panel.</p>
+    </div>
+   </div>
+   <p><b>How the ceiling works.</b> The answer survived for 569 of 604 catalogue members and 218 of 235 masked cases. If all of those ranked first, .85 × 569/604 + .15 × 218/235 = .939894. Reaching .90 requires recovering .113013, nearly 74% of the remaining order loss. This fraction measures reciprocal-rank credit. The number of questions depends on their current ranks.</p>
+   <p class="small">Even perfect ranking on these lists says little about .90 on Kaggle. These are reused cases, with different libraries, proposal coverage and prior exposure. The .529 public score and .786987 development score belong to different systems and populations.</p>
+   <div class="links"><a href="../experiments/2026-12-11_discovery_common-choice-grade.md">Independent grade 37958</a><a href="../../scripts/discovery/common_choice.py">Conditional and neutral inputs</a></div>
+  </div>
+  <details class="spacer"><summary>How the Direct and common-evidence fits compare alternatives</summary><div>
+   <p>Direct converts differences from the best observed retrieval score, embedding match, fingerprint score, channel agreement, likelihood, precursor error and isotope evidence into smooth relative values. Three additional interactions allow different slopes for shared or writer-only offers. A regularized conditional logistic model fits candidate scores together with an outside score using a constant, the top search margin and concentration of the leading scores.</p>
+   <p>The common-evidence experiment scores canonical drawings under a shared spectral reader, then tests whether the advantage over actual rivals should change the penalty associated with origin. Keeping the nomination set fixed isolates the pricing decision. No adjustment to these scores can recover a missing graph.</p>
+  </div></details>
+  <div class="links"><a href="../../scripts/discovery/arbitrate.py">Offer selection and loss</a><a href="../../scripts/discovery/choice_model.py">Direct features</a><a href="../experiments/2026-12-11_discovery_canonical-grade.md">839-case comparison</a><a href="../experiments/2026-12-11_discovery_common-e.md">Common likelihood</a><a href="../experiments/2026-12-11_discovery_common-choice.md">Rival-dependent fit</a></div>
+ </section>
+ <section id="relations" class="research">
+  <div class="title">
+   <div><div class="kicker">07 &nbsp; Research only · V34 and V35</div><h2>Which peaks tell the same story?</h2></div>
+   <p>Two rivals can explain equally many peaks and disagree about which ones. V35 asks whether keeping those relationships until the last step helps resolve close calls.</p>
+  </div>
+  <div class="three">
+   <article class="tile"><h3>V33 · Joint reader</h3><p>Forward predicts signals from each graph. A comparative network reads measured and predicted-but-absent ions across candidates. Which absent ions are most informative depends on the entire list, so a change in rivals can change a surviving candidate’s evidence.</p></article>
+   <article class="tile violet"><h3>V34 · Pairwise scores</h3><p>For each scan, compare every pair of nominated graphs. For candidate i, sum its signed advantages over all rivals and divide by the number of candidates, counting zero against itself. This yields the closest consistent score differences in least squares. Average across available scans.</p></article>
+   <article class="tile violet"><h3>V35 · Learned relations</h3><p>Keep a rectangular array of candidates by observed ions. Combine 16 measurements at each intersection with four candidate features. A 32-dimensional representation at each cell can exchange evidence before the candidate gets a final score.</p></article>
+  </div>
+  <figure class="frame spacer stack">
+   <div class="flex">
+    <h3>Why shared ions can matter</h3>
+    <div class="seg" data-control="relation" role="group" aria-label="Simulated ion pattern"><button data-value="paired" aria-pressed="true">A and B agree</button><button data-value="split" aria-pressed="false">A and B split</button></div>
+   </div>
+   <div class="two">
+    <div>
+     <svg id="matrix" viewBox="0 0 456 253" role="img" aria-label="Illustrative candidate by ion support matrix"></svg>
+     <p class="small">Each dark cell marks a supported ion. Both layouts have the same row and column totals. These are synthetic binary values.</p>
+    </div>
+    <div class="stack">
+     <p>For candidates A and B, first average their support separately over ions, then multiply. The independent result stays at <b>.25</b>.</p>
+     <p>Now multiply their support at each <em>same ion</em> before averaging. Toggle the example to see what changes.</p>
+     <div class="rollup"><span class="big" id="sharedValue">.50</span>shared-ion relation</div>
+     <p class="note purple" id="relationCopy" aria-live="polite">A and B support the same two ions. Their overlap is invisible once you have separately averaged each row.</p>
+    </div>
+   </div>
+   <figcaption>The trained model learns continuous factors instead of binary marks. Preserving a distinction makes it learnable. Only an independent evaluation can show whether the distinction helps.</figcaption>
+  </figure>
+  <div class="trace frame spacer">
+   <div class="node lab"><strong>Candidate × ion</strong><span>Build a learned vector per cell</span></div><div class="arr">→</div>
+   <div class="node lab"><strong>Candidate × candidate</strong><span>Relate two rows through shared ions</span></div><div class="arr">→</div>
+   <div class="node lab"><strong>Candidate × ion</strong><span>Return messages to each original cell, then pool</span></div>
+  </div>
+  <div class="two spacer">
+   <div class="stack">
+    <h3>What Protenix contributed</h3>
+    <p>Two ideas transfer from the reference architecture. Let two entities communicate through a third, then feed an updated representation into another pass. Here the common third entity is a measured ion. A gate controls what reaches each cell.</p>
+    <p>The recycled variant returns a normalized first pass through an initially zero projection. Gradients flow only through the last pass. Pooling uses both counts and intensities, then adds a learned correction to the physical score. Upstream compression still removes atom and fragment identities.</p>
+   </div>
+   <div class="frame stack">
+    <h3>Did recycling help?</h3>
+    <div class="tablebox">
+     <table>
+      <thead><tr><th>RR comparison</th><th class="num">Independent</th><th class="num">Recycled</th><th class="num">Change</th></tr></thead>
+      <tbody>
+       <tr><td>530 ambiguous scans</td><td class="num">.95557</td><td class="num">.95808</td><td class="num">+.00252</td></tr>
+       <tr><td>845 strict cases</td><td class="num">.57977</td><td class="num">.57530</td><td class="num">−.00448</td></tr>
+      </tbody>
+     </table>
+    </div>
+    <p>The sign reversed. The strict simultaneous interval [−.01204, +.00309] includes zero. The 530 scans already contain nominated rivals. These reader-only tests have different eligibility rules from full Direct.</p>
+   </div>
+  </div>
+  <details class="spacer"><summary>What is optimized in V35?</summary><div>
+   <p>The relation experiment uses 27,292 training scans, 6,403,104 candidate–ion cells, 10 epochs and 9,568 registered parameters per model. It trains on the full available choice set. A linear layer expands 16 cell features to width 32 and adds a projection of four graph features. Eight channels form query, key, value and gate factors.</p>
+   <p>The first matrix multiplication forms an average of query × key over the same measured ions. The second sends each rival’s value at ion p back to the recipient at p. A gate and residual network update the cell before aggregation. The independent control multiplies separate averages over ions. This matches model capacity while discarding covariance.</p>
+  </div></details>
+  <div class="links"><a href="../protenix-review-2026-12-11.md">Protenix comparison</a><a href="../experiments/2026-12-11_v33_joint-forward-pairformer-factorial.md">V33 joint route</a><a href="../experiments/2026-12-11_v34_slate-model.md">V34 physical model</a><a href="../../src/casmi/v35/relational.py">Relation implementation</a><a href="../experiments/2026-12-11_v35_relation.md">Training and grades</a></div>
+ </section>
+ <section id="loss" class="research">
+  <div class="title">
+   <div><div class="kicker">08 &nbsp; Failure analysis</div><h2>Can the next step still get it right?</h2></div>
+   <p>Start from all 238 masked queries in the original 845-query development panel. Hiding the answer from catalogue retrieval simulates one kind of missing structure. The answer can be lost at every step.</p>
+  </div>
+  <div class="columns">
+   <figure class="frame stack">
+    <h3>Where a perfect result becomes impossible</h3>
+    <ol class="survive">
+     <li><span>Formula somewhere</span><div class="rail"><div class="fill" style="width:100%"></div></div><b>238</b></li>
+     <li><span>Exact key offered</span><div class="rail"><div class="fill" style="width:94.54%"></div></div><b>225</b></li>
+     <li><span>Kept for ranking</span><div class="rail"><div class="fill" style="width:92.86%"></div></div><b>221</b></li>
+     <li><span>Ranked in top 25</span><div class="rail"><div class="fill" style="width:90.76%"></div></div><b>216</b></li>
+     <li><span>Ranked first</span><div class="rail"><div class="fill vfill" style="width:47.90%"></div></div><b>114</b></li>
+    </ol>
+    <p>Thirteen answers were never proposed, four were dropped and five landed beyond rank 25. Another 102 earned partial credit. Those positions 2–25 account for <b>75.9% of the masked score deficit</b>.</p>
+    <figcaption>Direct on the 238-case slice of the 845-panel. The 839 comparison above removes six owners and changes how the final models are fit. Counts from the two panels are not interchangeable.</figcaption>
+   </figure>
+   <article class="frame stack">
+    <h3>Where v13 has an advantage</h3>
+    <div class="tablebox">
+     <table>
+      <thead><tr><th>Development slice</th><th class="num">v13 replay</th><th class="num">Direct</th></tr></thead>
+      <tbody>
+       <tr><td>97 masked natural products</td><td class="num">.76548</td><td class="num">.51214</td></tr>
+       <tr><td>141 masked Enveda</td><td class="num">.62424</td><td class="num">.68769</td></tr>
+       <tr><td>845 mixed, ordinary folds</td><td class="num">.78051</td><td class="num">.78721</td></tr>
+      </tbody>
+     </table>
+    </div>
+    <p>On natural products with an answer found by both routes, 42 of 43 first-place misses lost to a catalogue structure of the same formula. Across the full mix, same-formula competition explains .13562 of the .21279 deficit. A better formula predictor alone cannot resolve these mistakes.</p>
+    <p class="small">The v13 replay uses a measured mass window on historical features. Its decision fit saw these owners. This comparison locates errors and cannot settle which model generalizes better.</p>
+   </article>
+  </div>
+  <div class="frame stack spacer">
+   <h3>De novo search for structures outside the catalogue</h3>
+   <p>The sequence writer can spell a structure from its formula. Another experiment assembles structures from pieces of measured molecules. It cuts a bridge bond in training graphs, indexes each detached piece with its attachment point, then joins compatible pieces under the measured mass budget.</p>
+   <div class="trace">
+    <div class="node member"><strong>Known examples</strong><span>4,492 training structures supply 95,174 distinct rooted fragments</span></div><div class="arr">→</div>
+    <div class="node lab"><strong>Join two pieces</strong><span>Check mass and attachment compatibility. Score observed ions and neutral losses.</span></div><div class="arr">→</div>
+    <div class="node hyp"><strong>Novel candidate</strong><span>Keep 25 guesses. A molecule with no suitable bridge falls outside this search.</span></div>
+   </div>
+   <div class="two">
+    <p><b>Separate 739-case experiment.</b> The assembly rules could express 234 answers. The top 25 reached 122, versus 79 after shuffling peak intensities. Of 159 naturally absent cases, 58 were found versus 29 shuffled.</p>
+    <p class="note hot"><b>Strong source dependence.</b> All 159 naturally absent cases came from GNPS. Removing that source from the fragment dictionary reduced top-25 hits from 58 to zero. This route needs testing under new measurement conditions.</p>
+   </div>
+  </div>
+  <div class="links"><a href="c3-survival-2026-12-11.html">Detailed C3 survival</a><a href="loss-atlas-2026-12-11.html">Interactive loss atlas</a><a href="../experiments/2026-12-11_discovery_far-proposer.md">Assembly experiment</a><a href="../experiments/2026-12-11_discovery_far-proposer-source.md">Source removal</a></div>
+ </section>
+ <section id="evaluation">
+  <div class="title">
+   <div><div class="kicker">09 &nbsp; Training and evaluation</div><h2>What can we trust?</h2></div>
+   <p>Accuracy depends on which rivals a model must beat, whether the answer is available and whether the training data include a close relative or copy. Every number needs those conditions attached.</p>
+  </div>
+  <div class="frame stack">
+   <div class="flex"><h3>A fresh inverse model</h3><span class="tag lab">Training data · fold 0 excluded</span></div>
+   <p>Here the goal is fast retrieval. Train two encoders separately on spectra and structures, then compare their outputs by a dot product. The molecule vectors can be prepared in advance.</p>
+   <div class="two">
+    <div class="note"><b>Spectrum encoder</b><br>Measured fragments, neutral losses, precursor, isotope and acquisition channels occupy a sparse 65,536-position input. A learned projection and two residual blocks form a 256-dimensional representation.</div>
+    <div class="note purple"><b>Structure encoder</b><br>9,216 bits record local neighborhoods at two radii, atom pairs and torsions. The joint model maps them through a learned molecular network into the same comparison space.</div>
+   </div>
+   <div class="formula"><strong>Training objective</strong> = 64 × fingerprint prediction loss + bidirectional retrieval loss + choice loss within a formula</div>
+   <p>The control only learns fingerprint prediction. The joint model also rewards matching each spectrum to its structure, each structure to its spectrum and each spectrum to the right same-formula rival. Training used 70,902 owners over 24 epochs. The 18,038 held TRAIN owners were excluded by family. The encoders receive no owner IDs.</p>
+   <div class="tablebox">
+    <table>
+     <thead><tr><th>Test against known keys</th><th class="num">Owners</th><th class="num">Bits</th><th class="num">Joint</th><th class="num">Paired change [95%]</th></tr></thead>
+     <tbody>
+      <tr><td>All held keys</td><td class="num">18,038</td><td class="num">.47360</td><td class="num">.71095</td><td class="num">+.23735 [.23095, .24375]</td></tr>
+      <tr><td>Same formula, ≥2 keys</td><td class="num">12,750</td><td class="num">.92407</td><td class="num">.95938</td><td class="num">+.03530 [.03217, .03843]</td></tr>
+      <tr><td>Close isomer rival</td><td class="num">823</td><td class="num">.76000</td><td class="num">.77813</td><td class="num">+.01814 [−.00081, .03709]</td></tr>
+     </tbody>
+    </table>
+   </div>
+   <p class="note"><b>Why .95938 can coexist with .529.</b> The answer is guaranteed to be present in this same-formula test. Half the lists have five keys or fewer. The close-isomer comparison still allows zero gain. Real retrieval must handle many more decoys, unknown formulas and missing answers.</p>
+  </div>
+  <div class="three spacer">
+   <article class="tile"><h3>Separate the data</h3><p>Keep related graphs together when splitting. Exclude copies of a query acquisition from reference searches. Regenerate every learned input for the appropriate training complement. A clean last layer cannot undo earlier exposure.</p></article>
+   <article class="tile"><h3>Keep the misses</h3><p>Freeze the proposals, scoring rules and code before joining the answers. Count missing structures as zero. Compare changes on the same queries and resample molecular families together. Adjust intervals for the number of alternatives inspected.</p></article>
+   <article class="tile orange"><h3>Replay the complete path</h3><p>Run from raw scans to ordered CSV under the same candidate generation and evidence policy. The project requires at least 99% top-25 overlap on every group. Replaying scores on an identical cached list only checks part of this path.</p></article>
+  </div>
+  <p class="note hot spacer"><b>Offline resolution.</b> Holding out entire release families in a historical study of 22 releases gave .05286 root-mean-square error when predicting public scores. That historical error warns against assigning too much precision to this forecast. The 85% member and 15% masked mixture is a development convention. The hidden population may differ.</p>
+  <div class="links"><a href="../experiments/2026-12-11_discovery_refit-model.md">Fresh inverse fit</a><a href="../../src/casmi/inverse/refit.py">Encoders and objective</a><a href="prospective-refit-2026-12-11.md">Leakage controls</a><a href="../experiments/2026-12-11_board_blind-replay.md">Public transfer history</a><a href="../experiments/2026-12-11_discovery_historical-exposure.md">Historical exposure</a></div>
+ </section>
+ <section id="terms">
+  <div class="title">
+   <div><div class="kicker">10 &nbsp; Reference</div><h2>Names that look alike</h2></div>
+   <p>Version numbers refer to different parts of the system. A higher number can describe a proposed component that never reached a competition entry.</p>
+  </div>
+  <div class="frame two">
+   <dl>
+    <dt>v13</dt><dd>The .529 public release. It uses the older v8 decision contract and upgraded spectral readers.</dd>
+    <dt>Forward v5</dt><dd>One structure-to-spectrum predictor removed from the new v13 variant.</dd>
+    <dt>V5 writer</dt><dd>A research sequence model that proposes structures and scores spellings. It remains in Direct experiments.</dd>
+    <dt>c2 writer</dt><dd>The formula-conditioned decoder used in the deployed v13 pipeline.</dd>
+    <dt>C1 / C2 / C3</dt><dd>Evaluation groups. C1 has reference support at assignment. C2 has catalogue support. C3 tests missing structure support, often simulated by hiding the answer.</dd>
+    <dt>Direct</dt><dd>The experimental final sorter for search and V5 writer guesses. Conditional is a newer sorter on those same candidates.</dd>
+   </dl>
+   <dl>
+    <dt>MS/MS</dt><dd>Tandem mass spectrometry. An ion is selected, fragmented and measured again.</dd>
+    <dt>Adduct</dt><dd>The ion form, such as a molecule with an extra proton. Its charge and added mass affect the observed m/z.</dd>
+    <dt>Owner / scan</dt><dd>An owner groups observations of one target. An individual scan is one acquisition. A molecular family can contain several owners.</dd>
+    <dt>Slate / key</dt><dd>A slate is the candidate list for one query. A key identifies an answer under the competition’s matching rule.</dd>
+    <dt>OOF / held library</dt><dd>Out of fold means the fitting step excluded that fold. A held-library comparison excludes a whole data source at the named fitting step.</dd>
+    <dt>NP / RAG</dt><dd>NP means natural products. RAG refers to using retrieved examples as extra context.</dd>
+   </dl>
+  </div>
+ </section>
+</main>
+<footer><div class="page"><span>CASMI 2026 · Offline model guide · Sources link to the local repository and staged release files.</span><a href="#main">Back to the map ↑</a></div></footer>
+<noscript><p class="page note">The diagrams and results are readable without JavaScript. Enable it for adjustable examples and release switches.</p></noscript>
+<script>
+(() => {
+ "use strict";
+ const $ = id => document.getElementById(id);
+ const decimal = (x,n=3) => x.toFixed(n).replace(/^0/,"");
+ function mark(control,value){
+  document.querySelectorAll('[data-control="'+control+'"] button').forEach(button=>{
+   button.setAttribute("aria-pressed",String(button.dataset.value===String(value)));
+  });
+ }
+ const versions={
+  dual:{label:"2 Forward models",mobile:"two Forward models",
+   note:"<b>Dual Forward changes the reader.</b> It removes Forward v5 and refits Arm 1. The proposal mechanism and Arm 2 are identical to v13. New fixes elsewhere in the repository cannot change these frozen components.",
+   parts:[["v6b",32.5/67.5*100,"#96411d"],["v4.5",35/67.5*100,"#aa4c20"]],
+   copy:"The v5 branch is removed. Divide the original .325 and .35 by their sum of .675. A lone valid engine receives the entire family weight.",
+   lead:".4720",physics:".50742",f0:".03089",rank:".16858",residual:".03148"},
+  base:{label:"3 Forward models",mobile:"three Forward models",
+   note:"<b>Original v13 scored .529.</b> The Stage B reader uses Forward v5, v6b and v4.5 alongside E2E and TreeCross. Written-only candidates still bypass the expensive engines.",
+   parts:[["v5",32.5,"#733011"],["v6b",32.5,"#96411d"],["v4.5",35,"#aa4c20"]],
+   copy:"The original Forward family combines two latent-energy predictors and an augmented v4.5 likelihood. The five outer weights stay the same in either release.",
+   lead:".4724",physics:".51762",f0:".03092",rank:".16842",residual:".03255"}
+ };
+ function release(name){
+  const v=versions[name];
+  mark("release",name);
+  $("mapForward").textContent=v.label;
+  $("mobileForward").textContent=v.mobile;
+  $("releaseNote").innerHTML=v.note;
+  $("forwardBar").innerHTML=v.parts.map(([label,width,color])=>'<div style="width:'+width+'%;background:'+color+'">'+label+'<b>'+width.toFixed(2)+'%</b></div>').join("");
+  $("forwardCopy").textContent=v.copy;
+  $("memberEq").innerHTML="u ≈ z(S2) + "+v.lead+" × lead<br> &nbsp; + w(query) × z(c2)<br> &nbsp; + <strong>"+v.physics+" × z(physics)</strong>";
+  $("hypEq").innerHTML="m ≈ SlotFill + "+v.f0+" × F0 gap<br> &nbsp; − "+v.rank+" × F0 rank feature<br> &nbsp; + <strong>"+v.residual+" × listed residual</strong>";
+ }
+ const peaks={
+  precursor:$("peakCopy").textContent,
+  fragment:"Subtract 93.0335 from 111.0441. The 18.0106 difference is compatible with losing water from a singly charged ion. That arithmetic alone cannot locate either OH group.",
+  other:"A proposed graph may explain a second ion more easily than its rival, or predict a strong signal that never appeared. Intensities, repeat scans and the collision energy help test that explanation."
+ };
+ function peak(name){mark("peak",name);$("peakCopy").textContent=peaks[name];}
+ const member=1/(1+Math.exp(-.11*1.391864999094094)*2**(-.8180298495380349));
+ const hypothesis=1/(1+Math.exp(-.64*1.8911937980272053)*2**(-1.1258780741897585));
+ function rank(value){
+  $("pi").value=value;
+  const pi=Number(value)/100;
+  mark("pi",value);
+  $("piLabel").textContent=value+"%";
+  const rows=[
+   ["M1","Listed member",member*(1-pi)],
+   ["M2","Listed member",(1-member)*(1-pi)],
+   ["H1","Leading hypothesis",hypothesis*pi],
+   ["H2","Other hypothesis",(1-hypothesis)*pi]
+  ].sort((a,b)=>b[2]-a[2]);
+  $("ranking").innerHTML=rows.map(([id,label,p],i)=>{
+   const ans=id==="H1"?'<span class="answer">Correct</span>':"";
+   return '<div class="rankline"><b class="mono">'+(i+1)+'</b><div><div class="key"><span>'+id+' · '+label+'</span>'+ans+'</div><div class="rail"><div class="fill '+(id.startsWith("H")?"hfill":"")+'" style="width:'+100*p+'%"></div></div></div><span class="mono" style="text-align:right">'+(100*p).toFixed(1)+'%</span></div>'
+  }).join("");
+  const r=rows.findIndex(row=>row[0]==="H1")+1;
+  $("simNote").textContent="H1 ranks "+r+" and earns "+(1/r).toFixed(3)+". It overtakes M1 when π exceeds "+(100*member/(member+hypothesis)).toFixed(1)+"%. Each channel keeps its internal order.";
+ }
+ function relation(mode){
+  mark("relation",mode);
+  const same=mode==="paired", values=same?["1100","1100","0011","0011"]:["1100","0011","1100","0011"];
+  let s='<text x="36" y="21" font-size="13" text-anchor="middle">Rival</text>';
+  for(let j=0;j<4;j++)s+='<text x="'+(102+j*91)+'" y="21" font-size="14" text-anchor="middle">Ion '+(j+1)+'</text>';
+  values.forEach((row,i)=>{
+   const y=33+i*54;
+   s+='<text x="36" y="'+(y+29)+'" font-size="17" text-anchor="middle" font-weight="650">'+"ABCD"[i]+'</text>';
+   [...row].forEach((v,j)=>{
+    const x=61+91*j;
+    s+='<rect x="'+x+'" y="'+y+'" width="82" height="46" rx="7" fill="'+(v==="1"?"#59468c":"#eff1f0")+'"/><text x="'+(x+41)+'" y="'+(y+29)+'" font-size="17" text-anchor="middle" fill="'+(v==="1"?"#fff":"#576968")+'">'+v+'</text>';
+   });
+  });
+  $("matrix").innerHTML=s;
+  $("matrix").setAttribute("aria-label","Rows A through D support ions one to four in these patterns: "+values.join(", "));
+  $("sharedValue").textContent=same?".50":".00";
+  $("relationCopy").textContent=same?"A and B support the same two ions. Their overlap is invisible once you have separately averaged each row.":"A and B now support disjoint pairs. The shared-ion relation drops to zero. Every row and column still totals two.";
+ }
+ function recover(){
+  const value=Number($("recovery").value),base=.786987,ceiling=.85*569/604+.15*218/235;
+  const score=base+value/100*(ceiling-base);
+  $("recoveryText").textContent=value+"%";
+  $("counterScore").textContent=decimal(score,5);
+  $("recoveryBar").style.width=(value*(ceiling-base))+"%";
+  $("recoveryNote").textContent="At "+value+"% recovery, the simulated score sits "+decimal(Math.abs(score-.90),5)+(score>.90?" above ":" below ")+"the .90 target on these development cases.";
+ }
+ const actions={release,peak,pi:rank,relation};
+ document.querySelectorAll("[data-control] button").forEach(button=>{
+  button.addEventListener("click",()=>actions[button.parentElement.dataset.control](button.dataset.value));
+ });
+ $("pi").addEventListener("input",event=>rank(event.target.value));
+ $("recovery").addEventListener("input",recover);
+ release("dual");peak("precursor");rank($("pi").value);relation("paired");recover();
+ const nav=[...document.querySelectorAll("nav a")];
+ const jump=document.createElement("select");
+ jump.className="jump";
+ jump.setAttribute("aria-label","Jump to guide section");
+ nav.forEach(link=>jump.add(new Option(link.textContent,link.hash)));
+ jump.addEventListener("change",()=>{location.hash=jump.value;});
+ document.querySelector("header .page").append(jump);
+ document.querySelector("header").classList.add("has-jump");
+ document.querySelectorAll("table").forEach(table=>{
+  const labels=[...table.querySelectorAll("th")].map(th=>th.textContent);
+  table.querySelectorAll("tbody tr").forEach(row=>[...row.cells].forEach((td,i)=>td.dataset.label=labels[i]));
+  table.classList.add("responsive");
+ });
+ function highlight(){
+  let active=nav[0];
+  for(const link of nav)if($(link.hash.slice(1)).getBoundingClientRect().top<=110)active=link;
+  if(window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-4)active=nav[nav.length-1];
+  if(document.activeElement!==jump)jump.value=active.hash;
+  for(const link of nav)if(link===active)link.setAttribute("aria-current","location");else link.removeAttribute("aria-current");
+ }
+ window.addEventListener("scroll",highlight,{passive:true});highlight();
+})();
+</script>
+</body>
+</html>
