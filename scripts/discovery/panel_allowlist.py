@@ -83,7 +83,12 @@ class Allowlist:
         Repeated use of a valid recording is permitted. A subset cannot be
         enlarged by looking up other scans from the same owner.
         """
-        _require((metadata_sha256, structures_sha256) == (METADATA_SHA, STRUCTURES_SHA), "wrong namespace")
+        _require(
+            type(metadata_sha256) is str
+            and type(structures_sha256) is str
+            and (metadata_sha256, structures_sha256) == (METADATA_SHA, STRUCTURES_SHA),
+            "wrong namespace",
+        )
         for ids in (scans, mol_ids):
             _require(
                 type(ids) is np.ndarray
