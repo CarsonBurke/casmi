@@ -1,4 +1,4 @@
-"""Judge held occupancy treatments against signed Duplex and unchanged Structure."""
+"""Judge new retrieval treatments against signed Duplex and unchanged Structure."""
 
 import argparse
 import json
@@ -11,13 +11,14 @@ from scripts.discovery import (
     catalogue_replay,
     rel_issue_grade,
     rel_reader_grade,
+    retrieval_occupancy_issue,
+    retrieval_response_issue,
     retrieval_subspaces_grade,
     retrieval_transfer,
     rotation_grade,
 )
 from scripts.discovery import retrieval_amplitude_issue as reference
 from scripts.discovery import retrieval_joint_grade as paired
-from scripts.discovery import retrieval_occupancy_issue as trial
 from scripts.discovery import round_grade as lab
 from scripts.discovery.refit_model_data import digest, require
 from scripts.discovery.rotation_grade_issue import read_receipt
@@ -39,7 +40,7 @@ def freeze(source, pin, fit, start):
     return selected, binding, menu, values, scale
 
 
-def run(pin, fit):
+def run(trial, pin, fit):
     prior = read_receipt(reference.trainer.ROOT / "grade.json", PREVIOUS)
     old, previous, original, baseline, scale = freeze(reference, prior["issued"], prior["fit"], 1)
     tape, binding, menu, values, offset = freeze(trial, pin, fit, 0)
@@ -106,11 +107,13 @@ def run(pin, fit):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--trial", choices=("occupancy", "response"), default="occupancy")
     p.add_argument("--fit", required=True)
     p.add_argument("--issue", required=True)
     args = p.parse_args()
+    trial = retrieval_occupancy_issue if args.trial == "occupancy" else retrieval_response_issue
     with usage.Scope() as scope:
-        report = run(args.issue, args.fit)
+        report = run(trial, args.issue, args.fit)
     report.update(process=usage.process(), scope=scope.report())
     path = trial.trainer.ROOT / "grade.json"
     with path.open("x") as f:
