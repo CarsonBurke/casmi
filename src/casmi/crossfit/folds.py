@@ -74,12 +74,15 @@ def _neighbour_edges(bits, folded, count, stop, p, q, cap):
 
 def neighbour_edges(bits: np.ndarray, threshold: tuple[int, int] = TANIMOTO) -> tuple[np.ndarray, np.ndarray]:
     """Edges (a, b) between rows of packed fingerprints `bits` (n, words) whose Tanimoto is at least `threshold`.
-    A row with more than `cap` partners keeps `cap` of them plus a chain through the rest: the partners of one row
-    are found again from each other only if they are neighbours themselves, so the cap is raised until none overflow."""
+    The per-row partner buffer is grown until no row overflows. A row with no bit set (an unreadable structure) has
+    no neighbours: 0/0 is not a similarity."""
     p, q = threshold
     count = np.bitwise_count(bits).sum(axis=1, dtype=np.int64)
     order = np.argsort(count, kind="stable")
+    order = order[count[order] > 0]
     c, b = count[order], np.ascontiguousarray(bits[order])
+    if not len(b):
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
     folded = np.bitwise_xor.reduce(b.reshape(len(b), 8, -1), axis=1)
     stop = np.searchsorted(c, (q * c) // p, side="right")  # T >= p/q needs |b| <= |a| * q/p
     cap = 64
@@ -139,15 +142,18 @@ def scaffolds(smiles: list[str], workers: int) -> np.ndarray:
         return np.array([s for part in pool.imap(_scaffolds, chunks) for s in part], dtype=object)
 
 
-def assign(weight: np.ndarray, size: np.ndarray, start: np.ndarray, folds: int = FOLDS) -> np.ndarray:
-    """A fold per unit: heaviest first to the fold with the least load so far, `start` the loads already placed."""
-    heap = [(float(start[f]), 0, f) for f in range(folds)]
-    heapq.heapify(heap)
-    fold = np.empty(len(weight), np.int8)
-    for i in np.lexsort((np.arange(len(weight)), -size, -weight)):
-        w, rows, dest = heap[0]
+def assign(load: np.ndarray, start: np.ndarray, folds: int = FOLDS) -> np.ndarray:
+    """A fold per unit, balancing every column of `load` (units x dims, e.g. timsTOF, NP-like and all molecules):
+    heaviest unit first, each to the fold that leaves the squared normalised loads smallest. `start` (folds x dims)
+    is what is already placed."""
+    scale = np.maximum(load.sum(0) + start.sum(0), 1.0)
+    unit = load / scale
+    total = start / scale
+    fold = np.empty(len(load), np.int8)
+    for i in np.lexsort((np.arange(len(load)), -unit.sum(1))):
+        dest = int(np.argmin(((total + unit[i]) ** 2).sum(1) - (total**2).sum(1)))
         fold[i] = dest
-        heapq.heapreplace(heap, (w + weight[i], rows + int(size[i]), dest))
+        total[dest] += unit[i]
     return fold
 
 
@@ -189,6 +195,13 @@ def fit_mask(fold: np.ndarray, buffer: np.ndarray, held: tuple[int, ...]) -> np.
     return ~np.isin(fold, held) & ((buffer & bits) == 0)
 
 
+def label_mask(fold: np.ndarray, buffer: np.ndarray, judged: int, labels: int) -> np.ndarray:
+    """The molecules of fold `labels` that may label a downstream fit whose output is judged on fold `judged`: those
+    outside the judged fold's buffer. Their upstream scores must come from `fit_mask(fold, buffer, (judged, labels))`."""
+    assert judged != labels
+    return (fold == labels) & (((buffer >> judged) & 1) == 0)
+
+
 def aliases(corpus: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     """Edges between corpus rows that share any identity alias (the metric key or a `train_ik14s` key)."""
     keys = corpus.select(pl.int_range(pl.len()).alias("row"), pl.concat_list("key", "train_ik14s").alias("k"))
@@ -202,16 +215,23 @@ def relations(workers: int = 4) -> dict:
     """The corpus's label relations (per-molecule labels) and neighbour edges; cached under OUT."""
     from casmi.structure.digests import skeletons
 
+    from casmi.chem import morgan_fingerprints
+    from casmi.receipt import file_digest
+
     path = OUT / "relations.npz"
+    binding = json.dumps({"corpus": file_digest(CORPUS), "tanimoto": TANIMOTO, "version": 2})
     if path.exists():
         with np.load(path, allow_pickle=False) as z:
-            return dict(z)
+            if "binding" in z.files and str(z["binding"]) == binding:
+                return {k: z[k] for k in z.files if k != "binding"}
     corpus = pl.read_parquet(CORPUS).sort("mol_id")
     n = corpus.height
     assert corpus["mol_id"].to_numpy().tolist() == list(range(n)), "mol_id is the corpus row"
     smiles = corpus["smiles"].to_list()
-    bits = np.ascontiguousarray(np.load(ANCHOR_FP, mmap_mode="r"))
+    bits = np.array(np.load(ANCHOR_FP, mmap_mode="r"))
     assert bits.shape[0] == n
+    empty = np.flatnonzero(~bits.any(axis=1))  # the catalogue's structure model refused these (charged, > 96 atoms)
+    bits[empty] = morgan_fingerprints([smiles[i] for i in empty.tolist()])
     skel = skeletons(smiles, workers, extend=False)
     scaf = scaffolds(smiles, workers)
     _, scaf_id = np.unique(scaf.astype(str), return_inverse=True)
@@ -219,9 +239,9 @@ def relations(workers: int = 4) -> dict:
     alias_a, alias_b = aliases(corpus)
     a, b = neighbour_edges(bits)
     out = dict(skeleton=skel, scaffold=scaf_id.astype(np.int64), alias_a=alias_a, alias_b=alias_b,
-               morgan_a=a.astype(np.int32), morgan_b=b.astype(np.int32))
+               morgan_a=a.astype(np.int32), morgan_b=b.astype(np.int32), bits=bits)
     OUT.mkdir(parents=True, exist_ok=True)
-    np.savez(path, **out)
+    np.savez(path, binding=binding, **out)
     return out
 
 
@@ -238,16 +258,25 @@ def build(workers: int = 4, seeds: int = 4) -> tuple[pl.DataFrame, dict]:
     family = components(n, np.concatenate([e[0] for e in label]), np.concatenate([e[1] for e in label]))
     ids, inverse, size = np.unique(family, return_inverse=True, return_counts=True)
     m = len(ids)
+    from casmi.cache import CACHE, ValueStore
+
     judged = corpus["libs"].list.eval(pl.element().str.starts_with("enveda")).list.any().fill_null(False).to_numpy()
     judged = judged.astype(bool)
-    load = np.bincount(inverse, weights=judged.astype(float))  # timsTOF molecules per family: what folds balance
+    np_score = ValueStore(CACHE / "np_score_rdkit", {"np_score": pl.Float64}).get(corpus["smiles"])
+    np_like = (corpus.select("smiles").join(np_score, on="smiles", how="left", maintain_order="left")["np_score"] > 0)
+    np_like = np_like.fill_null(False).to_numpy()
+    # what the folds balance: timsTOF molecules (the test instrument), NP-like ones (its chemistry) and all of them
+    per_mol = np.stack([judged, np_like, np.ones(n, bool)], axis=1).astype(np.float64)
+    load = np.zeros((m, per_mol.shape[1]))
+    np.add.at(load, inverse, per_mol)
     graph = coo_matrix((np.ones(len(a), np.float32), (inverse[a], inverse[b])), shape=(m, m)).tocsr()
     graph = graph + graph.T
     graph.setdiag(0)
     graph.eliminate_zeros()
     count, comp = connected_components(graph, directed=False)
     comp_size = np.bincount(comp, weights=size)
-    comp_load = np.bincount(comp, weights=load)
+    comp_load = np.zeros((count, load.shape[1]))
+    np.add.at(comp_load, comp, load)
     giant = int(np.argmax(comp_size))
     inside = np.flatnonzero(comp == giant)
     sub = graph[inside][:, inside].tocsr()
@@ -262,24 +291,30 @@ def build(workers: int = 4, seeds: int = 4) -> tuple[pl.DataFrame, dict]:
             best = (cost, part)
     fam_fold = np.full(m, -1, np.int8)
     fam_fold[inside] = best[1]
-    start = np.bincount(best[1], weights=load[inside], minlength=FOLDS)
+    start = np.zeros((FOLDS, load.shape[1]))
+    np.add.at(start, best[1], load[inside])
     others = np.flatnonzero(np.arange(count) != giant)
     comp_fold = np.full(count, -1, np.int8)
-    comp_fold[others] = assign(comp_load[others], comp_size[others], start)
+    comp_fold[others] = assign(comp_load[others], start)
     rest = fam_fold < 0
     fam_fold[rest] = comp_fold[comp[rest]]
     fold = fam_fold[inverse]
     buffer = buffers(fold, a, b)
+    # bootstrap unit: a component of every relation among the molecules of one fold (cut edges removed)
+    same = fold[a] == fold[b]
+    cluster = components(n, np.r_[np.arange(n), a[same]], np.r_[family, b[same]])
     census = {
         "molecules": n, "tanimoto": TANIMOTO[0] / TANIMOTO[1], "families": m, "largest_families": np.sort(size)[-5:].tolist(),
         "closure_components": int(count), "giant_component": int(comp_size[giant]), "giant_families": int(len(inside)),
-        "neighbour_edges": int(len(a)), "cut_edges": int((fold[a] != fold[b]).sum()),
+        "neighbour_edges": int(len(a)), "clusters": int(np.unique(cluster).size),
+        "largest_clusters": np.sort(np.unique(cluster, return_counts=True)[1])[-5:].tolist(), "cut_edges": int((fold[a] != fold[b]).sum()),
         "folds": [{"molecules": int((fold == k).sum()), "families": int((fam_fold == k).sum()),
-                   "timstof": int(judged[fold == k].sum()), "buffer": int(((buffer >> k) & 1).sum()),
+                   "timstof": int(judged[fold == k].sum()), "np_like": int(np_like[fold == k].sum()), "buffer": int(((buffer >> k) & 1).sum()),
                    "fit": int(fit_mask(fold, buffer, (k,)).sum())} for k in range(FOLDS)],
     }
     table = pl.DataFrame({"mol_id": corpus["mol_id"], "key": corpus["key"], "family": family.astype(np.uint32),
-                          "component": comp[inverse].astype(np.uint32), "fold": fold, "buffer": buffer})
+                          "component": comp[inverse].astype(np.uint32), "cluster": cluster.astype(np.uint32),
+                          "fold": fold, "buffer": buffer})
     return table, census
 
 
