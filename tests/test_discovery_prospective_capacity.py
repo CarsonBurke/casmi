@@ -39,3 +39,13 @@ def test_sparse_witness_uncertainty_and_flags():
     assert fields["absent"].tolist() == [False, False, False, True]
     assert fields["unresolved"].tolist() == [False, False, True, False]
     assert not fields["own_formula_rep"].any()
+
+
+def test_weak_and_strong_literature_and_uncertainty():
+    from scripts.discovery import prospective_transport as transport
+
+    lit = np.array([-1, -1, 0, 10, 11, 5, 20, -1])
+    absent = np.array([True, False, False, False, False, False, False, False])
+    alternative = np.array([False, False, False, False, False, True, True, True])
+    unknown = np.array([False] * 7 + [True])
+    assert transport.assignment(lit, absent, unknown, alternative).tolist() == [0, 3, 1, 1, 2, -1, 2, -1]
