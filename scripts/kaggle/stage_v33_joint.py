@@ -291,6 +291,31 @@ def _export_joint_ckpt_from_forward(forward_ckpt: Path, dst_pt: Path) -> None:
     torch.save(payload, dst_pt)
 
 
+def _stage_joint_checkpoint(args: argparse.Namespace, dst: Path) -> dict[str, Any]:
+    """Verify the exact bytes to be installed before changing an existing package."""
+    if str(_WT_ROOT / "src") not in sys.path:
+        sys.path.insert(0, str(_WT_ROOT / "src"))
+    from casmi.v33.serve_pipeline import load_joint_v33_checkpoint
+
+    with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
+        candidate = Path(tmp) / dst.name
+        if args.joint_ckpt is not None:
+            _reflink_copy(args.joint_ckpt, candidate)
+        elif args.init_from_forward_ckpt is not None:
+            _export_joint_ckpt_from_forward(args.init_from_forward_ckpt, candidate)
+        else:
+            raise ValueError("Provide --joint-ckpt or --init-from-forward-ckpt")
+        _, _, meta = load_joint_v33_checkpoint(candidate, device="cpu", min_k_total=640)
+        if meta.get("gates_passed") is False and not args.diagnostic_only:
+            raise ValueError(
+                f"Joint validation gates failed at epoch {meta['epoch']} step {meta['step']}: "
+                f"{meta['failed_gates']}. Use --diagnostic-only for development."
+            )
+        candidate.replace(dst)
+        meta["ckpt_path"] = str(dst)
+    return meta
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--stage-dir", type=Path, default=DEFAULT_STAGE_ROOT / "dataset")
@@ -304,6 +329,10 @@ def main() -> int:
     )
     ap.add_argument("--disable-alt-hyps", action="store_true", help="Stage declared precursor clusters only")
     ap.add_argument("--joint-ckpt", type=Path, default=None, help="Trained JointForwardPairformerV33 checkpoint (.pt)")
+    ap.add_argument(
+        "--diagnostic-only", action="store_true",
+        help="Allow failed model gates for a development package ineligible for Gate 2 or competition",
+    )
     ap.add_argument(
         "--scan-selection", choices=("coverage-v1",), help="Bind the pre-cap scan policy for Gate 2 and Kaggle"
     )
@@ -338,6 +367,9 @@ def main() -> int:
     from_head = not bool(args.allow_dirty)
     print(f"[stage_v33] Staging into {stage} from HEAD={git_head} (from_git_head={from_head})", flush=True)
 
+    joint_dst = stage / "joint_v33.pt"
+    ckpt_meta = _stage_joint_checkpoint(args, joint_dst)
+
     # 1. Slim v33 casmi_src.zip + run_v33_serve.py + git_sha.txt
     zip_path = stage / "casmi_src.zip"
     zip_sha, rel_files = build_v33_casmi_src_zip(_WT_ROOT, zip_path, git_head, from_git_head=from_head)
@@ -350,13 +382,6 @@ def main() -> int:
     )
 
     # 2. JointForwardPairformerV33 checkpoint
-    joint_dst = stage / "joint_v33.pt"
-    if args.joint_ckpt is not None:
-        _reflink_copy(args.joint_ckpt, joint_dst)
-    elif args.init_from_forward_ckpt is not None:
-        _export_joint_ckpt_from_forward(args.init_from_forward_ckpt, joint_dst)
-    else:
-        raise ValueError("Provide --joint-ckpt or --init-from-forward-ckpt")
     joint_sha = _sha256_file(joint_dst)
     size_breakdown: dict[str, int] = {
         "casmi_src.zip": zip_path.stat().st_size,
@@ -424,13 +449,6 @@ def main() -> int:
         }
         (args.sketches_stage_dir / "dataset-metadata.json").write_text(json.dumps(sk_meta, indent=2) + "\n", encoding="utf-8")
 
-    # 7. Fail-closed load check on joint_v33.pt
-    if str(_WT_ROOT / "src") not in sys.path:
-        sys.path.insert(0, str(_WT_ROOT / "src"))
-    from casmi.v33.serve_pipeline import load_joint_v33_checkpoint
-
-    _, _, ckpt_meta = load_joint_v33_checkpoint(joint_dst, device="cpu", min_k_total=640)
-
     core_bytes = sum(v for k, v in size_breakdown.items() if k != "reflib_v2_v10_sketches/")
     total_bytes = core_bytes + sk_bytes
 
@@ -442,7 +460,7 @@ def main() -> int:
         "schema_version": (
             "v33_joint_release.v4" if args.disable_alt_hyps else
             "v33_joint_release.v3" if args.scan_selection is not None else "v33_joint_release.v2"
-        ),
+        ) + (".diagnostic" if args.diagnostic_only else ""),
         **({"disable_alt_hyps": True} if args.disable_alt_hyps else {}),
         **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
         "from_git_head": from_head,

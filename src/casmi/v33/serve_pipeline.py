@@ -110,6 +110,7 @@ from casmi.v33.joint_forward_pairformer import (
 )
 from casmi.v33.precursor_policy import is_alternative
 from casmi.v33.rule4_trace import Rule4Trace, _hash_packed_scans, _hash_value, trace_model
+from casmi.v33.validation_gates import checkpoint_gate_failures
 
 if TYPE_CHECKING:
     from casmi.v33.writer_union import WriterOffers
@@ -278,11 +279,14 @@ def load_joint_v33_checkpoint(
     if (not all(isinstance(a, str) and a for a in adducts) or len(set(adducts)) != len(adducts)
             or len(adducts) > min(fwd_cfg.n_adducts, pf_cfg.n_adducts)):
         raise ValueError("Adduct vocabulary is ambiguous or exceeds the checkpoint embeddings")
+    # Development can still inspect failed epochs. Staging enforces this verdict.
+    failures = checkpoint_gate_failures(ck)
     meta = {
         "ckpt_path": str(p),
         "used_ema": used_ema,
         "epoch": ck.get("epoch"),
         "step": ck.get("step"),
+        **({"gates_passed": not failures, "failed_gates": failures} if failures is not None else {}),
         "effective_k_total": int(j_cfg.k_total),
         "n_adducts": len(adducts),
         "cand_phys_dim": int(pf_cfg.cand_phys_dim),

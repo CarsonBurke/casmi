@@ -15,9 +15,11 @@ from types import SimpleNamespace
 import polars as pl
 import pytest
 import torch
+from test_v33_confirm_pair import _checkpoint
 from test_v33_serve import _make_tiny_joint_model
 
 from casmi.v33 import serve_pipeline as serving
+from casmi.v33.validation_gates import checkpoint_gate_failures
 from kaggle.v33_joint import casmi_v33_joint as kernel
 from scripts.kaggle import run_v33_gate2_replay as gate
 from scripts.kaggle import run_v33_serve as runner
@@ -296,11 +298,17 @@ def test_materialized_release_binds_auxiliary_assets_and_expanded_source(tmp_pat
     stale.unlink()
     file = core / kernel.MANIFEST_NAME
     manifest = json.loads(file.read_text())
+    file.write_text(json.dumps(manifest | {"schema_version": manifest["schema_version"] + ".diagnostic"}))
+    assert not kernel.verify_release(*release)
+    with pytest.raises(ValueError, match="Diagnostic"):
+        kernel.verify_release(*release, competition=True)
     for update in (
         {"from_git_head": False},
         {"templates_store_files": {"frag_sketch_32.npy": "size:7"}},
         {"joint_ckpt_meta": {"used_ema": True, "step": 0}},
         {"joint_ckpt_meta": {"used_ema": False, "step": 1}},
+        {"joint_ckpt_meta": {"used_ema": True, "step": 1, "gates_passed": False}},
+        {"joint_ckpt_meta": {"used_ema": True, "step": 1, "failed_gates": ["swap"]}},
     ):
         file.write_text(json.dumps(manifest | update))
         with pytest.raises(ValueError):
@@ -391,24 +399,58 @@ def test_missing_requested_models_and_shifted_row_counts_are_fatal(tmp_path):
         runner._check_isomer_rows(opts, retriever)
 
 
+def test_joint_gates_belong_to_the_exact_checkpoint():
+    last, _ = _checkpoint()
+    final = last["history"][-1]
+    assert checkpoint_gate_failures(last) == []  # Earlier failure does not condemn a later pass.
+    assert checkpoint_gate_failures(last | {"step": 21})
+    assert checkpoint_gate_failures(last | {"epoch": 3})
+    assert checkpoint_gate_failures(last | {"gates_passed": False})
+    assert checkpoint_gate_failures(last | {"history": [final, {"epoch": 2, "steps": 20}]})
+    args = {"k_grad_max_auroc": 0.52, "swap_max_auroc": 0.52, "rival_bias_max_nats": 0.15}
+    assert checkpoint_gate_failures(last | {"history": [], "training_args": args})
+    assert checkpoint_gate_failures({"epoch": 0, "step": 0, "init_from_forward_ckpt": "seed.pt"}) is None
+    assert checkpoint_gate_failures({"epoch": 4, "step": 10, "history": [{"loss": 2.0}]}) is None
+    assert checkpoint_gate_failures(final) == []  # best.pt has its own top-level report.
+    assert checkpoint_gate_failures(final | {"failed_gates": ["swap"]})
+    final["val"]["joint_sf_swap"]["ll_total"]["passed"] = False
+    assert checkpoint_gate_failures(final)  # A stale pass cannot overrule the underlying report.
+
+
 @pytest.mark.slow(reason="Assemble a synthetic release from git and run isolated Gate-2 contracts")
 @pytest.mark.parametrize(
-    "scan_selection,disable_alt_hyps", [(None, False), ("coverage-v1", False), ("coverage-v1", True)]
+    "scan_selection,disable_alt_hyps,format_name",
+    [
+        (None, False, "legacy"),
+        ("coverage-v1", False, "best"),
+        ("coverage-v1", True, "last"),
+        (None, False, "failed"),
+    ],
 )
 def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
-    tmp_path, monkeypatch, scan_selection, disable_alt_hyps
+    tmp_path, monkeypatch, scan_selection, disable_alt_hyps, format_name
 ):
     import numpy as np
 
     model = _make_tiny_joint_model()
     ckpt = tmp_path / "trained.pt"
+    saved, _ = _checkpoint(step=3350)
+    final = saved["history"][-1]
+    metadata = {"step": saved["step"], "epoch": saved["epoch"]}
+    if format_name == "best":
+        metadata.update({k: final[k] for k in ("val", "gates_passed", "failed_gates")})
+    elif format_name in ("last", "failed"):
+        metadata["history"] = saved["history"]
+        if format_name == "failed":
+            final["val"]["joint_sf_swap"]["ll_total"]["passed"] = False
+            final.update(gates_passed=False, failed_gates=["joint_sf_swap"])
     torch.save(
         {
             "ema_model_state_dict": model.state_dict(),
             "forward_cfg": asdict(model.forward_model.cfg),
             "pairformer_cfg": asdict(model.pairformer.cfg),
             "joint_cfg": asdict(model.joint_cfg),
-            "step": 5,
+            **metadata,
         },
         ckpt,
     )
@@ -464,8 +506,22 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
     if scan_selection is not None:
         argv.extend(["--scan-selection", scan_selection])
     monkeypatch.setattr(stage.sys, "argv", argv)
+    diagnostic = format_name == "failed"
+    if diagnostic:
+        # A renamed last.pt must fail before touching any previous release assets.
+        assets.mkdir()
+        prior = assets / "joint_v33.pt"
+        prior.write_bytes(b"previous release")
+        with pytest.raises(ValueError, match="3350.*joint_sf_swap"):
+            stage.main()
+        assert prior.read_bytes() == b"previous release"
+        assert not (assets / kernel.MANIFEST_NAME).exists()
+        argv.append("--diagnostic-only")
     assert stage.main() == 0
     src = kernel._extract_casmi_src(assets, tmp_path)
+    if diagnostic:
+        with pytest.raises(ValueError, match="Diagnostic"):
+            kernel.verify_release(assets, sketches, src, competition=True)
     actual = gate._verify_contracts_isolated(
         src,
         assets,
@@ -473,7 +529,10 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
         python_bin=sys.executable,
         scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
     )
-    assert actual["passed"] and actual["verified_release"] and actual["ckpt_meta"]["step"] == 5
+    assert actual["passed"] is actual["verified_release"] is (not diagnostic)
+    assert actual["ckpt_meta"]["step"] == 3350
+    if format_name != "legacy":
+        assert actual["ckpt_meta"]["gates_passed"] is (not diagnostic)
 
 
 def test_canonical_ranking_and_commit_padding_have_25_distinct_issued_keys():

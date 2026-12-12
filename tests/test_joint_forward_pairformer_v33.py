@@ -1242,6 +1242,10 @@ def test_finding5_vacuous_audits_fail_closed_and_require_pretrain_truths(toy_wor
     assert summ_blk["history"][0]["gates_passed"] is False
     assert not (out_blk / "best.pt").exists(), "best.pt MUST NOT be written when validation gates fail/vacuous!"
     assert (out_blk / "last.pt").exists()
+    from casmi.v33.validation_gates import checkpoint_gate_failures
+
+    last = torch.load(out_blk / "last.pt", weights_only=False, map_location="cpu")
+    assert checkpoint_gate_failures(last) == summ_blk["history"][0]["failed_gates"]
 
 
 def test_finding6_same_formula_swap_audits_ll_phys_and_ll_total_and_strict_pmz(toy_world) -> None:

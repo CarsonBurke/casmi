@@ -233,8 +233,14 @@ def verify_release(
         if "casmi/v33/precursor_policy.py" not in release["casmi_src_files"]:
             raise ValueError("Staged manifest lacks the declared-only precursor contract")
         schema = "v33_joint_release.v4"
-    if release["schema_version"] != schema:
+    diagnostic = release["schema_version"] == schema + ".diagnostic"
+    if not diagnostic and release["schema_version"] != schema:
         raise ValueError("Restage v33 assets with the complete release manifest for the requested policies")
+    ckpt = release["joint_ckpt_meta"]
+    if not diagnostic and (ckpt.get("gates_passed", True) is not True or ckpt.get("failed_gates", []) != []):
+        raise ValueError("Joint validation gates failed for this release")
+    if diagnostic and competition:
+        raise ValueError("Diagnostic packages cannot run competition inference")
     _check_file(assets_dir / "run_v33_serve.py", release["run_v33_serve_sha256"])
     bundle = assets_dir / "casmi_src.zip"
     if bundle.is_file():
@@ -259,11 +265,9 @@ def verify_release(
     for key in ("asset_files", "reflib_v2_files", "templates_store_files", "casmi_src_files"):
         expected.extend(release[key].values())
     frozen = release["from_git_head"] is True and all(len(h) == 64 for h in expected)
-    if competition:
-        ckpt = release["joint_ckpt_meta"]
-        if not frozen or not ckpt["used_ema"] or int(ckpt["step"] or 0) <= 0:
-            raise ValueError("Competition inference requires a frozen release and trained EMA weights")
-    return frozen
+    if competition and (not frozen or not ckpt["used_ema"] or int(ckpt["step"] or 0) <= 0):
+        raise ValueError("Competition inference requires a frozen release and trained EMA weights")
+    return frozen and not diagnostic
 
 
 def _extract_casmi_src(assets_dir: Path, tree: Path) -> Path:
