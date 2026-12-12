@@ -135,3 +135,19 @@ def test_native_uses_physical_fit_and_authorized_deployment_rows():
     y.menu.scores[-1, -1] = 1
     with pytest.raises(ValueError, match="native"):
         projected.native(plan)
+
+
+def test_weighted_preserves_role_order_and_zero_padding():
+    import torch
+
+    from scripts.discovery import trajectory_site_hybrid_slope as slope
+
+    a = np.array([[1.93, 0.0], [-0.015, 0.01], [54.0, 0.0], [52.0, 23.0]], np.float32)
+    w = np.array([[0.18], [0.8]], np.float32)
+    t = torch.from_numpy(a.copy())
+    result = slope._weights(t, w, 2, np.float32(0.25))
+    assert np.array_equal(t.numpy(), a)
+    assert np.array_equal(result.numpy()[:2], a[:2] * w)
+    assert np.array_equal(result.numpy()[2:], a[2:] * 0.25)
+    with pytest.raises(ValueError, match="slopes"):
+        slope._weights(t, w, 3, np.float32(0.25))
