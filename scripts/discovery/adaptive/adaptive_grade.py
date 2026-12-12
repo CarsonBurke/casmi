@@ -30,7 +30,7 @@ PAIRS = tuple((name, CONTROL) for name in NEW)
 PROJECTIONS = {k: "recurrence" if k in ("recurrence", "adaptive") else "original" for k in NEW}
 LATENT = {k: 1024 if k in ("structure", "adaptive") else 256 for k in NEW}
 REFERENCE = "138cfb968b4b0a8c81efad0b43373eab776f394aa2980e1fa96436f577a97f28"
-GRADER = "d95b50d1a67429a68a18bea3f4cc00a75c88964e733f1d39499c5f2be0fc9f12"
+GRADER = "e8445e2be8283a33cf39de21c3a535f7fce377cc4dbc3c190eb3a68f65008e44"
 
 
 def check_issue(fit, current, previous, inputs):

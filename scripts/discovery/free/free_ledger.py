@@ -35,7 +35,7 @@ SCHEMA = {"ordinal": pl.UInt32, "state": pl.UInt8, "formula": pl.String, "key": 
 FORMAT = "casmi.discovery.free-ledger.v1"
 ANCHORS = {
     resolve_fast: "288740a68ff012394014ba1afe0d03866b8cf2c7e50f131a617b2c9dfb20335d",
-    audit: "8c48cdb648f4226c1912f5a7e38d0d8f6ee8999f870e30ea8f5de88d86e86df1",
+    audit: "97ba6ec228a2f8cb157529a4cfc69dc0215df9c9e2124efa3ea196a14184403f",
     r: audit.RESOLVER,
 }
 

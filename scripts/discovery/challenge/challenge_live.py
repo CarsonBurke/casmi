@@ -19,8 +19,8 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = Path("data/tmp/discovery_challenge_live_20261212")
 FIT = "1b260aa505b0630f218e01bdbcb45473cba10c54a0bbe124fab16e75beb0fe6a"
-LOADER = "421441942505cda100fe711f25f23ee7f58006cd3ec3210c53df46b2a86c62d5"
-PHYSICAL = "d9a2262ea67ea8e8d6bcd54d16e8f64429202e5447a87f722e2572ea86554cc7"
+LOADER = "cb724b4b656aa21d111103bc5c4261c96e47d896e6fdef68ca8346faa601c116"
+PHYSICAL = "b76caab3f95ee196a7dbd68a04d3474526ab672a71ac5ae1d24fefed4d15b6a6"
 AXES = ("native", "fingerprint", "vector")
 ARMS = ("risk", "exchange", "acquisition", "tower", "joint")
 N = 123177

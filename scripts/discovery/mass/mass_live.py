@@ -39,9 +39,9 @@ def binding(fit):
         and all(c in "0123456789abcdef" for c in fit)
         and mass_issue.NAMES == ARMS
         and mass_issue.PROJECTIONS == MODES
-        and common_e.sha(base.__file__) == "a7ef38d7664326a4c91c4f6136d17b805045a293db22b1b7739e751d447ffae5"
+        and common_e.sha(base.__file__) == "efc2da44baffbca29fbda1f55af5293d4e2824273000aa3adb2f53b398e4f6fb"
         and common_e.sha(adapter.__file__)
-        == "94e64b9b5ddd52266de00fa08afbd4df9651ed4bda84a22a186ef7bef821d1d9"
+        == "aa61f3fc87343de52b461e4d26b6225bef53a294578b4c499fd606ef55f50fe6"
         and common_e.sha(inputs.__file__)
         == "c14083543c596500a141a9fe94458467b7e587805a43d4d624e727021b2ad420",
         "wrong score issuer, registry or measurements",

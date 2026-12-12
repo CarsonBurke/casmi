@@ -19,7 +19,7 @@ from scripts.discovery import rank_interaction_oracle as archive
 from scripts.discovery import rank_objective_grade as objective
 
 ROOT = Path("data/tmp/discovery_tail_bound_20261211")
-READER = "e41548d56972f712129e79e9b1a9e5d3cc6089709d51fae635730bfdccfb13a6"
+READER = "c11b378fea030de74af9984926617c2d05acb2d70c15897300f60436d4177947"
 SCALE = 0.31
 SPLIT = "libraries"
 

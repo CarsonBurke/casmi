@@ -23,7 +23,7 @@ from scripts.discovery import mass_issue as issuer
 from scripts.discovery import round_grade as lab
 from scripts.discovery.refit_model_data import require
 
-JUDGE = "2326422f544eaaace98fb42f49d7b7f3b699fab31fd5674658ac285935b3860e"
+JUDGE = "dfb2e5372b1a02fc8ed45b6b8564c74e0ca06be81266da578dff428b235c49ef"
 CONTROL = "structure"
 NEW = ("mass", "anchor", "joint")
 ARMS = (CONTROL, *NEW)

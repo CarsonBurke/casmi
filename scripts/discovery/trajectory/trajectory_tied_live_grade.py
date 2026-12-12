@@ -18,7 +18,7 @@ from scripts.v33.masked_policy import population
 
 def release(pin, fit):
     require(
-        common_e.sha(baseline.__file__) == "b237b8706bbee90dff883cd4ab2f05b726bc52e4cc3fec450bd311296709d3cb"
+        common_e.sha(baseline.__file__) == "8a531c691bf70d94f9e8bbcf92abd811dea44046bcd5b8b11c08b961ce59f344"
         and common_e.sha(protocol.previous.__file__) == protocol.PRIOR
         and common_e.sha(judge.__file__) == "22063a72ba8268c17160ae8c8d1975a52fbae7dd930e42c80f8c475aedb6c3bd"
         and common_e.sha(judge.previous.__file__)

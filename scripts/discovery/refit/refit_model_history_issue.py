@@ -23,7 +23,7 @@ from scripts.discovery import refit_model_history_fit as fit
 ISSUE = fit.ROOT / "issue"
 CATALOGUE = "7ba25b150e2454d89ab73dd2e59dd47599ba664841ff5b32e6f7bdb547cda902"
 PLAN_PIN = "5f23375ba326ea3a0b3db4ce119f4d8db16785adae2e51021ff40d277b8d3eb0"
-STREAM = "380e44a1d2c8cd7ebf172a22c55013d200b6b460211961531036390a622c04b4"
+STREAM = "6547622159874573e00bd94bd9397e2ad3bff98fc0ff4f5abaf6b8901bb6eee1"
 
 
 def restore(raw, pin, device):

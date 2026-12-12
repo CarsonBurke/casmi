@@ -28,7 +28,7 @@ def sources():
     pins = {
         "refit_catalogue_build.py": "fefb624fbf378b54f91a70dd135bcbaef8a7494387fa5ea2e1241ae3b91edec5",
         "refit_catalogue.py": replay.CONSUMER,
-        "catalogue_replay.py": "ecef802ad44b89d1a1f5da32ae3486b3edf8d7bc2f1e9d6e90e06c682d5b948a",
+        "catalogue_replay.py": "829936e478e8d0e063b116cf69eadf2a720b3d22311d64c9576d930d646cf6fb",
         "isomer_support.py": "aace8dd9abda88ab5d2bbe31a7b81995ec3d878b76ec504082c10bcd976807ee",
         "fit_projection.py": "4f284c09ec2a4cf55c9232055af6630bd646b67cd271acf28448374703d2c415",
     }

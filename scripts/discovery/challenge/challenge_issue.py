@@ -27,7 +27,7 @@ ROOT = Path("data/tmp/discovery_challenge_grade_20261212")
 ISSUE = ROOT / "issue"
 ROTATION_FIT = "00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc"
 ROTATION_ISSUE = "27bcc3dbd13ce646869c12d533415c137e311db876208ee74f0098f640ded3ee"
-ROTATION_CODE = "8dc6aecbe28f9c059fdeb96fb7faf70d5cc3035b0acab39683122ab6e66594e0"
+ROTATION_CODE = "bce5d5b7b10878522af731ea57946f725c5697108a8a82f408a88aa48b0c4ce3"
 NAMES = ("risk", "exchange", "acquisition", "tower", "joint")
 open_bank = kernel.open_bank
 

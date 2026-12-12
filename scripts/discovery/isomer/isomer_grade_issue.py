@@ -22,7 +22,7 @@ from scripts.discovery.refit_model_data import require
 ROOT = Path("data/tmp/discovery_isomer_grade_20261211/issue")
 ARMS = ("catalogue", "contrast")
 BANK = "7ba25b150e2454d89ab73dd2e59dd47599ba664841ff5b32e6f7bdb547cda902"
-READER = "380e44a1d2c8cd7ebf172a22c55013d200b6b460211961531036390a622c04b4"
+READER = "6547622159874573e00bd94bd9397e2ad3bff98fc0ff4f5abaf6b8901bb6eee1"
 
 
 def models_from_bytes(payload, pin, device):

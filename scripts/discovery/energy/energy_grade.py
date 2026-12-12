@@ -13,7 +13,7 @@ from scripts.discovery import isomer_grade_hard as lab
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
 
-JUDGE = "447bab57b62b7b54a3ba416c932447d6d234174a4f8cbe4c1ba843c000d7d103"
+JUDGE = "0e18868425d0871788acd3d5b5cfcc5efbcc29c1210a99b32abfd3c7bc9a26a0"
 REFERENCE = "d2df5e3798642d4b6be823bfaa7a940ef6b832fddf7d7bb71ad09a372196cd14"
 ORDER = "e97d8dd20dd4fd9cef40f4d599a4d2d3da78880e0e7a16dd9737e8fd0aa1c1cb"
 CONTROL = "562a17e0bb62d6205f2d82cabbc74d66d275b031cde732ae318f74182cf40b9b"

@@ -24,7 +24,7 @@ from scripts.discovery import common_choice_grade_metrics as metrics
 
 ROOT = Path("data/tmp/discovery_rank_objective_grade_20261211")
 PREVIOUS = "3fc2351ba6ae56b7fae9edd21266969cbae0e67af5f35b3b90d7caeac86da2ea"
-JUDGE = "2266572bdaee81843d810f70fb2bb89db48ea865057caeafde5d4adab3748042"
+JUDGE = "c4d6c17d3031b1c80ae1a59a1a1b751b0c690feb5bbccafa2dc45c32b2812d7c"
 AUDIT = "0b3731475701d8f7a162515abe251a2c354c9f8cd2fd6f18438b2a02390229ed"
 CONTROL = "b24fb686a2369b4607962b5463114e57726018fd8de71bd35fa318ac31be3ada"
 NEUTRAL = "d9d17c7d89505cf912487ce211badafde5405688871c698fc07dbf62194c6335"
@@ -223,7 +223,7 @@ def run(model, ion_reader, model_sha, ion_sha):
         common_choice: CONTROL,
         common_e_neutral: "c2c26a56403054a6b71ac777f37784f19306bdcd8a450fae0d74157b6256fc21",
         common_e_neutral.channel: "dba226fd437d93f4af940dff7b09c8ec1a17f0f9575b095f8482f7e00abf791d",
-        common_forward: "09310af4b76a7f946e13b0af654a54b731d1792f1062beb55d2b1cfd3369d281",
+        common_forward: "9ddbfbb2542cdfafae91cb5ad63c93523a58e286dc06b7843b991ea7c944444e",
         arbitrate: "6c523f512ef7c896483b196aa2c9227c071cb12d4cbe075014c23d8b597849c6",
     }
     require(model.NEUTRAL == NEUTRAL and ion_reader.FORWARD == prior.FORWARD, "wrong v8 interventions")

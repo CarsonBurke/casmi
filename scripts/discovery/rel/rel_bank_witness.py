@@ -88,7 +88,7 @@ def publish(pin):
     require(not OUT.exists() and not OUT.is_symlink(), "existing targets")
     source = sha(Path(__file__))
     require(
-        sha(Path(old.__file__)) == "f57fb20b72899d67554cbba060155e80cb7bc650027fe6dd538c7d1f79fcd270"
+        sha(Path(old.__file__)) == "1b4c597751973ff605dfd47786e5ceed8081a660d2d3377c2a24df6dc10b9112"
         and sha(Path(labels.__file__)) == old.SOURCES["panel_targets_issue.py"],
         "changed label path",
     )

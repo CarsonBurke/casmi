@@ -20,7 +20,7 @@ from scripts.discovery.refit_catalogue_build import Projection, require, sha
 
 H = 16
 DOMAIN = b"casmi.isomer-hard-support.tail.v1/"
-BASE_CODE = "f57fb20b72899d67554cbba060155e80cb7bc650027fe6dd538c7d1f79fcd270"
+BASE_CODE = "1b4c597751973ff605dfd47786e5ceed8081a660d2d3377c2a24df6dc10b9112"
 
 
 def _inputs():

@@ -70,7 +70,7 @@ def check_issuance(old, current):
 
 def release(pin, fit):
     require(
-        digest(previous.__file__) == "25c31c9b5b640d0454ebd24513795b1a1ea69956b6046a72a0584b82711a92f7"
+        digest(previous.__file__) == "ef878df6ca801a2466a7039dd74327c7c98eae026a8d0f139d7697eccfac5d3c"
         and digest(pressure.__file__) == "08eaacd02555f13aaa1365c5ec95fad7dff2ce0367248c57da2c57f51fe1e219",
         "changed grading protocol",
     )

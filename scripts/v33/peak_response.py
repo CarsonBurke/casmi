@@ -40,7 +40,7 @@ N = 96
 
 def verify_code():
     for module, digest in (
-        (source, "d062421617c07f8a2d00cd4e7139549b2486b39af9ebfedefa0f00b938df0115"),
+        (source, "b605500ef9a3617e43e77d2ccccbdb040d636f59cda9b3fee214905831df2bd4"),
         (reciprocal_swap, "81769b79b285738b4935db0156fe777b2eb8f9bcb10f1b76744165b8af2f0e5e"),
         (joint, "6abb39e1351b510de31f19405ca70f6ec3514fd269a81cf4bc7cbeb314868bf3"),
         (pair, "b8258ad7aa9a74ec03005a06381ca6929be2eff8543084847caa721399876e91"),

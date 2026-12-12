@@ -45,7 +45,7 @@ def release(pin, fit):
         and lab.data.digest(challenge_grade.__file__) == adaptive_grade.GRADER
         and lab.data.digest(adaptive_grade.__file__) == join_grade.GRADER
         and lab.data.digest(join_grade.__file__)
-        == "2326422f544eaaace98fb42f49d7b7f3b699fab31fd5674658ac285935b3860e"
+        == "dfb2e5372b1a02fc8ed45b6b8564c74e0ca06be81266da578dff428b235c49ef"
         and lab.data.digest(rel_reader_grade.__file__)
         == "6e7592fdc92cce7857096dce9a048c4ec07f3f7a75640d7efc5a7e587e331c87"
         and lab.data.digest(verify_pair_decisions.__file__) == join_grade.VERIFIER,

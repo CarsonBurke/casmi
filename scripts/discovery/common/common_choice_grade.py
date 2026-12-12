@@ -43,9 +43,9 @@ V8 = "fa6c32786fac5e2382060c31311d3e5e04e9f3c33f98c6a604714c54b66cace2"
 V10 = "0c073975f09571d381103ade8ac6a9c41f97d79c9615b6b53659468ba7d80ab5"
 FORWARD = "879662f99ef89d5bc97ae2bd9610f17425f9c43c2f7aec994bd74a6dbc5c30ea"
 PINS = {
-    common_e: "839f9c061a24444800b5235ef433d429de42066252206cf019db8a0db5e8e08b",
-    reference: "c215528797943d5beb8e8f6c946ca507e058eec4da8a741572c5d4eed36bfc97",
-    source_mask_grade: "e28403aa9552fe9d57cdc38f03262c563caf8c870fbf760a858c5d4701886ec6",
+    common_e: "ecaaaf58b07b7bcc879b69da49bc770c6b34eb6850f9defed3ce6d2332fb0298",
+    reference: "eaa646f7da395ab6a4bbbdd7025a779ddbb80c48adf3de413243e4b21bde8f74",
+    source_mask_grade: "0656e198be036f946cce4921076530bcb3cefcc7938da0a5df34d4afc3958941",
     **reference.PINS,
     **source_mask_grade.PINS,
     choice: "ad9ba3ad1b5d0c038a507f61099d5f24ea50b0dba6ca6ed87e266639155d8fcb",
@@ -55,9 +55,9 @@ PINS = {
     choice.choice_observations: "a9b591ffffb2cb40c8672258c6240ad3b5126a4be6da558b7b9247e5a6f88515",
     uniform_spelling: "6af16ac6e570d68176cf4a84dd4e1938a6a3795ad77c0185ffa93d7510c3eb99",
     uniform_spelling.archive: "bddcdead2f93fd19bc0f67e74a8dd79c7949dbdcb515287ae605541888622fe2",
-    density_inputs: "30d8b9963df956b2b740d3ec413d20e9a23f72987c925aacc95bf771378d3a11",
-    density_grade: "ec318ae8cc1c4963016868c560ee8b8004214308dfb576a2d93a48ed6a9aaed3",
-    system_policy: "cb1cba9a6821fa1216cffddf854129d16e4c5515e22b6818f4fd8e5f52a1c99a",
+    density_inputs: "41fd888a6c8a3f63d44e9626f4c98083fac5194bfaea3e267779069ad6f1a760",
+    density_grade: "7d787d0bdaf1f7c4fbba5f4d3900d6969d8040c1a16b876a6e1b1a697f622002",
+    system_policy: "68f4efe2ce327eb96da814a96f2b042a59a25472af31bbd7a946d6ff3659307b",
     system_reach: "6822b5b2b5d82dfad176dadc0bae6271d950d1bbc194614442542f4e63159961",
     anchor: "21069b3fd8b3ea71c5c540fe06071eb96818198a109853f92a703c918aa00ab6",
     inverse_mechanism: "ddb7c14f439746b42735512f6c7dfd234f30ffc26a63ad23e76bef16a7749d3d",

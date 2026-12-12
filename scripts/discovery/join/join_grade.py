@@ -25,7 +25,7 @@ from scripts.discovery import round_grade as lab
 from scripts.discovery.refit_model_data import require
 
 REFERENCE = "7c281b00b9a57b41fc7ced5066d4c9c1d3e2a8038f509707439d4dd49a660755"
-GRADER = "9b3ba973572447c88bfc9f9344262ecda8d95648696ae9cbc1b59e73a4c979e7"
+GRADER = "226eea28a264df47e99a5089d7cbbc89a39ee08e7a037904b1172160f01b7a30"
 VERIFIER = "cad4417c1d7d7bd4203f2ac39129ab2d1c46e29a5b1de56cc9cd89f90e14db9f"
 CONTROL = "structure"
 NEW = ("decoy", "transfer", "both")
