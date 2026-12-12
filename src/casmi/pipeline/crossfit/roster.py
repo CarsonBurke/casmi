@@ -74,9 +74,10 @@ def build() -> pl.DataFrame:
         meta.sort("order")
         .group_by("mol_id", "domain")
         .agg(pl.col("scan").alias("all_scans"), pl.col("neutral").alias("neutrals"), pl.col("lib").unique().sort().alias("libs"))
-        .with_columns(take=pl.Series(counts)[(_mix(pl.col("mol_id"), SEED + 1) % len(counts)).cast(pl.UInt32)])
+        .with_columns(take=pl.lit(pl.Series(counts)).implode().list.get((_mix(pl.col("mol_id"), SEED + 1) % len(counts)).cast(pl.UInt32)))
         .with_columns(scans=pl.col("all_scans").list.head(pl.col("take")).list.sort(),
                       query_mass=pl.col("neutrals").list.head(pl.col("take")).list.median(),
+                      all_mass=pl.col("neutrals").list.median(),
                       all_scans=pl.col("all_scans").list.sort())
         .drop("neutrals", "take")
     )
