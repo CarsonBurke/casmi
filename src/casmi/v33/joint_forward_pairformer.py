@@ -3182,7 +3182,7 @@ class JointForwardPairformerV33(nn.Module):
             # scores only within this call and the additional byte budget.
             # Replay overflow chunks with unchanged batch shapes and order.
             if prepacked_all is not None:
-                host = prepacked_all.host_all
+                host = prepacked_all.molecules()
                 chunks = _fragment_chunks_from_sizes(
                     host.inst_to_mol, host.nf, max_slots=jc.eval_max_frag_slots, max_pairs=jc.eval_max_pairs,
                 )

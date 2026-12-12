@@ -1439,12 +1439,18 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     stop_early = False
     # Performance-only switch. No cache can cross into validation or a later fit.
     reuse_dir = os.environ.get("CASMI_FROZEN_GRID_DIR")
+    frozen_reader = None
     if reuse_dir:
         from casmi.v33.frozen_grid import FrozenGrid
 
         if not args.validate_final_only or not j_cfg.freeze_forward:
             raise ValueError("Frozen grid reuse requires a frozen Forward and final-only validation")
         model.frozen_grid = FrozenGrid(model, ms, spectra, Path(reuse_dir))
+        if args.async_pack_workers > 0:
+            # The worker's ambient CPU autocast context does not describe
+            # the trainer's device, precision or disabled-autocast dtype.
+            with torch.amp.autocast(device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                frozen_reader = model.frozen_grid.reader(model._device(), max(1, int(args.prefetch_depth)))
 
     for epoch in range(1, int(args.epochs) + 1):
         if stop_early:
@@ -1500,6 +1506,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                     num_workers=int(args.async_pack_workers),
                     prefetch_depth=int(args.prefetch_depth),
                     seed=int(args.seed) + epoch * 10007 + shard_idx * 97,
+                    frozen_reader=frozen_reader if epoch > 1 else None,
                 )
                 batch_iter: Any = enumerate(prefetch_ctx)
                 prefetch_exec = None

@@ -29,7 +29,7 @@ from collections import deque
 from collections.abc import Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -61,6 +61,9 @@ from casmi.v33.joint_forward_pairformer import (
     get_mol_group_size_cache,
     truncate_bag_candidates_unbiased,
 )
+
+if TYPE_CHECKING:
+    from casmi.v33.frozen_grid import FrozenHit, FrozenReader
 
 _CACHE_LOCK_GUARD = threading.Lock()
 
@@ -404,16 +407,19 @@ def _slate_signature(bags: Sequence[JointBagSpec]) -> tuple:
 
 @dataclass
 class PrepackedHostBatch(JointBatchInputs):
-    """Host inputs plus a full molecule pack for materialization and subset slicing."""
+    """Host inputs plus either the molecule pack or a verified frozen replay."""
 
-    host_all: HostPackedInstances
+    host_all: HostPackedInstances | None
     source: tuple
     joint_cfg: JointForwardPairformerConfig
     pairformer_cfg: BilateralPairformerConfig
     store: MolStore
     spectra: PackedSpectra
+    frozen_hit: FrozenHit | None = None
 
     def validate(self, bags, ms, spectra, jc, pc, training: bool) -> None:
+        if (self.host_all is None) == (self.frozen_hit is None):
+            raise ValueError("Expected exactly one of a host pack or a frozen hit")
         if len(self.eff_bags) != len(bags):
             raise ValueError(f"prepacked_all has {len(self.eff_bags)} bags, expected {len(bags)}")
         if self.training != training:
@@ -422,10 +428,26 @@ class PrepackedHostBatch(JointBatchInputs):
             raise ValueError("prepacked_all configuration mismatch")
         if self.store is not ms or self.spectra is not spectra or self.source != _slate_signature(bags):
             raise ValueError("prepacked_all slate or source store mismatch")
+        # Truncating candidates retains acquisition fields by reference. A
+        # replacement on the original bag would otherwise be invisible to
+        # the physical digest of its truncated copy at consumption.
+        if self.frozen_hit is not None and any(
+            raw.fold_id != eff.fold_id
+            or raw.scan_instrument_ids is not eff.scan_instrument_ids
+            or raw.scan_raw_mz is not eff.scan_raw_mz
+            or raw.scan_suppressed_mz is not eff.scan_suppressed_mz
+            for raw, eff in zip(bags, self.eff_bags, strict=True)
+        ):
+            raise ValueError("Frozen prefetch acquisition changed")
 
     @property
     def nbytes(self) -> int:
-        return self.host_all.nbytes
+        return self.frozen_hit.nbytes if self.frozen_hit is not None else self.molecules().nbytes
+
+    def molecules(self) -> HostPackedInstances:
+        if self.host_all is None:
+            raise ValueError("Frozen hit has no molecule pack")
+        return self.host_all
 
 
 def pack_mol_scan_host(
@@ -525,7 +547,7 @@ def materialize_host_batch_to_device(
     device: torch.device,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, Any]]:
     """Upload a CPU ``HostPackedInstances`` buffer to ``device`` and run ``gpumatch.expand`` + ``gpu_peak_features``."""
-    h = host.host_all if isinstance(host, PrepackedHostBatch) else host
+    h = host.molecules() if isinstance(host, PrepackedHostBatch) else host
     buf_dev = h.buf_t.to(device, non_blocking=(device.type == "cuda"))
     raw = h.shape.views(buf_dev)
     batch, matching = gpumatch.expand(raw, h.shape)
@@ -560,7 +582,7 @@ def pack_subset_from_host_batch(
     ``_pair_codes`` recomputation. Produces bit-for-bit identical ``(batch, matching, meta)`` to
     ``pack_mol_scan_instances(ms, spectra, sub_mc_rows, sub_scan_ids, device, edge_mult=edge_mult)``.
     """
-    h = parent.host_all if isinstance(parent, PrepackedHostBatch) else parent
+    h = parent.molecules() if isinstance(parent, PrepackedHostBatch) else parent
     i_mol_raw = np.asarray(sub_mc_rows, dtype=np.int64)
     i_sid_raw = np.asarray(sub_scan_ids, dtype=np.int64)
     n_inst = int(i_mol_raw.shape[0])
@@ -805,6 +827,7 @@ def prepack_joint_batch_host(
     generator: torch.Generator | None = None,
     size_cache: MolGroupSizeCache | None = None,
     read_ahead: bool = False,
+    frozen_reader: FrozenReader | None = None,
 ) -> PrepackedHostBatch:
     """Prepare a complete ``PrepackedHostBatch`` purely on CPU (safe inside worker threads).
 
@@ -815,6 +838,14 @@ def prepack_joint_batch_host(
         bags, spectra, joint_cfg, pairformer_cfg,
         training=training, batch_seed=batch_seed, generator=generator,
     )
+    packed = PrepackedHostBatch(
+        **vars(inputs), host_all=None, source=_slate_signature(bags),
+        store=ms, spectra=spectra, joint_cfg=joint_cfg, pairformer_cfg=pairformer_cfg,
+    )
+    if frozen_reader is not None:
+        packed.frozen_hit = frozen_reader.probe(packed)
+        if packed.frozen_hit is not None:
+            return packed
     if read_ahead:
         # Announce the selected rows once per molecule, even for multi-scan
         # questions. The payload ranges depend on both offsets of every row.
@@ -826,14 +857,11 @@ def prepack_joint_batch_host(
                 read_ahead_rows(ms._mapped[group], rows, rows + 2)
         read_ahead_rows(ms._mapped["status"], rows, rows + 1)
         ms.read_ahead(rows, threads=1, compute=False)
-    host_all = pack_mol_scan_host(
+    packed.host_all = pack_mol_scan_host(
         ms, spectra, inputs.inst_mc_rows, inputs.inst_scan_ids,
         edge_mult=joint_cfg.edge_mult, size_cache=size_cache,
     )
-    return PrepackedHostBatch(
-        **vars(inputs), host_all=host_all, source=_slate_signature(bags),
-        store=ms, spectra=spectra, joint_cfg=joint_cfg, pairformer_cfg=pairformer_cfg,
-    )
+    return packed
 
 
 def candidate_scan_work(bag: JointBagSpec, k_total: int, max_scans_per_bag: int) -> int:
@@ -898,6 +926,7 @@ class AsyncJointBatchPrefetcher:
         seed: int | None = None,
         size_cache: MolGroupSizeCache | None = None,
         read_ahead: bool = False,
+        frozen_reader: FrozenReader | None = None,
     ) -> None:
         self._batches = [list(b) for b in batches if len(b) > 0]
         self._ms = ms
@@ -908,6 +937,9 @@ class AsyncJointBatchPrefetcher:
         max_grant = max(1, int(grant()))
         self.num_workers = max(0, min(int(num_workers), max_grant))
         self.prefetch_depth = max(1, int(prefetch_depth))
+        if frozen_reader is not None and self.prefetch_depth > frozen_reader.depth:
+            raise ValueError("Worker depth exceeds frozen reader budget")
+        self._frozen_reader = frozen_reader
         self._size_cache = size_cache if size_cache is not None else get_mol_group_size_cache(ms)
         self._read_ahead = read_ahead
         if read_ahead:
@@ -954,6 +986,7 @@ class AsyncJointBatchPrefetcher:
             batch_seed=self._batch_seeds[idx],
             size_cache=self._size_cache,
             read_ahead=self._read_ahead,
+            frozen_reader=self._frozen_reader,
         )
 
     def __iter__(self) -> Iterator[tuple[list[JointBagSpec], PrepackedHostBatch]]:
