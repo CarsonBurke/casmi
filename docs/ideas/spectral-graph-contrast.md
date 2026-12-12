@@ -26,3 +26,9 @@ Failure locus: inputs
 [Bridge supervision](../experiments/2026-12-11_discovery_bridge-supervision.md) canonicalized two unmarked pieces and scored exact product membership after adding a bond. In one constructed example two answer populations share both endpoint marginals. A joint head had maximum gradient 1/3 versus below 1e−14 for an additive head. Representative and raw marginal losses can have identical parameter gradients when symmetry is already enforced, while equal-action normalization can favor products reachable by more paths. This used synthetic channels and supplied pieces. Real spectroscopic separation, masked-graph support and blind repair remain unmeasured.
 
 Failure locus: inputs
+
+### 2026-12-11: Marginalize all valid one-bridge reconstructions
+
+[37772](../experiments/2026-12-11_discovery_bridge-marginal.md) checked all 1,024 labelled five-vertex graphs. A four-carbon chain can result from three physical bond cuts and two distinct fragment pairs. The loss sums probability over the actual generating events, with exact derivatives even for a lone alternative. Ring closure and generation of the pieces remain outside this loss.
+
+Failure locus: implementation

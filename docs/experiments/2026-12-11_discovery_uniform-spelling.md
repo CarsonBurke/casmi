@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: uniform-spelling
-status: running
-result: unknown
+status: completed
+result: "34,452 of 34,454 V5 slots preserve graph, formula and support. 30,676 spellings changed and 3,776 stayed identical. One vocabulary rejection and one unresolved certificate. Zero new pair collisions."
 topics: writer, metric-key, eval-protocol, shortlist
 code: scripts/discovery/uniform_spelling.py, tests/test_discovery_uniform_spelling.py
 scratch: data/tmp/discovery_uniform_spelling_20261211/
@@ -32,3 +32,32 @@ Fixture budget via cpujob 2 CPUs / 3 GiB / 46s, floor 1.8 CPU-s and .45 GiB for 
 ### 2026-12-11 · Synthetic guard before issue
 
 37791 rejected methane as designed because MolStore clips hydrogen counts at four. Move methane to the rejected examples and use a one-atom oxygen as the positive case. The real inventory had zero such clipped atoms. Same fixture budget, no projection issue yet.
+
+### 2026-12-11 · Verification failure before publication
+
+37792 passed 25 synthetic checks in .71 test seconds, including independent RDKit readback on fixtures only. 37793 passed the corrected aromatic checks but aborted at graph round-trip verification. No files were issued. Instrument the same run to aggregate verification failure locations and label states before changing any behavior. Same two CPUs, 4 GiB, 54s budget, expect 4–18 CPU-s and .95 GiB RSS. The production gate remains closed on a mismatched graph.
+
+### 2026-12-11 · Independent parser correction
+
+37796 located four rejected graphs. Every atom and edge matched on all four. Each had a degree-two aromatic carbon with zero H, valence four and incident bond codes summing to seven, an aromatic edge and a triple edge. The parser incorrectly expected one H for every degree-two aromatic carbon. Check this edge condition explicitly, require zero H at such a position and test a synthetic aryne in both input orders with independent RDKit readback. Keep the round-trip gate. One distinct atom outside the grammar and one certificate refusal remain unsupported. 3.91 CPU-s, .42 GiB RSS, .23 GiB anonymous. Repeat fixtures and publication under the same pre-registered resource limits.
+
+### 2026-12-11 · Signed matched spelling controls
+
+37798 passed all 28 [synthetic tests](../../tests/test_discovery_uniform_spelling.py) in 3.64 pytest seconds including compilation, .19 GB sampled anonymous. Included different atom numberings and independently parsed examples covering fused cycles, ring closures, aromatic-to-aromatic singles, charged and explicit H atoms, aryne, branched, phosphoryl and sulfur structures. Fixtures also exercise malformed bonds, altered closures and atoms, symlinks, tampered payloads and unsupported-slot changes.
+
+37799 issued and re-opened the [signed sidecar](../../data/tmp/discovery_uniform_spelling_20261211/receipt.json), SHA-256 53218449d80f3296637284a33324d8b7b86b1bbc20427af7bb83fbd42eafcbec. [Producer](../../scripts/discovery/uniform_spelling.py) SHA-256 d25bb026ae0effc11afd7e80d6a7ba4d3a4732db1b54306337f97ae28ebc309e. Byte counts are 5,607,758 for tokens.npy, 277,048 for length.npy and 2,289 for receipt.json. The [paired scorer](2026-12-11_discovery_uniform.md) calls uniform_spelling.load with the receipt digest during the life of the authenticated [37736 preparation](2026-12-11_discovery_density.md). That preparation supplies the fixed opaque owner indices and unchanged original candidate formulas. The issued token and length axes include all 34,615 slots. Never use a zero length as scored evidence.
+
+| Development input | Slots |
+|---|---:|
+| Both traversals available | 34,452 |
+| Same tokens | 3,776 |
+| Changed at identical length | 14,714 |
+| Shorter after standardization | 14,922 |
+| Longer after standardization | 1,040 |
+| Previously unsupported | 161 |
+| Additional unsupported atom | 1 |
+| Additional certificate refusal | 1 |
+
+The matched support includes all 845 owners, 818 complete. At 1,801,980 teacher targets the canonical traversal preserves 99.994% of the old scoreable positions. No extra length, disconnected or ring-slot failures. Origin, prior, owner, selection rank and decoder probabilities play no role in the traversal. The old lexeme is used to check semantic compatibility. The table of raw atom and bond inputs has no clipped H or charge values here. All heavy counts and hydrogen totals matched the original signed formula before the intervention. The supplied formula remains the model condition regardless of graph H. There are zero new within-owner token collisions.
+
+The independent production check reconstructs the emitted labeled graph against the cache certificate, including every bond. No submitted structure string or metric key is replaced. This protects the as-drawn chemistry represented by these graph fields. It does not rerun RDKit sanitization, tautomer enumeration or evaluation of a new submission string. The control changes aromatic notation, branch order, start atom and ring numbering together. Any measured movement concerns this combined convention. The authenticated public file contains no grade. Process 2.12 CPU-s, .42 GiB RSS and .24 GiB anonymous. Compiler and graph pages were warm from the diagnostic and fixtures. Ruff checks and formatting passed.

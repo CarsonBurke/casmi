@@ -39,3 +39,7 @@ Reuse the verified 126.6 MB of transient evidence from 37736 rather than running
 ### 2026-12-11 · Controls before scoring
 
 37785 passed six synthetic tests, 3.14s, .51 GB anonymous. Each spelling matched a separate teacher log-softmax including EOS at three batch sizes. Unavailable keys and unchanged serializations stayed matched, tampered files and incorrect common support were rejected. The [reciprocal study](2026-12-11_discovery_reciprocal.md) uses the same already-loaded model and acquisitions immediately after publishing this issue. The shared lease has its own predeclared 58s cap. No change to any prediction.
+
+### 2026-12-11 · Signed preparation
+
+37799 fixed the matched traversal issue 53218449d80f3296637284a33324d8b7b86b1bbc20427af7bb83fbd42eafcbec after checking every label and bond. 37800 verified both preparations and registered 34,452 joint slots, 30,676 changed, 3,776 reusable. Across 2,801 owner-formula rows, 22 blocks and 331 reads per arm yield 9,979,467 target tokens from 10,929,108 positions. 1.689 process CPU-s, .780 GiB peak RSS. 37794 passed the nine joint and cross-assignment tests in 4.05s with .51 GB anonymous. The shared issue uses scripts.discovery.reciprocal --sha with this projection and the stated 58s cap.
