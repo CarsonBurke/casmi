@@ -358,6 +358,10 @@ def verify_fit(path: Path, table: dict) -> dict:
     train._check_hash(ledger, table["ledger_sha256"])
     reach = pl.read_parquet(ledger)
     blocked = excluded(reach)
+    if "scan_selection" in table or "source_ordinals" in reach.columns:
+        from scripts.v33.coverage_training import check_ledger
+
+        check_ledger(table, reach)
     inputs = train._split()["inputs_sha256"]
     train._check_hash(train.OWNERS, inputs[str(train.OWNERS)])
     owners = pl.scan_parquet(train.OWNERS).filter(pl.col("fold_id") == 1).select("mol_id", "key").collect()
@@ -440,9 +444,17 @@ def _restrict_fit(dest, blocked):
 
 
 def pack(arm):
+    return _publish_pack(arm, *_bound(arm))
+
+
+def _publish_pack(arm, root, split, panel, spec, plan):
+    """Every admitted training arm passes the same library and quarantine checks."""
     from scripts.v33.augment_acquisitions_plan import GUARD, excluded
 
-    root, split, panel, spec, plan = _bound(arm)
+    require(
+        plan.get("scan_selection") == (arm if arm == "coverage-v1" else None),
+        "unexpected training scan selection",
+    )
     out = root / "packed"
     require(not out.exists(), "existing training output")
     receipt = train._receipt(root, plan, spec)

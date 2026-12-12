@@ -39,6 +39,8 @@ class ReachAudit:
         self.max_scans = max_scans
         self.mol_store = mol_store
         self.binding = table.get("training_cache")
+        if "scan_selection" in table or "ordinals_sha256" in table:
+            require(self.binding is not None, "selected scans require the guarded training cache")
         self._manifest = manifest
         self._table = table
         self.fit = None
@@ -130,6 +132,10 @@ class ReachAudit:
                     and len(meta.get("scan_libraries", ())) == len(bag.scan_ids),
                     "training bag disagrees with the acquisition ledger",
                 )
+                if "source_ordinals" in row:
+                    require(
+                        row["scan_libraries"] == meta["scan_libraries"], "changed selected source libraries"
+                    )
             require(
                 meta["query_id"] == uid and list(meta["cand_ik14"]) == list(bag.cand_ik14),
                 "mismatched training identities",

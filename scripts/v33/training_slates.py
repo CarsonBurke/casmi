@@ -243,16 +243,30 @@ def _provenance(inputs: Path) -> dict:
     }
 
 
+def _inputs(root: Path, scan_selection: str | None) -> Path:
+    """The coverage arm references the signed inputs read-only."""
+    require(scan_selection in (None, "coverage-v1"), "unknown training scan policy")
+    return (root if scan_selection is None else ROOT) / "inputs"
+
+
 def prepare(root: Path, *, scan_selection: str | None = None) -> dict:
     from casmi.retrieval.reflib_v2 import Reflib
     from scripts.kaggle.run_v33_serve import catalogue_input_hashes
 
-    require(scan_selection in (None, "coverage-v1"), "unknown training scan policy")
+    inputs = _inputs(root, scan_selection)
+    if scan_selection is not None:
+        from scripts.v33.coverage_training import signed_plan
+
+        require(not root.resolve().is_relative_to(ROOT.resolve()), "choose a separate coverage output root")
+        plan = signed_plan()
+        require(_provenance(inputs) == plan["provenance"], "changed baseline measurements or masks")
+        root.mkdir(parents=True, exist_ok=False)
+        _write(root / "plan.json", plan)
+        return plan
     split = _split()
     source, spec = _source(split)
     census = _census(source, split)
     panel, raw = _observed(source)
-    inputs = root / "inputs"
     inputs.mkdir(parents=True, exist_ok=False)
     _seed(inputs / "seed.pt")
     pq, refs = inputs / "test.parquet", inputs / "references.json"
@@ -276,7 +290,6 @@ def prepare(root: Path, *, scan_selection: str | None = None) -> dict:
     _write(inputs / "catalogue.json", {"version": 1, "sha256": hashes, **rows})
     plan = {
         **census,
-        **({"scan_selection": scan_selection} if scan_selection is not None else {}),
         "n_queries": len(panel),
         "mask_counts": sizes,
         "n_reference_rows": len(hidden),
@@ -295,7 +308,7 @@ def _cli(
     from casmi.cache import CACHE
     from scripts.kaggle.run_v33_gate2_replay import _resolve_templates_store, _v33_cli_args
 
-    inputs = root / "inputs"
+    inputs = _inputs(root, scan_selection)
     output = output or root
     cli = _v33_cli_args(
         DATASET,
@@ -323,6 +336,16 @@ def _cli(
 
 def _plan(root: Path, split: dict, source: pl.DataFrame, spec: Path) -> dict:
     plan = json.loads((root / "plan.json").read_text())
+    inputs = _inputs(root, plan.get("scan_selection"))
+    if "scan_selection" in plan or "base_plan_sha256" in plan:
+        from scripts.v33.augment_acquisitions_plan import excluded
+        from scripts.v33.coverage_training import signed_plan
+
+        require(
+            plan == signed_plan() and not root.resolve().is_relative_to(ROOT.resolve()),
+            "coverage plan differs from the signed baseline",
+        )
+        excluded(source)
     panel, raw = _observed(source)
     require(
         plan["split_sha256"] == ARM_A_SHA256
@@ -331,8 +354,8 @@ def _plan(root: Path, split: dict, source: pl.DataFrame, spec: Path) -> dict:
         and plan["forward_sha256"] == split["inputs_sha256"][str(FORWARD)]
         and plan["spec2fp_sha256"] == split["inputs_sha256"][str(spec)]
         and plan["n_queries"] == len(panel)
-        and plan["provenance"] == _provenance(root / "inputs")
-        and raw.equals(pl.read_parquet(root / "inputs/test.parquet")),
+        and plan["provenance"] == _provenance(inputs)
+        and raw.equals(pl.read_parquet(inputs / "test.parquet")),
         "training inputs or checkpoint differ from the fold-1 plan",
     )
     return plan
@@ -455,7 +478,8 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
     from scripts.kaggle.run_v33_serve import build_parser
     from scripts.kaggle.score_v33_slates import verify_export
 
-    receipt = verify_export(root / "export", root / "inputs/seed.pt", training_cache=_binding())
+    seed = _inputs(root, plan.get("scan_selection")) / "seed.pt"
+    receipt = verify_export(root / "export", seed, training_cache=_binding())
     prov = receipt["provenance"]
     expected = vars(build_parser().parse_args(_cli(root, spec, scan_selection=plan.get("scan_selection"))))
     expected = {k: str(v) if isinstance(v, Path) else v for k, v in expected.items()}
@@ -594,6 +618,28 @@ def _pack(
     train = destination / "train"
     train.mkdir()
     manifest = {"version": 1, "shards": {}, "truth_keys": {}}
+    selection = receipt["provenance"].get("policy", {}).get("scan_selection")
+    if selection is not None:
+        from scripts.v33.coverage_training import signed_plan, source_ordinals
+
+        plan = signed_plan()
+        require(
+            shared
+            and scan_libraries is not None
+            and selection == plan["scan_selection"]
+            and json.loads((root / "plan.json").read_bytes()) == plan,
+            "coverage requires the signed plan, source libraries and shared cache",
+        )
+        manifest.update(
+            scan_selection=selection,
+            base_plan_sha256=plan["base_plan_sha256"],
+            ordinals_sha256=plan["ordinals_sha256"],
+        )
+        positions = source_ordinals(panel, _inputs(root, selection) / "test.parquet", spectra)
+        require(set(positions) == set(rows) == set(scan_libraries), "incomplete coverage scan roster")
+        for uid, pos in positions.items():
+            require(len(scan_libraries[uid]) == len(rows[uid]["source_pmz"]), "source metadata size mismatch")
+            rows[uid].update(source_ordinals=pos, scan_libraries=[scan_libraries[uid][i] for i in pos])
     if shared:
         manifest.update(
             training_cache=shared,
@@ -620,10 +666,14 @@ def _pack(
                 r = rows[uid]
                 bags[j], meta[j] = _label(b, m, r, blocked)
                 if scan_libraries is not None:
-                    libs = scan_libraries[uid][:4]
+                    if selection is not None:
+                        libs = r["scan_libraries"]
+                        pmz = [r["source_pmz"][i] for i in r["source_ordinals"]]
+                    else:
+                        libs, pmz = scan_libraries[uid][:4], r["source_pmz"][:4]
                     require(
                         len(libs) == len(b.scan_ids)
-                        and np.array_equal(spectra.precursor_mz[b.scan_ids], r["source_pmz"][:4]),
+                        and np.array_equal(spectra.precursor_mz[b.scan_ids], pmz),
                         "changed scan order or selection in acquisition export",
                     )
                     meta[j]["scan_libraries"] = libs
@@ -655,6 +705,10 @@ def _pack(
     for row in rows.values():
         row["packed_pmz"] = spectra.precursor_mz[row["scan_ids"]].tolist()
     reach = pl.DataFrame(list(rows.values()), infer_schema_length=None)
+    if selection is not None:
+        from scripts.v33.coverage_training import check_ledger
+
+        check_ledger(manifest, reach)
     reach.write_parquet(destination / "reach.parquet")
     _write(destination / "reach_manifest.json", manifest)
     return {
@@ -664,11 +718,7 @@ def _pack(
         "scope": "Training diagnostics only. No reuse of Arm A confirmation.",
         "n_confirmation_alias_overlaps": n_overlap,
         "receipt_sha256": _sha(export_dir / "receipt.json"),
-        **(
-            {"scan_selection": receipt["provenance"]["policy"]["scan_selection"]}
-            if "scan_selection" in receipt["provenance"].get("policy", {})
-            else {}
-        ),
+        **({"scan_selection": selection} if selection is not None else {}),
         "n_owners": len(rows),
         "n_scanless": len(rows) - len(panel),
         "n_empty_support": len(empty),
@@ -692,6 +742,10 @@ def pack(root: Path) -> dict:
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
+    if plan.get("scan_selection") is not None:
+        from scripts.v33.augment_acquisitions import _publish_pack
+
+        return _publish_pack(plan["scan_selection"], root, split, source, spec, plan)
     receipt = _receipt(root, plan, spec)
     out = root / "packed"
     require(not out.exists(), "training output already exists")
