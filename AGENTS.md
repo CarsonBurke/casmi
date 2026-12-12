@@ -13,6 +13,7 @@ Do not be biased by the status quo. The current solution is far from optimal, ha
 It's especially important to understand, down to the details, how things work before deciding what would be better / what is suboptimal and making any changes.
 A few things to be careful of: ensembles, legacy models, model bloat - usually a sign of a deeper problem, and elegant solutions are generally superior; Minor changes or patches - not going to get us to the optimum.
 
-### Data
+### Notes
 
-We can use data from: PubChem, COCONUT, LOTUS, ChEBI, LIPID MAPS, MassSpecGym v1/v1.5, Enveda-180, GNPS-NIST14-MATCHES, open-source non-commercial datasets (NPAtlas, HMDB), and competition data.
+- We can use data from: PubChem, COCONUT, LOTUS, ChEBI, LIPID MAPS, MassSpecGym v1/v1.5, Enveda-180, GNPS-NIST14-MATCHES, open-source non-commercial datasets (NPAtlas, HMDB), and competition data.
+- The only documentation we should have is results from runs.
