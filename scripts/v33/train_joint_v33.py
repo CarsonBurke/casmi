@@ -897,6 +897,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         use_candidate_axis=not bool(args.no_candidate_axis),
         context_mode=str(args.context_mode),
         source_odds=bool(args.source_odds),
+        source_conditioned=bool(getattr(args, "source_conditioned", False)),
         sketch_dim=int(args.sketch_dim),
         frag_post_dim=int(args.frag_post_dim),
         cand_phys_dim=int(args.cand_phys_dim),
@@ -1248,7 +1249,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--np-likeness-col-idx", type=int, default=1)
     p.add_argument("--prior-clear-cols", type=str, default="1,2,3,4,5,6,7,8,9,10,11")
     p.add_argument("--prior-clear-prob", type=float, default=0.5)
-    p.add_argument("--source-odds", action="store_true", help="Factor catalogue and generated source probabilities")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--source-odds", action="store_true", help="Factor catalogue and generated source probabilities")
+    source.add_argument(
+        "--source-conditioned", action="store_true",
+        help="Calibrate physical source odds separately from within-source and formula preferences",
+    )
     p.add_argument("--fresh-observations", action="store_true", help="Require the sealed, guarded stage-6 observation export")
     p.add_argument("--context-mode", type=str, default="dual_stream", choices=CONTEXT_MODES)
     p.add_argument("--no-templates", action="store_true")

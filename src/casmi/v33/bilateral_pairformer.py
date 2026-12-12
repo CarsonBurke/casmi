@@ -48,7 +48,7 @@ from casmi.v33.bilateral_packer import (
     TMPL_PEAK_FEAT_DIM,
 )
 from casmi.v33.cleavage import CleavageExchange, CleavageInput
-from casmi.v33.source_odds import SourceOdds
+from casmi.v33.source_odds import CalibratedSource, SourceOdds
 
 # Exact monoisotopic neutral-loss & isotope spacings (Da), including 0.0 for cross-scan alignment.
 EXACT_DELTA_M_SPACINGS: tuple[float, ...] = (
@@ -160,6 +160,7 @@ class BilateralPairformerConfig:
     learn_fwd_scale: bool = False
     grad_checkpoint: bool = False
     source_odds: bool = False
+    source_conditioned: bool = False
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads != 0:
@@ -174,8 +175,10 @@ class BilateralPairformerConfig:
             raise ValueError(f"max_absent_peaks must be >= 0, got {self.max_absent_peaks}")
         if self.context_mode not in CONTEXT_MODES:
             raise ValueError(f"context_mode must be one of {CONTEXT_MODES}, got {self.context_mode!r}")
-        if self.source_odds and self.context_mode != "dual_stream":
-            raise ValueError("source_odds requires dual_stream")
+        if (self.source_odds or self.source_conditioned) and self.context_mode != "dual_stream":
+            raise ValueError("Source models require dual_stream")
+        if self.source_odds and self.source_conditioned:
+            raise ValueError("Choose one source model")
         if self.ctx_dim < 1:
             raise ValueError(f"ctx_dim must be >= 1, got {self.ctx_dim}")
         if not (0.0 <= self.prior_clear_prob <= 1.0):
@@ -1202,6 +1205,29 @@ def compute_stream_a_summary_stats(
         return torch.where(cv.unsqueeze(-1), stats, torch.zeros_like(stats))
 
 
+def _source_context(
+    ctx: torch.Tensor, valid: torch.Tensor, same_formula: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Local features compare only with rivals from the same proposal source."""
+    generated = ctx[..., :1] > 0.5
+    same = generated == generated.transpose(1, 2)
+    cells = same & same_formula.bool()
+    groups = _formula_groups(valid, cells)
+    x = torch.cat(
+        (
+            ctx[..., :1],
+            ctx[..., 1:18].masked_fill(generated, 0.0),
+            ctx[..., 18:23].masked_fill(~generated, 0.0),
+            ctx[..., 23:],
+        ),
+        -1,
+    ).clamp(-10.0, 10.0)
+    by_source, _ = _loo_same_formula_max(x, valid, same)
+    by_cell, _ = _loo_same_formula_max(x, valid, cells, groups)
+    features = torch.cat((x, (x - by_source).clamp(-10, 10), (x - by_cell).clamp(-10, 10)), -1)
+    return features, groups[0]
+
+
 class StreamBContextHead(nn.Module):
     """Context-Gated Arbitration Head operating strictly on detached/OOF Stream-A stats + sanitized ``ctx_feat``."""
 
@@ -1218,6 +1244,7 @@ class StreamBContextHead(nn.Module):
         prior_clear_col_indices: Sequence[int] = (2, 3, 4, 5),
         prior_clear_prob: float = 0.5,
         source_odds: bool = False,
+        source_conditioned: bool = False,
     ) -> None:
         super().__init__()
         self.ctx_dim = int(ctx_dim)
@@ -1243,14 +1270,17 @@ class StreamBContextHead(nn.Module):
         # changes the initial odds between routes while preserving their order within.
         nn.init.zeros_(self.ctx_fc2.weight)
         nn.init.zeros_(self.ctx_fc2.bias)
-        if source_odds and (
+        if source_odds and source_conditioned:
+            raise ValueError("Choose one source model")
+        if (source_odds or source_conditioned) and (
             self.ctx_dim != 24
             or self.is_c3_col_idx != 0
             or self.np_likeness_col_idx != 1
             or sorted(self.prior_clear_col_indices) != list(range(1, 12))
         ):
-            raise ValueError("source_odds requires the v33 24-channel context and prior columns 1 through 11")
+            raise ValueError("Source models require the v33 24-channel context and prior columns 1 through 11")
         self.source = SourceOdds(hidden) if source_odds else None
+        self.conditioned = CalibratedSource() if source_conditioned else None
 
     def forward(
         self,
@@ -1266,9 +1296,9 @@ class StreamBContextHead(nn.Module):
         cv = cand_valid.bool()
         B, C = cv.shape
         with torch.autocast(cv.device.type, enabled=False):
-            if self.source is not None:
+            if self.source is not None or self.conditioned is not None:
                 if ctx_feat is None or ctx_feat.shape != (B, C, self.ctx_dim):
-                    raise ValueError("source_odds requires complete v33 candidate context")
+                    raise ValueError("Source models require complete v33 candidate context")
                 ll_phys_detached = ll_phys_detached.detach()
                 if precursor_survival is not None:
                     precursor_survival = precursor_survival.detach()
@@ -1294,7 +1324,10 @@ class StreamBContextHead(nn.Module):
                 clear_priors=clear_priors,
                 training=self.training,
             )
-            ctx_comp = compute_comparative_cand_features(ctx_clean, cv, same_formula, self.ctx_dim, clip_val=10.0)
+            if self.conditioned is not None:
+                ctx_comp, cell = _source_context(ctx_clean, cv, same_formula)
+            else:
+                ctx_comp = compute_comparative_cand_features(ctx_clean, cv, same_formula, self.ctx_dim, clip_val=10.0)
             if self.source is not None:
                 # Hide even relative catalogue prior channels on generated keys.
                 generated = ctx_clean[..., :1] > 0.5
@@ -1308,6 +1341,10 @@ class StreamBContextHead(nn.Module):
             if self.residual_clip > 0.0:
                 delta = self.residual_clip * torch.tanh(delta / self.residual_clip)
             delta = torch.where(cv, delta, torch.zeros_like(delta))
+            if self.conditioned is not None:
+                return self.conditioned(
+                    ll_phys_detached, delta, ctx_clean, phys_state[..., STREAM_A_STAT_DIM:], cv, cell
+                )
             if self.source is not None:
                 # The two log partitions set the score gauge. Further centering
                 # would shift the generated logits when only DB priors changed.
@@ -1432,6 +1469,7 @@ class BilateralPairformerV33(nn.Module):
                 prior_clear_col_indices=c.prior_clear_col_indices,
                 prior_clear_prob=c.prior_clear_prob,
                 source_odds=c.source_odds,
+                source_conditioned=c.source_conditioned,
             )
         else:
             self.stream_b = None
@@ -1791,7 +1829,7 @@ class BilateralPairformerV33(nn.Module):
                 delta_ctx = torch.zeros_like(ll_phys)
                 ll_total_stream_b = ll_phys
 
-            ll_total = ll_total_stream_b if c.source_odds else ll_phys + delta_ctx
+            ll_total = ll_total_stream_b if c.source_odds or c.source_conditioned else ll_phys + delta_ctx
             result = {
                 "ll_total": ll_total,
                 "ll_total_stream_b": ll_total_stream_b,
