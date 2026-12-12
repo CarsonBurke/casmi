@@ -26,6 +26,5 @@ def _check_tree() -> None:
 
 _check_tree()
 
-compile_cache.track()
 compile_cache.size_compile_pool()
 numba_cache.install()
