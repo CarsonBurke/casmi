@@ -163,6 +163,8 @@ def paired(
         metrics[key] = sums[:, :-1] / sums[:, -1:]
     for suffix, cell in [("exact", "c3"), ("v13cond", "v13_C3")]:
         metrics[suffix] = 0.85 * metrics["v13_C1C2"] + 0.15 * metrics[cell]
+    if "arm_a_members" in metrics:
+        metrics["arm_a_sensitivity"] = 0.85 * metrics["arm_a_members"] + 0.15 * metrics["arm_a_masked"]
     result = {
         "n_families": n,
         "counts": {k: int(v.sum()) for k, v in cells.items()},

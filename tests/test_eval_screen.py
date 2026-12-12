@@ -111,3 +111,48 @@ def test_reject_hidden_prior_contamination_or_false_alias():
         screen.bound_scores(judge, census, scores.with_columns(issued_key=pl.lit("real")), "new")
     with pytest.raises(ValueError, match="physical"):
         screen.bound_scores(judge, census, scores.with_columns(cleared_ll_phys=pl.lit(0.0)), "new")
+
+
+def test_exposure_follows_aliases_and_distinguishes_negative_from_positive(monkeypatch):
+    from scripts.v33 import panel_exposure
+
+    skels = {"fit": 1, "pretrain": 2, "alias": 2, "variant": 1, "rival": 3}
+
+    def resolve(groups):
+        return [np.array([skels.get(key.decode(), 0) for key in keys]) for keys in groups]
+
+    monkeypatch.setattr(panel_exposure, "resolve_ik14_to_skel", resolve)
+    rows = panel_exposure.exposures(
+        {"a": {"alias", "unknown"}, "b": {"variant"}, "c": {"rival"}, "d": {"missing"}, "e": {"fit"}},
+        {"fit"},
+        {"pretrain"},
+        {"fit", "rival"},
+    )
+    assert rows["a"]["shared_forward_skeleton"] and not rows["a"]["forward_positive"]
+    assert not rows["a"]["unresolved_skeleton"]
+    assert rows["b"]["shared_ranker_skeleton"] and not rows["b"]["ranker_positive"]
+    assert rows["c"]["candidate_only"] and not rows["c"]["shared_positive_skeleton"]
+    assert rows["d"]["unresolved_skeleton"] and not rows["d"]["shared_positive_skeleton"]
+    assert rows["e"]["ranker_positive"] and not rows["e"]["candidate_only"]
+
+
+def test_exposure_view_cannot_replace_primary_and_resamples_same_families():
+    primary = np.tile([True, True, False, False], 5)
+    keep = np.tile([False, True, True, False], 5)
+    core = {"v13_C1C2": primary, "c3": ~primary, "v13_C3": ~primary}
+    extra = dict(core, arm_a_members=primary & keep, arm_a_masked=~primary & keep)
+    families = np.arange(20) // 4
+    rr = {"new": np.tile([0.0, 1.0, 0.0, 1.0], 5), "old": np.zeros(20)}
+    a, b = [screen.paired(families, cells, rr, [("new", "old")], draws=32) for cells in (core, extra)]
+    assert a["contrasts"]["new - old"]["exact"] == b["contrasts"]["new - old"]["exact"]
+    assert b["scores"]["exact"]["new"] == 0.5
+    assert b["scores"]["arm_a_sensitivity"]["new"] == 0.85
+
+
+def test_do_not_allow_stale_exposure_flags(tmp_path, monkeypatch):
+    monkeypatch.setattr(screen, "roster", lambda _: (None, None))
+    path = tmp_path / "tmp/blind_replay_20261211/exposure_by_stage.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"masks": {"candidate_only": []}}')
+    with pytest.raises(ValueError, match="changed Arm A exposure"):
+        screen.development_views(tmp_path)

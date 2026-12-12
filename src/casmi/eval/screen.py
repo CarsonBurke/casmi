@@ -128,8 +128,47 @@ def stress(data: Path, scores: dict, name: str) -> dict:
     return prior_sensitivity(data, full, scores["v13_C2"][name + "_clear"])
 
 
-def compare(data: Path, control: Path, trial: Path) -> dict:
+def development_views(data: Path) -> tuple[pl.DataFrame, dict]:
     panel, cells = roster(data)
+    path = data / "tmp/blind_replay_20261211/exposure_by_stage.json"
+    masks = json.loads(path.read_bytes())["masks"]
+    require(
+        hashlib.sha256(json.dumps(masks, sort_keys=True).encode()).hexdigest()
+        == "4c05c3e1c49c3b247f8071c5dd0c8e2744523295c2d02e5c3ab6f89c6cb33a2b",
+        "changed Arm A exposure flags",
+    )
+    keep = ~np.isin(panel["truth_key"].to_numpy(), list(set().union(*masks.values())))
+    cells["arm_a_members"] = cells["v13_C1C2"] & keep
+    cells["arm_a_masked"] = cells["c3"] & keep
+    require(
+        (cells["arm_a_members"].sum(), cells["arm_a_masked"].sum()) == (521, 206), "changed exposure view"
+    )
+    return panel, cells
+
+
+def anchor_check(data: Path) -> dict:
+    """Reproduce v32's archived scores from the census before comparing either reference."""
+    panel, cells = development_views(data)
+    canon = checked(data / "tmp/reach_vs_order_20261211/v32_rows.parquet", PINS["issued_keys"])
+    raw = pl.read_parquet(canon, columns=["uid", "metric_key", "mk", "score", "is_alt_precursor_hyp"])
+    require(raw.height == N_ROWS, "incomplete archive")
+    raw = raw.filter(pl.col("is_alt_precursor_hyp") == 0).sort("uid", "metric_key")
+    v32 = Judge.build(panel, raw).rr(raw["score"].to_numpy())
+    rr = anchors(data, panel)
+    require(np.allclose(v32, rr["v32"], rtol=0, atol=1e-7), "archive grade mismatch")
+    result = paired(
+        panel["family"].to_numpy(), cells, rr, [("v32", "v13_oracle"), ("v32", "v13_raw_window")], draws=8192
+    )
+    result["allow_promotion"] = False
+    result["scope"] = (
+        "Historical only. v13 raw window emulates a mass filter on the original slate. Arm A masks describe a fixed subset, not v32 training exposures."
+    )
+    result["usage"] = process()
+    return result
+
+
+def compare(data: Path, control: Path, trial: Path) -> dict:
+    panel, cells = development_views(data)
     canon = checked(data / "tmp/reach_vs_order_20261211/v32_rows.parquet", PINS["issued_keys"])
     census = pl.read_parquet(canon, columns=["uid", "metric_key", "mk", "smiles"]).sort("uid", "metric_key")
     require(census.height == N_ROWS, "source census changed")
@@ -166,7 +205,16 @@ def compare(data: Path, control: Path, trial: Path) -> dict:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("control", type=Path)
-    p.add_argument("trial", type=Path)
+    p.add_argument("control", type=Path, nargs="?")
+    p.add_argument("trial", type=Path, nargs="?")
+    p.add_argument(
+        "--anchors-only", action="store_true", help="Verify only the archived v32 and v13 comparison"
+    )
     args = p.parse_args()
-    print(json.dumps(compare(Path("data"), args.control, args.trial), indent=2, allow_nan=False))
+    if args.anchors_only and args.control is None and args.trial is None:
+        report = anchor_check(Path("data"))
+    elif not args.anchors_only and args.control and args.trial:
+        report = compare(Path("data"), args.control, args.trial)
+    else:
+        p.error("use a pair of receipts or --anchors-only")
+    print(json.dumps(report, indent=2, allow_nan=False))
