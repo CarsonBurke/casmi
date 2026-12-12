@@ -36,9 +36,9 @@ def _layout(groups, owners, rows):
     return start, slots
 
 
-def _rank(start, slots, keys, direct, challenger, valid, limit):
-    """Group interleaved owners for exchange, then undo the grouping exactly."""
-    ranked = ranking.rank(start, keys[slots], direct[slots], challenger[slots], valid[slots], limit)
+def _rank(incumbent, slots, challenger, valid):
+    """Use the validated grouped order, then undo the grouping exactly."""
+    ranked = incumbent.apply(challenger[slots], valid[slots])
     scores = np.empty_like(ranked.scores)
     scores[slots] = ranked.scores
     order = slots[ranked.order]
@@ -116,20 +116,20 @@ class LiveReader:
             raise ValueError("Supply canonical keys and Direct scores together")
         if challenger not in ARMS + serving.SCORES:
             raise ValueError("Unknown challenger arm")
+        incumbent = None
         if keys is not None:
             keys = np.asarray(keys, dtype=object)
             direct = np.asarray(direct)
             if keys.shape != slots.shape or direct.shape != slots.shape:
                 raise ValueError("Expected one key and Direct score per slot")
-            if direct.dtype != np.float64 or not np.isfinite(direct).all():
-                raise ValueError("Expected finite float64 Direct scores")
+            incumbent = ranking.validate(start, keys[slots], direct[slots], limit)
         out.update({arm: np.full(len(slots), np.nan) for arm in ARMS})
         for block in blocks:
             if len(block.ids):
                 self._score_block(out, block, store, spectra)
         ranked = None
-        if keys is not None:
-            ranked = _rank(start, slots, keys, direct, out[challenger], out["n_scans"] > 0, limit)
+        if incumbent is not None:
+            ranked = _rank(incumbent, slots, out[challenger], out["n_scans"] > 0)
         return Result(out, ranked)
 
     def score(self, observations, store, slot_ids, slot_rows, **options) -> Result:
@@ -147,8 +147,7 @@ class LiveReader:
         if ids.null_count() or (ids == "").any():
             raise ValueError("Missing acquisition owner")
         spectra, groups, by_id = self.raw.pack(observations.with_columns(ids))
-        try:
-            owner = [by_id[str(name).strip()] for name in slot_ids]
-        except KeyError as exc:
-            raise ValueError("Candidate for unknown query") from exc
+        owner = [by_id.get(str(name).strip()) if name is not None else None for name in slot_ids]
+        if None in owner:
+            raise ValueError("Candidate for unknown query")
         return self.score_packed(store, spectra, groups, owner, slot_rows, **options)
