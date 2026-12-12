@@ -193,7 +193,7 @@ def _missing(n, edges, labels, weight, path, mass, start):
                     else int(_inside(lo, hi, edges[k, 0]))
                     != (_in(tree, k, edges[k, 0]) == _in(tree, k, edges[i, 0]))
                 )
-                for t in range(1 + cyclic):
+                for _t in range(1 + cyclic):
                     u = i | ((int(_inside(lo, hi, edges[i, 1])) != flip) << 8)
                     v = j | ((int(_inside(lo, hi, edges[j, 1])) != flip) << 8)
                     w = k | ((int(_inside(lo, hi, edges[k, 1])) != flip) << 8)
@@ -223,14 +223,14 @@ def issue(ids, graph, parts, offsets, path, mass, low, high, off, partial):
         labels = plan.cycle._labels(n, e)
         s, f = offsets[d], offsets[d + 1]
         p, z = path[s:f], mass[s:f]
-        l, h = off[t], off[t + 1]
-        if h - l > len(p):
+        start, h = off[t], off[t + 1]
+        if h - start > len(p):
             raise ValueError("oversized fragment bank")
-        if h > l:
-            _project(low[l:h], high[l:h], n, e, labels, weights, p, z)
+        if h > start:
+            _project(low[start:h], high[start:h], n, e, labels, weights, p, z)
         if partial:
-            _missing(n, e, labels, weights[:n], p, z, h - l)
-        elif h - l != len(p):
+            _missing(n, e, labels, weights[:n], p, z, h - start)
+        elif h - start != len(p):
             raise ValueError("short masks")
         counts = np.zeros(4, np.int32)
         for i in range(len(p)):

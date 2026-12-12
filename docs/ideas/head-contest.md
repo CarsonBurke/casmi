@@ -27,3 +27,9 @@ Failure locus: inputs and comparison. Two cuts distinguish endpoint signatures o
 [Three-cut inventory](../experiments/2026-12-12_discovery_atom-three-store.md) projects native retained and lost endpoints, neutral mass, and number of distinct lost components. Keep all multiplicities and complementary cyclic partitions, including mass ties and every product beyond legacy caps. The training support is chosen without answers.
 
 Failure locus: pending.
+
+### 2026-12-12: Complete K3 geometry on the fixed prefix
+
+[41580 and 41584](../experiments/2026-12-12_discovery_atom-three-store.md) fill the complete inventory of 419,199,055 connected products, including multiplicity past historical capacity. Physical deletion verified 3,903,621 orientations and masses.
+
+Failure locus: none. This closes an input coverage question. The incremental information of weak three-cut evidence versus dense accidental matches is a reader experiment.
