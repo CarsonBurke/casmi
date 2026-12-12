@@ -57,7 +57,9 @@ def estimate(events: Tensor, target: Tensor, cells: Tensor, k: int) -> Moments:
     """
     active = (target != k).float()[:, None]
     p, u, t = events.unbind(-1)
-    p = p * active
+    # With K offers a missing occurrence reduces uniform frequency by >= 1/K.
+    # Universal contexts have exactly zero conditional variance.
+    p = torch.where(u > 1 - 0.5 / k, 1.0, p.clamp(0.0, 1.0)) * active
     t = t * active
     fisher = p * (1.0 - p)
     graph = torch.stack((p.sum(0), (u * active).sum(0), t.sum(0), fisher.sum(0)), dim=1)
@@ -175,8 +177,9 @@ def derivatives(x, valid, y, w):
     p = z.softmax(1)
     logp = z.log_softmax(1)
     value = -logp.gather(1, y[:, None]).sum(dtype=torch.float64)
-    grad = (p.unsqueeze(-1) * x).sum(1) - x[torch.arange(len(y), device=y.device), y]
-    centered = x - (p.unsqueeze(-1) * x).sum(1, keepdim=True)
+    mean = (p.unsqueeze(-1) * x).sum(1)
+    grad = mean - x[torch.arange(len(y), device=y.device), y]
+    centered = x - mean[:, None]
     factor = (centered * p.sqrt().unsqueeze(-1)).flatten(0, 1)
     return value, grad.double().sum(0), factor.T @ factor
 
