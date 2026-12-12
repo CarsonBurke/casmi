@@ -73,3 +73,65 @@ def read_smiles(root, sid, pin):
 
 def read_public(root, sid, pin):
     return _read(root, "public", sid, pin)
+
+
+def verified(path, pin):
+    data = Path(path).read_bytes()
+    require(hashlib.sha256(data).hexdigest() == pin, "changed release " + path.name)
+    return data
+
+
+class Certificates:
+    """Compressed equality index. An unlisted row is its own class, including each first row."""
+
+    def __init__(self, root, pin):
+        import io
+
+        self.root = Path(root)
+        self.pin = pin
+        certs = json.loads(verified(self.root / "identity.json", pin))["certs"]
+        with np.load(
+            io.BytesIO(verified(self.root / "shared.npz", certs["shared"])), allow_pickle=False
+        ) as x:
+            self.rows, self.first = x["rows"], x["first"]
+        require(
+            self.rows.shape == self.first.shape == (certs["repeats"],)
+            and (self.rows[1:] > self.rows[:-1]).all()
+            and (self.first < self.rows).all()
+            and self.rows[-1] < PHYSICAL,
+            "invalid skeleton classes",
+        )
+        self.key_pins = certs["keys"]
+        self.known = None
+        self.resolved = 0
+
+    def __len__(self):
+        return PHYSICAL
+
+    def __getitem__(self, sid):
+        sid = np.asarray(sid)
+        require(sid.dtype.kind in "iu" and np.all((sid >= 0) & (sid < PHYSICAL)), "invalid physical id")
+        i = np.minimum(np.searchsorted(self.rows, sid), len(self.rows) - 1)
+        return np.where(self.rows[i] == sid, self.first[i], sid)
+
+    def resolve(self, sid):
+        """Only called on a shared skeleton. The key, never the class, determines equivalence."""
+        import io
+
+        if self.known is None:
+            self.known = tuple(
+                np.load(io.BytesIO(verified(self.root / (k + ".npy"), self.key_pins[k])), allow_pickle=False)
+                for k in ("key_rows", "key")
+            )
+        rows, keys = self.known
+        i = np.minimum(np.searchsorted(rows, sid), len(rows) - 1)
+        out = keys[i]
+        absent = rows[i] != sid
+        if absent.any():
+            from casmi.chem import MetricKeys
+
+            names = read_smiles(self.root, sid[absent], self.pin)
+            out[absent] = MetricKeys().keys(names.tolist(), workers=1)
+            self.resolved += len(names)
+        require((out != b"").all(), "unresolved candidate key")
+        return out

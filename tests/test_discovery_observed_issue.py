@@ -207,3 +207,67 @@ def test_reclaims_only_consumed_blocks_after_last_slice(tmp_path, monkeypatch):
     bits.sequential = True
     assert len(list(stream.read(0, 4))) == 3
     assert seen == [(0, 8), (13, 1)]
+
+
+def test_judge_does_not_offer_unseen_formula():
+    from scripts.discovery import observed_issue_grade as grade
+    from scripts.discovery import observed_issue_rank as rank
+
+    bank = fixture()
+    layout = issue.Layout(bank)
+    # The same physical candidate is only offered to owners that actually selected its group.
+    visible = [[(0, 1)], [(0, 1)], [(3, 1)], [(0, 1)], [(24, 4)]]
+    offering, pos, groups = grade.addresses(bank, layout, visible)
+    assert [v.tolist() for v in offering] == [[0], [], [], [0], [24]]
+    z = np.zeros((3, layout.offsets[-1]), np.float32)
+    z[0, 0] = 2
+    z[0, 2] = 3
+    z[0, 8] = 3
+    out, _ = rank.order(bank, layout, z, np.arange(40), depth=8)
+    menus = {}
+    for j, k in enumerate(rank.POLICIES):
+        sid = out["sid"][j]
+        menus[k] = SimpleNamespace(sid=sid, scores=out["scores"][j], valid=sid >= 0)
+    labels = SimpleNamespace(
+        family=np.arange(5), known=np.array([1, 1, 1, 3, 4]), offered=offering, positions=pos, groups=groups
+    )
+    rr, det, known, alias, tie = grade.compute(layout, z, menus, labels)
+    np.testing.assert_allclose(rr["native"], [0.5, 0, 0, 1, (1 + 0.5 + 1 / 3) / 3])
+    assert det["native"][0] == 2 and det["within"][0] == 1
+    assert known[3] == 0 and alias[3] and tie[4, 0]
+
+
+def test_judge_counts_tied_keys_paid_beyond_25():
+    from scripts.discovery import observed_issue_grade as grade
+
+    z = np.r_[np.full(24, 4.0), 2.0, 2.0, 0.0]
+    reward, place, better, equal = grade.reciprocal(z, 25)
+    assert place == 26 and better == 24 and equal == 1
+    assert reward == pytest.approx(1 / 50)
+
+
+def test_portable_module_executes_without_repository_or_labels(tmp_path):
+    import ast
+
+    from scripts.discovery import observed_issue_rank as rank
+    from scripts.discovery import observed_runtime as runtime
+
+    path = tmp_path / "isolated.py"
+    path.write_text(runtime.render())
+    imports = {
+        node.module for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, ast.ImportFrom)
+    }
+    assert imports <= {"__future__", "typing", "torch", "torch.nn", "time", "dataclasses", "types", "pathlib"}
+    pkg = runtime.module(path)
+    assert pkg.POLICIES == rank.POLICIES
+    bank = fixture()
+    layout = pkg.Layout(bank)
+    z = np.zeros((3, layout.offsets[-1]), np.float32)
+    z[0] = np.arange(z.shape[1])
+    skeleton = np.arange(40)
+    left, _ = pkg.order(bank, layout, z, skeleton, depth=3)
+    right, _ = rank.order(bank, layout, z, skeleton, depth=3)
+    for name in left:
+        np.testing.assert_array_equal(left[name], right[name])
+    with pytest.raises(ValueError):
+        pkg.restore(path, "0" * 64, "cpu")
