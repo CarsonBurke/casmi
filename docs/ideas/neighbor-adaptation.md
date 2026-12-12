@@ -39,3 +39,7 @@ Failure locus: alignment and evidence. The matched edit often involves the wrong
 [Direct calibration](../experiments/2026-12-12_discovery_neighbor-calibration.md) separates the information in retrieving a set of neighbors from their actual assigned match quality. Fit both a weak and a strong fixed reader correction and assess the direction of transfer by structural distance.
 
 Failure locus: pending
+
+[41865](../experiments/2026-12-12_discovery_neighbor-calibration.md) direct blind analog RR .6791 held, .5072 prospective and .2830 W1. K2 conditional lift +.00406 prospective, −.00062 W1. Distant W1 signs at chance and H1 negative even after reversing donor assignments.
+
+Failure locus: chemistry and choice distribution transfer. Donor-bag familiarity can reverse between slates. Averaging over 14 competitors hides top-rival mistakes. Paired margins against generated choices warrant a reader trained on genuine generated competitions.

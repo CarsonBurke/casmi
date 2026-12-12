@@ -55,3 +55,22 @@ def test_common_edit_reversal_and_unrelated_molecules():
     out.fill(0)
     edits.align(table, (idx, table[1], tokens + 10, table[3]), refs, p, q, 0, 1, out, maximum)
     np.testing.assert_allclose(out, 0)
+
+
+def test_conditional_odds_and_reverse_assignment():
+    from scripts.discovery import neighbor_adaptation_calibration as calibration
+
+    affinity = np.zeros((1, 4, 5))
+    affinity[0, :, 0] = [0.8, 0.6, 0.4, 0.2]
+    affinity[0, :, 3] = 10
+    similarity = np.array([[[0.3, 0.2, 0], [1.0, 0.1, 0], [0.1, 0.2, 0], [0.2, 0.5, 0]]])
+    valid = np.array([[True, True, False]])
+    x, _, reach = calibration.design(affinity, similarity, valid)
+    y, _, _ = calibration.design(affinity, similarity, valid, reverse=True)
+    np.testing.assert_allclose(reach, [0.5])
+    np.testing.assert_allclose(x[:, :, : calibration.SYMMETRIC], y[:, :, : calibration.SYMMETRIC])
+    np.testing.assert_allclose(x.sum(1), 0, atol=1.0e-14)
+    np.testing.assert_allclose(y[:, 2, :], 0)
+    assert x[0, 0, -1] > y[0, 0, -1]
+    beta, stats = calibration.fit(np.array([[[1.0], [-1.0]]]), np.zeros((1, 2)), np.array([0]))
+    assert beta[0] > 0 and stats["end"] < stats["start"]
