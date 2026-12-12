@@ -4,7 +4,7 @@ import numpy as np
 from numba import njit
 
 from scripts.discovery.masked_partners_build import _mix
-from scripts.discovery.reaction_memory import H, PROTON
+from scripts.discovery.reaction_memory import PROTON, H
 
 
 @njit(cache=True)
