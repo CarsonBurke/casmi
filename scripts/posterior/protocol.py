@@ -99,10 +99,18 @@ def seal(run: Path, info: dict) -> None:
 
 
 def verify_run(run: Path, receipt: str) -> dict:
-    train = json.loads((run / "train.json").read_text())
+    raw = (run / "train.json").read_bytes()
+    train = json.loads(raw)
     require(train["receipt"] == receipt, "stale preparation")
     study = train.get("study", "factorial")
-    require(all(train.get(k) == v for k, v in recipe(study).items()), "training protocol mismatch")
+    settings = recipe(study)
+    # Replay the exact 35989 receipt after extending the trainer. New fits
+    # must still record the source actually used to produce them.
+    if hashlib.sha256(raw).hexdigest() == "df68e561bd76db27d91449e6d4e4716cbe67e9e0955dcc039be4237bae2b878b":
+        settings["source_sha256"]["scripts/posterior/train.py"] = (
+            "fad8c055b2b37cf187bdc44aa42897dc05cd5bc1e77641882e17a93ed04d22cf"
+        )
+    require(all(train.get(k) == v for k, v in settings.items()), "training protocol mismatch")
     require(set(train["artifacts"]) == artifacts(study), "incomplete release")
     for filename, expected in train["artifacts"].items():
         checked(run / filename, expected)

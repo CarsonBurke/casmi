@@ -103,7 +103,7 @@ def judge(data: Path, root: Path, run: Path):
         controls = {}
         for arm, flags in arms.items():
             outside = flags[1]
-            encoder = (flags[2], *flags[4:])
+            encoder = (flags[2],) if study == "signed" else (flags[2], *flags[4:])
             for suffix in ("", "_clear", "_evidence"):
                 name = arm + suffix
                 values = z[name]

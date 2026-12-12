@@ -28,6 +28,30 @@ FAMILIES = {
     "writer": {"v7-fix": 0.518, "v8": 0.526, "v13_shipped": 0.529, "v15.9": 0.495},
     "modern": {"v28": 0.431, "v30": 0.406, "v31_f010": 0.494, "v31_f035": 0.488},
 }
+# Membership in a lineage does not establish how a submission was replayed.
+# Require an independent protocol registration even for an unsuffixed archive row.
+CONDITIONS = {
+    "w1_frame": (
+        "v2base",
+        "e7",
+        "k_np22",
+        "e7fix_k",
+        "joint_x2_hn",
+        "P6",
+        "v3_jepa_s2",
+        "npv_s2",
+        "A3",
+        "s2_readout",
+        "v3_frag_s2",
+        "W1",
+        "c2",
+        "rel510",
+    ),
+    "w1_v7fix_oof": ("v7-fix",),
+    "w1_issuer_pair": ("v8", "v15.9"),
+    "w1_v13_with_writes": ("v13_shipped",),
+    "v13_cond_f00": ("v28", "v30", "v31_f010", "v31_f035"),
+}
 CELLS = ("v13_C1", "v13_C2_np", "v13_C2_nonnp", "c3")
 MODELS = {
     "mean": (),
@@ -51,6 +75,7 @@ class History:
     family: np.ndarray
     public: np.ndarray
     x: np.ndarray
+    conditions: tuple[str, ...] = ()
 
     def fit(self, exclude: tuple[str, ...] = ()) -> np.ndarray:
         """Return intercept and slopes. Fit scales/centering only on included families."""
@@ -79,17 +104,39 @@ class History:
         return beta[0] + self.x @ beta[1:]
 
 
+def registered_conditions() -> dict[str, str]:
+    """Refuse new, ambiguous or missing rows instead of guessing their protocol."""
+    names = [name for releases in FAMILIES.values() for name in releases]
+    assignments = [(name, condition) for condition, members in CONDITIONS.items() for name in members]
+    result = dict(assignments)
+    if (
+        len(names) != len(set(names))
+        or len(result) != len(assignments)
+        or result.keys() != set(names)
+        or set(CONDITIONS)
+        != {"w1_frame", "w1_v7fix_oof", "w1_issuer_pair", "w1_v13_with_writes", "v13_cond_f00"}
+        or set(CONDITIONS["v13_cond_f00"]) != set(FAMILIES["modern"])
+    ):
+        raise ValueError("unregistered or ambiguous archive condition")
+    return result
+
+
 def history(data: Path, columns: tuple[str, ...]) -> History:
+    conditions = registered_conditions()
     metrics = json.loads(checked(data / TABLE, TABLE_HASH).read_text())["system_metrics"]
     names, groups, y, x = [], [], [], []
     for family, releases in FAMILIES.items():
         for name, score in releases.items():
-            key = name + "__v13_cond_f00" if family == "modern" else name
+            key = name + "__v13_cond_f00" if conditions[name] == "v13_cond_f00" else name
+            if key not in metrics:
+                raise ValueError(f"missing registered archive row {key}")
             names.append(name)
             groups.append(family)
             y.append(score)
             x.append([metrics[key][c] for c in columns])
-    return History(tuple(names), np.array(groups), np.array(y), np.array(x))
+    return History(
+        tuple(names), np.array(groups), np.array(y), np.array(x), tuple(conditions[n] for n in names)
+    )
 
 
 def errors(pred: np.ndarray, actual: np.ndarray) -> dict:
@@ -188,6 +235,7 @@ def prior_sensitivity(data: Path, full: dict[str, float], cleared_c2: float) -> 
 
 def intervention_backtest(data: Path) -> dict:
     """No missing intervention is inferred from an ordinary release."""
+    registered_conditions()
     archive = json.loads(checked(data / TABLE, TABLE_HASH).read_text())["system_metrics"]
     modern = FAMILIES["modern"]
     estimates = {
@@ -227,6 +275,7 @@ if __name__ == "__main__":
         json.dumps(
             {
                 "models": out,
+                "condition_by_release": registered_conditions(),
                 "probe": probe_backtest(data),
                 "intervention": intervention_backtest(data),
                 "usage": process(),
