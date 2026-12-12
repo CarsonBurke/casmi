@@ -31,3 +31,9 @@ Failure locus: pending
 41933/68/69/72 held 4411 strong .78985 full .79839. Conditional .25 W1 +.00051 [−.00047,+.00138], prospective +.00361 [+.00095,+.00651].
 
 Failure locus: comparison. Adding the full new posterior worsens v13. Calibrating the weak contribution by the stronger branch does not establish incremental evidence over preserving contextual embeddings and erasing only the corresponding physical matches.
+
+### 2026-12-12: [Atom horizon](../experiments/2026-12-12_discovery_atom-horizon.md)
+
+42006/12/13 production .25 conditional prospective +.00632 simultaneous [+.00157,+.01106], history −.00027 W1 −.00061 [−.00461,+.00245].
+
+Failure locus: comparison. Broader coverage and sampled alternatives yield positive prospective changes on a related production pipeline, without transferring a benefit to W1. This does not identify the individual effects of changed chemistry, duration or sampling.

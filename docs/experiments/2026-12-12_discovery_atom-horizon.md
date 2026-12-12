@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-horizon
-status: running
-result: unknown
+status: completed
+result: "42006/12/13 production .25 conditional prospective +.00632 simultaneous [+.00157,+.01106], history −.00027 W1 −.00061 [−.00461,+.00245]."
 topics: neural-ranker, training-recipe, inverse, instrument-shift
 code: scripts/discovery/atom_horizon.py
 scratch: data/tmp/discovery_atom_horizon_20261212/
@@ -18,3 +18,18 @@ CPU gradient/offset fixtures 3G 2 CPUs 38s .003 CPU-h ~1 GiB RSS vs .55 imports.
 ### 2026-12-12 · 41999
 
 66 updates including all lengths 9.95s, elapsed 19.87s process CPU 24.11s RSS 3.25 GiB, scope 20.56 CPU-s 2.47 anon, 10.84 GiB device reserved. Buckets L24/32/48 with 696/318/28 steps at 13.66/15.29/23.85ms, L64/96/128 22/3/1 steps with capture-heavy timings of 1044/192/4463ms. Estimate 38/72/112ms for these after capture based on known FLOP and accumulation factors. Full 24 passes ~414 GPU-s .118 CPU-h 3.4 GiB RSS against ~388s by these measured and extrapolated medians plus 10s staging. 6G host 2 CPUs device 13 GiB limit 520s. If concurrent substantial training use 41933 contention to reassess. Training top-1 is uncorrected and includes 172 B4 singletons. Fixed menu sampling correction does not correct for different search recall. Exposure dynamic issue 6G 2 CPUs 9 GiB 61s .007 CPU-h ~21 GPU-s 3 GiB RSS vs 41969 all five 18 CPU-s excluding now prohibited panels. Grade dynamic 5G 2 CPUs 47s .004 CPU-h 2.6 GiB RSS vs 41972 11.91 CPU-s .95 anon, W1 O4_no_N via signed 845 qid–key merge.
+
+### 2026-12-12 · Issued measurements
+
+24 passes 393.68s. Training conditional CE strong .22580 full .18342, decrease .04238. No validation or early selection. N-free O≥4 W1 253 +.00052 conditional. Controls after bar full, strong, conditional, matching only, conditional using pooled attention and context only. Both unrestricted and strong predictions improve on the exposed earlier pipeline while losing against v13. Deployment-only scope, no H1, NP500 or fresh evaluation.
+
+**horizon** at .25. Paired 95% intervals on exposed slates. Last pair counts lost/restored first.
+
+- history -0.000271 [-0.003071, +0.002305] 2/1 | +0.00772 +0.00654 -0.00027 +0.00232 -0.00146 -0.00190
+- prospective +0.006316 [+0.003233, +0.009743] 2/17 | +0.01198 +0.01125 +0.00632 +0.00399 +0.00582 +0.00201
+- w1 -0.000612 [-0.004612, +0.002448] 3/3 | -0.00688 -0.00633 -0.00061 -0.00051 -0.00089 -0.00196
+
+fit 394.08 CPU-s 3.20 GiB RSS 2.45 anon 10.84 device reserved.
+issue 8.35 CPU-s 2.70 GiB RSS 1.87 anon 3.38 device reserved.
+grade 8.89 CPU-s 2.55 GiB RSS 0.94 anon.
+
