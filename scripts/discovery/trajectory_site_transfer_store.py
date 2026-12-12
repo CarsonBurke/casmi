@@ -39,21 +39,21 @@ class Slice:
         self.written = self.consumed = 0
         self.tmp = None
         if spans is not None:
-            time = 0 if column == "words" else 2
-            self.width = 16 if time == 0 else 2
-            self.unit = np.uint64 if time == 0 else np.uint16
-            self.scale = 2 if time == 0 else 1
+            field = 0 if column == "words" else 2
+            self.width = 16 if field == 0 else 2
+            self.unit = np.uint64 if field == 0 else np.uint16
+            self.scale = 2 if field == 0 else 1
             # Both vectors use the same immutable, contiguous, read-only
             # convention as the fixture to avoid JIT on the GPU lease.
-            self.starts = np.ascontiguousarray(spans[:, time])
-            self.ends = self.starts + spans[:, time + 1]
+            self.starts = np.ascontiguousarray(spans[:, field])
+            self.ends = self.starts + spans[:, field + 1]
             self.starts.setflags(write=False)
             self.ends.setflags(write=False)
             require(
                 (self.ends >= self.starts).all()
                 and self.starts[0] >= 0
                 and np.all(self.starts[1:] >= self.ends[:-1])
-                and len(destination) == self.width * spans[:, time + 1].sum(),
+                and len(destination) == self.width * spans[:, field + 1].sum(),
                 "invalid reuse intervals",
             )
             self.tmp = np.empty(path_archive.CHUNK, np.uint8)
