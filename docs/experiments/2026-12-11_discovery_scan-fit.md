@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: scan-fit
-status: running
-result: unknown
+status: completed
+result: "38138. 18,038 TRAIN with formula. Learned scan products .52568 vs diagonal .52418, catalogue .52845. Difference from catalogue −.00278 [−.00604,+.00045]."
 topics: inverse, neural-ranker, training-recipe, eval-protocol
 code: src/casmi/inverse/scan_pair.py, scripts/discovery/scan_inputs.py, scripts/discovery/scan_fit.py
 scratch: data/tmp/discovery_scan_fit_20261211/
@@ -26,3 +26,17 @@ Freeze [38043](2026-12-11_board_isomer-support.md) alternatives, [38057](2026-12
 ## 2026-12-11 · 38131–33 profile and fit declaration
 
 38131 rebound the validated identical fitting role. 38132 passed seven tests, including identical losses and gradients across the two dummy assignments in each arm. 38133 measured scan capacity 6,724–6,982, 11.74% padding and .568 s per warm paired epoch vs .641 before, with .559 s on the diagonal treatment. 7.18s total for four epochs, 1.83 GiB anonymous, 2.88 GiB process RSS, 14.98 GiB device reserved. At these rates 24 × (.568 + .559) = 27.05 GPU-s at steady state. Add 3.11s upload, 1.18s graph capture overhead and 1–5s controller, fit publication and verification. Predict 32–40s, .012 CPU-h, 2.6 GiB anonymous, 3.8 GiB peak controller RSS including mappings, device peak 15–17 GiB, minimum 1.83 GiB anonymous plus the idle controller, 7.33 GiB allocated. Limit 57s for measured concurrent variation, 4 GiB host, 19 GiB device, 1 CPU.
+
+## 2026-12-11 · 38135 training and 38138 independent read
+
+Fit receipt ad2f78fdd5c951f128f6aff9a187bcbded918095f9bdf93842ff4d4e9ba937e8. The arms finished 1,680 steps each at 8.82 and 7.99 ms per step including captures. The worker measured 32.18s with 3.27s upload and 3.00 GiB peak RSS. Combined 35.41 CPU-s, 2.37 GiB sampled peak anonymous (3.73 GiB peak process RSS on controller due to mapped input pages), 7.33 GiB allocated and 14.98 GiB peak reserved on device. Fitting BCE ended at .05815 and .05823. We froze both arms before requesting a separate issue.
+
+[38138](2026-12-11_discovery_scan-grade.md) scored paired .52568, diagonal .52418 and original catalogue .52845. My paired forecast missed high by .00782. Paired over catalogue −.00278 [−.00604,+.00045]. Among 17,532 multi-scan owners paired over diagonal +.00185 [−.00076,+.00454]. On 438 measured close pairs, both correct 126 paired, 123 diagonal and 118 original catalogue. On 169 acquisition-matched cases those counts were 46, 42 and 46. The nearer-rival forecast .599 fell to .58285, original catalogue .58866. No promotion. The intervention replaces estimated cross-products by measured ones before a learned rank-24 projection per side and normalization. The two compressed results need not preserve identical marginal information. This is neither a nested addition to a fixed representation nor a test of a graph-conditioned read of all ion assignments.
+
+## 2026-12-11 · Integration check budget
+
+Recheck the changed fixture files for this release together, including the independent grade and new position bounds. CPUjob 2 CPUs, 5 GiB host, 96s limit. 38065 passed the earlier 293 cases with 1.49 GiB peak anonymous in 26s. Expect 22–60 CPU-s (.017 CPU-h) and 2.2 GiB anonymous, floor ~20 CPU-s and 1.45 GiB including runtime imports and existing profiling fixtures. No GPU, no production inputs.
+
+## 2026-12-11 · 38145 integration check
+
+422 tests passed in 21.37s across 51 changed files. Peak anonymous 1.45 GiB. Two tests exceeded the per-case memory report threshold of 300 MB. The previous launcher fanout test used 1,088 MB and the fresh process publication fixture 311 MB. Ruff lint passed on 150 Python files. The formatter requests changes in scripts/kaggle/refit_v13_ko.py, retained byte-for-byte because the submitted refit receipt binds its 4096e2d2 hash.

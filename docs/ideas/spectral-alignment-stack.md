@@ -40,3 +40,9 @@ Failure locus: review
 Added `C_dir = S_dir @ S_dir.T`, `C_shf = S_shf @ S_shf.T`, `C_cross = S_dir @ S_shf.T` projected `3 -> H` via zero-init linear into `pair_bias` before `cross_layers[0]` alongside `LibraryAnalogFusion`. `in_ctx_cov_proj.weight` learned cleanly (`norm=0.030`, `max=0.014`) with `<0.01 ms` cost and zero SwapGuard leak, but the joint arm suffered bimodal `r_cross` collapse from permuted-`pair` SwapGuard regularization during from-scratch Stage-2a (`W1 disj .33621` vs `SpecUni v3 .43333`, `H1 .22680` vs `.31791`). Record: `docs/experiments/2026-11-30_specuni_incontext-v1.md`.
 
 Failure locus: training-signal, comparison (confounded with `LibraryAnalogFusion` + permuted-`pair` SwapGuard collapse in from-scratch Stage-2a; standalone candidate-independent Rank-4 co-variation pair bias on a healthy NoRAG trunk remains untested)
+
+### 2026-12-11: Learn projected ion products before reducing measured rows
+
+[38125](../experiments/2026-12-11_discovery_scan-rows.md) proved that owner pooling plus the signed energy trend can identify two distinct co-occurrence patterns as the same input. [38135](../experiments/2026-12-11_discovery_scan-fit.md) learned a 24 × 24 projected second moment of nominal ions and losses across all scans. [38138](../experiments/2026-12-11_discovery_scan-grade.md) found .52568 vs .52418 replacing off-diagonal measurements by products of means, and .52845 without the branch. No resolved improvement on 18,038 TRAIN queries with the correct formula. Both the simple catalogue reader and measured-products model solved 46/169 matched pairs in both directions.
+
+Failure locus: inputs. This uses all the owner's own rows, without reference neighbors, site alignment or conditioning on a candidate bond. It compresses before the graph can select which relation matters. The moment substitutes one statistic for another, leaving separate marginal and relation pathways untested.
