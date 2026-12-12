@@ -3,7 +3,7 @@ date: 2026-12-11
 line: discovery
 arm: energy-moments
 status: completed
-result: "38102/38105. Within-adduct and instrument CE trends are nonzero on 66,452/70,902 fit and 16,760/18,038 receiver owners. Signed control preserves all magnitudes. No model or outcome read."
+result: "38102/38105. CE trends on 66,452/70,902 fit and 16,760/18,038 receiver owners. 38112 recovered randomized orientation on 97.01% of active rows in both roles from loss moments alone."
 topics: inverse, eval-protocol, training-recipe, shortcut-leakage
 code: scripts/discovery/energy_moments.py, scripts/discovery/energy_moments_issue.py
 scratch: data/tmp/discovery_energy_moments_20261211/
@@ -60,3 +60,21 @@ The one zero fit row despite recorded CE variation is consistent with zero nomin
 ### 2026-12-11 · Before a control interpretation check
 
 How opaque is the fixed random sign? For a nonempty control row, predict the applied sign by the sign of the sum of its loss-channel values times nominal loss, giving ties half. Larger losses strengthening at higher CE would make this positive when the true orientation is retained. Expect >.65 recovery on active rows, with no fitted quantities. Apply unchanged to both measurement roles. This uses only the signed energy inputs, no other spectra, labels or models. A recoverable sign means a nonlinear model might learn orientation in the control. This check cannot show which predictor learns it. Estimate 1–3 CPU-s vs .8 CPU-s prior verified load, .8 GiB RSS vs .51 GiB measured prior, cpujob 1 CPU 2G 24s. Repeat the same synthetic tests under the previous budget after pinning the two receipts.
+
+### 2026-12-11 · Orientation is largely recoverable
+
+38112 recovered the applied sign from control loss moments alone on **64,466 of 66,452** nonempty fitting rows (97.0114%) and **16,259 of 16,760** nonempty receiver rows (97.0107%), no ties. For negative vs positive applied signs the respective rates were 96.95% and 97.07% in fitting and 97.22% and 96.81% in the receiver. The control thus presents a substantial orientation clue. A nonlinear model might learn to orient these signed rows. Similar grades of the two arms would leave the usefulness of CE pairing unresolved. An aligned win would measure the benefit of a directly readable orientation for this architecture. No per-query sign is present as a separate model input.
+
+Reproduction from the bound role projection `x` used the loss-index dot product. Linearity permits multiplying each sum by the row sign instead of expanding signs to the full sparse vector.
+
+```python
+active = np.diff(x.indptr) > 0
+start = x.indptr[:-1][active]
+weight = np.maximum(x.indices - 2048, 0) * x.values.astype(np.float64)
+truth = np.add.reduceat(weight, start)
+y = x.sign[active]
+pred = np.sign(y * truth)
+accuracy = ((pred == y) + .5 * (pred == 0)).mean()
+```
+
+38112 cost 1.632 CPU-s, .575 GiB peak RSS, .334 GiB anonymous. 38113 passed all 14 tests with the final receipt pins. Both module and fixture lint checks pass. No GPU work in this record.
