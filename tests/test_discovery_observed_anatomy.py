@@ -125,3 +125,62 @@ def test_exclusive_comparison_and_uniform_rival_selection():
     values = head.margins(target, candidate, logits, prior)
     assert values["normalized"][0] == 0 and not values["both"][0]
     assert values["raw"][1] == -0.5 and values["balanced"][1] == 0.5 and values["prior"][1] == 0
+
+
+def test_direction_and_cost_partition_agree_with_bernoulli():
+    from scipy.special import expit
+
+    from scripts.discovery import observed_anatomy_direction as diag
+
+    x = np.array([[3.0, 1.5, 6.0], [-2.0, 0.1, 8.0], [1.0, 4.0, 9.0]])
+    y = np.array([[1, 0, 1], [1, 1, 0], [0, 1, 1]], bool)
+    b = np.array([0.0, -1.0, -3.0])
+    z = diag.contributions(x, y, b)
+    p = expit(b)
+    for k, t in (("quarter", 0.25), ("half", 0.5), ("full", 1.0)):
+        q = expit(b + x * t)
+        literal = np.log(np.where(y, q / p, (1.0 - q) / (1.0 - p))).sum(1)
+        np.testing.assert_allclose(z[k], literal)
+    kl = (p * np.log(p / q) + (1 - p) * np.log((1 - p) / (1 - q))).sum(1)
+    np.testing.assert_allclose(z["cost"], kl)
+    assert z["d"][1] < 0 and z["quarter"][1] < 0
+    controls = [x[i] @ (y[j] - p) for i, j in permutations(range(3), 2)]
+    assert diag.unrelated(x, y, b, z["d"]) == pytest.approx(np.mean(controls))
+
+
+def test_conditional_frequency_and_clamped_coordinates():
+    from scripts.discovery import observed_anatomy_formula as diag
+
+    x = np.array([[1.0, 2.0, 3.0, 4.0], [-1.0, 2.0, 0.0, 5.0]])
+    y = np.array([[0, 1, 0, 1], [1, 0, 0, 1]], bool)
+    p = np.array([[0.25, 0.75, 0.0, 1.0], [0.5, 0.5, 0.0, 1.0]])
+    b = np.zeros(4)
+    z = diag.evaluate(x, y, p, b)
+    np.testing.assert_allclose(z["d"], [0.25, -1.5])
+    np.testing.assert_array_equal(z["variable_bits"], [2, 2])
+    expected = 0.5 * (x[0] @ (y[1] - p[1]) + x[1] @ (y[0] - p[0]))
+    assert diag.mismatched(x, y, p, z["d"]) == pytest.approx(expected)
+    np.testing.assert_allclose(z["gain_prior"], np.log([0.75 * 0.75 * 16, 0.5 * 0.5 * 16]))
+    constant = diag.evaluate(x, y, y.astype(float), b)
+    for k in ("d", "full", "half", "quarter", "cost"):
+        np.testing.assert_array_equal(constant[k], 0.0)
+
+
+def test_inventory_edges_cover_different_masks_and_target_order():
+    from types import SimpleNamespace
+
+    from scripts.discovery import observed_anatomy_formula as diag
+
+    tile = diag.TILE
+    x = SimpleNamespace(
+        logical=np.array([0, tile - 1, tile, 2 * tile + 3], np.int32),
+        group=np.array([2, 0, 1, 0]),
+        off=np.array([0, 2, 3, 4]),
+        target=np.array([0, 1, 0, 0]),
+        width=np.array([1, 2, 1, 2]),
+    )
+    inventory = diag.Inventory(x)
+    np.testing.assert_array_equal(inventory.cuts[:4], [0, 2, 3, 4])
+    np.testing.assert_array_equal(inventory.target_cuts[:4], [0, 2, 3, 4])
+    np.testing.assert_array_equal(inventory.blocks, [0, 1, 2])
+    np.testing.assert_array_equal(inventory.target[inventory.ordered], x.logical)
