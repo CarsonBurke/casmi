@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-crop
-status: running
-result: unknown
+status: completed
+result: "41348, 41353, 41355. Strict scan interval training internal .64953 NLL 1.81952. Historical .23954, prospective .48582. W1 joint .25 −.00439 [−.01234,.00356]."
 topics: inverse, architecture, instrument-shift
 code: scripts/discovery/atom_crop.py
 scratch: data/tmp/discovery_atom_crop_20261212/
@@ -26,3 +26,7 @@ Fixtures .002 CPU-h 2G two CPUs 22s, .6 GiB RSS vs .45 imports. Train 11,616 ste
 41325 e24 .64897 internal, NLL 1.84622, 180.27s alongside another fit, 2.59 GiB RSS and 1.86 anon. [41343/44](../../data/tmp/discovery_atom_menu_20261212/crop/grade.json) joint historical .24598, prospective .49230, W1 .06721, .35828 conditional among members. At .25 historical −.00102 [−.01156,.00952], prospective +.00855 [.00044,.01667], W1 −.00316 [−.00930,.00298]. NLL still worse on W1 than global. No promotion.
 
 Run the exact interval version with all other settings fixed to resolve the outside-token defect. Estimate change under .01 raw RR in each exposure, no claim that floating training paths remain matched. Fixtures include every start for uneven scan counts and all eight views. Same fit, fixture, release and grade costs. Added scalar integer operations per owner for midpoint bounds.
+
+### 2026-12-12 · Strict crop
+
+41347 tests every cyclic start for n=1…64 and both widths over all eight views. 41348 selected epoch 24, RR .64953, NLL 1.81952 vs [41306](2026-12-12_discovery_atom-race.md) .65065 and 1.97311. 105.77s, 106.78 CPU-s, 1.92 GiB anon, 8.24 reserved. [41353/55](../../data/tmp/discovery_atom_menu_20261212/strict/grade.json) joint .23954 history, .48582 prospective, .06439 W1, .34309 member conditional. Raw NLL 4.3623/2.5080/6.3704 vs 5.4270/2.9692/7.2496. At .25 history +.00075 [−.01069,.01218], prospective +.00696 [−.00109,.01500], W1 −.00439 [−.01234,.00356]. Use strict bounds for further work. No promotion.
