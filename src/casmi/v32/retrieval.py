@@ -43,6 +43,7 @@ from casmi.retrieval.spec2fp_window import (
     Spec2FPv4WindowScorer,
     stage1_window_select,
 )
+from casmi.structure.drawing import drawing_morgan
 from casmi.v32.input import CachedMetricKeys, CleanQueryBag, elem16_to_hill
 
 logger = logging.getLogger(__name__)
@@ -66,24 +67,15 @@ def recalibrate_mass(mass: float, ppm_offset: float) -> float:
 
 def pack_fp2048(smiles_list: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
     """Compute Morgan-2 2048-bit fingerprints packed as ``(N, 32) uint64`` + popcount ``(N,) int32``."""
-    from rdkit import Chem, RDLogger
-    from rdkit.Chem import rdFingerprintGenerator
-
-    RDLogger.DisableLog("rdApp.*")
-    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     n = len(smiles_list)
     fp_u64 = np.zeros((n, 32), dtype=np.uint64)
     pop = np.zeros(n, dtype=np.int32)
     for i, smi in enumerate(smiles_list):
-        if not smi:
+        packed = drawing_morgan(smi)
+        if packed is None:
             continue
-        mol = Chem.MolFromSmiles(smi)
-        if mol is None:
-            continue
-        arr = gen.GetFingerprintAsNumPy(mol)
-        packed = np.packbits(arr, bitorder="big").view(np.uint64)
-        fp_u64[i] = packed
-        pop[i] = int(arr.sum())
+        fp_u64[i] = np.frombuffer(packed[0], dtype=np.uint64)
+        pop[i] = packed[1]
     return fp_u64, pop
 
 

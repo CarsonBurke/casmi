@@ -43,8 +43,6 @@ from casmi.aligned.writer import (
 from casmi.chem import (
     ELEMENT_MASSES,
     ELEMENTS,
-    MORGAN_BITS,
-    MORGAN_RADIUS,
     formula_vector,
     metric_key_mol,
     mol_formula_and_mass,
@@ -55,6 +53,7 @@ from casmi.denovo.fast_decode import GuidedDecodeWorkspace
 from casmi.denovo.tokens import SPECIALS, TOKEN, Vocab
 from casmi.device import cuda_autocast, inference_autocast_dtype
 from casmi.spectra import MAX_CE_VALUES, AdductVocab
+from casmi.structure.drawing import mol_morgan, product_smiles
 
 _FORMAT = "writer-v5-live-single-query-v1"
 _CUSTODY = {
@@ -380,13 +379,6 @@ def _window(masses, measured):
     return indices
 
 
-@lru_cache(maxsize=1)
-def _fingerprinter():
-    from rdkit.Chem.rdFingerprintGenerator import GetMorganGenerator
-
-    return GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
-
-
 @lru_cache(maxsize=32768)
 def _describe(literal: str) -> Proposal | None:
     # Isolated, bounded cache of emitted spellings only. No corpus cache reads.
@@ -402,8 +394,11 @@ def _describe(literal: str) -> Proposal | None:
     key = metric_key_mol(mol)
     if not key:
         return None
-    drawing = Chem.MolToSmiles(mol, canonical=True, isomericSmiles=False)
-    fp = np.packbits(_fingerprinter().GetFingerprintAsNumPy(mol)).tobytes()
+    canonical = Chem.MolToSmiles(mol, canonical=True, isomericSmiles=False)
+    fp = mol_morgan(mol)
+    drawing = literal if canonical == literal else product_smiles(mol, canonical, key, scored_fp=fp)
+    if drawing is None:
+        return None
     return Proposal(key, drawing, formula, mass, fp)
 
 

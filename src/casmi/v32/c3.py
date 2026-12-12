@@ -32,6 +32,7 @@ from casmi.retrieval.precursor_hypotheses import (
     observed_ion_log_ppm,
 )
 from casmi.retrieval.spec2fp_window import QuerySpec2FPEncoding, Spec2FPv4WindowScorer
+from casmi.structure.drawing import drawing_morgan, product_smiles
 from casmi.v32.input import CachedMetricKeys, CleanQueryBag
 from casmi.v32.retrieval import (
     pack_fp2048,
@@ -797,7 +798,12 @@ def generate_adm_candidates_for_bag(
         max_per_seed_op=(24 if use_s2fp else 32),
         canonicalize_tautomers=(not use_s2fp),
     )
-    novel = [c3 for c3 in c3_cands if c3.metric_key not in seen_mk and c3.ik14 not in seen_mk]
+    # These producers already discarded the edited graph. A prefilled
+    # key cannot rescue a spelling that would score an all-zero mask.
+    novel = [
+        c3 for c3 in c3_cands
+        if c3.metric_key not in seen_mk and c3.ik14 not in seen_mk and drawing_morgan(c3.smiles) is not None
+    ]
     if not novel:
         return []
 
@@ -1272,6 +1278,8 @@ def generate_brics_candidates_for_bag(
             exclude_input_seeds=True,
             pre_rerank_pool=asm_pool,
         )
+        # Filter before the BRICS quota and hybrid rerank, as with ADM.
+        assembled = [a for a in assembled if drawing_morgan(a.smiles) is not None]
         if not assembled:
             continue
         s_ret_br: np.ndarray | None = None
@@ -1654,6 +1662,9 @@ def generate_guided_candidates_for_bag(
             row_ex["c3_gen_score"] = max(float(row_ex.get("c3_gen_score") or 0.0), float(best_sim))
             continue
         if mk in seen_mk:
+            continue
+        p_smi = product_smiles(mol, p_smi, mk, scored_fp=fp_u8[idx_r].tobytes() if s_ret_arr is not None else None)
+        if p_smi is None:
             continue
         seen_mk.add(mk)
         fm = str(rdMolDescriptors.CalcMolFormula(mol) or "")

@@ -22,6 +22,7 @@ from casmi.forward.serve_scorer import (
     normalize_adduct_alias,
     try_normalize_adduct_alias,
 )
+from casmi.structure.drawing import drawing_morgan
 
 logger = logging.getLogger(__name__)
 
@@ -575,7 +576,11 @@ def strip_stereo_smiles(smi: str) -> str:
         if mol is None:
             return s
         Chem.RemoveStereochemistry(mol)
-        return Chem.MolToSmiles(mol, isomericSmiles=False, canonical=True)
+        canonical = Chem.MolToSmiles(mol, isomericSmiles=False, canonical=True)
+        # Preserve an explicit-bond rescue when re-canonicalizing for CSV.
+        if canonical != s and drawing_morgan(canonical) is None:
+            return s
+        return canonical
     except Exception:
         return s
 

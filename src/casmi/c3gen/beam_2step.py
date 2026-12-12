@@ -18,12 +18,15 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
 
 from casmi.c3.analog_delta_m import BIOSYNTHETIC_OPS, BiosyntheticOp, _apply_signed_op
-from casmi.chem import formula_mass, metric_key_mol, parse_formula
 from casmi.c3.brics_synthon import (
     AnalogSeed as BricsAnalogSeed,
+)
+from casmi.c3.brics_synthon import (
     BRICSSynthonIndex,
     assemble_brics_synthons,
 )
+from casmi.chem import formula_mass, metric_key_mol, parse_formula
+from casmi.structure.drawing import product_smiles
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -607,10 +610,13 @@ def generate_beam_2step_candidates(
             continue
         if ik14 in seen_mk:
             continue
+        drawing = product_smiles(pmol, canon_smi, ik14)
+        if drawing is None:
+            continue
         seen_mk.add(ik14)
         out_cands.append(
             Beam2StepCandidate(
-                smiles=canon_smi,
+                smiles=drawing,
                 metric_key=mk_full,
                 ik14=ik14,
                 formula=tf_str,
