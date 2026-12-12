@@ -317,6 +317,10 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
  section{margin-top:24px;padding-top:20px}
  *{print-color-adjust:exact}
 }
+#scans,#comparison,#inspiration,#exchange,#isomer{scroll-margin-top:90px}
+#scanExample svg{width:100%;display:block;max-width:440px}
+#inspiration .tile{min-width:0}
+@media print{#scans,#comparison,#inspiration{break-inside:auto}}
 </style>
 </head>
 <body>
@@ -348,7 +352,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
   <div class="note"><b>What ran on Kaggle?</b> v13 scored .529. Kaggle accepted the <a href="#changes">Dual Forward entry</a> with the same search and writer, one fewer spectrum predictor and refitted ranking weights. Its score was pending at publication.</div>
   <div class="note purple"><b>What is Direct?</b> An <a href="#direct">experimental sorting model</a>. A search engine and a molecule writer give it guesses. It scores them together using the spectrum and their original ranks. <a href="#target">Why is .90 hard?</a></div>
  </div>
- <div class="links" style="margin-bottom:20px"><a href="#comparison">Compare inverse models</a><a href="#isomer">New ranker</a><a href="#ceiling">Why switching models falls short</a><a href="#tradeoff">Test the ranking inputs</a></div>
+ <div class="links" style="margin-bottom:20px"><a href="#comparison">Compare inverse models</a><a href="#inspiration">Reference systems</a><a href="#scans">Try the scan example</a><a href="#isomer">New ranker</a><a href="#ceiling">Why switching models falls short</a><a href="#tradeoff">Test the ranking inputs</a></div>
  <figure class="map" id="map">
   <div class="flex">
    <h3>How one query travels through the release</h3>
@@ -1058,10 +1062,10 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
   </figure>
   <figure class="frame stack spacer" id="comparison">
    <div class="flex"><h3>How much better is the new inverse?</h3><span class="tag member">Matched comparison</span></div>
-   <p>Given a spectrum, the <b>inverse</b> searches for the structure that produced it. We rebuilt the older Spec2FP-v4 scoring head and training loss on the same spectrum encoder as the new models. All fits used the same 70,902 training molecules. The test used the same 18,038 other molecules, their true formulas and the same 88.2 million candidate comparisons. This isolates a recipe change. The old transformer itself is outside this comparison.</p>
+   <p>Given a spectrum, the <b>inverse</b> searches for the structure that produced it. We rebuilt the older Spec2FP-v4 scoring head and training loss on the same spectrum encoder as the new models. All fits used the same 70,902 training molecules. The test used the same 18,038 other molecules, their true formulas and the same 88.2 million candidate comparisons. This isolates a recipe change. The earlier transformer, later training phases, distillation and auxiliary targets are outside this comparison. Training rivals differ by recipe.</p>
    <div class="two">
     <div class="stack">
-     <h4>Rank among the whole catalogue</h4>
+     <h4>Rank within the supplied formula</h4>
      <p class="small">Mean reciprocal rank over 18,038 queries. Rank two earns half. A miss or rank past 25 earns zero.</p>
      <div class="bound">
       <span>Spec2FP-v4 head · 2,048 bits</span><b>.42077</b>
@@ -1076,7 +1080,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
     </div>
     <div class="stack">
      <h4>Beat the most similar rival</h4>
-     <p class="small">Chance the answer beats its nearest competitor on 1,032 queries with fingerprint similarity at least .80.</p>
+     <p class="small">Chance the answer beats its nearest competitor on 1,032 queries with fingerprint similarity at least .80. Tied nearest rivals share weight. A tied score earns half.</p>
      <div class="bound">
       <span>Spec2FP-v4 head · 2,048 bits</span><b>58.14%</b>
       <div class="rail"><div class="fill vfill" style="width:58.14%"></div></div>
@@ -1089,7 +1093,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
      </div>
     </div>
    </div>
-   <p class="note"><b>Most progress came from passing other candidates.</b> At the original width, joint training gained .03290 [.02768, .03812]. Widening the joint model added .04866. Training against real catalogue rivals added another .02612 [.02164, .03062]. Its change against the nearest rival was only +1.16 percentage points, with a 95% family interval from −1.83 to +3.92.</p>
+   <p class="note"><b>Most progress came from passing other candidates.</b> At the original width, joint training gained .03290 [.02762, .03810]. Widening the joint model added .04866. Training against real catalogue rivals added another .02612 [.02164, .03062]. Compared with the wide joint model, adding catalogue rivals changed nearest-rival wins by +1.16 percentage points, with a 95% family interval from −1.83 to +3.92. The intervals are pointwise paired family bootstraps.</p>
    <details><summary>Why didn’t more bits help the old head?</summary><div>
     <p>Giving the old head the same 9,216 bits reduced its score to .35309. The old score combines a prediction of which bits are on with a learned similarity. On 2,048 bits, these parts scored .27890 and .00369 alone, yet .42077 together. Their errors can offset one another. We measured strong negative correlation between their scores. That still leaves the cause of the width penalty open.</p>
    </div></details>
@@ -1097,7 +1101,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
     <table>
      <thead><tr><th>Change to catalogue training</th><th class="num">RR@25</th><th class="num">Nearest win</th><th>What changed</th></tr></thead>
      <tbody>
-      <tr><td><b>Catalogue reference</b></td><td class="num">.52845</td><td class="num">58.87%</td><td>Sample 32 rivals per formula with population weights.</td></tr>
+      <tr><td><b>Catalogue reference</b></td><td class="num">.52845</td><td class="num">58.87%</td><td>Sample up to 32 rivals per formula once and reuse them with population weights.</td></tr>
       <tr><td>Cancel shared bits</td><td class="num">.51133</td><td class="num">57.03%</td><td>Learn separate channel weights as in the diagram above.</td></tr>
       <tr><td>Show more close rivals</td><td class="num">.50879</td><td class="num">57.80%</td><td>Split the slots between close and random choices. Correct their sampling weights.</td></tr>
       <tr><td>Overweight close rivals</td><td class="num">.43607</td><td class="num">57.32%</td><td>Use the same choices, give the close ones more influence. Distant rivals overtake the correct structure.</td></tr>
@@ -1110,6 +1114,77 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
    <figcaption>These repeated TRAIN development tests use a family split. They leave the separate evaluation panel untouched. The job of <a href="#direct">Direct</a> starts later, when it receives a short list that may also contain newly written structures.</figcaption>
    <div class="links"><a href="inverse-history-2026-12-11.md">Earlier systems</a><a href="../experiments/2026-12-11_discovery_refit-model-history.md">Controlled refit</a><a href="../experiments/2026-12-11_discovery_refit-model-density.md">Score decomposition</a><a href="../experiments/2026-12-11_discovery_isomer-grade.md">Rival training</a><a href="../experiments/2026-12-11_discovery_isomer-hard-grade.md">Harder rivals</a><a href="../experiments/2026-12-11_discovery_energy-grade.md">Energy response</a></div>
   </figure>
+  <figure class="frame stack spacer" id="exchange">
+   <div class="flex"><h3>Does the spectrum favor the right isomer?</h3><span class="tag lab">Measured pairs</span></div>
+   <p>Take two structures A and B with the same formula. We have spectra for both. In the first test we tell the model there is one of each and ask it to match them. In the second it has to answer each query on its own, as it would in the competition.</p>
+   <div class="two">
+    <div class="stack">
+     <h4>Close pairs · 438</h4>
+     <div class="bound">
+      <span>Correct assignment</span><b>313 / 438</b><div class="rail"><div class="fill" style="width:71.46%"></div></div>
+      <span>Both answers correct independently</span><b>118 / 438</b><div class="rail"><div class="fill hfill" style="width:26.94%"></div></div>
+     </div>
+    </div>
+    <div class="stack">
+     <h4>Matching acquisition conditions · 169</h4>
+     <div class="bound">
+      <span>Correct assignment</span><b>126 / 169</b><div class="rail"><div class="fill" style="width:74.56%"></div></div>
+      <span>Both answers correct independently</span><b>46 / 169</b><div class="rail"><div class="fill hfill" style="width:27.22%"></div></div>
+     </div>
+    </div>
+   </div>
+   <p class="note"><b>Try a concrete pair.</b> Suppose A beats B by 5 points on A’s spectrum and by 2 on B’s. A wins both individual queries. Matching one of each correctly wins by 5 − 2 = 3. A fixed preference for A cancels when we exchange the assignments. This exposes evidence in the difference while leaving the single-query decision unsolved.</p>
+   <p>In 195 pairs the model got the assignment right while preferring the same winner twice. Subtracting preferences estimated from other measured spectra with the same formula reduced both-correct decisions from 91 to 87 on the 337 eligible pairs. A simple global adjustment has little support here.</p>
+   <figcaption>Catalogue model, similarity at least .65. Pairs share molecules and families. Of 10,340 strict first-place errors, only 72 involved a measured competitor this similar with complete matching conditions. This probes a mechanism. It gives no estimate of how much public score is recoverable. <a href="../experiments/2026-12-11_discovery_isomer-exchange.md">Exchange experiment 38122</a></figcaption>
+  </figure>
+  <figure class="frame stack spacer" id="scans">
+   <div class="flex"><h3>What disappears when we average scans?</h3><span class="tag lab">Interactive example</span></div>
+   <p>Both measurements contain the same ions, each observed twice. The energy trend of every ion is zero. Select an ion to see which other ion occurred with it. The highlighted columns tell different stories even though the original spectrum encoder receives identical numbers.</p>
+   <div class="seg" id="ionSelector" role="group" aria-label="Follow a measured ion">
+    <button data-ion-index="0" aria-pressed="true">m/z 60</button><button data-ion-index="1" aria-pressed="false">90</button><button data-ion-index="2" aria-pressed="false">140</button><button data-ion-index="3" aria-pressed="false">180</button>
+   </div>
+   <div class="two" id="scanExample">
+    <div class="stack"><h4>Measurement A</h4><svg viewBox="0 0 370 208" id="scanA" role="img" aria-label="Ions 60 and 90 appear together at 10 and 40. Ions 140 and 180 appear together at 20 and 30."></svg><div class="note" id="withA"></div></div>
+    <div class="stack"><h4>Measurement B</h4><svg viewBox="0 0 370 208" id="scanB" role="img" aria-label="Ions 60 and 180 appear together at 10 and 40. Ions 90 and 140 appear together at 20 and 30."></svg><div class="note purple" id="withB"></div></div>
+   </div>
+   <p class="small" id="scanContrast" aria-live="polite"></p>
+   <p><b>What we changed.</b> Protenix compares two positions inside each aligned row before averaging across rows. We used a scan as a row. The new encoder learns two 24-dimensional views of each scan, multiplies them into a 24 × 24 table, then averages. The control replaces observed co-occurrence with what independent ions would produce, keeping their means and variances.</p>
+   <p class="note hot"><b>It sees the difference. The ranker still needs work.</b> On 18,038 queries the measured table scored <b>.52568</b>, the control .52418, and the simpler catalogue model .52845. The extra information did not produce a reliable gain. On the 169 matched pairs both the measured table and the simpler system got 46 pairs right independently.</p>
+   <figcaption>Constructed equal-intensity example verified against the actual loaders. The model also reads losses and rescales each full scan to unit length. The experiment uses all 530,024 approved scans and a supplied formula. <a href="../experiments/2026-12-11_discovery_scan-rows.md">Input proof</a> · <a href="../../src/casmi/inverse/scan_pair.py">Model</a> · <a href="../experiments/2026-12-11_discovery_scan-grade.md">Independent grade 38138</a></figcaption>
+  </figure>
+  <div class="frame stack spacer" id="inspiration">
+   <div class="flex"><h3>Where the reference systems lose information</h3><span class="tag member">Source audit</span></div>
+   <div class="two">
+    <article class="tile stack">
+     <h4>ICEBERG · follow the fragments</h4>
+     <p>A generator removes atoms and keeps a branching graph of likely fragments. A second network assigns ion intensities. Two fragments can have identical mass and match the decoder’s shortcut for identity, yet break into different products next.</p>
+     <div class="formula">C–C–O–C–C &nbsp; → &nbsp; 2 + 2 carbons<br>C–O–C–C–C &nbsp; → &nbsp; 1 + 3 carbons</div>
+     <p class="small">Remove O from either five-atom path. Merging them before that decision can erase a distinguishing product.</p>
+     <a href="iceberg-mechanics-2026-12-11.md">Trace the generator and intensity loss</a>
+    </article>
+    <article class="tile violet stack">
+     <h4>GLACIER · predict fragment boundaries</h4>
+     <p>Learned queries choose up to three atoms just outside a fragment. Connected pieces left after removing those atoms become proposals. The spectral loss can train the shared encoder, but it has no direct gradient through the discrete choices.</p>
+     <div class="formula">200 proposals → fragments → 26 channels<br>For [M+H]+, at most 14 distinct masses per fragment at full shift range</div>
+     <p class="small">Different routes to the same ion compete for credit. Combining them before truncation can change which measurements survive.</p>
+     <a href="glacier-mechanics-2026-12-11.md">Inspect the detector and ion collisions</a>
+    </article>
+    <article class="tile stack">
+     <h4>Public .532 · decide what can move</h4>
+     <p>The public notebook can put a newly edited analog second. A separate stage can move an isomer to first under strict agreement. Its final twelve-model update keeps the first answer fixed and can only reorder the other 24.</p>
+     <p>In an earlier six-score step, a group of exactly two same-formula rivals keeps its order even when all six favor the other choice. Within a pair every normalized margin has the same magnitude. The six weights sum to one, so unanimous opposition only ties the original rank.</p>
+     <a href="public-notebook-2026-12-11.md">Follow the live branches and bounds</a>
+    </article>
+    <article class="tile violet stack">
+     <h4>Protenix · preserve relations</h4>
+     <p>Pairs of positions receive evidence from the same aligned row. Relationships are then updated through a third position. Confidence is judged on actual predicted structures. The method starts with known components. Our missing structures still need a graph generator.</p>
+     <p>For CASMI, keep the candidate attachment site, alternative fragment and scan together until we have compared competing explanations. Use the result to score the molecule and to suggest repairs.</p>
+     <a href="protenix-mechanics-2026-12-11.md">Trace a training example through the model</a>
+    </article>
+   </div>
+   <p class="note"><b>What could reach .90?</b> On our own 839 development queries a perfect judge restricted to ranks 2–25 would raise Full from .78614 to .82406. Getting to .90 requires changing first choices. On raw queries we also need to find missing structures. The new design would train an explicit choice between keeping the current graph, editing it and constructing a missing structure.</p>
+   <div class="links"><a href="rank-bottleneck-2026-12-11.md#what-the-ranker-should-retain">Proposed ranker</a><a href="../experiments/2026-12-11_discovery_tail-bound.md">Tail constraint</a><a href="../ideas/fragment-proposal-credit.md">Teaching the fragment proposer</a></div>
+  </div>
   <div class="three spacer">
    <article class="tile"><h3>Separate the data</h3><p>Keep related graphs together when splitting. Exclude copies of a query acquisition from reference searches. Regenerate every learned input for the appropriate training complement. A clean last layer cannot undo earlier exposure.</p></article>
    <article class="tile"><h3>Keep the misses</h3><p>Freeze the proposals, scoring rules and code before joining the answers. Count missing structures as zero. Compare changes on the same queries and resample molecular families together. Adjust intervals for the number of alternatives inspected.</p></article>
@@ -1313,6 +1388,40 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
  }
  input.addEventListener("input",update);
  update();
+})();
+</script>
+<script>
+(() => {
+ const ions = [60, 90, 140, 180];
+ const energies = [10, 20, 30, 40];
+ const buttons = document.querySelectorAll("#ionSelector button");
+ const assignments = {A:[0,0,1,1], B:[0,1,1,0]};
+ const element = id => document.getElementById(id);
+ function updateScans(chosen){
+  buttons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === chosen)));
+  for(const [name,groups] of Object.entries(assignments)){
+   let xml = '<g font-size="15" text-anchor="middle" fill="var(--ink)"><text x="45" y="21">Energy</text>';
+   ions.forEach((ion,j) => {xml += '<text x="'+(114+j*70)+'" y="21">'+ion+'</text>';});
+   energies.forEach((e,i) => {
+    const y = 34+42*i;
+    const row = i===0 || i===3 ? 0 : 1;
+    xml += '<text x="45" y="'+(y+22)+'">'+e+'</text>';
+    groups.forEach((label,j) => {
+     const x=84+j*70, present = label===row, selected=groups[chosen]===row;
+     const color = !present ? "--bar-track" : !selected ? "--rule" : j===chosen ? "--forest" : "--indigo";
+     xml += '<rect x="'+x+'" y="'+y+'" width="60" height="34" rx="6" fill="var('+color+')"/>';
+     if(present) xml+='<circle cx="'+(x+30)+'" cy="'+(y+17)+'" r="5" fill="var('+(selected?'--active-text':'--ink')+')"/>';
+    });
+   });
+   element("scan"+name).innerHTML=xml+'</g>';
+   const peer = groups.findIndex((g,i) => g===groups[chosen] && i!==chosen);
+   element("with"+name).textContent=ions[chosen]+" occurs with "+ions[peer]+" in both of its scans.";
+  }
+  const j = assignments.A.findIndex((g,i) => g===assignments.A[chosen] && i!==chosen);
+  element("scanContrast").textContent="In the normalized vectors the covariance of "+ions[chosen]+" and "+ions[j]+" changes from +.0625 in A to −.0625 in B. The pooled measurements are identical.";
+ }
+ buttons.forEach((button,i)=>button.addEventListener("click",()=>updateScans(i)));
+ updateScans(0);
 })();
 </script>
 </body>

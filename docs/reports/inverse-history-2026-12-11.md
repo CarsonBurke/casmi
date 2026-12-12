@@ -88,3 +88,19 @@ same score axis, misses, expected ties and family intervals as release
 2d499ee4. That comparison can isolate components on a common encoder.
 A claim about the entire old reader also requires a clean fit of its
 original encoder, acquisition processing and eligible supervision.
+
+## The comparison we can make
+
+[38073](../experiments/2026-12-11_discovery_refit-model-history.md) retrained the historical Stage A head and its losses on the same spectrum encoder, fitting owners, schedule and grading protocol as the new joint model. It does not reproduce the complete old transformer, auxiliary targets, distillation, training weights or later stages. The negative sets and scoring rule are part of each recipe. [38066](../experiments/2026-12-11_discovery_isomer-grade.md) then added real catalogue alternatives to the joint recipe. All inputs use the correct formula at evaluation. All 446 missing answers count as zero.
+
+| Recipe | RR@25 | First | In top 25 | Direct win against nearest at ≥.80 |
+|---|---:|---:|---:|---:|
+| Spec2FP-v4 Stage A, original 2,048 bits | .42077 | .30605 | .74609 | .58140 |
+| Spec2FP-v4 Stage A, 9,216 bits | .35309 | .23658 | .71238 | .58624 |
+| Joint, 2,048 bits | .45367 | .33307 | .78531 | .56589 |
+| Joint, 9,216 bits | .50233 | .37770 | .83077 | .57703 |
+| Joint, 9,216 bits and catalogue rivals | .52845 | .40204 | .84671 | .58866 |
+
+Paired family bootstrap 95% intervals give +.03290 [.02762,.03810] at the original width, +.14924 [.14297,.15555] at the wider width and +.08156 [.07595,.08721] for wide joint over the original head. Catalogue alternatives then add +.02612 [.02164,.03062]. This is a stronger result than a comparison against the simple .37385 control alone. The improvements do not establish better nearest-rival discrimination. [Measured exchanges](../experiments/2026-12-11_discovery_isomer-exchange.md) and [ranking implications](rank-bottleneck-2026-12-11.md#what-the-ranker-should-retain).
+
+The [component audit](../experiments/2026-12-11_discovery_refit-model-density.md) also explains why dropping apparently weak terms can fail. In the old 2,048-bit recipe, the naive Bayes term scored .27890 alone, cosine .00369 alone, and the combination .42077. Their median within-list correlation was −.8292. Removing the active-count contribution dropped the complete score to .27146. Learned terms can compensate for each other. This observation does not isolate why wider features hurt the old head.
