@@ -94,6 +94,7 @@ def control(v, two, split):
             flags=flags[:count],
             bridge=suffix,
             two=extra,
+            identity_partition=split,
         ),
     )
 
@@ -138,6 +139,7 @@ def sample(inc, n):
 def run(net, sources, owners):
     start = perf_counter()
     table = trial.Table(*sources)
+    table.prepare(net)
     batches = list(trial.schedule(table.cost, table.origin, owners))
     torch.cuda.synchronize()
     loaded = perf_counter()

@@ -84,14 +84,37 @@ def secondary(net, k, second, edges, b, positions):
     return chain, arc, mass
 
 
-def score(net, args, flags, ordinal, group, shift, groups):
+def scalar(linear, x):
+    """Retain the frozen accumulation order on BF16 32→1 projections.
+
+    39622 verified a 65,536 to 262,144-row regime for the reference
+    GEMV. Balance large batches into full blocks, never padding a graph.
+    """
+    if not x.is_cuda:
+        return linear(x).squeeze(-1).float()
+    values = x.reshape(-1, 32)
+    n = len(values)
+    batch = (n + 196607) // 196608
+    if batch > 1:
+        size = (n + 256 * batch - 1) // (256 * batch) * 256
+        y = torch.cat([linear(block) for block in values.split(size)])
+    elif n < 65536:
+        y = linear(F.pad(values, (0, 0, 0, 65536 - n)))[:n]
+    else:
+        y = linear(values)
+    return y.reshape(x.shape[:-1]).float()
+
+
+def score(net, args, flags, ordinal, group, shift, groups, *, exposure=None, split=False):
     """Shapes of group, shift and ordinal are the number of represented pages."""
     primary, peaks, environment, second = args
     b, sides, marks, scan, width, n = primary
     state = net.states(sides, environment)
     count = len(peaks) * width
-    weight, fraction = masses(net.exposure(peaks), peaks[:, :, 3], flags, ordinal, group, groups)
-    log_rate = net.rate(state).squeeze(1).float()
+    if exposure is None:
+        exposure = net.exposure(peaks)
+    weight, fraction = masses(exposure, peaks[:, :, 3], flags, ordinal, group, groups)
+    log_rate = scalar(net.rate,state)
     rate = 0.004375 * (3 * (log_rate / 3).tanh()).exp()
     integral = cleavage.pool(b.candidate, rate.view(-1, 2).sum(1) * b.cut_live, count)
     k = second.batch
@@ -105,7 +128,7 @@ def score(net, args, flags, ordinal, group, shift, groups):
     path = net.observation(marks) + net.context(state)[side]
     scale = rate[side] * b.hit_live * 64
     hidden = F.silu(path)
-    mass = scale * (5 * (net.event(hidden).squeeze(1).float() * 0.2).tanh()).exp()
+    mass = scale * (5 * (scalar(net.event,hidden) * 0.2).tanh()).exp()
     belief = mass / (1 + cleavage.pool(key, mass, count * n)[key])
     sent = net.send(hidden).float() * belief[:, None]
     # Same local cut ordinal on every page. Shift duplications to the base
@@ -115,7 +138,7 @@ def score(net, args, flags, ordinal, group, shift, groups):
     pool = cleavage.pool(anchor, message, len(rate))
     context = torch.cat((pool[anchor] - message, pool[anchor ^ 1]), -1)
     response = F.silu(path[:, None] + net.receive(context).tanh())
-    val = scale[:, None] * (5 * (net.event(response).squeeze(-1).float() * 0.2).tanh()).exp()
+    val = scale[:, None] * (5 * (scalar(net.event,response) * 0.2).tanh()).exp()
     total = cleavage.pool(key, val, count * n)
     extra = k.candidate * n + k.hit[:, 0].int()
     total.index_add_(0, extra, mass2[:, None].expand(-1, len(ARMS)))
@@ -123,10 +146,19 @@ def score(net, args, flags, ordinal, group, shift, groups):
     # reader. Reducing a strided peak axis changes the floating point order.
     powers = weight.permute(2, 0, 1).contiguous()
     evidence = total.T.contiguous().view(len(ARMS), len(scan), width, n).log1p()
+    if split:
+        # The two 48-slot halves still have independent assignment paths
+        # and a shared directed posterior. Restore measurement order only
+        # for the final conditional sum, avoiding a second subtraction.
+        require(len(scan) == 2*groups and n == 96, "not an identity partition")
+        powers = torch.cat((powers[:,::2,:48],powers[:,1::2,:48]),-1)
+        evidence = torch.cat((evidence[:,::2,:,:48],evidence[:,1::2,:,:48]),-1)
+        integral = integral.view(-1,width)[::2]
+        scan = scan[::2]
     observed = (evidence * powers[:, :, None]).sum(-1)
     expected = integral.view(-1, width).log1p() * powers.sum(-1, keepdim=True)
     result = (observed - expected) * scan.clamp_min(1).rsqrt()[:, None]
-    return cleavage.pool(group, result.transpose(0, 1), groups).transpose(0, 1)
+    return result if split else cleavage.pool(group, result.transpose(0, 1), groups).transpose(0, 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +240,22 @@ class Table:
         self.ordinal = train.rel_reader_data.upload(np.r_[np.zeros(len(v.index), np.int32), inc.ordinal])
         self.cost = np.column_stack((self.store.cost, self.extra.cost))
         self.origin = inc.origin
+        self.split = bool(getattr(inc,"identity_partition",False))
+        self._exposure = None
+
+    def prepare(self, net):
+        """Match the frozen 128×96 reliability MLP, with no graph padding.
+
+        The first 16→16 GEMM applies its BF16 bias on opposite sides of
+        rounding at different row counts. See experiment 39581.
+        """
+        require(not net.training and self._exposure is None, "expected one frozen reader")
+        values = []
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            for x in self.peaks.split(train.BATCH):
+                block = F.pad(x, (0, 0, 0, 0, 0, train.BATCH - len(x))) if len(x) < train.BATCH else x
+                values.append(net.exposure(block)[: len(x)])
+        self._exposure = torch.cat(values)
 
     def run(self, net, batch):
         plan = torch.from_numpy(np.stack([batch.ids, batch.group, batch.shift]))
@@ -215,6 +263,16 @@ class Table:
         self.cap = self.sentinel = batch.cap
         args = train.Physical.batch(self, ids, self.cap)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            result = score(net, args, self.flags[ids], self.ordinal[ids], group, shift, len(batch.base))
+            result = score(
+                net,
+                args,
+                self.flags[ids],
+                self.ordinal[ids],
+                group,
+                shift,
+                len(batch.base),
+                exposure=None if self._exposure is None else self._exposure[ids],
+                split=self.split,
+            )
         bad = args[0][0].overflow | args[3].batch.overflow
         return result, bad
