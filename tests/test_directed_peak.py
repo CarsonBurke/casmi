@@ -104,3 +104,20 @@ def test_multiplicity_initialization_exactly_matches_zeroed_contacts():
     torch.testing.assert_close(got, expected)
     got[0].sum().backward()
     assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in m.parameters())
+
+
+def test_external_masses_after_inactive_aliases_and_empty_queries():
+    import numpy as np
+
+    from casmi.inverse.peak_reprice import reprice
+
+    group = np.array([[3, 3, 3, 4, 3, 4], [-1] * 6])
+    before = np.array([[1.0, -np.inf, -2.0, -3.0, -np.inf, 0.0], [-np.inf] * 6])
+    delta = np.array([[0.5, 10.0, -0.5, 0.2, 9.0, 0.2], [0.0] * 6])
+    after = reprice(before, group, delta)
+    assert np.array_equal(after[~np.isfinite(before)], before[~np.isfinite(before)])
+    assert np.array_equal(after[group == 4], before[group == 4])
+    np.testing.assert_allclose(
+        np.logaddexp.reduce(before[group == 3]), np.logaddexp.reduce(after[group == 3])
+    )
+    np.testing.assert_allclose(after[0, 0] - after[0, 2], 4)
