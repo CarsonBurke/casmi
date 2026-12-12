@@ -168,3 +168,29 @@ def test_branch_can_escape_central_product():
     actual, _, counts = run((full, cuts, mask, arms), one, two, values)
     assert actual == {(1, 0)}
     assert counts.tolist() == [0, 0, 1, 0]
+
+
+def test_lossless_group_orders_and_empty_slots():
+    from scripts.discovery import fragment_lineage_project as producer
+
+    full, cuts, mask, _ = chain(5)
+    graph = (np.stack([full] * 2), np.array([0, 0, 4], np.int32), cuts, mask)
+    values = np.zeros((2, 96, 16), np.float32)
+    values[:, :2, 0] = [52, 26]
+    index = np.array([[1, 0, 1, 1], [0, 1, 1, 0]], np.int32)
+    offsets = np.r_[0, index.ravel().cumsum()].astype(np.int32)
+    primary = (offsets, np.array([hit(0, 0, 0, 4)] * 5, np.uint8), np.zeros(5, np.uint8))
+    secondary = (
+        offsets * 2,
+        np.array([hit(1, 70, 0, 2), hit(1, 6, 0, 2)] * 5, np.uint8),
+        np.zeros(10, np.uint8),
+    )
+    lengths, codes, counts, events = producer.project(0, 2, 2, index, values, graph, primary, secondary, 3)
+    assert lengths.tolist() == [1, 2, 1, 1]
+    assert codes.tolist() == [[0, 2], [0, 3], [1, 5], [0, 2], [0, 2]]
+    assert counts.tolist() == [0, 5, 0, 0]
+    assert events == 15
+    assert producer.grouping(offsets * 16000, offsets * 16000, 4) == 2
+    assert producer.grouping(offsets * 30000, offsets * 17000, 4) == 1
+    with pytest.raises(ValueError, match="wider"):
+        producer.grouping(offsets * 50000, offsets * 18000, 4)

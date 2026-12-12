@@ -95,8 +95,8 @@ def _physical(
             begin = first + tl.load(plan + 1)
             delta = tl.load(plan + 2)
         lane = tl.arange(0, 32)
-        for j in tl.range(0, n, 32):
-            t = j + lane
+        for offset_edge in tl.range(0, n, 32):
+            t = offset_edge + lane
             live = t < n
             out = begin + t
             _edge(CODES, INVENTORY, SITES, ERROR, draw, src + t, live, out, CUT, ROOT)

@@ -106,7 +106,7 @@ def workspace(maximum):
         np.empty((maximum, 8), np.int32),
         np.empty((maximum, 2), np.uint64),
         np.empty(PEAKS * 6, np.int32),
-        np.empty(256, np.int32),
+        np.empty(PEAKS * 6 * 256, np.int32),
         np.empty(maximum, np.int32),
         np.empty(2 * maximum, np.int32),
     )
@@ -126,8 +126,6 @@ def edges(values, scans, full, co, cuts, mask, one, two, memory, occupancy, coun
     events, atoms, groups, arms, next_group, next_arm = memory
     if size > len(events):
         raise ValueError("underestimated assignment capacity")
-    groups.fill(-1)
-    arms.fill(-1)
     for j in range(size):
         if j < n1:
             _event(first[j], True, labels1[j], scans, full, co, cuts, mask, events, atoms, j)
@@ -139,10 +137,20 @@ def edges(values, scans, full, co, cuts, mask, one, two, memory, occupancy, coun
         g = events[j, GROUP]
         if g >= len(groups) or g < 0:
             raise ValueError("invalid scan or isotope key")
+        # Reset only the active keys. A dense 96-scan arm table is much
+        # larger than most assignments and several scans have few hits.
+        groups[g] = -1
+        arms[256 * g + events[j, ARM_A]] = -1
+        if j >= n1:
+            arms[256 * g + events[j, ARM_B]] = -1
+    for j in range(size):
+        if j >= n1 and second[j - n1, 1] & 64:
+            continue
+        g = events[j, GROUP]
         next_group[j] = groups[g]
         groups[g] = j
         for side in range(1 + int(j >= n1)):
-            a = events[j, ARM_A + side]
+            a = 256 * g + events[j, ARM_A + side]
             next_arm[2 * j + side] = arms[a]
             arms[a] = 2 * j + side
 
@@ -156,7 +164,7 @@ def edges(values, scans, full, co, cuts, mask, one, two, memory, occupancy, coun
         if second[j - n1, 1] & 64:
             continue
         for side in range(2):
-            ix = arms[events[j, ARM_A + side]]
+            ix = arms[256 * events[j, GROUP] + events[j, ARM_A + side]]
             order = events[j, ORDER_B - side]
             while ix >= 0:
                 i = ix >> 1

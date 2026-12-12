@@ -43,3 +43,95 @@ def test_incidence_owner_isolation_and_little_endian():
     coded[1] ^= 1
     with pytest.raises(ValueError, match="incidence"):
         codec._check_events(raw, off, coded, ptr, reference)
+
+
+@pytest.mark.parametrize("word", [np.int32, np.int64])
+def test_selected_csr_ranges(word):
+    import torch
+
+    from scripts.discovery import trajectory_site_hybrid as mixed
+
+    payload = np.arange(32, dtype=word)
+    starts = np.array([0, 4, 7, 12, 30], dtype=np.int32)
+    ends = np.array([1, 7, 7, 18, 32], dtype=np.int32)
+    starts.setflags(write=False)
+    ends.setflags(write=False)
+    out = np.empty(12, word)
+    writer = mixed.Selected(torch.from_numpy(out), starts, ends, out.dtype)
+    for start in range(0, len(payload), 5):
+        writer.write(start * out.itemsize, payload[start : start + 5].view(np.uint8))
+    desired = np.concatenate([payload[i:j] for i, j in zip(starts, ends, strict=True)])
+    assert np.array_equal(out, desired)
+    assert writer.consumed == payload.nbytes and writer.cursor == len(out)
+
+
+def test_both_virtual_and_identity_owners_restore():
+    from types import SimpleNamespace
+
+    import torch
+
+    from scripts.discovery import trajectory_site_hybrid as mixed
+
+    indexed = np.array([[3, 1, 0], [5, 0, 0]], np.int32)
+    raw = SimpleNamespace(
+        source=SimpleNamespace(index=indexed),
+        owner=np.array([0, 0, 1], np.int32),
+        index=np.array([[0, 1, 0], [3, 0, 0], [5, 0, 0]], np.int32),
+        position=np.array([[-1, 1, -1], [0, -1, -1], [3, -1, -1]], np.int32),
+    )
+    b = np.array([[10, 11, 0], [2, 1, 3]], np.int32)
+    starts, length, back = mixed.planning.routes(raw, b)
+    assert starts.dtype == length.dtype == back.dtype == np.int32
+    route = mixed.fit_routes_table.Router(starts, length, back, 6, "cpu")
+    idx = torch.tensor([0, 2, 0, 1], dtype=torch.int32)
+    rows = route(idx)
+    candidates = torch.from_numpy(np.vstack((raw.index, b, np.zeros(3, np.int32))))
+    expected = torch.from_numpy(np.vstack((indexed, b)))
+    assert torch.equal(mixed.store.virtual_draws(route, candidates), expected)
+    assert torch.equal(rows.restore(candidates[rows.ids]), expected[idx])
+    assert not rows.overflow.item()
+    assert route(torch.zeros_like(idx)).overflow.item()
+
+
+def test_compressed_table_capacity():
+    import torch
+
+    from casmi.inverse import trajectory_site_deploy as layer
+
+    def i(x):
+        return torch.tensor(x, dtype=torch.int32)
+
+    fields = [
+        i([[0, 0, 0], [0, 2, 0], [2, 1, 1]]),
+        torch.empty(6, dtype=torch.int32),
+        torch.zeros(2, dtype=torch.int64),
+        torch.zeros(1, dtype=torch.int16),
+        3,
+        i([0, 0, 2, 2]),
+        i([0, 0, 0, 0]),
+    ]
+    store = layer.Store(*fields)
+    store.schedule(i([[1, 2, 0], [1, 1, 1]]), np.array([[[1, 0]]], np.int32))
+    assert store.extra == 128
+    fields[0][1, 2] = 1
+    with pytest.raises(ValueError, match="offsets"):
+        layer.Store(*fields)
+
+
+def test_native_uses_physical_fit_and_authorized_deployment_rows():
+    from types import SimpleNamespace as S
+
+    from scripts.discovery import trajectory_site_hybrid_inputs as projected
+
+    a = np.array([[1.0, 2.0], [3.0, 0.0]], np.float32)
+    x = S(bridge=S(source=S(native=a)))
+    y = S(menu=S(scores=np.array([[10.0, 0.0], [11.0, 0.0], [12.0, 0.0]], np.float32)))
+    plan = S(
+        inputs=(x, y),
+        slots=S(picks=(np.arange(4), np.array([0, 2]))),
+        groups=np.array([[0, 1], [0, -1], [0, -1], [0, -1]], np.int32),
+    )
+    assert projected.native(plan).tolist() == [[1.0, 2.0], [3.0, 0.0], [10.0, 0.0], [12.0, 0.0]]
+    y.menu.scores[-1, -1] = 1
+    with pytest.raises(ValueError, match="native"):
+        projected.native(plan)
