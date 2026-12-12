@@ -62,6 +62,22 @@ def mass_possible(logits, group, target):
     return bool((masses[here] > (masses - np.log(counts))[~here]).all())
 
 
+def score_range(base, edge, slope, focal):
+    """Outer bounds on a formula-normalized logit under any attention.
+
+    The independent extrema for all opponents need not be attained together.
+    """
+    n = len(base)
+    require(edge.shape == (len(slope), n, n) and 0 <= focal < n, "wrong normalized group")
+    values = np.einsum("c,cij->ij", slope, edge)
+    gaps = base[:, None] - base[focal] + (values - values[focal])
+    mass = np.logaddexp.reduce(base)
+    return (
+        mass - np.logaddexp.reduce(gaps.max(axis=1)),
+        mass - np.logaddexp.reduce(gaps.min(axis=1)),
+    )
+
+
 def describe(a):
     a = np.asarray(a)
     if not len(a):
@@ -73,6 +89,7 @@ def describe(a):
 class Read:
     menu: object
     keys: np.ndarray
+    target: np.ndarray
     family: np.ndarray
     use: np.ndarray
     truth: np.ndarray
@@ -204,6 +221,7 @@ def signed():
     scores = {"libraries/direct": base, "libraries/field": updated, "spelling/canonical/native": raw[:, 0]}
     credits = {k: density_grade.credit(menu, truth, same, v) for k, v in scores.items()}
     control, new, native = credits.values()
+    delta = np.add.reduceat(np.where(truth, base - updated, 0), menu.start)
     for k, row in density_grade.summary(credits, cells, use).items():
         for name, summary in row.items():
             old = canonical_ref if name.startswith("spelling/") else ref
@@ -222,7 +240,6 @@ def signed():
                 a, b = [a["saved"], a["lost"]], [b["saved"], b["lost"]]
             require(np.allclose(a, b, rtol=0, atol=EPS), "changed credited movement")
             checks += 1
-        delta = np.add.reduceat(np.where(truth, base - updated, 0), menu.start)
         require(
             abs(delta[mask].mean() - ref["stats"]["libraries/field"]["delta_nll_per_owner"][k]) < EPS,
             "wrong likelihood change",
@@ -232,6 +249,7 @@ def signed():
     return Read(
         menu,
         keys,
+        target,
         family,
         use,
         truth,
@@ -250,7 +268,7 @@ def signed():
     )
 
 
-def constraints(read):
+def constraints(read, rival):
     """Count constraints only. No altered logits or answer-dependent order is issued."""
     menu, f, base, post = read.menu, read.field, read.base, read.updated
     group = -np.arange(1, len(base) + 1)
@@ -259,10 +277,28 @@ def constraints(read):
     first = np.r_[menu.start, len(menu.owner)]
     stop = np.r_[f.start, len(f.slots)]
     shift = read.terms.sum(1)
+    cross_bound = np.full(len(menu.start), np.nan)
+
+    def limits(slot, q):
+        idx = group[slot]
+        if idx < 0:
+            return base[slot], base[slot]
+        a, b = stop[idx : idx + 2]
+        rows = f.slots[a:b]
+        offset = f.edge_start[a]
+        k = len(rows)
+        edge = f.contrasts[:, offset : offset + k * k].reshape(f.contrasts.shape[0], k, k)
+        (focal,) = np.flatnonzero(rows == slot)
+        lo, hi = score_range(base[rows], edge, read.weights[q], focal)
+        require(lo - EPS <= post[slot] <= hi + EPS, "normalized score outside attention envelope")
+        return lo, hi
+
     for t in np.flatnonzero(read.truth & read.use[menu.owner]):
         q = menu.owner[t]
         owner = slice(first[q], first[q + 1])
         mass[q] = mass_possible(base[owner], group[owner], t - owner.start)
+        if group[t] != group[rival[q]]:
+            cross_bound[q] = limits(t, q)[1] - limits(rival[q], q)[0]
         if group[t] < 0:
             continue
         left, right = stop[group[t] : group[t] + 2]
@@ -287,17 +323,66 @@ def constraints(read):
         compression[q] = loose.min()
         scale[q], upper[q] = interval(margin, direction)
         gap[q] = np.min(margin + direction)
-    return group, mass, attn, compression, scale, upper, gap
+    return group, mass, attn, compression, scale, upper, gap, cross_bound
+
+
+def offset_bound(start, owner, truth, scores, writer, use, groups):
+    """Necessary conditions for a single common shift of writer-only slots.
+
+    The first rescued writer must lead within its own channel. Any shared
+    shift big enough for that must already consume at least the minimum
+    nonwriter headroom below. Uses strict scores, separate from expected ties.
+    """
+    require(np.isfinite(scores).all() and writer.dtype == truth.dtype == bool, "invalid offset inputs")
+    require(
+        np.array_equal(owner, np.repeat(np.arange(len(start)), np.diff(np.r_[start, len(owner)])))
+        and (np.add.reduceat(truth.astype(int), start) <= 1).all(),
+        "wrong competing slots",
+    )
+
+    def maximum(mask):
+        return np.maximum.reduceat(np.where(mask, scores, -np.inf), start)
+
+    correct = maximum(truth)
+    rival = maximum(~truth)
+    w = maximum(writer & ~truth)
+    outside = maximum(~writer & ~truth)
+    candidates = use & np.logical_or.reduceat(writer & truth, start) & (correct < rival)
+    can_lead = candidates & (correct > w)
+    gaps = outside[can_lead] - correct[can_lead]
+    out = dict(
+        writer_deficits=int(candidates.sum()),
+        own_channel_leads=int(can_lead.sum()),
+        minimum_gap=None,
+        gaps=describe(gaps),
+    )
+    if not len(gaps):
+        return out
+    lower = float(gaps.min())
+    require(lower > 0, "nonpositive leader deficit")
+    out["minimum_gap"] = lower
+    heads = use & (correct > rival) & np.logical_or.reduceat(truth & ~writer, start) & np.isfinite(w)
+    out["controls"] = {}
+    for label, mask in groups.items():
+        room = correct[heads & mask] - w[heads & mask]
+        out["controls"][label] = dict(
+            heads=len(room),
+            headroom=describe(room),
+            unavoidable=int((room <= lower).sum()),
+            writer_leads=int((can_lead & mask).sum()),
+        )
+    return out
 
 
 def audit(read):
     from scripts.discovery.c3_margins import GROUPS, Contest
 
     menu, base, post = read.menu, read.base, read.updated
-    old = Contest.bind(menu.start, menu.owner, read.keys, base, read.truth)
-    new = Contest.bind(menu.start, menu.owner, read.keys, post, read.truth)
+    old = Contest.bind(menu.start, menu.owner, read.keys, base, read.target)
+    new = Contest.bind(menu.start, menu.owner, read.keys, post, read.target)
+    require(np.array_equal(old.answer, read.truth), "answer alignment")
     d, q, n = read.credits.values()
-    g, mass, attn, compression, scale, upper, gap = constraints(read)
+    g, mass, attn, compression, scale, upper, gap, cross_bound = constraints(read, new.rival)
     t, r, u = old.target, old.rival, new.rival
     start = old.difference(base)
     advance = old.difference(post - base)
@@ -343,7 +428,6 @@ def audit(read):
         feasible = (scale < upper) & finite
         rising = (upper > np.maximum(1, scale)) & finite
         below = (start < -EPS) & use
-        native_known = np.isfinite(native)
 
         def count(flag):
             return int((flag & use).sum())
@@ -376,6 +460,7 @@ def audit(read):
             under_half=count(below & (advance < -0.5 * start)),
             near=count((end < 0) & (end >= -1)),
             native_margin=stats(native),
+            native_known=count(np.isfinite(native)),
             native_positive=count(native > EPS),
             native_help=count((native > EPS) & (advance > EPS)),
             native_wrong_update=count((native > EPS) & (advance < -EPS)),
@@ -391,6 +476,11 @@ def audit(read):
                 within_group_gap=stats(gap),
                 feasible_scale=count(feasible),
                 feasible_larger=count(rising),
+                needs_above_one=count(rising & (scale > 1)),
+                scale_with_mass=count(rising & (mass == 1)),
+                attention_or_mass_blocks=count((attn < -EPS) | (mass == 0)),
+                cross_rival_blocks=count(cross_bound < -EPS),
+                all_attention_blocks=count((attn < -EPS) | (mass == 0) | (cross_bound < -EPS)),
                 needed_scale=describe(scale[use & rising & (scale > 1)]),
                 bounded_above=count(feasible & np.isfinite(upper)),
                 finite_upper=describe(upper[use & feasible & np.isfinite(upper)]),
@@ -398,11 +488,18 @@ def audit(read):
             ),
         )
 
-    return {key: summarize(mask) for key, mask in cases.items()}
+    results = {key: summarize(mask) for key, mask in cases.items()}
+    controls = dict(member=members, masked=c3, native_writer=writer & (n.first == 1))
+    for name, values in (("direct", base), ("field", post)):
+        results[name + "_offset"] = offset_bound(
+            menu.start, menu.owner, read.truth, values, read.channel == 2, read.use, controls
+        )
+    return results
 
 
 if __name__ == "__main__":
     from threadpoolctl import threadpool_limits
+
     from casmi.usage import Scope, process
 
     with Scope(interval=0.1) as scope, threadpool_limits(limits=1):
