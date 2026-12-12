@@ -17,7 +17,6 @@ from scripts.v35 import choices
 from scripts.v35 import hard_nominees as issuer
 
 TARGET_MIX = 0.80
-# Every nonconstant column is balanced and distinct columns are orthogonal.
 CONTRASTS = hadamard(64, dtype=float)[:, 1:49]
 
 
@@ -59,8 +58,6 @@ def perturbations(start, off, obs):
     rank = np.cumsum(new_scan | np.r_[True, np.diff(rounded[order]) != 0])
     by_weight = np.empty_like(rank)
     by_weight[order] = rank - np.maximum.accumulate(rank * new_scan)
-    # Identical rank vectors across the slate guarantee that rival scores see
-    # the same signs for every measured peak. Keep unreported peaks fixed.
     dots = np.bincount(slot * 48 + by_weight, weights=weight * obs[:, 3], minlength=start[-1] * 48)
     return 0.5 * (dots.reshape(-1, 48) @ CONTRASTS.T)
 

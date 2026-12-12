@@ -108,8 +108,6 @@ def choice_loss(values, slate, law):
     def others(a):
         return np.maximum(0.0, slate.total(a)[slate.owner] - a)
 
-    # Evidence for seeing each potential marker j, marginal over possible
-    # answers. Candidate j cannot nominate itself as an incorrect incumbent.
     z = ACCURACY * p + q * others(p * r)
     loss += NOMINATION_MIX * (float(observed @ np.log(z)) - entropy_term)
     t = observed / z

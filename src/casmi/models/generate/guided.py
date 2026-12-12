@@ -41,11 +41,8 @@ from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[4]
 ISOMERS = ROOT / "data/e2s/isomers"
-MORGAN_ROWS = ROOT / "data/e2s/morgan_rows"  # `casmi.generate.morgan_rows`: the catalogue shipped to Kaggle
+MORGAN_ROWS = ROOT / "data/e2s/morgan_rows"
 SPARE = 4
-# The edits whose seeds regenerate missed C3 truths (`c3_reach`: attach methyl, hydroxyl and methoxy, the
-# redox pairs and the moves cover all but a handful). Detach is left out: its seed would be the truth with a
-# group added, a derivative of it, which a novel compound does not have.
 GUIDED_EDITS = tuple(i for i, e in enumerate(EDITS) if e.name in {
     "attach:methyl", "attach:hydroxyl", "attach:methoxy", "attach:acetyl",
     "redox:reduce_CC", "redox:oxidise_CC", "redox:alcohol_to_ketone", "redox:ketone_to_alcohol",
@@ -99,8 +96,6 @@ class CompactRows:
 
     def lookup(self, db_rows: np.ndarray, smiles: pl.Series) -> tuple[np.ndarray, np.ndarray]:
         fp, ok = self.store.fingerprints(db_rows, smiles.to_arrow())
-        # Rows it does not vouch for are exact through the cache, only slow: say how many, so a store that stopped
-        # matching its database (every row through RDKit, hours on Kaggle) shows in the log.
         print(f"seeds: morgan-rows vouched for {int(ok.sum())}/{len(ok)} window structures", flush=True)
         return fp, np.where(ok, np.arange(len(db_rows)), -1)
 
@@ -190,7 +185,6 @@ def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, w
     `masses` is (qid, query_mass), `refs` (qid, smiles). The window structures' fingerprints come from the
     catalogue (`catalogue_fingerprints`: `isomers`, default `ISOMERS`, else `morgan_rows`, default `MORGAN_ROWS`)
     and, for those it lacks, the Morgan cache; the result does not depend on which."""
-    # Edits of one formula delta share a window (the moves; each redox pair): scanned and ranked once.
     edits = pl.DataFrame({"edit": np.array(GUIDED_EDITS, np.int64),
                           "delta": [round(float(EDITS[i].mass), 6) for i in GUIDED_EDITS]})
     deltas = edits.select("delta").unique().sort("delta").with_row_index("window").with_columns(pl.col("window").cast(pl.Int64))
@@ -198,7 +192,6 @@ def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, w
     windows = masses.join(deltas, how="cross").with_columns(target=pl.col("query_mass") - pl.col("delta")).select(
         "qid", pl.col("window").alias("edit"), lo=pl.col("target") * (1 - ppm * 1e-6), hi=pl.col("target") * (1 + ppm * 1e-6))
     catalogue = catalogue_fingerprints(isomers or ISOMERS, morgan_rows or MORGAN_ROWS)
-    # Chunks of queries close in mass share window structures.
     qids = masses.sort("query_mass", "qid")["qid"].unique(maintain_order=True).to_numpy()
     out, t0 = [], time.perf_counter()
     for c in range(0, len(qids), chunk_queries):
@@ -231,10 +224,7 @@ def guided_products(seeds: pl.DataFrame, workers: int) -> pl.DataFrame:
     gen = seeds.join(products, on=["seed_smiles", "edit"]).join(names, on="edit")
     ident = cached_values(pipeline.IDENTITY_CACHE, gen["smiles"].unique().to_list(), _identities,
                           {"ik14": pl.String, "formula": pl.String, "mono": pl.Float64}, workers, chunk=256)
-    # A route whose product is its own seed under another SMILES (a move back to the group's host, which
-    # drops the stereo there) is no edit: without this, the references themselves would come out `guided`.
     gen = gen.join(ident, on="smiles").filter(pl.col("ik14").is_not_null() & (pl.col("ik14") != pl.col("seed_ik14")))
-    # One row per (qid, ik14) (SMILES variants: stereo, tautomers), with the best-placed route's provenance.
     return (gen.sort(["seed_sim", "seed_literature", "seed_ik14", "edit_name", "smiles"],
                      descending=[True, True, False, False, False])
             .group_by("qid", "ik14", maintain_order=True).agg(

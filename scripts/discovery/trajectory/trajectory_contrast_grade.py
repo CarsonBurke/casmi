@@ -87,7 +87,6 @@ def assess(role, pin):
     mask = {}
     t = slots["products"]
     for name, sig in partition.items():
-        # Only use the unfiltered masks. No FIT drawing exposure claim.
         groups = probe.questions(products, t, sig, np.empty(0, dtype=np.int64), clear, heavy)
         mask[name] = groups["same"]
         mask[name + "_clear"] = groups["same_clear"]

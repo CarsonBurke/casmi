@@ -103,7 +103,6 @@ def _audit(task: tuple) -> tuple[list[dict], dict]:
         else:
             if source_formula not in reverse:
                 reverse[source_formula] = _options(target, source_formula, 2)
-            # Confirm the legal second move from the actual forward intermediate.
             distance = 2 if any(
                 _hit(_options(graph, target_formula, 1), target_formula, target_skel, truth["mkey"])
                 for graph in _intermediates(forward, reverse[source_formula])

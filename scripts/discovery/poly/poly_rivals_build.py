@@ -37,8 +37,6 @@ def binding():
 
 @njit(cache=True)
 def representatives(graph_ids, ao, bo, bonds):
-    # The scheduler only reads atom count and ordered native typed bonds.
-    # Preserve the original local numbering and compare the complete stream.
     size = 1
     while size < 2 * len(graph_ids):
         size *= 2
@@ -102,7 +100,6 @@ def extend(pool, slots, index, graph, old):
     order = np.r_[legacy, np.flatnonzero(fresh)]
     ao, bo, bonds = (np.asarray(x, dtype=np.int32) for x in graph)
     reps = representatives(ids[order], ao, bo, bonds)
-    # Preserve even structurally redundant existing offsets for old graphs.
     reps[:nprior] = np.arange(nprior)
     add = np.flatnonzero(reps[nprior:] == np.arange(nprior, len(ids))) + nprior
     print("slots", len(pos), "drawings", len(ids), "reused", len(ids) - len(add), "new", len(add), flush=True)

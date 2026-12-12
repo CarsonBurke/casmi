@@ -53,7 +53,6 @@ def inputs():
     render = read_receipt(io.ROOT / ROLE / "render.json", transfer.RENDER[ROLE])
     m = io.load(io.ROOT / ROLE / "columns.npz", render["graph"])
     sid = np.unique(db.sid[db.sid >= 0])
-    # All SIDs are already admitted in the signed slate.
     ctrl = observed_writer_control
     base = observed_writer_inventory.join(
         observed_sites.ordered(ctrl.mount.CATALOGUE / "graph", sid, ctrl.GRAPH)
@@ -98,7 +97,6 @@ def hubs():
 def branches(columns, index, weights, composition, hubs, archive):
     ao, atoms, bo, bond, feat = columns
     raw, ptr, _, _, _ = hubs
-    # Owner-local exact equality. Negative sentinel marks an empty collision list.
     first = {np.uint64(0): np.int64(-1)}
     after = []
     parts = []
@@ -282,7 +280,6 @@ def propose(columns, address, chemistry, ions, z, bank, budget=K):
         ELECTRON,
     )
     totals = np.bincount(size, weights=tally)
-    # Reduce the advantage of many occurrences at the smallest sizes.
     vote = np.log(tally) - 0.65 * np.log(totals[size])
     support = vote + 0.18 * np.log1p(frequency) + 0.45 * (evidence[:, 0] + evidence[:, 4])
     _, ptr, mass, arity, prior = core

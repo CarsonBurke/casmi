@@ -33,7 +33,6 @@ def drawing(sites):
         features[..., j + order] = ((tags > 0) & (tags >> 6 == order)).sum(-1)
     features.masked_fill_((z == 0)[..., None], 0)
     edges = torch.zeros((*z.shape, 49), dtype=torch.uint8, device=z.device)
-    # Reserve column 48 for absent edges. Repeated padding writes have the same value.
     edges.scatter_(-1, ((tags & 63) - 1).masked_fill(tags == 0, 48), (1 + (tags >> 6)).byte())
     return features, edges[..., :48].contiguous()
 
@@ -46,7 +45,6 @@ class Layer(nn.Module):
         self.update = nn.Linear(width * 2, width, bias=False)
 
     def forward(self, x, adj):
-        # Distinct self and neighbor projections, one local mixing GEMM.
         self_part, messages = self.local(self.norm(x)).chunk(2, -1)
         joined = torch.cat((self_part, torch.bmm(adj, messages)), dim=-1)
         return x + self.update(F.silu(joined))

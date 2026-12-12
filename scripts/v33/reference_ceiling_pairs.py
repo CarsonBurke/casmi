@@ -73,8 +73,6 @@ def inventory(lib, held):
 
 
 def arms(lib, allowed, scans, bits, keys, groups):
-    # Keep one nomination set shared by both scans of a pair. The query-side
-    # entropy scorer and copy screen only see the individual incoming scan.
     inv = model.Inventory.make(lib, allowed)
     modes = [1 << int(s.is_neg) for s in scans]
     require(np.array_equal(modes[::2], modes[1::2]), "wrong pair polarity")

@@ -11,8 +11,6 @@ from scripts.v35 import hold, provenance, relation_fit, relation_issue, slates, 
 
 
 def fixture():
-    # Equal global rows force the ion-byte fallback for the first two scans.
-    # Include exact duplicates, distinct signed zeros and a global-only scan.
     g = np.zeros((10, 4), "f")
     g[[3, 7], 1] = -0.0
     g[8:, 0] = [2, -1]
@@ -32,7 +30,6 @@ def fixture():
 def test_physical_sort_resolves_collisions_without_candidate_or_query_ids():
     data = fixture()
     original, order = relation_issue.canonical(data)
-    # Change both scan order and the address of every candidate.
     p = np.array([9, 8, 7, 6, 5, 4, 3, 2, 1, 0])
     shuffled = dict(
         data,

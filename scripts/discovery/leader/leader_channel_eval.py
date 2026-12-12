@@ -127,8 +127,6 @@ def crossfit(plans, target, groups, axis, active, fits, inputs, recipient):
         record = fits[str(fold)]
         training, held = partition(groups, axis, active, fold, record)
         train = training & (target >= 0) & mixed
-        # This one upstream fit saw only this outer training set. Never feed
-        # predictions made by models from other folds into the allocator.
         beta = np.asarray(record["weights"][recipient])
         source = x @ beta[: x.shape[1]]
         source = np.where(np.isfinite(plans.x.fallback), plans.x.fallback, source)

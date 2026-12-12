@@ -53,9 +53,9 @@ def test_forward_scores_meet_one_shape_whatever_the_molecule_and_spectrum_length
         model = build_model(cfg)
     torch.save({"config": asdict(cfg), "model": model.state_dict()}, checkpoint)
     del model
-    smiles = ["C" * k + "O" for k in range(1, 13)]  # 12 distinct atom counts
+    smiles = ["C" * k + "O" for k in range(1, 13)]
     cands = pl.DataFrame({"qid": [k % 4 for k in range(12)], "ik14": [f"m{k}" for k in range(12)], "smiles": smiles})
-    queries = {0: [0, 1, 2], 1: [3, 4], 2: [5, 6, 7], 3: [8, 9]}  # 10 distinct peak counts
+    queries = {0: [0, 1, 2], 1: [3, 4], 2: [5, 6, 7], 3: [8, 9]}
     for _ in range(2):
         out = forward_scores(checkpoint, cands, queries, spectra, workers=1)
         assert out.height == 12 and np.isfinite(out["fwd_ll"].to_numpy()).all()

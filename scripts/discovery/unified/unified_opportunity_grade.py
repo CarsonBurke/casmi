@@ -145,7 +145,6 @@ def compare(scores, ref, names):
     means = np.stack([scores[~missing].mean(0), scores[missing].mean(0)])
     w = np.array([[1 - p, p] for p in base.PRIORS.values()])
     center = np.einsum("ks,skjam->kjam", w, means)
-    # One joint set of family draws spans all hypotheses and both scenarios.
     draws = grade.resample(scores.reshape(len(scores), -1), missing, ref["family"])
     boot = np.einsum("ks,dskjam->dkjam", w, draws.reshape((len(draws), *means.shape)))
     left, right = zip(*PAIRS, strict=True)

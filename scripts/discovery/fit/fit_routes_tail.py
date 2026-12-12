@@ -107,8 +107,6 @@ def prepare():
     product = issue.nominate.sweep.products.load_values(
         parent["products"], issue.feed.layout.SOURCE, len(route["group"])
     )
-    # Include the final retained column to verify the physical and logical
-    # boundary independently on every owner, then drop it from the tail.
     sid, branch, pos, total = issue.align(
         tape["address"][:, core.K - 1 :],
         np.r_[0, route["counts"].cumsum()],

@@ -48,16 +48,14 @@ from casmi.structure import pickled
 from casmi.structure.graph import EMPTY, HS, _columns, clipped
 
 STORES = ("drawn", "fp", "molgraph", "molstore")
-BIT = {"drawn": 1, "fp": 2, "molgraph": 4, "molstore": 8}  # the stores a structure's records are made for
-DERIVED = BIT["molgraph"] | BIT["molstore"]  # made from the drawn graph alone
-GRAPH = BIT["drawn"] | DERIVED  # need the drawn graph
-Columns = tuple[dict[str, np.ndarray], dict[str, np.ndarray]]  # a chunk's entries by column, row lengths by group
-CHUNK = 1024  # structures a pool task (~0.4 ms of RDKit each with every store, ~0.05 from the drawn store)
-PER_WORKER = 2048  # structures to make per worker a pool is started with: below 2 x this, in process (a pool's
-# start, ~.5-1 s of wall for its imports, costs more than the work it would share)
-MIN_CHUNK = 128  # the smallest task `ensure` cuts the work into to give each worker 4 or more
-COMMIT = 1 << 17  # structures written between commits (each an fsync and an index part); the parent holds a
-# window of 2 x workers chunks, not a commit's records
+BIT = {"drawn": 1, "fp": 2, "molgraph": 4, "molstore": 8}
+DERIVED = BIT["molgraph"] | BIT["molstore"]
+GRAPH = BIT["drawn"] | DERIVED
+Columns = tuple[dict[str, np.ndarray], dict[str, np.ndarray]]
+CHUNK = 1024
+PER_WORKER = 2048
+MIN_CHUNK = 128
+COMMIT = 1 << 17
 
 
 def caches(stores: Iterable[str] = STORES) -> dict[str, CSRCache]:
@@ -93,9 +91,7 @@ def _drawn_of(stores: dict[str, CSRCache]) -> CSRCache | None:
     return found[0] if found else None
 
 
-# --- a worker's work: records from one parse, or from the drawn store --------------------------------------------
-
-_DRAWN: dict[str, dict[str, np.ndarray]] = {}  # per worker: a drawn store's columns, by root
+_DRAWN: dict[str, dict[str, np.ndarray]] = {}
 
 
 def _drawn_columns(root: str, upto: int) -> dict[str, np.ndarray]:
@@ -126,15 +122,13 @@ def _make(smiles: Sequence[str], need: np.ndarray, drawn_rows: np.ndarray | None
     cat, copied = (np.full(len(smiles), -1, np.int64), 0) if catalogue is None else catalogue
     cols = _drawn_columns(drawn_root, int(rows.max())) if len(rows) and rows.max() >= 0 else None
     made = [bits & ~copied if c >= 0 else bits for bits, c in zip(need.tolist(), cat.tolist(), strict=True)]
-    # what this worker makes, not copies; a structure is parsed for its fingerprint or a graph the store lacks,
-    # and the parsed ones' graphs and fingerprints are read from their pickles in one call
     drawn_new = [bool(b & GRAPH) and r < 0 for b, r in zip(made, rows.tolist(), strict=True)]
     parse = [bool(b & BIT["fp"]) or d for b, d in zip(made, drawn_new, strict=True)]
     mols = [Chem.MolFromSmiles(s) for s, p in zip(smiles, parse, strict=True) if p]
     parsed_graphs, parsed_fps = pickled.records(mols, drawn=[d for d, p in zip(drawn_new, parse, strict=True) if p],
                                                 fp=any(b & BIT["fp"] for b in made))
     graphs, fps, graph_recs, mol_recs, mol_hs = [], [], [], [], []
-    j = -1  # the structure's place among the parsed
+    j = -1
     for bits, row, p in zip(made, rows.tolist(), parse, strict=True):
         j += p
         graph = bits & GRAPH
@@ -165,7 +159,7 @@ def _make(smiles: Sequence[str], need: np.ndarray, drawn_rows: np.ndarray | None
     if (cat >= 0).any():
         from casmi.inverse import catalogue as kaggle
 
-        for name in ("fp", "molgraph"):  # the catalogue's records put in order among those made
+        for name in ("fp", "molgraph"):
             if name in out and copied & BIT[name]:
                 out[name] = kaggle.interleave(name, cat[need & BIT[name] > 0], *out[name])
     return out
@@ -249,15 +243,14 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
     lacking = [n for n in cs if len(found[n]) < len(want) and (n != "drawn" or drawn_written)]
     if lacking:
         todo = (pl.concat([want.to_frame("smiles").join(found[n].select("smiles"), on="smiles", how="anti")
-                           for n in lacking]).unique()["smiles"].sort().to_list())  # UTF-8 byte order: Python's
+                           for n in lacking]).unique()["smiles"].sort().to_list())
         targets = {n: cs[n] for n in lacking}
         if drawn_written and any(BIT[n] & DERIVED for n in lacking):
             targets["drawn"] = drawn
         full = "molstore" in targets and molstore_full(cs["molstore"])
-        with ExitStack() as stack:  # each chunk written to every store as it comes, while the pool computes on
+        with ExitStack() as stack:
             outs = {n: stack.enter_context(targets[n].appending(todo, commit_rows, min(workers, grant())))
                     for n in _lock_order(targets)}
-            # under the locks: what another run committed while this one waited for them is not computed again
             need = np.zeros(len(todo), np.uint8)
             for n, out in outs.items():
                 if out.held:
@@ -267,7 +260,7 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
             keep = need > 0
             todo, need = [s for s, k in zip(todo, keep.tolist(), strict=True) if k], need[keep]
             drawn_rows = None
-            if drawn is not None and len(todo) and (need & DERIVED).any():  # a derived record needs only the graph
+            if drawn is not None and len(todo) and (need & DERIVED).any():
                 drawn_rows = _rows(pl.Series("smiles", todo, dtype=pl.String), drawn.found(pl.Series(todo, dtype=pl.String)))
             cat = _catalogue(targets, todo)
             workers, chunk = plan(len(todo), workers, chunk, held)
@@ -278,12 +271,10 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
                 part, bits = task[0], task[1].tolist()
                 for n, (values, lengths) in r.items():
                     outs[n].write([s for s, b in zip(part, bits, strict=True) if b & BIT[n]], values, lengths)
-            if len(outs) > 1:  # every store's last commit at once (each its fsyncs), not one after another
+            if len(outs) > 1:
                 with ThreadPoolExecutor(len(outs)) as threads:
                     list(threads.map(Appender.commit, outs.values()))
         found |= {n: cs[n].found(want) for n in lacking}
-    # a drawn store read but not written (a mount, or before its database rows) may lack rows; asked for its own
-    # rows (`write_drawn`), it may not: a mount lacking a structure fails rather than hand back -1
     return {name: _rows(names, f, missing_ok=name == "drawn" and not drawn_written and not write_drawn)
             for name, f in found.items()}
 

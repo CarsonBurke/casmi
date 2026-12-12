@@ -78,18 +78,15 @@ class PretrainConfig:
     epochs: float = 4.0
     batch_mols: int = 4096
     graph_row_len: int = 136
-    mask_rate: float = 0.4  # share of each molecule's atoms masked, as one connected subgraph
-    hide_bonds: bool = True  # bonds touching a masked atom lose their type in the context view
-    mol_pred_weight: float = 0.5  # share of the prediction loss on molecules' global tokens
+    mask_rate: float = 0.4
+    hide_bonds: bool = True
+    mol_pred_weight: float = 0.5
     proj_dim: int = 64
-    hidden: int = 1024  # projector and predictor MLP width
-    # lambda. SIGReg grows with the sample count (it is the test statistic), so its weight relative to
-    # the per-dimension prediction error is about lambda N / 2 per sample set: ~41 for the atom tokens
-    # and ~21 for the molecules here, around LeJEPA's 20 (lambda 0.02, N 1024).
+    hidden: int = 1024
     sigreg_weight: float = 0.01
     sigreg_slices: int = 256
-    sigreg_atoms: int = 8192  # atom tokens sampled per batch for SIGReg
-    val_batches: int = 32  # held-out batches of the pool, for the validation loss
+    sigreg_atoms: int = 8192
+    val_batches: int = 32
     lr: float = 5e-4
     weight_decay: float = 0.05
     optimizer: str = "normuon"
@@ -120,9 +117,9 @@ class TowerShape:
         return {
             "mol_valid": (np.bool_, (M,)),
             **graph_fields(G, GL, M, TOWER_TOKENS),
-            "g_masked": (np.bool_, (G * GL,)),  # atom tokens hidden in the context view
-            "sig_atoms": (np.int32, (self.atoms,)),  # atom tokens sampled for SIGReg
-            "sig_mols": (np.int32, (M - 1,)),  # global tokens of the valid molecules
+            "g_masked": (np.bool_, (G * GL,)),
+            "sig_atoms": (np.int32, (self.atoms,)),
+            "sig_mols": (np.int32, (M - 1,)),
         }
 
     def layout(self) -> tuple[Layout, int]:
@@ -185,7 +182,7 @@ def _mask_subgraphs(data, off, tok, rate, seed, masked):
         queue = np.empty(n, np.int64)
         head = tail = taken = 0
         while taken < k:
-            if head == tail:  # a new component (or the first): a random unvisited atom
+            if head == tail:
                 free = np.nonzero(~seen)[0]
                 a = free[np.random.randint(len(free))]
                 seen[a] = True
@@ -208,10 +205,6 @@ def _mask_subgraphs(data, off, tok, rate, seed, masked):
     return atom_tok
 
 
-
-
-# Atom features (`casmi.molstore.atom_features`) from which, with its visible bonds, an atom's bond to a
-# masked neighbour could be read: hydrogens, charge, aromaticity, hybridisation, total valence.
 BOND_REVEALING = (2, 3, 4, 7, 8)
 
 
@@ -254,7 +247,7 @@ class TowerJEPA(nn.Module):
         super().__init__()
         d = cfg.model.graph_d
         self.tower = GraphTower(cfg.model)
-        self.unknown = nn.Parameter(torch.randn(N_ATOM_FEAT, d) * 0.02)  # per hidden atom feature
+        self.unknown = nn.Parameter(torch.randn(N_ATOM_FEAT, d) * 0.02)
         self.proj = mlp(d, cfg.hidden, cfg.proj_dim)
         self.pred = mlp(d, cfg.hidden, cfg.proj_dim)
         self.pred_mol = mlp(d, cfg.hidden, cfg.proj_dim)
@@ -468,7 +461,7 @@ def main(argv: list[str] | None = None) -> None:
     ds.steps = total
     loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=True, prefetch_factor=4)
     step, best, dropped = 0, math.inf, 0
-    t0, s0 = time.time(), 0  # throughput window: time and step at its start (validation excluded)
+    t0, s0 = time.time(), 0
     for item in loader:
         set_lr_scale(opts, lr_at(step, total, warmup, cfg) / cfg.lr)
         step_fn(item["buf"])

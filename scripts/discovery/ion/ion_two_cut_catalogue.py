@@ -80,8 +80,6 @@ def addresses(single, stats):
     ids = np.flatnonzero(local >= 0).astype(np.int32)
     sorted_ids = np.empty(len(first), np.int32)
     sorted_ids[local[ids]] = ids
-    # Two entries rather than one per source record. The upper bound
-    # never runs into the next graph, including across skipped rows.
     bounds = np.empty(len(first) * 2, np.int64)
     bounds[0::2] = first
     bounds[1::2] = first + np.diff(off)
@@ -153,8 +151,6 @@ def gather(single, stats):
                 rel_sites._release(prefix.low, bounds[0], bounds[-1])
                 if len(large):
                     rel_sites._release(prefix.high, large[0], large[-1])
-            # The native bound is one row per bond. Only the realized
-            # coordinates are retained across the scatter.
             return slots, (offsets, ring.copy(), group.copy(), exposure), read
 
         starts = [
@@ -201,7 +197,6 @@ def check(role, n):
     t1 = perf_counter()
     counts = initial.summarize(single, inv, off, hits)
     stats.update(counts, match_s=t1 - t0)
-    # Contrast shape-stable warm execution with the real admission batch.
     times = []
     first = 0
     for begin in range(0, len(single.index), match.BLOCK):

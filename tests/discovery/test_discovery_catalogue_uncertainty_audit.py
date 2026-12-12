@@ -36,8 +36,6 @@ def test_differentiate_three_normalizers_and_centered_variance():
 
 def test_conditional_overlap_distribution_and_per_logit_mse_match_literal_subsets():
     case = audit.Population(6, 2, 4.0, 1.0)
-    # Eight competing identities include two exact leaders. A five-row
-    # catalogue draw can leave three, four or five residual alternatives.
     competitors = list(itertools.combinations(range(8), 5))
     counts, p = audit.distribution(6, 2, head=2, draws=5)
     observed = Counter()

@@ -50,7 +50,6 @@ def _checked(path: Path, sha: str) -> Path:
 
 
 def _bag_hash(bags: Sequence[CleanQueryBag]) -> bytes:
-    # Same length-framed, dtype-sensitive binding as the served slate.
     from casmi.v33.serve_pipeline import _hash_value
 
     h = hashlib.sha256()

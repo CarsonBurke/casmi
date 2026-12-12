@@ -131,7 +131,6 @@ def _models():
 def _select(ids):
     archive = RUN / f"e_pack_{source.TEST}_p256_chunks/chunk_000.pt"
     records = []
-    # Only these fields may survive the historical training-format archive.
     for item in torch.load(checked(archive, PACK_SHA), weights_only=False, map_location="cpu"):
         uid = item["query_id"]
         if opaque(uid) in ids:

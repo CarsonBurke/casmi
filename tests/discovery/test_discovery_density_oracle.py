@@ -20,8 +20,6 @@ def writer(bundle):
     root, pin = bundle
     w = live.LiveWriter(root, manifest_sha256=pin, device="cpu")
     assert not w.model.training and w.cfg.dropout == 0
-    # A fresh Writer initializes these paths to zero. Make a missing arm
-    # observable even with the tiny synthetic parameters.
     decoder = [layer for block in w.model.decoder for layer in (block.out, block.cross_out)]
     generator = torch.Generator().manual_seed(42)
     with torch.no_grad():
@@ -40,7 +38,6 @@ def _group(w, q, name):
     )
     [(_, scans)] = live._groups([first, second], w.adducts, w.cfg.spectra)
     src = live._acquire(scans, w.adducts, w.vocab, w.cfg.peaks)
-    # One group has no eligible donor.
     ids = np.array([] if q == 1 else [0], np.int32)
     donors = ids, np.full((len(ids), 2), 0.8, np.float32)
     formula = _formula(name)
@@ -56,8 +53,6 @@ def _group(w, q, name):
 
 
 def _fixture(w, equal):
-    # Groups 0 and 2 share their formula and some spellings, but their
-    # measurements differ. Keep members interleaved in the issued table.
     groups = [_group(w, q, name) for q, name in enumerate(("C2H6O", "C4H10", "C2H6O", "C5H12"))]
     items = [(2, "OCC"), (0, "COC"), (1, "CCCC"), (3, "CCCCC"), (0, "OCC"), (2, "CCO")]
     if equal:
@@ -79,8 +74,6 @@ def _fixture(w, equal):
 
 
 def _sum(logits, target):
-    # Enumerate the exact next-token targets through EOS, independently
-    # of grouped padding, loss utilities and the scorer's reduction.
     pos = torch.arange(len(target))
     return logits.double().log_softmax(-1)[pos, target].sum().item()
 
@@ -96,8 +89,6 @@ def _oracle(w, a):
         x, target = tok[None, :-1], tok[1:]
         f = torch.from_numpy(a["formula"][q : q + 1])
         ev = {k: torch.from_numpy(a[k][q : q + 1]) for k in evidence_fields(w.cfg)}
-        # Writer.forward consumes measurements for the leading rows only.
-        # A following row receives the formula alone.
         free, prior = w.model(x.repeat(2, 1), f.repeat(2, 1), ev)
         out["free"][j] = _sum(free, target)
         out["prior"][j] = _sum(prior, target)

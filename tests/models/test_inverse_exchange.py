@@ -85,7 +85,6 @@ def test_no_feature_contrast_has_zero_loss_and_gradient():
 
 
 def test_rare_endpoint_balances_256_opponents_under_autocast():
-    # BF16 round-to-even would make the last contrast disappear.
     bits = torch.ones(257, 1)
     bits[0] = 0
     evidence = torch.zeros_like(bits, requires_grad=True)

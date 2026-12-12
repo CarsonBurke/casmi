@@ -150,7 +150,6 @@ def sites(names):
     sources = {"shared": {}}
     out[known] = rel_sites.read(rows[known], stats=sources["shared"])
     if not known.all():
-        # Existing drawings stay read-only. Any open-ended products use a persistent overlay.
         overlay = graph.DrawnCache(ROOT / "overlay" / cache.root.name)
         missing = names.filter(pl.Series(~known))
         extra = overlay.rows(missing, workers=grant())

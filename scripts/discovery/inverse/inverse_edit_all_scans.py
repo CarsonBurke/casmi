@@ -28,7 +28,6 @@ def pool(rows, owner):
 
 
 def all_pairs(edges, pairs, groups, lib, extract, store):
-    # The same directed measured identity pair can support more than one operation.
     keys = np.column_stack([lib.key[pairs[:, 1]], lib.key[pairs[:, 2]]])
     _, owner = np.unique(keys, axis=0, return_inverse=True)
     order = np.argsort(owner, kind="stable")

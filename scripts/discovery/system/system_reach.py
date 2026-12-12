@@ -21,10 +21,7 @@ SCORES = "75028e07719613e1c9baeea9443eb10b45df7ddd32978143662b89960d8554a5"
 UNION = "55503c8d0b3297ba9192fa14cd61f39e3e4972bdf94d8629720985883648cd6d"
 KEYS = "49783a36456f52296ebfa04ea5c589cff61f8084e12b0505e5b51c061c3d618f"
 DIGEST = "certificate_sha256"
-# Stop at the 37533 spelling inventory, before the next shared append at 20:29:55 MST.
 AT_INITIAL_READ = 57_799_724
-# Only exclude by raw sizes for ordinary connected, neutral organic drawings. Explicit H
-# atoms, isotopes, atypical bonds, metals and possible salts leave the candidate unresolved.
 EXCEPTION = r"\.|\[\d|\[H|\[[^\]]*[+-]|Na|K|Si|As|Se|se|as|\s|[<>*|~?$:+]"
 
 
@@ -59,7 +56,6 @@ def references():
         and ranked.select("molecule_id", DIGEST).n_unique() == len(ranked),
         "wrong proposal positions",
     )
-    # The W1 development tape contains union membership. No score columns are needed.
     union = pl.read_parquet(
         checked(DATA / "wide_rank_20261211/full_held.parquet", UNION), columns=["uid", "mk", "retain"]
     )

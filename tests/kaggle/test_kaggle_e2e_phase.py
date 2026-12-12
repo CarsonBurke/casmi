@@ -19,7 +19,6 @@ spec = importlib.util.spec_from_file_location("e2e_phase_under_test", PHASE)
 e2e_phase = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e_phase)
 
-# A kernel with the release kernel's shape: a lane, a clock, `_setup` on the lane and `_serve(*setup)`.
 KERNEL = '''
 import json, os, sys, time
 from pathlib import Path
@@ -109,14 +108,14 @@ def test_serve_sees_the_setup_and_the_kernels_clock_without_the_wait(kernel, tmp
     env = {**os.environ, "FAKE_OUT": str(tmp_path / "out.json")}
     state = tmp_path / "state.pkl"
     assert phase("setup", kernel, state, env=env).returncode == 0
-    time.sleep(4)  # the queue wait for the GPU lease
+    time.sleep(4)
     served = phase("serve", kernel, state, env=env)
     assert served.returncode == 0, served.stderr
     out = json.loads((tmp_path / "out.json").read_text())
     assert out["args"] == ["/tree/test.parquet", {"torch": "2.9"}, None, True]
     assert out["spans"] == ["setup"] and out["strays"] == ["/input/x"]
-    assert 0.3 <= out["clock"] < 3  # the setup's 0.3 s and the serve's start, not the 4 s between
-    assert out["sys_path0"] == str(kernel.parent) and out["argv"] == [str(kernel)]  # as `python kernel.py` has them
+    assert 0.3 <= out["clock"] < 3
+    assert out["sys_path0"] == str(kernel.parent) and out["argv"] == [str(kernel)]
     assert "setup ran 0 s in its own process, then waited 4 s for the GPU lease" in served.stdout
 
 
@@ -159,7 +158,7 @@ def test_serve_keeps_the_setups_path_when_the_setup_adds_a_pth(kernel, tmp_path)
     assert phase("setup", kernel, state, env=env).returncode == 0
     probe = subprocess.run([sys.executable, "-c", "import sys; print('/runtime/site' in sys.path)"], env=env,
                            capture_output=True, text=True)
-    assert probe.stdout.strip() == "True"  # a fresh interpreter now starts with the runtime on its path
+    assert probe.stdout.strip() == "True"
     assert phase("serve", kernel, state, env=env).returncode == 0
     assert "/runtime/site" not in json.loads((tmp_path / "out.json").read_text())["sys_path"]
 
@@ -174,4 +173,4 @@ def test_from_a_shell_an_e2e_refuses_a_venv_outside_its_scratch(tmp_path):
     out = subprocess.run(["bash", str(ROOT / "scripts/kaggle/local_e2e.sh"), str(scratch), str(test), str(overlay)],
                          env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 2 and "VENV must be under" in out.stderr
-    assert not scratch.exists() and not (tmp_path / "shared").exists()  # refused before anything was made
+    assert not scratch.exists() and not (tmp_path / "shared").exists()

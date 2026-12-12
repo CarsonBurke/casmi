@@ -47,8 +47,6 @@ def comparisons():
 
 
 def replay(run, fit, pin):
-    # Compare the complete repeated controls before using any answer. Retain
-    # the original FP32 response channels for the hierarchical normalization.
     old = event.trial("yield_reader_issue")
     before, parent = direct.load(old, previous.PARENT_FIT, previous.PARENT)
     effects, issue = direct.load(run, fit, pin)
@@ -76,7 +74,6 @@ def outcomes(menu, labels, scores):
         "hierarchy NLL identity failed",
     )
     live = menu.sid >= 0
-    # Includes every owner in a stratum, with misses at zero for RR.
     first = live.argmax(axis=1)
     competing = np.any(live & (menu.groups != menu.groups[np.arange(len(slot)), first, None]), axis=1)
     return rows, losses, competing

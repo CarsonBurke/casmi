@@ -40,8 +40,6 @@ def _order(mode, challenge):
         ordered = mode in ("S", "R") or (mode == "D" and discovery)
         output = original(values, index, size, ordered, presorted=presorted)
         if challenge and values.numel():
-            # Identical tensors and coordinates, one changed kernel. Keep the
-            # original result and autograd graph independent of this probe.
             with torch.no_grad():
                 native = original(values, index, size, False, presorted=presorted)
                 fixed = original(values, index, size, True, presorted=presorted)
@@ -153,8 +151,6 @@ def _run(model, case, device, mode, *, challenge=False):
             if cuda:
                 fields["cuda_rng"] = torch.cuda.get_rng_state(device)
             if challenge:
-                # Same score tensor, saved activations, masks and loss. The
-                # checkpointed layers still rematerialize on each backward.
                 model.zero_grad(set_to_none=True)
                 loss.backward()
                 second = _gradients(model)
@@ -201,8 +197,6 @@ def _read(ref, observed, *, exact):
     )
 
 
-# AOTAutograd can otherwise donate saved tensors to the first CUDA
-# backward. Select this policy before any arm compiles or runs.
 @functorch_config.patch(donated_buffer=False)
 def profile(model, case, device):
     index = case[0]
@@ -220,8 +214,6 @@ def profile(model, case, device):
         current, _ = _run(model, case, device, mode)
         if original != {name: (id(v), v._version) for name, v in model.named_parameters()}:
             raise ValueError("Changed model weights")
-        # Within-policy repeats are the parity controls. Cross-order
-        # differences also include the changed roundoff of the new sum.
         if mode in ("D", "S") and previous != mode:
             ref, pair = anchor, mode + "/N"
             reference, previous = current, mode

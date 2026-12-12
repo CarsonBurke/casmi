@@ -53,7 +53,6 @@ def check(m):
         ),
         "edge packing",
     )
-    # Test graph capture under non-contiguous input as produced by strided sampling.
     pool = torch.cuda.CUDAGraph()
     with torch.cuda.graph(pool):
         captured = table.gather(p, cap)

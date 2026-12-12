@@ -391,7 +391,6 @@ def economics(rows, baseline, absent):
             simultaneous95=np.stack((points[i] - err[i], points[i] + err[i]), axis=1).tolist(),
         )
 
-    # Signed controls are known for every owner. Adjust only the changes.
     def bins(x):
         return (x[:, 2] > 0).astype(int) + (x[:, 1] == 1)
 

@@ -212,7 +212,6 @@ def read_part(names):
 
 
 def keyed(raw):
-    # No backfill. Never compute requested molecules, or select using an answer.
     value = chem._held_keys(raw["smiles"])
     return raw.with_columns(issued_key=pl.Series(value, dtype=pl.Binary).cast(pl.String))
 
@@ -408,7 +407,6 @@ def release_questions(q, raw, masked):
     collision = pl.any_horizontal(pl.col(k).is_in(masked) for k in KEYS)
     blocked.update(db.filter(collision)["owner_id"])
     require(set(hidden) <= masked, "incomplete masked identity closure")
-    # A historical alias is not an independently verified answer.
     spelling = raw.join(
         q.select("owner_id", "truth_key", "aliases"), on="owner_id", how="left", validate="m:1"
     )
@@ -443,7 +441,6 @@ def certify(raw, denied, formulas):
         nonfinite=(~finite).sum(),
     ).row(0, named=True)
     kept = raw.filter(ok & domain & (~overlap) & finite)
-    # Alias deduplication uses observed retrieval, then label-independent drawing keys.
     kept = kept.sort(
         ["query_id", "s_ret", "issued_key", "ik14", "shard", "source_row"],
         descending=[False, True, False, False, False, False],
@@ -615,7 +612,6 @@ def build():
         aliases, mask | set(q.filter(pl.col("regime") == "C3")["aliases"].explode(empty_as_null=False))
     )
     del aliases
-    # Any identity shared with a non-fit public record vetoes the whole query.
     blocked_owner = set(
         q.select("owner_id", "aliases")
         .explode("aliases", empty_as_null=False)

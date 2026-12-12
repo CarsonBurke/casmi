@@ -137,8 +137,6 @@ def grade(rows, data):
     q = np.where(single, alt, anchors[np.arange(len(rows)), side])
     require(not (q[:, None] == refs).any(), "acquisition reused")
     score, copy = similarity(data, q, refs)
-    # Even an alternative observed for one side only must be separated
-    # from both original measurements. Drop the whole pair for two-sided arms.
     copy[~single] = np.repeat(copy[~single].reshape(-1, 2).any(1), 2)
     if len(paired):
         _, same = similarity(data, alt[~single][::2], alt[~single][1::2, None])

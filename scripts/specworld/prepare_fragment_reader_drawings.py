@@ -127,8 +127,6 @@ def previous_repairs(bank: Path, roster_root: Path, fold: int, packed_rows) -> R
         paths = manifest["outputs"]
         rows = pl.read_parquet(require_digest(check_unsealed(bank / PROPOSAL_REPAIRS), paths[PROPOSAL_REPAIRS]))
     elif fold == 0:
-        # The existing quarter bank sealed proposal positions before it had a
-        # separate repair bridge. Project its archived keys and exact drawings.
         large = np.diff(data.store.frag_off)[data.proposal_rows] > MAX_FRAGMENTS
         wanted = pl.DataFrame({"position": data.proposal_positions[large], "row": data.proposal_rows[large],
                                "metric_key": data.proposal_keys[large].astype("U14")})
@@ -308,7 +306,6 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
         dest = out / f"{name}.npy"
         np.save(dest, np.asarray(array, dtype=ARRAYS.get(name, np.int16)), allow_pickle=False)
         outputs[dest.name] = receipt.file_digest(dest)
-    # Release every exact proposal repair, reused or new, so a later fold copies it.
     exact = (candidates[:, 0] >= 3) | np.isin(np.arange(len(names)), repaired)
     exact &= np.diff(store.frag_off)[row_of_drawing] > MAX_FRAGMENTS
     bridge = pl.DataFrame({"smiles": names.filter(pl.Series(exact)), "row": row_of_drawing[exact].astype(np.int64)})
@@ -349,7 +346,6 @@ def open_drawings(directory: Path, *, fold: int | None = None) -> PreparedDrawin
     for name, dtype in ARRAYS.items():
         key = f"{name}.npy"
         file = require_digest(check_unsealed(directory / key), info["outputs"][key])
-        # Roster columns are a few MB and read per owner on every tile: hold them, not their maps.
         arrays[name] = np.load(file, allow_pickle=False)
         arrays[name].flags.writeable = False
         if arrays[name].dtype != np.dtype(dtype) or arrays[name].ndim != 1:

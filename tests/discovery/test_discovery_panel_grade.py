@@ -82,7 +82,6 @@ def test_reject_private_aliases_and_denominator_changes_even_before_commitment()
 
 
 def test_null_slates_misses_and_ties_through_25_charge_every_family():
-    # Empty, tie at 25-26, empty, unoffered answer, unsupported hit, empty.
     direct = np.r_[np.arange(26, 2, -1), 1.0, 1.000001, 0.0, 3.0, 2.0]
     treatment = direct.copy()
     treatment[[0, 24]] = treatment[[24, 0]]
@@ -128,7 +127,6 @@ def test_streamed_bootstrap_matches_literal_shared_stratified_draws():
     rr[:, :, 1] = base[:, None] + delta
     weighted = grade._intervals(rr, missing)
     rng = np.random.Generator(np.random.PCG64(0))
-    # Independent dense reference, pairing within owner before averaging.
     member = delta[~missing][rng.integers(3, size=(8192, 3))].mean(axis=1)
     absent = delta[missing][rng.integers(2, size=(8192, 2))].mean(axis=1)
     for w in (0.15, 0.39):
@@ -164,13 +162,12 @@ def test_signed_handoff_full_synthetic_design(tmp_path):
     groups = _groups(grade.OWNERS, grade.SCANS)
     custody = grade.Custody("a" * 64, panel_issue.grouping(groups))
     private = _private()
-    private.target[2] = "A" * 14  # loses half a point among members
-    private.target[grade.MEMBERS] = "B" * 14  # gains half a point among absences
+    private.target[2] = "A" * 14
+    private.target[grade.MEMBERS] = "B" * 14
     private = _take(private, slice(None, None, -1))
     sha = grade.target_digest(private, custody)
     pin = synthetic(path, n=grade.OWNERS, scans=grade.SCANS)
     issue = panel_issue.load(path, pin)
-    # A bad issue must fail before the judge touches even malformed targets.
     with pytest.raises(ValueError, match="issue commitment"):
         grade.grade(issue, None, custody=custody, issue_sha="0" * 64, target_sha=sha)
     with pytest.raises(ValueError, match="Independent issue"):
@@ -193,8 +190,6 @@ def test_signed_handoff_full_synthetic_design(tmp_path):
     encoded = json.dumps(report, allow_nan=False)
     assert private.owner[-1] not in encoded and private.target[-1] not in encoded
 
-    # Recommit a different legal bag order. Canonical family ordering must
-    # reproduce even the individual percentile endpoints bit for bit.
     other = tmp_path / "permuted"
     reverse = groups[::-1]
     pins = custody._replace(grouping=panel_issue.grouping(reverse))

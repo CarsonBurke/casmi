@@ -22,7 +22,7 @@ def _scaffolds(smiles: list[str]) -> list[str]:
     for s in smiles:
         mol = Chem.MolFromSmiles(s)
         scaf = MurckoScaffold.MurckoScaffoldSmiles(mol=mol) if mol is not None else ""
-        out.append(scaf or s)  # an acyclic molecule is its own scaffold
+        out.append(scaf or s)
     return out
 
 
@@ -30,7 +30,7 @@ def scaffold_split(smiles: list[str], r_share: float, workers: int) -> np.ndarra
     """True where a molecule is in R: its scaffold's hash falls in the lowest `r_share` of the hash range."""
     scafs = [x for part in _pool_map(_scaffolds, _batches(smiles, 4096), workers) for x in part]
     u = np.array([int.from_bytes(hashlib.blake2b(s.encode(), digest_size=8).digest(), "little") >> 11 for s in scafs],
-                 np.float64) / 2.0**53  # uniform on [0, 1), exact in float64
+                 np.float64) / 2.0**53
     return u < r_share
 
 

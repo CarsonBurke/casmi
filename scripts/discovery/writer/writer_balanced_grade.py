@@ -108,7 +108,6 @@ def grade(role, pin):
         "changed benchmark",
     )
     hits, match = target(db, x, sk, keys)
-    # Never inherit strata determined by the original writer's proposals.
     keep = {
         "all",
         "v13_C1C2",

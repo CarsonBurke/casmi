@@ -22,7 +22,6 @@ ACCEPT = 4.5
 EXCLUDE = 1.5
 RF = 4
 FOLDS = 4
-# kind = (product-negative, product-positive, loss-negative, loss-positive)
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +162,6 @@ def _depth(event, donor, forbidden, size):
     order = np.argsort(pair, kind="stable")
     ordered = pair[order]
     first = np.flatnonzero(np.r_[True, np.diff(ordered) != 0])
-    # A donor remains admissible when any contributing occurrence is admissible.
     excluded = np.bitwise_and.reduceat(forbidden[order], first)
     key = ordered[first] // width
     result = np.empty((size, FOLDS + 1), np.int32)
@@ -197,7 +195,6 @@ def support(event, owner, identity, family, fold, size):
     np.bitwise_or.at(other, group, encoded)
     if np.any(other[group] != encoded):
         raise ValueError("family crossed a held fold")
-    # Every same-formula occurrence shares the same exclusion signature.
     excluded = mask[formula[owner]]
     a = _depth(event, formula[owner], excluded, size)
     b = _depth(event, group[owner], excluded, size)

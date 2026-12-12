@@ -47,7 +47,6 @@ def candidates(tab, reads, vocab):
     t = tab.select("wrow", "smiles").join(
         proposed, on="wrow", how="left", maintain_order="left", validate="m:1"
     )
-    # The retained search representative wins on shared keys.
     text = t.select(pl.coalesce("smiles", "writer_text").alias("text"))["text"]
     require(not text.null_count(), "missing key spelling")
     distinct = text.unique(maintain_order=True)

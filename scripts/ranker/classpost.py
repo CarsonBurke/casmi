@@ -95,7 +95,6 @@ def main() -> None:
     rows = rows.with_columns(novel=pl.sum_horizontal(pl.col(c).fill_nan(0.0).fill_null(0.0) > 0
                                                      for c in CATALOGUES) == 0)
     q = pl.read_parquet(lab.LAB / "queries.parquet")
-    # in the query table's order; a query without shortlist rows has every aggregate missing (n_novel, n_cat 0)
     feats = q.select("qid").join(list_features(rows), on="qid", how="left", maintain_order="left").with_columns(
         pl.col("n_novel", "n_cat").fill_null(0))
     print(f"{(feats['n_novel'] + feats['n_cat'] == 0).sum()} of {q.height} queries have no shortlist rows")

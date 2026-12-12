@@ -38,7 +38,7 @@ import os
 import sys
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[2]  # the tree's src/, which holds casmi/
+SRC = Path(__file__).resolve().parents[2]
 ROOT = Path(os.environ.get("CASMI_NUMBA_CACHE") or Path.home() / ".cache/casmi/numba")
 
 
@@ -63,9 +63,9 @@ def _imports(path: Path) -> frozenset[Path]:
     `from casmi.x import y` names casmi/x/y.py too when y is a submodule."""
     try:
         tree = ast.parse(path.read_bytes(), str(path))
-    except SyntaxError:  # a module that cannot import: its bytes still key the closure, it reaches nothing
+    except SyntaxError:
         return frozenset()
-    package = path.relative_to(SRC).parts[:-1]  # the package a relative import starts from
+    package = path.relative_to(SRC).parts[:-1]
     names = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -81,7 +81,7 @@ def _imports(path: Path) -> frozenset[Path]:
     out = set()
     for n in names:
         parts = n.split(".")
-        for i in range(2, len(parts) + 1):  # a module's packages run their __init__ too
+        for i in range(2, len(parts) + 1):
             if (f := _module_file(".".join(parts[:i]))) is not None:
                 out.add(f)
     return frozenset(out)
@@ -128,7 +128,7 @@ def _locator():
                 Path(py_file).resolve().relative_to(SRC / "casmi")
             except ValueError:
                 return None
-            return super().from_function(py_func, py_file)  # None when ROOT is not writable: numba's own then
+            return super().from_function(py_func, py_file)
 
     return TreeLocator
 

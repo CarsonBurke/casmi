@@ -344,9 +344,9 @@ def _collect_eval_truth_keys(data_root: Path) -> set[str]:
 
 @njit(parallel=True, cache=True)
 def _tokenize_distill_chunk(
-    d_mz: np.ndarray,      # (M, 6, 64) float32
-    d_prob: np.ndarray,    # (M, 6, 64) float16/float32
-    d_mono: np.ndarray,    # (M,) float32
+    d_mz: np.ndarray,
+    d_prob: np.ndarray,
+    d_mono: np.ndarray,
     mh_aid: int,
     mmh_aid: int,
     max_peaks: int,
@@ -464,7 +464,6 @@ def build_distill_specembed_index(
     max_heavy: int = 96,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
-    # 1. Verify opaque H2 embargo mask SHA-256 AND `library_structures_sha256` BEFORE applying mask (ZERO sealed H2 access!)
     h2_mask_path = check_unsealed(DATA_ROOT / "data/splits/h2_embargo_mask_library_open_v2.npy")
     h2_meta_path = check_unsealed(DATA_ROOT / "data/splits/h2_embargo_mask_library_open_v2.json")
     lib_dir = check_unsealed(DATA_ROOT / "data/library_open_v2")
@@ -496,14 +495,12 @@ def build_distill_specembed_index(
                     h2_lib_embargo.add(str(tk)[:14])
     del lib_df, h2_dropped_df
 
-    # 2. Build full V4 + eval-truth + H2-lib embargo set
     v4_embargo = set(load_v4_embargo_keys(DATA_ROOT / "data"))
     v4_strict, _, _, _, _ = _build_strict_v4_blocked(DATA_ROOT)
     eval_keys = _collect_eval_truth_keys(DATA_ROOT)
     v4_all = v4_embargo | set(v4_strict) | eval_keys
     forbid_all = v4_all | h2_lib_embargo
 
-    # 3. Filter DistillStore rows strictly
     ds = DistillStore(check_unsealed(distill_dir), load_meta=True)
     assert int(ds.manifest["v4_blocked_overlap"]) == 0
     forbid_list = sorted(forbid_all)
@@ -534,7 +531,6 @@ def build_distill_specembed_index(
     mol_idxs = kept_df["mol_idx"].to_numpy().astype(np.int64)
     mono_arr = kept_df["mono"].to_numpy().astype(np.float32)
 
-    # Adduct IDs matching `library_open_v2/spectra_store` (exact training IDs of SpecEmbed-v3!)
     sp_store = SpectrumStore(lib_dir / "spectra_store")
     adducts = list(sp_store.adducts.names)
     mh_aid = min(adducts.index("[M+H]+"), MAX_ADDUCT_ID)
@@ -547,7 +543,6 @@ def build_distill_specembed_index(
         flush=True,
     )
 
-    # 4. Load frozen SpecEmbed-ANN v3 and encode all 6 channels per molecule in large chunks
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
     model, model_meta = load_specembed_checkpoint(ckpt_path, device)
@@ -571,7 +566,6 @@ def build_distill_specembed_index(
             d_mz, d_pr, d_mo, mh_aid, mmh_aid, max_peaks
         )
 
-        # Forward through SpecEmbed-v3 in scan sub-batches of 6144 (1024 mols x 6 ch)
         n_scans_c = m_sub * 6
         z_c = torch.empty((n_scans_c, d_emb), device=device, dtype=torch.float32)
         g_c = torch.empty((n_scans_c,), device=device, dtype=torch.float32)
@@ -626,7 +620,6 @@ def build_distill_specembed_index(
         else 0.0
     )
 
-    # 5. Save primary persistent cache + polarity arrays with single verified manifest SHA-256
     out_dir.mkdir(parents=True, exist_ok=True)
     emb_path = out_dir / "embeddings.npy"
     emb_pos_path = out_dir / "embeddings_pos.npy"

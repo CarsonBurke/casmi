@@ -53,7 +53,6 @@ def test_matched_shapes_and_independent_drift_guard(toy_world, monkeypatch):
         out = score(fwd, batch, matching, **kwargs)
         if not kwargs.get("likelihood_only"):
             shapes.append((id(batch), int(batch["spec_valid"].sum()), torch.is_grad_enabled()))
-            # Simulate a shape-sensitive kernel, then inject a genuine same-shape bug.
             if shapes[-1][1] != shapes[0][1] or (corrupt_grad and torch.is_grad_enabled()):
                 out["obs_h_post"] = out["obs_h_post"] + 0.5
         return out
@@ -103,7 +102,6 @@ def test_matched_jacobian_agrees_with_compact_paths_including_missed_truth(toy_w
     model, args = _case(toy_world, estimator=estimator)
     cfg = replace(model.joint_cfg, k_top_frac=0.0, k_grad=2)
 
-    # Construct a guaranteed miss without making the selector depend on truth.
     with torch.no_grad():
         probe = model(*args)
     selected = joint.select_k_grad_indices(
@@ -149,8 +147,6 @@ def test_compact_matched_replay_equals_dense_mask_with_missed_and_missing_truths
     model.joint_cfg = replace(model.joint_cfg, k_grad=2, max_scans_per_bag=1)
     x, y = toy_world["bags"][:2]
     bags = [joint.take_bag_candidates(x, np.arange(4)), replace(joint.take_bag_candidates(y, np.arange(1)), target=-1)]
-    # The first candidate is the missed truth. The final candidate in that
-    # bag contributes values but has neither supervised nor ranking gradient.
     weights = torch.tensor([[0., 3., 1., 0.], [1., 0., 0., 0.]])
     scatter = model._scatter_subset_to_grid
     widths = []

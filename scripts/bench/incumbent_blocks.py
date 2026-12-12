@@ -164,7 +164,6 @@ def packed_reader(root: Path, tower_shape):
             observed = path.stat()
             if observed.st_size != record["bytes"] or observed.st_mtime_ns != record["mtime_ns"]:
                 raise ValueError(f"inverse block {i} changed after signing")
-            # The first pack predates count normalization, so allow its NumPy int64 scalar.
             with torch.serialization.safe_globals([np._core.multiarray.scalar, np.dtype, np.dtypes.Int64DType]):
                 return torch.load(path, weights_only=True, mmap=True)
 

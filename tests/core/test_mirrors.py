@@ -12,16 +12,16 @@ def csr(spectra):
 
 
 SPECTRA = [
-    ([100.0, 150.0, 180.0, 200.0], [1, 2, 2, 3]),  # 0
-    ([100.0004, 150.0009, 180.0, 200.0002], [10, 20, 20, 30]),  # 1: copy of 0, intensities rescaled
-    ([100.0, 150.0, 180.0, 200.0], [3, 0.1, 0.1, 0.1]),  # 2: same m/z as 0, other intensities: not a copy
-    ([100.0, 150.003, 180.0, 200.0], [1, 2, 2, 3]),  # 3: one m/z off by 3 mDa: a candidate at TOL_BUILD, not a copy
-    ([100.0, 150.0], [1, 2]),  # 4: fewer peaks
-    ([100.0008, 150.0017, 180.0, 200.0009], [1, 2, 2, 3]),  # 5: copy of 1 (within 1e-3 of it), not of 0 (1.7 mDa)
-    ([300.0, 400.0, 450.0, 500.0], [1, 1, 1, 1]),  # 6
-    ([100.0, 150.0, 180.0, 200.0], [1, 2, 2, 3]),  # 7: peaks of 0, other polarity
-    ([100.0, 150.0, 180.0, 200.0], [1, 2, 2, 3]),  # 8: peaks of 0, precursor 40 Da away (an MSn spectrum)
-    ([100.0, 150.0], [1, 2]),  # 9: equals 4, below N_MIN peaks
+    ([100.0, 150.0, 180.0, 200.0], [1, 2, 2, 3]),
+    ([100.0004, 150.0009, 180.0, 200.0002], [10, 20, 20, 30]),
+    ([100.0, 150.0, 180.0, 200.0], [3, 0.1, 0.1, 0.1]),
+    ([100.0, 150.003, 180.0, 200.0], [1, 2, 2, 3]),
+    ([100.0, 150.0], [1, 2]),
+    ([100.0008, 150.0017, 180.0, 200.0009], [1, 2, 2, 3]),
+    ([300.0, 400.0, 450.0, 500.0], [1, 1, 1, 1]),
+    ([100.0, 150.0, 180.0, 200.0], [1, 2, 2, 3]),
+    ([100.0, 150.0, 180.0, 200.0], [1, 2, 2, 3]),
+    ([100.0, 150.0], [1, 2]),
 ]
 PRECURSOR = np.array([250.0, 250.4, 250.0, 250.0, 180.0, 250.0, 520.0, 250.0, 290.0, 180.0])
 MODE = np.array(["positive"] * 7 + ["negative", "positive", "positive"])
@@ -31,7 +31,6 @@ def test_candidate_pairs_exact_and_filtered():
     mz, it, off = csr(SPECTRA)
     p = candidate_pairs(mz, it, off)
     found = {(int(a), int(b)) for a, b in zip(p["a"], p["b"], strict=True)}
-    # every equal-count pair within 5 mDa everywhere, and nothing else
     close = [0, 1, 2, 3, 5, 7, 8]
     assert found == {(a, b) for a in close for b in close if a < b} | {(4, 9)}
     p = annotate(p, off, PRECURSOR, MODE)
@@ -90,5 +89,5 @@ def test_copies_of_store_rows_under_the_rule():
     assert copies_of(store, np.array([0])).tolist() == [1]
     assert copies_of(store, np.array([1])).tolist() == [0, 5]
     assert copies_of(store, np.array([0, 1])).tolist() == [5]
-    assert copies_of(store, np.array([4])).tolist() == []  # 9 has its peaks, but fewer than N_MIN
+    assert copies_of(store, np.array([4])).tolist() == []
     assert copies_of(store, np.array([4]), n_min=1).tolist() == [9]

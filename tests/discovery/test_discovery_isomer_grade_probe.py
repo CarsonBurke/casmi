@@ -26,7 +26,6 @@ def test_same_bits_cancel_only_in_unnormalized_coordinates():
 
 
 def test_uniform_intervention_holds_direction_fixed():
-    # Two 1-bit channels and two scalar residual heads.
     y = torch.tensor([[[1.0, 6.0, 8.0, 4.0], [0.0, 9.0, 4.0, 1.0]]])
     w = torch.tensor([[0.25, 0.75]])
     h = torch.tensor([[0.8, 0.2]])

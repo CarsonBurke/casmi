@@ -28,7 +28,7 @@ from casmi.v35.bridge import _VALENCE, Bridge, _choices, _drawing, _key, bridge
 class Cut(NamedTuple):
     question: Bridge
     answer: int
-    copies: int  # number of original bonds describing exactly this event
+    copies: int
 
 
 def _single_bridges(n, edges):
@@ -99,10 +99,10 @@ class Batch:
 
     size: int
     cuts: tuple[Cut, ...]
-    owner: Tensor  # cut -> query
-    group: Tensor  # action -> cut
-    correct: Tensor  # action indices producing the answer
-    aliases: Tensor  # equivalent actions within this cut
+    owner: Tensor
+    group: Tensor
+    correct: Tensor
+    aliases: Tensor
 
 
 def pack(products) -> Batch:
@@ -150,8 +150,6 @@ def _segments(x, ids, size):
     base = top.masked_fill(torch.isneginf(top), 0)
     shifted = x - base[ids]
     sums = x.new_zeros(size).scatter_add_(0, ids, shifted.exp())
-    # Every singleton has sum exactly 1. Clamping there would suppress
-    # the derivative through its only score on this torch version.
     empty = sums == 0
     norm = sums.masked_fill(empty, 1).log()
     log_mass = (base + norm).masked_fill(empty, -torch.inf)
@@ -191,9 +189,9 @@ def open_logp(batch: Batch, pair_logp: Tensor, action_logits: Tensor, *, balance
 @dataclass(frozen=True)
 class Menu:
     batch: Batch
-    owner: Tensor  # offered pair -> query
-    offers: Tensor  # correct pair indices on the offered axis
-    supported: Tensor  # structural availability, independent of logit scale
+    owner: Tensor
+    offers: Tensor
+    supported: Tensor
 
 
 def bind(batch: Batch, menus) -> Menu:

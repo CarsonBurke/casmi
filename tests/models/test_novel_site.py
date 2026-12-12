@@ -7,8 +7,6 @@ from casmi.inverse.novel_site import marginal
 
 
 def fixture():
-    # Three operators on one owner. Two produce the same first product.
-    # The second has one operator. Slots 2 and 6 aren't in this parent roster.
     args = [
         np.array([0, 3, 4]),
         np.array([0, 2, 3, 5, 6]),

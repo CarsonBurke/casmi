@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from zlib import crc32
 
-os.environ.setdefault("POLARS_MAX_THREADS", "6")  # before polars: `casmi.rank.PARAMS` takes its thread count
+os.environ.setdefault("POLARS_MAX_THREADS", "6")
 
 import numpy as np  # noqa: E402
 import polars as pl  # noqa: E402
@@ -68,34 +68,20 @@ from casmi.queries import read_queries  # noqa: E402
 
 DATA = M / "data"
 S2 = DATA / "tmp/anatomy_20261120/s2"
-# Omni's all-formula read: W1's truth-formula table and its complement (`casmi.omni.evaluate build --complement`).
-# Later tables take precedence: w1-fix re-reads the rows of both that were read through spectra other than their
-# query's current set (376 queries; among them the 49 whose truth-formula rows W1 read through an older filter).
 OMNI_TABLES = (DATA / "e2s/omni/w1", DATA / "e2s/omni/w1-rest", DATA / "e2s/omni/w1-fix")
 REREAD = DATA / "tmp/dc2_20261120/read/served_reread/eval.parquet"
 CONFIRMATION = DATA / "splits/panel_enveda_ext_frozen.parquet"
-# Every shortlist row's analog features with its own structure withheld (`casmi.analogs.analog_features(withhold_own=True)`
-# over W1's analog search, data/eval_v2/analogs_k.parquet), row-aligned with the shortlist: anb_* and ana_self.
 NEIGHBOUR_ANALOGS = DATA / "tmp/omnifull_20261120/anb.parquet"
-# The same with the row's own structure withheld by its metric key, as `analog_features` now does (17e8d11), not its
-# standard ik14: a reference spelt as another tautomer of the row no longer reads as an analogue (anb_mk.py there).
 NEIGHBOUR_ANALOGS_MK = DATA / "tmp/omnifull_20261120/anb_mk.parquet"
-# librival's continuous library likelihood ratio per (qid, metric key) of the bench rows (lib_lr; null where no
-# supported reference condition reads the key): bench_lr scores, and bench_lr_fit, the same with every LR read through
-# a reference the held panels' guard holds taken out, trains (librival's fit_guard.json, main:scripts/librival/refit.py).
 LIB_LR = DATA / "tmp/librival_20261121/continuous/evidence"
-LIBMATCH_CALIB = DATA / "libmatch/calib/v1"  # libmatch's per-candidate reference conditions (`casmi.libmatch.calib`)
+LIBMATCH_CALIB = DATA / "libmatch/calib/v1"
 OUT = DATA / "tmp/omnifull_20261120/readout"
 FOLDS = 5
-STAGE2_POOLS = {"np": 1.0, "pub": 1.0}  # W1's stage 2 trains on np and pub, and scores e180 (data/tmp/v10_g/fit.sh)
+STAGE2_POOLS = {"np": 1.0, "pub": 1.0}
 OMNI_CHANNELS = {"score": "omni_total", "ll": "omni_ll", "r_cell": "omni_r_cell", "r_list": "omni_r_list",
                  "prior": "omni_prior", "spec_max": "omni_spec_max", "spec_mean": "omni_spec_mean",
                  "spec_min": "omni_spec_min", "n_spec": "spec_n"}
-# The formula's fit and the list's shape; the formula's literature, NP and library counts are prior (PRIOR).
 FORM = {"ppm", "abs_ppm", "query_mass", "n_cands", "n_formulas", "formula_isomers", "formula_share"}
-
-
-# ---------------------------------------------------------------------------------------------------- the table
 
 
 def bench() -> Bench:
@@ -146,7 +132,7 @@ def lm_columns(lists: str, list_qid: pl.DataFrame, fit_on: tuple[str, ...]) -> p
     from casmi.libmatch import calib
     from casmi.libmatch.lists import OUT as LISTS, Lists, structures
 
-    cache = OUT / "libmatch"  # conditions computed here when libmatch's own calib directory lacks them
+    cache = OUT / "libmatch"
     cache.mkdir(parents=True, exist_ok=True)
     for name in (*fit_on, lists):
         if not (cache / f"{name}_cond.parquet").exists() and (LIBMATCH_CALIB / f"{name}_cond.parquet").exists():
@@ -253,9 +239,6 @@ def network_of(arm: "Arm", omni: str) -> str | None:
     return omni if {"OMNI", "OMNIP"} & set(arm.keep) else None
 
 
-# ---------------------------------------------------------------------------------------------------- the folds
-
-
 def fold_map(b: Bench) -> pl.DataFrame:
     """(qid, fold): the truth formula's crc32 mod `FOLDS` (a query without one by its qid)."""
     f = b.queries.select("qid", "truth_formula")
@@ -297,9 +280,6 @@ def held_rows(b: Bench, cands: pl.DataFrame) -> np.ndarray:
     return by_key | np.isin(cands["ik14"].to_numpy().astype("S14"), keys)
 
 
-# ---------------------------------------------------------------------------------------------------- the arms
-
-
 def families(names: list[str]) -> dict[str, list[str]]:
     """Each feature's family: INV (the inverse model's scores), GUID (stage-1-guided generation's features: whether a
     candidate is a guided product, its edit, its seed's similarity to the query's top stage-1 candidates and the seed's
@@ -335,13 +315,10 @@ def families(names: list[str]) -> dict[str, list[str]]:
     return out
 
 
-LIBRARY = ("LIB", "ANA")  # stage 2's library evidence: the candidate's own references and its analogues'
+LIBRARY = ("LIB", "ANA")
 STAGE2 = ("INV", "GUID", "FWD", "FWDR", "PRIOR", *LIBRARY, "FORM")
-# Read from the query's spectra with no per-structure offset: omni's evidence, c2's PMI, the formula's fit.
 EVIDENCE = ("OMNI", "PMI", "FORM")
 OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", *LIBRARY, "FORM")
-# The strict split (`rank.SPECTRAL`): every family read from the query's spectra on one side, none on the other. EVIDENCE
-# above leaves LIB (spectral) and C2Q (PMI + prior) on E+P's prior side; the S arms keep them apart.
 SPECTRAL_FAMILIES = ("OMNI", "PMI", *LIBRARY, "ANB", "ANS", "LR", "LM", "FORM", "INV", "GUID", "FWD", "FWDR")
 
 
@@ -365,37 +342,26 @@ class Arm:
 
 
 E180 = {"np": 1.0, "pub": 1.0, "e180": 1.0}
-# The hidden test's class shares as the board budget estimates them (C1 .22, C2 .55, absent .19 read as C3),
-# renormalised; CLASS_MIX, the recipe's training weights, puts twice this share on C3.
 HIDDEN_MIX = {c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()}
-# Stage 2 with libmatch's reader in place of LIB, and omni's evidence
 S2O_LM = tuple(f for f in STAGE2 if f != "LIB") + ("LM", "OMNI")
 ARMS = {
-    "S2": Arm(STAGE2),  # stage 2's 141 inputs, refit on the formula folds: the matched reference
-    "A1": Arm(OMNI_CORE),  # omni + c2 split + explicit prior + library + formula; no inverse, no forward model
-    "A2": Arm(("OMNI", "OMNIP", "PRIOR", *LIBRARY, "FORM")),  # no c2: the held panels' clean arm
+    "S2": Arm(STAGE2),
+    "A1": Arm(OMNI_CORE),
+    "A2": Arm(("OMNI", "OMNIP", "PRIOR", *LIBRARY, "FORM")),
     "A3": Arm(OMNI_CORE + ("INV", "GUID")),
-    "A4": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q")),  # does omni add to the full stack
-    "A5": Arm(("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "FORM")),  # no explicit prior, no library
-    "A6": Arm(OMNI_CORE, "additive"),  # A1 with no cross-family interaction
+    "A4": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q")),
+    "A5": Arm(("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "FORM")),
+    "A6": Arm(OMNI_CORE, "additive"),
     "A1x": Arm(OMNI_CORE, objective="rank_xendcg"),
     "S2e": Arm(STAGE2, pools=E180),
     "A1e": Arm(OMNI_CORE, pools=E180),
     "A2e": Arm(("OMNI", "OMNIP", "PRIOR", *LIBRARY, "FORM"), pools=E180),
-    # Prior and evidence apart (common.md, approach-level critiques): an evidence-only arm with no per-structure
-    # prior, and evidence plus prior with no tree reading both (`EVIDENCE` against the rest).
     "E": Arm(("OMNI", "PMI", "FORM")),
     "E+P": Arm(OMNI_CORE, "evidence|prior"),
-    "A1-c2p": Arm(("OMNI", "OMNIP", "PMI", "C2Q", "PRIOR", *LIBRARY, "FORM")),  # without c2's structure prior
-    # The clean arm A2 taken apart, for the panels where c2 is leaky: omni alone in the readout, the prior alone
+    "A1-c2p": Arm(("OMNI", "OMNIP", "PMI", "C2Q", "PRIOR", *LIBRARY, "FORM")),
     "O": Arm(("OMNI", "FORM")),
     "Oe": Arm(("OMNI", "FORM"), pools=E180),
     "P": Arm(("PRIOR", *LIBRARY, "FORM")),
-    # The same learner on each forward model's outputs alone (forensics' omni-vs-fwd_readout read, recipe-matched):
-    # omni (O), fwd-v2's raw likelihood (F), and with its own learned readout (Fr)
-    # The architecture test on the strict split: spectral evidence alone (Es), the explicit prior alone (Ps; Psc with
-    # c2's structure prior), both as two terms no tree combines (Es+Ps), and both free (Es*Ps); Os+Ps without c2, for
-    # the panels (its free form is A2, OMNIP being constant)
     "Es": Arm(("OMNI", "PMI", *LIBRARY, "FORM")),
     "Ps": Arm(("PRIOR",)),
     "Psc": Arm(("PRIOR", "C2P")),
@@ -405,57 +371,36 @@ ARMS = {
     "Os": Arm(("OMNI", *LIBRARY, "FORM")),
     "Ose": Arm(("OMNI", *LIBRARY, "FORM"), pools=E180),
     "Os+Pse": Arm(("OMNI", *LIBRARY, "FORM", "PRIOR"), "split", pools=E180),
-    # Membership-balanced training (dataidea #1): the truth's (COCONUT/LOTUS, popularity) cell weighted to its
-    # same-formula rivals' distribution, so "catalogued or popular, so right" is not learnable from the weights
     "S2b": Arm(STAGE2, balance=True),
     "Eb": Arm(("OMNI", "PMI", "FORM"), balance=True),
     "A2b": Arm(("OMNI", "OMNIP", "PRIOR", *LIBRARY, "FORM"), balance=True),
     "F": Arm(("FWD", "FORM")),
     "Fr": Arm(("FWD", "FWDR", "FORM")),
     "Pe": Arm(("PRIOR", *LIBRARY, "FORM"), pools=E180),
-    # The ship candidates (ship track component 2): stage 2's recipe plus omni's channels, c2 entering only by the
-    # late +2q fusion as served; and with libmatch's reader LLR in place of stage 2's lib_* features (S2-lm without
-    # omni, the reader's own share)
     "S2o": Arm(STAGE2 + ("OMNI",)),
     "S2o-lm": Arm(S2O_LM),
     "S2-lm": Arm(tuple(f for f in STAGE2 if f != "LIB") + ("LM",)),
-    "A2-lm": Arm(("OMNI", "PRIOR", "ANA", "LM", "FORM")),  # the clean arm with the same replacement, for the panel
-    # The leakage bound (ABLATIONS, omni-full, "how much of NP C2's .89 to believe"): S2o-lm's families added in
-    # groups, N4 being S2o-lm itself
+    "A2-lm": Arm(("OMNI", "PRIOR", "ANA", "LM", "FORM")),
     "N1": Arm(("INV", "GUID", "FORM")),
     "N2": Arm(("INV", "GUID", "FWD", "FWDR", "OMNI", "FORM")),
     "N3": Arm(("INV", "GUID", "FWD", "FWDR", "OMNI", "ANA", "LM", "FORM")),
-    # N1 and N2 without guided generation's features (ABLATIONS, omni-full, "what fwd/omni add on NP, and N1 against
-    # the clean inverse"): the inverse read alone, and what fwd/omni add to it
     "N1-g": Arm(("INV", "FORM")),
     "N2-g": Arm(("INV", "FWD", "FWDR", "OMNI", "FORM")),
-    # How much of GUID is the prior (same entry, red-team addendum): the inverse with the explicit prior, with and
-    # without guided generation's features; GUID's increment over PRIOR is the part of stage 1's judgment that is not prior
     "N1-gp": Arm(("INV", "PRIOR", "FORM")),
     "N1-p": Arm(("INV", "GUID", "PRIOR", "FORM")),
-    # The C2-aware analogue read (ABLATIONS, omni-full): S2o-lm with every candidate's analogue evidence read with its
-    # own structure withheld (ANB), so a measured rival no longer self-matches; its own references stay with LM. nbs
-    # gives the self-match excess back as a feature of its own. As C1 evidence only, it enters by `prior_fusion` with
-    # col:ana_self_r (the excess times the regime gate's P(in library | query)): one weight, not a learnable flag
     "S2o-nb": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM)),
     "S2o-nbs": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM) + ("ANS",)),
-    "S2o-nbL": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",))),  # S2o's twin: what kaggle can ship
-    # Its refit with the own structure withheld by metric key (`NEIGHBOUR_ANALOGS_MK`), and with librival's LR beside
-    # LIB on top (ABLATIONS, omni-full, "S2o-nbL refit: metric-key self-match fix and the LR feature").
+    "S2o-nbL": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",))),
     "S2o-nbL-mk": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",)), neighbour=NEIGHBOUR_ANALOGS_MK),
     "S2o-nbL-mk-lr": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI", "LR")),
                          neighbour=NEIGHBOUR_ANALOGS_MK),
-    # c2's q inside the ranker instead of + 2q (ABLATIONS, omni-full, "S2o-nbL + C2Q"): the ranker can condition c2_q
-    # on library rows (in_library, LIB, ANB), which + 2q cannot; h: under the hidden class mix, with its own baseline
     "S2o-nbLq": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI", "C2Q"))),
     "S2o-nbLh": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",)), class_mix=HIDDEN_MIX),
     "S2o-nbLqh": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI", "C2Q")), class_mix=HIDDEN_MIX),
-    # The decision layer at the target's class weights (HIDDEN_MIX) instead of the recipe's (CLASS_MIX)
     "A4h": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q"), class_mix=HIDDEN_MIX),
     "S2oh": Arm(STAGE2 + ("OMNI",), class_mix=HIDDEN_MIX),
     "A1h": Arm(OMNI_CORE, class_mix=HIDDEN_MIX),
     "S2h": Arm(STAGE2, class_mix=HIDDEN_MIX),
-    # A1 with one family pair kept apart
     "A1-omni*prior": Arm(OMNI_CORE, ("OMNI", "PRIOR")),
     "A1-pmi*prior": Arm(OMNI_CORE, ("PMI", "PRIOR")),
     "A1-omni*pmi": Arm(OMNI_CORE, ("OMNI", "PMI")),
@@ -686,7 +631,7 @@ def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = 
     seg = np.repeat(np.arange(len(starts)), np.diff(np.r_[starts, len(qid)]))
     has_truth = np.bincount(seg, truth, len(starts)) > 0
     x = np.stack([se, p], 1)
-    x = (x - x.mean(0)) / x.std(0)  # weights on a common scale; RR is invariant to it
+    x = (x - x.mean(0)) / x.std(0)
 
     def ce(w: np.ndarray, m: np.ndarray) -> tuple[float, np.ndarray]:
         """Mean listwise CE over the segments in `m` and its gradient in w."""
@@ -711,16 +656,12 @@ def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = 
         out[rows] = x[rows] @ r.x
     dest = OUT / (net or "base") / "fused"
     dest.mkdir(parents=True, exist_ok=True)
-    # "~", not "+": E+P is an arm
     name = f"{evidence}~{col if kind else prior}" + ("" if pools == ("np", "pub") else "@" + "-".join(pools))
     np.save(dest / f"{name}.npy", out)
     (dest / f"{name}.json").write_text(json.dumps({"evidence": evidence, "prior": prior, "pools": pools,
                                                    "weights (a, lam) per fold, standardised": weights}) + "\n")
     print(name, np.round(weights, 3).tolist(), flush=True)
     return dest / f"{name}.npy"
-
-
-# ---------------------------------------------------------------------------------------------------- the reads
 
 
 def to_bench(b: Bench, s: np.ndarray, listed: np.ndarray, idx: np.ndarray) -> np.ndarray:
@@ -758,7 +699,7 @@ def read(omni: str, draws: int = 2000) -> dict:
         if not {"PMI", "C2P", "C2Q"} & set(ARMS[p.stem].keep):
             scores[f"{p.stem}+2q"] = fuse_q(b, s)
     for p in [*sorted((OUT / "base" / "fused").glob("*.npy")), *sorted((OUT / omni / "fused").glob("*.npy"))]:
-        scores[p.stem] = to_bench(b, np.load(p), listed, idx)  # `prior_fusion`'s evidence + one prior term
+        scores[p.stem] = to_bench(b, np.load(p), listed, idx)
     refs = [r for r in ("stage2_q", "S2+2q") if r in scores]
     result: dict = {"omni": omni, "rosters": {}}
     for roster in ("all", "predicted"):
@@ -909,7 +850,7 @@ def main() -> None:
     ap.add_argument("--release", action="store_true", help="fit, ship: the release fit on all allowed data (6c77cb7)")
     ap.add_argument("--pools", default="np,pub", help="fuse: the pools whose queries fit the prior's weight")
     args = ap.parse_args()
-    if args.stage == "ship":  # arms: ARM MODEL_DIR
+    if args.stage == "ship":
         ship(args.omni, args.arms[0], Path(args.arms[1]), args.release)
     elif args.stage == "panel":
         panel(args.omni, args.arms, args.table, args.work, args.panel)
@@ -918,7 +859,7 @@ def main() -> None:
     elif args.stage == "terms":
         for name in args.arms:
             terms(args.omni, name)
-    elif args.stage == "fuse":  # arms: EVIDENCE PRIOR [PRIOR ...]
+    elif args.stage == "fuse":
         for prior in args.arms[1:]:
             prior_fusion(args.omni, args.arms[0], prior, tuple(args.pools.split(",")))
     elif args.stage == "fit":

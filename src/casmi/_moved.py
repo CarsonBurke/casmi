@@ -26,7 +26,6 @@ import json
 import sys
 from pathlib import Path
 
-# Former name -> current name, for each module or package moved as a whole. Written by `casmi.lab.layout move`.
 MOVED: dict[str, str] = {
     "casmi.absent": "casmi.models.absent",
     "casmi.aligned": "casmi.models.aligned",
@@ -170,8 +169,6 @@ class Alias(importlib.abc.MetaPathFinder, importlib.abc.InspectLoader):
     def find_spec(self, fullname, path=None, target_=None):
         if (new := target(fullname)) is None:
             return None
-        # Only for a former name whose current module exists; anything else is left to the other finders (a tree
-        # not yet moved finds the file under its former name) and fails as an import of it would.
         try:
             found = importlib.util.find_spec(new)
         except ModuleNotFoundError:
@@ -186,22 +183,16 @@ class Alias(importlib.abc.MetaPathFinder, importlib.abc.InspectLoader):
         return spec
 
     def __init__(self):
-        self._own = {}  # former name -> the current module's own spec, while module_from_spec replaces it
+        self._own = {}
 
     def create_module(self, spec):
-        # The current module, not a new one: module_from_spec keeps its name and file (it only fills attributes that
-        # are missing) but sets its __spec__ to this one, which exec_module puts back; the import system then lists
-        # the module under the former name too.
         module = importlib.import_module(target(spec.name))
         self._own[spec.name] = module.__spec__
         return module
 
     def exec_module(self, module):
-        # Already executed under its current name. Its own spec again: `find_spec`, `reload`, `runpy` and a spawned
-        # process's main module read a module's spec, which must name its current module and loader.
         module.__spec__ = self._own.pop(module.__spec__.name)
 
-    # `python -m <former name>`: runpy runs the code of the current file as __main__.
     def get_code(self, fullname):
         new = target(fullname)
         spec = importlib.util.find_spec(new)
@@ -259,7 +250,7 @@ def recorded(path: Path | str, digest: str) -> tuple[str, str]:
     try:
         rel = Path(path).resolve().relative_to(root).as_posix()
     except ValueError:
-        return str(path), digest  # not a file of this tree
+        return str(path), digest
     entry = _LEDGER.get(rel)
     former = (former_paths(rel) or [rel])[0]
     return former, entry["base_sha256"] if entry is not None and entry["sha256"] == digest else digest

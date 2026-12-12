@@ -83,7 +83,6 @@ def stages():
         "b4": audit(np.zeros(N, bool)),
         "without_role_or_pretraining_union": audit(groups.touches(labels, deny)),
     }
-    # The intermediate counts have no authority. Neither partial Boolean leaves the issuer.
     deny[pre] = True
     out["before_nonfit_union"] = audit(groups.touches(labels, deny))
     final = groups.touches(labels, deny | prev)

@@ -123,8 +123,6 @@ def measure(role):
     shift = hydrogen.assess(virtual, second)
     base, strongest, bits = control.kernel.assess(virtual, second)
     del virtual, second, strongest
-    # Same power normalization as control.kernel.normalize, omitting rare
-    # since its counts depend on the competing source.
     fragment = (observations[:, :, 0] > 0) & (observations[:, :, 1] > hydrogen.ref.FRAG_MARGIN)
     powers = np.where(fragment, observations[:, :, 3], 0)
     norm = np.sqrt(np.maximum(powers, 0)).sum(1, dtype=np.float64)

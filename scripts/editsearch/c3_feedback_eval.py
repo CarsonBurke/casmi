@@ -66,8 +66,6 @@ def _panels(inputs: Path, pools: tuple[str, ...]) -> tuple[pl.DataFrame, Path, d
     queries_path = _verified_output(root, metadata, "queries.parquet")
     queries = _label_free(queries_path, [*BAG, "pool", "formula", "stratum"])
     queries = queries.filter((pl.col("panel") == "clean_z") & pl.col("pool").is_in(pools)).sort(BAG)
-    # The clean-z roster has no strata. Treat a wholly unstratified pool as one
-    # bootstrap group while still rejecting a partially annotated stratum column.
     queries = queries.with_columns(pl.when(pl.col("stratum").is_null().all().over("pool")).then(0)
                                    .otherwise(pl.col("stratum")).alias("stratum"))
     if (dict(queries.group_by("pool").len().iter_rows()) != {pool: SIZES[pool] for pool in pools}
@@ -324,7 +322,6 @@ def evaluate(inputs: Path, staged: Path, out: Path, z_other: bool, bootstrap: in
     files = {name: _signed(staged / name, ready["outputs"][name]) for name in (
         "members.parquet", "draw_counts.parquet", "conditions.parquet")}
 
-    # All candidate membership, score normalization and resource checks precede opening labels.
     truth_path = _verified_output(inputs.resolve(), panels, "truths.parquet")
     truth = (pl.read_parquet(truth_path).select(*BAG, "pool", "formula", truth_key="mkey")
              .filter(pl.col("pool").is_in(pools)).sort(BAG))

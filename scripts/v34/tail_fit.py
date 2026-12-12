@@ -42,7 +42,6 @@ def rr_cost(z, start, target):
             grad[y] = -grad[other]
             continue
 
-        # Row i is remaining reward after processing i rivals. Rank 26 stays zero.
         for r in range(25):
             value[0, r] = 1 / (r + 1)
         for i in range(n):
@@ -56,8 +55,6 @@ def rr_cost(z, start, target):
                     value[i + 1, r] = p * value[i, r] + (1 - p) * value[i, r + 1]
             cost += weight * (1 - value[n, 0])
 
-            # Reverse each insertion. A rival increases cost in proportion
-            # to the expected adjacent-rank drop with that rival deleted.
             adj[:] = 0
             adj[0] = weight
             for i in range(n - 1, -1, -1):

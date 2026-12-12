@@ -91,10 +91,10 @@ def _synthetic_inputs(cfg: SpecWorldConfig, b: int = 2, k: int = 6, a: int = 8, 
     )
 
     frag_counts = torch.zeros((b, k, f, N_ELEMENTS), dtype=torch.int16)
-    frag_counts[..., 0] = 6  # C
-    frag_counts[..., 1] = 10  # H
+    frag_counts[..., 0] = 6
+    frag_counts[..., 1] = 10
     scan_delta = torch.zeros((b, 1, N_ELEMENTS), dtype=torch.int16)
-    scan_delta[..., 1] = 1  # +H
+    scan_delta[..., 1] = 1
     scan_charge = torch.ones((b, 1), dtype=torch.long)
     chem = PhysicsChemistry(frag_counts, peak_scan_id, scan_charge, scan_pmz, scan_delta)
     return mol, spec, chem
@@ -110,7 +110,7 @@ def test_specworld_e2e_forward_and_contracts() -> None:
     out.mol_state.validate(cfg)
     b, k, a = out.mol_state.atom_mask.shape
     p = out.spec_state.peak_valid.shape[1]
-    assert k == 6  # retrieved down to db_budget=6
+    assert k == 6
     out.physics.validate(b, k, p, a)
     out.judge.validate(b, k, min(k, cfg.top_k_diff))
     assert model.fidelity_head is None
@@ -142,7 +142,6 @@ def test_specworld_joint_loss_gradients_and_source_isolation(with_wrong_spectrum
     assert torch.isfinite(losses["loss"])
     losses["loss"].backward()
 
-    # Every core trunk/physics/judge/confidence branch must receive finite gradients
     for name, mod in (
         ("mol_trunk", model.mol_trunk),
         ("spec_trunk", model.spec_trunk),
@@ -152,7 +151,6 @@ def test_specworld_joint_loss_gradients_and_source_isolation(with_wrong_spectrum
         assert mod is not None
         grads = [p.grad for p in mod.parameters() if p.requires_grad and p.grad is not None]
         assert grads and all(torch.isfinite(g).all() for g in grads), f"missing/non-finite grad in {name}"
-    # Strictly separated 3-param source prior MUST NOT receive gradients during spectrum training!
     assert model.judge.source.weight.grad is None
 
 
@@ -220,19 +218,14 @@ def test_analog_index_leave_self_out_and_h2_seal() -> None:
         "sim": [0.99, 0.85, 0.62, 0.80, 0.92],
     })
     idx = AnalogIndex(donors, None, id_col="bag_id", max_analogs=4)  # type: ignore[arg-type]
-    # Leave-self-out excludes SELFKEYAAAAAAA
     hits = idx.select(1, exclude_key="SELFKEYAAAAAAA")
     assert [r for r, _ in hits] == [20, 30]
-    # Multi-scan merge deduplicates lib_row=20 (keeping max sim 0.85) and ranks 40 > 20 > 30
     multi = idx.select_any([1, 2], exclude_key="SELFKEYAAAAAAA")
     assert [r for r, _ in multi] == [40, 20, 30]
     assert multi[1][1] == pytest.approx(0.85)
-    # Radius dropout at max_sim=0.80 drops 0.85 and keeps 0.62
     hits_r = idx.select(1, exclude_key="SELFKEYAAAAAAA", max_sim=0.80)
     assert [r for r, _ in hits_r] == [30]
-    # Drop all returns empty
     assert idx.select(1, drop_all=True) == []
-    # Sealed H2 path is strictly rejected
     with pytest.raises(ValueError, match="sealed H2"):
         check_unsealed(Path("data/splits/h2_frozen_20261127/queries.parquet"))
 
@@ -286,7 +279,6 @@ def test_score_bag_chunked_bit_exact_and_swap_anti_prior() -> None:
     torch.testing.assert_close(j_ch.p_absent, j_ref.p_absent, atol=1e-5, rtol=1e-5)
     assert ret_ch.shape == (2, 6)
 
-    # Verify SwapGuard uniform-KL penalty in complex_judge_loss directly penalizes non-uniform wrong-spec logits
     from casmi.specworld.judge import complex_judge_loss
 
     model.train()
@@ -322,7 +314,6 @@ def test_default_specworld_param_budget() -> None:
     cfg = SpecWorldConfig()
     model = SpecWorld(cfg)
     n_params = sum(p.numel() for p in model.parameters())
-    # Modules 1+2+3+fidelity should sit cleanly below 25M leaving headroom for Module 4 editor
     assert 5_000_000 <= n_params <= 20_000_000, f"unexpected SpecWorld param count: {n_params:,}"
     assert isinstance(model.editor, NoOpEditor)
 

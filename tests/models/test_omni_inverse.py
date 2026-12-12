@@ -14,7 +14,6 @@ from test_omni_readout import omni, perturb, units_case  # noqa: F401
 def test_zero_init_leaves_the_model_without_j_and_trains_its_output(units_case):  # noqa: F811
     names, shape, v = units_case
     plain, inv = omni(names), omni(names, inverse=True)
-    # J's draws are forked (`_fresh`): every other part starts as without it.
     for (n, p), (m, q) in zip(plain.named_parameters(), [x for x in inv.named_parameters()
                                                          if not x[0].startswith("inverse.")], strict=True):
         assert n == m and torch.equal(p, q)
@@ -33,7 +32,6 @@ def test_j_is_a_cell_term_of_its_member_query_and_column_molecule(units_case):  
     u = units(v, shape)
     live = u.live.reshape(-1)
     assert torch.isfinite(out.readout).all() and (out.readout[~live] == 0).all() and (out.readout[live] != 0).all()
-    # Brute force: per live cell, J of that member's query embedding and that column's molecule state.
     q = net.query(v, shape, {k: t for k, t in __import__("casmi.omni.contracts", fromlist=["x"]).spectrum_index(
         v, shape).items()})
     uq = net.inverse.embed_queries(q)

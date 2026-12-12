@@ -36,7 +36,6 @@ def check(role, menu, ions, sites):
 
 
 def upload(x):
-    # Release inputs are immutable. Only the returned device allocation is writable.
     return torch.from_numpy(np.asarray(x).view()).to(device="cuda")
 
 

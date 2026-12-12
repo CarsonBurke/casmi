@@ -90,7 +90,6 @@ def project(start, stop, step, index, values, graph, primary, secondary, maximum
     k, second, iso2 = secondary
     width = index.shape[1]
     scratch = fragment_lineage.workspace(maximum)
-    # Every pair strictly decreases m/z, so at most one orientation occurs.
     local = np.empty((max(1, maximum * (maximum - 1) // 2), 2), np.uint16)
     counts = np.zeros(4, np.int64)
     volume = h[stop * width] - h[start * width] + k[stop * width] - k[start * width]
@@ -146,7 +145,6 @@ def project(start, stop, step, index, values, graph, primary, secondary, maximum
 def _labels(src):
     if hasattr(src, "isotope"):
         return src.isotope
-    # The supplied K1/K2 inventories assign no heavy isotope labels.
     return np.broadcast_to(np.uint8(0), len(src.hits))
 
 

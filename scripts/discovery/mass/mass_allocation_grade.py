@@ -43,7 +43,6 @@ def grade(pin, owners):
 
 
 def effects(totals):
-    # Last dimension counts owners, sum of mass - Structure and sum of joint - anchor.
     rates = totals[..., 1:] / totals[..., :1]
     return np.concatenate((rates, rates[..., 1:2, :] - rates[..., :1, :]), axis=-2)
 

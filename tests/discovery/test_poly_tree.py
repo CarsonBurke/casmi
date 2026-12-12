@@ -49,7 +49,6 @@ def validate(values, n, edges, row):
 
 
 def minimum(n, edges):
-    # Independent enumeration of all roots and all local child permutations.
     adj = [[] for _ in range(n)]
     for u, v, _ in edges:
         adj[u].append(v)
@@ -87,7 +86,6 @@ def test_exact_stack_and_local_graph_addresses():
 
 
 def test_diversity_bridge_misflags_and_padding():
-    # Non-ring codes on cycle edges, ring code on the only true bridge.
     edges = [(0, 1, 1), (1, 2, 1), (2, 3, 2), (3, 0, 3), (1, 4, 9)]
     t, pos, s = project([(5, edges)])
     assert s["distinct"] == [0, 0, 0, 0, 1]

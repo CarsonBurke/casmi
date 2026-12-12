@@ -28,7 +28,6 @@ from scripts.discovery.observed_bundle import require
 
 
 def _tensor(x, device="cuda"):
-    # Read-only mapped evaluation tables never participate in writes or host copies.
     import warnings
 
     with warnings.catch_warnings():
@@ -62,8 +61,6 @@ class Batch:
 
 def portable(reader):
     result = observed_physical_runtime._portable(reader)
-    # Keep the same reductions as deterministic inference, using torch.index_select
-    # at both endpoints rather than compiling any native BF16 gather on Turing.
     result.primary = MethodType(path_fast.Reader.primary, result)
     result.secondary_events = MethodType(path_fast.Reader.secondary_events, result)
     return result

@@ -37,7 +37,6 @@ FIELDS = (
 
 @njit(cache=True)
 def _occupancy(primary, secondary, signature):
-    # Exactly three 96-bit sets. Multiplicity is deliberately erased.
     for h in primary:
         p = np.int32(h[0])
         signature[p >> 6] |= np.uint64(1) << np.uint64(p & 63)

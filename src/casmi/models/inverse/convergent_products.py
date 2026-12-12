@@ -83,8 +83,6 @@ def batch(index, shift, ao, atom, bo, bond, bond_feat):
         codes, keys, moves = transducer.products(attributes, edges, order, RULE[OFF[q] : OFF[q + 1]])
         volume += len(keys)
         if (keys == 0).any():
-            # Terminal symmetry can exceed the exact certificate leaf limit.
-            # An unknown product never becomes a collision or a support vote.
             live = keys != 0
             if np.any((codes[:, -1] > 0) != live):
                 raise ValueError("inconsistent refusal or missing digest")

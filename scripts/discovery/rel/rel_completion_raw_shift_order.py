@@ -68,7 +68,6 @@ def price(m, catalogue, earlier, alias, new, physical):
     out[1:5, :, w:] = scores[4:]
     out[5, :, w:] = scores[3]
     out[6, :, w:] = scores[7] + logit(PRIORS[1]) - logit(PRIORS[0])
-    # Recovery through two different proposal routes gets one price.
     for i in range(n):
         out[8, i] = law.distinct(np.r_[previous[i], scores[7, i]], alias[i])
     out[7] = out[8] - np.log(2.0)

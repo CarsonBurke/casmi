@@ -134,7 +134,6 @@ def certificates(path):
 
 
 def release(x, first, last):
-    # Drop only completed page-aligned intervals. Other threads may still be reading the next tile.
     page = mmap.PAGESIZE
     base = int(x.offset + first * x.strides[0]) // page * page
     end = int(x.offset + last * x.strides[0]) // page * page

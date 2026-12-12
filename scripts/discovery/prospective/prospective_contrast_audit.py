@@ -214,7 +214,6 @@ def measure(real, shadows, t, groups, pre, post):
             rank[name].append(geometry(g, p, raw))
             d, base, full = (ties @ menu.mass)[[0, 4, 5]]
             stats[name].append((d, base, full))
-        # Only the post-path T=1 weights drive the acquisition policies below.
         start = process_time()
         policy = menu.choose(pos, tail, k - 1)
         if q:

@@ -8,25 +8,24 @@ import numpy as np
 from numba import njit, prange
 
 NAMES = (
-    "memory_vote",  # expected joint fingerprint similarity under the matched-spectrum weights
-    "memory_nearest",  # nearest joint fingerprint among eligible spectral references
-    "memory_best_joint",  # strongest joint spectral and structural support
-    "memory_best_direct",  # direct-peak channel only
-    "memory_best_shift",  # conserved-loss channel only
-    "memory_both",  # joint support requiring nonzero evidence from both channels
-    "memory_same_carrier",  # aligned power at like adducts
+    "memory_vote",
+    "memory_nearest",
+    "memory_best_joint",
+    "memory_best_direct",
+    "memory_best_shift",
+    "memory_both",
+    "memory_same_carrier",
     "memory_radius_two",
     "memory_radius_three",
     "memory_atom_pairs",
     "memory_torsions",
-    "memory_inclusion",  # fraction of the smaller bit set covered
+    "memory_inclusion",
 )
 WIDTH = 1152
 
 
 @njit(inline="always", cache=True)
 def _count(x):
-    # The idiom lowers to a vector population count in LLVM.
     x -= (x >> np.uint64(1)) & np.uint64(0x5555555555555555)
     x = (x & np.uint64(0x3333333333333333)) + ((x >> np.uint64(2)) & np.uint64(0x3333333333333333))
     x = (x + (x >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
@@ -65,8 +64,6 @@ def _score(query, ids, pool, donors, dcounts, rows, evidence, values, controls):
         for j in range(len(d)):
             if d[j] < 0:
                 continue
-            # Geometric mean of one-to-one overlap and rare-ion retrieval,
-            # squared and normalized to average similarity over donors.
             weight[j] = (e[j, 0] + e[j, 1]) * e[j, 4]
             normalizer += weight[j]
         if normalizer == 0:
@@ -88,8 +85,6 @@ def _score(query, ids, pool, donors, dcounts, rows, evidence, values, controls):
                 matched = common[0] + common[1] + common[2] + common[3]
                 sim = matched / max(1, total + neighbor - matched)
                 w = weight[j] / normalizer
-                # The coarse index smooths one side with (.5, 1, .5),
-                # giving the tridiagonal overlap operator norm at most two.
                 spectral = math.sqrt(0.5 * weight[j])
                 out[0] += w * sim
                 out[1] = max(out[1], sim)

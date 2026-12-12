@@ -55,7 +55,6 @@ def observations(indexed, raw, splice, mass, duplicate):
     if m:
         scores = raw[live].astype(np.float64) + splice[live]
         q, _, _, new_gap, new_entropy = describe(scores)
-        # Preserve the partition of raw search. Splice only changes conditional odds.
         best = int(q.argmax())
         gen_z = logsumexp(raw[live].astype(np.float64))
         delta = gen_z - z

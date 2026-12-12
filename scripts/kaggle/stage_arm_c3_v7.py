@@ -40,7 +40,6 @@ V7_DATASET_SOURCES = [
     DATASET_SLUG,
 ]
 
-# Keep the standalone compiled notebook and the writer kernel on the same mirror implementation.
 _WRITER_KERNEL = run_path(str(ROOT / "kaggle/writer/casmi_w1_writer.py"))
 _CATALOGUE_BOOTSTRAP = "\n\n".join((
     *(f"{name} = {_WRITER_KERNEL[name]!r}" for name in ("CATALOGUE_MANIFEST", "MIRROR_PPM", "MIRROR")),

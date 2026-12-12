@@ -34,7 +34,6 @@ class Incumbent(NamedTuple):
         order = self.order.copy()
         positions = np.flatnonzero(valid[order])
         source = order[positions]
-        # lexsort is stable, so equal challengers inherit the first ordering.
         dest = source[np.lexsort((-challenger[source], self.owner[source]))]
         scores = self.direct.copy()
         scores[dest] = self.direct[source]

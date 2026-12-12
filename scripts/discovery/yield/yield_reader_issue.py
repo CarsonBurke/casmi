@@ -59,7 +59,6 @@ def binding(fit, role):
 
 @lru_cache(maxsize=1)
 def reference():
-    # Load once in the pre-capture pass, never on the supervised worker.
     return event_fit.models(path_reader_issue.TRAIN, PARENT)["independent"]
 
 

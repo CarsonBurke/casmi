@@ -167,8 +167,6 @@ def crop(path: Path) -> Iterator[Scan]:
                 and model.startswith("Q Exactive")
                 and mode in ("+", "-")
             )
-            # The release leaves PrecursorIonType blank. Require independent
-            # proton-only mass agreement before interpreting these assignments.
             adduct = {"+": "[M+H]+", "-": "[M-H]-"}.get(mode, "")
             yield Scan(
                 "Li",

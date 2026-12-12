@@ -53,7 +53,6 @@ def test_missed_and_empty_slates_and_constant_reader(fitted):
 
 
 def test_held_labels_and_embargoed_training_rows_cannot_change_predictions(fitted):
-    # Redefine the labels of all held questions plus one embargoed TRAIN row.
     y, x = TARGET.copy(), DATA.copy()
     changed = (FOLD == 0) & (WIDTH > 0)
     y[changed] = np.where(y[changed] == -1, 0, -1)
@@ -71,7 +70,6 @@ def test_blind_prediction_after_permuting_input_columns_and_rivals(fitted):
     order = np.concatenate([np.arange(a, b)[::-1] for a, b in zip(START[:-1], START[1:], strict=True)])
     design = rr.features(START, DATA[order, ::-1], NAMES[::-1])
     for row in details:
-        # Replay coefficients with no labels, split memberships or owner metadata.
         predicted = rr.predict(row["parameters"], design, START)
         use = row["fold"] == FOLD
         kept = use[LOOKUP]
@@ -133,8 +131,6 @@ def test_invalid_fold_or_target_must_fail_before_any_fit():
 def test_projection_status_and_matched_source_isolation():
     from scripts.v35 import retrieved_reader_run as reporting
 
-    # Catalogue truths have two and one catalogue rivals respectively.
-    # Both questions get equal weight in the matched zero-rate comparison.
     start = np.array([0, 4, 6, 7, 8, 8])
     target = np.array([0, 0, 0, -1, -1])
     values = np.ones((8, 4))

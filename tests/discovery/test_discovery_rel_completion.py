@@ -62,8 +62,6 @@ def test_blind_scores_ignore_root_but_conditioning_reverses_preference():
     assert np.array_equal(y[:, 1], x[:, 1]) and np.array_equal(x[:, 1], z[:, 0])
     assert np.any(y[:, 0] != x[:, 0])
     assert np.isfinite(x).all()
-    # Construct evidence that rewards exactly the crossing environment of A–B.
-    # A change of root should reverse preference for some shared observation.
     witnesses = np.random.default_rng(7).standard_normal((36, 2048)).astype(np.float32)
     assert any(
         (
@@ -91,7 +89,6 @@ def test_budget_keeps_one_slot_per_graph_and_skips_unspent():
     lengths = np.full(len(key), len(a))
     baseline = issue.certify(key, lengths, np.array([0, 1, 2, 0]), np.array([0, 1, 2, 1]))
     order = np.array([0, 1, 3, 2])
-    # First unspent graph repeats a prefix. Unequal orders can spend the remaining slot differently.
     tables = [(key, lengths, np.array([[0, 1], [-1, -1], [1, 0]]))]
     arms, new, probes, fill = api.complete(baseline, order, tables)
     assert arms.tolist() == [[0, 1, 3, -1], [0, 1, 3, 2], [0, 1, 3, -1]]
@@ -175,8 +172,6 @@ def test_signed_extra_slots_remain_owner_private_and_disjoint():
 def test_joint_intervals_use_all_arms_and_whole_families():
     from scripts.discovery import rel_completion_grade as judge
 
-    # Every family has one indexed and one missing outcome, so a paired
-    # resample retains the entire support of both strata.
     missing = np.arange(10) % 2 == 1
     counts = np.zeros((10, 4, 5, 2), np.int32)
     counts[:, :, 2, 0] = 25

@@ -61,7 +61,6 @@ def radius_two(tab, writer):
     path = checked(
         base.DATA / "tmp/v32_full_run_20261211/fp_cache_eval_1012_v13cond.npz", choice_observations.FP
     )
-    # The verified producer exported variable length text with an object dtype.
     with np.load(path, allow_pickle=True) as z:
         wanted = set(search["smiles"])
         known = {s: i for i, s in enumerate(z["smiles"]) if s in wanted}

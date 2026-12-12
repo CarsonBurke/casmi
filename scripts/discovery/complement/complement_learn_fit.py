@@ -28,7 +28,6 @@ WITNESSES = "37ee084c269dfc0394250bdf487789cb1d6e471a1dea425fa0e24ee8f61c3b8c"
 HARD = 24
 BACKGROUND = 64
 SCALE = 0.8
-# Valence after adding H to the open atom. For P, S permit hypervalent forms.
 BUDGET = np.array([2, -1, 1, 0, 3, 4, -1, -1, -1, -1, 2, 1, 4, -1, -1, 3], np.int64)
 
 

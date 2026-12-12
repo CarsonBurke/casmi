@@ -9,7 +9,6 @@ from casmi.inverse import rival_gradient as rg
 
 def drawing():
     torch.manual_seed(32)
-    # Seven live owners in four groups plus a physical tail pad.
     group = torch.tensor([0, 0, 0, 1, 1, 2, 3, 0])
     live = torch.arange(8) < 7
     local = torch.tensor([[0, 1, 2], [3, 4, 0], [5, 6, 7], [0, 0, 0]])[group]
@@ -22,7 +21,6 @@ def drawing():
 
 
 def absolute(mat, group, live, local, population, mask, head, includes, keep, hard):
-    # Derivatives on literal all-by-all scores. Inactive queries are skipped.
     terms = []
     for i in torch.where(live)[0]:
         same = (group == group[i]) & live
@@ -47,7 +45,7 @@ def test_against_dense_counterfactual_gradient(arm):
     group, live, local, population, mask, head, includes, keep = case
     n, fixed = len(live), 3
     q = torch.randn(n, 7, dtype=torch.float64)
-    q[:, -1] = 1.0  # The final candidate coordinate is a pure identity offset.
+    q[:, -1] = 1.0
     q.requires_grad_(True)
     c = torch.randn(n + 11, 7, dtype=q.dtype, requires_grad=True)
     direct, shared = c[:n], c[n:]
@@ -86,7 +84,6 @@ def test_against_dense_counterfactual_gradient(arm):
     torch.testing.assert_close(observed_q, expected_q, rtol=1e-12, atol=1e-12)
     torch.testing.assert_close(observed_c, expected_c, rtol=1e-12, atol=1e-12)
     torch.testing.assert_close(observed_c[:, -1], gu.sum(0), rtol=1e-12, atol=1e-12)
-    # Includes a private treatment for a singleton. The update must still be the uniform one.
     torch.testing.assert_close(observed_q[5], (gu @ c)[5], rtol=1e-12, atol=1e-12)
     assert (observed_q[-1] == 0).all()
 

@@ -207,7 +207,6 @@ def cmd_score(args: argparse.Namespace) -> None:
     stats: dict[str, dict] = {}
 
     with Scope() as scope:
-        # 1. H1 (154q, 0%-CE Orbitrap, 14,784 rows)
         h1_slate = pl.read_parquet(check_unsealed(V11_CACHE / "su6m_h1/h1/scored_slate.parquet")).select(
             pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String), "smiles"
         )
@@ -221,7 +220,6 @@ def cmd_score(args: argparse.Namespace) -> None:
             ckpt, "h1", h1_slate, h1_q2sp, h1_store, out_dir / "fwd6_lce_h1.parquet", device, amp_dt, workers, force=args.force
         )
 
-        # 2. NP500 (500q, QTOF, 48,000 rows)
         np_slate = pl.read_parquet(check_unsealed(V11_CACHE / "su6m_np500/np500/scored_slate.parquet")).select(
             pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String), "smiles"
         )
@@ -235,7 +233,6 @@ def cmd_score(args: argparse.Namespace) -> None:
             ckpt, "np500", np_slate, np_q2sp, np_store, out_dir / "fwd6_lce_np500.parquet", device, amp_dt, workers, force=args.force
         )
 
-        # 3. SwapGuard (right + perm, 24,787 rows each)
         sg_rows_sm = (
             pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/rows.parquet"), columns=["qid", "ik14", "smiles"])
             .with_columns(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
@@ -262,7 +259,6 @@ def cmd_score(args: argparse.Namespace) -> None:
                 ckpt, f"sg_{split}", sg_df, sg_q2sp, np_store, out_dir / out_name, device, amp_dt, workers, force=args.force
             )
 
-        # 4. Zero-CE Parity & Stress (`CE=0.0` vs `CE=NaN` bit-exact 0.0 ULP on H1 & SwapGuard NP500-k64)
         zeroce_out = out_dir / "fwd6_zeroce_sg_right.parquet"
         if zeroce_out.is_file() and not args.force:
             stats["zero_ce_parity"] = {"skipped": True, "path": str(zeroce_out)}
@@ -308,7 +304,6 @@ def cmd_score(args: argparse.Namespace) -> None:
             }
             print(f"[Zero-CE Parity] {json.dumps(stats['zero_ce_parity'])}", flush=True)
 
-        # 5. W1 K=96 (262,473 rows across 2,736 queries)
         w1_k96_keys = pl.read_parquet(check_unsealed(V11_CACHE / "su7m_w1_k96/cands_keys.parquet")).select(
             pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String)
         )
@@ -363,7 +358,6 @@ def _blend_fwd_parquet(p5: Path, p6: Path, out_p: Path, *, w6: float = 0.5) -> P
         sd6 = pl.col(c6).std().over("qid")
         z5 = pl.when(sd5 > 1e-12).then((pl.col(c5) - pl.col(c5).mean().over("qid")) / sd5).otherwise(0.0).clip(-5.0, 5.0)
         z6 = pl.when(sd6 > 1e-12).then((pl.col(c6) - pl.col(c6).mean().over("qid")) / sd6).otherwise(0.0).clip(-5.0, 5.0)
-        # Preserve Fwd5's query mean & scale so zero-refit conformal novelty thresholds stay calibrated!
         bl_z = (1.0 - w6) * z5 + w6 * z6
         return (pl.col(c5).mean().over("qid") + bl_z * sd5.fill_null(1.0)).alias(alias)
 
@@ -436,7 +430,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     proto = load_w1_protocol_meta(DATA)
     bcfg = BoardGateConfig()
 
-    # Build 50/50 blend parquets
     panels = ("h1", "np500", "sg_right", "sg_perm", "w1_k96")
     paths_v5 = {k: check_unsealed(V12_CACHE / f"fwd5_lce_{k}.parquet") for k in panels}
     paths_v6 = {k: check_unsealed(score_dir / f"fwd6_lce_{k}.parquet") for k in panels}
@@ -462,7 +455,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         q_to_fold = dict(zip(w1_base.owners["qid"].to_list(), w1_folds.tolist(), strict=True))
         w1_bw = compute_board_w1_weights(w1_base.owners, proto, cfg=bcfg)
 
-        # v8-release baseline
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_df = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         rr_w1_v8 = (
@@ -488,7 +480,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         del h1_v8_p, np_v8_p
         gc.collect()
 
-        # Acquisition features & metadata
         w1_qdf = pl.read_parquet(
             check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"), columns=["qid", "spectra"]
         ).with_columns(pl.col("qid").cast(pl.Int64))
@@ -513,7 +504,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         h1_qmeta = extract_query_meta_from_store(h1_qdf, h1_st)
         np_qmeta = extract_query_meta_from_store(np_qdf, np_st)
 
-        # SpecUni 5m+v28
         w1_keys, w1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "w1")
         h1_keys, h1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "h1")
         np_keys, np_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "np500")
@@ -536,7 +526,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
             .unique(["qid", "ik14"])
         )
 
-        # Prebuild base plugin frames (before attaching fwd5_lce)
         w1_pre = _attach_fh_su_basin(_attach_acq_features(apply_plugins(w1_base.slots, _exact_k96_w1_plugins(V11_CACHE))[0], w1_acq), V11_CACHE / "fh_w1.parquet", su_w1)
         h1_pre = _attach_fh_su_basin(_attach_acq_features(apply_plugins(h1_base.slots, _v11_plugins(V11_CACHE, "h1"))[0], h1_acq), V11_CACHE / "fh_h1.parquet", su_h1)
         np_pre = _attach_fh_su_basin(_attach_acq_features(apply_plugins(np_base.slots, _v11_plugins(V11_CACHE, "np500"))[0], np_acq), V11_CACHE / "fh_np500.parquet", su_np)
@@ -559,20 +548,15 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         sgr_pre = _attach_acq_features(sgr_base.join(sg_f_r, on=["qid", "ik14"], how="left", maintain_order="left"), np_acq).join(sg_su_r, on=["qid", "ik14"], how="left", maintain_order="left")
         sgp_pre = _attach_acq_features(sgp_base.join(sg_f_p, on=["qid", "ik14"], how="left", maintain_order="left"), sgp_acq).join(sg_su_p, on=["qid", "ik14"], how="left", maintain_order="left")
 
-        # =========================================================================
-        # PART A: STANDALONE HEAD-TO-HEAD (Fwd5 vs Fwd6 vs 50/50 Blend)
-        # =========================================================================
         print("\n[2/4] Part A — Standalone Head-to-Head (Forward-v6 vs Forward-v5-10xData-ZeroCE)...", flush=True)
         standalone: dict[str, dict] = {}
         ev_ep1_dir = check_unsealed(ISODIFF_DIR / "eval_ep1_full")
 
-        # Helper to build common-key tables for a given forward variant
         def _build_variant_tables(pmap: dict[str, Path]):
             nonlocal km
             w1_s = _attach_fwd5_lce(w1_pre, pmap["w1_k96"])
             h1_s = _attach_fwd5_lce(h1_pre, pmap["h1"])
             np_s = _attach_fwd5_lce(np_pre, pmap["np500"])
-            # Also overwrite fwd5_bilat so any direct references see the new variant
             w1_s = w1_s.with_columns(pl.col("fwd5_lce_bilat").alias("fwd5_bilat"))
             h1_s = h1_s.with_columns(pl.col("fwd5_lce_bilat").alias("fwd5_bilat"))
             np_s = np_s.with_columns(pl.col("fwd5_lce_bilat").alias("fwd5_bilat"))
@@ -589,7 +573,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
             "blend50": _build_variant_tables(paths_b50),
         }
 
-        # Standalone SwapGuard (native stock & LCE + ZeroCE)
         sg_sa: dict[str, dict] = {}
         for vname in ("fwd5", "fwd6", "blend50"):
             _, _, _, sgr_v, sgp_v = tabs[vname]
@@ -604,12 +587,10 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         standalone["swapguard"] = sg_sa
         print(f"  SwapGuard standalone: {json.dumps(sg_sa)}", flush=True)
 
-        # Standalone H1, NP500, W1 (stock & LCE) + paired family CIs vs Fwd5
         w1_fams = w1_base.owners["family"].to_numpy()
         h1_fams = h1_base.owners["family"].to_numpy()
         np_fams = np_base.owners["family"].to_numpy()
 
-        # W1 >=550 Da and 350-550 Da masks aligned to w1_base.owners
         w1_pm = w1_base.owners.select("qid").join(proto.select("qid", "query_mass"), on="qid", how="left")["query_mass"].to_numpy()
         w1_m_ge550 = np.isfinite(w1_pm) & (w1_pm >= 550.0)
         w1_m_mid = np.isfinite(w1_pm) & (w1_pm >= 350.0) & (w1_pm < 550.0)
@@ -643,7 +624,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
                     flush=True,
                 )
 
-        # Paired bootstraps for Fwd6 & Blend50 vs Fwd5
         sa_boots: dict[str, dict] = {}
         for mode_tag in ("stock", "lce"):
             for arm_v in ("fwd6", "blend50"):
@@ -658,7 +638,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
                 }
         standalone["bootstraps"] = sa_boots
 
-        # Within-query correlations: r(Fwd5, Fwd6) and r(SpecUni, Fwd5/Fwd6)
         corrs = {}
         for p_idx, pname in ((0, "w1"), (1, "h1"), (2, "np500"), (3, "sg_right")):
             su_col = "specuni_rag" if "specuni_rag" in tabs["fwd5"][p_idx].columns else "specuni_norag"
@@ -673,9 +652,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         standalone["correlations"] = corrs
         print(f"  Correlations: {json.dumps(corrs)}", flush=True)
 
-        # =========================================================================
-        # PART B1: ZERO-REFIT DROP-IN ON FROZEN `v12_zerosu_bundle.json` & `v13_hyb_ep1_bundle.json`
-        # =========================================================================
         print("\n[3/4] Part B1 — Zero-Refit Drop-In on Frozen v12_zerosu & v13_hyb_ep1 Bundles...", flush=True)
         bnd_v12_zsu = CommonKeyBundle.load(check_unsealed(_MAIN_ROOT / "configs/v12_zerosu_bundle.json"))
         bnd_v13_hyb = CommonKeyBundle.load(check_unsealed(_MAIN_ROOT / "configs/v13_hyb_ep1_bundle.json"))
@@ -758,9 +734,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
                     flush=True,
                 )
 
-        # =========================================================================
-        # PART B2: STRICT 5-FOLD OOF REFIT (`v12-ZeroSU` & `v13_hyb_ep1`)
-        # =========================================================================
         print("\n[4/4] Part B2 — Strict 5-Fold Family-Grouped OOF Refit (v12-ZeroSU & v13_hyb_ep1)...", flush=True)
         oof_results: dict[str, dict] = {}
         oof_rr: dict[str, dict[str, np.ndarray]] = {
@@ -878,7 +851,6 @@ def cmd_diag(args: argparse.Namespace) -> None:
     amp_dt = torch.float16 if device.type == "cuda" else None
     run_dir: Path = args.run_dir.resolve()
 
-    # Force exact Kaggle SM75 T4 serving path (Triton Flash DAG + eager trunk + compiled energy step)
     _orig_flex = _cascade._can_flex_cascade
     _cascade._can_flex_cascade = lambda _dev: False
 
@@ -932,7 +904,6 @@ def cmd_diag(args: argparse.Namespace) -> None:
 
         report: dict = {"t4_parity": {}, "epoch_curve": {}}
 
-        # 1. Exact T4-parity Triton-DAG FP16 VRAM & speed at pair_budget=512k and 256k on H1 (ep12)
         ep12_ckpt = check_unsealed(run_dir / "ema_best.pt")
         ref_h1_path = args.ref_h1
         ref_h1 = pl.read_parquet(ref_h1_path) if (ref_h1_path is not None and ref_h1_path.is_file()) else None
@@ -959,7 +930,6 @@ def cmd_diag(args: argparse.Namespace) -> None:
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-        # 2. Epoch curve on H1 & SwapGuard right (ema_ep6, ema_ep9, ema_best) via fast Triton-DAG path
         for ep_name in ("ema_ep6.pt", "ema_ep9.pt", "ema_best.pt"):
             cp = run_dir / ep_name
             if not cp.is_file():

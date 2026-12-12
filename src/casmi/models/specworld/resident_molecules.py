@@ -99,7 +99,7 @@ def build_geometry(path: Path, store, rows, wl_radii: int, workers: int) -> None
                     complements[frag[j]:frag[j + 1]] = cut.complement
                     reps[formula[j]:formula[j + 1]] = cut.formula_representatives
 
-            fill((0, 1))  # Warm exact geometry kernels before distributing records.
+            fill((0, 1))
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for begin in range(1, len(rows), 4096):
                     end = min(begin + 4096, len(rows))
@@ -218,12 +218,12 @@ def upload_molecules(path: Path, store, rows, wl_radii: int, device: torch.devic
 class ResidentMolecules:
     """Native row groups share ordinals, with a zero sentinel in each flat column."""
 
-    atoms: PackedRows  # atom features, signed view of WL hashes
-    bonds: PackedRows  # endpoints, chemistry
-    codes: PackedRows  # flattened square pair codes, at the native atom stride
-    fragments: PackedRows  # low mask words, cuts, local bond IDs, formula IDs, parents, complements
-    formulas: PackedRows  # counts, mass, first fragment slot of each formula
-    high_words: PackedRows  # high mask words only for molecules with more than 64 atoms
+    atoms: PackedRows
+    bonds: PackedRows
+    codes: PackedRows
+    fragments: PackedRows
+    formulas: PackedRows
+    high_words: PackedRows
 
     @property
     def nbytes(self):

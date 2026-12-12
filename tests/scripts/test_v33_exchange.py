@@ -54,7 +54,6 @@ def test_spectrum_exchange_sign_and_identical_or_mass_only_null():
     assert terms["margin"] == 6 and terms["single_ce"] > 1.5
     assert exchange_terms(scores.flip(0), [0])["margin"] == -6
     assert exchange_terms(scores.flip(1), [1])["margin"] == 6
-    # Same-formula candidate masses leave only a query-specific offset.
     for null in [scores[[0, 0]], torch.tensor([[5.0, 5.0], [2.0, 2.0]])]:
         t = exchange_terms(null, [0])
         assert t["margin"] == 0 and t["wrong_or_tied"] == 1
@@ -155,7 +154,7 @@ def test_no_cross_formula_alias_or_shared_observation(toy_world, case):
     if case == "formula":
         y = replace(toy_world["bags"][2], bag_formula=x.bag_formula, formula_ids=x.formula_ids)
     elif case == "alias":
-        x_meta["is_true"][1] = True  # a secondary accepted alias equals y's identity
+        x_meta["is_true"][1] = True
     elif case == "issued":
         x_meta["issued_keys"] = list(x.cand_ik14)
         x_meta["issued_keys"][0] = y.cand_ik14[0]
@@ -195,7 +194,6 @@ def test_pair_construction_strips_labels_and_uses_only_shared_acquisition(toy_wo
 @pytest.mark.parametrize("changed", ["key", "formula", "drawing", "none"])
 def test_binary_roster_is_distinct_from_mutual_same_graph_coverage(toy_world, changed):
     x, y = toy_world["bags"][:2]
-    # x already offers y's answer. Give y one version of x's drawing.
     pool = Support(toy_world["packed"])
     meta = _meta(y)
     if changed != "key":
@@ -246,8 +244,6 @@ def test_loss_updates_live_forward_and_judge_with_main_rng_restored(toy_world, b
 
 
 def test_identical_scan_null_in_real_model(toy_world):
-    # Deliberate intervention after matching. No candidate slot or bag index
-    # should reveal which side originally owned the substituted measurement.
     model = _make_joint_model(len(toy_world["adducts"]), dropout=0.0).eval()
     pair = _pool(toy_world).roster(2)[0]
     bags = exchange_inputs([pair])
@@ -340,7 +336,6 @@ def test_opt_in_cli_cross_shard_train_epoch_with_partial_accumulation(toy_world,
     for i, b in enumerate([x, y, z]):
         manifest["truth_keys"][b.owner_id] = keys[b.cand_mc_rows[b.target]]
         if i == 2:
-            # Replace the real owner with a different same-formula graph.
             rows = b.cand_mc_rows.copy()
             rows[b.target] = 9
             b = replace(b, cand_mc_rows=rows, target=-1)

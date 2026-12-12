@@ -15,7 +15,6 @@ from casmi.specuni.expanded_data import V4ExpandedBagSource, _build_group_csr, c
 
 def _make_synthetic_expanded_source() -> V4ExpandedBagSource:
     """Tiny synthetic V4ExpandedBagSource with 6 owners across 2 formula groups + DB & 10-ppm rivals."""
-    # Owners: 4 in group 10 (mass ~300.1000), 2 in group 20 (mass ~300.1015, within 10 ppm!)
     owner_row = np.array([0, 1, 2, 3, 4, 5], dtype=np.int32)
     owner_group = np.array([10, 10, 10, 10, 20, 20], dtype=np.int32)
     owner_mass = np.array([300.1000, 300.1000, 300.1000, 300.1000, 300.1015, 300.1015], dtype=np.float64)
@@ -28,7 +27,6 @@ def _make_synthetic_expanded_source() -> V4ExpandedBagSource:
 
     corp_grp_map, corp_grp_off, corp_grp_rows, corp_grp_kh = _build_group_csr(owner_group, owner_row, owner_kh)
 
-    # DB universe rivals: 10 in group 10, 10 in group 20, 10 in group 30 (mass 300.1020, within 10 ppm)
     u_rows = np.arange(10, 40, dtype=np.int32)
     u_grps = np.array([10] * 10 + [20] * 10 + [30] * 10, dtype=np.int32)
     u_kh = np.arange(1000, 1030, dtype=np.int64)
@@ -85,12 +83,10 @@ def test_expanded_bag_source_synthetic_semantics():
         assert len(bag["spectra"]) >= 1
         assert "pc_sids" not in bag and "domain_id" not in bag
         truth_positions.append(t_idx)
-        # Check corpus-vs-corpus negatives (rows 1,2,3 are other owners in group 10)
         if any(r in (1, 2, 3) for r in bag["rows"]):
             saw_corpus_neg = True
         if len(set(bag["formula_ids"])) > 1:
             saw_multi_formula = True
-        # Same-formula candidates must share exact formula_id with truth
         t_fid = bag["formula_ids"][t_idx]
         for r, fid in zip(bag["rows"], bag["formula_ids"], strict=True):
             if r in (0, 1, 2, 3) or 10 <= r < 20:
@@ -102,7 +98,6 @@ def test_expanded_bag_source_synthetic_semantics():
     assert saw_corpus_neg, "Must include corpus-vs-corpus same-formula negatives"
     assert saw_multi_formula, "Must include 10-ppm cross-formula negatives"
 
-    # Absent bag check
     abs_bag = src.sample_bag(0, rng, c_max=16, s_max=3, absent_frac=1.0)
     assert abs_bag["bag_has_truth"] is False
     assert abs_bag["truth_idx"] == -1
@@ -113,7 +108,6 @@ def test_expanded_bag_source_synthetic_semantics():
 def test_specuni_config_denoise_mode_backward_compat():
     cfg_default = SpecUniConfig()
     assert cfg_default.denoise_mode == "raw"
-    # Legacy config dict without denoise_mode loads cleanly
     cfg_abc = SpecUniConfig(denoise_mode="ABC")
     assert cfg_abc.denoise_mode == "ABC"
     assert DenoiseConfig.from_mode(cfg_abc.denoise_mode).name == "A+B+C"
@@ -126,11 +120,6 @@ def test_fast_bag_packer_on_the_fly_denoise_bit_exact():
         pytest.skip("switch-pack not present")
     store = PackedStore(packed_dir)
 
-    # Synthetic 2-scan PackedSpectra containing:
-    # - Real fragments (100.0757, 150.0913, 200.1069)
-    # - Filter A ringing peak (pmz - 0.20 = 299.90)
-    # - Filter B above-precursor isotope peak (pmz + 1.0033 = 301.1033)
-    # - Filter C impossible mass-defect peak (120.5000, frac=0.50 in forbidden gap for |z|=1)
     mz0 = np.array([100.0757, 120.5000, 150.0913, 200.1069, 299.9000, 300.1000, 301.1033], dtype=np.float64)
     w0 = np.array([0.20, 0.10, 0.25, 0.15, 0.05, 0.20, 0.05], dtype=np.float32)
     mz1 = np.array([85.0648, 110.5000, 180.1019, 250.1438, 250.4000, 251.5000], dtype=np.float64)
@@ -158,7 +147,7 @@ def test_fast_bag_packer_on_the_fly_denoise_bit_exact():
     )
     cfg_abc = DenoiseConfig.from_mode("ABC")
     sp_pre, orig_pre, stats = denoise_packed_spectra(sp_raw, cfg_abc)
-    assert stats["peaks_in"] == 13 and stats["peaks_out"] == 7  # 4 kept in scan 0, 3 kept in scan 1
+    assert stats["peaks_in"] == 13 and stats["peaks_out"] == 7
 
     bag = {
         "bag_id": 1,
@@ -183,10 +172,8 @@ def test_fast_bag_packer_on_the_fly_denoise_bit_exact():
     assert torch.equal(meta_pre["sb_w"], meta_otf["sb_w"])
     assert torch.equal(meta_pre["sb_peak_valid"], meta_otf["sb_peak_valid"])
     assert np.array_equal(meta_pre["peak_orig_local"], meta_otf["peak_orig_local"])
-    # Verify original indices match exact kept positions in scan 0 ([0,2,3,5]) and scan 1 ([0,2,3])
     kept_orig = meta_otf["peak_orig_local"][0, :7].tolist()
     assert kept_orig == [0, 2, 3, 5, 0, 2, 3]
-    # Verify per-scan renormalized weights sum to 1.0
     assert abs(float(meta_otf["sb_w"][0, :4].sum()) - 1.0) < 1e-5
     assert abs(float(meta_otf["sb_w"][0, 4:7].sum()) - 1.0) < 1e-5
 
@@ -199,16 +186,12 @@ def test_same_formula_weighting_and_threshold():
     n_sf = np.array([0, 9, 12, 24, 50], dtype=np.int32)
     w = compute_same_formula_weights(base_w, n_sf, min_same_formula=10, same_formula_weight_target=24)
 
-    # Owners with n_sf < 10 must be zeroed
     assert w[0] == 0.0 and w[1] == 0.0
-    # Owners with n_sf >= 10 remain positive and normalized to mean 1.0 over active set
     active = w > 0.0
     assert active.tolist() == [False, False, True, True, True]
     assert abs(float(w[active].mean()) - 1.0) < 1e-12
-    # Relative scaling: idx 2 has base 2.0 * (12/24)=1.0, idx 3 has 0.5 * (24/24)=0.5, idx 4 has 2.5 * (24/24)=2.5
     assert abs(w[2] / w[3] - 2.0) < 1e-12
     assert abs(w[4] / w[3] - 5.0) < 1e-12
-    # Residual resampling never draws zero-weight owners
     rng = np.random.default_rng(0)
     for _ in range(20):
         order = sample_weighted_epoch_order(w, rng)
@@ -225,17 +208,14 @@ def test_v4_expanded_source_strict_zero_exposure():
     src = V4ExpandedBagSource.load(root=ROOT, domain_rebalance=True)
     assert len(src) >= 230_000, f"Expected >=230k V4-clean owners, got {len(src)}"
 
-    # Verify ZERO blocked owners across ALL 235k owners
     assert not any(int(m) in blocked_owners for m in src.owner_mol_id.tolist())
 
-    # Verify ZERO blocked keys across ALL owners AND ALL mass-sorted pool candidates
     from casmi.specuni.expanded_data import _hash_keys_array
 
     blk_kh_set = set(_hash_keys_array(list(blocked_keys)).tolist())
     assert not any(int(kh) in blk_kh_set for kh in src.owner_kh.tolist()), "Blocked key found in V4 owners!"
     assert not any(int(kh) in blk_kh_set for kh in src.mass_sorted_kh.tolist()), "Blocked key found in V4 candidate pool!"
 
-    # Verify ZERO blocked copy scans or CLEAN_SERIES held scans in sampled bags
     copy_set = set(v4_copy_scans.tolist()) if v4_copy_scans is not None else set()
     rng = np.random.default_rng(7)
     for oid in rng.choice(len(src), size=500, replace=False).tolist():
@@ -334,12 +314,10 @@ def test_freeze_head1_bit_identical_after_optimizer_steps():
     assert n_frozen > 0
     assert all(not p.requires_grad for p in model.forward_v5.parameters())
     assert not model.forward_v5.training
-    # model.train() must preserve forward_v5.eval()
     model.train()
     assert not model.forward_v5.training
     assert model.cross_layers.training
     assert model.duel_head.training
-    # L2-SP anchors must be empty when forward_v5 is frozen
     assert build_l2sp_anchors(model) == []
 
     param_groups = build_specuni_param_groups(model, base_lr=1e-2, weight_decay=0.0)
@@ -381,12 +359,10 @@ def test_freeze_head1_bit_identical_after_optimizer_steps():
         opt.step()
         ema_cache = _ema_update(ema, model, decay=0.9, _cache=ema_cache)
 
-    # Every forward_v5 tensor in BOTH model and EMA must be 100% bit-identical
     for k, ref in fwd_snap.items():
         assert torch.equal(model.forward_v5.state_dict()[k], ref), f"model.forward_v5.{k} drifted!"
         assert torch.equal(ema.forward_v5.state_dict()[k], ref), f"ema.forward_v5.{k} drifted!"
 
-    # Heads 2 & 3 and shared spectrum encoder must genuinely update
     assert any(not torch.equal(model.cross_layers.state_dict()[k], ref) for k, ref in cross_snap.items())
     assert any(not torch.equal(model.duel_head.state_dict()[k], ref) for k, ref in duel_snap.items())
     assert any(not torch.equal(model.spec.state_dict()[k], ref) for k, ref in spec_snap.items())

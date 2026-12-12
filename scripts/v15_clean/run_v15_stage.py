@@ -46,7 +46,6 @@ def _bootstrap_casmi_cache_root(argv: list[str] | None = None) -> str:
 
 _bootstrap_casmi_cache_root()
 
-# Must precede `import torch` / CUDA initialisation so `casmi.cuda_graph.use_expandable_segments()` succeeds.
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import polars as pl  # noqa: E402
@@ -100,7 +99,6 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out-receipt", type=Path, required=True, help="Output v15_stage_receipt.json path")
     ap.add_argument("--work-dir", type=Path, required=True, help="Scratch working directory for packs & shards")
 
-    # 5 Flagship engines + aux + Issuer v3.2
     ap.add_argument("--fwd6b-v2-ckpt", type=Path, required=True)
     ap.add_argument(
         "--specuni-v33-ckpt",
@@ -132,7 +130,6 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--db-structures", type=Path, default=None)
     ap.add_argument("--curated-flags", type=Path, default=None)
 
-    # Serving knobs
     ap.add_argument("--devices", type=str, default="0", help="Comma-separated CUDA device indices (e.g. '0,1' on 2xT4)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--k-db", type=int, default=64)
@@ -157,7 +154,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional pinned opaque H2 embargo mask (.npy); fail-closed SHA-256 verified and expanded to full alias closure",
     )
 
-    # Internal shard-worker flags (for 2xT4 multi-GPU dispatch)
     ap.add_argument("--_shard-slate", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--_shard-out", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--_shard-tel", type=Path, default=None, help=argparse.SUPPRESS)
@@ -253,7 +249,6 @@ def main(argv: list[str] | None = None) -> int:
         qdf = qdf.filter(pl.col("qid").is_in(keep_qids))
         slots_df = slots_df.filter(pl.col("qid").is_in(keep_qids))
 
-    # Build qid -> molecule_id map
     id_col = "molecule_id" if "molecule_id" in qdf.columns else ("name" if "name" in qdf.columns else None)
     if id_col is None:
         qid_to_mid = {int(q): str(int(q)) for q in qdf["qid"].to_list()}
@@ -412,7 +407,6 @@ def main(argv: list[str] | None = None) -> int:
             shard_tels[f"shard_{si}"] = json.loads(sh_tel_p.read_text())
         scored_all = pl.concat(scored_parts, how="vertical_relaxed").sort(["qid", "ik14"])
 
-    # Issue Top-25 and write submission.csv + v15_stage_receipt.json.
     rec = issue_v15_top25_and_submission(
         scored_all,
         issuer_model_dir=cfg.issuer_model_dir,

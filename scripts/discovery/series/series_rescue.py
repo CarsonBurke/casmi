@@ -57,7 +57,6 @@ def offers(centers, prior, proposed):
 
 @lru_cache(maxsize=10000)
 def neutral(formula):
-    # An unreadable or unsupported previous candidate is never evidence for conflict.
     try:
         return chem.formula_mass(chem.parse_formula(formula)) if formula else np.nan
     except (KeyError, ValueError):

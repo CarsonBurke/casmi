@@ -39,7 +39,7 @@ from casmi.one.graphs import CLASS_CHARGE, CLASS_HS, MAX_ATOMS
 
 KS = (1, 10, 25, 128, 512)
 KEEP = 256
-ADDUCT_CHARGE = {"[M]+": 1, "[M]-": -1}  # an adduct whose ion is the molecule itself carries its charge
+ADDUCT_CHARGE = {"[M]+": 1, "[M]-": -1}
 
 
 def net_charge(adduct_names: list[str], adduct_ids: np.ndarray) -> np.ndarray:
@@ -68,7 +68,7 @@ def structure(element: np.ndarray, node: np.ndarray, edge: np.ndarray, hydrogens
     try:
         mol = to_mol(MolTensors(element.astype(np.int8), q.astype(np.int8), hs.astype(np.int8), edge.astype(np.uint8)))
         return Chem.MolToSmiles(mol)
-    except Exception:  # whatever RDKit raises on a graph that is not a molecule
+    except Exception:
         return None
 
 

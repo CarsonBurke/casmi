@@ -48,8 +48,6 @@ class Race(base.Fit):
 
     def epoch(self, limit=None):
         mask, adj = race(self.weights_by_slot, self.target[self.rows], base.K)
-        # The ordinary draw now permutes a complete set with at most K live slots.
-        # Validation rows never participate in the update.
         self.valid[self.rows] = mask
         self.offset[self.rows] = adj if self.correct else 0
         return super().epoch(limit)

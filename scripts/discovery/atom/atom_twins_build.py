@@ -145,7 +145,6 @@ def block(pool, name, src, y, sid, source, x, which, scope):
             data["paths"] = data.pop("path")
         file = root / f"{label}.npz"
         if file.exists():
-            # Reuse only if the interrupted output equals the new projection exactly.
             with np.load(file) as old:
                 require(
                     set(old.files) == set(data) and all(np.array_equal(old[k], v) for k, v in data.items()),

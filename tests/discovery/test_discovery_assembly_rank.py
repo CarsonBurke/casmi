@@ -39,7 +39,6 @@ def test_excluded_negatives_cannot_change_scales_or_gradients():
     keep = np.array([True, True, False, True])
     original, support = fit.fit_one(x, pairs, keep, ["f"] * 4)
     x[(pairs == 2).any(axis=1)] = np.nan
-    # 3 loses its only rival after projection. Even the singleton must disappear.
     x[7] = np.nan
     second, info = fit.fit_one(x, pairs, keep, ["f"] * 4)
     np.testing.assert_array_equal(original, second)

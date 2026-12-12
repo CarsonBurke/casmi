@@ -12,8 +12,6 @@ from scripts.v33.response_forecast_fit import summarize
 
 @pytest.fixture
 def example():
-    # Three pairs with a directional intensity response and unrelated scan
-    # scales, followed by two queries that cannot identify a relative scale.
     off = np.array([0, 3, 6, 9, 12, 15, 18, 18, 19])
     owner = np.repeat(np.arange(8), np.diff(off))
     path = np.zeros((len(owner), 2, 78))

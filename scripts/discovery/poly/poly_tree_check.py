@@ -33,8 +33,6 @@ def check(ids, ao, bo, bonds, atom, parent, bond, children):
                 raise ValueError("invalid atom or child count")
             seen[u] = True
             left = i
-            # Recover every subtree's start from previously finished child
-            # intervals. No register recurrence or construction order reused.
             for _ in range(k):
                 if left <= 0 or parent[row, left - 1] != i:
                     raise ValueError("broken child interval")
@@ -86,8 +84,6 @@ def diversity(starts, sizes, words, rows, bo, bonds):
         histogram[unique] += 1
         if unique != 3 or bo[g + 1] - bo[g] != n:
             continue
-        # A connected graph with n edges and n vertices has one cycle.
-        # Delete pendant edges until only the edges of that cycle remain.
         degree[:n] = 0
         edges = bonds[bo[g] : bo[g + 1]]
         for w in edges:

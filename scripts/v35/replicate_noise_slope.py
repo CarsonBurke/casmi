@@ -47,7 +47,6 @@ def estimate(d, truth_z, bounds):
     slope = np.divide(b, g, out=np.zeros_like(b, dtype=float), where=g > 0)
     orthogonal = (truth_z - d * np.repeat(slope, np.diff(bounds)))[use]
     fixed = orthogonal @ orthogonal
-    # Exclude zero-information settings, which have neither precision nor likelihood.
     b, g = b[g > 0], g[g > 0]
 
     def profile(ratio):
@@ -63,9 +62,6 @@ def estimate(d, truth_z, bounds):
             beta=float(beta), sigma2=float(var), tau2=float(ratio * var), risk=float(nll / n)
         ), derivative
 
-    # This likelihood need not be unimodal. A high-leverage series with
-    # almost no residual can make the origin a local but suboptimal minimum.
-    # Keep the boundary and bracket stationary minima on all observed scales.
     scale = g.max()
 
     def derivative(u):

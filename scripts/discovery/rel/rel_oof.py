@@ -37,8 +37,6 @@ TEACHERS = ((0, 1, 2), (0, 3, 4))
 
 
 def _plan():
-    # Nested Plan supports three-way exclusions when two folds accompany
-    # outer fold zero. No excluded fold is used for model selection.
     paired = {1: 2, 3: 4}
     plan = panel_nested.Plan(tuple(panel_inner.Split(i, paired.get(i)) for i in panel_nested.FOLDS))
     require(all(k in plan.teachers for k in TEACHERS), "undeclared complementary teacher")

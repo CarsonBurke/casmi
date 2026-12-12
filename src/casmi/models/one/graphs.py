@@ -40,13 +40,13 @@ from casmi import usage
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "data/one/graphs"
-MAX_ATOMS = 96  # `casmi.e2s.graphs.MAX_ATOMS`
+MAX_ATOMS = 96
 MAX_HS = 4
 CHARGES = (-1, 0, 1)
-NODE_CLASSES = (MAX_HS + 1) * len(CHARGES)  # 15
+NODE_CLASSES = (MAX_HS + 1) * len(CHARGES)
 BOND_CLASSES = ("none", "single", "double", "triple", "aromatic")
 N_BOND = len(BOND_CLASSES)
-NODE_MASK, BOND_MASK = NODE_CLASSES, N_BOND  # the absorbing state of each kind of variable
+NODE_MASK, BOND_MASK = NODE_CLASSES, N_BOND
 AROMATIC = 4
 
 
@@ -65,7 +65,6 @@ def node_charge(cls: np.ndarray) -> np.ndarray:
     return np.asarray(cls) // (MAX_HS + 1) - 1
 
 
-# Per node class: its hydrogens and its charge, as tables a kernel indexes (the absorbing class: 0, 0).
 CLASS_HS = np.array([c % (MAX_HS + 1) for c in range(NODE_CLASSES)] + [0], np.int64)
 CLASS_CHARGE = np.array([c // (MAX_HS + 1) - 1 for c in range(NODE_CLASSES)] + [0], np.int64)
 

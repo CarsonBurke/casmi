@@ -110,8 +110,6 @@ def certify(idx, menu, raw, actions, previous):
     known[unseen] = references
     links = known[inverse]
     verified = law.matched(links, raw, menu["ptr"], previous["code"], previous["ptr"], code, ptr)
-    # Candidate addresses are either prior issued actions or catalogue
-    # roots. They cannot themselves require a further move for lookup.
     moved = verified & (links[:, 0] <= -1 - count)
     references[-1 - count - links[moved, 0]] = links[moved, 1]
     saved = compact(pending, ptr, code, count, references)
@@ -209,7 +207,6 @@ def evaluate(fields, previous, profile_mode):
         and not np.diagonal(active[:, :128], axis1=1, axis2=2).any(),
         "invalid convergence",
     )
-    # Keep every successful action once for subsequent independent audit.
     payload = dict(
         owner=sample,
         values=values,

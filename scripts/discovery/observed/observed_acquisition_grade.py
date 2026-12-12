@@ -65,7 +65,6 @@ def assess(run, fit, pin, role):
         and (fit, pin) == (FIT, PIN),
         "wrong development grade",
     )
-    # Verify the exact repeat tensor on *every* policy and role before any labels.
     values, menus, doc = previous.replay(run, fit, pin)
     keys = tuple(values[role]["products"])
     pairs = comparisons(keys)

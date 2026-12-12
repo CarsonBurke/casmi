@@ -28,12 +28,12 @@ H_INDEX = ELEMENT_INDEX["H"]
 
 @dataclass(frozen=True)
 class MolGraph:
-    elements: np.ndarray  # (n,) int8 element index
-    hydrogens: np.ndarray  # (n,) int8 total H on each heavy atom
-    charges: np.ndarray  # (n,) int8 formal charge
-    bonds: np.ndarray  # (m, 2) int16 atom indices
-    bond_types: np.ndarray  # (m,) int8: 1 single, 2 double, 3 triple, 4 aromatic
-    bond_in_ring: np.ndarray  # (m,) bool
+    elements: np.ndarray
+    hydrogens: np.ndarray
+    charges: np.ndarray
+    bonds: np.ndarray
+    bond_types: np.ndarray
+    bond_in_ring: np.ndarray
 
     @property
     def n_atoms(self) -> int:
@@ -65,7 +65,6 @@ def mol_graph(mol: Chem.Mol) -> MolGraph | None:
 
 
 ONE = np.uint64(1)
-# Trailing-zero count of a 64-bit word with one bit set, by de Bruijn multiplication.
 DEBRUIJN = np.uint64(0x03F79D71B4CB0A89)
 DEBRUIJN_INDEX = np.zeros(64, np.int64)
 for _i in range(64):
@@ -132,7 +131,7 @@ def _cut_components(n, adj, bu, bv, cut, k, out_lo, out_hi, out_cuts, out_cut_id
             u, v = bu[cut[t]], bv[cut[t]]
             inu = ((c0 if u < 64 else c1) >> np.uint64(u & 63)) & ONE
             inv = ((c0 if v < 64 else c1) >> np.uint64(v & 63)) & ONE
-            if inu == inv:  # both inside (a bond within the fragment) or both outside
+            if inu == inv:
                 ok = False
                 break
         if not ok:
@@ -179,7 +178,7 @@ def cut_labels(n, bu, bv):
         fill[bu[b]] += 1
         nbr[fill[bv[b]]], nbr_bond[fill[bv[b]]] = bu[b], b
         fill[bv[b]] += 1
-    up = np.full(n, -1, np.int64)  # each vertex's tree bond to its parent (-1: a root)
+    up = np.full(n, -1, np.int64)
     seen = np.zeros(n, np.bool_)
     order = np.empty(n, np.int64)
     tree = np.zeros(m, np.bool_)
@@ -207,7 +206,7 @@ def cut_labels(n, bu, bv):
             label[b] = _splitmix64(np.uint64(b))
             acc[bu[b]] ^= label[b]
             acc[bv[b]] ^= label[b]
-    for i in range(n - 1, -1, -1):  # children before parents (reverse BFS order)
+    for i in range(n - 1, -1, -1):
         c = order[i]
         e = up[c]
         if e >= 0:
@@ -257,7 +256,7 @@ def _bridge_component(cut, k, bu, side):
         for j in range(k):
             if j == t:
                 continue
-            x = bu[cut[j]]  # a bridge's endpoints are on one side of any other bridge
+            x = bu[cut[j]]
             w = 0 if ((side[r, 0, x >> 6] >> np.uint64(x & 63)) & ONE) else 1
             if which == -1:
                 which = w
@@ -285,7 +284,6 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
     label = cut_labels(n, bu, bv)
     zero = np.uint64(0)
     cut = np.zeros(max(max_k, 1), np.int64)
-    # Capacity: a k-cut leaves at most k + 1 components, and no cut at most n.
     bound = n
     for k in range(1, min(max_k, m) + 1):
         _first_subset(cut, k)
@@ -298,7 +296,6 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
     out_lo, out_hi = np.empty(cap, np.uint64), np.empty(cap, np.uint64)
     out_cuts, out_cut_idx = np.empty(cap, np.int8), np.empty((cap, max(max_k, 1)), np.int16)
     count, over = _cut_components(n, adj, bu, bv, cut, 0, out_lo, out_hi, out_cuts, out_cut_idx, 0)
-    # Each bridge's two sides (bu's, then bv's), by flooding without it.
     side = np.zeros((m, 2, 2), np.uint64)
     if max_k >= 2:
         for b in range(m):
@@ -356,12 +353,12 @@ def fragment_formulas(lo, hi, elements, hydrogens, n_elements, h_index):
 
 @dataclass(frozen=True)
 class Fragments:
-    lo: np.ndarray  # (F,) uint64
-    hi: np.ndarray  # (F,) uint64
-    n_cuts: np.ndarray  # (F,) int8
-    cut_bonds: np.ndarray  # (F, K) int16, -1 padded
-    formulas: np.ndarray  # (F, n_elements) int16, neutral atom set incl. H
-    masses: np.ndarray  # (F,) float64 neutral atom-set mass
+    lo: np.ndarray
+    hi: np.ndarray
+    n_cuts: np.ndarray
+    cut_bonds: np.ndarray
+    formulas: np.ndarray
+    masses: np.ndarray
     overflowed: bool
 
 

@@ -69,13 +69,13 @@ from casmi.kernels.gather import injective_gather
 from casmi.omni.contracts import DROP_BITS, PEAK_POWER, R_DIM, OmniShape, QueryOut
 from casmi.transformer import ReLU2
 
-N_FOURIER = 16  # periods per mass feature (`Fourier`: 1 mDa .. 2000 Da)
-PEAK_IN = 4 * N_FOURIER + 5  # Fourier(m/z), Fourier(loss), log intensity, intensity, rank / n, log rank, m/z / pmz
-SLOT_IN = 4  # log peaks kept, log peaks before the cap, cut, log intensity floor
-ROTARY_PERIODS = (5e-3, 2000.0)  # Da: the shortest separates 13C (1.00336) from H (1.00783) spacings
-PHASE_MASSES = 8192  # integer masses the phase table holds (m/z beyond: clamped, never in this data)
-RHO_INIT = 3.0  # the rho logit's initial value: rho = .953 for every spectrum
-SPEC_OUT = 1 + 1 + R_DIM + 1 + 1  # du1, du2, dr, floor_shift, rho logit
+N_FOURIER = 16
+PEAK_IN = 4 * N_FOURIER + 5
+SLOT_IN = 4
+ROTARY_PERIODS = (5e-3, 2000.0)
+PHASE_MASSES = 8192
+RHO_INIT = 3.0
+SPEC_OUT = 1 + 1 + R_DIM + 1 + 1
 DOMAIN_UNKNOWN = DOMAINS.index("unknown")
 
 
@@ -146,8 +146,6 @@ class Layout:
         start = torch.cumsum(npk, 0) - npk
         self.tok_pos = start + slot
         self.peak_pos = torch.where(self.up_valid, pk + up + 1, Su + pk)
-        # Per sequence position: its slot (the last slot token at or before it), whether it is that token or one of its
-        # peaks (which peak), or padding (padding peaks and the tail, past every real token).
         pos = torch.arange(self.N, device=dev)
         s = (torch.searchsorted(self.tok_pos, pos, right=True) - 1).clamp(min=0)
         self.seq_slot = s
@@ -155,16 +153,7 @@ class Layout:
         self.is_tok = (self.tok_pos[s] == pos) & ~pad
         self.is_peak = ~self.is_tok & ~pad & (pos <= self.tok_pos[s] + npk[s])
         self.seq_peak = torch.where(self.is_peak, pos - s - 1, 0).clamp(max=Pu - 1)
-        # Runs as scans of their start flags (as `casmi.forward.fragset.runs`): what flex attention's mask reads must
-        # be a buffer Inductor realises, a scan's output, not a scatter into a buffer or an elementwise function of one.
-        # Within a spectrum: a run starts at every slot token and at every padding position (each a run of its own).
         self.within = torch.cumsum((self.is_tok | pad).to(torch.int32), 0, dtype=torch.int32)
-        # Across spectra: a run starts at the token of a valid slot whose query differs from the previous valid slot's,
-        # and at every padding position. Keys are the valid slot tokens alone, compacted in slot order (`key_slot`),
-        # so an invalid slot (padding, or a slot without peaks) anywhere, between or inside queries, neither splits a
-        # query's run nor is attended to; as a query it continues the running run (its outputs are masked). The keys'
-        # runs are the same scan over the compacted keys; key positions past the valid ones start runs of their own,
-        # which only padding positions can share.
         q = v["s_query"].long()
         valid = self.u_valid
         last = torch.cummax(torch.where(valid, slot, -1), 0).values
@@ -178,9 +167,8 @@ class Layout:
         self.key_slot = torch.searchsorted(n_valid, j, right=True).clamp(max=Su - 1)
         self.key_run = torch.cumsum((~self.key_valid | new[self.key_slot]).to(torch.int32), 0, dtype=torch.int32)
         self.key_pos = self.tok_pos[self.key_slot]
-        self.tok_key = (n_valid - 1).clamp(min=0)[s]  # a valid slot's key: the valid slots before it
+        self.tok_key = (n_valid - 1).clamp(min=0)[s]
         self.tok_key_valid = self.is_tok & valid[s]
-        # Rotary positions (Da): a slot token at its precursor m/z, a peak at its own, padding at 0.
         self.mz = torch.where(self.is_tok, v["s_pmz"][s], torch.where(self.is_peak, v["p_mz"][self.seq_peak], 0.0))
         self.cuda = dev.type == "cuda"
         if self.cuda:
@@ -268,8 +256,6 @@ class Query(nn.Module):
         self.spec_out = nn.Linear(d + d_z, SPEC_OUT)
         self.gate_out = nn.Linear(d, 1)
         self.state_out = nn.Linear(d, d_q) if d_q else None
-        # Calibration heads' per-domain offsets: when domain_blind_r=True, only the 4 physical scalars
-        # (du1, du2, floor_shift, log_rho) have per-domain rows; dr stays strictly domain-blind (zero).
         self.domain_out = nn.Embedding(len(DOMAINS), 4 if self.domain_blind_r else SPEC_OUT)
         nn.init.zeros_(self.domain_out.weight)
         nn.init.zeros_(self.spec_out.weight)
@@ -277,7 +263,6 @@ class Query(nn.Module):
         nn.init.constant_(self.spec_out.bias[-1], RHO_INIT)
         nn.init.zeros_(self.gate_out.weight)
         nn.init.constant_(self.gate_out.bias, NOISE_GATE_BOUND * math.atanh(PEAK_NOISE_INIT / NOISE_GATE_BOUND))
-        # Narrow projections to other parts' inputs: AdamW's, not Muon's.
         self.output_layers: tuple[nn.Linear, ...] = tuple(
             m for m in (self.z_out, self.spec_out, self.gate_out, self.state_out) if m is not None)
 
@@ -316,9 +301,7 @@ class Query(nn.Module):
         w = torch.where(pv, v["p_w"].to(torch.float64), 0.0)
         top = torch.zeros(Su, dtype=torch.float64, device=w.device).scatter_reduce(0, up, w, "amax")
         rel = w / top[up].clamp(min=torch.finfo(torch.float64).tiny)
-        log_int = torch.where(pv, torch.log(rel.clamp(min=1e-30)) / PEAK_POWER, 0.0)  # log intensity / the slot's top
-        # Intensity rank within the slot: the number of its strictly stronger peaks (ties share a rank, so the rank
-        # does not depend on the peaks' order), by a search in the sorted (slot, -relative weight) keys.
+        log_int = torch.where(pv, torch.log(rel.clamp(min=1e-30)) / PEAK_POWER, 0.0)
         key = torch.where(pv, up.to(torch.float64) * 4 + (1 - rel), 4.0 * Su + 4)
         first = torch.searchsorted(torch.sort(key).values, key)
         rank = (first - (torch.cumsum(npk, 0) - npk)[up]).clamp(min=0).to(torch.float64)
@@ -346,7 +329,7 @@ class Query(nn.Module):
     def heads_out(self, h: torch.Tensor, dom: torch.Tensor, lay: Layout, shape: OmniShape) -> QueryOut:
         sv, pv = lay.u_valid, lay.up_valid
         tok = injective_gather(h, lay.tok_pos, lay.seq_slot, inv_keep=lay.is_tok)
-        pk = injective_gather(h, lay.peak_pos, lay.seq_peak, lay.up_valid, lay.is_peak)  # padding peaks: zeros
+        pk = injective_gather(h, lay.peak_pos, lay.seq_peak, lay.up_valid, lay.is_peak)
         qi = lay.query
         cnt = torch.zeros(shape.queries, device=h.device).index_add(0, qi, sv.float())
         mean = torch.zeros(shape.queries, self.d, device=h.device).index_add(0, qi, tok * sv[:, None].float())

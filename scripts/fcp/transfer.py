@@ -196,7 +196,7 @@ def launch(manifest, readiness):
     path = out / 'journal.json'
     journal = json.loads(path.read_text()) if path.exists() else {'jobs': {}}
     for name, cwd, arguments in stages(manifest):
-        verify(manifest)  # shared data can change during a multi-session queue chain
+        verify(manifest)
         journal.update(status='running', active_stage=name)
         write(path, journal)
         stage = journal['jobs'].setdefault(name, {'sessions': []})

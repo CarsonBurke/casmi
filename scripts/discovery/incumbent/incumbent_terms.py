@@ -49,7 +49,6 @@ def inputs(qids):
     slots = pl.concat(parts)
     listed = slots.filter(~pl.col("written"))
     require(listed["stage2_score"].null_count() == 0, "missing stage 2 score")
-    # The live W1 union was selected before PUB window emulation. Rebuild only its key mask.
     union = pl.concat(
         [
             listed.sort(["qid", col, "ik14"], descending=[False, True, False], nulls_last=True)
@@ -133,9 +132,6 @@ def breakdown(columns, bias, w, bound):
     if not len(h) or not len(m):
         return None, 0.0
     f0, rel, s2, absent, score = (columns[k] for k in ("f0", "release", "stage2_score", "p_absent", "score"))
-    # SlotFill returns rows ordered by original release. Member reranking permutes
-    # that multiset, so the top release value is unaltered. Hypothesis rows retain
-    # their original release, even when their final order changes.
     require(np.isfinite(rel).all() and (np.diff(rel) <= 0).all(), "invalid release order")
     original = m[0]
     out = lite_terms(h, original, f0, rel, columns, bias, w)

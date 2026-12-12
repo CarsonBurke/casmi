@@ -243,8 +243,6 @@ def options(labels, ends, kind, roots, shift):
             count += 1
             if two:
                 continue
-            # Exact integer formulas, unioned across the alternative
-            # decompositions. A common formula cannot localize on its own.
             r = 0
             while r < nf:
                 same = True

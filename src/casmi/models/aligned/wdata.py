@@ -66,7 +66,7 @@ from casmi.inverse.annotate import TOL_PPM
 
 @dataclass(frozen=True)
 class Bucket:
-    length: int  # tokens, BOS and EOS included
+    length: int
     queries: int
     alone: int
     synth: int = 0
@@ -107,15 +107,11 @@ class Bucket:
         return out
 
 
-# About 21k target tokens a batch; a third of them queries'.
 BUCKETS = (Bucket(56, 256, 384), Bucket(88, 160, 240), Bucket(162, 88, 128))
-# With synthesised rows: the same token mass, evidence rows split evenly between measured and synthesised.
 SYNTH_BUCKETS = (Bucket(56, 192, 192, 192), Bucket(88, 120, 120, 120), Bucket(162, 64, 64, 64))
-# Heavy-NP synth buckets (`analog_v5b`): decouple Bucket-1/2 heavy-NP synth volume (39.6k unique B2 mols) from
-# scarce measured Bucket-1/2 queries (only 1,309 measured B2 mols!) so raising `min_bucket2_p` does not memorize B2.
 HEAVY_SYNTH_BUCKETS = (Bucket(56, 192, 192, 192), Bucket(88, 72, 120, 168), Bucket(162, 16, 64, 112))
-TEMPLATE_WINDOW = 129  # a template is drawn among this many training spectra nearest in precursor m/z
-MAX_ERR = TOL_PPM * 1e-6 / ERR_UNIT  # a transferred mass error stays inside the annotator's relative tolerance
+TEMPLATE_WINDOW = 129
+MAX_ERR = TOL_PPM * 1e-6 / ERR_UNIT
 
 
 @dataclass(frozen=True)
@@ -242,7 +238,6 @@ def _align_peaks_lossless(i, k, s_adduct, cand_slot, cand_mz, cand_w, cand_src, 
     kept_src = np.full(T, -1, np.int64)
     if n_cand == 0:
         return 0, kept_src
-    # Assign each slot 0..k-1 to an adduct group in order of first appearance.
     grp_adduct = np.empty(k, np.int16)
     grp_size = np.zeros(k, np.int64)
     slot_grp = np.empty(k, np.int64)
@@ -260,12 +255,10 @@ def _align_peaks_lossless(i, k, s_adduct, cand_slot, cand_mz, cand_w, cand_src, 
             n_grp += 1
         slot_grp[s] = found
         grp_size[found] += 1
-    # Sort candidates by (adduct_group, mz) stably.
     keys = np.empty(n_cand, np.float64)
     for j in range(n_cand):
         keys[j] = slot_grp[cand_slot[j]] * 1e6 + cand_mz[j]
     order = np.argsort(keys, kind="mergesort")
-    # Linear sweep to build same-adduct ion clusters within max(10 ppm, 2 mDa).
     cl_grp = np.empty(n_cand, np.int64)
     cl_rep_slot = np.empty(n_cand, np.int64)
     cl_rep_mz = np.empty(n_cand, np.float64)
@@ -283,7 +276,6 @@ def _align_peaks_lossless(i, k, s_adduct, cand_slot, cand_mz, cand_w, cand_src, 
         w = cand_w[j]
         src = cand_src[j]
         tol = max(10e-6 * anchor_mz, 0.002) if anchor_mz > 0.0 else 0.0
-        # Never collapse two resolved peaks from the same scan (preserves Orbitrap doublets and makes k=1 exact identity).
         if n_cl == 0 or g != cur_grp or (mz - anchor_mz) > tol or cl_sw[n_cl - 1, sl] > 0.0:
             c = n_cl
             n_cl += 1
@@ -303,7 +295,6 @@ def _align_peaks_lossless(i, k, s_adduct, cand_slot, cand_mz, cand_w, cand_src, 
                 cl_rep_slot[c] = sl
                 cl_rep_mz[c] = mz
                 cl_rep_src[c] = src
-    # Score clusters by adduct-size-normalized persistence-weighted max weight.
     cl_imp = np.empty(n_cl, np.float64)
     for c in range(n_cl):
         n_pres = 0
@@ -316,7 +307,6 @@ def _align_peaks_lossless(i, k, s_adduct, cand_slot, cand_mz, cand_w, cand_src, 
     else:
         keep = np.arange(n_cl, dtype=np.int64)
     n_out = len(keep)
-    # Final sort by (adduct_group, rep_mz) so adduct groups remain contiguous for online annotation.
     out_keys = np.empty(n_out, np.float64)
     for idx in range(n_out):
         c = keep[idx]
@@ -552,7 +542,7 @@ class SynthStore:
                                       or self.eligible.ndim != 1 or self.eligible.dtype != np.dtype(bool)
                                       or self.present.shape != self.at.shape or self.present.shape != self.cond_adduct.shape):
             raise ValueError("invalid writer synthetic projection")
-        for k in ("ion_mz", "ion_logp"):  # random row access; avoid MADV_WILLNEED (6 GB) thrashing tight cgroup caps
+        for k in ("ion_mz", "ion_logp"):
             x = np.load(self.path / f"c_{k}.npy", mmap_mode="r")
             if getattr(x, "_mmap", None) is not None:
                 x._mmap.madvise(mmap.MADV_RANDOM)
@@ -763,7 +753,7 @@ class SynthRows:
             pmz, adduct = float(store.cond_pmz[pos, cond]), int(store.cond_adduct[pos, cond])
             energies = self.energies[pos, cond]
             template = self.templates.draw(adduct, energies, pmz, rng)
-            pmz *= 1 + self.templates.ppm[template] * 1e-6  # as measured
+            pmz *= 1 + self.templates.ppm[template] * 1e-6
             gumbel = rng.gumbel(size=self.ions)
             slots.append((adduct, energies, pmz, template, at_idx, gumbel))
         return slots
@@ -1106,7 +1096,7 @@ class _BatchPrefetcher:
         self.close()
 
 
-STREAMS = ("bucket", "queries", "synth", "alone", "focus", "aug", "ctx")  # a batch's independent draws (`Batches`)
+STREAMS = ("bucket", "queries", "synth", "alone", "focus", "aug", "ctx")
 
 
 def fill_analog_slots(
@@ -1160,7 +1150,6 @@ def fill_analog_slots(
         r += 1
     if not (chosen_mols >= 0).any():
         return
-    # Count non-absent peaks in evidence row `ev_i`
     q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
     if q_peaks <= 0:
         return
@@ -1415,7 +1404,6 @@ class Batches(torch.utils.data.IterableDataset):
             self.bucket_p = share / share.sum()
             if (self.min_bucket2_p > 0.0 and len(self.bucket_p) >= 3
                     and self.query_p[2] > 0.0 and self.bucket_p[2] < self.min_bucket2_p):
-                # Floor Bucket-2 (>=550 Da heavy NPs) & Bucket-1 exposure without starving Bucket-0
                 p2 = float(self.min_bucket2_p)
                 p1 = max(float(self.bucket_p[1]), min(0.25, 1.0 - p2 - 0.50))
                 p0 = max(0.05, 1.0 - p1 - p2)
@@ -1530,8 +1518,6 @@ class Batches(torch.utils.data.IterableDataset):
                     cand_s.append(row_sim[idx])
                     if len(cand_m) >= k_draw:
                         break
-                # Backfill with clean distractors (20% per-slot distractor swap: half uniform, half near-mass +-30 Da
-                # hard negatives so the reliability gate learns to reject near-mass false-positive analogs)
                 q_mass = float(masses[i])
                 sel_m = np.full(k_draw, -1, np.int64)
                 sel_s = np.zeros((k_draw, 2), np.float32)
@@ -1619,7 +1605,6 @@ class Batches(torch.utils.data.IterableDataset):
                     has_iso = int(san.iso_nb[pos, 0]) >= 0
 
                     if u_mode < 0.35 and has_lib:
-                        # 35%: real clean_lib ModiFinder measured analogs (slot_kind = 0)
                         k_draw = int(ctx_rng.integers(1, c.context + 1))
                         skip = 0 if ctx_rng.random() < 0.75 else 1
                         row_nb = san.lib_nb[pos]
@@ -1644,7 +1629,6 @@ class Batches(torch.utils.data.IterableDataset):
                                 sel_m[r_i] = _draw_clean_distractor(r, q_mass)
                         s_an_plan.append((ctx_i, ev_i, q_mass, sel_m, sel_s, False, 0.0))
                     elif u_mode < 0.70 and has_iso:
-                        # 35%: same-formula isomer DB seeds (slot_kind = 1): half focused hybrid [DB1, L1..], half multi-seed [DB1..k]
                         k_draw = int(ctx_rng.integers(1, c.context + 1))
                         u_sk = ctx_rng.random()
                         skip = 0 if u_sk < 0.70 else (1 if u_sk < 0.90 else 2)
@@ -1654,7 +1638,6 @@ class Batches(torch.utils.data.IterableDataset):
                             iso_cands = [int(row_iso[0])]
                         hybrid = bool(has_lib and k_draw >= 2 and ctx_rng.random() < 0.50)
                         if hybrid:
-                            # Slot 0: focused isomer DB seed (kind=1); slots 1..k_draw-1: clean_lib measured analogs (kind=0)
                             s_iso_plan.append((ctx_i, ev_i, q_mass, [(0, iso_cands[0])]))
                             sel_m = np.full(c.context, -1, np.int64)
                             sel_s = np.zeros((c.context, 2), np.float32)
@@ -1679,7 +1662,6 @@ class Batches(torch.utils.data.IterableDataset):
                                     sel_m[r_i] = _draw_clean_distractor(r, q_mass)
                             s_an_plan.append((ctx_i, ev_i, q_mass, sel_m, sel_s, True, 0.0))
                         else:
-                            # Multi-seed [DB1..DBk] (kind=1) with 20% per-slot distractor swap
                             iso_slots: list[tuple[int, int]] = []
                             dist_m = np.full(c.context, -1, np.int64)
                             dist_s = np.zeros((c.context, 2), np.float32)
@@ -1697,7 +1679,6 @@ class Batches(torch.utils.data.IterableDataset):
                             if has_dist:
                                 s_an_plan.append((ctx_i, ev_i, q_mass, dist_m, dist_s, True, 1.0))
                     else:
-                        # 30% (or fallback): pure hard-negative distractors (random slot_kind 0/1 so both gates reject noise!)
                         k_draw = int(ctx_rng.integers(1, min(3, c.context + 1)))
                         sel_m = np.full(k_draw, -1, np.int64)
                         sel_s = np.zeros((k_draw, 2), np.float32)
@@ -1772,7 +1753,6 @@ class ListBucket:
             "order": (np.uint8, (self.lists, c.board))}
 
 
-# The empty-board reading of every candidate (no gradient) is about a training batch's forward pass.
 LIST_BUCKETS = (ListBucket(56, 48), ListBucket(88, 30), ListBucket(162, 14))
 
 
@@ -1830,7 +1810,7 @@ class Lists(torch.utils.data.IterableDataset):
             if f < 0:
                 return np.zeros(0, np.int64)
             n = f_start[f + 1] - f_start[f]
-            same = index.rows[f_start[f] + np.sort(rng.choice(n, min(n, room + 2), replace=False))]  # the truth may hold two
+            same = index.rows[f_start[f] + np.sort(rng.choice(n, min(n, room + 2), replace=False))]
             return np.asarray([r for r in same if index.prior_key[r] != key and not pack.prior_held[r]
                                and not np.array_equal(pack.prior_tok[prior_off[r]:prior_off[r + 1]], tok)][:room], np.int64)
 

@@ -157,7 +157,6 @@ def standalone(t: pl.DataFrame, scores: list[str], meta: pl.DataFrame, selected:
     present = t.filter(pl.col("is_true").any().over(g))
     result = {}
     for c in scores:
-        # Supported scores query-centred, unsupported neutral (gate profile's export policy).
         raw = pl.col(c).cast(pl.Float64).fill_nan(None)
         x = (raw - raw.mean().over("qid")).fill_null(0.0)
         best = x.filter(pl.col("is_true")).max()
@@ -223,7 +222,7 @@ def report(args) -> None:
         s, spread = part_scores(args.out / f"part{i}")
         parts.append(s)
         spreads.append(spread)
-    if max(spreads) > SPREAD_TOLERANCE:  # the gate runs in float32; more means packing reaches the gate
+    if max(spreads) > SPREAD_TOLERANCE:
         raise ValueError(f"a query peak's noise logit differs across candidates by {max(spreads):.2e}")
     new = pl.concat(parts)
     base = pl.read_parquet(PROFILE).select("qid", "ik14", *[f"gf_ll_{e}" for e in ("25", "80")])
@@ -238,7 +237,6 @@ def report(args) -> None:
     selected = selected_queries()
     scores = ["fwd_ll", "gf_ll_25", "gf_ll_80", "fg_ll", *[c for c in new.columns if c.startswith("fg_") and c != "fg_ll"]]
     result = standalone(t, scores, meta, selected)
-    # Model likelihood vs its peak-level reconstruction: equal up to a per-query constant (log range) and F16.
     resid = t.select(pl.col("fg_ll") - pl.col("fg_ll_d+0")).to_series()
     centred = t.with_columns(resid.alias("r")).select((pl.col("r") - pl.col("r").mean().over("qid")).abs().max()).item()
     paired = {}

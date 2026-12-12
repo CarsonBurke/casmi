@@ -19,8 +19,6 @@ def solve(d, gen, p, f=None):
 def test_margins_and_source_reversals_preserve_each_conditional_distribution():
     d = np.array([6.0, 4.0, 3.0, 5.0, 2.0])
     gen = np.array([False, False, False, True, True])
-    # Catalogue B over A under all mixtures. The two endpoints must both
-    # prefer generation, so the tighter bound comes from comparing it to B.
     p = [[0, 4, 0, 9, 0], [0, 4, 0, 6, 0], [0, 6, 0, 11, 0]]
     result = solve(d, gen, p)
     one = result.values["within"]

@@ -59,7 +59,6 @@ def opposite(p):
     p.live = first
     p.info = first & (p.win | p.head[:, None])
     p.truth = first & p.win
-    # S2 and the member-only engine votes often have no cross-source support.
     for k, arr in p.model.items():
         p.model[k] = np.concatenate((arr, arr[:, :, 1:3] * p.d["member"][:, :, None]), axis=2)
     return live

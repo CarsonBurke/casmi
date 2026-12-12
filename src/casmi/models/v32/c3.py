@@ -60,10 +60,6 @@ _GUIDED_TAUT_FAST_LIMIT: int = 24
 _GUIDED_TAUT_BOUNDED_LIMIT: int = 128
 _GUIDED_SINGLE_ATOM_NUM: dict[str, int] = {"methyl": 6, "hydroxyl": 8}
 
-# Conservative tautomer-inert screen: any molecule matching NONE of these SMARTS has no aromatic ring,
-# no heteroatom outside C/H/N/O/halogens, no formal charge, no ring carbonyl/imine, no enol/enamine/imine/
-# diene/dicarbonyl/aldehyde, so RDKit's TautomerEnumerator provably cannot increase its tautomer score or
-# change its connectivity InChIKey14 (verified 0/20,000 errors on eval_1012_v13cond).
 _GUIDED_TAUT_REACTIVE_SMARTS: tuple[str, ...] = (
     "[a]",
     "[!#1&!#6&!#7&!#8&!#9&!#17&!#35&!#53]",
@@ -125,8 +121,6 @@ def _select_sym_hosts(mol: Any, group: Any, ranks: Sequence[int], *, max_sites: 
             seen_ranks.add(rk)
             hosts.append(idx)
     if max_sites > 0 and len(hosts) > max_sites:
-        # Prioritize heteroatoms (O/N) and aromatic carbons over redundant aliphatic C-H sites,
-        # striding any remaining aliphatic overflow evenly across the molecule.
         priority: list[int] = []
         aliphatic: list[int] = []
         for idx in hosts:
@@ -235,7 +229,7 @@ def _guided_detach_sym(mol: Any, group: Any, ranks: Sequence[int]) -> list[tuple
                     if a_rt.GetSymbol() != "O" or a_rt.GetDegree() != 1:
                         continue
                     side = (root,)
-                else:  # methoxy
+                else:
                     if a_rt.GetSymbol() != "O" or a_rt.GetDegree() != 2:
                         continue
                     other = None
@@ -428,7 +422,6 @@ def _guided_apply_edit_mol(
     )
 
 
-# RDKit packs bit 0 into the low bit. Spec2FP expects it in the high bit of byte 0.
 _REVERSE_BITS = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
 
 
@@ -541,7 +534,6 @@ _MOVE_REGIO_EDIT_NAMES: tuple[str, ...] = (
 )
 _MOVE_REGIO_EDITS: tuple[Any, ...] = tuple(e for e in EDITS if e.name in _MOVE_REGIO_EDIT_NAMES)
 
-# All 11 original `casmi.generate.guided` edits + 6 high-yield NP tailoring attach ops (17 edits, 13 unique deltas).
 GUIDED_EDIT_NAMES: tuple[str, ...] = (
     "attach:methyl",
     "attach:hydroxyl",
@@ -798,8 +790,6 @@ def generate_adm_candidates_for_bag(
         max_per_seed_op=(24 if use_s2fp else 32),
         canonicalize_tautomers=(not use_s2fp),
     )
-    # These producers already discarded the edited graph. A prefilled
-    # key cannot rescue a spelling that would score an all-zero mask.
     novel = [
         c3 for c3 in c3_cands
         if c3.metric_key not in seen_mk and c3.ik14 not in seen_mk and drawing_morgan(c3.smiles) is not None
@@ -923,7 +913,6 @@ def _regio_moves(seed_smi: str, attachments: dict[tuple[str, str], set[str]]) ->
                 out.update(attachments[key])
             out.discard(canonical)
         except Exception:
-            # Preserve the caller's original per-edit failure boundary.
             out.clear()
     return products
 
@@ -1278,7 +1267,6 @@ def generate_brics_candidates_for_bag(
             exclude_input_seeds=True,
             pre_rerank_pool=asm_pool,
         )
-        # Filter before the BRICS quota and hybrid rerank, as with ADM.
         assembled = [a for a in assembled if drawing_morgan(a.smiles) is not None]
         if not assembled:
             continue
@@ -1419,7 +1407,6 @@ def generate_guided_candidates_for_bag(
     if not math.isfinite(cal_nm) or cal_nm <= 10.0:
         return []
 
-    # 1. Rank Pass-1 DB candidates by ll_fwd + log_p_iso + log_p_ppm (tie-break: s_ret, metric_key)
     scored_db: list[tuple[float, float, str, dict[str, Any]]] = []
     for idx_c, c in enumerate(cands):
         if float(c.get("is_c3") or 0.0) > 0.5:
@@ -1451,7 +1438,6 @@ def generate_guided_candidates_for_bag(
     if not ref_smiles:
         return []
 
-    # 2. Whole-DB Tanimoto-seeded op-mass window lookup (zero extra dataset bytes!)
     if hasattr(retriever, "query_tanimoto_guided_op_mass_seeds"):
         seeds_by_delta = retriever.query_tanimoto_guided_op_mass_seeds(
             ref_smiles,
@@ -1482,9 +1468,6 @@ def generate_guided_candidates_for_bag(
 
     RDLogger.DisableLog("rdApp.*")
 
-    # 3. Pre-filter by exact mass, deduplicate stereo-free seeds & symmetry-equivalent reaction sites,
-    #    and aggregate unique stereo-free canonical product SMILES (carrying the built RDKit Mol).
-    # Map prod_smi -> [best_seed_sim, set_of_(seed_mk, edit_name), set_of_seed_mks, mol, needs_san, is_nonzero_delta]
     prod_agg: dict[str, list[Any]] = {}
     any_mega = False
     for d_key, seeds in seeds_by_delta.items():
@@ -1496,7 +1479,6 @@ def generate_guided_candidates_for_bag(
             continue
         is_nz_delta = abs(d_round) > 1e-4
 
-        # Deduplicate seeds that share the exact same stereo-free graph within this delta window
         uniq_seeds: dict[str, list[Any]] = {}
         mega_seed_cap = _GUIDED_MEGA_MAX_SEEDS_PER_DELTA if is_nz_delta else _GUIDED_MEGA_MAX_MOVE_SEEDS
         for seed_smi, seed_mk, seed_sim in seeds:
@@ -1532,7 +1514,6 @@ def generate_guided_candidates_for_bag(
             seed_mass = float(rdMolDescriptors.CalcExactMolWt(seed_mol))
             if not math.isfinite(seed_mass):
                 continue
-            # Pre-filter edits by exact neutral mass BEFORE doing any graph editing
             valid_edits = [
                 ed
                 for ed in edits_for_d
@@ -1574,7 +1555,6 @@ def generate_guided_candidates_for_bag(
     if not prod_agg:
         return []
 
-    # Sort baseline by (-seed_sim, -n_support, prod_smi) before optional Spec2FP rerank
     raw_items: list[tuple[str, float, int, set[str], Any, bool, bool]] = sorted(
         (
             (smi, vals[0], len(vals[1]), vals[2], vals[3], vals[4], vals[5])
@@ -1583,8 +1563,6 @@ def generate_guided_candidates_for_bag(
         key=lambda t: (-t[1], -t[2], t[0]),
     )
 
-    # Guard against extreme mega-molecule (>= 78 heavy atoms) candidate pools before Morgan-2 FP packing:
-    # reserve half the pool for non-zero-delta edits so delta=0 move:* cannot crowd out attach/redox.
     if any_mega and len(raw_items) > _GUIDED_MEGA_MAX_FP_POOL:
         nz_quota = _GUIDED_MEGA_MAX_FP_POOL // 2
         nz_items = [it for it in raw_items if it[6]][:nz_quota]
@@ -1610,8 +1588,6 @@ def generate_guided_candidates_for_bag(
     else:
         order = list(range(len(raw_items)))
 
-    # 4. Exact mass check (±ppm_tol), canonical metric_key (only on surviving top candidates!),
-    #    merge into mk_to_c3_row, emit novel rows.
     mk_to_c3_row: dict[str, dict[str, Any]] = {
         str(c["metric_key"])[:14]: c for c in cands if float(c.get("is_c3") or 0.0) > 0.5 and c.get("metric_key")
     }
@@ -1649,7 +1625,6 @@ def generate_guided_candidates_for_bag(
         )
         if skip_now or not mk:
             continue
-        # Reject self-edits (product has same connectivity/tautomer metric_key as its only seed)
         if len(seed_mks) == 1 and mk in seed_mks:
             continue
         if mk in mk_to_c3_row:

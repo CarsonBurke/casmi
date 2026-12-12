@@ -4,7 +4,6 @@ from scripts.discovery import valence_guided_v13 as order
 
 
 def test_unpack_and_contact():
-    # Carbon with three hydrogens joined to oxygen with one.
     from casmi.structure.pickled import ELEMENT_OF
 
     z = np.array([6, 8], np.int64)

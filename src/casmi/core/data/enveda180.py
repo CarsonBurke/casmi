@@ -42,9 +42,8 @@ PARQUET = ROOT / "data/raw/enveda180_zenodo/enveda-180-filtered.parquet"
 LIB = "enveda-180_ext"
 CONTRIBUTOR = "enveda"
 LICENSE = "https://creativecommons.org/licenses/by/4.0/"
-INSTRUMENT = "timsTOF"  # the competition file's name for the release's "Bruker timsTOF Pro 2"
+INSTRUMENT = "timsTOF"
 ION_MODES = {"ESI Positive": "positive", "ESI Negative": "negative"}
-# Neutrals the release names by abbreviation, as the formulas of the adduct grammar (`casmi.chem.parse_adduct`).
 NEUTRALS = {"FA": "CH2O2", "Hac": "C2H4O2", "MeOH": "CH4O"}
 _NEUTRAL = re.compile(rf"(?<=[+-])(?:{'|'.join(NEUTRALS)})(?=[+\-\]])")
 _NORMALIZER = rdMolStandardize.Normalizer()

@@ -103,7 +103,6 @@ def paired(scores):
 
 
 def compare(pred, truth, groups):
-    # Don't count a roundoff difference between two scores as a decision.
     pred = np.where(abs(pred) < 1e-10, 0.0, pred)
     truth = np.where(abs(truth) < 1e-10, 0.0, truth)
     return {
@@ -203,7 +202,6 @@ def deletion_scores(values, family, w, member=None):
     active = np.bincount(group, weights=w) > 0
 
     def estimate(weight):
-        # Keep the normalizer in the same reduction as every RR numerator.
         sums = np.zeros((len(active), values.shape[1] + 1))
         np.add.at(sums, group, np.c_[values, np.ones(len(values))] * weight[:, None])
         left = sums.sum(axis=0) - np.vstack([np.zeros(sums.shape[1]), sums[active]])

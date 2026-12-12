@@ -39,7 +39,6 @@ def propose(drawings: Sequence[Sequence[bytes]], scores: np.ndarray) -> dict[str
     support = incident @ (weight / incident.sum(axis=0))
     ranked = np.argsort(-support, kind="stable")
     first = np.argsort(incident[:, np.argsort(-values, kind="stable")].argmax(axis=1), kind="stable")
-    # Every positive gain removes at least one uncovered drawing.
     remaining = weight.copy()
     selected = np.zeros(len(keys), bool)
     cover = []

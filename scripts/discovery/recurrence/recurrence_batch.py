@@ -146,7 +146,6 @@ def _open(role, device):
 
     tensors = {k: open_array(getattr(x, k), opaque) for (_, k), opaque in staged.items()}
     tensors.update({k: open_array(*values) for k, values in ids.items()})
-    # 12-byte rows exceed signed int32 byte indexing on FIT. Word indexing fits.
     tensors["events"] = tensors["events"].view(torch.int32)
     tensors["base"] = torch.from_numpy(x.axis[x.owner]).to(device)
     stats.update(

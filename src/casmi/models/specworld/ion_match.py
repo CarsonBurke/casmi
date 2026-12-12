@@ -38,7 +38,6 @@ def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_s
         query = (mass + real_scan[..., None, None] * SCAN_STRIDE).reshape(b, -1).contiguous()
         pos = torch.searchsorted(key, query)
         left, right = (pos - 1).clamp_min(0), pos.clamp_max(p - 1)
-        # Resolve exact duplicate centroids by stable source order.
         left = torch.searchsorted(key, key.gather(-1, left))
         left, right = order.gather(-1, left), order.gather(-1, right)
 
@@ -66,7 +65,6 @@ def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_s
         probability = probability.scatter_add(-1, index, share.flatten(2))
         width = sigma.gather(-1, index.flatten(1)).view_as(index).float()
         error = torch.where(take_left, ld, rd).view_as(index).float().masked_fill(~hit.flatten(2), 0)
-        # Padding may contain NaN masses. Only admitted observations define a kernel.
         width = width.masked_fill(~hit.flatten(2), 1)
         kernel = (-.5 * (error / width).square()).exp() * (INV_SQRT_2PI / width)
         density = density.scatter_add(-1, index, share.flatten(2) * kernel)
@@ -206,7 +204,6 @@ def grouped_ion_evidence(ion_mz, ion_prob, isotope_prob, shift, mz, scan, valid,
 
     explained = None
     if peak_weight is not None:
-        # Match the existing detached credit and its zero-support convention.
         peak_detached = peak.detach()
         supported = peak_detached > 0
         credit = (peak_weight[:, None] / torch.where(supported, peak_detached, 1.)).clamp_max(1.)
@@ -249,8 +246,6 @@ def _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz):
     shift = isotope_shift_mz.double().gather(1, scan.clamp_min(0)[..., None].expand(-1, -1, n_iso))
     centers = sorted_key[..., None] - shift
     reverse, reverse_order = centers.flatten(1).sort(dim=-1, stable=True)
-    # The cushion covers floating-point rounding from reversing the isotope shift
-    # and adding the scan offset. Final eligibility uses the original masses.
     radius = (mz.amax(-1) * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS) + 1e-8
     return mz, scan, source, reverse, reverse_order, radius
 
@@ -327,9 +322,6 @@ def _sparse_match(
         difference = centroid - theoretical
         error = tl.abs(difference)
         in_window = active & (scan == ord_scan) & (error <= _tolerance(centroid, FLOOR, PPM))
-        # Tolerance bounds increase monotonically with m/z. If a farther centroid
-        # could win, the adjacent centroid on that side is also eligible and no
-        # farther. Stable sorted order gives the left centroid precedence on ties.
         left = _distance(
             MZ + b * p, SCAN + b * p, cent_ord - 1, in_window & (cent_ord > 0), scan, theoretical, FLOOR, PPM,
         )

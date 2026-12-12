@@ -8,8 +8,6 @@ from numba import njit
 from casmi.chem import ELEMENT_MASSES, formula_vector, parse_formula
 from casmi.inverse.annotate import I_H
 
-# A fixed set of neutral products shared by small-molecule fragmentation
-# studies. No frequencies or weights are estimated on an evaluation panel.
 _COMMON_LOSSES = ("NH3", "H2O", "CO", "CH2O", "CH4O", "CO2", "CH2O2", "C2H4O2",
                   "HPO3", "SO3", "H3PO4", "C5H8O4", "C6H10O5")
 _loss_counts = np.stack([formula_vector(parse_formula(formula)) for formula in _COMMON_LOSSES])

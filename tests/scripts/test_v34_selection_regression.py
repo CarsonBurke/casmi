@@ -10,7 +10,6 @@ from scripts.v34 import nomination_model as issuer
 
 
 def _transitions(weights):
-    # Rows are possible answers, columns are nominated incumbents.
     matrix = np.tile(weights, (len(weights), 1))
     np.fill_diagonal(matrix, 0)
     matrix *= 0.1 / matrix.sum(axis=1, keepdims=True)
@@ -23,7 +22,6 @@ def _enumerate(raw, logits, answer, arm):
     biased = _transitions(0.1 / len(raw) + 0.9 * softmax(3.5810138790051314 * raw))
     draw = (uniform if arm == "independent" else biased)[answer]
     assumed = biased if arm == "selection" else uniform
-    # First column is unconditional. Normalize each other column given its marker.
     joint = logits[:, None] + np.log(np.column_stack((np.ones(len(raw)), assumed)))
     posterior = log_softmax(joint, axis=0)
     mixture = 0.5 * np.r_[1, draw]
@@ -34,7 +32,6 @@ def _enumerate(raw, logits, answer, arm):
 
 @pytest.mark.parametrize("arm", ["independent", "nominee", "selection"])
 def test_extreme_marker_likelihood(arm):
-    # A confidently wrong favorite, a tie, and a confidently correct favorite.
     start = np.array([0, 4, 46, 174])
     target = np.array([3, 4, 117])
     raw = np.full(start[-1], -1000.0)
@@ -54,7 +51,6 @@ def test_extreme_marker_likelihood(arm):
 
 
 def test_ragged_fit_matches_enumerated_coefficients_after_exchange():
-    # Two cells, one scan per source. A shared ion leaves only two varying globals.
     cells = [
         [[1000, 1], [-1000, 2]],
         [[3, 2], [1, -2]],

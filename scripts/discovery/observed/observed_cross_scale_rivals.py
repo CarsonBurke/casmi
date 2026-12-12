@@ -117,7 +117,6 @@ def pairings(menu, old, new, target):
         selectors = select(spans, q, base, left, right)
         signals = dict(physical=(left - base, right - base), posterior=(left, right))
         if name == "formula":
-            # Uniform starting weights on structures within a composition.
             def equal(score):
                 return g.structure.total(score - g.base) - np.log(g.structure.length)
 

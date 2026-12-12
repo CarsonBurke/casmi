@@ -99,7 +99,6 @@ def evaluate(model_sha):
     arms, tally, swaps = cf.extract(data, ids)
     scores = score(artifact, base, arms)
     checks = verify(scores, tally)
-    # No labels or comparison-specific subgroups until every margin has been issued and checked.
     groups = ion_direction_read.strata(p, MolStore(mol_cache()))
     release_random()
     width = tally["tail"]["selected"][:, 0].reshape(-1, 2)

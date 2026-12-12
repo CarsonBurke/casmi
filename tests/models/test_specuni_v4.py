@@ -77,30 +77,25 @@ def test_v4_architecture_depth_and_layerwise_gnn_lr() -> None:
         cascade_lr_scale=0.05,
         freeze_bottom_gnn_layers=0,
     )
-    # Every GNN layer must be unfrozen
     for idx, layer in enumerate(model.forward_v5.mol.layers):
         for p in layer.parameters():
             assert p.requires_grad is True, f"layer {idx} should be trainable"
 
-    # Build param -> lr lookup
     p_lr = {}
     for g in groups:
         for p in g["params"]:
             p_lr[id(p)] = round(float(g["lr"]), 8)
 
-    # Bottom GNN layers (0, 1, 2) + atom_emb get 0.05x
     for idx in (0, 1, 2):
         for p in model.forward_v5.mol.layers[idx].parameters():
             assert p_lr[id(p)] == round(3e-4 * 0.05, 8)
     for p in model.forward_v5.mol.atom_emb.parameters():
         assert p_lr[id(p)] == round(3e-4 * 0.05, 8)
 
-    # Top GNN layers (3, 4, 5) get 0.10x
     for idx in (3, 4, 5):
         for p in model.forward_v5.mol.layers[idx].parameters():
             assert p_lr[id(p)] == round(3e-4 * 0.10, 8)
 
-    # Cross & Duel heads get 1.0x
     for p in model.cross_layers[4].parameters():
         assert p_lr[id(p)] == round(3e-4, 8)
     for p in model.duel_head.obs_axial[3].parameters():
@@ -108,7 +103,6 @@ def test_v4_architecture_depth_and_layerwise_gnn_lr() -> None:
 
 
 def test_v4_domain_rebalance_weights_and_residual_resampling() -> None:
-    # DOMAINS: 0=timstof, 1=qtof, 2=orbitrap, 3=itft
     spectra = SimpleNamespace(domain_id=np.array([0, 1, 2, 3], dtype=np.int64))
     bags = (
         [{"spectra": [0]} for _ in range(225)]
@@ -122,7 +116,6 @@ def test_v4_domain_rebalance_weights_and_residual_resampling() -> None:
     assert summary["timstof"]["eff_share"] < summary["timstof"]["raw_share"]
     assert summary["orbitrap"]["eff_share"] > summary["orbitrap"]["raw_share"]
 
-    # Check residual resampling over 40 epochs hits expected domain ratios accurately
     rng = np.random.default_rng(123)
     counts = np.zeros(len(bags), dtype=np.int64)
     for _ in range(40):

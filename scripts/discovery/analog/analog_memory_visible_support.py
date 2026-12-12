@@ -156,7 +156,6 @@ def compare(x, q, grid, info, menus, receipt, listed, gain, mapped):
             absent_strong_near_measured=issued & strong & matched & measured,
         )
         if role == "test":
-            # Below four the alias screen was not acquired.
             eligible = permitted & (active >= 4)
             scope.update(
                 verified_high=eligible,

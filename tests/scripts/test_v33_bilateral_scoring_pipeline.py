@@ -41,14 +41,13 @@ from scripts.v33 import eval_forward_v10_oof as v10_eval  # noqa: E402
 from scripts.v33 import score_and_pack_v33_bilateral as v33_packer  # noqa: E402
 from scripts.v33 import train_e_v33 as trainer  # noqa: E402
 
-# 6 real small organic molecules including exact C8H8O3 / C9H8O4 isomer pairs for fast CPU tests.
 _TEST_SMILES: tuple[str, ...] = (
-    "CC(=O)Oc1ccccc1C(=O)O",  # Aspirin (C9H8O4)
-    "COc1ccc(C(=O)O)cc1O",    # 4-methoxysalicylic acid (C8H8O4)
-    "COc1cc(C=O)ccc1O",       # Vanillin (C8H8O3)
-    "COc1ccc(C=O)c(O)c1",     # Isovanillin (C8H8O3) - isomer of Vanillin!
-    "O=C(O)c1ccccc1O",        # Salicylic acid (C7H6O3)
-    "O=C(O)c1ccc(O)cc1",      # 4-hydroxybenzoic acid (C7H6O3) - isomer of Salicylic acid!
+    "CC(=O)Oc1ccccc1C(=O)O",
+    "COc1ccc(C(=O)O)cc1O",
+    "COc1cc(C=O)ccc1O",
+    "COc1ccc(C=O)c(O)c1",
+    "O=C(O)c1ccccc1O",
+    "O=C(O)c1ccc(O)cc1",
 )
 _TEST_FORMULAS: tuple[str, ...] = ("C9H8O4", "C8H8O4", "C8H8O3", "C8H8O3", "C7H6O3", "C7H6O3")
 _TEST_ADDUCTS: tuple[str, ...] = ("[M+H]+", "[M-H]-", "[M+Na]+")
@@ -246,7 +245,6 @@ def _make_mini_reflib_v2(tmp_path: Path, ms: MolStore) -> Path:
         smiles_off.append(len(smiles_heap))
 
     mol_ik14 = np.array([f"TESTIK0000000{i}".encode("ascii") for i in range(len(_TEST_SMILES))], dtype="S14")
-    # Build 2 spectra per molecule using actual formula masses + proton mass so peaks match!
     spec_mol_l: list[int] = []
     spec_add_l: list[int] = []
     spec_ce_l: list[float] = []
@@ -261,7 +259,6 @@ def _make_mini_reflib_v2(tmp_path: Path, ms: MolStore) -> Path:
         u0, u1 = int(ms.formula_off[m_id]), int(ms.formula_off[m_id + 1])
         fmasses = np.sort(np.asarray(ms.formula_mass[u0:u1], dtype=np.float64))
         parent_m = float(fmasses[-1]) if len(fmasses) else 150.0
-        # Pick up to 6 fragment m/z values + proton mass
         frag_mzs = (fmasses[: min(6, len(fmasses))] + 1.007276466621).tolist()
         for ce_val in (20.0, 40.0):
             spec_mol_l.append(m_id)
@@ -292,11 +289,6 @@ def _make_mini_reflib_v2(tmp_path: Path, ms: MolStore) -> Path:
     return rdir
 
 
-# ---------------------------------------------------------------------------
-# 1. Exact Torch vs Numba `r1+r2` WL Sketch Parity & Permutation Invariance
-# ---------------------------------------------------------------------------
-
-
 def test_sketch_basis_torch_vs_numba_exact_parity_and_perm_invariance(shared_molstore: MolStore) -> None:
     ms = shared_molstore
     for m_id in range(len(_TEST_SMILES)):
@@ -312,7 +304,6 @@ def test_sketch_basis_torch_vs_numba_exact_parity_and_perm_invariance(shared_mol
         ).numpy()
         np.testing.assert_allclose(th_basis, nb_basis, atol=1e-6, rtol=0.0)
 
-        # Permuting atom order & bond order must yield the exact permuted atom basis!
         n_a = af.shape[0]
         perm = np.arange(n_a - 1, -1, -1, dtype=np.int64)
         inv_perm = np.empty_like(perm)
@@ -324,18 +315,12 @@ def test_sketch_basis_torch_vs_numba_exact_parity_and_perm_invariance(shared_mol
         np.testing.assert_allclose(nb_perm, nb_basis[perm], atol=1e-6, rtol=0.0)
 
 
-# ---------------------------------------------------------------------------
-# 2. Reflib-v2 Sketch Store Builder (`q_unif` Default + `v10_post` Ensemble)
-# ---------------------------------------------------------------------------
-
-
 def test_reflib_v2_sketch_store_q_unif_and_v10_post_roundtrip(
     tmp_path: Path, shared_molstore: MolStore, shared_v10_ckpts: tuple[Path, Path]
 ) -> None:
     ms = shared_molstore
     rdir = _make_mini_reflib_v2(tmp_path, ms)
 
-    # Mode 1: q_unif (Track 245 default, zero GPU)
     out_q = tmp_path / "sketches_q_unif"
     meta_q = sketch_builder.build_sketch_store(
         rdir, out_q, mode="q_unif", max_peaks=16, mol_store=ms, workers=1
@@ -350,7 +335,6 @@ def test_reflib_v2_sketch_store_q_unif_and_v10_post_roundtrip(
     assert np.isfinite(ts.sketch).all()
     assert float(np.abs(ts.sketch).sum()) > 0.0
 
-    # Mode 2: v10_post (2-fold ensemble_mean on CPU)
     ckptA, ckptB = shared_v10_ckpts
     out_v = tmp_path / "sketches_v10_post"
     meta_v = sketch_builder.build_sketch_store(
@@ -372,27 +356,19 @@ def test_reflib_v2_sketch_store_q_unif_and_v10_post_roundtrip(
     assert ts_v is not None and ts_v.sketch is not None and np.isfinite(ts_v.sketch).all()
 
 
-# ---------------------------------------------------------------------------
-# 3. Fail-Closed 2-Fold OOF Checkpoint Verification & Routing
-# ---------------------------------------------------------------------------
-
-
 def test_oof_checkpoint_verification_fail_closed_and_routing(tmp_path: Path) -> None:
     ckptA = _make_tiny_v10_ckpt(tmp_path / "goodA", seed=1, excluded_folds=[0, 1])
     ckptB = _make_tiny_v10_ckpt(tmp_path / "goodB", seed=2, excluded_folds=[2, 3])
     assert verify_oof_ckpt_excluded_folds(ckptA, {0, 1}) == {0, 1}
     assert verify_oof_ckpt_excluded_folds(ckptB, {2, 3}) == {2, 3}
 
-    # Wrong fold pairing must fail-closed!
     with pytest.raises(ValueError, match="missing required"):
         verify_oof_ckpt_excluded_folds(ckptA, {2, 3})
 
-    # Non-zero ik14 overlap must fail-closed!
     ckpt_leak = _make_tiny_v10_ckpt(tmp_path / "leakA", seed=3, excluded_folds=[0, 1], ik14_overlap=5)
     with pytest.raises(ValueError, match="non-zero"):
         verify_oof_ckpt_excluded_folds(ckpt_leak, {0, 1})
 
-    # Missing metadata must fail-closed!
     no_meta = tmp_path / "nometa" / "ema_best.pt"
     no_meta.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"model": {}}, no_meta)
@@ -405,11 +381,6 @@ def test_oof_checkpoint_verification_fail_closed_and_routing(tmp_path: Path) -> 
     assert route_fold_to_group(3) == "foldB"
     with pytest.raises(ValueError):
         route_fold_to_group(4)
-
-
-# ---------------------------------------------------------------------------
-# 4. C3 `curated_missing` Leak Guard, Rule-5 `ctx_feat`, Multi-Adduct Preservation
-# ---------------------------------------------------------------------------
 
 
 def test_c3_leak_guard_rule5_ctx_and_adduct_preservation() -> None:
@@ -433,26 +404,22 @@ def test_c3_leak_guard_rule5_ctx_and_adduct_preservation() -> None:
     clean_df, leak_stats = v33_packer.strip_c3_curated_missing_leaks(df, q_info)
     assert leak_stats["n_c3_leaked_rows_stripped"] == 1
     assert leak_stats["n_c3_leaked_bags"] == 1
-    # Row 0 (is_c3=0 truth on C3 bag) stripped; C3 generated truth (is_c3=1), C3 decoy, and C2 DB truth kept!
     assert clean_df.height == 4
     assert "TRUTH_KEY_0001" not in clean_df.filter(pl.col("is_c3") == 0)["metric_key"].to_list()
     assert "TRUTH_KEY_0001_GEN" in clean_df["metric_key"].to_list()
     assert "C2_TRUTH_00001" in clean_df["metric_key"].to_list()
 
-    # Rule-5 check on ctx_feat_24: np_likeness (col 1) AND DB flags (cols 2..6) MUST be 0 on is_c3 == 1!
     ctx = v33_packer.build_ctx_feat_24(clean_df)
     assert ctx.shape == (4, 24)
     c3_mask = ctx[:, 0] > 0.5
     assert bool(c3_mask.any())
     assert float(np.abs(ctx[c3_mask, 1]).max()) == 0.0
     assert float(np.abs(ctx[c3_mask, 2:7]).max()) == 0.0
-    assert float(ctx[~c3_mask, 1].max()) > 0.0  # DB rows retain np_likeness
+    assert float(ctx[~c3_mask, 1].max()) > 0.0
 
-    # Multi-adduct preservation: NEVER overwrite non-alt rows, strictly preserve alt hyp_adduct!
     c_ads = v33_packer.extract_cand_adducts_from_df(clean_df)
     assert c_ads == ["[M+Na]+", None, "[M-H]-", None]
 
-    # Extra union-generator merge deduplicates cleanly and tags new rows is_c3=1.
     extra_df = pl.DataFrame(
         {
             "query_id": ["q_c3", "q_c3"],
@@ -471,18 +438,12 @@ def test_c3_leak_guard_rule5_ctx_and_adduct_preservation() -> None:
     assert "NEW_GEN_000003" in merged["metric_key"].to_list()
 
 
-# ---------------------------------------------------------------------------
-# 5. Standalone Forward-v10 OOF Eval & Fold-Parity Metrics
-# ---------------------------------------------------------------------------
-
-
 def test_eval_forward_v10_oof_cells_bootstrap_and_parity() -> None:
     rows = []
     uid_to_fam: dict[str, str] = {}
     for i in range(12):
         u = f"w1:{100 + i}"
         uid_to_fam[u] = f"fam:{i // 2}"
-        # Truth + 2 same-formula rivals + 1 different-formula rival
         rows.append({"query_id": u, "metric_key": f"T_{i}", "formula": "C8H8O3", "is_true": 1, "ll_v8": -4.0, "ll_v10_ens": -2.0})
         rows.append({"query_id": u, "metric_key": f"R1_{i}", "formula": "C8H8O3", "is_true": 0, "ll_v8": -3.5, "ll_v10_ens": -3.5})
         rows.append({"query_id": u, "metric_key": f"R2_{i}", "formula": "C8H8O3", "is_true": 0, "ll_v8": -5.0, "ll_v10_ens": -5.0})
@@ -505,25 +466,18 @@ def test_eval_forward_v10_oof_cells_bootstrap_and_parity() -> None:
     assert ens["cells"]["np250"]["mrr25"]["delta"] > 0.4
     assert ens["cells"]["v13_C2"]["mrr25"]["ci_lo"] > 0.0
 
-    # Fold parity check: matched foldA/foldB + IS/OOS <= 1.2 pass vs > 1.2 fail.
     mA = v10_eval.compute_query_rr_and_sf_metrics(df.filter(pl.col("query_id").is_in(uids[:6])), "ll_v10_ens")
     mB = v10_eval.compute_query_rr_and_sf_metrics(df.filter(pl.col("query_id").is_in(uids[6:])), "ll_v10_ens")
     parity_ok = v10_eval.summarize_oof_fold_parity(mA, mB, is_metrics=mA, oos_sub_metrics=mB, max_is_oos_ratio=1.2)
     assert parity_ok["fold_parity_pass"] is True
     assert parity_ok["is_vs_oos"]["pass_le_1p2"] is True
 
-    # Inflated IS margin -> must fail pass_le_1p2!
     df_overfit = df.with_columns(
         pl.when(pl.col("is_true") == 1).then(pl.col("ll_v10_ens") + 3.0).otherwise(pl.col("ll_v10_ens")).alias("ll_is")
     )
     m_is_bad = v10_eval.compute_query_rr_and_sf_metrics(df_overfit.filter(pl.col("query_id").is_in(uids[:6])), "ll_is")
     parity_bad = v10_eval.summarize_oof_fold_parity(mA, mB, is_metrics=m_is_bad, oos_sub_metrics=mB, max_is_oos_ratio=1.2)
     assert parity_bad["is_vs_oos"]["pass_le_1p2"] is False
-
-
-# ---------------------------------------------------------------------------
-# 6. End-to-End: Score -> Bilateral Pack -> `.npz` -> `train_e_v33.py` + ALL 4 Gates!
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("ctx_mode", ("dual_stream", "context_in_trunk"))
@@ -607,7 +561,6 @@ def test_cli_export_pass1_ll_parquet_and_c3_leak_guard_e2e(
     ms = shared_molstore
     ckptA, ckptB = shared_v10_ckpts
 
-    # Build minimal pretrain dir with slates/ and queries/ (1 shard f0 + 1 shard f2)
     pt_dir = tmp_path / "mini_pretrain"
     (pt_dir / "slates").mkdir(parents=True)
     (pt_dir / "queries").mkdir(parents=True)
@@ -631,7 +584,7 @@ def test_cli_export_pass1_ll_parquet_and_c3_leak_guard_e2e(
                 "smiles": _TEST_SMILES[0],
                 "formula": _TEST_FORMULAS[0],
                 "is_true": 1,
-                "is_c3": 0,  # On pt_q2 (C3), this is a curated_missing leak and MUST be stripped!
+                "is_c3": 0,
                 "s_ret": 0.9,
                 "log_p_ppm": -0.1,
                 "log_p_iso": -0.1,
@@ -695,7 +648,6 @@ def test_cli_export_pass1_ll_parquet_and_c3_leak_guard_e2e(
             ]
         ).write_parquet(pt_dir / "queries" / shard_name)
 
-    # Monkeypatch mol_cache + featurise.ensure + Heavy3CutMolStore to use our fast mini MolStore!
     smi_map = {s: i for i, s in enumerate(_TEST_SMILES)}
     monkeypatch.setattr(v33_packer, "mol_cache", lambda: ms)
     monkeypatch.setattr(v33_packer, "Heavy3CutMolStore", lambda store, **kw: store)
@@ -726,7 +678,6 @@ def test_cli_export_pass1_ll_parquet_and_c3_leak_guard_e2e(
     p1_df = pl.read_parquet(p1_pq)
     assert p1_df.columns == ["query_id", "metric_key", "ll_fwd"]
     assert p1_df["ll_fwd"].dtype == pl.Float32
-    # pt_q0 keeps 3 rows, pt_q2 (C3) had 1 leaked DB-truth row stripped -> 5 rows total!
     assert p1_df.height == 5
     assert np.isfinite(p1_df["ll_fwd"].to_numpy()).all()
     meta = json.loads((out_dir / "meta.json").read_text())

@@ -40,7 +40,7 @@ def test_dense_segments_all_pairs_empty_and_all_inf_groups():
     reference = scatter_lse(src, index, 12)
     assert output.dtype == torch.float32 and output.shape == (12, 2)
     assert torch.equal(torch.isneginf(output), torch.isneginf(reference))
-    assert torch.isfinite(output[9]).all()  # finite padding is retained, not silently dropped
+    assert torch.isfinite(output[9]).all()
     assert torch.isneginf(output[1]).all() and torch.isneginf(output[3, 0])
     assert not torch.isnan(output).any()
     torch.testing.assert_close(output, reference, rtol=4 * torch.finfo(torch.float32).eps,
@@ -232,7 +232,6 @@ class TinyAdmissionHook:
         self.training = training
 
     def validate(self, batch, *, amp_dtype=None):
-        # This native boolean-return API caused graph breaks when traced in15153.
         warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
         self.checks.append((self.training, torch.is_grad_enabled(), amp_dtype, warn_only))
         if not self.allowed or self.training or torch.is_grad_enabled() or warn_only:
@@ -277,9 +276,6 @@ def _exercise_isolated_tiny_compile():
 
 
 def test_fullgraph_compiles_only_tiny_tensor_body_host_guard_fresh_every_call():
-    # Even a CPU custom Dynamo backend initialized a CUDA context in the first
-    # unisolated attempt. Never retry that route: hide CUDA before importing Torch
-    # in a fresh child and trap any attempted context initialization.
     script = f"""
 import os
 os.environ['CUDA_VISIBLE_DEVICES'] = ''
@@ -298,7 +294,6 @@ module._exercise_isolated_tiny_compile()
 assert not torch.cuda.is_initialized()
 print('isolated CPU compiler fixture passed without CUDA initialization')
 """
-    # Allow the fresh Torch import and Dynamo startup under shared disk load.
     result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, timeout=90, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'passed without CUDA initialization' in result.stdout
@@ -310,7 +305,7 @@ def test_generic_compile_default_route_and_malformed_hooks_fail_closed(monkeypat
     def generic(batch):
         return batch
     monkeypatch.setattr(cuda_graph.torch, 'compile', lambda *a, **k: calls.append((a, k)) or 'compiled')
-    out = cuda_graph.compile_static(generic)  # `compiled`'s route: the model's default declaration of 2
+    out = cuda_graph.compile_static(generic)
     if cuda_graph._REGION_BUDGETS:
         assert out == 'compiled'
         assert calls == [((generic,), {'mode': 'default', 'fullgraph': False, 'dynamic': False,
@@ -368,7 +363,7 @@ def test_graph_observer_delegates_actual_inductor_and_retains_host_checks(monkey
 
     with pytest.raises(RuntimeError, match='FX provenance failed'):
         cuda_graph.compile_static(toy, fullgraph=True, graph_observer=refuse)
-    assert events == []  # no lowering after observer failure
+    assert events == []
 
 
 def test_graph_observer_rejects_unsupported_admission_before_compile(monkeypatch):
@@ -393,7 +388,7 @@ def test_graph_observer_rejects_unsupported_admission_before_compile(monkeypatch
 def test_public_replay_validates_fresh_policy_before_every_mock_replay(monkeypatch):
     from casmi.cuda_graph import GraphedForward, GraphedStep
     toy = TinyAdmissionHook()
-    toy.training = True  # GraphedForward deliberately evaluates, then restores this.
+    toy.training = True
     replay_count = []
     class FakeGraph:
         def replay(self):
@@ -434,7 +429,6 @@ def test_experimental_host_guard_requires_actual_or_declared_bf16_no_neural_forw
     monkeypatch.setattr(torch.cuda, 'is_bf16_supported', lambda **k: True)
     with torch.device('meta'):
         model = ForwardModel(ForwardConfig(), pair_lse_backend='experimental_segments').eval()
-    # Host-policy metadata only. Neither the model's forward nor tensor body is called.
     batch = {'pair_row': SimpleNamespace(device=torch.device('cuda')),
              'pair_segment_order': None, 'pair_segment_lengths': None}
     monkeypatch.setattr(torch, 'is_autocast_enabled', lambda *a: False)

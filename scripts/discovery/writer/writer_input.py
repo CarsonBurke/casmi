@@ -24,7 +24,6 @@ from scripts.discovery.issue_blind import BUNDLE, TEST, bound, check
 
 MANIFEST = "54727b31aa5a339bc1a372526a6482d998121e543257db9f3ddee8568bfeb51f"
 RAW = Path("data/tmp/v33_masked_20261211/inputs/test.parquet")
-# Checkpoint metadata only, verified in 37606. No model or donor load.
 FIT = "8bed6d3381a0c9372ab2792330ca34e14d4ce29db7ae7096719aef08c4cf108b"
 CONFIG = WriterConfig(
     adducts=22,
@@ -58,7 +57,6 @@ def load():
         check(not path.is_symlink() and receipt.file_digest(path) == files[name], f"changed {name}")
     sp = SpectrumStore(BUNDLE / "raw")
     lines = adduct_lines(sp.adducts)
-    # Only the small calibration buffer is relevant to the formula read.
     with ZipFile(BUNDLE / "fit/best.pt") as fit:
         check(
             any(
@@ -156,7 +154,6 @@ def supplement(native: Peaks, pool: Peaks, adduct, cutoff, total):
     """Fill only vacancies with strictly sub-quota detections. Leave all native rows in place."""
     sw = native.sw.copy()
 
-    # Match on the representative (scan, m/z), refusing every ambiguous key.
     def keys(rows):
         return list(zip(rows.slots, rows.mz, strict=True))
 
@@ -169,8 +166,6 @@ def supplement(native: Peaks, pool: Peaks, adduct, cutoff, total):
         i = positions.get(extra[j])
         if i is not None and np.all((sw[i] == 0) | (sw[i] == pool.sw[j])):
             sw[i, weak[j]] = pool.sw[j, weak[j]]
-    # A new token may contain only unused detections. Exclude nearby
-    # representatives conservatively, even when a doublet was resolved.
     fresh = weak.any(1) & ((pool.sw == 0) | weak).all(1)
     if len(native) < total and fresh.any():
         for carrier in np.unique(adduct):

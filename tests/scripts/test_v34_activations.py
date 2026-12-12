@@ -54,7 +54,6 @@ def test_residual_hooks_preserve_reversal_and_isolate_scans():
 def test_bias_modes_have_the_correct_coordinate_system():
     rng = np.random.default_rng(37)
     z = rng.normal(size=(96, 3))
-    # Independent graph bias and response subspaces mixed in a nonorthogonal basis.
     mix = np.array([[2, 4, -1], [1, 0, 1], [3, 2, 3]])
     paired = np.stack((z @ mix, (z * np.array([1, -1, -1])) @ mix), 1)
     w = np.array([1, 2, 1])

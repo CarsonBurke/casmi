@@ -42,12 +42,11 @@ from casmi.chem import ELEMENTS
 from casmi.one.graphs import BOND_MASK, CLASS_CHARGE, CLASS_HS, N_BOND, NODE_CLASSES, NODE_MASK
 from casmi.one.trunk import Condition, Graph, Trunk, TrunkConfig, TrunkOut
 
-# The largest valence of each element at charge -1, 0, +1: an upper bound for sampling (RDKit decides validity).
 _MAX = {"C": (3, 4, 3), "N": (2, 3, 4), "O": (1, 2, 3), "P": (6, 5, 4), "S": (6, 6, 5), "F": (0, 1, 2), "Cl": (0, 7, 2),
         "Br": (0, 7, 2), "I": (0, 7, 2), "Si": (5, 4, 3), "B": (4, 3, 2), "Se": (6, 6, 5), "Na": (0, 1, 0),
         "K": (0, 1, 0), "As": (6, 5, 4), "H": (0, 1, 0)}
-MAX_VALENCE = np.array([_MAX[e] for e in ELEMENTS], np.int64)  # (elements, 3)
-BOND_LOW = (0, 1, 2, 3, 1)  # a bond class's lower bound on its atoms' valence (aromatic: 1)
+MAX_VALENCE = np.array([_MAX[e] for e in ELEMENTS], np.int64)
+BOND_LOW = (0, 1, 2, 3, 1)
 
 
 class Denoiser(nn.Module):
@@ -125,19 +124,18 @@ def _feasible(model: Denoiser, g: Graph) -> tuple[torch.Tensor, torch.Tensor]:
     el = g.element.clamp(min=0)
     pair = real[:, :, None] & real[:, None, :]
     visible_edge = (g.edge < BOND_MASK) & pair
-    bonds = (model.bond_low[g.edge.clamp(max=N_BOND - 1)] * visible_edge).sum(-1)  # (B, N)
+    bonds = (model.bond_low[g.edge.clamp(max=N_BOND - 1)] * visible_edge).sum(-1)
     known = g.node < NODE_MASK
     hs = torch.where(known, model.class_hs[g.node], 0)
     q = torch.where(known, model.class_charge[g.node], 0)
     cap_known = model.max_valence[el, q + 1]
     cap_any = model.max_valence[el].amax(-1)
     cap = torch.where(known, cap_known, cap_any)
-    room = cap - bonds - hs  # (B, N)
+    room = cap - bonds - hs
     node_ok = model.class_hs[None, None, :NODE_CLASSES] + bonds[..., None] <= model.max_valence[el][..., model.class_charge[:NODE_CLASSES] + 1]
     low = model.bond_low[:N_BOND]
     room = room.clamp(min=0)
     edge_ok = (low[None, None, None] <= room[:, :, None, None]) & (low[None, None, None] <= room[:, None, :, None])
-    # An atom already over its bound (two bonds drawn in one step) still has its least-filling classes open.
     node_ok = node_ok | ~node_ok.any(-1, keepdim=True)
     return node_ok, edge_ok
 
@@ -162,8 +160,8 @@ def sample(model: Denoiser, clean_shape: Graph, cond: Condition | None, steps: i
     valid = torch.cat([real, upper.flatten(1)], 1)
     V = valid.sum(1)
     score = torch.rand(B, N + N * N, device=device, generator=generator).masked_fill(~valid, 2.0)
-    rank = score.argsort(1).argsort(1)  # each variable's place in the row's order
-    chunk = torch.where(valid, (rank * steps) // V[:, None].clamp(min=1), steps)  # (B, vars): its step (fixed schedule)
+    rank = score.argsort(1).argsort(1)
+    chunk = torch.where(valid, (rank * steps) // V[:, None].clamp(min=1), steps)
     node = torch.full((B, N), NODE_MASK, dtype=torch.long, device=device)
     edge = torch.where(real[:, :, None] & real[:, None, :], BOND_MASK, 0).long()
     edge = edge * (1 - torch.eye(N, dtype=torch.long, device=device))
@@ -186,7 +184,6 @@ def sample(model: Denoiser, clean_shape: Graph, cond: Condition | None, steps: i
         else:
             top = torch.cat([lp_node.amax(-1), lp_edge.amax(-1).flatten(1)], 1)
             sure = top >= np.log(confident)
-            # The next `per_step` hidden variables of the row's order.
             order = torch.where(hidden_var, rank, rank.new_tensor(1 << 30))
             nth = order.sort(1).values[:, per_step - 1: per_step].clamp(max=(1 << 30) - 1)
             now = hidden_var & (sure | (order <= nth) | (s == steps - 1))
@@ -236,8 +233,8 @@ def chunk_log_prob(model: Denoiser, clean: Graph, cond: Condition | None, chunk:
 
 @dataclass
 class Bound:
-    mean: torch.Tensor  # (B,) the bound's estimate in nats, averaged over draws
-    draws: torch.Tensor  # (draws, B) each draw's
+    mean: torch.Tensor
+    draws: torch.Tensor
 
 
 @torch.no_grad()

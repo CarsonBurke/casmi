@@ -41,13 +41,13 @@ GRADE = "65767b5454664d21f0e9242ee1b06a4b123c4ebec91d83ed0401db34f85cd739"
 PRIMARY = "libraries/field - libraries/direct"
 PINS = {
     free_pricing: density_grade.POPULATION,
-    canonical: "b647d1bc96c567974561a334405b1283d568bfcc758f239d6a0b9d613b5a908a",
-    canonical_grade: "9c777c6c8759ff3dfb60177b51030e28a5e517ee8efb33d5a87d272d5c08717e",
-    uniform_grade: "32313f3fda5fd4336ca20ad7d8d007f25c9b81e874e329fcb16da613fefe8c5e",
-    origin_density: "e9c906d60f64b5ae72f82fdfb14bb944b64ba7a9a5eda2c7706e94c84a0b89b9",
-    origin_tilt: "73fb602135a2d17ce925c433376ea75c5c75db06262c0a14b10bc8d80d0631a6",
-    choice_attribution: "132cdc400a21f6256078d1df3ae3c50a93b7bc5d0c75e01b6debb66771441d4b",
-    grade: "bc072138c944e7847e92fd76646083fedbbaf3d12161bfb9c942c454b444138e",
+    canonical: "478475a7bda3931959ae16e90fb38cefe9f820d389f3837933d09ab486a72beb",
+    canonical_grade: "8baff788dada2264dcb5b0821c0d63711801886fb0f8457baa1d2082b060b148",
+    uniform_grade: "82908a2058666a50d3607fbc1c8d208ce40a0653f0d06023795de644350878b3",
+    origin_density: "b12cc88c1983f8715069e3091fcb561aeb188aeba979513b1f2278bd312f5410",
+    origin_tilt: "34a3194defee03d57ba327cb55f28d85b41e1815c5d6afc1b75610d82e979d31",
+    choice_attribution: "e533913aa9f6cb5b7d88632ce8e04558fe1e39968f9602f39bea0e88d42c50c8",
+    grade: "d6e63c69103c8b70d1c3b845f7820b0f55baea01ccbc9ee5a0a99f59828336b1",
 }
 
 
@@ -72,7 +72,6 @@ def prepare():
     inputs = triples[2]
     formula = projected.formula
     designs = rival_field.fields(base, formula, inputs)
-    # No group with unknown composition is called an isomer comparison.
     _, codes = np.unique(formula, axis=0, return_inverse=True)
     codes = codes.ravel().astype(np.int64)
     codes[projected.length == 0] = np.arange((projected.length == 0).sum()) + len(codes)
@@ -117,7 +116,6 @@ def judge(menu, designs, keys, truth, same, family, axes, active, cells, old, pr
             name = f"{split}/{k}"
             credits[name] = density_grade.credit(menu, truth, same, z)
             if k in rival_field.ARMS:
-                # Preserved mass makes this the exact NLL difference on all hits.
                 delta = np.add.reduceat(np.where(truth, direct - z, 0.0), menu.start)
                 norm = np.logaddexp.reduceat(z, menu.start) - np.logaddexp.reduceat(direct, menu.start)
                 require(abs(norm[active]).max() < 1e-10, "changed owner mass")

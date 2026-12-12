@@ -48,7 +48,6 @@ def path_types(cuts, indices, formula, lo, hi, n_formula, tags):
         category = (cuts > 1).astype(np.int32) * 2 + ~keep
         witnessed[np.flatnonzero(touched), category[touched]] = True
     table = np.zeros((n_formula, 10), np.float32)
-    # Keep all alternate assignments, including multiple fragments of the same formula.
     np.add.at(table[:, 0], formula, 1)
     np.add.at(table[:, 1:5], formula, witnessed)
     np.add.at(table[:, 6], formula, ~witnessed.any(axis=1))

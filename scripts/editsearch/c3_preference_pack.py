@@ -196,7 +196,6 @@ def admit_bags(bags: pl.DataFrame, scans: pl.DataFrame, owners: pl.DataFrame, bl
                .filter((pl.col("truth_key") == pl.col("metric_key")) & (pl.col("truth_formula") == pl.col("formula"))
                        & ~pl.col("metric_key").is_in(blocked.implode())
                        & ~pl.col("mol_id").is_in(pl.Series(blocked_owners).implode())))
-    # WPack's spec_id is a physical corpus ordinal; pack_row addresses its evidence arrays.
     requests = (queries.select("bag_id", "mol_id", "pack_mol", "spectra")
                 .explode("spectra", empty_as_null=False).with_row_index("scan_order"))
     if requests.select("bag_id", "spectra").n_unique() != len(requests):

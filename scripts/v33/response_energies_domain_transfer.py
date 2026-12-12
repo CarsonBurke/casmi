@@ -76,7 +76,6 @@ def run(sha):
         d, sp, changed, old, slots = axes.inputs()
         report = axes.incidence(d, sp, changed, old, slots)
         require(report["changed_votes"] == 1857 and report["changed_ions"] == 31736, "changed coverage")
-        # Exact reconstruction of both original columns catches arbitrary axis conventions.
         original = remap(d, old, slots, grid.load(axes.LEGACY, axes.PROJECTION))
         compare(old, original, np.zeros(len(slots), bool))
         del original

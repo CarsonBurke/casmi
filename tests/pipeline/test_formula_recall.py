@@ -48,14 +48,12 @@ def test_fuse_formula_menu_modes():
     assert fuse_formula_menu(s1, fh, mode="s1_only", k=3) == ["F1", "F2", "F3"]
     assert fuse_formula_menu(s1, fh, mode="fh_only", k=2) == ["F5", "F2"]
     rrf = fuse_formula_menu(s1, fh, mode="rrf", k=4)
-    assert rrf[0] == "F2"  # top-2 in both -> highest RRF
+    assert rrf[0] == "F2"
     with pytest.raises(ValueError, match="Unknown formula fusion mode"):
         fuse_formula_menu(s1, fh, mode="bogus")
 
 
 def test_select_shelf_with_quotas_rescues_spectral_and_formula():
-    # Query 1: 6 candidates; C4 has low Stage-1 score (-5) but highest spectral score (10)
-    # C5/C6 have formula F_FH (FH top-1) with low Stage-1 score (-6, -7)
     wide = pl.DataFrame(
         {
             "qid": [1] * 6,
@@ -67,12 +65,9 @@ def test_select_shelf_with_quotas_rescues_spectral_and_formula():
     )
     fh = pl.DataFrame({"qid": [1], "formula": ["F_FH"], "fh_rank": [1]})
 
-    # Baseline top-4 misses C4 and C5
     base = select_shelf_with_quotas(wide, top_k=4)
     assert set(base["ik14"].to_list()) == {"C1", "C2", "C3", "C4"}
 
-    # With spectral_quota=1 and fh_quota_per_formula=1 on top_k=4:
-    # primary gets 2 (C1, C2), spectral quota gets 1 (C4), FH quota gets 1 (C5) -> total 4 unique
     rescued = select_shelf_with_quotas(
         wide,
         top_k=4,
@@ -104,7 +99,6 @@ def test_select_shelf_with_quotas_backfills_when_fh_already_present():
 def test_load_formula_index_both_layouts_and_unsorted(tmp_path):
     from casmi.v8_unify.formula_recall import load_formula_index
 
-    # package-v7 layout (group_mass.npy / group_formula.npy), unsorted -> auto-sorted
     d1 = tmp_path / "pkg"
     d1.mkdir()
     np.save(d1 / "group_mass.npy", np.array([300.0, 100.0, 200.0], dtype=np.float64))
@@ -113,7 +107,6 @@ def test_load_formula_index_both_layouts_and_unsorted(tmp_path):
     assert idx1.mass.tolist() == [100.0, 200.0, 300.0]
     assert idx1.formula[:, 0].tolist() == [1, 2, 3]
 
-    # wpack layout (f_mass.npy / f_formula.npy)
     d2 = tmp_path / "wpack"
     d2.mkdir()
     np.save(d2 / "f_mass.npy", np.array([150.0, 250.0], dtype=np.float64))
@@ -180,7 +173,6 @@ def test_score_formula_head_blind_batched_parity():
     )
     model = Writer(cfg, vocab).eval()
 
-    # Build 5 synthetic formulas & 5 spectra (1 empty/invalid to exercise valid_local filtering)
     el_m = np.asarray(ELEMENT_MASSES, dtype=np.float64)
     forms = np.zeros((5, N_ELEMENTS), dtype=np.int16)
     for i, c_cnt in enumerate((8, 9, 10, 11, 12)):
@@ -190,7 +182,6 @@ def test_score_formula_head_blind_batched_parity():
     masses = forms.astype(np.float64) @ el_m
     fidx = MassFormulaIndex(mass=masses, formula=forms)
 
-    # Minimal Acquired-like pack for 4 valid spectra
     n_sp = 4
     n_pk = 3
     source_pack = SimpleNamespace(
@@ -210,7 +201,6 @@ def test_score_formula_head_blind_batched_parity():
         p_kind=np.zeros((n_sp * n_pk, cfg.alts), dtype=np.uint8),
         adduct_deltas=np.zeros((4, N_ELEMENTS), dtype=np.int16),
     )
-    # Set model.adduct_line[0] = [1.007276, 1.0] so neutral_mass_from_pmz recovers masses[:4]
     with torch.no_grad():
         model.adduct_line[0, 0] = 1.007276
         model.adduct_line[0, 1] = 1.0

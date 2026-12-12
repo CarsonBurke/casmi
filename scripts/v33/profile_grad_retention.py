@@ -38,8 +38,6 @@ CUDA_ROWS = {
 
 
 def _hashes():
-    # profile_live._hashes also checks a development shard. This profile
-    # intentionally has no dependency on any evaluation artifact.
     inputs = {
         p.FWD: "be0e1c8a9b0a58de0ed3f034be82b719be4074365afb7b87b069c2c030103bee",
         p._shard(True): "2fd4528a5e63691895f5f9a9a0f03da2942d3059ed5187892a24f68ab734d02d",
@@ -224,8 +222,6 @@ def _profile_case(model, case, device):
     pack.validate(bags, pack.store, spectra, cfg, model.pairformer.cfg, True)
     if cfg.grad_reuse_bytes or pack.frozen_hit is not None:
         raise ValueError("Expected a live baseline with no activation retention")
-    # Only the graph's activation allowance changes. Keep the exact same
-    # packed host storage, template order, coordinates and truncation draws.
     packs = {"A": pack, "B": replace(pack, joint_cfg=replace(cfg, grad_reuse_bytes=ALLOWANCE["B"]))}
 
     def versions():
@@ -303,7 +299,6 @@ def main():
     if not (fwd.cfg.checkpoint_energies and fwd.cfg.checkpoint_cascade and fwd.cfg.energy_before_hidden):
         raise ValueError("Expected original foldA/s1 checkpointing and energy layout")
     model = p.live.JointForwardPairformerV33(fwd, pc, jc).to(device)
-    # Both residual heads would otherwise be zero at initialization.
     torch.nn.init.normal_(model.pairformer.head_out.weight, std=0.1)
     torch.nn.init.normal_(model.pairformer.stream_b.ctx_fc2.weight, std=0.1)
     ms = p.Heavy3CutMolStore(p.mol_cache(p.SHARED / "data/cache"), persistent=True)

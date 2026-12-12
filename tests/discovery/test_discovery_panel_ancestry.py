@@ -151,7 +151,7 @@ def test_tamper_ancestor_after_downstream_seal(kind):
     final = _issue("selected", {"teacher": teacher})
     match kind:
         case "role":
-            donor.write_bytes(_rows(ROWS[:2]))  # still authorized yet different
+            donor.write_bytes(_rows(ROWS[:2]))
         case "code":
             Path("producer.py").write_text("calibrate()")
         case "weights":

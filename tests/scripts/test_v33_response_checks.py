@@ -64,7 +64,6 @@ def test_conditions_do_not_collapse_prescribed_collision_energy_vectors():
 
 
 def test_pair_transfer_requires_one_coherent_reference_and_checks_both_assignments():
-    # Both test endpoints (1, 2) occur in training, but never opposite one another.
     fp = np.zeros((6, 32), np.uint64)
     fp[:, 0] = [1, 2, 1, 4, 8, 2]
     held = np.array([True, False, False])

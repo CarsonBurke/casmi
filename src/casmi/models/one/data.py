@@ -45,7 +45,7 @@ from casmi.one.trunk import EVIDENCE, TrunkConfig
 
 @dataclass(frozen=True)
 class AtomBucket:
-    atoms: int  # N, atom slots
+    atoms: int
     queries: int
     synth: int
     alone: int
@@ -115,9 +115,7 @@ class Batches(torch.utils.data.IterableDataset):
         m_bucket = np.where(self.source.supported(m_rows), bucket_of(self.source.atoms(m_rows), self.buckets), nb)
         e180 = pack.molecules["e180"].to_numpy()[mols]
         self.groups = [[np.flatnonzero((m_bucket == b) & g) for g in (e180, ~e180)] for b in range(nb)]
-        # A query is an Enveda-180 molecule with probability one half, then uniform within its population: the
-        # share of the queries in bucket b, and within b the Enveda-180 share.
-        sizes = np.array([[len(x) for x in gs] for gs in self.groups], np.float64)  # (buckets, 2)
+        sizes = np.array([[len(x) for x in gs] for gs in self.groups], np.float64)
         mass = 0.5 * sizes / sizes.sum(0).clip(min=1)
         self.e180_p = mass[:, 0] / mass.sum(1).clip(min=1e-12)
         per_batch = mass.sum(1) / np.array([b.queries for b in self.buckets])
@@ -149,7 +147,7 @@ class Batches(torch.utils.data.IterableDataset):
         _, v = self.shapes[b].empty(0)
         q = rng["queries"]
         g0, g1 = self.groups[b]
-        first = q.random(bucket.queries) < self.e180_p[b]  # e180_p is 0 where the bucket holds no such molecule
+        first = q.random(bucket.queries) < self.e180_p[b]
         pick = g1[q.integers(len(g1), size=bucket.queries)]
         if len(g0):
             pick = np.where(first, g0[q.integers(len(g0), size=bucket.queries)], pick)

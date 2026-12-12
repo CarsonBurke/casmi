@@ -32,9 +32,6 @@ def _canonical_formula(smiles: str) -> tuple[str, tuple[tuple[str, int], ...]] |
 
 @lru_cache(maxsize=32768)
 def _canonical_key(canonical: str) -> str | None:
-    # Random SMILES, sample/beam overlap and paired conditioning all revisit
-    # structures. Tautomer enumeration depends only on this canonical string;
-    # formula acceptance, scores and input-order ties remain query-local.
     return metric_key(canonical)
 
 

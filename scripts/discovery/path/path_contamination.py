@@ -265,11 +265,9 @@ def apply(menu, prices, routes, products, policy, extra):
         result[name] = lift(g, raw, p, v)
     other = pg.signed.formula.formula.adjust(groups, menu.scores, raw)
     result["agreement"] = other["agreement"]
-    # Prior preservation uses the pre-reader owner's total instead of the reader's.
     anchored = result["fixed"].copy()
     anchored[g.pos] += (p0.total - p.total)[g.pos[0]]
     require(np.allclose(other["fixed"], anchored, atol=1e-10, rtol=0), "different prior preservation")
-    # A different row constant can change tie rounding. Use the already issued baseline verbatim.
     result["fixed"] = other["fixed"]
     stats.update(
         reference=physical,

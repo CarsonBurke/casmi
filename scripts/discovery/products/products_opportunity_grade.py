@@ -166,7 +166,6 @@ def subset(p, values):
     x = {key: v[at] for key, v in values.items()}
     cuts = values["cuts"]
     ordered = np.sort(np.where(live, cuts, np.inf), axis=1)
-    # Lower median among non-padding slots, including the retained query.
     median = ordered[row, np.maximum(0, (live.sum(1) - 1) // 2)]
     extra = x["cuts"] - median
     groups = {

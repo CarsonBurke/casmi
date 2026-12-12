@@ -110,7 +110,6 @@ class Table:
                 np.array_equal(self.grid.formula[self.observed.group[j]], formula[found]),
                 "other measured target",
             )
-            # Check the two independent mass integrations for every overlapping placement.
             both = ok & live
             reference = self.observed.evidence[idx[both]]
             require(np.allclose(mass[both], reference, rtol=2e-7, atol=2e-7), "different carrier priors")

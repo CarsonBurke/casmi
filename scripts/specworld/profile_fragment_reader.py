@@ -156,8 +156,6 @@ def shared_slates(out, folder, store, native_owners, allowed):
     source_mask = sum(POOLS[name] for name in sources)
     owners = roster.owners.join(native_owners, on="qid", validate="1:1").filter(pl.col("qid").is_in(allowed.tolist()))
     if mixed:
-        # Exercise one independent quota per source. Require two exclusive
-        # rivals in each source to make the expected selected count exact.
         bits = [POOLS[name] for name in sources]
         exclusive = roster.negatives.group_by("qid").agg(
             (pl.col("source_flags") == bit).sum().alias(f"source_{bit}") for bit in bits
@@ -203,7 +201,6 @@ def shared_slates(out, folder, store, native_owners, allowed):
     cache = mol_cache()
     generation = cache.generation()
     proposal_rows = cache.rows(candidates["smiles"], workers=2)
-    # CACHE commits can extend the mmap. Reopen after assigning every row.
     drawing = MolStore(cache)
     if cache.generation() != generation or (proposal_rows < 0).any() or drawing.status[proposal_rows].any():
         raise ValueError("the bounded proposal slice needs a graph with complete three-cut support")
@@ -243,7 +240,6 @@ def prepare(out, overflow=None, proposals=None):
         equal_formulas(store, rows, np.ones_like(rows, dtype=bool))
     else:
         fit = FitData(max_cuts=3, source=source)
-        # Select two realistic fixed windows of signed fit owners, before scoring.
         owner_ix = slots["qid"].unique().sort().to_numpy()
         ix = np.searchsorted(fit.owners, owner_ix)
         if not np.array_equal(fit.owners[ix], owner_ix):
@@ -293,8 +289,6 @@ def prepare(out, overflow=None, proposals=None):
             rows = mapping.reshape(rows.shape)
         overflow_stamp = receipt.file_digest(ref) if repairs else None
         repaired_count = sum(row in repairs for row in np.unique(native_rows))
-    # Reuse signed recipient conditions with donor peaks, the guard's
-    # training control. Compact virtual slots keep recipient formulas distinct.
     views = slots.filter(pl.col("qid").is_in(qids.tolist()))
     queries = source.members.filter(pl.col("mol_id").is_in(qids.tolist())).select(qid="mol_id", spectra="spectra")
     right = queries.select(
@@ -371,8 +365,6 @@ def prepare(out, overflow=None, proposals=None):
     window_cap = 1
     for buf in buffers:
         matching = count_rows(raw.views(buf), raw)
-        # Byte-for-byte the widened native search interval. Only its raw
-        # occupancy is needed to bound the sparse matching output.
         inst = matching["peak_spec"].long()
         real = inst < raw.spectra - 1
         inst, mz = inst[real], matching["peak_mz"][real]

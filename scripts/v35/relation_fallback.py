@@ -69,8 +69,6 @@ def strict_split(paired, treatment, control="direct"):
     partial = row["delta"] - complete
     reconstructed = sum(weights[i] * (gains[i] - losses[i] - net[i]) for i in range(2))
     check(abs(reconstructed - partial) < TOL, "partial contribution drift")
-    # Complete gains less complete losses are known exactly in each class.
-    # Neither gross term may exceed the corresponding total in that class.
     complete_gains = weighted_bounds(
         counts[COMPLETE]["n"] * group[COMPLETE]["gross_gain"],
         weights,
@@ -98,8 +96,6 @@ def fallback(paired, treatment):
     check(strict["complete"] == tech["complete"], "orders differ on complete owners")
     direct = strict["before"]
     split = strict_split(paired, treatment)
-    # Technical partial gross changes are unweighted. Each class must have
-    # spent at least its complete net improvement or damage on complete owners.
     group = tech["groups"]
     limits = {}
     for item, sign in (("gross_gain", 1), ("gross_loss", -1)):

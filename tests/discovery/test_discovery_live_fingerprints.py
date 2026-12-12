@@ -63,7 +63,6 @@ def test_batch_scratch_hits_before_and_after_commit(tmp_path, monkeypatch):
         calls.append(s)
         return real(s)
 
-    # Isolate the shared serving memo and count only actual parser calls.
     memo = lru_cache(maxsize=8)(retrieval.drawing_morgan.__wrapped__)
     monkeypatch.setattr(retrieval, "drawing_morgan", memo)
     monkeypatch.setattr(Chem, "MolFromSmiles", parse)
@@ -71,7 +70,6 @@ def test_batch_scratch_hits_before_and_after_commit(tmp_path, monkeypatch):
     cands = [{"smiles": s} for s in ("CCO", "OCC", "CNC", "C#N")]
     indexed = {"smiles": "indexed", "_isomer_row": 0}
     with fp.LiveFingerprints(tmp_path) as provider:
-        # A prior C3 generator already fingerprinted CCO.
         memo("CCO")
         first = provider.for_candidates([indexed, cands[0], cands[0], cands[1]], retriever=db)
         assert first["indexed"] == db.fp_u64[0].tobytes()

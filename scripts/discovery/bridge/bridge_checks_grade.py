@@ -102,7 +102,6 @@ def trace(panel, raw, table, heavy):
         skeletal[i] = bool(pairs)
         centres = centroids(scans)
         for a, b in sorted(pairs):
-            # Independent direct error test, checked against the original witness totals.
             if (np.abs(centres - (mass[a] + mass[b])) <= np.maximum(0.005, 15e-6 * centres)).any():
                 gated[i] = True
                 proofs.append((i, a, b, product(parts[a], parts[b])))

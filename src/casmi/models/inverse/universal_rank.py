@@ -112,8 +112,6 @@ def envelope(x, ptr, params, weights):
         )
     )
     distant = (np.abs(coef) * maxima).sum() / len(z)
-    # FP32 repeated sums followed by binary16 storage. Include a margin for
-    # subnormal rounding, and roundoff of the algebraically contracted field.
     sizes = np.r_[np.repeat(np.abs(basis).mean(0), 4), 1.0, 0.5]
     rounding = np.abs(w) @ (sizes * (len(z) * 2**-22 + 2**-10) + 1.0e-7)
     return coef, float(distant + rounding + 1e-6)

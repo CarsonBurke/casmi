@@ -14,7 +14,6 @@ from scripts.posterior.prepare import INPUTS, OBS, PRIOR, TRAIN_COUNTS, TRAIN_SH
 
 BATCH = 64
 EPOCHS = 32
-# Attention, outside objective, monotone reference, separate source probability.
 ARMS = {
     "local": (False, False, False, False),
     "rivals": (True, False, False, False),
@@ -26,8 +25,6 @@ ARMS = {
     "both": (True, False, True, True),
     "both_open": (True, True, True, True),
 }
-# Source and missing-answer heads stay active. The last three interventions
-# add a reference residual, remove ppm/isotope or remove retrieval.
 SHIFT = {
     "source_open": (True, True, False, True, False, False, False),
     "residual": (True, True, False, True, True, False, False),
@@ -38,8 +35,6 @@ SHIFT = {
     "no_both": (True, True, False, True, False, True, True),
     "residual_no_both": (True, True, False, True, True, True, True),
 }
-# Extra contrast, outside, signed reference, separate source, reference update,
-# omit mass, omit retrieval. All eight cells share train and inference inputs.
 SIGNED = {
     "source_open": (False, True, False, True, False, False, False),
     "contrast": (True, True, False, True, False, False, False),
@@ -50,8 +45,6 @@ SIGNED = {
     "signed_update": (False, True, True, True, True, False, False),
     "full": (True, True, True, True, True, False, False),
 }
-# Formula, outside, generator support, separate source, catalogue loss balance,
-# omit mass, omit retrieval. Inputs and evidence objective match across cells.
 GROUPS = {
     "source_open": (False, True, False, True, False, False, False),
     "formula": (True, True, False, True, False, False, False),
@@ -143,8 +136,6 @@ def verify_run(run: Path, receipt: str) -> dict:
     require(train["receipt"] == receipt, "stale preparation")
     study = train.get("study", "factorial")
     settings = recipe(study)
-    # Replay the exact 35989 receipt after extending the trainer. New fits
-    # must still record the source actually used to produce them.
     if hashlib.sha256(raw).hexdigest() == "df68e561bd76db27d91449e6d4e4716cbe67e9e0955dcc039be4237bae2b878b":
         settings["source_sha256"]["scripts/posterior/train.py"] = (
             "fad8c055b2b37cf187bdc44aa42897dc05cd5bc1e77641882e17a93ed04d22cf"

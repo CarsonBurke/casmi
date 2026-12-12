@@ -144,14 +144,11 @@ def _replay_v106_exact(
         V105_DIR / "np500/np500_ortho_scores.parquet",
     )
 
-    # W1 v10.6 replay: exact k=96 (80/8/8) + v10.6 member_qid_renorm w_s2=1.00, pi_bias=-2.40
-    # Use full-coverage v11 SpecUni/ortho cache (or archived v10 cache if present) so written rows are NOT NaN-imputed!
     w1_slots = w1_base.slots.with_columns(pl.col("qid").cast(pl.Int64))
     w1_slate, km_w1 = select_v10_native_slate(
         w1_slots, k=96, k_member=80, k_written=8, k_edit=8, key_map=key_map, workers=workers, keep_s2=True
     )
     key_map.update(km_w1)
-    # Attach archived specuni_rag/p_absent (from w1_slots which already has su7m_w1_k96!)
     su_cols = [c for c in ("specuni_rag", "specuni_p_absent") if c in w1_slots.columns]
     w1_slate = w1_slate.join(
         w1_slots.select("qid", "ik14", *su_cols).unique(["qid", "ik14"], keep="first"),
@@ -180,8 +177,6 @@ def _compute_dedup_oracles(
     workers: int,
 ) -> tuple[dict, dict[str, str]]:
     """Compute exact deduplicated (1 row per unique metric_key) v11 oracles & channel-swap stats."""
-    # Resolve metric_key for ALL rows in top-128 per channel + any truth candidates
-    # First resolve all unique smiles in slots (fast via casmi.cache)
     all_sm = slots["smiles"].drop_nulls().unique().to_list()
     key_map = resolve_metric_keys(all_sm, key_map, workers=workers)
 
@@ -202,7 +197,6 @@ def _compute_dedup_oracles(
         arm2=pl.Series(np.asarray(arm2_scores, dtype=np.float64)).fill_nan(None),
     )
 
-    # Route overlap statistics (unique metric_keys appearing in multiple routes)
     n_rows = df.height
     n_uniq_qmk = df.filter(pl.col("mk") != "").select("qid", "mk").n_unique()
     route_agg = (
@@ -220,25 +214,21 @@ def _compute_dedup_oracles(
     n_mem_and_hyp = int((route_agg["has_mem"] & (route_agg["has_edit"] | route_agg["has_writ"])).sum())
     n_edit_and_writ = int((route_agg["has_edit"] & route_agg["has_writ"]).sum())
 
-    # Deduplicated within-member order (exact v11 Arm1 order: arm1 DESC, ik14 ASC)
     m_dedup = (
         df.filter(~pl.col("hyp") & (pl.col("mk") != ""))
         .sort(["qid", "arm1", "ik14"], descending=[False, True, False], nulls_last=True)
         .unique(["qid", "mk"], keep="first", maintain_order=True)
         .with_columns(r_m=pl.int_range(1, pl.len() + 1).over("qid"))
     )
-    # Deduplicated within-hyp order (exact v11 Arm1b order: hyp_m DESC, release DESC, ik14 ASC)
     h_dedup = (
         df.filter(pl.col("hyp") & (pl.col("mk") != ""))
         .sort(["qid", "hyp_m", "release", "ik14"], descending=[False, True, True, False], nulls_last=True)
         .unique(["qid", "mk"], keep="first", maintain_order=True)
         .with_columns(r_h=pl.int_range(1, pl.len() + 1).over("qid"))
     )
-    # Actual v11 issued order via production issue_top25_from_scores
     iss_actual, key_map = issue_top25_from_scores(slots, arm2_scores, key_map, k=25, workers=workers)
     rr_actual, rk_actual, key_map = eval_issued_rr(iss_actual, owners, key_map, k=25, workers=workers)
 
-    # Check truth ranks in member, hyp, phys-scored slate, and full slots
     own_t = owners.select("qid", "truth_key")
     m_truth = own_t.join(m_dedup.select("qid", pl.col("mk").alias("truth_key"), "r_m"), on=["qid", "truth_key"], how="left")
     h_truth = own_t.join(h_dedup.select("qid", pl.col("mk").alias("truth_key"), "r_h"), on=["qid", "truth_key"], how="left")
@@ -260,15 +250,12 @@ def _compute_dedup_oracles(
 
     rr_m_only = np.where((r_m >= 1) & (r_m <= 25), 1.0 / np.maximum(r_m, 1), 0.0)
     rr_h_only = np.where((r_h >= 1) & (r_h <= 25), 1.0 / np.maximum(r_h, 1), 0.0)
-    # Exact Oracle A: optimal query-wise interleaving of the two frozen deduplicated streams!
     rr_oracle_interleave = np.maximum(rr_m_only, rr_h_only)
     rr_oracle_free_phys = in_phys.astype(np.float64)
     rr_oracle_free_all = in_any.astype(np.float64)
 
-    # pi > 0.5 fraction & channel-swap loss
     pi_j = owners.select("qid").join(q_pi, on="qid", how="left", maintain_order="left")
     pi_arr = pi_j["pi"].fill_null(0.0).to_numpy()
-    # Did hyp steal rank 1?
     top1_row = (
         df.filter(pl.col("mk") != "")
         .sort(["qid", "arm2", "ik14"], descending=[False, True, False], nulls_last=True)
@@ -368,7 +355,6 @@ def _extract_best_member_novelty_table(
             )
 
     mem = work.filter(pl.col("member") & ~pl.col("written"))
-    # Add derived RAG lift features
     exprs = []
     if "specuni_rag" in mem.columns and "specuni_norag" in mem.columns:
         exprs.append((pl.col("specuni_rag") - pl.col("specuni_norag")).alias("su_rag_lift"))
@@ -414,7 +400,6 @@ def _extract_best_member_novelty_table(
             .min()
             .alias("min_fwd5_unm")
         )
-    # Also top1-by-specuni_norag member's explained intensity & fwd5_ll (matched to top candidate rather than separate max!)
     if "specuni_norag" in mem.columns:
         mem_s = mem.sort(["qid", "specuni_norag"], descending=[False, True], nulls_last=True)
         for col, alias in (
@@ -445,7 +430,6 @@ def _audit_absolute_novelty(
     w1_j = w1_owners.select("qid", "pool", "cls").with_columns(pl.Series("fold", w1_folds)).join(
         w1_nov, on="qid", how="left", maintain_order="left"
     )
-    # Context features for conformal calibration (strictly acquisition/query-level, zero labels!)
     def _ctx_mat(df: pl.DataFrame) -> np.ndarray:
         qm = np.log(np.clip(df["query_mass"].fill_null(350.0).to_numpy().astype(np.float64), 50.0, 2000.0))
         pk = np.log1p(np.clip(df["median_peaks"].fill_null(40.0).to_numpy().astype(np.float64), 1.0, 2000.0))
@@ -458,7 +442,6 @@ def _audit_absolute_novelty(
     X_h1 = _ctx_mat(h1_nov)
     X_np = _ctx_mat(np_nov)
 
-    # Evaluate each candidate absolute-fit signal (lower fit = more novel => negate for C3 novelty AUC!)
     cand_cols = [
         ("best_fwd5_ll", -1.0),
         ("best_fwd5_bilat", -1.0),
@@ -501,12 +484,10 @@ def _audit_absolute_novelty(
         yh = h1_nov[col].cast(pl.Float64).fill_nan(None).to_numpy()
         yn = np_nov[col].cast(pl.Float64).fill_nan(None).to_numpy()
 
-        # Raw novelty score = sign * y
         rw = sign * yw
         rh = sign * yh
         rn = sign * yn
 
-        # Conformal-calibrated residualized novelty score (fit ridge on C2 np+pub hits OOF on W1, full on H1/NP500)
         conf_w = np.full_like(yw, np.nan)
         for f in range(5):
             tr = is_c2_nppub & (folds != f) & np.isfinite(yw)
@@ -523,7 +504,6 @@ def _audit_absolute_novelty(
             resid_va = sign * (yw[va] - X_w1[va] @ beta)
             conf_w[va] = resid_va / sd_tr
 
-        # Full C2 np+pub conformal fit for H1 & NP500
         tr_all = is_c2_nppub & np.isfinite(yw)
         Xt = X_w1[tr_all]
         yt = yw[tr_all]
@@ -535,7 +515,6 @@ def _audit_absolute_novelty(
         conf_h = sign * (yh - X_h1 @ beta_all) / sd_all
         conf_n = sign * (yn - X_np @ beta_all) / sd_all
 
-        # Conformal p-value: empirical tail prob P(C2_resid >= obs_resid) (small = anomalous/novel -> 1 - p = novelty!)
         sorted_tr = np.sort(resid_all / sd_all)
 
         def _conf_novelty(z: np.ndarray, _sorted: np.ndarray = sorted_tr) -> np.ndarray:
@@ -619,7 +598,6 @@ def main() -> None:
         print("[3/5] Replaying v10.6 (0.492 LB), v11-Unify (5-fold W1 OOF + H1/NP500), and v11 delta=-8...", flush=True)
         w1_rr_v106, h1_rr_v106, np_rr_v106, key_map = _replay_v106_exact(w1_panel, h1_v11, np_v11, key_map, workers)
 
-        # Replay exact v11-Unify 5-fold OOF on W1 (matching cf_e2ev2_v28_hyb_d90)
         q_to_fold = dict(zip(w1_panel.owners["qid"].to_list(), w1_folds.tolist(), strict=True))
         row_folds = np.array([q_to_fold[int(q)] for q in w1_panel.slots["qid"].to_list()], dtype=np.int32)
         w1_arm1_oof = np.full(w1_panel.slots.height, np.nan, dtype=np.float64)
@@ -703,7 +681,6 @@ def main() -> None:
         np_iss_d8, key_map = issue_top25_from_scores(np_v11.slots, np_scd8, key_map, workers=workers)
         np_rr_d8, _, key_map = eval_issued_rr(np_iss_d8, np_v11.owners, key_map, workers=workers)
 
-        # ---- 1. Board-Matched Gate & Retrodiction Test ----
         systems = {}
         for name, (wr, hr, nr) in (
             ("v7-fix", (w1_rr_v7, h1_rr_v7, np_rr_v7)),
@@ -740,7 +717,6 @@ def main() -> None:
                 flush=True,
             )
 
-        # ---- 2. Exact Deduplicated v11 Issuance Oracles ----
         print("\n[4/5] Computing Exact Deduplicated v11 Issuance Oracles...", flush=True)
         or_w1, key_map = _compute_dedup_oracles(w1_panel.slots, w1_panel.owners, w1_arm1_oof, w1_hypm_oof, w1_arm2_oof, w1_pi_oof, key_map, workers)
         or_h1, key_map = _compute_dedup_oracles(h1_v11.slots, h1_v11.owners, h1_sc1, h1_hm, h1_sc2, h1_pi, key_map, workers)
@@ -758,7 +734,6 @@ def main() -> None:
                     flush=True,
                 )
 
-        # ---- 3. Absolute Spectral-Fit Novelty Evidence Audit ----
         print("\n[5/5] Auditing Absolute Spectral-Fit Novelty Evidence (Claude B2)...", flush=True)
         w1_qmeta = proto_meta.select("qid", "query_mass", "median_peaks", "scans")
         h1_qmeta = _extract_query_meta_h1_np(
@@ -769,7 +744,6 @@ def main() -> None:
             DATA / "tmp/verifier_20261122/np500/table/queries.parquet",
             DATA / "bench/np-series/input-v1/input/spectra_store",
         )
-        # Load ana_s1 / ana_tan for W1 (from stage2) and H1/NP500 (from su6m scored_slate)
         w1_ana = pl.concat([
             pl.read_parquet(
                 check_unsealed(DATA / f"tmp/kaggle_v8_composition_20261128/w1-comparator-v2/lane-{lane}/stage2.parquet"),

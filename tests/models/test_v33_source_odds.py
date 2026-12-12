@@ -137,7 +137,6 @@ def test_priors_change_conditional_catalogue_odds_only(model, batch):
     for candidate in (clear, changed):
         torch.testing.assert_close(_mass(full, batch), _mass(candidate, batch), atol=5e-7, rtol=1e-6)
         torch.testing.assert_close(full[gen], candidate[gen], atol=0, rtol=0)
-    # Generated support changes probabilities even under complete prior removal.
     zero = context.clone()
     zero[..., 18:23] = 0
     ablated = _oof(model, batch | {"ctx_feat": zero}, e, clear=True)
@@ -183,7 +182,6 @@ def test_empty_sources_have_finite_adjoint_and_padding_is_inert(model):
         res = model.forward_stream_b_from_oof(e, context, valid, sf, torch.zeros(3, 4))
     assert torch.isfinite(res["ll_total"]).all()
     assert (res["ll_total"][~valid] == 0).all()
-    # A lone DB key has unit conditional mass, with its learned source potential.
     adjustment = model.stream_b.source.support(torch.zeros(1, 16)).squeeze()
     torch.testing.assert_close(res["ll_total"][1, 0], 4.0 + adjustment)
     res["ll_total"].sum().backward()

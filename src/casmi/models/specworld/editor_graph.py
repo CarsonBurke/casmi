@@ -102,7 +102,6 @@ def product_formula(smiles: str) -> str | None:
 
 @lru_cache(maxsize=4096)
 def _native_seed(smiles: str) -> tuple[Chem.Mol, str, tuple[_NativeCut, ...]] | None:
-    # The packed MolStore atom order is the RDKit parse order of this exact drawing.
     mol = Chem.MolFromSmiles(smiles) if smiles else None
     if (mol is None or not 0 < mol.GetNumAtoms() <= 128 or len(Chem.GetMolFrags(mol)) != 1
             or any(a.GetSymbol() not in ELEMENTS for a in mol.GetAtoms())):
@@ -214,7 +213,6 @@ def _edits(mol, seed_formula, cuts, targets, vocabulary, per_site, open_site):
         old = part.subs[0]
         if distances is not None and c.removed >= 0:
             hosts = (i for i in c.kept if i != c.atom and mol.GetAtomWithIdx(i).GetTotalNumHs() > 0)
-            # Nearby moves are the local same-formula prior and bound the chemistry work.
             for i in sorted(hosts, key=lambda i: (distances[c.atom, i], i))[:per_site]:
                 if not open_site(c.atom):
                     break

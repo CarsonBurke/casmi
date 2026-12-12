@@ -49,7 +49,7 @@ def main():
     dev = torch.device("cuda")
     store, ps, g, lists, us, nll, raw, base, pairs = unit_batch(args.pairs, 0)
     model_cfg = load_model(FWD_V2, torch.device("cpu"))[1].model
-    oc = OConfig(**LADDER["omni"])  # the whole model
+    oc = OConfig(**LADDER["omni"])
     torch.manual_seed(0)
     net = OmniModel(oc.omni(model_cfg, kinetics_adducts(oc, model_cfg))).to(dev)
     with torch.no_grad():
@@ -79,7 +79,7 @@ def main():
                               ("fwd_no_table", False, "fwd"), ("fwd_table", True, "fwd")):
         em.with_table = table
         torch._dynamo.reset()
-        if grad is False:  # readout_grad off: the table leaves the compiled region detached, as `OmniModel` does
+        if grad is False:
             def emit_fn():
                 e = em(s, q, batch, v, shape, s_index, shape.edges, hits)
                 return e._replace(table=e.table._replace(log_share=e.table.log_share.detach()))

@@ -46,7 +46,6 @@ def _route_span(
                            matched[:, None] & (event[None, :] < N_EVENT), other=0.0)
         if BACKWARD:
             grad = tl.sum(fraction * upstream[None, :], 1)
-            # CPU staging guarantees disjoint peak spans.
             tl.store(OUT + edge, grad, edge < right)
         else:
             pi = tl.load(VALUE + edge, edge < right, other=0.0)

@@ -32,8 +32,6 @@ class Tiles:
         self.axis = axis
         self.tile = tile
         self.edge = np.searchsorted(sid, np.arange(0, n + tile, tile, dtype=sid.dtype))
-        # Compute the actual intersecting nonempty ranges below. This index is a
-        # superset when a single compact range straddles an empty physical tile.
         first = sid[layout._left] // tile
         last = sid[layout._right - 1] // tile
         widths = (last - first + 1).astype(np.int64)

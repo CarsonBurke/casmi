@@ -52,8 +52,6 @@ def costs(model, query, packed, ptr, slots, tile=8192):
     bounds = np.searchsorted(indices, np.arange(0, len(packed) + tile, tile))
     device = query.device
     dest = torch.as_tensor(order, device=device)
-    # Assemble row and column addresses on the host once. Avoid a device
-    # synchronization per query, including when several owners share a graph.
     batch = []
     rows = np.empty(len(slots), np.int64)
     for a, b in zip(bounds[:-1], bounds[1:], strict=True):

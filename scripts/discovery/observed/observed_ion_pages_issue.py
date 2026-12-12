@@ -74,8 +74,6 @@ def records(v, x, axis):
 
 @njit(cache=True, nogil=True)
 def _coverage(index, flags, off, first, spans, second):
-    # For each page, count measured slot-peaks once at the union of all
-    # assignments, stratified by recurrence and retained counterparts.
     stats = np.zeros((len(index), 4, 4), np.int64)
     mode = np.zeros(96, np.uint8)
     for slot, mol in enumerate(index.ravel()):

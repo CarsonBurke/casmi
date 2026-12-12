@@ -89,7 +89,6 @@ def steps(model, z, valid, live, modes):
         elif mode == "independent":
             relation, message = marginal, independent
         elif mode == "diagonal":
-            # Restore E[a_i b_i] - E[a_i]E[b_i] only on i=j. Keep all independent rival terms.
             delta = (a * b).sum(-1, keepdim=True) / count - mean_a * mean_b
             relation = marginal + torch.diag_embed(delta.squeeze(-1))
             message = independent + delta * v / width

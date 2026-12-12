@@ -44,7 +44,6 @@ class Reader(events.Reader):
         self.outside = nn.Sequential(nn.Linear(256, 96), nn.SiLU(), nn.Linear(96, 1))
 
     def molecules(self, g):
-        # The independent reader is also evaluated conditionally on the incumbent.
         if len(g) == 2:
             return super().molecules(g)
         return events.reader.Reader.molecules(self, g)
@@ -71,7 +70,6 @@ def examples(x):
     """A complete primary population plus explicit intervention roles."""
     ids = np.arange(len(x.owners))
     h = (ids.astype(np.uint64) + 1) * np.uint64(0x9E3779B97F4A7C15)
-    # Separate samples by role. No random control removes a known leading truth.
     live = (x.original >= 0) & (x.original < 15)
     drop = np.where(live, x.original + 1, 0)
     random = 1 + ((h >> 20) % 15).astype(np.int64)
@@ -194,8 +192,6 @@ class Fit(council.Fit):
             s = self.net.measurements(x)
             a, b, c = self.net.training_scores(z, s, self.valid[ids])
             primary = nn.functional.cross_entropy(c, target)
-            # Null examples have no positive graph in this slate. Exclude their
-            # placeholder vectors from both directions of contrastive alignment.
             true = z.vector[torch.arange(BATCH, device="cuda") * WIDTH + address]
             sim = (s.vector @ true.T).float() * 32
             sim = sim.masked_fill(~(live[:, None] & live[None]), -1e6)

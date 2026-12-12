@@ -25,7 +25,6 @@ ROUTES = ("search_only", "writer_only", "both")
 def counts(menu, truth, score, origin):
     best = np.maximum.reduceat(np.where(truth, score, -np.inf), menu.start)
     above, tied = place(score, best[menu.owner])
-    # A missing truth remains a zero under every combination of counts.
     good = np.isfinite(best)[menu.owner] & ~truth
     mask = good[:, None] & (origin[:, None] == np.arange(3))
     return np.stack(

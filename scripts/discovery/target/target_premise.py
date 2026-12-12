@@ -32,8 +32,6 @@ PINS = {
     GRADE: "5136a97046ba293923c41608f7f3fa72cad19d7a38e4eb3464c9c6d8f35eb5e7",
 }
 
-# Unknown x has two blocks for issued member and generated slots. The
-# remaining probability 1-sum(x) misses the list and contributes nothing.
 RANK = np.tile(np.arange(1, MAX_RANK + 1), 2)
 GEN = np.arange(len(RANK)) >= MAX_RANK
 RR = 1 / RANK
@@ -60,7 +58,7 @@ class Population:
     def __post_init__(self):
         require(self.lo.shape == self.hi.shape == (4,), "invalid moment shape")
         require(np.all((self.lo >= 0) & (self.lo <= self.hi) & (self.hi <= 1)), "invalid bounds")
-        self.minimum(RR)  # Reject incompatible cross-moments before any arithmetic.
+        self.minimum(RR)
 
     @property
     def constraints(self):
@@ -98,8 +96,6 @@ class Population:
         require(n and laws.shape == (n, MAX_RANK) and np.all(laws >= 0), "invalid rank laws")
         require(np.all(laws.sum(axis=1) <= 1 + 1e-10), "overfull rank laws")
         local = np.column_stack([laws, 1 - laws.sum(axis=1)])
-        # Each column represents one rank/route mass. Include 1-sum(x)
-        # at the last position with a constant translation in the RHS.
         public = np.vstack([r == RANK for r in range(1, MAX_RANK + 1)] + [-np.ones(len(RANK))])
         delta = np.column_stack([public, -local.T])
         m = MAX_RANK + 1
@@ -161,9 +157,6 @@ class Population:
             bounds=[(0, 1)] * K + [(0, None)] * len(b),
         )
         p = out.x[:K]
-        # Check both a worst distribution against this p and the other side
-        # of the game. Given x, best k earns the sum of its k largest gains.
-        # sum_largest_k(v) = min_t k*t + sum_j max(v[j]-t, 0).
         reverse = solve(
             np.r_[base, k, np.ones(K)],
             np.block([[a, np.zeros((len(b), K + 1))], [gain.T, -np.ones((K, 1)), -np.eye(K)]]),

@@ -41,7 +41,6 @@ def collapse(logits, live, flags, targets):
 
 def design(arm):
     if arm in ("independent", "partial"):
-        # beta_j = mu + e_j with independent unit normal mu and e_j
         return BITS, np.eye(6) - (np.ones((6, 6)) / 7 if arm == "partial" else 0)
     require(arm in ("common", "any"), "unknown membership model")
     return (BITS.sum(1, keepdims=True) if arm == "common" else (MASK != 0).astype(float)[:, None]), np.eye(1)
@@ -119,7 +118,6 @@ def calibrate(logits, live, flags, target, coeff):
     effects["erased"] = np.zeros_like(current)
     effects["lipid_zero"] = current - BITS[:, LIPID] * original[LIPID]
     require(tuple(effects) == ARMS, "wrong control order")
-    # Effective ridge on a binary raw coefficient after the native-leader anchor.
     anchored = np.bitwise_xor(flags, flags[:, 0:1])
     eligible = live & (target < live.shape[1])[:, None]
     frequencies = np.bincount(anchored[eligible], minlength=64)

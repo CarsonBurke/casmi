@@ -61,7 +61,6 @@ def _store_segments(keys, values, OUT, NEXT_KEYS, NEXT_VALUES, N: tl.constexpr,
         boundary = last & (keys < R) & ~interior
         tl.store(NEXT_VALUES + (block * 2 + side[:, None]).to(tl.int64) * ITEMS + col[None, :], sums,
                  boundary[:, None] & (col[None, :] < ITEMS))
-        # If the tile has only one row, side 1 still needs an initialized value.
         if firstkey == lastkey:
             tl.store(NEXT_VALUES + (block * 2 + 1) * ITEMS + col, 0.0, col < ITEMS)
         tl.store(NEXT_KEYS + block * 2, firstkey)
@@ -97,8 +96,6 @@ def _pair_head(P, G, BET, W, BIAS, NW, NB, OW, OB, PF, PR, RS,
     spec = tl.load(RS + row, valid, 0).to(tl.int64)
     k = tl.arange(0, KS)
     y = tl.full((BLOCK, D), 0.0, tl.float32)
-    # Keep only one KS-wide (32, or D if smaller) operand slice live. A full 128x128 fp32
-    # weight tile plus TF32x3 decompositions spills heavily on sm_120.
     for step in range(D // KS):
         kk = step * KS + k
         x = tl.load(P + frag[:, None] * D + kk[None, :], valid[:, None], 0).to(tl.float32)
@@ -248,14 +245,11 @@ def pair_lse(projected: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor,
     if pair_frag.shape != pair_row.shape or not math.isfinite(eps) or eps <= 0 or cap != LOGIT_CAP:
         raise ValueError("pair_lse requires equally shaped pairs, eps > 0 and the model LOGIT_CAP")
     if projected.device.type == "cuda":
-        # Autocast at float32 (an fp32 read's graph) casts nothing: it is the fp32 path.
         amp = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else torch.float32
         if amp not in (torch.bfloat16, torch.float32):
             raise ValueError("pair_lse supports bf16 CUDA autocast or fp32")
         bf16 = amp == torch.bfloat16
         width = projected.shape[-1]
-        # Under bf16 autocast the projection is bf16, or fp32 after `fragment_context` (its residual stream is fp32);
-        # the kernel widens either to fp32 for FiLM, as the reference's type promotion does.
         if (projected.ndim != 2 or width < 16 or width & (width - 1)
                 or projected.dtype not in ((torch.bfloat16, torch.float32) if bf16 else (torch.float32,))):
             raise ValueError("CUDA pair_lse requires projected [F, D] (D a power of two >= 16), bf16 or fp32 under bf16 "

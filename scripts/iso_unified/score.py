@@ -94,7 +94,6 @@ def stage(eval_pack: Path, table: Path, out: Path) -> dict:
     if not acq.equals(reference):
         raise ValueError("frozen acquisitions differ from the packed spectrum table")
     instances = counts_cover(counts, rows, bags)
-    # The partner scorer needs physical identities and list order. Keep truth metadata in eval_pack.
     bags.select("bag_id", "spectra").write_parquet(out / "bags.parquet")
     rows.select(*SCORE_ID, "formula", "row", "rank", "ok").write_parquet(out / "lists_s3.parquet")
     if stamp != evidence_stamps(table):
@@ -227,7 +226,6 @@ def score(eval_pack: Path, inputs: Path, ckpt: Path, fit: Path, out: Path, arm: 
     if (config.pop("comparative", None) is not (arm == "comparative")
             or not config.get("use_absent_head") or model.get("train_config") != binding["arms"][arm]):
         raise ValueError("the checkpoint does not match the registered Stage 3 fit arm")
-    # The strict independent has no inter-candidate block, including its optional structural bias.
     if config.get("cand_struct_bias") != (arm == "comparative"):
         raise ValueError("the checkpoint has the wrong cross-candidate structural bias for this arm")
     del config["cand_struct_bias"]

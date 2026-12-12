@@ -152,7 +152,6 @@ def main():
         policies = {
             arm: proposals(rows, cache) for arm, rows in {**offers, "both": pooled, "first": first}.items()
         }
-        # Only the grader sees molecular identity, after the four complete action lists have been fixed.
         if smiles not in originals:
             originals[smiles] = expand_graph(arrays[smiles], expand=False).original
         reached = {arm: truth in keys[uid] for arm, (keys, _) in slates.items()}

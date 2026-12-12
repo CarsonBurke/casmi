@@ -82,8 +82,6 @@ def verify(role, inventory):
         len(full.owner) == baseline["edges"] and rows(full.owner) == baseline["with_parent"],
         "broad calculation mismatch",
     )
-    # Compare explicit composition vectors. Multiple valid isotope branches
-    # and duplicate rule masses may map to the same physical composition.
     formula = inventory[full.group]
     seen = {(q, j, f.tobytes()) for q, j, f in zip(full.owner, full.column, formula, strict=True)}
     indexed = np.asarray(

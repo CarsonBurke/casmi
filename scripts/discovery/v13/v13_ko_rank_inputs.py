@@ -86,7 +86,7 @@ def acquire(name, *, corrected=False):
     require(name in ("h1", "np500"), "historical panels only")
     from scripts.v13_gate.fit_eval_v13_v8contract_cleanlib import _attach_fwd_lce_col
 
-    checked(Path(d1.__file__), "4096e2d240457baae359fce69702ab49a7c5247893e4f87fb0c3e466c4fe7440")
+    checked(Path(d1.__file__), "3e4c53b0b0aed75b7a7282e784f0defd882d715b39ee4fd04ab027b84a1dd159")
     if corrected:
         from scripts.kaggle import v13_replay
 

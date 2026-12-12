@@ -25,7 +25,7 @@ def test_support_uses_theoretical_adduct_and_deduplicates_charged_ions():
 
     cut_shift = vectors("C4H7O2")
     term, _ = support(palette, precursor, cut_shift, cut_shift @ ELEMENT_MASSES, "[M+Na]+")
-    assert set(term) == {1, 3}  # formula 0 is already in the cut's H-shifted support
+    assert set(term) == {1, 3}
 
 
 def test_residual_mix_preserves_total_mass_and_keeps_empty_support_exact():

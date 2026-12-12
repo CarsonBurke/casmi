@@ -20,7 +20,6 @@ PRIOR = "e1b477c981dcf444223bc7ff10d2451b9b55b800482afeea90fa260fe2a614d6"
 ANCESTRY = "c9e8e16464c1b034bda0245e38ad2f77bb7847e15a6a9bb0455f37dc7dc01c6b"
 NEURAL_GRID = "016779078d797e14abd91d26dd9d70cf68aa8566daa7fcdb818a59ec3cf74e4a"
 SCHEMA = "casmi.v34.slate-scores.v1"
-# Only complete menus from independently published receipts are admissible.
 FROZEN = {
     "model": (ROOT / "model", "0f796d600748992ae7da0bcb582f2b93f623cb30d84fa8c6cc9745b9890a1dbc"),
     "balance": (

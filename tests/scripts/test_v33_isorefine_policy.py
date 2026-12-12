@@ -104,7 +104,6 @@ def test_same_masked_pipeline_evidence_and_control_parity(tmp_path):
         digest = json.loads(p.read_bytes())
         outputs.append((path.read_bytes(), digest["digests"], digest["support_sha256"], report))
     assert seen == [None, None, ACQUISITION_POLICY]
-    # Fixed decoder outputs make the changed arm identical as well.
     assert outputs[0][:3] == outputs[1][:3] == outputs[2][:3]
     audit = [x[-1]["isorefine_sampling"] for x in outputs[1:]]
     assert audit[0]["queries"] == 2

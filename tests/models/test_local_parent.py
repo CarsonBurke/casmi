@@ -13,7 +13,6 @@ def formula(word):
 
 
 def fixture():
-    # Independent formulas sharing a mass-delta witness, plus a non-representative tail.
     compounds = np.stack([formula("C4H8"), formula("C4H10"), formula("C5H10")])
     return search.Inventory(
         compounds @ chem.ELEMENT_MASSES, compounds, np.array([0, 3, 7, 8]), np.array([2, 3, 1])

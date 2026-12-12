@@ -82,8 +82,6 @@ def test_joint_loss_pairing_witness():
 def test_fraction_optimality_under_scan_coverage():
     b = batch((100, 2000), (1, 1))
     b.intensity[:] = 1
-    # All peaks in the second scan have lower fractional intensity.
-    # Its strongest peak must survive while less intense peaks stay outside.
     x = ions.encode(b)
     assert x.valid.all()
     assert np.bincount(x.values[0, :, 5].astype(int)).tolist() == [95, 1]

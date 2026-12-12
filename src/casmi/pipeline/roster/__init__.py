@@ -37,42 +37,28 @@ from numba import njit
 from casmi.e2s.isomers import IsomerStore
 
 ROOT = Path(__file__).resolve().parents[4]
-# v1: series-guard v2 only, the Zenodo embargo only, panels on truth-centred masses and the whole library.
 ROSTER = ROOT / "data/roster/v2"
 POPULATIONS = ("train", "enveda", "np", "eval", "test")
 
-PPM = 10.0  # served `casmi.submit --ppm`
-# Libraries measured on the test's instrument. Every other library's precursors are partly or wholly computed from
-# the structure (pluskal 72% of bags under 0.1 ppm, msdial 68%, spectraverse 63%; riken, mona and massbank are
-# mixtures), so their bags' masses are replaced (`window_masses`), as served eval does for all of `pub`
-# (`eval.candidates.eval_masses`).
+PPM = 10.0
 MEASURED_LIBS = ("enveda-180", "enveda-np-examples")
 
-# Role bits (`roles.npy`, uint16).
-GUARD = 1  # a held structure of `held_panels.CLEAN_SERIES` (series guard v2 + WFSR/Tübingen): never a bag
-EMBARGO = 2  # bench's confirmation embargo (Enveda-180 Zenodo panel, H1): their keys and every row of their formulas
-MEASURED = 4  # a corpus owner with a trainable scan: the positive of some training bag
-PANEL_TRUTH = 8  # the truth of an enveda, np, eval or test query
-LEGACY = 16  # the old split's held-out structures (`data/e2s/isomers/masks/splits/held_out`): v3 dev and val
-C3_ABSENT = 32  # an eval C3 truth: eval removes it from every eval list
-LIBRARY = 64  # a structure of the served reference library (`data/library`): what serving's in_library reads
-LIBRARY_TRAIN = 128  # ... with a library scan a training bag may read (none series-guard or eval held)
-C2_PRIOR = 256  # in the served c2's structure prior (`data/aligned/wpack2/prior_key.npy`): the writer saw it
-LIBRARY_EVAL = 512  # ... in the library served eval read (`eval.library.eval_library`: no C2/C3 truth's scans)
-LIBRARY_PANEL = 1024  # ... with a scan bench's panel serving reference serves (W1 corpus less the clean guard)
+GUARD = 1
+EMBARGO = 2
+MEASURED = 4
+PANEL_TRUTH = 8
+LEGACY = 16
+C3_ABSENT = 32
+LIBRARY = 64
+LIBRARY_TRAIN = 128
+C2_PRIOR = 256
+LIBRARY_EVAL = 512
+LIBRARY_PANEL = 1024
 ROLE_NAMES = {"guard": GUARD, "embargo": EMBARGO, "measured": MEASURED, "panel_truth": PANEL_TRUTH,
               "legacy": LEGACY, "c3_absent": C3_ABSENT, "library": LIBRARY, "library_train": LIBRARY_TRAIN,
               "c2_prior": C2_PRIOR, "library_eval": LIBRARY_EVAL, "library_panel": LIBRARY_PANEL}
-# The in_library bit a population reads (the rehearsal: LIBRARY).
 LIBRARY_BIT = {"train": LIBRARY_TRAIN, "eval": LIBRARY_EVAL, "enveda": LIBRARY_PANEL, "np": LIBRARY_PANEL}
-# What a training negative excludes by default (lead, 2026-11-20). Held structures (GUARD, LEGACY) stay drawable
-# as negatives: a hidden test truth is a catalogue row no one can exclude from training negatives, so a panel truth
-# is treated the same way, and excluding it would flatter self-mined models on the panels. What stays withheld is
-# their spectra and analogue scans, which never enter a bag (`build.train_bags`). Excluded: bench's confirmation
-# embargo (its keys and whole formulas, positives and negatives alike) and eval's C3 truths, which
-# serving's catalogue lacks.
 TRAIN_EXCLUDE = EMBARGO | C3_ABSENT
-# The pre-2026-11-20 rule, for a run that must reproduce it: held structures never drawn as negatives either.
 HELD_EXCLUDE = GUARD | EMBARGO | LEGACY | C3_ABSENT
 
 
@@ -105,8 +91,6 @@ def window_masses(query_mass: np.ndarray, truth_mass: np.ndarray, replace: np.nd
     truth mass keep `query_mass`. A consumer that reads precursor m/z moves each scan's by the same neutral shift
     (mass - query_mass) / |charge|, so spectra and window agree."""
     errors = np.sort(np.asarray(errors, np.float64))
-    # A precursor more than PPM from its truth is wrong, not computed: serving would miss the truth, and so does the
-    # roster.
     near = np.abs(query_mass - truth_mass) <= truth_mass * PPM * 1e-6
     swap = np.isfinite(truth_mass) & np.asarray(replace, bool) & near
     salt = _splitmix(np.full(len(ids), epoch, np.uint64))
@@ -340,7 +324,7 @@ class Roster:
         arrays = {k: np.load(d / f"{k}.npy", mmap_mode="r") for k in (
             "route_off", "route_product", "product_ik14", "product_mono", "product_group", "product_cat_row",
             "product_in_db", "product_smiles_end")}
-        truths = d / "truth_products.parquet"  # the truths stage's metric labels; absent before it runs
+        truths = d / "truth_products.parquet"
         return SimpleNamespace(seeds=pl.read_parquet(d / "seeds.parquet"), **arrays,
                                truths=pl.read_parquet(truths) if truths.is_file() else None,
                                smiles=np.memmap(d / "product_smiles.u8", np.uint8, "r"),
@@ -384,10 +368,6 @@ class Roster:
             group = np.asarray(group, np.int64)
             if group.shape != qids.shape:
                 raise ValueError("one group a bag")
-        # Edit by edit (an edit's routes are one contiguous stretch of the route arrays, after the earlier edits'), so
-        # only one edit's unfiltered routes are ever held: in route order, read front to back, the group filter
-        # applied before the next edit's are built (a chunk of bags reaches hundreds of millions of routes, most of
-        # them of other formulas).
         b_parts, e_parts, i_parts, r_parts = [], [], [], []
         for e in range(len(x.edit_mass)):
             lo, hi = seed_ranges(seed_mass, mass, x.edit_mass[e])
@@ -435,7 +415,7 @@ class Roster:
         key = np.asarray(q["key"].fill_null("").to_list(), "S14")[bag]
         ik14 = ik14_u[inv]
         is_truth = np.where(truth >= 0, cat == truth, ik14 == key)
-        if x.truths is not None:  # the truth under the metric: a tautomer, or its key where the database lacks it
+        if x.truths is not None:
             hit = pl.DataFrame({"qid": pl.Series(qids[bag], dtype=pl.UInt32),
                                 "product": pl.Series(product[inv], dtype=pl.UInt32)}).with_row_index("i").join(
                 x.truths, on=["qid", "product"])["i"].to_numpy()
@@ -467,7 +447,6 @@ class Roster:
         natural-product-like route (seed organisms, then literature, then seed key and edit name) and `n_routes`."""
         seeds = self._edits.seeds.drop("mono").with_columns(pl.col("seed").cast(pl.Int64))
         rank = ["seed_organisms", "seed_literature", "seed_ik14"]
-        # Only the ranking columns ride along through the sort; the rest of the seed's provenance joins after.
         r = self._routes(qids, exclude).join(seeds.select("seed", *rank), on="seed", how="left", maintain_order="left")
         keep = [c for c in r.columns if c not in ("qid", "edit", "product", *rank)]
         out = r.sort([*rank, "edit_name"], descending=[True, True, False, False], maintain_order=True).group_by(

@@ -50,7 +50,6 @@ def test_products_only_projection_and_bounded_shard_reads(monkeypatch):
     assert calls == [raw.resolve.products.EXTENDED, raw.resolve.PIN]
     assert out == [(r, (r, "menu_" + r, r, *calls)) for r in roles]
     with pytest.raises(ValueError, match="unsupported"):
-        # Direct call through the original API is checked independently of the iterator.
         monkeypatch.undo()
         raw.project("test", None, None, None, None)
 

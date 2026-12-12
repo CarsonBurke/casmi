@@ -92,13 +92,13 @@ class PairHead(FusedPairHead, nn.Module):
         the batch's peak_u) replaces fwd-v2's, and the instance gate is its peak-weighted mean (the gate a spectrum's
         peaks carry, as rung 2 reports it); Q's gate depth (`QueryOut.gate_cap`) passes through. The item logits
         report their largest |x| alone (`logit_absmax`: rung 2's `emit` reports no more)."""
-        gate = None if q is None else gather(q.gate[:, None], batch["peak_u"])[:, 0].float()  # atomic-free backward
+        gate = None if q is None else gather(q.gate[:, None], batch["peak_u"])[:, 0].float()
         out = self.emit(batch, s.frag, s.glob, edges, hits, None if q is not None else gate_detach, read, gate)
         if q is None:
             inst = out["noise_gate"]
         else:
             S = batch["spec_valid"].shape[0]
-            inst = segment_pool((batch["peak_w"] * gate)[:, None], batch["peak_spec"], S)[:, 0]  # deterministic
+            inst = segment_pool((batch["peak_w"] * gate)[:, None], batch["peak_spec"], S)[:, 0]
         return EmissionOut(out["spec_ll"], inst, out["logit_absmax"], out["edges"], out["edge_overflow"],
                            out["hit_overflow"], gate_cap=None if q is None else q.gate_cap)
 
@@ -126,7 +126,7 @@ class Emission(nn.Module):
         self.adducts, self.with_lattice, self.with_table = tuple(adducts), lattice, table
         self.bilateral = bilateral
         self.veto = veto
-        self.output_layers: tuple[nn.Linear, ...] = ()  # no learned projection: S's row terms are the numbers
+        self.output_layers: tuple[nn.Linear, ...] = ()
         self.acquisition = Acquisition(
             self.adducts, floor=floor, no_ce_quadrature=no_ce_quadrature,
             learned_stepped_weights=learned_stepped_weights, domain_blind_r=domain_blind_r,
@@ -139,7 +139,7 @@ class Emission(nn.Module):
         if gate is not None:
             if gate.n_adducts != len(self.adducts):
                 raise ValueError("the gate's condition encoder reads the n_adducts adduct vocabulary")
-            self.cond = ConditionEncoder(replace(gate, library=False))  # the acquisition, its domain: no library
+            self.cond = ConditionEncoder(replace(gate, library=False))
             self.peak_noise = PeakNoise(gate)
         else:
             self.cond = self.peak_noise = None
@@ -157,7 +157,7 @@ class Emission(nn.Module):
             feat = peak_features(x["up_mz"], x["up_w"], x["up_spec"], x["u_pmz"], x["u_peaks"])
             cond = self.cond(x["u_adduct"], None, x["u_domain"], (x["u_charge"] > 0).long(), x["u_ce"],
                              x["u_pmz"].float())
-            cond = torch.cat([cond, cond.new_zeros(1, cond.shape[1])])  # padding peaks' spectrum Su
+            cond = torch.cat([cond, cond.new_zeros(1, cond.shape[1])])
             raw = self.peak_noise(feat, x["up_spec"], cond)
             return NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND), cap_stats(raw, NOISE_GATE_BOUND, x["up_valid"])
 
@@ -197,7 +197,7 @@ class Emission(nn.Module):
             per_peak, gate_cap = self._peak_gate(batch)
         else:
             raise ValueError("no gate: Q is off and the emission was built without its own (`gate`)")
-        gate = gather(per_peak[:, None], batch["peak_u"])[:, 0]  # each instance's peaks read their distinct peak's
+        gate = gather(per_peak[:, None], batch["peak_u"])[:, 0]
         b = batch
         if self.with_lattice:
             size = shape.formulas + shape.lattice
@@ -266,18 +266,15 @@ def merge_lattice(batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor], sh
     mass = torch.where(valid, v["lattice_mass"], 0.0)
     h, o = lat[:, I_H].long(), lat[:, I_O].long()
     table = U + torch.arange(L, device=dev)
-    # The selected rows first, in their (instance, mass) order, then the rest: a stable compaction.
     first = torch.where(seen, torch.cumsum(seen.long(), 0) - 1, seen.sum() + torch.cumsum((~seen).long(), 0) - 1)
-    sel = torch.empty_like(first).scatter_(0, first, torch.arange(L, device=dev))  # compacted position -> lattice row
+    sel = torch.empty_like(first).scatter_(0, first, torch.arange(L, device=dev))
     s_seen = seen[sel]
-    l_spec = torch.where(s_seen, index["lattice_inst"][sel], S - 1)  # the rest on the dummy instance, after all
+    l_spec = torch.where(s_seen, index["lattice_inst"][sel], S - 1)
     l_mass = torch.where(s_seen, mass[sel], 0.0)
-    f_key = batch["row_spec"].long().to(torch.float64) * SCALE + batch["row_mass"]  # `expand`'s: (instance, mass)
+    f_key = batch["row_spec"].long().to(torch.float64) * SCALE + batch["row_mass"]
     l_key = l_spec.to(torch.float64) * SCALE + l_mass
     pos = torch.cat([torch.arange(R, device=dev) + torch.searchsorted(l_key, f_key),
                      torch.arange(L, device=dev) + torch.searchsorted(f_key, l_key, right=True)])
-    # merged position -> part row: a permutation while both parts are in (instance, mass) order (the contract's);
-    # were they not, the unfilled positions read the dummy row rather than uninitialised memory
     src = torch.full_like(pos, R + L - 1).scatter_(0, pos, torch.arange(R + L, device=dev))
 
     def merged(f: torch.Tensor, lt: torch.Tensor) -> torch.Tensor:

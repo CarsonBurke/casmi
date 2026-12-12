@@ -30,7 +30,6 @@ def test_h2_frozen_manifest_integrity_and_schema(deny_cuda):
     assert man["zero_exposure_proof"]["cross_stratum_duplicates"] == 0
     assert man["zero_exposure_proof"]["tautomer_canonical_metric_key_verified"] is True
 
-    # Verify all recorded file sizes (fast) + exact SHA-256 on queries.parquet + manifest keys SHA-256
     for fname, meta in man["files"].items():
         fp = H2_DIR / fname
         assert fp.is_file() and fp.stat().st_size == meta["bytes"]
@@ -44,7 +43,6 @@ def test_h2_frozen_manifest_integrity_and_schema(deny_cuda):
     assert keys_sha == man["all_keys_sha256"]
     assert set(q["stratum"].unique().to_list()) == {"H2-EnvedaExt", "H2-ExtZeroCE", "H2-MultiplexHeavy"}
 
-    # Verify competition test.parquet schema match + 100% CE masking on test_ce_masked.parquet
     if TEST_SCHEMA_PATH.is_file():
         comp_schema = pl.read_parquet_schema(TEST_SCHEMA_PATH)
         assert pl.read_parquet_schema(H2_DIR / "test_native.parquet") == comp_schema
@@ -54,7 +52,6 @@ def test_h2_frozen_manifest_integrity_and_schema(deny_cuda):
     assert tm["collision_energy_ev"].is_null().all()
     assert tm["collision_energy_orig"].is_null().all()
 
-    # Verify pc_sids is banned from frozen candidate tables
     for cname in ("candidates_db.parquet", "candidates_k128.parquet"):
         cols = pl.read_parquet_schema(H2_DIR / cname).names()
         assert "pc_sids" not in cols

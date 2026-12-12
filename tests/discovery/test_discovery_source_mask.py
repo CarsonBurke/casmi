@@ -14,8 +14,6 @@ from scripts.discovery import source_mask_grade as judge
 
 def inputs():
     ids = pl.Series("uid", list("abcdef"))
-    # Include a tied second, a cutoff tie, a deep shared identity below the
-    # retained prefix, an alias, and one owner each without shared or writer.
     search, writer = [], []
     for i, name in enumerate(ids):
         for j in range(35 + i):
@@ -150,7 +148,6 @@ def test_excluded_families_cannot_change_prices_and_correction_uses_fit_menus_on
     for fold in fits.values():
         assert fold["effective_owners"] == pytest.approx(2)
         assert fold["train_forecast"][model.NATIVE] == pytest.approx(fold["train_forecast"][model.CORRECTED])
-    # An extreme out-of-fold movement changes no training rate correction.
     base = np.zeros(22)
     beta = np.linspace(0.0, 1.0, 22)
     keep = axis == 1

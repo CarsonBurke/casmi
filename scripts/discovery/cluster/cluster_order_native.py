@@ -4,7 +4,6 @@ import numpy as np
 from numba import njit
 
 N = 128
-# A width-k separator can carry any partition of any subset of k atoms.
 STATES = np.asarray(
     [1, 2, 5, 15, 52, 203, 877, 4140, 21147, 115975, 678570, 4213597, 27644437, 190899322], np.int64
 )
@@ -23,9 +22,6 @@ def _edges(n, edges, base):
 
 @njit(cache=True)
 def _separated(n, base, comp, queue, neighbors, degree):
-    # In the filled graph, paths through a removed vertex are shortcut.
-    # Surviving neighbors of u are separated by u exactly when they fall
-    # into different components of the *original* graph with u removed.
     for u in range(n):
         degree[u] = 0
         for v in range(n):
@@ -94,7 +90,6 @@ def _sequence(n, edges, mode, comp, where, nbr, degree, work):
                         fill += int(where[v, nbr[u, j]] == 0)
                 if cut:
                     continue
-                # Vary both the elimination criterion and stable tie order.
                 if mode == 1:
                     key = (fill * 256 + d) * N + u
                 elif mode == 2:
@@ -118,9 +113,6 @@ def _sequence(n, edges, mode, comp, where, nbr, degree, work):
         maximum = max(maximum, d)
         total += d
         volume += STATES[d]
-        # A simplicial deletion is a minor. If every missing edge among
-        # the neighbors shares one endpoint, contracting to it gives the
-        # same filled graph. This includes all degree-two smoothings.
         a = b = -1
         for i in range(d):
             v = nbr[u, i]
@@ -157,8 +149,6 @@ def _sequence(n, edges, mode, comp, where, nbr, degree, work):
 
 @njit(cache=True)
 def _arrange(n, children, count, work, out):
-    # Child subtrees commute. Sort decreasing by (peak minus output), so
-    # exchanging adjacent inverted jobs never increases peak live cost.
     order, rank, width, _, parent, peak, incoming, stack = work
     count[:n] = 0
     incoming[:n] = 0

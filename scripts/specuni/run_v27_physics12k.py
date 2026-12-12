@@ -76,7 +76,6 @@ def _drift_and_spike_audit(df: pl.DataFrame) -> dict:
     df_f = d[finite]
     yf = y[finite]
 
-    # Per-query drift vs within-query signal spread
     q_stats = (
         df.with_columns((pl.col("specuni_rag") - pl.col("specuni_score")).alias("_d"))
         .group_by("bag_id")
@@ -828,7 +827,6 @@ def main(argv: list[str] | None = None) -> None:
             )
             print(f"[v27] Full 5-panel eval done in {time.monotonic() - t0:.1f}s", flush=True)
 
-        # RAG+C1 SwapGuard (NP500-k128 on SEv2-406k)
         sg_rag_path = args.out_work / "rag_swapguard.json"
         if not sg_rag_path.is_file():
             ck = torch.load(s2b_ckpt, map_location="cpu", weights_only=False)
@@ -854,7 +852,6 @@ def main(argv: list[str] | None = None) -> None:
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-        # Reference SEv2-406k panel scores (reuse v26_sev2 if already evaluated!)
         ref_root = args.out_work.parent / "ref_sev2_panels"
         v26_sev2_dir = args.out_work.parent / "v26_physics_sev2_pf3/eval_full"
         v21_sev2_dir = ref_root / "v21_sev2"
@@ -918,7 +915,6 @@ def main(argv: list[str] | None = None) -> None:
         (args.out_work / "comparison_report.json").write_text(json.dumps(summary, indent=2) + "\n")
         print("[v27] saved comparison_report.json", flush=True)
 
-        # Zero-CE Diagnostic on SEv2-406k sidecars
         z_refs: list[tuple[str, Path, Path]] = [
             ("v21_sev2", RUNS / "specuni/v21_zeroce_peakduel_sev2_pf3/ema_stage2b.pt", v21_sev2_dir),
         ]

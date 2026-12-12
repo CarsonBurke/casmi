@@ -41,7 +41,6 @@ def test_one_and_two_cut_central_inventory():
             assert out[9] == 2 * out[8] and out[4] == 2
             seen.append(int(out[8]))
     assert sorted(seen) == [1, 1, 1, 2, 2, 3]
-    # Two terminal cuts outside the root-containing component.
     e = np.array([[0, 1], [1, 2], [0, 3], [3, 4]])
     z[0], z[2] = z[2], z[0]
     f, cuts, enter, stop = evidence.tree(z, e, o, csr_of(len(z), e, np.arange(len(e))))

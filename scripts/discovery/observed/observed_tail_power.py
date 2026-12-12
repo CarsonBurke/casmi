@@ -31,7 +31,6 @@ def masses(exposure, fraction, flags, ordinal, group, groups):
     repeat = added * ((flags & tags.REPEAT) > 0)
     power = (fraction * 96.0).clamp(0.0, 1.0).sqrt()
     dose = repeat * power
-    # The base exposure budget does not depend on candidates or matches.
     reference = cleavage.pool(group, (old * exposure).sum(1), groups)
 
     def capped(scale, weight):
@@ -73,7 +72,6 @@ def secondary(net, k, second, edges, b, positions):
     hidden = torch.cat((edges, ring))
     a, d = k.link.unbind(1)
     route = hidden[a] + hidden[d]
-    # Keep the same BF16 addition order as path_reader.Reader.
     signal = (
         net.secondary(F.silu(route + net.product(second.inventory.flatten(1)) + net.mark(second.marks)))
         .squeeze(1)
@@ -131,8 +129,6 @@ def score(net, args, flags, ordinal, group, shift, groups, *, exposure=None, spl
     mass = scale * (5 * (scalar(net.event, hidden) * 0.2).tanh()).exp()
     belief = mass / (1 + cleavage.pool(key, mass, count * n)[key])
     sent = net.send(hidden).float() * belief[:, None]
-    # Same local cut ordinal on every page. Shift duplications to the base
-    # row before summing. Keep both directional addresses separate.
     anchor = side + 2 * shift[q]
     message = sent[:, None, :] * fraction[q, peak, :, None]
     pool = cleavage.pool(anchor, message, len(rate))
@@ -142,14 +138,9 @@ def score(net, args, flags, ordinal, group, shift, groups, *, exposure=None, spl
     total = cleavage.pool(key, val, count * n)
     extra = k.candidate * n + k.hit[:, 0].int()
     total.index_add_(0, extra, mass2[:, None].expand(-1, len(ARMS)))
-    # Preserve the contiguous 96-wide conditional reduction of the original
-    # reader. Reducing a strided peak axis changes the floating point order.
     powers = weight.permute(2, 0, 1).contiguous()
     evidence = total.T.contiguous().view(len(ARMS), len(scan), width, n).log1p()
     if split:
-        # The two 48-slot halves still have independent assignment paths
-        # and a shared directed posterior. Restore measurement order only
-        # for the final conditional sum, avoiding a second subtraction.
         require(len(scan) == 2 * groups and n == 96, "not an identity partition")
         powers = torch.cat((powers[:, ::2, :48], powers[:, 1::2, :48]), -1)
         evidence = torch.cat((evidence[:, ::2, :, :48], evidence[:, 1::2, :, :48]), -1)

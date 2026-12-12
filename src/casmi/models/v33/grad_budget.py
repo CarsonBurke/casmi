@@ -34,9 +34,6 @@ class GradBudget:
         mixed: bool,
         flex: bool,
     ) -> int:
-        # Slot-wise residuals, local competition, attention QKV, MLP
-        # intermediates, statistics and cast weights. The reference SDPA
-        # path can also save dense attention, so charge its square here.
         dtype_bytes = 2 if mixed else 4
         activations = 4 * (6 * width + 4 * heads) + dtype_bytes * (20 + 2 * ffn_mult) * width
         dense = 0 if flex else 8 * heads * slots**2
@@ -44,8 +41,6 @@ class GradBudget:
         return self._claim(slots * activations + dense + weights, layers)
 
     def energies(self, count: int, *, pairs: int, width: int, items: int, mixed: bool) -> int:
-        # FiLM, linear and normalization inputs, GELU, FP32 output
-        # projection, capped logits and the segmented logsumexp.
         dtype_bytes = 2 if mixed else 4
         activations = 8 * dtype_bytes * width + 4 * (width + 4 * items + 4)
         weights = dtype_bytes * (width * width + width * items)

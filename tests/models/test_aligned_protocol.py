@@ -32,13 +32,13 @@ from casmi.training import EMA, Rewind, lr_at
 @pytest.fixture
 def pack(tmp_path):
     p = write_pack(tmp_path / "wpack", small_config())
-    np.save(p.path / "prior_np.npy", np.array([True, False, True, False, True]))  # natural products in both buckets
+    np.save(p.path / "prior_np.npy", np.array([True, False, True, False, True]))
     return p
 
 
 def stream(pack, workers: int, n: int, **kw) -> list[tuple[int, bytes]]:
     ds = Batches(pack.path, small_config(), SMALL, **kw)
-    loader = torch.utils.data.DataLoader(ds, batch_size=None, num_workers=workers,  # as the trainer's (polars hangs in a fork)
+    loader = torch.utils.data.DataLoader(ds, batch_size=None, num_workers=workers,
                                          multiprocessing_context="forkserver" if workers else None,
                                          **({"prefetch_factor": 8, "persistent_workers": True} if workers else {}))
     return [(b, bytes(buf.numpy())) for b, buf in itertools.islice(loader, n)]
@@ -47,7 +47,7 @@ def stream(pack, workers: int, n: int, **kw) -> list[tuple[int, bytes]]:
 def test_the_stream_is_the_same_under_any_worker_count_and_resumes_exactly(pack):
     whole = stream(pack, 0, 9, seed=3)
     assert stream(pack, 2, 9, seed=3) == whole
-    assert stream(pack, 3, 6, seed=3, start=3) == whole[3:]  # a run resumed at batch 3 goes on as it would have
+    assert stream(pack, 3, 6, seed=3, start=3) == whole[3:]
     ds = Batches(pack.path, small_config(), SMALL, seed=3)
     assert [(b, bytes(buf.numpy())) for b, buf in map(ds.batch, range(9))] == whole
     assert stream(pack, 0, 9, seed=4) != whole
@@ -122,7 +122,7 @@ def test_a_treatment_of_the_prior_rows_leaves_the_queries_alone(pack):
             if k in ("tokens", "formula"):
                 np.testing.assert_array_equal(vx[k][:q], vy[k][:q])
                 differ += not np.array_equal(vx[k][q:], vy[k][q:])
-            else:  # evidence: query rows only
+            else:
                 np.testing.assert_array_equal(vx[k], vy[k])
         assert np.asarray(pack.prior_np)[prior_rows(vy, q, pack)].all()
     assert differ
@@ -166,7 +166,7 @@ def test_wsd_holds_the_rate_then_decays_by_one_minus_root():
     assert lr_at(925, 1000, 10, cfg) == pytest.approx(0.5)
     assert lr_at(1000, 1000, 10, cfg) == lr_at(2000, 1000, 10, cfg) == 0.0
     assert lr_at(1000, 1000, 10, wsd(min_lr_frac=0.1)) == pytest.approx(0.1)
-    cosine = SimpleNamespace(lr=1.0, min_lr_frac=0.1)  # a config without `schedule` keeps the cosine
+    cosine = SimpleNamespace(lr=1.0, min_lr_frac=0.1)
     assert lr_at(505, 1000, 10, cosine) == pytest.approx(0.55)
     with pytest.raises(ValueError):
         lr_at(500, 1000, 10, wsd(schedule="step"))
@@ -175,12 +175,12 @@ def test_wsd_holds_the_rate_then_decays_by_one_minus_root():
 def test_a_branch_keeps_its_trunks_rate_and_stream_up_to_its_start():
     trunk = Recipe(steps=100_000, schedule="wsd", decay=1, warmup=500, min_lr_frac=0.0)
     branches(trunk, Recipe(steps=12_000, schedule="wsd", decay=3_000, warmup=500, np_share=0.5), 9_000)
-    with pytest.raises(ValueError, match="rate"):  # its decay would begin before the branch point
+    with pytest.raises(ValueError, match="rate"):
         branches(trunk, Recipe(steps=11_000, schedule="wsd", decay=3_000, warmup=500), 9_000)
-    branches(trunk, Recipe(steps=12_000, schedule="wsd", decay=3_000, warmup=500, seed=1), 9_000)  # a replicate
+    branches(trunk, Recipe(steps=12_000, schedule="wsd", decay=3_000, warmup=500, seed=1), 9_000)
     with pytest.raises(ValueError, match="muon_lr"):
         branches(trunk, Recipe(steps=12_000, schedule="wsd", decay=3_000, warmup=500, muon_lr=0.001), 9_000)
-    with pytest.raises(ValueError, match="rate"):  # a cosine is not the trunk's constant rate
+    with pytest.raises(ValueError, match="rate"):
         branches(trunk, Recipe(steps=12_000, warmup=500), 9_000)
 
 
@@ -188,7 +188,7 @@ def toy():
     torch.manual_seed(0)
     model = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.Linear(8, 2))
     opts = [Muon([model[0].weight], lr=0.02, normuon=True),
-            torch.optim.AdamW([model[0].bias, *model[1].parameters()], lr=0.01, fused=True)]  # fused, as the trainer's
+            torch.optim.AdamW([model[0].bias, *model[1].parameters()], lr=0.01, fused=True)]
     ema = EMA(list(model.parameters()), 0.9)
     return model, opts, ema
 
@@ -217,15 +217,15 @@ def test_rewind_undoes_warm_up_steps_in_place_fresh_or_resumed():
     take_steps(model, opts, ema, 3)
     state = [v for o in opts for s in o.state.values() for v in s.values()]
     rewind.restore()
-    assert all(p is q for p, q in zip(params, model.parameters(), strict=True))  # the same tensors, rewritten
-    assert all(not v.any() for v in state)  # state the warm-up made: zero, as a fresh optimiser's
+    assert all(p is q for p, q in zip(params, model.parameters(), strict=True))
+    assert all(not v.any() for v in state)
     take_steps(model, opts, ema, 2, seed=7)
     after_rewind = snapshot(model, opts, ema)
     fresh = toy()
     take_steps(*fresh, 2, seed=7)
     for x, y in zip(after_rewind, snapshot(*fresh), strict=True):
         torch.testing.assert_close(x, y)
-    rewind = Rewind(list(model.parameters()), opts, [ema])  # a resumed run's state is put back as it was
+    rewind = Rewind(list(model.parameters()), opts, [ema])
     before = snapshot(model, opts, ema)
     take_steps(model, opts, ema, 3)
     rewind.restore()
@@ -238,7 +238,7 @@ def test_paired_differences_carry_the_query_samples_se():
     e180 = np.r_[np.ones(300, bool), np.zeros(582, bool)]
     b = rng.uniform(0, 1, 882)
     a = b + rng.normal(0.02, 0.1, 882)
-    a[5] = np.nan  # a query one read missed counts in neither
+    a[5] = np.nan
     r = compare(a, b, e180, draws=4000)
     d = a - b
     assert r["e180"]["mean"] == pytest.approx(np.nanmean(d[e180]))
@@ -260,7 +260,6 @@ def test_paired_reads_align_queries_by_id():
                         qid[perm], e180[perm])
     out = paired(a, b)
     assert all(r["mean"] == 0 for key in ("own_rr", "nll", "evidence") for r in out[key].values())
-    # an arm under a hold-out reads the other's queries less the held-out molecules': compared over those
     keep = np.arange(10) != 3
     held = per_query_reads(nll[keep], qid[keep], e180[keep], {"own": {k: x[keep] for k, x in ranks["own"].items()}},
                            qid[keep], e180[keep])

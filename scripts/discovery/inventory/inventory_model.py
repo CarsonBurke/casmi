@@ -71,7 +71,6 @@ def background():
 
 
 def split(mass):
-    # The whole nominal bin, including every close isobar, is withheld together.
     key = np.rint(mass).astype(np.uint64)
     return ((key * np.uint64(0x9E3779B97F4A7C15)) >> 32).astype(np.int64) % FOLDS
 

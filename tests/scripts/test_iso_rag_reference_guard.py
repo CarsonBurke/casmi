@@ -28,8 +28,6 @@ def test_reference_roles_isolate_fit_selection_and_explicit_w1_exceptions():
 
 
 def test_c1_pairing_uses_all_query_scans_and_closes_relabelled_copies():
-    # Scoring scan is 0. Scan 1 has a different adduct, but its copies must
-    # still be excluded from scoreable references for scan 0.
     acquisitions = pl.DataFrame({
         "spec_row": list(range(12)),
         "lib": ["gnps", "gnps", "massbank", "mona", "gnps", "massbank", "gnps", "massbank",
@@ -43,8 +41,6 @@ def test_c1_pairing_uses_all_query_scans_and_closes_relabelled_copies():
         pl.Series("key", [FIT_KEY, FIT_KEY, OTHER_KEY, FIT_KEY, FIT_KEY, OTHER_KEY, FIT_KEY,
                           FIT_KEY, FIT_KEY, FIT_KEY]),
     )
-    # Rows 1+4 are exact copies carried under different labels and 2+3
-    # carry processed manifestations. Sparse closure must merge all four.
     exact = np.array([0, 1, 2, 3, 1, 5, 6, 7, 8, 9, 10, 11])
     components = copy_components(exact, np.array([[4, 2], [2, 3]], dtype=np.int64))
     assert components[[1, 2, 3, 4]].tolist() == [1, 1, 1, 1]

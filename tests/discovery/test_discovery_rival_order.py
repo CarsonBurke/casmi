@@ -17,7 +17,6 @@ def test_edges_are_ragged_antisymmetric_and_use_only_joint_support():
     route = np.array([0, 0, 1, 0, 1, 1, 1, 1], bool)
     start = np.array([0, 2, 4, 7])
     x = np.zeros((8, 16))
-    # V5-only, search-only, shared. All see different inverse features.
     x[4, 2:4] = [1, -2]
     x[5, :2] = [-3, -1]
     x[5, 10:13] = [-4, -3, -2]
@@ -85,8 +84,6 @@ def test_training_purges_receiving_families_and_inactive_rows_and_preserves_abse
     assert fit["0"]["comparisons"] == 2
     assert fit["0"]["weights"]["rival"]["retrieval"] > 0
     assert out["rival"][1] < out["rival"][2]
-    # q2 is a cross-fold sibling, q6 explicitly excluded. Poison both,
-    # both receiving labels and the Direct fallback scores as well.
     poison = np.isin(d.owner, [2, 6])
     x[poison, 6] = 500.0
     tape["native"][poison] = -800.0
@@ -101,8 +98,6 @@ def test_training_purges_receiving_families_and_inactive_rows_and_preserves_abse
 
 
 def test_synthetic_nomination_reversal_and_zero_donor_effect():
-    # Training and receiving winners switch nomination. The only pair-common
-    # measurement is N, and it favors the winner in every competition.
     n = 32
     start = np.arange(0, n, 2)
     family = np.arange(n // 2)

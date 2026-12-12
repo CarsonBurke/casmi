@@ -79,8 +79,6 @@ def bind(positions, ordered, bits, formula):
     owner_component = np.empty(len(owners), np.int64)
     owner_component[assigned] = components
     composition = refit_model_data.formula_ids(formula)
-    # Equality of owner_component includes hard aliases and heavy skeleton.
-    # Also connect exact formula and all .65 neighbours within this cohort.
     packed = np.ascontiguousarray(bits[:, :256]).view(np.uint64)
     closed, work = family.connected(owner_component, composition + 1, packed)
     require(view._functional(idx[perm], closed[assigned]), "misaligned component")

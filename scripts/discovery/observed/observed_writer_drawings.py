@@ -63,7 +63,6 @@ def render(raw, off, indices, *, workers=1):
         "invalid proposal dictionary",
     )
     selected, inverse = np.unique(indices.reshape(-1), return_inverse=True)
-    # Sentinel need not occur in a full menu.
     skip = int(len(selected) > 0 and selected[0] == 0)
     selected = selected[skip:].astype(np.int64) - 1
     texts, cols = records.read(raw, off, selected, workers)

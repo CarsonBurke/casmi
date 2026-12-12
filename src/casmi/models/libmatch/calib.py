@@ -44,9 +44,6 @@ READER = ROOT / "data/libmatch/reader/v1"
 COND = ("n_ref", "n_same", "tier", "ce5", "sim_all", "sim_matched", "sim_cross")
 UNKNOWN_DOMAIN = 6
 MIX = {"C1": 0.16, "C2": 0.45, "C3": 0.39}
-# calibration sources: out-of-fold for both scorers; bench lists enter only from the other half of the queries
-# score columns per scorer: the learned scorers' list-relative scores, and the per-key spectral similarities (all
-# pairs; pairs with the query's adduct), which do not depend on the other candidates of the list
 SCORERS = {"reader": ("reader",), "gbm": ("gbm",), "sim": ("sim_all", "sim_matched")}
 SERIES = ("np-series_drop_v2", "np-series_rivals_v2", "np-series_keep_v2")
 BENCH = ("bench_rivals_v2", "bench_drop_v2", "bench_keep_v2")
@@ -196,7 +193,6 @@ class LLR:
         y = f["truth"].to_numpy()
         m = LogisticRegression(C=self.C, max_iter=5000).fit(np.concatenate([shape, nuis], 1), y)
         self.w = m.coef_[0][: shape.shape[1]]
-        # per-cell normaliser over non-truth scores (pooled over count bins where a cell is thin)
         g = shape @ self.w
         neg = f.with_columns(g=pl.Series(g)).filter(~pl.col("truth"))
         by_cell = neg.group_by("cell").agg(pl.len(), lse=pl.col("g").exp().mean().log())
@@ -319,14 +315,12 @@ def bench_read(name: str, ev: dict[str, pl.DataFrame], out: Path, report: dict) 
     for scorer in SCORERS:
         per_half = []
         for h in (0, 1):
-            # fit on the series lists and the other half's bench lists (all provenance conditions), apply to half h
             train = pl.concat([cells(ev[n]) for n in SERIES] + [cells(ev[n]).filter(pl.Series(half[ev[n]["li"].to_numpy()] != h))
                                                                 for n in BENCH])
             model = LLR(scorer).fit(train)
             report[f"{name}_{scorer}_half{h}"] = {"rows": model.n, "truths": model.n_pos}
             tgt = target.filter(pl.Series(half[target["li"].to_numpy()] == h))
             per_half.append(tgt.select("li", "key", "truth").with_columns(llr=pl.Series(model(tgt)), T=pl.lit(temps[h])))
-        # rivals' evidence in C1 vs C2 lists: equal for a per-key score; a list-relative score shifts it
         riv = pl.concat(per_half).filter(~pl.col("truth")).with_columns(
             c1=pl.col("li").is_in(pl.Series(np.flatnonzero(lists.label >= 0)).implode()))
         report[f"{name}_{scorer}_rival_llr"] = riv.group_by("c1").agg(pl.len(), pl.col("llr").mean().round(3),
@@ -338,8 +332,6 @@ def bench_read(name: str, ev: dict[str, pl.DataFrame], out: Path, report: dict) 
         llr_rows[scorer] = e
         cols[f"llr_{scorer}"] = np.where(listed, s2 + t * e, np.nan)
         cols[f"llr_{scorer}_pos"] = np.where(listed, s2 + t * np.maximum(e, 0), np.nan)
-        # decision layer: listwise softmax of stage 2, the evidence split by sign, and reference presence (a prior
-        # term: whether the key has references at all), weights fit on the other half on the class mix
         has = joined["llr"].is_not_null().to_numpy().astype(float)
         x = np.stack([np.where(listed, s2, -np.inf), np.maximum(e, 0), np.minimum(e, 0), has], 1)
         stacked = np.full(len(qi), np.nan)

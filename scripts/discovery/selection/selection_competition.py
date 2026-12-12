@@ -153,7 +153,6 @@ def increment(groups, scores, common, truth, counts):
     own_effect = z1 - z - (t1 - t)
     cost = z2 - z1
     require((own_effect <= 1e-10).all() and (cost >= -1e-10).all(), "invalid pressure")
-    # Mark compositions with no common offer and count retained drawings.
     i, j = np.nonzero(valid)
     key = (i.astype(np.uint64) << 32) | groups[i, j].astype(np.uint64)
     _, ids = np.unique(key, return_inverse=True)

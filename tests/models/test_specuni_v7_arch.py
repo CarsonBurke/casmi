@@ -79,7 +79,6 @@ def _make_synthetic_batch(cfg: SpecUniConfig, B_q: int = 2, C: int = 4, P: int =
         theta_ion=theta_ion,
     )
 
-    # Spectrum with realistic neutral-loss pairs (including H2O = 18.0106, hexose = 162.0528)
     base_mz = torch.tensor(
         [100.0500, 118.0606, 145.0290, 163.0396, 180.0650, 210.0800, 262.1028, 280.1134, 300.1200, 318.1306, 332.1400, 350.1506],
         dtype=torch.float64,
@@ -136,7 +135,6 @@ def _make_synthetic_batch(cfg: SpecUniConfig, B_q: int = 2, C: int = 4, P: int =
     mol_is_hetero[:, 6] = True
     mol_n_frags = torch.full((N_mol,), 12.0)
 
-    # Proper subset fragment masks on sub-molecular peaks
     frag_code = torch.ones((B_q, C, P), dtype=torch.long)
     frag_stat = torch.rand((B_q, C, P, 3), generator=g)
     frag_atoms = torch.zeros((B_q, C, P, A), dtype=torch.bool)
@@ -145,7 +143,6 @@ def _make_synthetic_batch(cfg: SpecUniConfig, B_q: int = 2, C: int = 4, P: int =
     frag_atoms[:, :, 10:, :8] = True
     u_atom_cand = torch.rand((B_q, C, A, 4), generator=g)
 
-    # Build consistent Head-1 / Head-3 group tensors
     G = B_q * S_scans
     S = G * C + 1
     Q = G * C * (P // S_scans) + 1
@@ -257,7 +254,6 @@ def test_v6_backward_compatibility_bit_identical():
     m2 = SpecUni(_tiny_cfg()).eval()
     m2.load_state_dict(m1.state_dict(), strict=True)
 
-    # Confirm no v7 modules are instantiated
     assert m1.spec.nl_bias is None
     assert m1.cross_nl_bias is None
     assert m1.peak_pma_q is None
@@ -275,10 +271,6 @@ def test_v6_backward_compatibility_bit_identical():
 def test_upgrade0_real_frag_atoms_unlocks_out_mean_and_cleaved_bonds():
     """Upgrade 0: real frag_atoms is a proper subset of mol_a_ok and produces non-zero out_mean & _cleaved_bond_features."""
     A = 12
-    # 1 molecule with 8 heavy atoms (chain 0-1-2-3-4-5-6-7) and 3 fragments:
-    # frag 0 (formula 0): atoms {0,1,2} -> bitmask 0b00000111 = 7
-    # frag 1 (formula 1): atoms {4,5,6,7} -> bitmask 0b11110000 = 240
-    # frag 2 (formula 2): intact precursor {0..7} -> bitmask 0b11111111 = 255
     raw = {
         "m_atoms": torch.tensor([8], dtype=torch.int64),
         "m_frags": torch.tensor([3], dtype=torch.int64),
@@ -291,7 +283,6 @@ def test_upgrade0_real_frag_atoms_unlocks_out_mean_and_cleaved_bonds():
         "formula_mol": torch.tensor([0, 0, 0], dtype=torch.int64),
         "row_formula": torch.tensor([0, 1, 2], dtype=torch.int64),
     }
-    # 3 peaks (Q=3): peak 0 -> row 0 (atoms 0..2), peak 1 -> row 1 (atoms 4..7), peak 2 -> row 2 (intact 0..7)
     fwd_ev = {
         "supported": torch.tensor([1.0, 1.0, 1.0]),
         "dmz_ppm": torch.tensor([0.1, -0.2, 0.05]),
@@ -313,15 +304,12 @@ def test_upgrade0_real_frag_atoms_unlocks_out_mean_and_cleaved_bonds():
         fwd_ev, raw, physical, grid_peak_idx, cand_mol, cand_valid, a_max=A, use_real_frag_atoms=True
     )
 
-    # Check exact bitmasks for sub-molecular peaks 0 & 1 and intact peak 2
     assert fa_new[0, 0, 0, :8].tolist() == [True, True, True, False, False, False, False, False]
     assert fa_new[0, 0, 1, :8].tolist() == [False, False, False, False, True, True, True, True]
     assert fa_new[0, 0, 2, :8].tolist() == [True] * 8
-    # Strict proper subset on sub-molecular peaks
     assert fa_new[0, 0, 0].sum().item() == 3 < 8
     assert fa_new[0, 0, 1].sum().item() == 4 < 8
 
-    # Verify out_mean and _cleaved_bond_features are ZERO under old behavior and NON-ZERO under Upgrade 0
     cfg = _tiny_cfg(use_real_frag_atoms=True)
     model = SpecUni(cfg).eval()
     a_raw = torch.randn((1, A, cfg.d_mol))
@@ -334,10 +322,9 @@ def test_upgrade0_real_frag_atoms_unlocks_out_mean_and_cleaved_bonds():
     for i in range(8):
         b_adj[0, i, i] = 5
     is_het = torch.zeros((1, A), dtype=torch.bool)
-    is_het[0, 3] = True  # cleaved bond 2-3 is heteroatom-adjacent!
+    is_het[0, 3] = True
     n_atoms = torch.tensor([8.0])
 
-    # Old: all atoms marked -> rest_mask == 0 and cleaved_bond_features == 0
     fm_old = fa_old.reshape(1, 3, A).float()
     rest_old = (a_valid[:, None, :] & ~(fm_old > 0.5)).float()
     out_mean_old = torch.bmm(rest_old, a_raw) / rest_old.sum(-1, keepdim=True).clamp(min=1.0)
@@ -349,7 +336,6 @@ def test_upgrade0_real_frag_atoms_unlocks_out_mean_and_cleaved_bonds():
     assert out_b_old.abs().max().item() == 0.0
     assert c_feat_old[:, :, 0:4].abs().max().item() == 0.0
 
-    # New: non-zero out_mean and non-zero _cleaved_bond_features on sub-molecular peaks 0 & 1!
     fm_new = fa_new.reshape(1, 3, A).float()
     rest_new = (a_valid[:, None, :] & ~(fm_new > 0.5)).float()
     out_mean_new = torch.bmm(rest_new, a_raw) / rest_new.sum(-1, keepdim=True).clamp(min=1.0)
@@ -360,16 +346,15 @@ def test_upgrade0_real_frag_atoms_unlocks_out_mean_and_cleaved_bonds():
     assert out_mean_new[0, 1].abs().max().item() > 0.05
     assert in_b_new[0, 0].abs().max().item() > 0.05
     assert out_b_new[0, 0].abs().max().item() > 0.05
-    assert c_feat_new[0, 0, 0].item() > 0.0  # single bond cleaved (2-3)
-    assert c_feat_new[0, 0, 3].item() > 0.0  # heteroatom bond cleaved (atom 3 is hetero)
-    assert c_feat_new[0, 0, 6].item() == 1.0  # not_full_union == 1
-    assert c_feat_new[0, 2, 6].item() == 0.0  # intact precursor -> not_full_union == 0
+    assert c_feat_new[0, 0, 0].item() > 0.0
+    assert c_feat_new[0, 0, 3].item() > 0.0
+    assert c_feat_new[0, 0, 6].item() == 1.0
+    assert c_feat_new[0, 2, 6].item() == 0.0
 
 
 def test_upgrade1_nl_pair_bias_zero_init_and_triangle_grad():
     """Upgrade 1: NeutralLossPairBias is exact zero at init, resolves chemical losses, and flows gradients through triangle update."""
     nl = NeutralLossPairBias(n_heads=4, use_triangle=True)
-    # Peaks with exact H2O (18.010565), hexose (162.052823), and caffeoyl (162.031694) neutral losses
     mz = torch.tensor([[100.0, 118.010565, 262.052823, 262.031694]], dtype=torch.float64)
     pmz = torch.full((1, 4), 280.063388, dtype=torch.float32)
     w = torch.tensor([[0.4, 0.3, 0.2, 0.1]], dtype=torch.float32)
@@ -377,15 +362,13 @@ def test_upgrade1_nl_pair_bias_zero_init_and_triangle_grad():
 
     out0 = nl(mz, pmz, w, valid)
     assert out0.shape == (1, 4, 4, 4)
-    assert out0.abs().max().item() == 0.0  # exact step-0 zero init!
+    assert out0.abs().max().item() == 0.0
 
-    # Perturb zero-init output layers so gradients flow through triangle update
     with torch.no_grad():
         nl.out_proj.weight.normal_(std=0.1)
         nl.tri_out.weight.normal_(std=0.1)
     out1 = nl(mz, pmz, w, valid)
     assert out1.abs().max().item() > 1e-4
-    # Hexose (idx 2) vs Caffeoyl (idx 3) differ by 0.0211 Da and must get distinct biases
     assert (out1[0, :, 0, 2] - out1[0, :, 0, 3]).abs().max().item() > 1e-4
 
     loss = out1.square().sum()
@@ -407,13 +390,11 @@ def test_v7_arch_step0_parity_and_full_gradient_flow():
     model = SpecUni(cfg).train()
     inp = _make_synthetic_batch(cfg)
 
-    # 1. Exact step-0 parity
     out0 = model.forward_unified(**inp)
     assert out0.r_cross.abs().max().item() == 0.0
     assert out0.s_duel.abs().max().item() == 0.0
     assert torch.allclose(out0.score, out0.ll_fwd, atol=1e-5)
 
-    # 2. Perturb zero-init residual gates slightly to verify non-zero gradient flow through EVERY new module
     with torch.no_grad():
         model.cross_score_head.weight.normal_(std=0.05)
         model.duel_head.duel_mlp[-1].weight.normal_(std=0.05)
@@ -478,10 +459,8 @@ def test_v7_arch_candidate_permutation_equivariance_and_antisymmetry():
     with torch.no_grad():
         out1 = model.forward_unified(**inp)
 
-    # Exact antisymmetry of A_neural
     assert torch.allclose(out1.A_neural, -out1.A_neural.transpose(1, 2), atol=1e-5)
 
-    # Permute candidates by [2, 0, 3, 1]
     perm = torch.tensor([2, 0, 3, 1], dtype=torch.long)
     inv_perm = torch.argsort(perm)
     inp_p = dict(inp)

@@ -28,7 +28,6 @@ from casmi.specduel.wl import (
 )
 
 INFER_HITS = 20
-# Lean chunk capacities for ForwardEvidenceExtractor (< 4.2 GiB VRAM peak, fits any bag cleanly).
 INFER_CAPS = np.array([
     48, 1536, 20480, 1536, 12288, 40960,
     48, 12288, 256, 81920, 163840, 65536, 524288,
@@ -49,7 +48,7 @@ def build_full_spectra(raw: SpectrumStore, physical_scans: np.ndarray) -> Packed
 @torch.no_grad()
 def _compute_bag_wl_per_mol_formula(
     stores: list[PackedStore],
-    mol_refs: list[tuple[int, int]],  # (store_idx, mol_row) for k = 0..K-1
+    mol_refs: list[tuple[int, int]],
     device: torch.device,
     atom_cap: int = 128,
 ) -> list[torch.Tensor]:
@@ -60,7 +59,6 @@ def _compute_bag_wl_per_mol_formula(
         nf = int(st.formula_off[mr + 1] - st.formula_off[mr])
         return [torch.zeros((nf, N_WL_FEATURES), dtype=torch.float32, device=device)]
 
-    # Gather compact atom & bond arrays for the K candidates on CPU -> single H2D transfer.
     atom_feats, bonds_l, bond_feats, bond_mols = [], [], [], []
     n_atoms_list, atom_starts = [], []
     a_off = 0
@@ -87,7 +85,7 @@ def _compute_bag_wl_per_mol_formula(
         af_t, torch.ones(a_off, dtype=torch.bool, device=device),
         b_t, bf_t, torch.ones(len(b_t), dtype=torch.bool, device=device),
         astart_t, bm_t,
-    )  # (a_off, 4)
+    )
 
     A_max = max(max(n_atoms_list), 1)
     A_use = min(max(A_max, 1), atom_cap)
@@ -97,9 +95,8 @@ def _compute_bag_wl_per_mol_formula(
         use = min(na, A_use)
         bag_h[0, k, :use] = hashes[st_a:st_a + use]
         bag_av[0, k, :use] = True
-    u_atom = within_set_uniqueness(bag_h, bag_av, torch.ones((1, K), dtype=torch.bool, device=device))[0]  # (K, A_use, 4)
+    u_atom = within_set_uniqueness(bag_h, bag_av, torch.ones((1, K), dtype=torch.bool, device=device))[0]
 
-    # Project onto each candidate's fragments and average per formula row.
     n_atoms_t = torch.tensor(n_atoms_list, dtype=torch.int64, device=device)
     f_lo_l, f_hi_l, f_slot_l, f_cu_l, f_cv_l, f_cok_l, f_form_l = [], [], [], [], [], [], []
     form_counts = []
@@ -141,7 +138,7 @@ def _compute_bag_wl_per_mol_formula(
         torch.from_numpy(np.concatenate(f_cu_l)).to(device),
         torch.from_numpy(np.concatenate(f_cv_l)).to(device),
         torch.from_numpy(np.concatenate(f_cok_l)).to(device),
-    )  # (tot_f, 16)
+    )
 
     form_starts = np.r_[0, np.cumsum(form_counts[:-1])] if K > 1 else np.array([0])
     tot_forms = int(sum(form_counts))
@@ -179,8 +176,8 @@ class SpecDuelScorer:
         self,
         stores: list[PackedStore],
         packed_spectra: PackedSpectra,
-        mol_refs: list[tuple[int, int]],   # (store_idx, mol_row) for k = 0..K-1
-        scan_slots: np.ndarray,            # (M,) int64 indices into packed_spectra
+        mol_refs: list[tuple[int, int]],
+        scan_slots: np.ndarray,
     ) -> dict[str, np.ndarray]:
         """Score a single same-formula bag of K candidates against M physical scans.
 
@@ -199,15 +196,12 @@ class SpecDuelScorer:
         T = cfg.top_ions
         scan_dim = 2 * 6 + 8
 
-        # 1) Exact within-set WL uniqueness for all K candidates.
         per_cand_form_u = _compute_bag_wl_per_mol_formula(stores, mol_refs, dev, atom_cap=cfg.wl_atom_cap)
 
-        # Peak counts per scan in this bag.
         peak_lens = (packed_spectra.off[scan_slots + 1] - packed_spectra.off[scan_slots]).astype(np.int64)
         peak_starts = np.r_[0, np.cumsum(peak_lens[:-1])] if M > 1 else np.array([0], dtype=np.int64)
         P_grp = int(peak_lens.sum())
 
-        # Allocate compact bag-level evidence buffers on GPU.
         spec_ll = torch.zeros((M, K), dtype=torch.float32, device=dev)
         explained = torch.zeros((M, K), dtype=torch.float32, device=dev)
         scan_feat = torch.zeros((M, scan_dim), dtype=torch.float32, device=dev)
@@ -234,7 +228,6 @@ class SpecDuelScorer:
         top_u = torch.zeros((M, K, T, N_WL_FEATURES), dtype=torch.float32, device=dev)
         top_e = torch.zeros((M, K, T, de), dtype=torch.float32, device=dev)
 
-        # Group candidates by backing PackedStore so each store collates natively.
         by_store: dict[int, list[tuple[int, int]]] = defaultdict(list)
         for k, (si, mr) in enumerate(mol_refs):
             by_store[si].append((k, mr))
@@ -244,7 +237,6 @@ class SpecDuelScorer:
             ks = np.array([k for k, _ in items], dtype=np.int64)
             mrs = np.array([mr for _, mr in items], dtype=np.int64)
             n_k = len(ks)
-            # Expand (cand, scan) instances for this store.
             inst_k = np.repeat(ks, M)
             inst_mr = np.repeat(mrs, M)
             inst_m = np.tile(np.arange(M, dtype=np.int64), n_k)
@@ -263,7 +255,6 @@ class SpecDuelScorer:
                 dev_buf = buf.to(dev)
                 views = batchbuf.views(dev_buf, layout)
 
-                # Build exact row_wl_u for the instances in this chunk.
                 row_chunks = [per_cand_form_u[int(inst_k[idx])] for idx in range(lo, hi)]
                 cat_u = torch.cat(row_chunks, dim=0)
                 row_wl_u = torch.zeros((rshape.item_rows, N_WL_FEATURES), dtype=torch.float32, device=dev)
@@ -272,7 +263,6 @@ class SpecDuelScorer:
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     ev = self.model.extractor(views, rshape, INFER_HITS, row_wl_u=row_wl_u)
 
-                # Scatter chunk outputs into bag-level tensors.
                 sub_m = torch.from_numpy(inst_m[lo:hi]).to(dev)
                 sub_k = torch.from_numpy(inst_k[lo:hi]).to(dev)
                 idx_s = torch.arange(n_sub, device=dev)
@@ -284,7 +274,6 @@ class SpecDuelScorer:
                 top_u[sub_m, sub_k] = ev["top_u"][:n_sub]
                 top_e[sub_m, sub_k] = ev["top_e"][:n_sub]
 
-                # Copy per-peak outputs (contiguous per instance in order lo..hi).
                 sub_pk_lens = peak_lens[inst_m[lo:hi]]
                 sub_pk_off = np.r_[0, np.cumsum(sub_pk_lens)]
                 for j_loc in range(n_sub):
@@ -312,7 +301,7 @@ class SpecDuelScorer:
                             peak_noise[g0:g1] = ev["noise"][p0:p1]
                             peak_feat[g0:g1] = ev["peak_feat"][p0:p1]
 
-        raw_ll = spec_ll.sum(dim=0)  # (K,)
+        raw_ll = spec_ll.sum(dim=0)
         if K == 1:
             v = raw_ll.double().cpu().numpy()
             return {
@@ -364,8 +353,6 @@ class SpecDuelScorer:
         ll_w = out["LL"][0].double().cpu().numpy()
         raw_ll_np = raw_ll.double().cpu().numpy()
         bag_gate = float(out["bag_spec_gate"][0].item()) if "bag_spec_gate" in out else 1.0
-        # Scale-calibrated score across arbitrary K: mean(raw_ll) + ((K - 1) / K) * copeland.
-        # At step 0, this is bit-for-bit equal to raw_ll (Forward-v4.0) for EVERY K >= 2!
         cal_score = raw_ll_np.mean() + ((K - 1.0) / K) * copeland
         return {
             "score": cal_score,

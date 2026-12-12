@@ -26,9 +26,9 @@ from scripts.discovery import common_choice_grade_metrics as metrics
 
 ROOT = Path("data/tmp/discovery_rank_objective_grade_20261211")
 PREVIOUS = "3fc2351ba6ae56b7fae9edd21266969cbae0e67af5f35b3b90d7caeac86da2ea"
-JUDGE = "9f44553eceb05b85546872e9bd06f5cbd2d566e8bfca40261664b0bc302540fd"
+JUDGE = "b89fa68c52b0729e38adaf1f31ae99b2cb58ab2f202b5fa30e06120841d0cbba"
 AUDIT = "28c46fd775fe858db714f32a94021f07561aff5b47490db79d4ce585a30cb887"
-CONTROL = "bd115abab225d733c756a56da3f50f466d59fb2bf09f37a4ea98fd791fe76cfe"
+CONTROL = "03ecbc3cbd82e46aee90ec7edad61c88e7a606dbc3ed0bcf02cb088ffd76ddd8"
 NEUTRAL = "d9d17c7d89505cf912487ce211badafde5405688871c698fc07dbf62194c6335"
 BASE = "conditional"
 ARMS = (
@@ -234,9 +234,9 @@ def run(model, ion_reader, model_sha, ion_sha):
         metrics: AUDIT,
         common_choice: CONTROL,
         common_e_neutral: "659d24c1680e8cbeea0362ecb1f6737065ec7dac011d98b8d8d155c5dbfae97d",
-        common_e_neutral.channel: "63e206d65768b8fb7a82e955cc51e867e553db626f01e26cfc21865154ce8426",
-        common_forward: "734b60f0d0976b60e8faacc94d65ae6e6dbc53a8d4d44385043177b9e40eb02a",
-        arbitrate: "04a839587d7a4295660b47653605685fecccfe45d28e68847b531e1f23c54f7b",
+        common_e_neutral.channel: "756d03445bb1efd791852b7fab22ec2e4b7be527de5d64535b74a1cd27b103d3",
+        common_forward: "8424141e9f29f58354865316f6e41433fada8d3ac0e61659c650cc5915657b30",
+        arbitrate: "6c523f512ef7c896483b196aa2c9227c071cb12d4cbe075014c23d8b597849c6",
     }
     require(model.NEUTRAL == NEUTRAL and ion_reader.FORWARD == prior.FORWARD, "wrong v8 interventions")
     for module, sha in signed.items():

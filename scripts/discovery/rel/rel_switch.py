@@ -58,7 +58,6 @@ def acquisition(ions):
     reported = x[np.arange(len(x)), order[:, 0], 9].astype(int)
     count = first.sum(1)
     require((records[:, 9] == reported[row]).all() and (count <= reported).all(), "bad scan count")
-    # No measured mass, abundance or graph identifier participates in matching.
     scan_type = np.unique(records[:, [6, 7, 8, 10, 11, 12, 13, 14, 15]], axis=0, return_inverse=True)[
         1
     ].ravel()
@@ -173,7 +172,6 @@ def check(logits, null, menu, base, assignment):
 
 @torch.inference_mode()
 def predict(models, table, assignment, base):
-    # Use exactly the original query batches, moving only ions and validity.
     batch = rel_reader_issue.BATCH
     source = torch.as_tensor(assignment.source, device="cuda")
     require(
@@ -190,8 +188,6 @@ def predict(models, table, assignment, base):
             x = table.batch(sl)
             moved = (table.ions[source[sl]], table.valid[source[sl]], *x[2:])
             if i == 0:
-                # Check the full natural batch as well as ion-independence of
-                # the graph prior on a genuine exchange. No new fitted weights.
                 for name, model, inputs, intervention in (
                     ("joint", "joint", x, "none"),
                     ("sites", "joint", x, "sites"),

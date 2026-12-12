@@ -22,8 +22,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Published V34 package 37258 and V35 uniform fit 37218. All three physical
-# assets and the historical Python closure are committed by the V34 manifest.
 V34 = "4d873f23d5e98b49cca9be7ab0991411aed86190451bd50c582efa19e6d45489"
 FORWARD = "be0e1c8a9b0a58de0ed3f034be82b719be4074365afb7b87b069c2c030103bee"
 FIT = "a30278f8992c03fef54916429c0b1e9ef65429a1f2a12831f57ef0829bda6631"
@@ -32,15 +30,12 @@ WEIGHTS = "cd980dbf83ffdf885806ae99a6a5695d241bce0f6db56a52c0578aab8614a6d0"
 SCHEMA = "casmi.v35.live.cpu.v1"
 ARMS = ["unary", "pooled", "full", "context"]
 
-# The fit authenticates choice, preprocessing and batch planning. Pin the
-# additional runtime adapters separately. Empty package markers keep imports
-# local even on machines with other installed casmi or scripts packages.
 BRIDGE = {
-    "casmi/v35/grid.py": "5608f4b22e6e3c8b9272f9c611544d07b497fcd25f7f78e214aa30b4c025974b",
-    "casmi/v35/ranking.py": "44eca0531558230e17580c454667dc52fce1c9256b1a13d04350fcfb4a7ca838",
-    "scripts/v35/live_model.py": "fa0ab412e0c170b09cb39b123031737c8ec8a8801de5c0a5354144162b71ea82",
-    "scripts/v35/live_reader.py": "a82fabc39d99655ab047037243563b5ca2d364b1f54f0f4abd2e6abc691ce5c4",
-    "scripts/v35/submit_contract.py": "022e748b521c130a246ce2b69ca62442f36ae85b18866cbad52a7f132366dec4",
+    "casmi/v35/grid.py": "a043a4093ac6cc20f0b416a3851b53c484cc3a15519e255d4da8e896efc992c7",
+    "casmi/v35/ranking.py": "3e873d677730720ff6a1c50a9e3570e1172d2437ed66b9274d7d5d8aef1f41a2",
+    "scripts/v35/live_model.py": "eb8f36a842737c76097549fd7e8253931966fb3144e98915582e9fa0c88092c0",
+    "scripts/v35/live_reader.py": "6a3c52eeafa6e70d5fd5ff6d970f1fbd0bf297f6c176babf09819499b501c75f",
+    "scripts/v35/submit_contract.py": "53f0d8d50eda633f193ddf4f0531d59a641acb5ccecdaee18836b51aa2230618",
 }
 SIGNED = ("casmi/v35/choice.py", "scripts/v35/features.py", "scripts/v35/choice_plan.py")
 INIT = ("casmi/v35/__init__.py", "scripts/v35/__init__.py")
@@ -162,8 +157,6 @@ def stage(v34_package, fit_dir, directory, *, source=None):
     fit = _read(fit_root / "receipt.json", FIT)
     manifest = _manifest(base, fit)
     _require(_paths(raw) == set(base["files"]) | {MANIFEST}, "missing or extra V34 files")
-    # choices.py is the training data adapter. train.prepare(training=False)
-    # needs the signed trainer but never imports that adapter.
     _require(_digest(source / "scripts/v35/choices.py") == fit["inputs"], "changed V35 fit adapter")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:

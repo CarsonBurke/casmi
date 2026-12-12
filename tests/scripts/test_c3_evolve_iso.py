@@ -18,7 +18,6 @@ def test_fixed_anchor_membership_preserves_order_with_new_tails():
         assert sorted(selection.filter("is_primary")["orig_idx"].to_list()) == list(
             range(5 if selection is baseline else len(rows))
         )
-    # Non-finite baseline nominations and unavailable anchors cannot be replaced with offspring in K/V context.
     anchors = anchors.with_columns(score=pl.when(pl.col("ik14") == "y").then(float("nan")).otherwise(pl.col("score")))
     rows = rows.with_columns(ok=pl.col("ik14") != "z")
     selected = _select_fixed_context(rows, anchors, ctx_k=2, cands=4)

@@ -27,7 +27,6 @@ def test_raw_projection_keeps_all_source_rows_and_no_other_source():
 
 
 def test_transitive_donor_collision_vetoes_whole_component():
-    # A donor bridges another unit through a direct same-identity edge.
     n = 5
     mz = np.concatenate([np.arange(8.0) + k for k in [0.0, 40.0, 0.0008, 0.0016, 99.0]])
     roots, _ = control.components(

@@ -77,8 +77,6 @@ def direct():
 
 
 def search(q, qs):
-    # Retain the same top 2000 spectra and donor tie order as the release.
-    # Keep each scan's native top-25 cut adjustable until all its owner's scans are known.
     scans = q.select("qid", "spectra").explode("spectra", empty_as_null=False).rename({"spectra": "qidx"})
     scans = scans.join(qs.meta.with_row_index("qidx").select("qidx", "mode"), on="qidx")
     assert len(scans) == 3228

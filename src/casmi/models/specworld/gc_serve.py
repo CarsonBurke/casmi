@@ -79,7 +79,7 @@ class GraphCompletionServeConfig:
     min_total_draws: int = 4
     draw_atom_sq_budget: int = 62_208
     seed: int = 20261205
-    serve_mode: str = "auto"  # "auto" (bind from checkpoint metadata), "v3", or "v4"
+    serve_mode: str = "auto"
     allow_core_rewrite: bool | None = None
     rewrite_thresholds: tuple[float, ...] = (1e9, 1.8, 1.1, 0.55)
     max_round0_breaks: int = 5
@@ -171,7 +171,6 @@ def detect_gc_checkpoint_version(ck: Mapping[str, Any]) -> str:
             )
         return ver
 
-    # Legacy checkpoints without explicit version/curriculum fields
     if enable_rw_raw is True or cfg_drop_pos:
         return "v4"
     return "v2"
@@ -517,7 +516,6 @@ def verify_distill_donor_cache_manifest(
     validate_specembed_index_compatibility(d, se_ckpt_path=se_ckpt_path, se_model_meta=se_model_meta)
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
 
-    # Check recorded V4 + H2 overlap counters if present (must be strictly 0!)
     for ov_k in ("v4_overlap", "h2_lib_overlap"):
         if ov_k in meta and int(meta[ov_k]) != 0:
             raise ValueError(f"Distill cache {d} failed embargo check: {ov_k}={meta[ov_k]} != 0")
@@ -562,7 +560,6 @@ def verify_distill_donor_cache_manifest(
     dim = int(e_all.shape[1])
     obs_ord_sha = _ordered_keys_sha256(ordered_keys)
 
-    # Verify H2 embargo mask alignment & library_structures_sha256 alignment across meta.json and polarity_manifest.json
     meta_h2_sha = str(meta.get("h2_mask_sha256") or "").strip().lower()
     pol_h2_sha = str((pol_man or {}).get("h2_mask_sha256") or "").strip().lower()
     if not meta_h2_sha and not pol_h2_sha:
@@ -909,7 +906,6 @@ def build_partial_donors_v3_live(
             return True
         return False
 
-    # Normalize cross_formula_donors to `(smi, sim_cal, src)` tuples
     norm_cross: list[tuple[str, float, str]] = []
     if cross_formula_donors:
         for item in cross_formula_donors:
@@ -1021,7 +1017,6 @@ def build_partial_donors_v3_live(
                     base_draws, same_cap, "donor_partial_same", smi, "same_seed",
                 )
 
-    # Breadth-first round-robin multi-donor allocation over cosine-gated cross-formula analogs!
     cross_pools: list[tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], int, str, str]] = []
     for rank_i, (smi, sim_v, src_tag) in enumerate(gated_cross[:6]):
         arr = _mol_kekule_arrays(smi)
@@ -1321,7 +1316,6 @@ def retrieve_specembed_cross_donors_live(
     se_ckpt_p = check_unsealed(specembed_ckpt)
     se_model, se_meta = load_specembed_checkpoint(se_ckpt_p, device)
 
-    # Fail-closed manifest & embargo alignment checks on BOTH donor caches BEFORE encoding or loading arrays!
     cache_p = check_unsealed(specembed_cache_dir)
     st_path = check_unsealed(library_structures_path)
     verify_specembed_library_cache_manifest(
@@ -1350,7 +1344,6 @@ def retrieve_specembed_cross_donors_live(
     q_specs = q_df["spectra"].to_list()
     n_q = len(qids_list)
 
-    # Determine query polarity for polarity-matched DistillStore retrieval
     q_modes = sp_store.meta["mode"].to_list() if "mode" in sp_store.meta.columns else []
     pos_only = np.zeros(n_q, dtype=np.bool_)
     neg_only = np.zeros(n_q, dtype=np.bool_)
@@ -1386,7 +1379,6 @@ def retrieve_specembed_cross_donors_live(
             del eb, sims
         return bv.cpu().numpy(), bi.cpu().numpy()
 
-    # 1. Real `library_open_v2` bank (already manifest-verified above)
     emb_lib = np.load(cache_p / "embeddings.npy", mmap_mode="r")
     keys_df = pl.read_parquet(cache_p / "keys.parquet", columns=["key", "mol_id"])
     lib_keys = [str(k)[:14] for k in keys_df["key"].to_list()]
@@ -1417,7 +1409,6 @@ def retrieve_specembed_cross_donors_live(
 
     lv, li = _chunked_topk(emb_lib, lib_blk)
 
-    # 2. Optional `404.6k V4+H2-clean DistillStore COCONUT+LOTUS` bank (polarity-matched!)
     dv_a = di_a = dv_p = di_p = dv_n = di_n = None
     dist_keys: list[str] = []
     dist_smis: list[str] = []
@@ -1447,7 +1438,7 @@ def retrieve_specembed_cross_donors_live(
     for qi, qid in enumerate(qids_list):
         raw_forbid = exclude_keys_by_qid.get(qid, set()) if exclude_keys_by_qid else set()
         forbid = {str(k)[:14] for k in raw_forbid if k}
-        merged_cands: list[tuple[float, str, str, str]] = []  # (cal_sim, ik14, smi, src)
+        merged_cands: list[tuple[float, str, str, str]] = []
 
         for row_i, sc_i in zip(li[qi].tolist(), lv[qi].tolist(), strict=True):
             if (lib_blk is not None and lib_blk[row_i]) or float(sc_i) < float(min_cos):
@@ -1615,7 +1606,6 @@ def sample_graph_completion_gpu_only(
                 continue
             pmass_1 = torch.tensor([pmass], dtype=torch.float32, device=device)
             fvec_1 = torch.from_numpy(fvec[None]).to(device)
-            # Encode query spectrum ONCE per (qid, formula) and reuse across fp_head + ALL donor/empty jobs!
             need_null_spec = any(s > 0.0 for s in policy.cfg_scales)
             null_spec: tuple[torch.Tensor, torch.Tensor] | None = None
             with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
@@ -1742,7 +1732,6 @@ def finalize_graph_completion_cpu(
             "cpu_wall_s": round(time.monotonic() - t0, 2),
         }
 
-    # 1. Parallel RDKit rendering on UNIQUE integer graphs only (20-45% dedupe!)
     eff_w = max(1, min(int(workers), compile_cache.pool_size(int(workers))))
     items = list(unique_payloads.items())
     sig_to_mol: dict[bytes, tuple[str, str]] = {}
@@ -1768,7 +1757,6 @@ def finalize_graph_completion_cpu(
             "cpu_wall_s": round(time.monotonic() - t0, 2),
         }
 
-    # 2. Resolve canonical metric_keys + Morgan2-2048 packed bits ONCE per unique SMILES
     km = resolve_metric_keys(uniq_smis, km, workers=eff_w)
     fp_cache: dict[str, np.ndarray] = {}
     if eff_w > 1 and len(uniq_smis) >= 256:
@@ -1781,7 +1769,6 @@ def finalize_graph_completion_cpu(
         for s, fp_b in _fp_chunk(uniq_smis):
             fp_cache[s] = np.frombuffer(fp_b, dtype=np.uint8).copy()
 
-    # 3. Deduplicate per query BEFORE capping
     out_q: list[int] = []
     out_ik: list[str] = []
     out_mk: list[str] = []

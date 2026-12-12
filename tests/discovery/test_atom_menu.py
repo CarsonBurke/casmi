@@ -35,7 +35,6 @@ def test_family_split_keeps_missing_and_rejects_padding():
 
 
 def test_conserve_source_mass_at_noncontiguous_eligible_addresses():
-    # Source, formula and owner all change over the same numeric score support.
     group = np.array([[2, 3, 2, 4, 3, 3], [2, 2, 3, 3, -1, -1]])
     base = np.array([[1000.0, 1.0, 999.0, 5.0, 2.0, -1.0], [0.0, -1.0, -1000.0, -999.0, 0.0, 0.0]])
     active = group >= 0

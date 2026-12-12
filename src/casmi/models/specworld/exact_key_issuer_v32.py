@@ -158,10 +158,6 @@ def load_base_oof_cache(
         return {f: (z[f"p{f}"].copy(), z[f"f{f}"].copy(), z[f"n{f}"].copy()) for f in range(5)}
 
 
-# ---------------------------------------------------------------------------
-# Feature Schema & Physical Monotonicity Bounds
-# ---------------------------------------------------------------------------
-
 BASE4_FIT_SENSORS: frozenset[str] = frozenset({"s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10"})
 EXACT_KEY_SCHEMA_VERSION: str = "v3.2_r3"
 
@@ -182,17 +178,12 @@ CORE_SENSOR_SPECS: tuple[tuple[str, float], ...] = (
     ("fh_logp", 1.5),
 )
 
-# Linear base feature specs: (name, lower_bound, upper_bound) in natural physical units
 FIN_FEATURE_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
-    # Group A: Zero-anchored rival-specific DB physics & physics-gated prior trust
-    # (0.0 at each score's #1 DB finalist, <= 0.0 for weaker DB rivals, 0.0 on non-DB;
-    # decoupled from query-wide `fg_eff`, preserving the exact DB-vs-non-DB zero point!)
     ("db_rival_sig_gap", 0.50, 3.00),
     ("db_rival_exp_gap", 0.0, 2.00),
     ("db_phys_gap", 0.25, 3.00),
     ("db_c1_t2_ok", 0.0, 0.65),
     ("is_multi_db_nd", 0.0, 1.50),
-    # Group B: Shared equal-evidence per-sensor pure-physics leads (100% present on DB, SA_edit, SA_wri)
     ("abs_fit_j_gap_top", 0.0, 1.00),
     ("fwd6_lce_lead_db", 0.0, 1.00),
     ("fwd6_expl_lead_db", 0.0, 1.00),
@@ -205,8 +196,6 @@ FIN_FEATURE_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
     ("su31_r_cross_lead_db", 0.0, 1.00),
     ("su31_s_duel_lead_db", 0.0, 1.00),
     ("sdelta_score_lead_db", 0.0, 1.00),
-    # Group C: Non-DB equal-evidence challenger terms (0.0 on DB; scaled by fg_eff;
-    # ZERO prior-leaking `p_absent_db` so OOD low-prior DB queries like H1 are never penalized!)
     ("is_edit_sa", None, 0.0),
     ("is_wri_sa", None, 0.0),
     ("nd_within_gap", 0.50, 3.00),
@@ -220,7 +209,6 @@ FIN_FEATURE_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
 
 FIN_FEATURE_NAMES: tuple[str, ...] = tuple(s[0] for s in FIN_FEATURE_SPECS)
 
-# Compact non-linear interaction input for the 2-layer SiLU Residual MLP (zero prior-leaking p_absent_db!)
 MLP_FEATURE_NAMES: tuple[str, ...] = (
     "is_db_f",
     "is_edit_f",
@@ -324,11 +312,6 @@ class ExactKeyIssuerConfig:
         return cls(**dd)
 
 
-# ---------------------------------------------------------------------------
-# Base4 Candidate-Local FitGate Helper (Zero Domain-Shifting su31_ll_fwd!)
-# ---------------------------------------------------------------------------
-
-
 def _fit_base4_fit_gate(
     feats: CleanSlimFeatures,
     row_db_tr_mask: np.ndarray,
@@ -378,23 +361,18 @@ def _predict_ensemble_fit_gate(
     return fg_raw, fg_eff
 
 
-# ---------------------------------------------------------------------------
-# Canonical Exact-Key Finalist Slate & Feature Builder
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class QueryFinalistSlate:
     """Canonical deduplicated finalist slate for one query."""
 
     qid: int
     keys: list[str]
-    x_fin: np.ndarray  # (M, D_fin) float64
-    x_mlp: np.ndarray  # (M, D_mlp) float64
-    x_out: np.ndarray  # (D_out,) float64
-    is_db_fin: np.ndarray  # (M,) bool
-    phys_gap_db_fin: np.ndarray  # (M,) float64
-    nd_gap_db_fin: np.ndarray  # (M,) float64
+    x_fin: np.ndarray
+    x_mlp: np.ndarray
+    x_out: np.ndarray
+    is_db_fin: np.ndarray
+    phys_gap_db_fin: np.ndarray
+    nd_gap_db_fin: np.ndarray
     has_disagree: bool
     fg_eff: float
 
@@ -539,7 +517,6 @@ def build_query_finalist_slates(
         is_db_sa = feats.is_db[sa_idx]
         best_db_c1_p = float(np.max(u_phys_c1[sa_idx[is_db_sa]])) if bool(is_db_sa.any()) else -1e9
 
-        # Step 1: Canonical metric_key deduplication BEFORE finalist selection & features
         by_key: dict[str, dict[str, Any]] = {}
         for r in sa_idx:
             ri = int(r)
@@ -618,7 +595,6 @@ def build_query_finalist_slates(
             )
             continue
 
-        # Step 2: Freeze Top-16/20 unified canonical finalist slate F_q
         db_keys = [k for k, v in by_key.items() if v["is_db"]]
         edit_only_keys = [k for k, v in by_key.items() if (not v["is_db"]) and v["is_edit"]]
         wri_only_keys = [k for k, v in by_key.items() if (not v["is_db"]) and v["is_wri"]]
@@ -680,13 +656,10 @@ def build_query_finalist_slates(
 
         max_j_nd = float(np.max(f_j[~f_is_db])) if has_nd else -2.0
 
-        # Group A: Zero-anchored rival-specific DB physics & physics-gated prior trust
-        # (100% DECOUPLED from query-wide `fg_eff`; max over DB is ALWAYS 0.0 so the
-        # DB-vs-non-DB decision boundary has zero shift!)
         db_f = f_is_db.astype(np.float64)
         if has_db:
             p_scale = max(float(cfg.prior_phys_scale), 1e-3)
-            pg_raw = f_up - max_up_db  # <= 0 on DB
+            pg_raw = f_up - max_up_db
             pd_raw = np.clip((f_uf - uf_at_top_phys) - p_scale * pg_raw, -6.0, 6.0)
             g_sig = _sigmoid(float(cfg.prior_sig_beta) * (pg_raw + float(cfg.prior_sig_tau)))
             g_exp = np.exp(-float(cfg.prior_exp_alpha) * np.abs(pg_raw))
@@ -702,7 +675,6 @@ def build_query_finalist_slates(
             db_rival_exp_gap = np.zeros(m, dtype=np.float64)
             db_phys_gap = np.zeros(m, dtype=np.float64)
 
-        # Group B: Shared equal-evidence per-sensor leads relative to best DB
         phys_gap_top_db = np.clip(f_up - max_up_db, -4.0, 4.0)
         nd_gap_top_db = np.clip(f_un - max_un_db, -4.0, 4.0)
         phys_margin_2nd = np.clip(f_up - second_up, -4.0, 4.0)
@@ -727,7 +699,6 @@ def build_query_finalist_slates(
                 lead_s = np.zeros(m, dtype=np.float64)
             sensor_lead_db[sname] = lead_s * fge_scale
 
-        # Group C: Non-DB equal-evidence challenger terms
         edit_f = f_is_edit.astype(np.float64) * fge_scale
         wri_f = f_is_wri.astype(np.float64) * fge_scale
         multi_f = f_multi_db_nd.astype(np.float64)
@@ -767,7 +738,6 @@ def build_query_finalist_slates(
             ]
         )
 
-        # Compact non-linear interaction matrix for 2-layer SiLU Residual MLP
         x_mlp = np.column_stack(
             [
                 f_is_db.astype(np.float64),
@@ -830,11 +800,6 @@ def build_query_finalist_slates(
     return slates
 
 
-# ---------------------------------------------------------------------------
-# Regularized 2-Layer SiLU Residual MLP Exact-Key Posterior Model
-# ---------------------------------------------------------------------------
-
-
 def _silu_and_grad(u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     s = _sigmoid(u)
     return u * s, s * (1.0 + u * (1.0 - s))
@@ -850,9 +815,9 @@ class UnifiedExactKeyModel:
     fin_w: np.ndarray
     mlp_mu: np.ndarray
     mlp_sd: np.ndarray
-    mlp_w1: np.ndarray  # (D_mlp, H)
-    mlp_b1: np.ndarray  # (H,)
-    mlp_w2: np.ndarray  # (H,)
+    mlp_w1: np.ndarray
+    mlp_b1: np.ndarray
+    mlp_w2: np.ndarray
     out_mu: np.ndarray
     out_sd: np.ndarray
     out_w: np.ndarray
@@ -1047,7 +1012,6 @@ def fit_unified_exact_key_model(
     y_out = (~is_in_fin).astype(np.float64)
     row_w = w_arr[row_q_idx]
 
-    # Stage 1: Exact convex sign-constrained linear optimum
     def _lin_loss_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
         wf = theta[:d_fin]
         wo = theta[d_fin : d_fin + d_out]
@@ -1113,7 +1077,6 @@ def fit_unified_exact_key_model(
             nondb_logit_shift=float(nondb_logit_shift),
         )
 
-    # Stage 2: Joint Residual SiLU MLP refinement initialized at exact convex optimum (w2 = 0)
     n_lin = d_fin + d_out + 1
     n_w1 = d_mlp * h_dim
     n_b1 = h_dim
@@ -1130,7 +1093,7 @@ def fit_unified_exact_key_model(
         b1 = theta[i_b1:i_w2]
         w2 = theta[i_w2 : i_w2 + n_w2]
 
-        pre = xm_norm @ w1 + b1  # (N, H)
+        pre = xm_norm @ w1 + b1
         h, dh = _silu_and_grad(pre)
         zf = xf_all @ wf + row_mlp_scale * (h @ w2)
         zo = xo_norm @ wo + bo
@@ -1180,7 +1143,6 @@ def fit_unified_exact_key_model(
     th0[d_fin : d_fin + d_out] = wo_opt
     th0[d_fin + d_out] = bo_opt
     th0[i_w1:i_b1] = rng.normal(0.0, 0.08, size=n_w1)
-    # w2 starts at small deterministic values to break symmetry near the convex optimum
     th0[i_w2 : i_w2 + n_w2] = rng.normal(0.0, 0.01, size=n_w2)
 
     all_bounds = lin_bounds + [(None, None)] * (n_w1 + n_b1 + n_w2)
@@ -1209,11 +1171,6 @@ def fit_unified_exact_key_model(
         out_bias=float(th[d_fin + d_out]),
         nondb_logit_shift=float(nondb_logit_shift),
     )
-
-
-# ---------------------------------------------------------------------------
-# Fold Model & End-to-End Training (Zero Inner-Fold Leakage)
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -1314,7 +1271,6 @@ def train_exact_key_fold(
         dtype=np.int32,
     )
 
-    # Fit domain-stable `base4_only` FitGateV2Model strictly on W1 training folds (ZERO val_fold leakage!)
     m_tr_all = (row_folds != val_fold) & (row_folds >= 0)
     q_tr_m = (q_folds != val_fold) & (q_folds >= 0)
     if cfg.use_base4_fit_gate:
@@ -1429,9 +1385,6 @@ def train_exact_key_fold(
     tr_slates = [sl for sl, qf in zip(all_slates, q_folds.tolist(), strict=True) if qf != val_fold and qf >= 0]
     tr_weights = [_q_weight(sl) for sl in tr_slates]
 
-    # Strictly 3-fold isolated nested inner calibration on `inner_fold = (val_fold + 1) % 5`:
-    # ZERO `inner_fold` rows or labels ever enter ANY base booster, FitGateV2, db_absent,
-    # sa_arbiter, or candidate exact-key model used to score `inner_fold`!
     inner_fold = (val_fold + 1) % 5
     tr_in_folds = [f for f in tr_folds if f != inner_fold]
     q_in_m = q_folds == inner_fold
@@ -1559,11 +1512,6 @@ def train_exact_key_fold(
     return fm, log, (u_phys_oof, u_full_oof, u_nd_oof)
 
 
-# ---------------------------------------------------------------------------
-# Ensemble Issuer v3.1 (`UnifiedExactKeyIssuer`)
-# ---------------------------------------------------------------------------
-
-
 class UnifiedExactKeyIssuer:
     """Issuer v3.1: Unified Exact-Key Finalist Posterior across ALL Routes (1..5 fold ensemble)."""
 
@@ -1649,7 +1597,6 @@ class UnifiedExactKeyIssuer:
         p_abs_db = comp["p_absent_db"]
         base_cfg = self.cfg.base_cfg
 
-        # Apply prior_trust conflict guard + strict C1 physics veto to u_full ONCE before finalist construction
         u_full_vetoed = u_full.astype(np.float64).copy()
         pt_arr = comp.get("prior_trust")
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
@@ -1741,7 +1688,6 @@ class UnifiedExactKeyIssuer:
             has_nd_sa = bool(is_nd_sa_q.any())
             has_c1_hi = bool(c1_hi_q.any()) and (not physics_only) and (fge_q > 0.0)
 
-            # Pass-2 pure-physics score (identical to v2.3)
             p2_fwd6_margin = np.full(nv, -4.0, dtype=np.float64)
             s_p2_q = np.full(nv, -1e6, dtype=np.float64)
             if is_p2_q.any():
@@ -1751,7 +1697,6 @@ class UnifiedExactKeyIssuer:
                 p2_ana = feats.raw_ana_lib[idx]
                 p2_rb = feats.p2_route_bonus[idx]
 
-                # Canonical metric_key deduplication BEFORE Pass-2 standardization (0.0 ULP duplicate invariant!)
                 p2_fin = is_p2_q & np.isfinite(p2_lce)
                 if p2_fin.any():
                     _, uniq_lce = _dedup_by_key_max(
@@ -1819,7 +1764,6 @@ class UnifiedExactKeyIssuer:
             p_outside_q = 0.0
 
             if physics_only or (has_db and fge_q == 0.0):
-                # Algebraic 0.0 ULP pure-physics SwapGuard path!
                 if has_db:
                     lk[is_db_q] = u_phys[idx[is_db_q]]
                     if (not physics_only) and p2_elig.any():
@@ -1833,9 +1777,6 @@ class UnifiedExactKeyIssuer:
                         lk[p2_elig] = s_p2_q[p2_elig]
             else:
                 if sl.keys:
-                    # Average raw fold logits in log-space BEFORE ONE joint log-softmax over
-                    # `{F_q, OUTSIDE_FINALISTS}` so 5-fold relative DB log-odds are strictly
-                    # invariant to `0 < fg_eff <= 1.0` (exact probability conservation preserved!).
                     m_fin = len(sl.keys)
                     z_fin_acc = np.zeros(m_fin, dtype=np.float64)
                     z_out_acc = 0.0

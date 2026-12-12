@@ -54,9 +54,7 @@ NO_BOND = -1
 MANIFEST = "fragpart.json"
 PART_FILES = ("f_off", "f_lo", "f_hi_off", "f_hi", "f_cut_bonds", "f_cuts", "formula_off", "formulas", "formula_mass",
               "frag_formula")
-# Each narrowed column's dtypes, narrowest first: `write` takes the first that holds the part's values.
 NARROWED = {"f_cut_bonds": (np.int8, np.int16), "formulas": (np.uint8, np.int16), "frag_formula": (np.uint16, np.int32)}
-# The dense columns a reader gathers back to (`casmi.molstore.GROUPS`' dtypes).
 DENSE = {"lo": np.uint64, "hi": np.uint64, "cuts": np.int8, "cut_bonds": np.int16, "frag_formula": np.int32,
          "formulas": np.int16}
 
@@ -117,9 +115,6 @@ def high_words(f_hi_off: np.ndarray, f_off: np.ndarray) -> int:
     """H, the number of high words a part with these offsets holds."""
     n = np.diff(np.asarray(f_off, np.int64))
     return int(n[np.asarray(f_hi_off) != NARROW].sum())
-
-
-# ------------------------------------------------------------------------------------------------------- kernels
 
 
 @njit(cache=True, nogil=True)
@@ -246,7 +241,7 @@ def _gather(f_off, f_lo, f_hi, hi_off, cut_bonds, cuts, frag_formula, rows, star
                 continue
             o_lo[pos] = f_lo[f]
             if w_hi:
-                if h != NARROW:  # never a conditional expression: numba would unify uint64 and 0 as float64
+                if h != NARROW:
                     o_hi[pos] = f_hi[h + f - a]
                 else:
                     o_hi[pos] = zero
@@ -258,9 +253,6 @@ def _gather(f_off, f_lo, f_hi, hi_off, cut_bonds, cuts, frag_formula, rows, star
             if w_formula:
                 o_formula[pos] = frag_formula[f]
             pos += 1
-
-
-# ---------------------------------------------------------------------------------------------------------- part
 
 
 class Part:
@@ -381,9 +373,6 @@ class Part:
         return n
 
 
-# ------------------------------------------------------------------------------------------------------- writing
-
-
 def write(out: Path, columns: dict, atoms: np.ndarray, producer: Producer, *, links: dict | None = None,
           files: dict | None = None, chunk: int = 16384, before_chunk=None) -> Layout:
     """A part at `out` (which must not exist) from dense columns, the full store's names (`casmi.molstore.GROUPS`):
@@ -427,7 +416,7 @@ class _Column:
         self.path, self.name, self.shape = path, name, shape
         self.dtype = np.dtype(dtype or NARROWED[name][0])
         self.array = _open(path, self.dtype, shape)
-        self.done = 0  # rows written
+        self.done = 0
 
     def put(self, a: int, b: int, values: np.ndarray) -> None:
         cast = values.astype(self.dtype)
@@ -482,7 +471,7 @@ def _write(tmp: Path, out: Path, columns: dict, atoms: np.ndarray, producer: Pro
     hi_off = hi_offsets(f_off, atoms)
     np.save(tmp / "f_hi_off.npy", hi_off)
     f_hi = _open(tmp / "f_hi.npy", np.uint64, (high_words(hi_off, f_off),))
-    written = {}  # name: (source column, offsets group, column)
+    written = {}
     if keep_bonds:
         shape = np.shape(columns["frag_cut_bonds"])
         if shape != (int(f_off[-1]), producer.max_cuts):

@@ -48,7 +48,7 @@ def _synthetic_evidence(B: int = 4, K: int = 4, P: int = 12, R: int = 6, R_peak:
     peak_valid = torch.rand((B, P, R_peak), generator=g) > 0.3
     direct = peak_valid & (torch.rand((B, P, R_peak), generator=g) > 0.5)
     donor = torch.rand((B, R, DONOR_FEATURES), generator=g) * 0.8
-    donor[..., 5] = 0.0  # SEv2 sidecars have zero ce_delta
+    donor[..., 5] = 0.0
     pair = torch.rand((B, K, R, PAIR_FEATURES), generator=g)
     pair[..., 0] = pair[..., 0].clamp(0.1, 0.95)
     same_key = torch.zeros((B, K, R), dtype=torch.bool)
@@ -99,7 +99,6 @@ def test_warm_start_from_v2_is_bit_exact_with_and_without_donors():
         o_v3_norag = v3(batch, cand_formula_id=formula, library=None)
         o_v3_rag = v3(batch, cand_formula_id=formula, library=ev)
     assert torch.equal(o_v2.score, o_v3_norag.score)
-    # Zero-init gates & projections mean step-0 RAG equals NoRAG bit-exact!
     torch.testing.assert_close(o_v2.score, o_v3_rag.score, atol=1e-6, rtol=1e-6)
 
 
@@ -156,7 +155,6 @@ def test_regio_refiner_zero_mean_singleton_selfmatch_and_permutation_equivarianc
 
     B, K, P = 4, 4, 12
     batch = _batch(cands=K, p_max=P)
-    # Formula 1 has 3 regioisomers (slots 0,1,2), formula 2 is a singleton (slot 3)
     formula = torch.tensor([[1, 1, 1, 2]]).expand(B, -1)
     ev = _synthetic_evidence(B=B, K=K, P=P)
 
@@ -180,10 +178,8 @@ def test_regio_refiner_zero_mean_singleton_selfmatch_and_permutation_equivarianc
             score_0=out_nr.score,
             explained_bag=out_nr.explained_bag,
         )
-        # 1. Cached apply_rag_head matches end-to-end forward bit-for-bit!
         torch.testing.assert_close(out_direct.score, sc_cached, atol=1e-6, rtol=1e-6)
 
-        # 2. FormulaDonorDiffRefiner exact within-formula zero mean + singleton zero
         r_reg = v3.regio_refiner(
             out_nr.h_base.float(),
             out_nr.score.float(),
@@ -197,7 +193,6 @@ def test_regio_refiner_zero_mean_singleton_selfmatch_and_permutation_equivarianc
         assert torch.equal(r_reg[:, 3], torch.zeros(B))
         assert r_reg[:, :3].abs().sum() > 0.0
 
-        # 3. Zero self-match leak: when same_metric_key=True on all donors, r_reg == 0.0!
         ev_self = ev._replace(same_metric_key=torch.ones_like(ev.same_metric_key))
         lib_self = v3.lib_readout.forward_detailed(
             ev_self, batch["peak_valid"], batch["cand_valid"], batch["cand_valid"], batch["w"], cand_formula_id=formula
@@ -213,7 +208,6 @@ def test_regio_refiner_zero_mean_singleton_selfmatch_and_permutation_equivarianc
         )
         assert torch.equal(r_self, torch.zeros_like(r_self))
 
-        # 4. Exact candidate permutation equivariance!
         perm = torch.tensor([2, 0, 3, 1])
         ev_perm = ev._replace(
             pair=ev.pair[:, perm],
@@ -253,7 +247,6 @@ def test_zero_ce_invariance_and_rag_gradients():
         s_zero = v3(batch_zero, cand_formula_id=formula, library=ev).score
     assert torch.equal(s_nan, s_zero)
 
-    # Verify finite nonzero gradients flow into both lib_readout & regio_refiner (trunk frozen!)
     for name, p in v3.named_parameters():
         p.requires_grad = name.startswith(("lib_readout.", "regio_refiner."))
     v3.lib_readout.train()
@@ -301,7 +294,6 @@ def test_orthogonal_physics_config_tc_use_rag_backward_compat():
 
     cfg_default = OrthogonalPhysicsConfig()
     assert cfg_default.tc_use_rag is False
-    # Existing serialized configs without tc_use_rag still deserialize cleanly
     legacy = cfg_default.to_dict()
     legacy.pop("tc_use_rag")
     assert OrthogonalPhysicsConfig.from_dict(legacy).tc_use_rag is False

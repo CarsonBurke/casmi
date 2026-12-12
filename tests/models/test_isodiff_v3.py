@@ -56,7 +56,6 @@ def _make_synthetic_bag_v3(
     bilateral_ll = spec_ll - 0.3 * torch.rand((G, K), generator=g)
     bilat_5 = bilateral_ll[:, :, None] + 0.6 * torch.randn((G, K, N_LCE_HYPS), generator=g)
     bilat_5[:, :, 0] = bilateral_ll
-    # Give different scans in a bag distinct preferred latent CE regimes so 0%-CE multi-CE activates!
     for i in range(G):
         pref_h = 1 + (i % 4)
         bilat_5[i, :, pref_h] += 2.0
@@ -242,7 +241,6 @@ def test_anchored_latent_ce_gpu_parity_and_invariance():
     cfg = AnchoredLatentCEConfig()
     ref_scores, ref_q = infer_anchored_latent_ce_bag(L_kse, has_ce, cfg)
 
-    # Convert to (S, K, E) for GPU helper
     bilat_5 = torch.from_numpy(np.transpose(L_kse, (1, 0, 2))).float()
     gv = torch.ones((S, K), dtype=torch.bool)
     hce_t = torch.from_numpy(has_ce)
@@ -252,7 +250,6 @@ def test_anchored_latent_ce_gpu_parity_and_invariance():
     assert np.allclose(gpu_out["q_ge"].numpy(), ref_q, atol=1e-5)
     assert np.allclose(gpu_out["lce_bilat"].sum(dim=0).numpy(), ref_scores, atol=1e-4)
 
-    # Candidate permutation invariance of q_ge
     perm = torch.tensor([6, 1, 7, 0, 4, 2, 5, 3], dtype=torch.int64)
     gpu_p = compute_anchored_latent_ce_gpu(bilat_5[:, perm], gv[:, perm], hce_t, ce_nat)
     assert float((gpu_out["q_ge"] - gpu_p["q_ge"]).abs().max()) < 1e-6
@@ -284,7 +281,6 @@ def test_v3_antisymmetry_permutation_equivariance_and_zero_ce():
         assert float((out1["delta_score"][:, perm] - out2["delta_score"]).abs().max()) < 1e-5
         assert float((out1["A_neural"][:, perm][:, :, perm] - out2["A_neural"]).abs().max()) < 1e-5
         assert float((out1["bag_spec_gate"] - out2["bag_spec_gate"]).abs().max()) < 1e-6
-        # Verify 0%-CE bags STILL activate multi-CE breakdown consistency via Anchored Latent-CE!
         assert out1["has_multi_ce"].all()
 
 
@@ -360,11 +356,8 @@ def test_channel_factored_isodiff_arbitration_mass_conservation():
     assert diag["applied_queries"] == 1
     p0 = np.exp(base_lp)
     p1 = np.exp(out_lp)
-    # Exact conservation of BOTH member mass AND hypothesis mass!
     assert np.isclose(p1[:3].sum(), p0[:3].sum(), atol=1e-12)
     assert np.isclose(p1[3:].sum(), p0[3:].sum(), atol=1e-12)
-    # Within member channel, candidate B (strong positive iso_delta) must rise above A!
     assert p1[1] > p1[0]
-    # Within hypothesis channel, candidate D stays top and sharpens!
     assert p1[3] > p0[3]
 

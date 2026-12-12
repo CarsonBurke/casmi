@@ -12,8 +12,6 @@ import pytest
 
 from scripts.discovery import system_grade, system_mixed, system_policy, system_queries
 
-# The numeric, lexical and signed opaque orders are all different. The opaque
-# permutation is a three-cycle, so the inverse is distinct from the forward map.
 UID = ("w1:12", "w1:17:c3", "w1:2", "w1:25")
 OPAQUE = (
     "b7515128bc94798aec59",
@@ -40,14 +38,11 @@ def test_w1_numbers_only_resolve_acquisitions_after_exact_opaque_join():
         system_queries.roster(raw.reverse(), names, queries)
     with pytest.raises(ValueError, match="missing owner"):
         system_queries.roster(raw, names.filter(pl.col("uid") != "w1:17:c3"), queries)
-    # The two names can coexist in the larger source table. Selecting both for
-    # the same physical row in one signed roster would double-count its scans.
     with pytest.raises((ValueError, pl.exceptions.ComputeError)):
         system_queries.roster(_raw(sorted([*OPAQUE, PLAIN_17])), names, queries)
 
 
 def _signed(uid):
-    # Authenticate this synthetic envelope independently of the owner-order pin.
     columns = np.full((len(uid), 25), "", dtype="U14")
     columns[:, 0] = [chr(65 + i) * 14 for i in range(len(uid))]
     blob = io.BytesIO()
@@ -75,7 +70,6 @@ def test_independent_uid_order_check_after_resealing():
 
 
 def test_all_independent_direct_and_proposal_permutations():
-    # Known full-UID digests above are independent of both runtime hash functions.
     by_uid = dict(zip(UID, OPAQUE, strict=True))
     for direct in permutations(UID):
         uid = np.asarray(direct)
@@ -120,7 +114,6 @@ def test_mixed_ballot_keeps_empty_owners_and_unpaid_slots_when_reindexed():
         assert source["smiles"].gather(index).to_list() == [
             row + [None] * (25 - len(row)) for row in expected
         ]
-    # A complete response includes the owner whose list was entirely blank.
     with pytest.raises(ValueError):
         system_policy.align(np.asarray(UID), ballots[[0, 2, 3]]["molecule_id"].to_list())
 
@@ -137,8 +130,6 @@ def test_full_size_synthetic_axis_crosses_255_and_512_without_index_wrap():
 
 
 def test_independent_judge_and_policy_choose_same_sources_even_with_holes():
-    # The signed assembly tape is in opaque order. A direct-order list of
-    # indices points into that tape, while the independent judge scatters it.
     ids = sorted(OPAQUE)
     a, b, c, d = (letter * 14 for letter in "ABCD")
     raw = [[a, None, a, b], [None], [c], [d]]

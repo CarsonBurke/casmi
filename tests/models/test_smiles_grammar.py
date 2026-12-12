@@ -84,6 +84,4 @@ def test_prefix_masks_syntax_ring_duplicates_and_overvalence():
 
     allowed = state.mask((atoms <= remaining[:, None]).all(-1), (remaining == 0).all(-1))
     blocked = [vocab.index[t] for t in next_tokens]
-    # The triple-bond prefix has one unit of residual C valence. A triple
-    # bond marker needs an endpoint that can actually accommodate that order.
     assert not allowed[torch.arange(len(ids)), blocked].any()

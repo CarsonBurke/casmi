@@ -58,7 +58,7 @@ from casmi.molgraph import graph_cache
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "data/decoys/generated"
 WORK = ROOT / "data/tmp/gen_decoys"
-MASS = (100.0, 1500.0)  # the eval queries' range (casmi.data.splits)
+MASS = (100.0, 1500.0)
 ENVEDA = "enveda-180"
 COLUMNS = ("mol_id", "formula", "key", "smiles", "tanimoto", "same_formula", "edit_name")
 OWNER_SCHEMA = {"mol_id": pl.UInt32, "n_products": pl.UInt32, "n_same_formula": pl.UInt32, "regenerated": pl.Boolean}
@@ -203,7 +203,6 @@ def run(args: argparse.Namespace) -> None:
     own = owners(args.enveda, args.library, args.seed)
     if args.owners is not None:
         own = own.filter(pl.col("mol_id").is_in(pl.read_parquet(args.owners, columns=["mol_id"])["mol_id"].cast(own["mol_id"].dtype).implode()))
-    # Parts are one configuration's: resuming under another would mix owner sets or cuts.
     config = {"per_mol": args.per_mol, "ppm": args.ppm, "chunk": args.chunk, "enveda": args.enveda, "library": args.library,
               "seed": args.seed, "owners": own.height, "edits": EDIT_CACHE.name, "far": args.far,
               "owner_ids": int(own["mol_id"].hash(args.seed).sum())}
@@ -216,7 +215,7 @@ def run(args: argparse.Namespace) -> None:
     n_chunks = -(-own.height // args.chunk)
     print(f"{own.height} structures ({(~own['enveda_only']).sum()} outside {ENVEDA}) in {n_chunks} chunks", flush=True)
     for i in range(n_chunks) if args.only is None else args.only:
-        done = args.work / "owners" / f"{i:05d}.parquet"  # written last: the chunk's commit record
+        done = args.work / "owners" / f"{i:05d}.parquet"
         if done.exists():
             continue
         t0 = time.time()
@@ -233,13 +232,12 @@ def run(args: argparse.Namespace) -> None:
 def finish(args: argparse.Namespace, own: pl.DataFrame, n_chunks: int) -> None:
     """The table, its fingerprints and graphs, from the chunks' parts (with `--far`, after `--base`'s rows)."""
     parts = [f"{i:05d}.parquet" for i in range(n_chunks)]
-    # Each structure's rows are one part's, already best first, which the stable sort keeps.
     out = pl.concat([pl.read_parquet(args.work / "rows" / p) for p in parts]).cast({"mol_id": pl.UInt32}).sort("mol_id", maintain_order=True)
     stats = pl.concat([pl.read_parquet(args.work / "owners" / p) for p in parts]).sort("mol_id")
     assert stats["mol_id"].equals(own["mol_id"].sort())
     if args.far:
         base = pl.read_parquet(args.base.with_suffix(".parquet")).select(COLUMNS)
-        far = out.join(base.select("mol_id", "key"), on=["mol_id", "key"], how="anti")  # the base and the sample may keep a tautomer each
+        far = out.join(base.select("mol_id", "key"), on=["mol_id", "key"], how="anti")
         print(f"far rows {far.height} for {far['mol_id'].n_unique()} of {stats.height} structures (of the base's: "
               f"{out.height - far.height}); per structure median {far.group_by('mol_id').len()['len'].median()}, pool median "
               f"{stats['n_far_pool'].median()}", flush=True)
@@ -254,7 +252,7 @@ def finish(args: argparse.Namespace, own: pl.DataFrame, n_chunks: int) -> None:
     graph_cache().rows(out["smiles"], workers=args.workers)
     per = stats.join(out.group_by("mol_id").len(), on="mol_id", how="left")["len"].fill_null(0)
     if args.far:
-        own = owners(args.enveda, args.library, args.seed)  # the base's, which the table covers
+        own = owners(args.enveda, args.library, args.seed)
     groups = stats.join(own.select("mol_id", "enveda_only", "np_member"), on="mol_id").group_by("enveda_only", "np_member").agg(
         pl.len().alias("structures"), pl.col("regenerated").mean(), (pl.col("n_products") == 0).mean().alias("no_products"),
         pl.col("n_products").median().alias("median_products")).sort("enveda_only", "np_member")

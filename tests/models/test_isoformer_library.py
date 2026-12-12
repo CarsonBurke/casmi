@@ -157,8 +157,6 @@ def test_candidate_chemistry_can_resolve_simultaneous_alignments():
     residual.sum().backward()
     assert torch.count_nonzero(model.alignment_bias.grad) > 0
 
-    # Distinct local peak states can select different modes even when the
-    # two candidates have identical candidate–donor chemistry features.
     with torch.no_grad():
         model.alignment_bias.zero_()
         model.query.weight.fill_(1)
@@ -252,7 +250,6 @@ def test_donor_readout_permutations_and_tail_decoy_immunity():
     model = _trained_donor_readout(d=d).eval()
     expected = model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
 
-    # Candidate & reference permutations
     cols, refs = torch.tensor([2, 0, 1]), torch.tensor([1, 0])
     shuffled = LibraryEvidence(
         evidence.peak[:, :, refs], evidence.peak_valid[:, :, refs], evidence.direct[:, :, refs],
@@ -261,7 +258,6 @@ def test_donor_readout_permutations_and_tail_decoy_immunity():
     actual = model(shuffled, peak_valid, cand_valid[:, cols], ctx_mask[:, cols], w_peak)
     torch.testing.assert_close(actual, expected[:, cols], atol=1e-5, rtol=1e-5)
 
-    # Tail decoy (ctx_mask=False, col 2) perturbation must NEVER alter ctx_mask candidates (cols 0, 1)
     pair_mod = evidence.pair.clone()
     pair_mod[:, 2, :, 0] = 0.99
     pair_mod[:, 2, :, 1] = 15.0
@@ -276,7 +272,6 @@ def test_donor_readout_analog_exact_separation_and_tanimoto_sensitivity():
     w_peak = torch.full((b, p), 1.0 / p)
     model = _trained_donor_readout(d=d).eval()
 
-    # Zeroing exact_out leaves purely non-same_key bags untouched
     no_sk = evidence._replace(same_key=torch.zeros_like(evidence.same_key))
     base_no_sk = model(no_sk, peak_valid, cand_valid, ctx_mask, w_peak)
     with torch.no_grad():
@@ -285,13 +280,11 @@ def test_donor_readout_analog_exact_separation_and_tanimoto_sensitivity():
     only_analog = model(no_sk, peak_valid, cand_valid, ctx_mask, w_peak)
     torch.testing.assert_close(only_analog, base_no_sk, atol=0.0, rtol=0.0)
 
-    # Raising candidate 1's Tanimoto strictly changes analog readout
     higher_tan = no_sk.pair.clone()
     higher_tan[:, 1, :, 0] = 0.95
     shifted_analog = model(no_sk._replace(pair=higher_tan), peak_valid, cand_valid, ctx_mask, w_peak)
     assert not torch.allclose(shifted_analog[:, 1], only_analog[:, 1])
 
-    # Restoring exact_out activates same_key candidate (0, 0) without touching exact-free candidates when analog_out=0
     with torch.no_grad():
         model.exact_out.weight.copy_(saved_exact)
         model.analog_out.weight.zero_()
@@ -308,13 +301,12 @@ def test_donor_readout_independent_branch_dropout(monkeypatch):
     model = _trained_donor_readout(d=d, dropout=0.25)
 
     draws = iter([
-        torch.tensor([[[0.1]], [[0.9]]]),  # analog: drop b=0, keep b=1
-        torch.tensor([[[0.9]], [[0.1]]]),  # exact: keep b=0, drop b=1
+        torch.tensor([[[0.1]], [[0.9]]]),
+        torch.tensor([[[0.9]], [[0.1]]]),
     ])
     monkeypatch.setattr(torch, "rand", lambda shape, *, device: next(draws).to(device))
     out = model.train()(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
 
-    # b=0 should equal exact-only; b=1 should equal analog-only
     model.eval()
     with torch.no_grad():
         a_w, e_w = model.analog_out.weight.clone(), model.exact_out.weight.clone()
@@ -338,7 +330,6 @@ def test_donor_only_tail_abi_analog_only_and_peak_parity():
     peak_model = _trained_fixture(d=d, separate_alignments=True).eval()
     donor_model = _trained_donor_readout(d=d).eval()
 
-    # Extend donor/pair/same_key by r_extra tail slots (all masked False initially -> bit-identical to R_peak!)
     donor_ext = torch.cat((evidence.donor, torch.full((b, r_extra, DONOR_FEATURES), float("nan"))), dim=1)
     pair_ext = torch.cat((evidence.pair, torch.full((b, k, r_extra, PAIR_FEATURES), float("nan"))), dim=2)
     sk_ext = torch.cat((evidence.same_key, torch.ones((b, k, r_extra), dtype=torch.bool)), dim=2)
@@ -353,7 +344,6 @@ def test_donor_only_tail_abi_analog_only_and_peak_parity():
         atol=1e-6, rtol=1e-6,
     )
 
-    # Activate tail slot 0 with valid analog features (same_key=False on tail): affects analog readout, leaves peak_model identical!
     donor_on = torch.cat((evidence.donor, torch.full((b, r_extra, DONOR_FEATURES), 0.7)), dim=1)
     pair_on = torch.cat((evidence.pair, torch.zeros((b, k, r_extra, PAIR_FEATURES))), dim=2)
     pair_on[:, 1, r_peak, 0] = 0.92
@@ -369,7 +359,6 @@ def test_donor_only_tail_abi_analog_only_and_peak_parity():
     unreadable = torch.zeros_like(peak_valid)
     assert not donor_model(ev_tail_on, unreadable, cand_valid, ctx_mask, w_peak).count_nonzero()
 
-    # Even if same_key=True on tail slot, exact_branch MUST stay masked out on tail (zero leak into exact_out!)
     sk_bad = sk_on.clone()
     sk_bad[:, 1, r_peak] = True
     ev_tail_sk = ev_tail_on._replace(same_key=sk_bad)
@@ -467,7 +456,6 @@ def test_flash_analog_features_exclude_literal_self_without_changing_exact_branc
     expected.sum().backward()
     assert model.analog_flash_proj.weight.grad.count_nonzero()
 
-    # The unsupported literal own donor never enters exact readout. The authorized donor keeps its old read.
     with torch.no_grad():
         model.analog_out.weight.zero_()
     exact = model(evidence, peak_valid, cand_valid, cand_valid, w_peak)

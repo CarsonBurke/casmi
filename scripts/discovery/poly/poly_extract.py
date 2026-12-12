@@ -102,8 +102,6 @@ def extract(role, scans, table, store, positions, owners, models, assignment):
                     graph.replay()
                     x, y = outputs
                 scores[part] = y[: len(part)].half()
-                # Padding writes go to a separate sentinel, never to another
-                # drawing's initial atom. Fixed shape even for partial tiles.
                 dest = offsets[part, None] + grid
                 mask = grid < lengths[part, None]
                 atoms_for_scatter[torch.where(mask, dest, len(atoms))] = x[: len(part)].half()

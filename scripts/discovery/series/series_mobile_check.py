@@ -34,7 +34,6 @@ def check(scope):
         spec.loader.exec_module(mod)
         folder = mod.find_index(ROOT / "mobile")
         index = mod.restore(folder, provider.PIN, "search")
-        # Synthetic neutral mass probes from the index itself. No production score on held queries.
         probes = 0
         for i in (1000000, 6000000, 11000000):
             m = index["mass"][i] + index["side_mass"][1]
@@ -51,7 +50,6 @@ def check(scope):
             probes += len(actual)
         print("direct parity", probes, flush=True)
         del index
-        # Exercise the release's prior decoder with the historical donor universe.
         columns = dict(zip(("core", "parent", "identity", "common"), site.read(), strict=True))
         path = Path(tmp) / "prior"
         pin = pack.write(path, (("prior", columns),))

@@ -61,7 +61,6 @@ def readout(args, manifest, worker):
         raise ValueError('empty actual nested training context')
     torch.manual_seed(0)
     model = worker.StaticReadout().cuda()
-    # Nonzero readout validates peak features/gradient paths, not only its zero-init identity.
     with torch.no_grad():
         model.h[-1].weight.normal_(std=.025)
     indices = np.full(batch_size, table.padding, np.int64)
@@ -84,7 +83,6 @@ def readout(args, manifest, worker):
         compiled(idx).backward()
     torch.cuda.synchronize()
     compile_seconds = time.monotonic() - start
-    # Tensor-only vectorized independent FP32 reference; neural execution remains compiled BF16.
     density, desc, peak_weight, ll, valid, peak_valid = table.batch(idx)
     supported = torch.isfinite(density) & valid[:, :, None] & peak_valid[:, None, :]
     d = density.float().masked_fill(~supported, -torch.inf)
@@ -94,7 +92,6 @@ def readout(args, manifest, worker):
     x = torch.cat([torch.stack([torch.tanh(d / 8), torch.sigmoid(d), torch.tanh(rel / 8),
                                reach[:, None].expand_as(d)], -1),
                    desc[:, None].expand(-1, table.C, -1, -1)], -1)
-    # Reference linear operations explicitly use BF16 operands; reductions stay FP32.
     with torch.autocast('cuda', dtype=torch.bfloat16):
         h = torch.nn.functional.gelu(torch.nn.functional.linear(x, model.h[0].weight, model.h[0].bias))
         h = torch.nn.functional.gelu(torch.nn.functional.linear(h, model.h[2].weight, model.h[2].bias))
@@ -103,7 +100,6 @@ def readout(args, manifest, worker):
     actual_score = torch.compile(score, fullgraph=True, mode='reduce-overhead')(idx)
     score_error = float((actual_score - expected_score).abs().amax().detach())
     torch.testing.assert_close(actual_score, expected_score, rtol=2e-3, atol=3e-3)
-    # Padding query must have finite zero loss and zero gradient despite all-invalid candidates.
     pad = torch.full_like(idx, table.padding)
     optimizer.zero_grad(set_to_none=True)
     padding_loss = compiled(pad)
@@ -197,8 +193,6 @@ def export(args, manifest, worker):
     profile = timed(lambda batch: forward(batch['buf']), held, args.iterations)
     spectra = sum(held[i % len(held)]['n_spectra'] for i in range(args.iterations))
     profile['spectra_per_second'] = spectra / profile['wall_seconds']
-    # Candidate throughput counts item ownership touched by each physical batch;
-    # split acquisitions can span batches, so complete-export estimate uses spectrum exposure.
     candidate_exposures = sum(len(torch.unique(held[i % len(held)]['owner'])) for i in range(args.iterations))
     profile['candidate_batch_exposures_per_second'] = candidate_exposures / profile['wall_seconds']
     worker.verify_candidate_cache(args.molstore or Path(manifest['out']) / 'cache/molstore')

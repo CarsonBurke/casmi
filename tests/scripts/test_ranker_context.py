@@ -18,9 +18,9 @@ def test_a_query_level_column_is_read_raw_alone():
     x = lab.context(block, ["s", "q"], frozenset({"q"}))
     assert x.shape == (5, 7)
     np.testing.assert_allclose(x[:, 0], [1, 3, 2, np.nan, 5])
-    np.testing.assert_allclose(x[:, 1], [-2, 0, -1, np.nan, 0])  # gap to the query's best
+    np.testing.assert_allclose(x[:, 1], [-2, 0, -1, np.nan, 0])
     np.testing.assert_allclose(x[:, 6], [0.7, 0.7, 0.7, np.nan, np.nan], rtol=1e-6)
-    np.testing.assert_array_equal(lab.context(block, ["s", "q"])[:, :6], x[:, :6])  # s's six as before
+    np.testing.assert_array_equal(lab.context(block, ["s", "q"])[:, :6], x[:, :6])
 
 
 def test_a_copy_value_is_joined_beside_its_score_and_is_no_feature(tmp_path):

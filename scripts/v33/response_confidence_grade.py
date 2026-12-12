@@ -105,8 +105,6 @@ def rates(flip, first, second):
 
 
 def decompose(values, exposure, opportunity, actual):
-    # The two utility masses already include different class frequencies, the
-    # owner mixture and the nominal sizes of all score swaps.
     net = {k: opportunity * v["rescue"] - exposure * v["harm"] for k, v in values.items()}
     net["weighted"] = actual
     return {

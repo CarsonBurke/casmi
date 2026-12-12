@@ -51,8 +51,6 @@ def _objective(beta, design, sizes, chosen, weight, ridge):
 
 
 def _fit(design, sizes, chosen, weight, ridge):
-    # A never-observed head has the explicit ridge optimum zero. Singletons
-    # supply constant likelihood, so they need no model work either.
     if not len(sizes) or sizes.max() == 1:
         return np.zeros(design.shape[1])
     res = minimize(
@@ -77,8 +75,6 @@ def _gate(context, available, outcome, weight, ridge):
     k = available.shape[1]
     if n == 0:
         return np.zeros((k - 1, p))
-    # Training-local centering avoids multiple implicit intercepts in small,
-    # one-source domains. Store coefficients back in original context units.
     center = np.average(context, axis=0, weights=weight)
     center[0] = 0.0
     z = context - center
@@ -124,8 +120,6 @@ def fit(menus, truth, *, ridge=1.0, weight=None, tail_context=True) -> Fit:
     identity = np.zeros((3, len(LOCAL)))
     competing = {"source": int(allowed[:, :2].any(1).sum()), "outside": int(use.sum())}
     for c, name in enumerate(ROUTES[:3]):
-        # Only answers from this source train its conditional distribution.
-        # A large set contributes one normalized choice, not one loss per rival.
         eligible = (y == c) & (data.widths[:, c] > 1)
         competing[name] = int(eligible.sum())
         if not eligible.any():

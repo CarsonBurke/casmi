@@ -92,8 +92,6 @@ def channels():
 
 @njit(cache=True)
 def _axis(values):
-    # The retrieval rule shares a carrier variable for repeated observations
-    # of the same (pmz,adduct), even across energies.
     columns = np.zeros(values.shape[:2], np.int16)
     start = np.zeros_like(columns)
     count = np.zeros(len(values), np.int16)
@@ -153,8 +151,6 @@ def _resolve(index, whole, values, start, count, off, table, ids):
                     if shared >= 0 and shared != ids[k]:
                         distinct = True
                     shared = ids[k]
-                    # Same Student-t (df 4, scale 2ppm) and channel prior
-                    # as the search. No product information in this choice.
                     z = (center - mass) / max(1e-9, 4e-6 * (mass + delta + shift))
                     logp = row[6] - 2.5 * np.log1p(z * z)
                     if logp > best:
@@ -214,7 +210,6 @@ def _profile(raw):
     parent = adjusted[:, :, 6].astype(np.int32)
     number = offset[parent] + np.maximum(local - 1, 0)
     adjusted[:, :, 6] = ids[number]
-    # Unresolved active tuples and padding retain the declared code.
     heavy = table[number, 5].astype(np.uint8)
     shift = table[number, 2]
     element = table[number, 4].astype(np.int16)
@@ -227,8 +222,6 @@ def _profile(raw):
 
 @njit(cache=True, nogil=True)
 def _feasible(index, off, hits, whole, cut_off, cuts, values, carriers, heavy, element, retained):
-    # The base matcher already checks ordinary neutral counts, including
-    # H transfer. Heavy C/Cl/Br/S must also be present on the assigned side.
     dst = np.zeros_like(off)
     used = 0
     width = index.shape[1]
@@ -284,7 +277,6 @@ def _events(index, values, raw, heavy, shift, element):
         trial[:, :, 0][active] -= product
         trial[:, :, 1][active] -= total - product
         trial[:, :, 0][trial[:, :, 0] < 0] = 0
-        # Keep original precursor m/z for the same observed tolerance.
         off, hits = bridge.incidence(index, trial, raw)
         off, hits = _feasible(
             index,

@@ -19,12 +19,10 @@ from scripts.v34 import slate_inputs
 from scripts.v34 import slate_physics as tape
 from scripts.v34.slate_physics import ROOT, digest, require
 
-# Only the new grid extractor is absent in the 36736 tree on CASMI_SRC.
 casmi.v34.__path__.append(str(Path(__file__).resolve().parents[2] / "src/casmi/models/v34"))
 from casmi.v34 import physical_grid as grid  # noqa: E402
 from scripts.v33 import physical_grid as live  # noqa: E402
 
-# The packer adds a sentinel before geometric bucketing of both axes.
 FRAGMENTS = 131_071
 INSTANCES = 511
 PROJECTION = "7bf65f436df727abeb94423281bbb35d171189f98bbf9459db30088c61932617"
@@ -126,7 +124,6 @@ def prove(ms, sp, d, todo):
     ids, rows = d["scan_ids"][todo], d["rows"][todo]
     report = geometry(ms, ids, rows)
     graph_first = report["graph"]["gathered"] < report["scan"]["gathered"]
-    # A pair on one scan is the smallest shared shape for both interfaces.
     ix = np.flatnonzero((ids[1:] == ids[:-1]) & (np.diff(d["off"])[todo[1:]] > 0))[0]
     fixture = slice(ix, ix + 2)
     device = torch.device("cpu")

@@ -41,8 +41,6 @@ def assign(start, keys, generated, direct, evidence):
     axis = np.lexsort((keys, owner))
     if ((owner[axis[1:]] == owner[axis[:-1]]) & (keys[axis[1:]] == keys[axis[:-1]])).any():
         raise ValueError("duplicate canonical key within owner")
-    # The writer never sets a position, changes a probability or sees a
-    # catalogue candidate. It supplies only an ordering over eligible keys.
     original = np.lexsort((keys, -direct.astype(float, copy=False), owner))
     order = original.copy()
     rows = np.flatnonzero(generated)

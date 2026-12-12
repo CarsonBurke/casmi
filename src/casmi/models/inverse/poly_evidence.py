@@ -22,7 +22,6 @@ def sites(tree, paths, exchange, dq, dp, de):
     child = tree.atom.long()
     parent = child.gather(1, tree.parent.long().clamp_min(0))
 
-    # Share bond messages between endpoints. Opposite endpoints reverse the H axis.
     def incident(x, y, dx, dy):
         messages = torch.cat((1 - p, cut, cut.abs(), x, y, dx, dy, dx.abs() + dy.abs()), -1)
         return messages * valid[..., None]

@@ -39,7 +39,7 @@ from casmi.omni.lattice_norm import (
 from casmi.omni.structure import Structure
 
 E = len(ELEMENTS)
-ALL = 1 << 20  # a sample past every toy instance's unseen lattice: the host draws all of it
+ALL = 1 << 20
 CUDA = pytest.mark.gpu
 BATCHES = ((np.array([0, 2, 1, 3, 5, 5, 2]), np.array([0, 3, 6, 1, 7, 8, 0])),
            (np.array([5, 3, 1, 0, 2, 2]), np.array([8, 2, 4, 0, 6, 7])))
@@ -86,7 +86,7 @@ def setup_norm(toy, batch: int = 0, device: str = "cpu", seed: int = 0) -> Setup
     shape, buf, _ = norm_batch(store, ps, *BATCHES[batch])
     s = structure(n_adducts, seed).to(device)
     out, v = run(s, shape, buf.to(device))
-    b, x = expand(v, shape)  # the batch `run` expanded
+    b, x = expand(v, shape)
     S = shape.spectra
     g = torch.Generator().manual_seed(seed)
     inst = (0.5 * torch.randn(S, INST_WIDTH, generator=g)).to(device).requires_grad_()
@@ -152,9 +152,6 @@ def assert_matches(a, b, what: str, rtol: float, atol: float):
         torch.testing.assert_close(x, y, rtol=rtol, atol=atol * max(1.0, scale), msg=f"{what} {i}")
 
 
-# ------------------------------------------------------------------------------------------------------ rows
-
-
 @pytest.mark.parametrize("batch", [0, 1])
 def test_unseen_rows_are_the_host_lattices_unselected_rows(toy, batch):  # noqa: F811
     """The device box less reach and selection, each row with a valid plain item, is per instance exactly the
@@ -208,9 +205,6 @@ def test_capacity_cut_is_prefix_closed_and_counted(toy):  # noqa: F811
     assert (rs < 3).all()
 
 
-# ------------------------------------------------------------------------------------------------ the oracle
-
-
 @pytest.mark.parametrize("batch", [0, 1])
 def test_reference_is_the_oracle(toy, batch):  # noqa: F811
     """`_reference` (the CPU path) gives `NormaliserRows`' kinetic and detected masses over the materialised unseen
@@ -222,7 +216,7 @@ def test_reference_is_the_oracle(toy, batch):  # noqa: F811
     assert torch.isfinite(kin).any() and torch.isfinite(det).any()
     torch.testing.assert_close(kin, okin, rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(det, odet, rtol=1e-5, atol=1e-5)
-    assert 0 < absmax <= oabs + 1e-5  # the oracle's spans every item of the rows, invalid ones too
+    assert 0 < absmax <= oabs + 1e-5
     torch.testing.assert_close(t.norm.unseen_max, oracle_top(nr, terms, t), rtol=1e-5, atol=1e-5)
     ps = params_of(t)
     assert_matches(grads(kin, det, ps), grads(okin, odet, ps), "gradient", 1e-4, 1e-4)
@@ -237,13 +231,13 @@ def test_exact_check_agrees_chunks_alike_and_flags_a_gap(toy):  # noqa: F811
     with torch.no_grad():
         kin, _ = norm.kinetic(None, inst, cls)
         z = torch.where(torch.isfinite(kin), torch.logaddexp(z, torch.where(torch.isfinite(kin), kin, 0.0)), z)
-        det = norm.detected(None, inst, cls, z)  # under the merged normaliser, as `kinetics._row_logits` has it
+        det = norm.detected(None, inst, cls, z)
     em = Emission(t.adducts)
     on = norm.box.ok.clone()
     whole = exact_check(norm, em, b, inst, cls, z, kin, det, on)
     single = exact_check(norm, em, b, inst, cls, z, kin, det, on, chunk_rows=1)
     assert int(whole.flagged) == 0 and float(whole.gap.max()) < 1e-5
-    torch.testing.assert_close(single.kinetic, whole.kinetic, rtol=1e-6, atol=1e-6)  # GEMM rounding by row position
+    torch.testing.assert_close(single.kinetic, whole.kinetic, rtol=1e-6, atol=1e-6)
     torch.testing.assert_close(single.detected, whole.detected, rtol=1e-6, atol=1e-6)
     assert ((whole.kinetic_share >= 0) & (whole.kinetic_share <= 1))[on].all()
     i = int(torch.nonzero(torch.isfinite(det)).flatten()[1])
@@ -256,14 +250,11 @@ def test_exact_check_agrees_chunks_alike_and_flags_a_gap(toy):  # noqa: F811
     assert not torch.isfinite(bad.detected[~some]).any() and (bad.gap[~some] == 0).all()
 
 
-# --------------------------------------------------------------------------------------------- the GPU paths
-
-
 @CUDA
 def test_prep_kernels_are_their_cpu_twins(toy):  # noqa: F811
     """`lattice_combos` and `lattice_hv` (and its backward) on the GPU are their CPU implementations' (the
     intervals as H-count sets: an empty one has many spellings)."""
-    box = setup_norm(toy, 0, "cuda").norm.box  # `lattice_box` on each device: its tables are the kernels' outputs
+    box = setup_norm(toy, 0, "cuda").norm.box
     cbox = setup_norm(toy, 0, "cpu").norm.box
     assert torch.equal(box.gc.cpu(), cbox.gc)
     real = cbox.gc[:, 0] < cbox.ii.shape[0]
@@ -284,7 +275,7 @@ def test_prep_kernels_are_their_cpu_twins(toy):  # noqa: F811
     for a in range(0, 8, 2):
         on_g = (j >= gi[:, a, None]) & (j <= gi[:, a + 1, None])
         on_c = (j >= gd[:, a, None]) & (j <= gd[:, a + 1, None])
-        inside = (j >= 0)[None, :] & real[:, None]  # H counts a row can have (the at-precursor tests see -1 too)
+        inside = (j >= 0)[None, :] & real[:, None]
         assert torch.equal(on_g & inside, on_c & inside), f"interval {a // 2}"
 
 

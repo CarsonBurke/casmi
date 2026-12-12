@@ -186,7 +186,6 @@ def publish(pin, expected, scope):
     measured = json.loads(rel_issue._read(projection.ROOT / "receipt.json", x.sha256, 65536))["binding"][
         "measured"
     ]
-    # Import the privileged join only after reading the authenticated selected set.
     from scripts.discovery import deployment_inputs, deployment_targets
 
     truth = deployment_targets.load()

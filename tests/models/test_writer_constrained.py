@@ -46,7 +46,6 @@ def _replay(
         actual = allowed[torch.arange(batch), token]
         expected = live if valid_final else live & (token != vocab.eos)
         if not valid_final:
-            # Under lookahead, an invalid target formula may be rejected BEFORE EOS.
             assert not (actual[live & (token == vocab.eos)]).any()
         else:
             assert torch.equal(actual & live, expected), (
@@ -162,7 +161,6 @@ def test_charge_lookahead_enforces_neutrality():
     vocab = _vocab(["[O-][N+](=O)c1ccccc1"])
     grammar = FormulaConstrainedGrammar(vocab, 1, 30, "cpu")
     atoms = torch.as_tensor(vocab.atoms())
-    # Formula C1H5N1 with neutral charge: only 1 C and 1 N, no O/S/C-? Wait: vocab has [C-] so test C0H3N1 (NH3).
     remaining = torch.as_tensor(heavy_counts("H3N"))[None]
     grammar.reset(torch.tensor([3], dtype=torch.int32), torch.tensor([0], dtype=torch.int32))
 
@@ -174,18 +172,15 @@ def test_charge_lookahead_enforces_neutrality():
 def test_length_lookahead_prevents_overrun():
     """When remaining slots barely fit remaining heavy atoms + EOS, opening a branch or ring must be masked."""
     vocab = _vocab(["CCCCCC"])
-    # length=6 -> indices 0..5 (0 is BOS, 1..5 are 5 slots). For C4H10: 4 atoms + 1 EOS = 5 slots!
     grammar = FormulaConstrainedGrammar(vocab, 1, 6, "cpu")
     atoms = torch.as_tensor(vocab.atoms())
     remaining = torch.as_tensor(heavy_counts("C4H10"))[None]
     grammar.reset(torch.tensor([10], dtype=torch.int32))
 
-    # Place first C at pos=1 (remaining slots after pos=1: 5 - 1 = 4, needed: 3 atoms + 1 EOS = 4).
     t = torch.tensor([vocab.index["C"]])
     grammar.advance(t, torch.tensor([True]))
     remaining -= atoms[t]
 
-    # At pos=2, rem_slots = 5 - 2 = 3; opening '(' requires 3 atoms + 1 ')' + 1 EOS = 5 > 3 -> must be masked!
     allowed = grammar.mask((atoms <= remaining[:, None]).all(-1), (remaining == 0).all(-1), remaining, 2)
     assert allowed[0, vocab.index["C"]]
     assert not allowed[0, vocab.index["("]]
@@ -211,7 +206,6 @@ def test_guided_decode_workspace_constrained_cpu_end_to_end():
         use_prior=False, strict_smiles="constrained",
     )
     ws.rng.manual_seed(42)
-    # Run manual step loop on CPU (without CUDA graph capture)
     formulas = ["C2H6O", "C2H4O"]
     heavy = torch.stack([torch.as_tensor(heavy_counts(f), dtype=torch.float32) for f in formulas])
     hydrogens = torch.tensor([parse_formula(f)["H"] for f in formulas], dtype=torch.int32)

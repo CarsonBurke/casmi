@@ -47,16 +47,16 @@ N = 96
 
 def verify_code():
     for module, digest in (
-        (source, "be2e1bd4262f618932a84fa96e2fa946b4ce08fb0b5e3d828171d4a67b6f055e"),
-        (reciprocal_swap, "9bc1bbf1b26c41f9ab6d315bc4d74d81d42bd73f0531c8788dec89ae701e1654"),
+        (source, "1e4f129750d275dd2a6e033bc9a14430f809e6ad43d693091a773816f8062700"),
+        (reciprocal_swap, "76a6e155e4857e4b88430e5a29e523d0e235ec1a7e9652d09d347b29f268ab4d"),
         (joint, "6abb39e1351b510de31f19405ca70f6ec3514fd269a81cf4bc7cbeb314868bf3"),
         (pair, "b8258ad7aa9a74ec03005a06381ca6929be2eff8543084847caa721399876e91"),
         (panel, "699281658dc0cd604c3e19a7095c36c521aa8e5f43aaa8515d3602d7faea607c"),
         (async_pack, "e0adc64b1f22d32916afefa2ceddb6669cc2d49118e6689fb7ee074e0af9d71b"),
-        (static_batch, "6b032192abb65e34e13b4a82d0917ea2d9c577767e93e086340684923e8b12df"),
-        (metric, "eb8c71c9160d6e97da33868d00711d660221c3a7764367aaf2ffbce6f0030b2e"),
-        (molstore, "e986e22dd892817f65487b9e83a8883b91b48c7045da14708fba691dbae38cd7"),
-        (physics_v5, "5084292e9bc330cdc3433d5620a8108d8d176de78670fb47d7e1ecad1dd8a610"),
+        (static_batch, "33ae84898fda0ad4da4c92e16805f334438588a2daeb8c4f4796108519ab38ef"),
+        (metric, "da3c48d929eaad49a80911a8f4dd0047ce5badc835ba117cbff7195909e6ab2c"),
+        (molstore, "d9ffe9fcea81f2c369d33573d01bd24f252bc7e58e7261c10e7c2faa8604f6e2"),
+        (physics_v5, "c80c9314c6f80b362a3d8f66b51d099627926ef5c517a3daa67ead9136ff1829"),
     ):
         _check_hash(Path(module.__file__), digest)
 
@@ -164,7 +164,6 @@ def _issue(model, bags, ms, spectra, host, remaining):
 def _indices(full, subset, axis):
     def keys(info):
         if axis == "abs":
-            # FP32 mass is the native bin center, unique within a scan.
             return list(zip(info["abs_scan_idx"], info["abs_mz"], strict=True))
         return list(zip(info["obs_scan_idx"], info["obs_local_pk"], strict=True))
 
@@ -188,7 +187,7 @@ def _slice(kwargs, inputs, absent, obs_columns, abs_columns, cfg, pc):
     static = static_batch.judge_inputs(
         inputs, [absent], kwargs["cand_valid"].shape[1], len(index), cfg, pc, dev
     )
-    static.pop("extra_phys", None)  # Already included in the unchanged candidate vector.
+    static.pop("extra_phys", None)
     args = {**kwargs, **static}
     for key in EDGES:
         if kwargs[key] is not None:
@@ -210,7 +209,6 @@ def _heads(pf, out, kw):
 
 
 def _verify(model, bags, ms, spectra, kwargs, cfg):
-    # Independent descriptor preparation, host pack, selection and physical pass.
     pc = replace(model.pairformer.cfg, max_obs_peaks=cfg.max_obs_peaks, max_absent_peaks=cfg.max_absent_peaks)
     with patch.object(model, "joint_cfg", cfg), patch.object(model.pairformer, "cfg", pc):
         native, ref = _native(model, bags, ms, spectra)

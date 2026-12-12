@@ -39,8 +39,6 @@ def test_point65_inclusive_fold_and_full_word():
 
 
 def test_blocked_contact_propagates_through_active_chain():
-    # 0 blocked, 1 FIT. 2 has a contact with 0 at exactly .65.
-    # 3 reaches 0 via 2. 4 shares a family with 1. 5 is independent.
     x = bits([range(20), range(100, 120), range(13), range(10), range(100, 115), range(200, 220)])
     state, fit, _ = guard.close(np.arange(6), np.array([True] + [False] * 5), np.arange(1, 7), x, 2)
     assert (state < 0).tolist() == [True, False, True, True, False, False]

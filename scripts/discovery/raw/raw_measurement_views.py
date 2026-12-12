@@ -12,7 +12,6 @@ from casmi.data import corpus
 from scripts.discovery import prospective_streaming as stream
 from scripts.discovery.prospective_frame import require
 
-# Per-scan audit columns. Intensity is in original base-normalized units.
 POS, HIGH, FAR, TAIL, TOTAL, HIGH_I, FAR_I, TAIL_I, LEAD, EDIT, IGNORED = range(11)
 
 
@@ -77,8 +76,6 @@ def _audit(rows, mass, old_off, old_mz, old_power, off, mz, power, clean_off, cl
         summary[POS] = stop - width
         summary[TAIL] = removed
         if removed:
-            # Sorting for identification is unnecessary. A single partition
-            # yields the exact total even across tied tail intensities.
             values = np.partition(y[width : width + eligible], removed - 1)
             for p in range(removed):
                 summary[TAIL_I] += values[p]
@@ -120,7 +117,6 @@ def collect(batch, axis, directory):
             take = np.flatnonzero(active >= 0)
             if not len(take):
                 continue
-            # Select explicit physical ordinals before extracting any values.
             rows = active[take]
             positive = stream.read(piece.take(take))
             stats, source, mass, power = audit(batch, rows, positive)

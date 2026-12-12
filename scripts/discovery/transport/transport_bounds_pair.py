@@ -29,8 +29,6 @@ def analyze(data, control, trial):
         and np.array_equal(masked, ~masks["v13_C1C2"]),
         "different development roster or family exclusion",
     )
-    # The first measured response lies in [0,1]. Each subsequent one is a
-    # paired trial-minus-control change, hence in [-1,1] on unknown support.
     responses = {"masked": masked, "control_rr": scores["control"][selected]}
     for field, suffix in screen.ROW_NAMES.items():
         a, b = (scores[k + suffix][selected] for k in ("trial", "control"))

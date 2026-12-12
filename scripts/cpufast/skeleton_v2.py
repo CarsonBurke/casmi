@@ -52,7 +52,7 @@ from casmi.structure.skeleton import SKELETON
 
 def drawn_metal_bonds(cols: dict, rows: int, step: int = 1 << 26) -> dict:
     """Rows (< `rows`) of the drawn graph store with a metal atom, and bonds touching one."""
-    metal_index = np.flatnonzero(METAL[ATOMIC_NUMBER])  # element indices of metals
+    metal_index = np.flatnonzero(METAL[ATOMIC_NUMBER])
     atom_off, bond_off = np.asarray(cols["atom_off"][:rows + 1]), np.asarray(cols["bond_off"][:rows + 1])
     hits = []
     for lo in range(0, int(atom_off[-1]), step):
@@ -89,7 +89,7 @@ def redigest(old: DigestStore, rows: np.ndarray, smiles: list[str]) -> dict:
     assert ((route[rows] & NO_GRAPH) != 0).all() and not (route[rows] & DUPLICATE).any()
     to = {}
     for r, s in zip(rows.tolist(), smiles, strict=True):
-        skeleton, identity = rdkit_digests(s)  # nothing known refused: the kernel did not read an undrawn graph
+        skeleton, identity = rdkit_digests(s)
         assert identity == int(old.identity[r]), (r, s, identity)
         assert to.setdefault(int(stored[r]), skeleton) == skeleton, (r, s)
     olds = np.fromiter(to, np.uint64, len(to))

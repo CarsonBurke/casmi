@@ -31,8 +31,6 @@ def reward(distance: Tensor, r: int) -> Tensor:
         return (angle + u / (1 + u.square())) / integral(r)
     if r != 4:
         raise ValueError("only r=2 and r=4 have implemented antiderivatives")
-    # For t=exp(distance), integral = t^3/(1+t^4) + int_0^t v^2/(1+v^4) dv.
-    # Express all terms in u=min(t,1/t) to keep both tails finite.
     v = u.square()
     a = math.sqrt(2.0) * u
     angle = torch.atan2(a, torch.where(positive, v - 1, 1 - v))
@@ -45,16 +43,12 @@ def _bisect(ORDERED, T, N: tl.constexpr, BLOCK: tl.constexpr, R: tl.constexpr, E
     row = tl.program_id(0)
     slot = tl.program_id(1)
     j = tl.arange(0, BLOCK)
-    # Last place and undersubscribed menus always award full credit.
     z = tl.load(ORDERED + N * row + j, j < N, -float("inf"))
     a = tl.load(ORDERED + N * row + slot)
     b = tl.load(ORDERED + N * row + slot + 1, slot + 1 < N, -float("inf"))
     valid = b > -float("inf")
     mid = tl.where(valid, (a + b) * 0.5, 0.0)
     upper = j <= slot
-    # Sum the top-k exclusion probabilities with the opposite sign to the
-    # trailing inclusion probabilities. Subtracting two totals near k loses
-    # all useful precision when the best candidates are well separated.
     half = EXTENT
     for _ in tl.static_range(20):
         s = tl.where(upper, mid - z, z - mid) * R
@@ -75,8 +69,6 @@ def thresholds(z: Tensor, r: int, cutoff: int) -> Tensor:
         with torch.cuda.device(z.device):
             _bisect[(batch, levels)](ordered, out, n, triton.next_power_of_2(n), r, extent, num_warps=1)
         return out
-    # Work around the same adjacent logit midpoint. Summing positive and
-    # negative leakage avoids cancellation even for probabilities near 1.
     ranks = torch.arange(1, levels + 1, device=z.device)
     top = torch.arange(n, device=z.device)[None, :] < ranks[:, None]
     edges = torch.nn.functional.pad(ordered, (0, 1), value=-torch.inf)
@@ -103,14 +95,12 @@ class _Award(torch.autograd.Function):
         valid = t.isfinite() & reached
         k = torch.arange(1, levels + 1, device=z.device, dtype=z.dtype)
         prize = (1 / k) - (k < levels) / (k + 1)
-        # d = +/- infinity denotes zero or unit credit, with no gradient.
         d = torch.where(reached, current - t, -torch.inf)
         value = (reward(d, r) * prize).sum(1)
         dx = torch.where(valid, d, 0)
         v = -r * dx.abs()
         slope = (r / integral(r)) * (v - dx).exp() / (1 + v.exp()).square()
         scale = slope * valid * prize
-        # dt/dz_j is the share of the total sigmoid derivative due to j.
         distance = z[:, None] - torch.where(valid, t, 0)[:, :, None]
         u = (-r * distance.abs()).exp()
         sensitivity = u / (1 + u).square()

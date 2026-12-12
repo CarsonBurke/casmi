@@ -132,7 +132,6 @@ def score_signed_panel(
     )
     dt = (amp_dtype(device) or torch.bfloat16) if dtype is None else dtype
 
-    # Group rows by bag_id preserving exact original row ordinals
     rows_df = panel.rows.with_row_index("_row_ord")
     bag_meta = panel.bags.select("bag_id", "qid", "spectra", "mass", "truth_key", *(("pool",) if "pool" in panel.bags.columns else ()))
     bag_map = {int(r["bag_id"]): r for r in bag_meta.iter_rows(named=True)}
@@ -185,7 +184,6 @@ def score_signed_panel(
             scans_i = [int(s) for s in meta["spectra"]]
             scan_lists.append(scans_i)
             q_ids.append(scans_i if analog_by_scan else bid)
-            # Strictly leave-self-out on ALL eval panels (including symmetric perm)
             ex_keys.append(str(meta["truth_key"]))
             ord_chunks.append(ords)
 
@@ -293,7 +291,6 @@ def eval_np500_truth_deletion_c3(
         bag_truth.select("bag_id", "truth_key"), on="bag_id", how="left"
     ).with_columns((pl.col("key") == pl.col("truth_key")).alias("is_true"))
 
-    # Anti-join non-truth DB k128 keys from PA novel pool, and ALL DB k128 keys from PP novel pool
     db_nontruth_keys = rows_w_t.filter(~pl.col("is_true")).select("qid", "key").unique()
     gen_pa = gen_raw.join(db_nontruth_keys, on=["qid", "key"], how="anti")
     gen_pp = gen_raw.filter(~pl.col("is_truth")).join(all_db_keys, on=["qid", "key"], how="anti")
@@ -302,7 +299,6 @@ def eval_np500_truth_deletion_c3(
     gen_pp_map = {int(q): g.select("smiles", "key").rows() for (q,), g in gen_pp.partition_by("qid", as_dict=True).items()}
     db_by_bag = {int(b): g for (b,), g in rows_w_t.partition_by("bag_id", as_dict=True).items()}
 
-    # Compute neutral molecular formula once per distinct generated SMILES and warm mol_cache once
     import re
     from rdkit import Chem
     from rdkit.Chem import rdMolDescriptors
@@ -321,7 +317,6 @@ def eval_np500_truth_deletion_c3(
     bags_list = bag_truth.sort("bag_id").to_dicts()
     k_db = min(model.cfg.top_k_db, 48)
 
-    # Pre-score DB candidates with Module 1 retrieval to select non-oracle top-48 DB bags!
     db_ret_by_bag: dict[int, pl.DataFrame] = {}
     for b0 in range(0, len(bags_list), batch_bags):
         sub_b = bags_list[b0 : b0 + batch_bags]
@@ -355,7 +350,6 @@ def eval_np500_truth_deletion_c3(
             if dbg is not None:
                 db_ret_by_bag[bid] = dbg.with_columns(pl.Series("_ret", r_sc[bi, : dbg.height])).sort("_ret", descending=True)
 
-    # Pre-editor p_absent AUROC strictly on C_DB only (PA = C_DB \ {truth} vs PP = C_DB on the 480 DB-present bags)
     pa_db_pabs: list[float] = []
     pp_db_pabs: list[float] = []
     pa_within_ranks: list[float] = []
@@ -392,7 +386,6 @@ def eval_np500_truth_deletion_c3(
                 has_t = bool(dbg is not None and dbg["is_true"].any())
                 db_has_truth_orig.append(has_t)
                 if dbg is not None:
-                    # Non-oracle Module-1 top-48 selection!
                     dbg_sel = dbg.filter(~pl.col("is_true")).head(k_db) if mode == "pa" else dbg.head(k_db)
                     nc = dbg_sel.height
                     m_rows[bi, :nc] = dbg_sel["row"].to_numpy()
@@ -428,13 +421,11 @@ def eval_np500_truth_deletion_c3(
             spec_gpu = move_dataclass(spec_u, device)
             with cuda_autocast(device, dt):
                 ss_gpu = model.encode_spectrum(spec_gpu)
-                # 1) Pre-editor C_DB-only pass for clean p_absent AUROC (no inverted C_Gen labels!)
                 _, _, judge_db, _ = model.score_bag_chunked(
                     move_dataclass(mol_db, device), ss_gpu, move_dataclass(chem_db, device), max_frag_cells=32_768, use_source_prior=False
                 )
             pabs_db = judge_db.p_absent.float().cpu().numpy()
 
-            # 2) Joint {C_DB U C_Gen} comparative verification pass
             max_g = max((len(x) for x in gen_smiles), default=0)
             if max_g > 0:
                 padded_s = [row + [""] * (max_g - len(row)) for row in gen_smiles]
@@ -513,7 +504,6 @@ def run_t4_fp16_benchmark(
     """Measure exact single-model FP16 latency (flash/cudnn SDP disabled), VRAM, and FP16-vs-BF16 parity."""
     inputs = Inputs()
     panel = open_panel("np500-table", inputs)
-    # Take first `n_queries` bags (64 cands each = 6,400 rows, comparable to 48 DB + 16 Gen = 64 unified!)
     keep_bags = panel.bags.head(n_queries)["bag_id"].implode()
     sub_bags = panel.bags.filter(pl.col("bag_id").is_in(keep_bags))
     sub_rows = panel.rows.filter(pl.col("bag_id").is_in(keep_bags))
@@ -536,7 +526,6 @@ def run_t4_fp16_benchmark(
     bag_map = {int(r["bag_id"]): r for r in sub_bags.iter_rows(named=True)}
     grouped = sub_rows.group_by("bag_id", maintain_order=True).agg(pl.col("row"), pl.col("formula"))
 
-    # Pre-collate batches with +1 padded candidate slot AND live analogs so T4 FP16 tests the full production path!
     t_prep = time.monotonic()
     prepared = []
     b_ids = grouped["bag_id"].to_list()
@@ -545,7 +534,7 @@ def run_t4_fp16_benchmark(
     bs = 2
     for b0 in range(0, len(b_ids), bs):
         sl = range(b0, min(b0 + bs, len(b_ids)))
-        k_max = max(len(m_lists[i]) for i in sl) + 1  # +1 guarantees padded cand_valid=False slots in SM75 FP16!
+        k_max = max(len(m_lists[i]) for i in sl) + 1
         mr = np.zeros((len(sl), k_max), dtype=np.int64)
         fi = np.full((len(sl), k_max), -1, dtype=np.int64)
         cv = np.zeros((len(sl), k_max), dtype=bool)
@@ -567,7 +556,6 @@ def run_t4_fp16_benchmark(
         prepared.append((mc, sc, ch))
     prep_s = time.monotonic() - t_prep
 
-    # Reference BF16 outputs on first 4 batches for numerical parity
     bf16_outs = []
     for mc, sc, ch in prepared[:4]:
         with cuda_autocast(device, torch.bfloat16):
@@ -577,7 +565,6 @@ def run_t4_fp16_benchmark(
             )
         bf16_outs.append(j_o.spec_logits.float().cpu())
 
-    # T4 SM75 emulation: FP16 autocast, flash & cuDNN SDP disabled
     prev_flash = torch.backends.cuda.flash_sdp_enabled()
     prev_cudnn = torch.backends.cuda.cudnn_sdp_enabled()
     torch.backends.cuda.enable_flash_sdp(False)
@@ -586,7 +573,6 @@ def run_t4_fp16_benchmark(
         gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
-        # Warm 1 batch
         mc0, sc0, ch0 = prepared[0]
         with cuda_autocast(device, torch.float16):
             ss0 = model.encode_spectrum(move_dataclass(sc0, device))
@@ -620,7 +606,6 @@ def run_t4_fp16_benchmark(
         float((a[mc.cand_valid] - b[mc.cand_valid]).abs().max().item())
         for a, b, (mc, _, _) in zip(bf16_outs, fp16_outs, prepared[:4], strict=True)
     )
-    # 5090 -> T4 conservative 12x GPU scaling factor; 400q = 4x the 100q bench
     est_400q_t4_min = ((gpu_s * 4.0 * 12.0) + (prep_s * 4.0)) / 60.0
     return {
         "n_queries": len(b_ids),
@@ -695,7 +680,6 @@ def main(argv: list[str] | None = None) -> None:
             report["panels"][pname] = stats
             print(f"[eval_replace] {json.dumps(stats)}", flush=True)
 
-        # SwapGuard right-vs-perm median Spearman & hard gates (check BOTH spec_logits AND confidence_score when present!)
         if "np500-table" in scored_cache and "np500-table_perm" in scored_cache:
             def _swapguard_for(col: str) -> dict:
                 rt = scored_cache["np500-table"].select("bag_id", "key", "is_true", pl.col(col).alias("sc_r"))

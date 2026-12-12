@@ -63,7 +63,6 @@ class GraphTable:
     def _ids(self, positions):
         if positions.ndim != 1 or positions.dtype not in (torch.int32, torch.int64):
             raise ValueError("expected flat integer menu positions")
-        # −1 is the only extra padding sentinel. index_select rejects other negatives.
         return torch.where(
             positions == -1, 0, self.index.index_select(0, torch.where(positions == -1, 0, positions))
         )
@@ -80,7 +79,6 @@ class GraphTable:
         start = self.atom_off[ids]
         count = self.atom_off[ids + 1] - start
         torch._assert_async((count <= L).all(), "atom bucket overflow")
-        # Every stored graph is validated to have at most two edges per atom.
         edge_start = self.bond_off[ids]
         edge_count = self.bond_off[ids + 1] - edge_start
         j = torch.arange(2 * L, device=positions.device, dtype=torch.int32)

@@ -22,13 +22,13 @@ from casmi import receipt, usage
 
 if __package__:
     from ..issue import issue_blind as blind
-else:  # run as a file: issue_blind is in another group, beside this one's (`casmi.lab.layout`)
+else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "issue"))
     import issue_blind as blind
 
 ROOT = Path("data/tmp/discovery_free_writer_20261211")
 MANIFEST = "54727b31aa5a339bc1a372526a6482d998121e543257db9f3ddee8568bfeb51f"
-ISSUER = "fc480f39d36dd9aa88b1ccf998a1a9970b68ce3b994463fed7f09d8c2abcd978"
+ISSUER = "f2d0afd15d04ca08a8ed72f13a8188f13a9d61e268024cbec6de0a4469c7385d"
 ARMS = ("native", "free")
 DRAWS = (160, 64, 32)
 BATCH = WIDTH = 32
@@ -54,8 +54,6 @@ def prompts(evaluator, model, source, spectra, mass, formula, roster, ctx):
     routes = evaluator._prompt_routes(roster, menus, fallback).with_columns(
         planned_draws=pl.col("planned_draws") // pl.lit(2, pl.UInt16)
     )
-    # The legacy picker repeats the last choice when a menu has fewer than
-    # three distinct formulas. Empty menus would silently drop queries there.
     n = len(roster)
     blind.check(
         np.array_equal(routes["qid"].to_numpy(), np.tile(np.arange(n), len(DRAWS)))
@@ -80,7 +78,6 @@ class PairedWorkspace:
     the original graph, memory projections, padding and per-step sampler.
     """
 
-    # Frozen decoder cache key: no prior, context, grouped cross, no grammar, T=1.
     key = ("gws", BATCH, WIDTH, False, True, True, False, 1.0)
 
     def __init__(self, model, vocab):
@@ -88,7 +85,7 @@ class PairedWorkspace:
 
         self.model = model
         self.vocab = vocab
-        self.rng = torch.Generator(device="cpu")  # decode_panel sets the slab seed here
+        self.rng = torch.Generator(device="cpu")
         self.inner = None
         self.rounds = 0
 
@@ -146,7 +143,6 @@ def decode(model, vocab, source, spectra, arms, routes, stage):
     from scripts.aligned.stage1_guided_decode import decode_panel
 
     workspace = PairedWorkspace(model, vocab)
-    # A different upstream cache key must fail before a second graph is created.
     cache = MappingProxyType({workspace.key: workspace})
     stats = {arm: [] for arm in ARMS}
     n = len(spectra)
@@ -255,8 +251,6 @@ def execute(manifest_sha256, preflight):
         if preflight:
             print("paired preflight ok", inputs, scope.report(), usage.process(), flush=True)
             return
-        # prepare uses the historical 3-query cap for loading. The decoder now
-        # shares one 32 x 32 self KV and one set of grouped conditional caches.
         total = torch.cuda.get_device_properties(0).total_memory
         torch.cuda.set_per_process_memory_fraction(min(1.0, ALLOCATOR_GIB * 2**30 / total))
         with tempfile.TemporaryDirectory(dir=ROOT.parent, prefix=ROOT.name) as temp, torch.inference_mode():

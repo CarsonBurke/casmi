@@ -79,8 +79,6 @@ def test_projection_matches_directional_gradient():
     net = cleavage.Reader(True).requires_grad_(False)
     with torch.no_grad():
         trial, _ = audit.interventions(net, inputs, x)
-        # Entire derivative from a small perturbation of only the first
-        # candidate's signed root coordinates in the exchange direction.
         direction = torch.zeros_like(s)
         direction[:2, :, :15] = s[:2, :, :15].flip(1) - s[:2, :, :15]
         eps = 1e-3

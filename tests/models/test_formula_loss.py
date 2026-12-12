@@ -47,8 +47,6 @@ def test_loss_emission_uses_candidate_parent_and_preserves_one_child_score():
 
 
 def test_loss_emission_rejects_incompatible_valence_and_mass_predictions():
-    # C4H12O is on the radical-compatible valence bound. Subtracting
-    # CO yields C3H12, which falls below the bound despite positive counts.
     invalid_child = _scores("C4H12O", loss="CO")
     mismatched_child = _scores("C4H8O", parent_error=.004)
     assert 0. < invalid_child[1] < 2.

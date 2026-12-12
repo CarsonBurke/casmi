@@ -36,8 +36,8 @@ TARGETS = (0.650, 0.700)
 SHARES = (0.15, 0.25, 0.30, 0.39)
 PUBLIC = transfer.FAMILIES["writer"]["v13_shipped"]
 V7 = transfer.FAMILIES["writer"]["v7-fix"]
-MASK_CREDIT = 0.074  # Generated-only public mask 59109045 on v7-fix.
-ROUNDING = 0.001  # Two three-decimal public endpoints.
+MASK_CREDIT = 0.074
+ROUNDING = 0.001
 BASES = ("v8", "v31_f010")
 CHANNELS = {
     "C1": [0],
@@ -113,7 +113,6 @@ def history_pairs(history, paired):
             continue
         raw = by_pair[a, b]
         change = history.public[j] - history.public[i]
-        # The source reports left minus right. All rows here use right minus left.
         measures = {}
         for k in (*CELLS, "v13_C2", "exact"):
             d, low, high = raw["cells"][k]
@@ -190,7 +189,6 @@ class Compatible:
             "invalid paired shifts or composition",
         )
         a, b = np.vstack((x, -x)), np.r_[y, -y]
-        # Minimize the uniform discrepancy t across both directions of every pair.
         t = _minimum(np.r_[np.zeros(len(w)), 1], np.c_[a, -np.ones(len(b))], b, [*w, None])
         return cls(a, b, w, t + ROUNDING)
 

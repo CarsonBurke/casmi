@@ -21,7 +21,6 @@ def _molecule(kind=2):
 
 
 def _all(table, inv):
-    # Example for every possible product, with one scan-specific m/z error.
     labels = dict()
     mass = chem.ELEMENT_MASSES
     for i, row in enumerate(table):

@@ -17,7 +17,6 @@ def masks(hit, site):
     uniform = hit.float() / hit.sum(-1, keepdim=True)
     conditional = site.masked_fill(~hit, -torch.inf)
     either = site.new_zeros(hit.shape).masked_fill(~hit, -torch.inf)
-    # Uniform-positive CE is handled separately on the first row.
     odds = torch.stack((either, conditional, conditional, conditional, conditional))
     return uniform, odds
 

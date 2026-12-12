@@ -46,7 +46,6 @@ from casmi.physics.precursor_iso_ppm import (
     log_p_ppm,
 )
 
-# Canonical 10-element order matching ELEM11[:10].
 ELEM10_NAMES: tuple[str, ...] = ELEM11_NAMES[:10]
 ELEM10_INDEX: dict[str, int] = {e: i for i, e in enumerate(ELEM10_NAMES)}
 ELEM10_MASSES: np.ndarray = np.array([MONOISOTOPIC[e] for e in ELEM10_NAMES], dtype=np.float64)
@@ -57,15 +56,13 @@ ELEM16_MASSES: np.ndarray = np.array([MONOISOTOPIC[e] for e in ELEM16_NAMES], dt
 
 _HET8_NAMES: tuple[str, ...] = ELEM10_NAMES[2:]
 _HET8_MASSES: np.ndarray = ELEM10_MASSES[2:].copy()
-_M_C: float = MONOISOTOPIC["C"]  # 12.0 exact
-_M_H: float = MONOISOTOPIC["H"]  # 1.00782503223
-_DELTA_H: float = _M_H - 1.0  # 0.00782503223
+_M_C: float = MONOISOTOPIC["C"]
+_M_H: float = MONOISOTOPIC["H"]
+_DELTA_H: float = _M_H - 1.0
 
-# Exact bit-packing strides for fast O(1) neutral-loss table lookup (valid when counts <= 15).
 _LOSS_PACK_MAX: int = 15
 _LOSS_PACK_SHIFTS: np.ndarray = np.arange(10, dtype=np.int64) * 4
 
-# Default common neutral-loss bonus table (nats).
 DEFAULT_COMMON_LOSS_BONUSES: dict[str, float] = {
     "H2O": 2.2,
     "CO": 2.0,
@@ -74,11 +71,11 @@ DEFAULT_COMMON_LOSS_BONUSES: dict[str, float] = {
     "CH3": 1.4,
     "CH2O": 1.5,
     "C2H2O": 1.6,
-    "CH2O2": 1.7,      # HCOOH (formic acid)
+    "CH2O2": 1.7,
     "SO3": 2.0,
-    "C6H10O5": 2.8,    # hexose (anhydroglucose)
-    "C5H8O4": 2.5,     # pentose
-    "C6H10O4": 2.6,    # deoxyhexose (rhamnose)
+    "C6H10O5": 2.8,
+    "C5H8O4": 2.5,
+    "C6H10O4": 2.6,
 }
 
 
@@ -127,7 +124,6 @@ def _compile_common_loss_table(
 class SiriusDPConfig:
     """Physical and algorithmic parameters for the SIRIUS-style Soft-Tree DAG DP."""
 
-    # Peak filtering & subformula decomposition
     max_peaks: int = 40
     min_peak_mz: float = 30.0
     frag_ppm_tol: float = 10.0
@@ -136,7 +132,6 @@ class SiriusDPConfig:
     max_het_vectors: int = 20_000
     min_rdbe: float = -0.5
 
-    # Node score terms
     sigma_ppm: float = 3.0
     min_sigma_da: float = 0.0005
     pareto_x_min: float = 0.005
@@ -145,7 +140,6 @@ class SiriusDPConfig:
     frag_mass_scale: float = 100.0
     node_offset: float = 0.0
 
-    # Edge score terms
     loss_lognorm_mu: float = math.log(60.0)
     loss_lognorm_sigma: float = 1.0
     loss_size_weight: float = 0.50
@@ -154,7 +148,6 @@ class SiriusDPConfig:
     ce_scale: float = 10.0
     common_loss_bonuses: Mapping[str, float] | None = None
 
-    # Null-shift bias correction (Da)
     null_shifts: tuple[float, ...] = (1.37, -1.37)
 
 
@@ -179,27 +172,26 @@ class FormulaPosteriorConfig:
 class SubformulaDecomposition:
     """Result of single-pass subformula decomposition across a peak list."""
 
-    # All arrays are sorted by descending exact fragment neutral mass.
-    peak_idx: np.ndarray        # (N,) int32 index into the filtered peak list
-    elem10: np.ndarray          # (N, 10) int16 subformula element counts
-    exact_mass: np.ndarray      # (N,) float64 exact neutral mass of subformula
-    mass_err_da: np.ndarray     # (N,) float64 |peak_neutral_mass - exact_mass|
-    rdbe: np.ndarray            # (N,) float64 ring & double-bond equivalents
-    sub_in_cand: np.ndarray     # (N, K) bool subset inclusion mask (sub <= F_ion[k])
+    peak_idx: np.ndarray
+    elem10: np.ndarray
+    exact_mass: np.ndarray
+    mass_err_da: np.ndarray
+    rdbe: np.ndarray
+    sub_in_cand: np.ndarray
 
 
 @dataclass(frozen=True)
 class FormulaBudgetAllocation:
     """Minimal posterior-mass formula set and per-formula candidate budgets."""
 
-    selected_indices: np.ndarray       # (M,) int64 candidate indices in descending posterior order
-    selected_formulas: tuple[str, ...] # (M,) selected formula strings
-    selected_posteriors: np.ndarray    # (M,) float64 posterior probabilities
-    selected_budgets: np.ndarray       # (M,) int64 allocated candidate budgets
-    cumulative_mass: float             # sum(selected_posteriors)
-    all_log_posteriors: np.ndarray     # (K,) float64 log P(F | Bag) in original candidate order
-    all_posteriors: np.ndarray         # (K,) float64 P(F | Bag) in original candidate order
-    all_logits: np.ndarray             # (K,) float64 unnormalized log-scores in original order
+    selected_indices: np.ndarray
+    selected_formulas: tuple[str, ...]
+    selected_posteriors: np.ndarray
+    selected_budgets: np.ndarray
+    cumulative_mass: float
+    all_log_posteriors: np.ndarray
+    all_posteriors: np.ndarray
+    all_logits: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -207,11 +199,11 @@ class FormulaDPResult:
     """End-to-end formula scoring and budget allocation result for a query bag."""
 
     formulas: tuple[str, ...]
-    s_frag_raw: np.ndarray       # (K,) float64 raw soft-tree DP fragmentation score
-    s_frag_null: np.ndarray      # (K,) float64 mean decoy-shifted DP score
-    s_frag_corr: np.ndarray      # (K,) float64 null-corrected fragmentation score
-    log_p_ppm: np.ndarray        # (K,) float64 precursor mass accuracy log-likelihood
-    log_p_iso: np.ndarray        # (K,) float64 precursor isotope log-likelihood
+    s_frag_raw: np.ndarray
+    s_frag_null: np.ndarray
+    s_frag_corr: np.ndarray
+    log_p_ppm: np.ndarray
+    log_p_iso: np.ndarray
     allocation: FormulaBudgetAllocation
     n_peaks_used: int
     n_subformulas_real: int
@@ -263,7 +255,6 @@ def _pareto_maximal_rows(arr: np.ndarray) -> np.ndarray:
     uniq = np.unique(arr, axis=0)
     if uniq.shape[0] <= 1:
         return uniq
-    # Sort descending by L1 sum so potential dominators always appear earlier.
     order = np.argsort(-uniq.sum(axis=1), kind="mergesort")
     uniq = uniq[order]
     kept: list[np.ndarray] = []
@@ -291,8 +282,6 @@ def _enumerate_dominated_heteroatoms(
         return np.zeros((1, 8), dtype=np.int16)
 
     het_maxima = _pareto_maximal_rows(ion_elem10[:, 2:10])
-    # Collect unique heteroatom vectors using a set of tuples (fast for <= 20k vectors).
-    # For each Pareto-maximal bound, expand element-by-element with mass pruning.
     all_chunks: list[np.ndarray] = []
     total_seen = 0
     for bound in het_maxima:
@@ -303,7 +292,6 @@ def _enumerate_dominated_heteroatoms(
             if ub <= 0:
                 continue
             mj = float(_HET8_MASSES[j])
-            # Max count that can still fit under max_mass
             max_c = min(ub, int(math.floor((max_mass + 1e-9) / mj)))
             if max_c <= 0:
                 continue
@@ -319,7 +307,6 @@ def _enumerate_dominated_heteroatoms(
             cur = nxt
             cur_mass = new_masses[keep_i, keep_c]
             if cur.shape[0] > max_het_vectors:
-                # Guardrail: keep lightest vectors if a pathological bound explodes.
                 sel = np.argpartition(cur_mass, max_het_vectors)[:max_het_vectors]
                 cur = cur[sel]
                 cur_mass = cur_mass[sel]
@@ -382,7 +369,6 @@ def decompose_peaks_single_pass(
         het_vecs = het_vectors
     het_masses = het_vecs.astype(np.float64) @ _HET8_MASSES
 
-    # Filter heteroatom vectors that exceed max_target_mass (when reused across shifted lists)
     if het_vecs.shape[0] > 0:
         h_keep = het_masses <= max_target_mass + 1e-9
         if not np.all(h_keep):
@@ -402,17 +388,12 @@ def decompose_peaks_single_pass(
     u_c = int(np.max(ions[:, 0]))
     u_h = int(np.max(ions[:, 1]))
 
-    # Closed-form (C, H) solver using m_C = 12.0 (exact) and m_H = 1.0 + _DELTA_H:
-    #   12*C + H + _DELTA_H * H = K_int + _DELTA_H * H = rem ± tol_da
-    # where K_int = 12*C + H is an integer in [ceil(rem - _DELTA_H*u_h - tol_da), floor(rem + tol_da)].
-    rem = masses[:, None] - het_masses[None, :]  # (P, M_het)
+    rem = masses[:, None] - het_masses[None, :]
     tol_2d = tol_da[:, None]
 
-    # Upper bound on number of integer K_int offsets (typically 2 for u_h <= 127).
     max_dk = int(math.floor(_DELTA_H * u_h + 2.0 * float(np.max(tol_da)))) + 1
     k_hi_all = np.floor(rem + tol_2d).astype(np.int32)
 
-    # Pre-check feasibility: rem >= -tol_da and rem <= 12*u_c + _M_H*u_h + tol_da
     max_ch_mass = _M_C * u_c + _M_H * u_h
     feasible = (rem >= -tol_2d) & (rem <= max_ch_mass + tol_2d)
 
@@ -421,9 +402,7 @@ def decompose_peaks_single_pass(
 
     for dk in range(max_dk + 1):
         k_val = k_hi_all - dk
-        # Only consider non-negative integer nominal masses K = 12*C + H
         diff = rem - k_val
-        # Solve _DELTA_H * H in [diff - tol_2d, diff + tol_2d]
         h_lo = np.ceil((diff - tol_2d) / _DELTA_H).astype(np.int32)
         h_hi = np.floor((diff + tol_2d) / _DELTA_H).astype(np.int32)
         h_lo = np.maximum(h_lo, 0)
@@ -479,7 +458,6 @@ def decompose_peaks_single_pass(
     peak_idx = np.concatenate(out_p, axis=0)
     elem10 = np.concatenate(out_e, axis=0)
 
-    # Filter non-empty, Senior/RDBE validity, and exact float64 mass tolerance.
     non_empty = np.sum(elem10, axis=1) > 0
     rdbe = compute_rdbe(elem10)
     exact_mass = elem10.astype(np.float64) @ ELEM10_MASSES
@@ -502,8 +480,6 @@ def decompose_peaks_single_pass(
     mass_err_da = mass_err_da[valid]
     rdbe = rdbe[valid]
 
-    # Vectorized subset inclusion test across ALL K candidate formulas at once!
-    # sub_in_cand[n, k] = all(elem10[n, :] <= ions[k, :])
     sub_in_cand = np.all(elem10[:, None, :] <= ions[None, :, :], axis=2)
     any_cand = np.any(sub_in_cand, axis=1)
     if not np.any(any_cand):
@@ -523,9 +499,7 @@ def decompose_peaks_single_pass(
     rdbe = rdbe[any_cand]
     sub_in_cand = sub_in_cand[any_cand]
 
-    # Cap subformulas per peak (keeping smallest mass error) to bound worst-case DP cost.
     if max_subformulas_per_peak > 0 and peak_idx.size > max_subformulas_per_peak:
-        # Sort by (peak_idx, mass_err_da) to cheaply slice per peak if any peak exceeds cap.
         counts_per_peak = np.bincount(peak_idx, minlength=P)
         if np.any(counts_per_peak > max_subformulas_per_peak):
             keep_indices: list[np.ndarray] = []
@@ -545,7 +519,6 @@ def decompose_peaks_single_pass(
             rdbe = rdbe[sel]
             sub_in_cand = sub_in_cand[sel]
 
-    # Sort all nodes in descending exact_mass order (guaranteed DAG for g ⊃ f!).
     order = np.argsort(-exact_mass, kind="mergesort")
     return SubformulaDecomposition(
         peak_idx=peak_idx[order],
@@ -588,16 +561,12 @@ def _compute_edge_scores(
     table_vals: np.ndarray,
 ) -> np.ndarray:
     """Compute edge_score(g -> f) vectorized over a batch of edges."""
-    # Log-normal neutral-loss size term
     log_m = np.log(np.maximum(loss_masses, 1.0))
     z_loss = (log_m - cfg.loss_lognorm_mu) / max(cfg.loss_lognorm_sigma, 1e-6)
     s_loss_size = -0.5 * cfg.loss_size_weight * (z_loss * z_loss)
 
-    # Common neutral-loss bonus
     s_common = _lookup_common_loss_bonus(loss_vecs, table_keys, table_vals)
 
-    # CE-monotonicity penalty: penalize child appearing at strictly lower CE than parent.
-    # parent_ce == 0.0 (virtual precursor root) or non-finite CEs incur no penalty.
     valid_ce = (
         np.isfinite(parent_ce)
         & np.isfinite(child_ce)
@@ -658,38 +627,30 @@ def score_soft_tree_dp(
         c.common_loss_bonuses if c.common_loss_bonuses is not None else DEFAULT_COMMON_LOSS_BONUSES
     )
 
-    # 1. Node scores (shared across all K candidates!)
     p_idx = decomp.peak_idx
     p_mz = peak_mzs[p_idx]
     p_rel = peak_rel_intens[p_idx]
     p_ce = peak_ces[p_idx]
 
-    # Gaussian / erfc mass error: log(erfc(|err| / (sqrt(2)*sigma))) = log(2 * Phi(-z))
     sigma_da = np.maximum(p_mz * (c.sigma_ppm * 1e-6), c.min_sigma_da)
     z_err = decomp.mass_err_da / sigma_da
     s_mass = log_ndtr(-z_err) + math.log(2.0)
 
-    # Pareto noise log-odds per peak (peaks <= x_min score 0)
     s_inten = np.where(
         p_rel > c.pareto_x_min,
         c.pareto_alpha * np.log(np.maximum(p_rel, c.pareto_x_min) / c.pareto_x_min),
         0.0,
     )
 
-    # Fragment mass / size term
     s_size = c.frag_mass_weight * np.log1p(np.maximum(decomp.exact_mass, 0.0) / c.frag_mass_scale)
     node_score = s_mass + s_inten + s_size + c.node_offset
 
-    # 2. Precompute strict fragment-to-fragment DAG edges (j -> i with j < i and f_j ⊃ f_i)
-    # Since decomp is sorted by descending exact_mass, any strict superset has j < i.
-    elem = decomp.elem10  # (N, 10)
-    masses = decomp.exact_mass  # (N,)
-    ion_masses = ion_elem10.astype(np.float64) @ ELEM10_MASSES  # (K,)
-    active = decomp.sub_in_cand  # (N, K)
+    elem = decomp.elem10
+    masses = decomp.exact_mass
+    ion_masses = ion_elem10.astype(np.float64) @ ELEM10_MASSES
+    active = decomp.sub_in_cand
 
-    # Pairwise strict subset test: parent j > child i in mass and elem[i] <= elem[j]
-    # Because N is small (typically 10..250), vectorized upper-triangle check takes <0.2 ms.
-    mass_gt = masses[:, None] > (masses[None, :] + 1e-6)  # (N, N), strictly upper triangular
+    mass_gt = masses[:, None] > (masses[None, :] + 1e-6)
     pj_all, pi_all = np.nonzero(mass_gt)
     if pj_all.size > 0:
         is_super = np.all(elem[pi_all] <= elem[pj_all], axis=1)
@@ -699,7 +660,6 @@ def score_soft_tree_dp(
         pj = np.empty(0, dtype=np.intp)
         pi = np.empty(0, dtype=np.intp)
 
-    # Group incoming parent indices & precomputed edge scores by child node i
     parents_by_child: list[np.ndarray] = [np.empty(0, dtype=np.intp) for _ in range(N)]
     edge_scores_by_child: list[np.ndarray] = [np.empty(0, dtype=np.float64) for _ in range(N)]
     if pi.size > 0:
@@ -708,7 +668,6 @@ def score_soft_tree_dp(
         e_scores = _compute_edge_scores(
             loss_vecs, loss_masses, p_ce[pj], p_ce[pi], c, table_keys, table_vals
         )
-        # Group by child index pi
         order_i = np.argsort(pi, kind="mergesort")
         pi_s = pi[order_i]
         pj_s = pj[order_i]
@@ -718,26 +677,21 @@ def score_soft_tree_dp(
             parents_by_child[int(u_i)] = pj_s[st : st + cnt]
             edge_scores_by_child[int(u_i)] = es_s[st : st + cnt]
 
-    # 3. Precompute per-(node, candidate) log multiplicity of subformulas sharing the same peak.
-    # Under Bayesian probability conservation, a candidate F with M_p(F) valid subformulas
-    # explaining peak p assigns prior 1 / M_p(F) to each subformula (-log M_p(F)), preventing
-    # element-rich formulas from inflating logsumexp via redundant subformula multiplicity.
     uniq_peaks = np.unique(p_idx)
     nodes_by_peak: list[np.ndarray] = [np.flatnonzero(p_idx == p) for p in uniq_peaks]
     log_peak_mult = np.zeros((N, K), dtype=np.float64)
     for nodes_p in nodes_by_peak:
         if nodes_p.size > 1:
-            cnt_p = np.sum(active[nodes_p], axis=0, dtype=np.float64)  # (K,)
+            cnt_p = np.sum(active[nodes_p], axis=0, dtype=np.float64)
             log_m = np.log(np.maximum(cnt_p, 1.0))
             log_peak_mult[nodes_p, :] = log_m[None, :]
 
-    # 4. Precompute ALL active root-to-fragment edges in ONE vectorized call!
     act_i, act_k = np.nonzero(active)
     root_edge_mat = np.full((N, K), -np.inf, dtype=np.float64)
     is_exact_root_mat = np.zeros((N, K), dtype=np.bool_)
     if act_i.size > 0:
-        loss_from_root = ion_elem10[act_k] - elem[act_i]  # (E_root, 10), all >= 0
-        loss_mass_root = ion_masses[act_k] - masses[act_i]  # (E_root,)
+        loss_from_root = ion_elem10[act_k] - elem[act_i]
+        loss_mass_root = ion_masses[act_k] - masses[act_i]
         exact_root = loss_mass_root <= 1e-6
         is_exact_root_mat[act_i, act_k] = exact_root
 
@@ -756,9 +710,6 @@ def score_soft_tree_dp(
             )
         root_edge_mat[act_i, act_k] = re_vals
 
-    # 5. Single forward pass i = 0..N-1 vectorized across ALL K candidates!
-    # Cache ls_V[i, k] = log_sigmoid(V[i, k]) - log_peak_mult[i, k] once per node i
-    # so children never recompute log_sigmoid or subtract log_peak_mult repeatedly.
     V = np.full((N, K), -np.inf, dtype=np.float64)
     ls_V = np.full((N, K), -np.inf, dtype=np.float64)
 
@@ -770,7 +721,6 @@ def score_soft_tree_dp(
         root_edge = root_edge_mat[i, cand_idx]
         p_list = parents_by_child[i]
         if p_list.size > 0:
-            # Parents j < i with f_j ⊃ f_i; inactive parents have ls_V[j, k] = -inf.
             parent_terms = edge_scores_by_child[i][:, None] + ls_V[p_list][:, cand_idx]
             all_terms = np.empty((p_list.size + 1, cand_idx.size), dtype=np.float64)
             all_terms[0] = root_edge
@@ -786,15 +736,12 @@ def score_soft_tree_dp(
         V[i, cand_idx] = vi
         ls_V[i, cand_idx] = _log_sigmoid(vi) - log_peak_mult[i, cand_idx]
 
-    # 6. Peak-level aggregation:
-    # S_frag(F) = sum_{peaks p} softplus(logsumexp_{f explaining p} [V(f) - log M_p(F)])
     s_frag = np.zeros(K, dtype=np.float64)
     for nodes_p in nodes_by_peak:
         if nodes_p.size == 1:
             peak_v = V[nodes_p[0]]
         else:
             peak_v = _logsumexp_axis0(V[nodes_p] - log_peak_mult[nodes_p])
-        # softplus(x) = log(1 + exp(x)) = logaddexp(0, x); maps -inf -> 0.0
         s_frag += np.logaddexp(0.0, peak_v)
 
     return s_frag
@@ -929,7 +876,6 @@ def allocate_formula_budget(
     sel_post = post[sel_idx]
     cum_mass = float(np.sum(sel_post))
 
-    # Proportional integer budget allocation with min_per_formula floor & optional n_iso cap.
     budgets = _apportion_budgets(
         sel_post,
         n_iso_arr[sel_idx] if c.cap_by_n_iso and n_iso is not None else None,
@@ -971,7 +917,6 @@ def _apportion_budgets(
     if target <= 0:
         return np.zeros(m, dtype=np.int64)
 
-    # Start with min_per_formula (respecting caps) if budget allows
     budgets = np.minimum(eff_caps, min_per_formula)
     if int(np.sum(budgets)) > target:
         budgets = np.zeros(m, dtype=np.int64)
@@ -981,7 +926,6 @@ def _apportion_budgets(
     rem = target - int(np.sum(budgets))
     w = np.maximum(weights.astype(np.float64, copy=False), 0.0)
 
-    # Iterative water-filling to handle capped formulas cleanly
     while rem > 0:
         free = budgets < eff_caps
         if not np.any(free):
@@ -1000,11 +944,9 @@ def _apportion_budgets(
         if np.any(clipped > 0):
             budgets[free] += clipped
             rem -= int(np.sum(clipped))
-            # If any formula hit its cap, loop again so excess redistributes proportionally
             if np.any(floor_add > room):
                 continue
 
-        # Distribute leftover remainder (< #free) by largest fractional remainder
         free = budgets < eff_caps
         if rem <= 0 or not np.any(free):
             break
@@ -1013,7 +955,6 @@ def _apportion_budgets(
         w_s = float(np.sum(w_f))
         frac = (w_f / w_s) * float(rem) if w_s > 0.0 else np.ones(free_idx.size)
         frac = frac - np.floor(frac)
-        # Tie-break by higher weight (earlier index)
         pick = np.argsort(-frac, kind="mergesort")[:rem]
         budgets[free_idx[pick]] += 1
         rem -= pick.size
@@ -1080,7 +1021,6 @@ def score_candidate_formulas(
             n_subformulas_null=0,
         )
 
-    # 1. Parse candidate formulas into ELEM10/ELEM11 + exact neutral masses (supporting all 16 elements)
     e11: np.ndarray | None = None
     if cand_elem16 is not None:
         e16 = np.asarray(cand_elem16, dtype=np.int16)
@@ -1112,7 +1052,6 @@ def score_candidate_formulas(
     ion_elem10, charge, extra_carrier_mass, parsed_adduct = _adduct_ion_transform(e10, adduct)
     abs_charge = abs(charge)
 
-    # 2. Precursor ppm and isotope log-likelihoods
     if parsed_adduct is not None:
         pmz_cand = (
             parsed_adduct.n_mol * neutral_masses
@@ -1139,7 +1078,6 @@ def score_candidate_formulas(
     else:
         lp_iso = np.zeros(K, dtype=np.float64)
 
-    # 3. Filter top MS2 peaks & precompute shared dominated heteroatom vectors ONCE
     mzs, rel_intens, ces = _filter_top_peaks(peak_mzs, peak_intens, peak_ces, precursor_mz, d_cfg)
     n_peaks = int(mzs.size)
 
@@ -1171,7 +1109,6 @@ def score_candidate_formulas(
         max_het_vectors=d_cfg.max_het_vectors,
     )
 
-    # 4. Real-spectrum single-pass decomposition + Soft-Tree DAG DP
     decomp_real = decompose_peaks_single_pass(
         real_neutral,
         ion_elem10,
@@ -1183,7 +1120,6 @@ def score_candidate_formulas(
     )
     s_frag_raw = score_soft_tree_dp(mzs, rel_intens, ces, ion_elem10, decomp_real, cfg=d_cfg)
 
-    # 5. Null-shift decoy correction (e.g. +1.37 Da / -1.37 Da)
     n_sub_null = 0
     if d_cfg.null_shifts:
         s_null_acc = np.zeros(K, dtype=np.float64)
@@ -1215,7 +1151,6 @@ def score_candidate_formulas(
 
     s_frag_corr = s_frag_raw - s_frag_null
 
-    # 6. Posterior & budget allocation
     alloc = allocate_formula_budget(
         f_tuple,
         s_frag_corr,

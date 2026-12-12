@@ -37,8 +37,6 @@ def coordinates(carbon):
 
 
 def fixture():
-    # C6. K1 sizes 1,2,1. Three K2 sizes 1,4,3. Ring prefixes
-    # 0,2,4 supply two distinct additional compositions 2,4.
     bridge = SimpleNamespace(
         index=np.array([[1], [1]], np.int32),
         whole=coordinates([0, 6]),

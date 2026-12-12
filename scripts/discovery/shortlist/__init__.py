@@ -93,8 +93,6 @@ def tail_interval(origins, raw, owners, beta, centers, bound):
     for idx, col in enumerate(KNOWN):
         z = np.arcsinh((raw[:, idx] - centers[owners, col]) / SCALE[col])
         fixed += 0.5 * beta[owners, 6 + col] * z
-    # The archived retrieval includes the bit sum with positive slope.
-    # Use separate independent intervals when sharper constraints cannot be certified.
     cosine, low, high, tan = bound
     floor = np.column_stack((-cosine, low, np.zeros_like(low)))
     ceiling = np.column_stack((cosine, high, tan))
@@ -111,8 +109,6 @@ def cutoff(starts, score):
         return np.partition(z, -MAX_RANK)[-MAX_RANK] if len(z) >= MAX_RANK else -np.inf
 
     thresholds = np.array([nth(x) for x in np.split(score, starts[1:])], dtype=float)
-    # The lowest key with positive expected RR may itself tie rank 25.
-    # Include anything that can tie that key and further dilute its credit.
     for _ in range(2):
         thresholds -= TIE_RTOL / (1 - TIE_RTOL) * np.maximum(1, abs(thresholds))
     return thresholds
@@ -156,7 +152,6 @@ def inputs():
         enc = dict(archive)
     mapping = {int(k): i for i, k in enumerate(enc["mol_ids"])}
     idx = np.array([mapping[int(uid.split(":")[1])] for uid in ids])
-    # Add float32 roundoff room to cover the cached dot products. No learned cutoff.
     x = enc["z_rank"][idx]
     best, tan = subset_limits(x)
     worst = np.minimum(x.astype(float), 0).sum(1)
@@ -183,7 +178,6 @@ def screen(data, axis, splits):
     fixed, low, high = tail_interval(
         d.x[ix, :6], data.tail.select("s_ret", *PHYSICAL).to_numpy(), q, weights, data.centers, data.bounds
     )
-    # Verify that the same expressions enclose all already scored exclusive rows.
     exclusive = ~np.isfinite(d.writer[d.retain])
     vals = np.column_stack((data.direct[:, 0], data.tab.select(PHYSICAL).to_numpy()))
     old_fixed, old_low, old_high = tail_interval(
@@ -226,7 +220,6 @@ def sharp_upper(sret, logits, center, beta, tau, coefficient):
     values += 0.5 * beta[2] * np.arcsinh((soft[:stop] - center[2]) / SCALE[3])
     cosine = (sret[:, None] - coefficient * bits[None, :stop]) / tau
     bound = values + 0.5 * beta[0] * np.arcsinh((cosine - center[0]) / SCALE[1])
-    # Sum and sorted-sum can differ by the order of arithmetic in float64.
     return bound.max(1) + 1e-10
 
 

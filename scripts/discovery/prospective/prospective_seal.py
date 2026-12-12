@@ -287,7 +287,6 @@ def marginal_support(mass, scans):
 
 
 def summarize(data, positions, assignment):
-    # Only nonidentifying marginal statistics leave custody. All details stay recoverable from private arrays.
     result = {}
     for k, label in enumerate(COHORTS):
         ix = assignment["cohort"] == k

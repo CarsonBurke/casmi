@@ -126,7 +126,6 @@ class _PowerMonitor:
             return {"n_samples": 0, "mean_w": 0.0, "p90_w": 0.0, "max_w": 0.0, "mean_util": 0.0}
         w = np.asarray(self.watts, dtype=np.float64)
         u = np.asarray(self.utils, dtype=np.float64)
-        # Skip initial warmup samples if enough samples exist
         w_steady = w[min(len(w) // 4, 10) :] if len(w) > 12 else w
         u_steady = u[min(len(u) // 4, 10) :] if len(u) > 12 else u
         return {
@@ -218,11 +217,8 @@ def open_h2_clean_v4_feeds(
         if fold == 0:
             held_keys_set = set(owners.filter(held)["truth_key"].to_list())
 
-        # Pass held_keys_set | h2_blocked into BOTH wrong_scans donor filter AND IsoDiffV3FoldFeed
-        # so NO rival or fallback wrong_scans donor can be an H2 alias or a held-val molecule!
         blocked_for_rivals = held_keys_set | h2_blocked
 
-        # Fail-closed H2-alias + held-val embargo filter on prepacked fallback `wrong_scans` donors
         dk_path = check_unsealed(bdir / "acquisitions/donor_keys.npy")
         if not dk_path.is_file():
             raise FileNotFoundError(
@@ -246,7 +242,6 @@ def open_h2_clean_v4_feeds(
         feed = IsoDiffV3FoldFeed(
             fold, draws, acqs, owners, held, rivals, is_pub, blocked_for_rivals, specs, max_gen_rivals=max_gen_rivals
         )
-        # Scale tier_caps to match scaled specs so we actually pack tile_scale x owners per tile!
         s_mult = max(1, int(tile_scale))
         feed.tier_caps = tuple(
             np.r_[
@@ -257,7 +252,6 @@ def open_h2_clean_v4_feeds(
             for mult in (1.0, 1.5)
         )
 
-        # Mask out any owner whose truth_key hits H2 alias closure (and purge from formula_groups)!
         tk_arr = owners["truth_key"].to_list()
         owner_is_h2 = np.array([str(k) in h2_blocked for k in tk_arr], dtype=bool)
         n_hit_o = int(owner_is_h2.sum())
@@ -273,7 +267,6 @@ def open_h2_clean_v4_feeds(
                     clean_fg[key_f] = kept
             feed.formula_groups = clean_fg
 
-        # Double-check zero H2-alias rivals survive in hard_proposals
         hp = feed.hard_proposals
         valid_hp = hp >= 0
         if valid_hp.any():
@@ -281,7 +274,6 @@ def open_h2_clean_v4_feeds(
             hit_r = np.array([str(k) in h2_blocked for k in pk_used], dtype=bool)
             if hit_r.any():
                 n_rivals_blocked += int(hit_r.sum())
-                # Remove any blocked rival (e.g. in held validation rows)
                 for oi in range(len(owners)):
                     for ci in range(hp.shape[1]):
                         br = int(hp[oi, ci])
@@ -296,8 +288,6 @@ def open_h2_clean_v4_feeds(
             flush=True,
         )
 
-    # Dynamic post-filter leak check across ALL surviving eligible owners, rivals, formula_groups peers,
-    # AND fallback `wrong_scans` donor owners!
     leak_owners = 0
     leak_rivals = 0
     leak_peers = 0
@@ -307,7 +297,6 @@ def open_h2_clean_v4_feeds(
         if el_mask.any():
             el_keys = feed.truth_keys[el_mask]
             leak_owners += sum(1 for k in el_keys if str(k) in h2_blocked)
-        # Re-verify zero H2-blocked, held-val, or unmapped fallback wrong_scans donors remain across ALL owners
         has_wrong = np.diff(feed.acqs.wrong_offsets) > 0
         for oi in np.flatnonzero(has_wrong).tolist():
             dk = str(donor_keys[oi])
@@ -443,7 +432,6 @@ def _validate_held(
 
 
 def _save_trainable_ckpt(path: Path, model: IsoDiffV3Fwd6v2, ema: EMA, cfg: IsoDiffV3Fwd6v2Config, meta: dict) -> None:
-    # Unwrap any compiled submodules cleanly before saving state_dict
     raw_sd = {}
     with ema.applied():
         for k, v in model.state_dict().items():
@@ -572,7 +560,6 @@ def main() -> None:
                 model.train()
                 model.extractor.forward_v6.eval()
 
-                # ZERO host syncs inside this loop!
                 for tier, _n_own, buffers in prefetch(feed, tiles, pool, depth=4):
                     spec = specs[tier]
                     layout, _ = spec.layout()
@@ -604,7 +591,6 @@ def main() -> None:
                     win_max_delta_t = win_max_delta_t + out_r["delta_score"].detach().abs().amax()
                     global_step += 1
 
-                    # Reset timing window & start steady-state power monitor after 10-step compile warmup!
                     if args.profile_steps > 0 and global_step == 10:
                         torch.cuda.synchronize(device)
                         pmon.start()

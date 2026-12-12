@@ -25,7 +25,6 @@ def build(e, sid):
         "frequency gap, upper bound, missing identities", gap, upper, int((identity == 0).sum()), flush=True
     )
     common = unique[by[:24]]
-    # Rare frequency boundaries can be removed from the common set before evaluation.
     index = dict(core=e["f0"][order], parent=support[order], identity=identity, common=common)
     return index, dict(gap=gap, upper=upper, missing=int((identity == 0).sum()), shard=store.root.name)
 

@@ -79,7 +79,6 @@ def test_owner_specific_winner_refresh_and_partial_duplicate_accounting():
     memory.advance(draw, live, raw)
     ids = ids[[1, 0, 2]]
     draw = contest(memory, ids, torch.arange(32, 64) % 35, comp, live)
-    # One owner has 31 as surviving champion, another now sees 1 directly.
     assert draw.addresses[0, 32] == 31 and draw.multiplicity[0, 32] == 1
     assert draw.multiplicity[1, 32] == 0
     assert draw.multiplicity[:, 33].tolist() == [2, 3, 0]
@@ -172,7 +171,6 @@ def test_champion_and_uniform_residual_recompute_full_current_energy_and_gradien
     group = torch.zeros(3, dtype=torch.long)
     ids = torch.tensor([0, 1, 0])
     first = contest(replay, ids, torch.arange(32), group, live)
-    # Opposite arbitrary old winners. Their stale scores must have no role in the new denominator.
     provisional = torch.zeros_like(first.multiplicity)
     provisional[0, 1] = 120
     provisional[1, 2] = 150

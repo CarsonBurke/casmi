@@ -251,7 +251,6 @@ def pairs_read(data: Path, rows: dict, endpoint_dir: Path, inputs: Inputs) -> tu
     endpoint = read(inputs.bind(endpoint_dir / "receipt.json"))
     flags = pl.read_parquet(inputs.bind(endpoint_dir / "endpoint-flags.parquet",
                                         endpoint["outputs"]["endpoint-flags.parquet"]))
-    # The endpoint audit contains the registered clean-W1 comparison and all H1/NP500 pairs.
     raw = raw.filter((pl.col("panel") != "w1") | pl.col("fwd_pair_clean"))
     fixed.exact_identity(raw, flags.cast({name: raw.schema[name] for name in PAIR_ID}),
                          PAIR_ID, "independent endpoint exposure flags")

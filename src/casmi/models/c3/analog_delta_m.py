@@ -30,10 +30,6 @@ from casmi.chem import (
 
 RDLogger.DisableLog("rdApp.*")
 
-# ---------------------------------------------------------------------------
-# Public dataclasses
-# ---------------------------------------------------------------------------
-
 
 @dataclass(frozen=True)
 class AnalogSeed:
@@ -51,9 +47,8 @@ class BiosyntheticOp:
     name: str
     formula_delta: str
     mass_delta: float
-    kind: str  # "group" | "redox" | "water" | "oxygen"
+    kind: str
     prior_weight: float
-    # For kind == "group": one or more (frag_smiles, allowed_hosts, site_bonus) variants.
     attach_variants: tuple[tuple[str, frozenset[str], float], ...] = ()
     detach_hosts: frozenset[str] = frozenset({"C", "N", "O"})
     delta_counts: tuple[tuple[str, int], ...] = ()
@@ -76,11 +71,6 @@ class AnalogDeltaMCandidate:
     delta_ppm: float
     n_supporting_seeds: int = 1
     op_prior: float = 0.0
-
-
-# ---------------------------------------------------------------------------
-# 22 Standard ± Biosynthetic NP 1-Step Operators
-# ---------------------------------------------------------------------------
 
 
 def _make_op(
@@ -111,13 +101,9 @@ _H_ON = frozenset({"O", "N"})
 _H_CNO = frozenset({"C", "N", "O"})
 
 BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
-    # 1. H2: saturation / unsaturation & ketone <-> alcohol redox
     _make_op("H2", "H2", "redox", 0.95),
-    # 2. O: hydroxylation / dehydroxylation & epoxidation / de-epoxidation
     _make_op("O", "O", "oxygen", 1.00, attach_variants=(("O", _H_C, 0.05),), detach_hosts=_H_C),
-    # 3. CH2: methylation / demethylation + methylene insertion / excision
     _make_op("CH2", "CH2", "methyl", 1.00, attach_variants=(("C", _H_CNO, 0.05),), detach_hosts=_H_CNO),
-    # 4. CH2O: methoxylation (on C) + hydroxymethylation (on C, N, O)
     _make_op(
         "CH2O",
         "CH2O",
@@ -129,19 +115,12 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         ),
         detach_hosts=_H_CNO,
     ),
-    # 5. H2O: hydration / dehydration (C=C <-> C(OH)-CH) & lactone hydrolysis
     _make_op("H2O", "H2O", "water", 0.94),
-    # 6. C2H2O: acetylation / deacetylation
     _make_op("C2H2O", "C2H2O", "group", 0.92, attach_variants=(("C(=O)C", _H_CNO, 0.05),), detach_hosts=_H_CNO),
-    # 7. C2H4: ethylation / deethylation
     _make_op("C2H4", "C2H4", "group", 0.76, attach_variants=(("CC", _H_CNO, 0.02),), detach_hosts=_H_CNO),
-    # 8. CO: formylation / deformylation
     _make_op("CO", "CO", "group", 0.76, attach_variants=(("C=O", _H_CNO, 0.02),), detach_hosts=_H_CNO),
-    # 9. CO2: carboxylation / decarboxylation
     _make_op("CO2", "CO2", "group", 0.82, attach_variants=(("C(=O)O", _H_C, 0.04),), detach_hosts=_H_CNO),
-    # 10. C5H8: prenylation / deprenylation
     _make_op("C5H8", "C5H8", "group", 0.86, attach_variants=(("CC=C(C)C", _H_CNO, 0.04),), detach_hosts=_H_CNO),
-    # 11. C6H10O5: hexosylation / dehexosylation
     _make_op(
         "C6H10O5",
         "C6H10O5",
@@ -150,7 +129,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C1OC(CO)C(O)C(O)C1O", _H_CNO, 0.05),),
         detach_hosts=_H_CNO,
     ),
-    # 12. C5H8O4: pentosylation / depentosylation
     _make_op(
         "C5H8O4",
         "C5H8O4",
@@ -159,7 +137,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C1OCC(O)C(O)C1O", _H_CNO, 0.04),),
         detach_hosts=_H_CNO,
     ),
-    # 13. C6H10O4: deoxyhexosylation / dedeoxyhexosylation
     _make_op(
         "C6H10O4",
         "C6H10O4",
@@ -168,7 +145,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C1OC(C)C(O)C(O)C1O", _H_CNO, 0.04),),
         detach_hosts=_H_CNO,
     ),
-    # 14. C6H8O6: glucuronidation / deglucuronidation
     _make_op(
         "C6H8O6",
         "C6H8O6",
@@ -177,11 +153,8 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C1OC(C(=O)O)C(O)C(O)C1O", _H_CNO, 0.04),),
         detach_hosts=_H_CNO,
     ),
-    # 15. SO3: sulfation / desulfation
     _make_op("SO3", "SO3", "group", 0.80, attach_variants=(("S(=O)(=O)O", _H_ON, 0.04),), detach_hosts=_H_ON),
-    # 16. NH: amination / deamination
     _make_op("NH", "NH", "group", 0.72, attach_variants=(("N", _H_C, 0.02),), detach_hosts=_H_C),
-    # 17. CH3N: methylamination / demethylamination
     _make_op(
         "CH3N",
         "CH3N",
@@ -193,7 +166,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         ),
         detach_hosts=_H_C,
     ),
-    # 18. galloyl (C7H4O4)
     _make_op(
         "galloyl",
         "C7H4O4",
@@ -202,7 +174,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C(=O)c1cc(O)c(O)c(O)c1", _H_ON, 0.04),),
         detach_hosts=_H_ON,
     ),
-    # 19. coumaroyl (C9H6O2)
     _make_op(
         "coumaroyl",
         "C9H6O2",
@@ -211,7 +182,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C(=O)C=Cc1ccc(O)cc1", _H_ON, 0.04),),
         detach_hosts=_H_ON,
     ),
-    # 20. feruloyl (C10H8O3)
     _make_op(
         "feruloyl",
         "C10H8O3",
@@ -220,7 +190,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C(=O)C=Cc1ccc(O)c(OC)c1", _H_ON, 0.04),),
         detach_hosts=_H_ON,
     ),
-    # 21. caffeoyl (C9H6O3)
     _make_op(
         "caffeoyl",
         "C9H6O3",
@@ -229,7 +198,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C(=O)C=Cc1ccc(O)c(O)c1", _H_ON, 0.04),),
         detach_hosts=_H_ON,
     ),
-    # 22. benzoyl (C7H4O)
     _make_op(
         "benzoyl",
         "C7H4O",
@@ -238,7 +206,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
         attach_variants=(("C(=O)c1ccccc1", _H_CNO, 0.03),),
         detach_hosts=_H_CNO,
     ),
-    # 23. malonyl (C3H2O3)
     _make_op(
         "malonyl",
         "C3H2O3",
@@ -251,7 +218,6 @@ BIOSYNTHETIC_OPS: tuple[BiosyntheticOp, ...] = (
 
 BIOSYNTHETIC_OP_NAMES: tuple[str, ...] = tuple(op.name for op in BIOSYNTHETIC_OPS)
 
-# Pre-parse fragment Mol objects once at import time (never per-query).
 _FRAG_MOLS: dict[str, Chem.Mol] = {}
 for _op in BIOSYNTHETIC_OPS:
     for _fsmi, _, _ in _op.attach_variants:
@@ -260,11 +226,6 @@ for _op in BIOSYNTHETIC_OPS:
             if _fm is None:
                 raise RuntimeError(f"Failed to parse biosynthetic fragment SMILES {_fsmi!r} for op {_op.name!r}")
             _FRAG_MOLS[_fsmi] = _fm
-
-
-# ---------------------------------------------------------------------------
-# Delta-mass / formula matching
-# ---------------------------------------------------------------------------
 
 
 def _formula_delta_dict(target_counts: dict[str, int], seed_counts: dict[str, int]) -> dict[str, int]:
@@ -334,11 +295,6 @@ def match_delta_m_ops(
     return hits
 
 
-# ---------------------------------------------------------------------------
-# Fast single-site RDKit graph editors with symmetry pruning & sanitization
-# ---------------------------------------------------------------------------
-
-
 def _sanitize_to_smiles(rw: Chem.RWMol) -> tuple[Chem.Mol, str] | None:
     """Sanitize an edited RWMol, verify neutrality/connectedness, and return ``(mol, canon_smiles)``."""
     mol = rw.GetMol()
@@ -346,7 +302,6 @@ def _sanitize_to_smiles(rw: Chem.RWMol) -> tuple[Chem.Mol, str] | None:
         Chem.SanitizeMol(mol)
     except (Chem.rdchem.MolSanitizeException, ValueError, RuntimeError):
         return None
-    # Reject disconnected fragments (broken rings/bridges) or unexpected radical electrons
     if len(Chem.GetMolFrags(mol)) != 1:
         return None
     for a in mol.GetAtoms():
@@ -377,7 +332,6 @@ def _site_host_bonus(op_name: str, host_atom: Chem.Atom) -> float:
             return 0.03
         return 0.01
     if op_name == "O":
-        # Prefer aromatic C-H or aliphatic C-H without existing OH (avoid unstable gem-diols)
         has_oh = any(
             nb.GetSymbol() == "O" and nb.GetDegree() == 1
             for nb in host_atom.GetNeighbors()
@@ -403,7 +357,6 @@ def _attach_group(
             sym = a.GetSymbol()
             if sym not in hosts or a.GetTotalNumHs() == 0 or a.GetFormalCharge() != 0:
                 continue
-            # Avoid rare heteroatom-heteroatom bonds except O-S / N-S sulfation
             if sym != "C" and frag_first_sym != "C" and op.name != "SO3":
                 continue
             rk = ranks[a.GetIdx()]
@@ -442,7 +395,7 @@ def _terminal_side_atoms(mol: Chem.Mol, root: int, anchor: int) -> list[int] | N
 def _side_formula_delta_counts(mol: Chem.Mol, side: list[int]) -> tuple[tuple[str, int], ...]:
     """Formula delta of detaching ``side`` (i.e. ``formula(side) - H`` since anchor regains 1 H)."""
     counts: dict[str, int] = {}
-    h_total = -1  # anchor regains 1 H
+    h_total = -1
     for idx in side:
         a = mol.GetAtomWithIdx(idx)
         sym = a.GetSymbol()
@@ -463,7 +416,6 @@ def _detach_group(
 ) -> Iterator[tuple[Chem.Mol, str, float]]:
     """Detach any acyclic terminal group attached by a non-ring single bond whose formula delta equals ``op``."""
     target_counts = op.delta_counts
-    # Heavy atom count in the removed side (excluding H)
     target_heavy = sum(c for e, c in target_counts if e != "H")
     n_atoms = mol.GetNumAtoms()
     if target_heavy >= n_atoms:
@@ -520,7 +472,6 @@ def _edit_redox(
         bonus = 0.0
 
         if sign == 1:
-            # +H2: C=C -> C-C, C=O (ketone/aldehyde) -> C-OH, C=N -> C-NH
             if bt != Chem.BondType.DOUBLE:
                 continue
             if sa == "C" and sb == "C":
@@ -528,7 +479,6 @@ def _edit_redox(
             elif (sa == "C" and sb == "O" and b.GetDegree() == 1) or (sb == "C" and sa == "O" and a.GetDegree() == 1):
                 c_atom = a if sa == "C" else b
                 o_idx = ib if sa == "C" else ia
-                # Skip esters / acids / amides (ketones & aldehydes only)
                 if any(nb.GetSymbol() in ("O", "N") and nb.GetIdx() != o_idx for nb in c_atom.GetNeighbors()):
                     continue
                 bonus = 0.03
@@ -538,7 +488,6 @@ def _edit_redox(
                 continue
             new_bt = Chem.BondType.SINGLE
         else:
-            # -H2: C-C -> C=C, C-OH -> C=O, C-NH -> C=N
             if bt != Chem.BondType.SINGLE:
                 continue
             if a.GetTotalNumHs() == 0 or b.GetTotalNumHs() == 0:
@@ -565,9 +514,6 @@ def _edit_redox(
         if res is not None:
             yield res[0], res[1], bonus
 
-    # Also allow +H2 reduction of Kekulized C=C double bonds inside heteroaromatic rings
-    # (e.g. flavone -> flavanone, coumarin -> dihydrocoumarin, indole -> indoline),
-    # while skipping pure carbocyclic benzene rings.
     if sign == 1:
         kek = Chem.Mol(mol)
         try:
@@ -616,7 +562,6 @@ def _edit_oxygen(
     """Apply ``+O`` (hydroxylation + epoxidation) or ``-O`` (dehydroxylation + de-epoxidation)."""
     if sign == 1:
         yield from _attach_group(mol, ranks, op)
-        # Epoxidation of non-aromatic C=C -> C1OC1
         seen_bonds: set[tuple[int, int]] = set()
         for bond in mol.GetBonds():
             if bond.GetIsAromatic() or bond.GetBondType() != Chem.BondType.DOUBLE:
@@ -643,7 +588,6 @@ def _edit_oxygen(
                 yield res[0], res[1], 0.02
     else:
         yield from _detach_group(mol, ranks, op)
-        # De-epoxidation: 3-membered C-O-C ring -> C=C
         ri = mol.GetRingInfo()
         seen_o: set[int] = set()
         for ring in ri.AtomRings():
@@ -676,7 +620,6 @@ def _edit_water(
 ) -> Iterator[tuple[Chem.Mol, str, float]]:
     """Apply ``+H2O`` (C=C hydration + lactone ring-opening) or ``-H2O`` (beta-dehydration)."""
     if sign == 1:
-        # 1. C=C hydration -> C(OH)-CH (both regio-orientations when asymmetric)
         seen_oriented: set[tuple[int, int]] = set()
         for bond in mol.GetBonds():
             if bond.GetIsAromatic() or bond.GetBondType() != Chem.BondType.DOUBLE:
@@ -702,7 +645,6 @@ def _edit_water(
                 if res is not None:
                     yield res[0], res[1], 0.04
 
-        # 2. Cyclic ester (lactone) hydrolysis: ring C(=O)-O -> C(=O)OH + OH
         seen_lactones: set[tuple[int, int]] = set()
         for bond in mol.GetBonds():
             if not bond.IsInRing() or bond.GetIsAromatic() or bond.GetBondType() != Chem.BondType.SINGLE:
@@ -713,7 +655,6 @@ def _edit_water(
             )
             if c_atom is None or o_atom is None or o_atom.GetDegree() != 2:
                 continue
-            # Check carbonyl C=O on c_atom
             has_carbonyl = any(
                 nb.GetSymbol() == "O"
                 and nb.GetDegree() == 1
@@ -735,7 +676,6 @@ def _edit_water(
             if res is not None:
                 yield res[0], res[1], 0.03
     else:
-        # -H2O: beta-dehydration C(OH)-CH -> C=C
         seen_pairs: set[tuple[int, int]] = set()
         for a in mol.GetAtoms():
             if a.GetSymbol() != "O" or a.GetDegree() != 1 or a.GetTotalNumHs() != 1 or a.GetFormalCharge() != 0:
@@ -745,7 +685,6 @@ def _edit_water(
             if c_oh.GetSymbol() != "C" or c_oh.GetIsAromatic():
                 continue
             c_oh_idx = c_oh.GetIdx()
-            # Avoid dehydrating carboxylic acids
             is_acid = any(
                 nb.GetSymbol() == "O"
                 and nb.GetIdx() != o_idx
@@ -788,7 +727,6 @@ def _edit_methyl(
     """Apply ``+CH2`` (C/N/O methylation + C-C methylene insertion) or ``-CH2`` (demethylation + CH2 excision)."""
     if sign == 1:
         yield from _attach_group(mol, ranks, op)
-        # Methylene insertion into symmetry-unique non-aromatic single C-C bonds (homologation)
         seen_bonds: set[tuple[int, int]] = set()
         for bond in mol.GetBonds():
             if bond.GetIsAromatic() or bond.GetBondType() != Chem.BondType.SINGLE:
@@ -811,7 +749,6 @@ def _edit_methyl(
                 yield res[0], res[1], 0.01
     else:
         yield from _detach_group(mol, ranks, op)
-        # Methylene excision: remove a -CH2- (degree-2 sp3 C with 2 Hs) and bridge its two neighbors
         seen_c: set[int] = set()
         for a in mol.GetAtoms():
             if (
@@ -830,7 +767,7 @@ def _edit_methyl(
                 continue
             i0, i1 = nbs[0].GetIdx(), nbs[1].GetIdx()
             if mol.GetBondBetweenAtoms(i0, i1) is not None:
-                continue  # already bonded (3-membered ring)
+                continue
             b0 = mol.GetBondBetweenAtoms(a.GetIdx(), i0)
             b1 = mol.GetBondBetweenAtoms(a.GetIdx(), i1)
             if (
@@ -869,11 +806,6 @@ def _apply_signed_op(
         yield from _detach_group(mol, ranks, op)
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-
-
 def _normalize_seeds(
     seeds: Sequence[AnalogSeed | tuple[str, float, str]],
     min_seed_sim: float,
@@ -889,7 +821,6 @@ def _normalize_seeds(
         if not s.smiles or not math.isfinite(s.sim) or s.sim < min_seed_sim:
             continue
         norm.append(s)
-    # Deterministic sort: highest similarity first, tie-broken by (source, smiles)
     norm.sort(key=lambda x: (-x.sim, x.source, x.smiles))
     if max_seeds > 0:
         norm = norm[:max_seeds]
@@ -971,12 +902,9 @@ def generate_analog_delta_m_candidates(
         if not math.isfinite(eff_target_mass) or eff_target_mass <= 0.0:
             return []
 
-    # Cache parsed SMILES -> (metric_key, ik14, formula, exact_mass) across seeds
-    # so identical products from multiple seeds only invoke tautomer canonicalization once.
     smi_identity_cache: dict[str, tuple[str, str, str, float] | None] = {}
     seed_keys: set[str] = set()
 
-    # Best candidate per metric_key + supporting seed set
     best_by_mk: dict[str, tuple[float, AnalogDeltaMCandidate]] = {}
     seeds_by_mk: dict[str, set[str]] = {}
 
@@ -1073,7 +1001,6 @@ def generate_analog_delta_m_candidates(
                 if emitted_local >= max_per_seed_op:
                     break
 
-    # Apply multi-seed consensus bonus and sort deterministically
     final_cands: list[AnalogDeltaMCandidate] = []
     for mk, (base_score, cand) in best_by_mk.items():
         n_sup = len(seeds_by_mk[mk])

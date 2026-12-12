@@ -41,7 +41,6 @@ def test_positions_and_inverse():
     a, b = ring({0: 6, 1: 7})
     edits, keys = moves(a, b)
     assert len(edits) == 3 and len(set(keys)) == 3
-    # Ortho/meta/para and multiplicity 2,2,1.
     assert sorted(edits[:, 4]) == [1, 2, 2]
     for (i, s, t, j, _), key in zip(edits, keys, strict=True):
         atom, bond = a.copy(), b.copy()
@@ -83,8 +82,6 @@ def test_full_reselection():
         return reciprocal(a, b, edits, keys)
 
     assert accepted(*ring({0: 6, 1: 7}))
-    # Three possible binary arrangements modulo D6. At least one preferred
-    # pair cannot form an involution, even though every single swap reverses.
     classes = [(0, 1, 2), (0, 1, 3), (0, 2, 4)]
     flags = [accepted(*ring({i: 6 if i in group else 7 for i in range(6)})) for group in classes]
     assert sum(flags) == 2

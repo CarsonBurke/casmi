@@ -27,8 +27,6 @@ def test_pack_morgan_matches_big_endian_u64() -> None:
     idx = np.concatenate(idx_list) if off[-1] > 0 else np.zeros(0, dtype=np.int64)
     p1 = pack_morgan(idx, off, np.arange(n, dtype=np.int64))
     p2 = pack_morgan_bits_big_endian(bits)
-    # Note: pack_morgan views bytes in native endianness; popcount & bitwise-AND are identical across byte order
-    # Verify exact Tanimoto equivalence for all pairs!
     for i in range(n):
         for j in range(n):
             b1_inter = sum(int(x).bit_count() for x in (p1[i] & p1[j]).tolist())
@@ -103,14 +101,12 @@ def test_libopen2_tanimoto_hard_interleaving_single_and_recip() -> None:
         hard_kh=np.array([[210, 211, 212, 0], [211, 213, 214, 0]], dtype=np.int64),
     )
     rng = np.random.default_rng(123)
-    # Reciprocal pair (0, 1) should interleave hard rows [10, 11, 12, 13, 14] without duplicates or truth rows 0, 1
     pair = src.sample_reciprocal_pair(0, rng, c_max=8, s_max=2, cross_formula_prob=0.0, tanimoto_hard_frac=0.60)
     assert len(pair) == 2
     rows_a, rows_b = pair[0]["rows"], pair[1]["rows"]
     assert set(rows_a) == set(rows_b)
     assert len(rows_a) == len(set(rows_a))
     assert 0 in rows_a and 1 in rows_a
-    # Top hard rivals from BOTH A (10) and B (11, 13) must be present!
     assert 10 in rows_a and 11 in rows_a
 
 
@@ -139,7 +135,6 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
     hr = np.array([[10, 11, -1]], dtype=np.int64)
     hk = np.array([[100, 101, 0]], dtype=np.int64)
 
-    # Clean passes
     validate_tanimoto_hard_cache(
         good_meta,
         live_v4_blocked_sha256="abc123",
@@ -149,7 +144,6 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
         live_blocked_kh={999},
         live_pool_mc_rows={10, 11, 12},
     )
-    # Stale v4_blocked_sha256 fails closed
     with pytest.raises(RuntimeError, match="v4_sha"):
         validate_tanimoto_hard_cache(
             good_meta,
@@ -160,7 +154,6 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             live_blocked_kh={999},
             live_pool_mc_rows={10, 11, 12},
         )
-    # Live blocked key_hash inside cached hard_kh fails closed
     with pytest.raises(RuntimeError, match="blocked key_hash"):
         validate_tanimoto_hard_cache(
             good_meta,
@@ -171,7 +164,6 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             live_blocked_kh={101},
             live_pool_mc_rows={10, 11, 12},
         )
-    # Out-of-pool mol_cache_row with unblocked hash fails closed (production signature requires live_pool_mc_rows!)
     with pytest.raises(RuntimeError, match="outside live clean pool"):
         validate_tanimoto_hard_cache(
             good_meta,
@@ -182,7 +174,6 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             live_blocked_kh={999},
             live_pool_mc_rows={10},
         )
-    # Stale v1 cache version fails closed
     with pytest.raises(RuntimeError, match="embargo digest check"):
         validate_tanimoto_hard_cache(
             {**good_meta, "version": "specuni_libopen2_tanimoto_hard_v4h2_k24_v1"},
@@ -193,7 +184,6 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             live_blocked_kh={999},
             live_pool_mc_rows={10, 11, 12},
         )
-    # Verify live_pool_mc_rows is required (not optional) and passed by LibOpen2RecipBagSource.load + max_db_per_formula/version checks
     import inspect
 
     sig = inspect.signature(validate_tanimoto_hard_cache)
@@ -237,11 +227,9 @@ def test_pinned_h2_embargo_mask_rejects_tampered_digest_and_includes_train_ik14s
             }
         )
     )
-    # Even though sidecar JSON matches the fake files, pinned repo digests MUST reject them!
     with pytest.raises(RuntimeError, match="SHA mismatch"):
         ed.load_h2_embargo_keys(tmp_path)
 
-    # When pinned constants match, train_ik14s aliases MUST be included in drop_keys!
     orig_st, orig_mk = ed.PINNED_LIB2_STRUCTURES_SHA256, ed.PINNED_H2_EMBARGO_MASK_SHA256
     try:
         ed.PINNED_LIB2_STRUCTURES_SHA256 = st_sha
@@ -257,7 +245,6 @@ def test_acquisition_matched_derangement_disjoint_and_same_bucket() -> None:
     """P1-3: k128 SwapGuard derangement is a strict 1-to-1 per-stratum bijection and excludes singletons cleanly."""
     from casmi.specuni.eval import build_acquisition_matched_derangement
 
-    # Last element (index 6) is a singleton acquisition stratum (9, 9) -> MUST be excluded (never cross-stratum!)
     spectra_lists = [[0, 1], [2, 3], [4, 5], [10, 11], [12, 13], [14, 15], [99]]
     acq_sigs = [(1, 0), (1, 0), (1, 0), (2, 1), (2, 1), (2, 1), (9, 9)]
     tkeys = ["K0", "K1", "K2", "K3", "K4", "K5", "K6"]
@@ -273,23 +260,20 @@ def test_acquisition_matched_derangement_disjoint_and_same_bucket() -> None:
         j = spectra_lists.index(swapped)
         assert j != i
         assert acq_sigs[j] == acq_sigs[i]
-        assert j not in used_donors  # strict 1-to-1 bijection (zero donor reuse!)
+        assert j not in used_donors
         used_donors.add(j)
-    # Closed derangement property on S = matched indices: set(donors[S]) == set(S)!
     matched_set = set(np.flatnonzero(matched).tolist())
     assert used_donors == matched_set
 
-    # Also verify closed derangement when a stratum has a path 0-1-2 (where 0 & 2 share scan 9 -> must preserve a valid 2-cycle!)
-    sp_path = [[1, 9], [2], [3, 9]]  # edges: 0<->1, 1<->2, NO edge 0<->2
+    sp_path = [[1, 9], [2], [3, 9]]
     sig_path = [(1, 0), (1, 0), (1, 0)]
     perm_path, m_path = build_acquisition_matched_derangement(sp_path, sig_path, seed=7)
     assert int(m_path.sum()) == 2
     m_idx = set(np.flatnonzero(m_path).tolist())
     d_idx = {sp_path.index(perm_path[i]) for i in m_idx}
-    assert d_idx == m_idx  # closed 2-cycle preserved!
+    assert d_idx == m_idx
 
-    # Also verify closed derangement when a stratum has a partially shared-scan outlier (must prune cleanly!)
-    sp2 = [[0, 1], [2, 3], [0, 2]]  # item 2 shares scans with BOTH 0 and 1 -> only {0, 1} forms a closed 2-cycle!
+    sp2 = [[0, 1], [2, 3], [0, 2]]
     sig2 = [(1, 0), (1, 0), (1, 0)]
     perm2, m2 = build_acquisition_matched_derangement(sp2, sig2, seed=7)
     assert m2.tolist() == [True, True, False]

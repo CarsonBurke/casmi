@@ -106,7 +106,6 @@ def test_frozen_candidate_preference_scores_high_on_swaps_without_reversal():
 
 def test_identical_exchange_with_intercept_can_have_only_one_winner():
     ids = np.array([5, 5, 5, 6])
-    # A, B, B with route A, A with route B. Last key must be excluded.
     logits = np.array([[2, 0, 1, 9], [0, 2, 1, 9], [0, 2, 1, 9], [2, 0, 1, 9]])
     x = contrast(logits, ids, 0, 1)
     assert x["original_auc"] == 1 and x["swapped_auc"] == x["swapped_fixed_route_auc"] == 0
@@ -118,7 +117,6 @@ def test_identical_exchange_with_intercept_can_have_only_one_winner():
 
 def test_partial_intersection_cannot_synthesize_a_missing_target():
     bags, meta = _roster()
-    # Same candidate string but different graph storage.
     bags[0].cand_mc_rows[bags[0].target] = 165
     with pytest.raises(ValueError, match="No comparable"):
         audit(bags, meta)

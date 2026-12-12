@@ -21,7 +21,6 @@ from casmi.spectra import MAX_CE_VALUES
 
 needs_cuda = pytest.mark.gpu
 N_ADDUCTS = 5
-# Every field Q may read (`Query.forward`'s docstring): the slots' and peaks' and the counts `spectrum_index` uses.
 SPECTRUM_SIDE = {"s_adduct", "s_lib", "s_domain", "s_charge", "s_ce", "s_pmz", "s_carrier_mass", "s_carrier_h",
                  "s_peaks", "s_query", "s_raw_peaks", "s_drop", "p_mz", "p_w"}
 
@@ -40,7 +39,7 @@ def random_queries(rng, n: int, max_spectra: int = 5, max_peaks: int = 300) -> l
             iso = rng.random(k) < 0.2
             mz = np.sort(np.r_[mz, mz[iso] + 1.003355])
             it = rng.permutation(len(mz)) + 1.0 + rng.random(len(mz))
-            tie = rng.random(len(mz)) < 0.15  # tied intensities (detector saturation, rounding): the rank must not split them
+            tie = rng.random(len(mz)) < 0.15
             it[tie] = it[int(np.argmax(tie))] if tie.any() else it[tie]
             ce = np.full(MAX_CE_VALUES, np.nan, np.float32)
             n_ce = int(rng.choice([0, 1, 1, 3]))
@@ -129,9 +128,6 @@ def assert_query_outputs_equal(a, ia, b, ib, queries_a, queries_b, qa: int, qb: 
         torch.testing.assert_close(a.state[pa : pa + k], b.state[pb : pb + k], atol=atol, rtol=atol)
 
 
-# ----------------------------------------------------------------------------------------------------- tests
-
-
 def test_shapes_and_initial_outputs():
     rng = np.random.default_rng(0)
     queries = random_queries(rng, 6)
@@ -144,15 +140,13 @@ def test_shapes_and_initial_outputs():
     assert all(getattr(out, f).shape == (Su,) for f in ("du1", "du2", "floor_shift", "log_rho"))
     assert out.gate.shape == (Pu,)
     outputs = out._asdict()
-    gate_cap = outputs.pop("gate_cap")  # a monitor (`cap_stats`): float64 sums, its count every valid peak's
-    # J's index columns: each unique peak's query and validity
+    gate_cap = outputs.pop("gate_cap")
     peak_query, peak_valid = outputs.pop("peak_query"), outputs.pop("peak_valid")
     assert peak_query.dtype == torch.int64 and peak_query.shape == (Pu,) and int(peak_query.max()) < Q
     assert peak_valid.dtype == torch.bool and peak_valid.shape == (Pu,)
     assert all(t.dtype == torch.float32 and torch.isfinite(t).all() for t in outputs.values())
     up_valid = Layout(v, shape, spectrum_index(v, shape)).up_valid
     assert gate_cap.dtype == torch.float64 and gate_cap[0] == int(up_valid.sum()) > 0
-    # Zero offsets, a uniform rho and the emission's initial gate: Q on starts from the acquisition model.
     for f in ("du1", "du2", "dr", "floor_shift"):
         assert (getattr(out, f) == 0).all(), f
     idx = spectrum_index(v, shape)
@@ -348,10 +342,7 @@ def test_labels_reach_the_calibration_heads_alone():
 
 def test_head_width_is_checked():
     with pytest.raises(ValueError):
-        Query(64, 1, 8, 16, N_ADDUCTS, 8)  # head width 8 < 16
-
-
-# ------------------------------------------------------------------------------------------------------ CUDA
+        Query(64, 1, 8, 16, N_ADDUCTS, 8)
 
 
 def to(v, dev):
@@ -422,7 +413,6 @@ def test_compiled_and_captured_equals_eager():
         g.replay()
         for f, x, y in zip(ref._fields, static, ref, strict=True):
             torch.testing.assert_close(x, y, atol=2e-4, rtol=2e-4, msg=f)
-        # Replay on another batch of the same shape, copied into the captured inputs: the masks are rebuilt.
         other, _ = pack(others, caps=caps)
         other = to(other, dev)
         for k in v:
@@ -437,10 +427,10 @@ def test_compiled_and_captured_equals_eager():
         with torch.autocast("cuda", dtype=torch.bfloat16):
             half = comp(v, shape, idx)
         for f, x, y in zip(ref2._fields, half, ref2, strict=True):
-            if f == "gate_cap":  # a monitor: float64 sums, whose counts may move with bf16's rounding near a threshold
+            if f == "gate_cap":
                 assert x.dtype == torch.float64 and x[0] == y[0], f
                 continue
-            if not y.is_floating_point():  # J's index outputs (peak_query, peak_valid): autocast leaves them exact
+            if not y.is_floating_point():
                 assert x.dtype == y.dtype and torch.equal(x, y), f
                 continue
             assert x.dtype == torch.float32, f

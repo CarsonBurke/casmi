@@ -44,9 +44,7 @@ from casmi.inverse.novelty import novelty_bin
 from casmi.inverse.train import DECOY, GENERATED, HARD, MINED, OWNER, InverseTrainConfig, MoleculeData
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 
-# Rival kinds sampled into a list, in the order their slots are filled.
 ANCE, GENERATOR, DATABASE = 0, 1, 2
-# Mining pool per structure: at most this many rivals of each kind, scored by the current model.
 MINE_POOL = {GENERATED: 32, MINED: 16, HARD: 8, DECOY: 16, OWNER: 16}
 STATS = ["loss", "list_loss", "list_acc", "list_inv_loss", "list_cross_loss", "batch_loss", "list_len"]
 
@@ -129,7 +127,6 @@ class ListBatches(IterableDataset):
         self.mol_ids = np.array(sorted(groups))
         self.weights = weights
         self.groups, self.mols, self.spectra, self.cfg, self.seed = groups, mols, spectra, cfg, seed
-        # Training structures by formula: members of class k are by_class[class_lo[k]:class_hi[k]].
         _, cls = np.unique(mols.formula[self.mol_ids], axis=0, return_inverse=True)
         order = np.argsort(cls, kind="stable")
         self.by_class = self.mol_ids[order]
@@ -208,12 +205,10 @@ class ListBatches(IterableDataset):
                 if int(mols.hashes[OWNER][m]) not in taken:
                     members.append(m)
                     taken.add(int(mols.hashes[OWNER][m]))
-            # A spectrum of each member, then more of theirs up to G.
             chosen = [(j, int(rng.choice(self.groups[m]))) for j, m in enumerate(members)]
             rest = [(j, s) for j, m in enumerate(members) for s in self.groups[m].tolist() if (j, s) not in chosen]
             for k in rng.permutation(len(rest))[: G - len(chosen)].tolist():
                 chosen.append(rest[k])
-            # Rivals: each kind's share of the slots left, then any shortfall from the others.
             R = C - len(members)
             pools = self.rival_pools(members, anchor)
             n_ance = round(cfg.list_hard * R) if len(pools[ANCE][0]) else 0
@@ -248,7 +243,6 @@ class ListBatches(IterableDataset):
     def build(self, plan: dict) -> torch.Tensor:
         mols, shape = self.mols, self.shape
         src, rows, slots = plan["src"], plan["rows"], plan["slots"]
-        # Beyond the entry capacity (rare): fewer rivals, the group structures (each list's first slots) first.
         own = np.isin(slots, plan["pair_mol"][np.arange(len(plan["spec"])), plan["pair_pos"]])
         order = np.argsort(~own, kind="stable")
         fit = np.cumsum(mols.fp_lengths(src[order], rows[order])) <= shape.entries
@@ -309,8 +303,8 @@ def list_loss(out: dict[str, torch.Tensor], scale: torch.Tensor, batch: dict[str
     S, C = pair_mol.shape
     valid, mol_hash, target_hash = batch["mol_valid"], batch["mol_hash"], batch["target_hash"]
     with torch.autocast("cuda", enabled=False):
-        full = scale * spec.float() @ mol.float().T  # (S, M)
-    inv = full.gather(1, pair_mol)  # (S, C)
+        full = scale * spec.float() @ mol.float().T
+    inv = full.gather(1, pair_mol)
     own = torch.arange(C, device=spec.device)[None, :] == pos[:, None]
     exclude = (~valid[pair_mol] | (mol_hash[pair_mol] == target_hash[:, None])) & ~own
     target_slot = pair_mol.gather(1, pos[:, None]).squeeze(1)
@@ -373,7 +367,7 @@ class _MiningBlocks(Dataset):
             rows.append(r)
         owner, src, rows = np.concatenate(owner), np.concatenate(src), np.concatenate(rows)
         graph = mols._per_source(mols.graph_rows, src, rows)
-        uniq, first, cand_mol = np.unique(graph, return_index=True, return_inverse=True)  # cache order
+        uniq, first, cand_mol = np.unique(graph, return_index=True, return_inverse=True)
         chunks, a, sh = [], 0, self.shape
         tokens = mols.atoms(src[first], rows[first]) + 1
         entries = mols.fp_lengths(src[first], rows[first])
@@ -437,7 +431,6 @@ def mine_rivals(model, ds: ListBatches, cfg: InverseTrainConfig, device, step: i
                 a += c
             owner = torch.from_numpy(item["owner"]).to(device)
             score = (query[lo + owner] * mol_emb[torch.from_numpy(item["cand_mol"]).to(device)]).sum(-1)
-            # Best first per structure, one candidate per metric key.
             order = np.lexsort((-score.cpu().numpy(), item["owner"]))
             o, h = item["owner"][order], item["hash"][order]
             frame = pl.DataFrame({"o": o, "h": h, "i": order}).unique(["o", "h"], keep="first", maintain_order=True)
@@ -458,7 +451,6 @@ def mine_rivals(model, ds: ListBatches, cfg: InverseTrainConfig, device, step: i
 def _mining_functions(model):
     cache = getattr(model, "_mining_functions", None)
     if cache is None:
-        # Fixed shapes: spectra padded to 1024 rows (`_embed_spectra`), molecules in `InverseShape` chunks.
         def spectrum(batch):
             with cuda_autocast(next(iter(batch.values())).device, torch.bfloat16):
                 return model.spec.encode(batch)[0].float()

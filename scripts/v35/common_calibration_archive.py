@@ -91,8 +91,6 @@ def recover():
     regime, mh = acquisitions(ids)
     fold = slate_judge_inputs.panel_folds(ids)
     path = f"{prepare.SPLIT}/{prepare.TEST}/panel_meta.json"
-    # Only test whether the two measurement field names exist. Decode no
-    # other metadata. panel_folds separately projects just uid_to_fold.
     contents = checked(Path("data/tmp") / path, prepare.INPUTS[path]).read_bytes()
     fields = {
         name: bool(re.search(rb'"' + name.encode() + rb'"\s*:', contents))

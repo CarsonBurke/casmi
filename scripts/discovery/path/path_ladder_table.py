@@ -75,7 +75,6 @@ def _rows(
     slot = row + tl.load(START + pos // K)
     group = tl.load(ALIAS + slot, active, 0)
     col = tl.arange(0, 8)
-    # Copy all 64 bytes of both orientations together. Rows can alias.
     src = group[:, None] * 8 + col[None, :]
     dest = row[:, None] * 8 + col[None, :]
     tl.store(OUT + dest, tl.load(MOMENTS + src, active[:, None], 0), row[:, None] < C)
@@ -149,8 +148,6 @@ def _mount(store, columns):
         require(value.cursor == column.size, "incomplete neutral payload")
         return value.data
 
-    # path_archive checks physical identity and SHA of the actual transferred
-    # bytes before interpreting either dense tensor.
     alias, moments = map(read, columns)
     return Ladder(store, alias.view(torch.int32), moments.view(-1, 2, 32))
 

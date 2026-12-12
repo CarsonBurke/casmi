@@ -74,8 +74,6 @@ def _default_cache_root(root: Path = ROOT) -> Path:
     return local_cache
 
 
-# CASMI_CACHE_ROOT stands in for data/cache (the test suite points it at a private directory before anything imports
-# casmi, so every module's cache paths, and every subprocess's, derive from it). Not resolved: a link stays a link.
 CACHE = _default_cache_root(ROOT) / f"rdkit-{rdkit.__version__}"
 
 
@@ -148,16 +146,16 @@ def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str, pool=None) -
     input order from a reorder buffer: a slow task holds back only the yield, never the next submission. At most
     `4 x workers` tasks are submitted and not yet yielded, so a slow consumer (a commit, an fsync) bounds what the
     parent buffers."""
-    if pool is None and (workers <= 1 or len(tasks) <= 1):  # a pool of one, or for one task, only adds a process start
+    if pool is None and (workers <= 1 or len(tasks) <= 1):
         yield from map(fn, tasks)
         return
     window = threading.Semaphore(max(workers, 1) * 4)
     stopped = threading.Event()
 
-    def fed():  # runs on the pool's task-feeding thread
+    def fed():
         for item in enumerate(tasks):
             window.acquire()
-            if stopped.is_set():  # the consumer left: feed no more, so a held pool's next call is not stuck behind
+            if stopped.is_set():
                 return
             yield item
 
@@ -176,7 +174,7 @@ def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str, pool=None) -
                         progress.update()
         finally:
             stopped.set()
-            for _ in range(len(tasks)):  # wake the feeder wherever it waits
+            for _ in range(len(tasks)):
                 window.release()
 
 
@@ -191,7 +189,7 @@ def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.nda
     path = root / f"{source.name}.{stat.st_size}.{stat.st_mtime_ns}"
     if not path.exists():
         with locked(root / "lock"):
-            if not path.exists():  # checked again under the lock: another run may have written it meanwhile
+            if not path.exists():
                 arrays = compute()
                 tmp = root / f".{path.name}.tmp"
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -208,9 +206,6 @@ def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.nda
                         shutil.rmtree(old)
                 os.replace(tmp, path)
                 _fsync_dir(root)
-    # Mapped, read-only: every process (and every concurrent job) shares the page cache instead of holding a private
-    # copy (1.6 GB per inverse-training process, 1.7 GB per libmatch one).
-    # Plain views of the maps: `np.memmap` slicing costs microseconds a call (`casmi.molstore.MolStore`).
     return {p.stem: np.asarray(np.load(p, mmap_mode="r")) for p in sorted(path.glob("*.npy"))}
 
 
@@ -239,11 +234,11 @@ def random_access(array: np.ndarray) -> None:
     mapped = getattr(array, "_mmap", None)
     if isinstance(array, np.memmap) and mapped is not None:
         mapped.madvise(mmap.MADV_RANDOM)
-        if array.mode == "r":  # unmapping a private ('c') map's page would drop its writes (`release_random`)
+        if array.mode == "r":
             _RANDOM.add(mapped)
 
 
-_RANDOM: weakref.WeakSet = weakref.WeakSet()  # this process's read-only maps advised random (`release_random`)
+_RANDOM: weakref.WeakSet = weakref.WeakSet()
 
 
 def release_random() -> None:
@@ -264,22 +259,17 @@ def read_ahead(array: np.ndarray, starts: np.ndarray, stops: np.ndarray) -> None
     otherwise fault them in a few pages at a time, each fault a blocking read: of a store larger than
     memory, that wait is most of what collating a batch costs. Nothing for an array that is not a whole map."""
     mapped = getattr(array, "_mmap", None)
-    if not isinstance(array, np.memmap) or mapped is None or array.base is not mapped:  # a view starts elsewhere in its map
+    if not isinstance(array, np.memmap) or mapped is None or array.base is not mapped:
         return
     entry = array.strides[0] if array.ndim else array.itemsize
-    base = array.offset % mmap.ALLOCATIONGRANULARITY  # where the array starts in its map (numpy maps from a page boundary)
+    base = array.offset % mmap.ALLOCATIONGRANULARITY
     first = (base + np.asarray(starts, np.int64) * entry) // mmap.PAGESIZE * mmap.PAGESIZE
     end = base + np.asarray(stops, np.int64) * entry
     for a, e in zip(*page_spans(first, end), strict=True):
         mapped.madvise(mmap.MADV_WILLNEED, a, e - a)
 
 
-READ_AHEAD_GAP = 16 * mmap.PAGESIZE  # spans this close are asked for as one: a call costs more than reading the gap
-# The most one `madvise(MADV_WILLNEED)` is relied on to read: the kernel truncates each call to about its read-ahead
-# window and silently drops the rest (measured on this host, a cold 32 MiB span asked for in one call: 3-12% of it
-# resident; in calls of 256 KiB, the devices' read_ahead_kb: all of it, at ~0.1 ms a call). Unsplit, a batch of a
-# store read in row order (a candidate table's pack, its records in the order the reads take them) is one span of
-# megabytes a column, nearly all of it then faulted in a page at a time.
+READ_AHEAD_GAP = 16 * mmap.PAGESIZE
 READ_AHEAD_CHUNK = 256 << 10
 
 
@@ -327,7 +317,7 @@ def key_hashes(keys: list[str]) -> np.ndarray:
 
 
 KEY_HASH = "blake2b-128"
-KEY_ARRAYS = ("hash", "check", "row")  # sorted by hash: digest halves and the key's row
+KEY_ARRAYS = ("hash", "check", "row")
 
 
 def _hash_row_group(task: tuple[str, int, int]) -> np.ndarray:
@@ -344,7 +334,7 @@ def merge_sorted(old: dict[str, np.ndarray], new: dict[str, np.ndarray], out: Pa
     by hash to `out`/<name>.npy, `chunk` entries of `old` at a time: memory is `new` plus a chunk, whatever the
     size of `old`."""
     n, m = len(old["hash"]), len(new["hash"])
-    pos = np.searchsorted(old["hash"], new["hash"], side="right")  # where each new entry goes among the old
+    pos = np.searchsorted(old["hash"], new["hash"], side="right")
     dst = {k: np.lib.format.open_memmap(out / f"{k}.npy", "w+", old[k].dtype if n else new[k].dtype, (n + m,))
            for k in KEY_ARRAYS}
     at = 0
@@ -380,7 +370,7 @@ class KeyIndex:
     def open(self, generation: str | None) -> tuple[int, dict[str, np.ndarray] | None]:
         """(rows covered, arrays) of the newest version written for `generation`, or (0, None) when there is none
         it can read."""
-        for _ in range(3):  # a writer may retire a version between listing and opening it
+        for _ in range(3):
             versions = self.versions()
             if not versions:
                 return 0, None
@@ -391,7 +381,7 @@ class KeyIndex:
                 return meta["rows"], {k: np.load(versions[-1] / f"{k}.npy", mmap_mode="r") for k in KEY_ARRAYS}
             except FileNotFoundError:
                 continue
-            except (ValueError, KeyError, OSError) as e:  # unreadable (a crash without durable contents): not used
+            except (ValueError, KeyError, OSError) as e:
                 print(f"{versions[-1]}: unreadable key index ({e!r}); joining every index part", flush=True)
                 return 0, None
         return 0, None
@@ -411,7 +401,7 @@ class KeyIndex:
         one = np.flatnonzero(hi - lo == 1)
         ok = np.asarray(arrays["check"][lo[one]]) == q[one, 1]
         pos, rows = [one[ok]], [np.asarray(arrays["row"][lo[one[ok]]])]
-        for i in np.flatnonzero(hi - lo > 1).tolist():  # keys sharing a primary half: compare the check halves
+        for i in np.flatnonzero(hi - lo > 1).tolist():
             run = np.flatnonzero(np.asarray(arrays["check"][lo[i]:hi[i]]) == q[i, 1])
             if len(run):
                 pos.append(np.array([i]))
@@ -431,9 +421,9 @@ class KeyIndex:
         if not todo:
             return
         self.root.mkdir(parents=True, exist_ok=True)
-        for stale in [*self.root.glob(".tmp-*"), *self.root.glob(".old-*")]:  # an interrupted refresh or removal
+        for stale in [*self.root.glob(".tmp-*"), *self.root.glob(".old-*")]:
             shutil.rmtree(stale)
-        if arrays is None:  # versions of another generation or hash, or unreadable, are not extended: replaced
+        if arrays is None:
             for old in self.versions():
                 self.retire(old)
         groups, start = [], todo[0]
@@ -472,13 +462,11 @@ class KeyIndex:
             _fsync_dir(tmp)
             os.replace(tmp, self.root / f"{covered:012d}")
             _fsync_dir(self.root)
-            for old in self.versions()[:-1]:  # one version on disk between batches
+            for old in self.versions()[:-1]:
                 self.retire(old)
             arrays = {k: np.load(self.root / f"{covered:012d}" / f"{k}.npy", mmap_mode="r") for k in KEY_ARRAYS}
 
 
-# Columns of a `CSRCache` by the row offsets they share (None: exactly one entry per row, no offsets):
-# per column its dtype and the shape of one entry.
 Groups = dict[str | None, dict[str, tuple[np.dtype, tuple[int, ...]]]]
 
 
@@ -490,8 +478,8 @@ class KeyedStore:
     its tail, and a commit merges a tail of `KEY_TAIL` rows or more into it. Writers serialise on `<root>/lock`."""
 
     INDEX_SCHEMA = {"smiles": pl.String, "row": pl.Int64}
-    KEY_TAIL = 1 << 21  # rows past the key index that an append merges into it (bounds what lookups join)
-    LOOKUP_CHUNK = 1 << 20  # keys hashed at a time by `found`
+    KEY_TAIL = 1 << 21
+    LOOKUP_CHUNK = 1 << 20
 
     def __init__(self, root: Path):
         self.root = root
@@ -546,7 +534,7 @@ class KeyedStore:
             stems = [int(p.stem) for p in parts]
             assert covered in stems or covered == stems[-1] + pl.scan_parquet(parts[-1]).select(pl.len()).collect().item(), \
                 f"{self.root}: the key index covers rows the index does not hold"
-            for lo in range(0, len(want), self.LOOKUP_CHUNK):  # keys as Python strings a chunk at a time
+            for lo in range(0, len(want), self.LOOKUP_CHUNK):
                 part = want.slice(lo, self.LOOKUP_CHUNK)
                 pos, rows = keys.lookup(arrays, part.to_list())
                 out.append(pl.DataFrame({"smiles": part.gather(pos), "row": rows}, schema=self.INDEX_SCHEMA))
@@ -606,14 +594,14 @@ class CSRCache(KeyedStore):
         workers = max(1, min(workers, len(os.sched_getaffinity(0))))
         want = smiles.unique()
         found = self.found(want)
-        if len(found) < len(want):  # checked again under the lock, so a run needing nothing new never waits on one
+        if len(found) < len(want):
             with locked(self.root / "lock"):
                 found = self.found(want)
                 todo = missing(want, found["smiles"])
                 if todo:
                     n = len(self)
                     source = os.environ.get("CASMI_INVERSE_CATALOGUE")
-                    if source and self.root.name == "morgan2-2048":  # the stores featurise makes copy theirs there
+                    if source and self.root.name == "morgan2-2048":
                         from casmi.inverse.catalogue import plan_morgan
 
                         workers = min(workers, 8)
@@ -713,7 +701,7 @@ class Appender:
             self.held = set(cache.found(pl.Series(expect, dtype=pl.String))["smiles"].to_list())
         self.group_of = {name: g for g, cols in cache.groups.items() for name in cols}
         (cache.root / "index").mkdir(parents=True, exist_ok=True)
-        self.ends, sizes = {}, {}  # per group its committed entries; per file its committed bytes
+        self.ends, sizes = {}, {}
         for group, cols in cache.groups.items():
             if group is None:
                 self.ends[group] = n
@@ -727,13 +715,13 @@ class Appender:
         self._stack = ExitStack()
         self.streams = {k: self._stack.enter_context(open(cache.root / f"{k}.bin", "ab"))  # noqa: SIM115 (the stack closes them)
                         for k in sizes}
-        for k, f in self.streams.items():  # drop rows of an interrupted append (and start offsets with 0)
+        for k, f in self.streams.items():
             f.truncate(sizes[k])
 
     def write(self, smiles: list[str], values: dict[str, np.ndarray], lengths: dict[str, np.ndarray]) -> None:
         """Appends a chunk: `smiles` (none held, none twice) and their columns, as `compute_chunk` gives them."""
         rows = len(smiles)
-        for group, cols in self.cache.groups.items():  # a malformed chunk would corrupt every later row
+        for group, cols in self.cache.groups.items():
             entries = rows if group is None else int(np.sum(lengths[group]))
             assert group is None or len(lengths[group]) == rows
             assert all(len(values[name]) == entries for name in cols), f"{self.cache.root.name}: malformed chunk"
@@ -755,20 +743,20 @@ class Appender:
         assert set(lengths) == set(self.cache.groups) - {None}, \
             f"{self.cache.root.name}: lengths for exactly the offsets groups"
         keep, listed = np.zeros(len(smiles), bool), set()
-        for i, s in enumerate(smiles):  # held, or listed before: not added again
+        for i, s in enumerate(smiles):
             if s not in self.held and s not in listed:
                 keep[i] = True
                 listed.add(s)
         new = [s for s, k in zip(smiles, keep, strict=True) if k]
         if not new:
             return 0
-        if not keep.all():  # the entries of the rows kept (a copy only when some are dropped)
+        if not keep.all():
             values = {name: np.asarray(v)[keep if self.group_of[name] is None
                                           else np.repeat(keep, lengths[self.group_of[name]])]
                       for name, v in values.items()}
             lengths = {g: v[keep] for g, v in lengths.items()}
         self.write(new, values, lengths)
-        self.held.update(new)  # only `write_new` reads `held`: `_append`'s plain writes keep no SMILES alive
+        self.held.update(new)
         return len(new)
 
     def commit(self) -> None:
@@ -778,7 +766,7 @@ class Appender:
         for f in self.streams.values():
             f.flush()
         _fsync_all([f.fileno() for f in self.streams.values()])
-        pending, self.pending = self.pending, []  # an interrupt during the index part never commits these twice
+        pending, self.pending = self.pending, []
         self.cache._index_part(pending, self.n)
         self.n += len(pending)
 
@@ -801,7 +789,6 @@ class FingerprintCache(CSRCache):
     for bit fingerprints, `val_dtype=None`) sharing the row offsets `off`."""
 
     def __init__(self, root: Path, fingerprint_chunk: Callable, idx_dtype=np.uint16, val_dtype=np.uint8):
-        # fingerprint_chunk: chunk of SMILES -> (idx, val or None, lengths)
         columns = {"idx": (idx_dtype, ())} | ({} if val_dtype is None else {"val": (val_dtype, ())})
         super().__init__(root, partial(_fingerprint_columns, fingerprint_chunk), {"off": columns})
 
@@ -827,10 +814,10 @@ class ValueStore(KeyedStore):
     1.9) against the old 1.7 GB, and a warm lookup of 1,000 keys took 0.23 s, of 100,000 1.05 s (a cold one 12.5 s:
     the key index's and the parts' pages read in)."""
 
-    LEGACY = "legacy.json"  # the old-layout parts imported, by name
-    COMMIT_ROWS = 1 << 20  # a values part's rows at most, and its uncompressed bytes about
+    LEGACY = "legacy.json"
+    COMMIT_ROWS = 1 << 20
     COMMIT_BYTES = 1 << 29
-    BATCH_BYTES = 1 << 16  # a values part's record batches, uncompressed (zstd on disk)
+    BATCH_BYTES = 1 << 16
 
     def __init__(self, root: Path, schema: dict):
         if not schema:
@@ -864,15 +851,13 @@ class ValueStore(KeyedStore):
         for lo, hi in zip(np.r_[0, cuts], np.r_[cuts, len(rows)], strict=True):
             part = int(which[lo])
             with pa.memory_map(str(parts[part])) as source:
-                # One thread: a batch is tens of kB, and Arrow's pool costs ~1 ms a batch to decompress one in parallel
-                # (0.2 ms on the calling thread, data/tmp/omni2_20261121/migtest).
                 reader = pa.ipc.open_file(source, options=pa.ipc.IpcReadOptions(use_threads=False))
                 per = int(reader.schema.metadata[b"rows_per_batch"])
                 local = rows[lo:hi] - first[part]
                 batch = local // per
                 ends = np.r_[np.flatnonzero(np.diff(batch)) + 1, len(local)]
                 taken = []
-                for a, b in zip(np.r_[0, ends[:-1]], ends, strict=True):  # each batch holding a row, decompressed once
+                for a, b in zip(np.r_[0, ends[:-1]], ends, strict=True):
                     i = int(batch[a])
                     taken.append(reader.get_batch(i).take(pa.array(local[a:b] - i * per)))
                 values.append(self._conform(pa.Table.from_batches(taken, schema=reader.schema)))
@@ -884,7 +869,7 @@ class ValueStore(KeyedStore):
         parts = self.index_parts()
         if not parts:
             return
-        rows = int(parts[-1].stem) + pq.ParquetFile(parts[-1]).metadata.num_rows  # parts are named by first row
+        rows = int(parts[-1].stem) + pq.ParquetFile(parts[-1]).metadata.num_rows
         if rows - KeyIndex(self.root).open(self.generation())[0] >= self.KEY_TAIL:
             self.refresh_keys()
 
@@ -911,15 +896,13 @@ class ValueStore(KeyedStore):
         step = int(np.clip(self.COMMIT_BYTES * max(table.num_rows, 1) // max(table.nbytes, 1), 1, self.COMMIT_ROWS))
         for lo in range(0, len(keys), step):
             chunk = table.slice(lo, step)
-            # Batches of about `BATCH_BYTES` uncompressed, whatever a row weighs (45 B an identity, ~30 kB an
-            # isomer list): a lookup decompresses the batches holding its rows, so about that much a row it asks for.
             per = int(np.clip(self.BATCH_BYTES * max(chunk.num_rows, 1) // max(chunk.nbytes, 1), 1, 1 << 16))
             path = self.root / "values" / f"{n:012d}.arrow"
             tmp = path.with_name(f".{path.name}.tmp")
             schema = chunk.schema.with_metadata({"rows_per_batch": str(per)})
             with (pa.OSFile(str(tmp), "wb") as sink,
                   pa.ipc.new_file(sink, schema, options=pa.ipc.IpcWriteOptions(compression="zstd")) as writer):
-                for at in range(0, chunk.num_rows, per):  # exactly `per` rows a batch (the last fewer), whatever the chunking
+                for at in range(0, chunk.num_rows, per):
                     columns = [c.combine_chunks() for c in chunk.slice(at, per).columns]
                     writer.write_batch(pa.record_batch(columns, schema=schema))
             with open(tmp, "rb") as f:
@@ -951,8 +934,7 @@ class ValueStore(KeyedStore):
             done = self._imported()
             n, pending, names = len(self), [], []
 
-            def flush() -> int:  # the gathered rows as one commit, then the parts whole in them in the manifest (a
-                # crash between re-imports them: rows held twice, the first read)
+            def flush() -> int:
                 if not pending:
                     return n
                 table = pl.concat(pending)

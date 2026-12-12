@@ -80,7 +80,6 @@ def physical():
 
 
 def raw_axis():
-    # Integrity only. Neither the raw key nor any molecular labels are selected.
     custody.frame()
     pf = pq.ParquetFile(raw.RAW)
     require(pf.metadata.num_rows == RAW_N, "wrong observation count")
@@ -124,7 +123,6 @@ def views(mask, pmz, mode, *, cleaned):
         if cleaned:
             arr = corpus.clean_peaks(off, mz, power, p)
         else:
-            # Preserve every positive native peak and sort it within its scan.
             arr = corpus._clean_peaks(off, mz, power, p, max(int(np.diff(off).max()), 1), np.inf)
         yield ids, verify(Peaks(p, mode[ids], *arr))
     require(n == len(mask), "short raw stream")

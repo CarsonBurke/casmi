@@ -65,7 +65,6 @@ def base_veto(raw, metric, cert, previous_keys, previous_cert):
 
 def scaffold_hits(core, previous):
     require(not previous.null_count(), "missing public core")
-    # Acyclic structures have no scaffold and do not collapse into one component.
     return (
         core.is_null().to_numpy()
         | ((core.fill_null("") != "") & core.is_in(previous.implode()).fill_null(False)).to_numpy()
@@ -93,7 +92,6 @@ def cores(names):
 
 
 def selected(name, ids):
-    # Sampling fewer than 0.15% of a 90.8M-row source, authenticate the selected bytes.
     array = np.load(cat.ISO / (name + ".npy"), allow_pickle=False, mmap_mode="r")
     require(len(array) == 90821723 and ids.min() >= 0 and ids.max() < len(array), "wrong catalogue axis")
     array._mmap.madvise(mmap.MADV_RANDOM)

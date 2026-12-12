@@ -53,8 +53,6 @@ class Reader(prior.Reader):
 
         full = revise(messages)
         if controls:
-            # Exact half-split by interleaved quadrature position. At fixed encoding
-            # this changes only the messages entering the key update.
             even = torch.arange(p, device=values.device) % 2 == 0
             half = assignment.flatten(3).transpose(2, 3) @ (values * even[None, None, :, None])
             left = half.transpose(1, 2).reshape_as(messages)

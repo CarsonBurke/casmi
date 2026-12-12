@@ -52,7 +52,6 @@ class CosineSlots(nn.Module):
         super().__init__()
         if not math.isfinite(initial_scale) or initial_scale <= 2:
             raise ValueError("the initial cosine scale must be finite and greater than two")
-        # Inverse softplus keeps the floor differentiable during training.
         extra = initial_scale - 2
         self.raw_scale = nn.Parameter(torch.tensor(extra + math.log(-math.expm1(-extra))))
 

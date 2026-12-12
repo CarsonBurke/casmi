@@ -29,7 +29,6 @@ def decompose(native, offset, first, answer, group):
     weights = np.exp(q - ma)
     mass = float(weights.sum())
     group_mass = float(weights[a:b].sum())
-    # A stable fallback if the solution branch is very far below the maximum.
     if group_mass < 1e-200:
         mg = q[a:b].max()
         local = np.exp(q[a:b] - mg)

@@ -161,7 +161,6 @@ def test_v21_frozen_head1_latent_ce_masscal_peakduel_grads_and_zero_ce(tmp_path)
     ]
     raw, shape, meta = packer.pack(bags, c_max=3, s_max=2, perm_b=2)
 
-    # Snapshot initial weights of all trainable target modules
     snaps = {
         "latent_ce_est": {k: v.detach().clone() for k, v in model.latent_ce_est.state_dict().items()},
         "mass_cal_peak_in": {k: v.detach().clone() for k, v in model.mass_cal_peak_in.state_dict().items()},
@@ -174,7 +173,6 @@ def test_v21_frozen_head1_latent_ce_masscal_peakduel_grads_and_zero_ce(tmp_path)
         "duel_head": {k: v.detach().clone() for k, v in model.duel_head.state_dict().items()},
     }
 
-    # Run 3 training steps (with ce_drop_prob=1.0 on step 0 so latent_ce_est definitely receives both ll_fwd & ce_aux grads!)
     model.train()
     ema_cache = None
     for step_i in range(3):
@@ -206,7 +204,6 @@ def test_v21_frozen_head1_latent_ce_masscal_peakduel_grads_and_zero_ce(tmp_path)
         assert loss_out.l_ce_aux is not None and torch.isfinite(loss_out.l_ce_aux)
         loss_out.total.backward()
 
-        # Verify all trainable grads are finite and forward_v5 has ZERO grads
         for name, p in model.named_parameters():
             if name.startswith("forward_v5."):
                 assert p.grad is None, f"Frozen param {name} unexpectedly received a gradient!"
@@ -216,12 +213,10 @@ def test_v21_frozen_head1_latent_ce_masscal_peakduel_grads_and_zero_ce(tmp_path)
         opt.step()
         ema_cache = _ema_update(ema, model, decay=0.9, _cache=ema_cache)
 
-    # 1. forward_v5 is 100% bit-identical in both model and EMA
     for k, ref in src_fwd_snap.items():
         assert torch.equal(model.forward_v5.state_dict()[k], ref), f"model.forward_v5.{k} drifted!"
         assert torch.equal(ema.forward_v5.state_dict()[k], ref), f"ema.forward_v5.{k} drifted!"
 
-    # 2. All target modules received gradients and updated
     modules = {
         "latent_ce_est": model.latent_ce_est,
         "mass_cal_peak_in": model.mass_cal_peak_in,
@@ -237,7 +232,6 @@ def test_v21_frozen_head1_latent_ce_masscal_peakduel_grads_and_zero_ce(tmp_path)
         changed = any(not torch.equal(mod.state_dict()[k], ref) for k, ref in snaps[mname].items())
         assert changed, f"Module {mname} did not update during training!"
 
-    # 3. Eval mode with 100% CE = NaN (Zero-CE diagnostic path): 0 NaNs in every output
     model.eval()
     raw_zero = dict(raw)
     raw_zero["s_ce"] = torch.full_like(raw_zero["s_ce"], float("nan"))

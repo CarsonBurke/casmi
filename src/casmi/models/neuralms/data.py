@@ -134,7 +134,6 @@ def collate_scans(store: SpectrumStore, rows, *, adducts=None, max_peaks=None, a
         mz[j, :n] = mass
         w = np.sqrt(intensity)
         weight[j, :n] = w / w.sum()
-        # Uniform background integrated over nonoverlapping observed centroid windows.
         radius = np.maximum(MATCH_ABS, mass * (MATCH_PPM * 1e-6))
         mid = (mass[1:] + mass[:-1]) * 0.5
         lo = np.maximum(mass - radius, np.r_[0., mid])

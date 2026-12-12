@@ -144,7 +144,6 @@ def evaluate(
             and np.array_equal(rank["direct"][unchanged], rank[name][unchanged]),
             "catalogue change",
         )
-    # These losses precede slot assignment. Compare only models with identical competitor support.
     changes = free_pricing.summary(family[active], views, rr, rank)
     answers = active[menu.owner] & route & truth
     for cell, mask in views.items():

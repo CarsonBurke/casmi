@@ -221,7 +221,6 @@ def test_fuse_full_archive_before_projection_and_report_uncovered_absence():
     rows = pl.DataFrame({"qid": [0, 0, 0, 0], "formula": ["C2H6"] * 4, "score": [0., 1., 3., 7.],
                          "writer": [100., 50., 0., 0.]})
     full = apply_2q(rows, "score", "writer", "combined")
-    # The third and fourth rows didn't change q, but their scores were reassigned by the full reordering.
     assert sorted(full.to_list()) == sorted(rows["score"].to_list())
     assert full[0] > full[2]
     out = absence_metrics(np.array([True, False]), np.array([.6, np.nan]), .5)

@@ -56,7 +56,6 @@ def test_reject_shifted_masks_and_unassigned_rows():
 
 
 def test_excluded_recordings_do_not_contribute_or_keep_novel_sites_observed(tmp_path):
-    # Donor 1 is the only direct witness of x and the only owner of y.
     refs = (
         pl.DataFrame(
             {
@@ -81,7 +80,6 @@ def test_excluded_recordings_do_not_contribute_or_keep_novel_sites_observed(tmp_
     with np.load(tmp_path / "measured.npz", allow_pickle=False) as z:
         np.testing.assert_array_equal(z["owner"], [0, 1, 1])
         np.testing.assert_array_equal(z["indices"], [0, 3, 4])
-    # Equal counts can conceal a different contributor set.
     with pytest.raises(ValueError, match="historical projection"):
         run.project(tmp_path, np.array([0, 1, 1], bool), refs, spectra, prev)
 

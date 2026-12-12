@@ -78,8 +78,6 @@ def envelope(lower, upper, cutoff, shifts):
             right += weight * hpos[:, bits].min(1)
     base = np.exp(np.minimum(delta, 0).sum())
 
-    # The largest unseen individual cannot exceed any one of the component
-    # masses that contains it or the price of the last retained structure.
     best = np.zeros(len(cutoff))
     off = total_hi - lo
     for bits, multiplier in zip(BITS, np.exp(shifts), strict=True):

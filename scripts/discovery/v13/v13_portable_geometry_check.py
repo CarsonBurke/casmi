@@ -132,7 +132,6 @@ def run(tmp):
     real = stage.build(names, positions, device="cpu")
     compare(names, expected, ref, real)
     require(bool((real.lengths(torch.from_numpy(positions.ravel())) > 0).all()), "unsupported real")
-    # Exercise serving without any committed masks, including unsupported and padded inputs.
     stage._cached = lambda *_: None
     cold = stage.build(names, positions, device="cpu")
     compare(names, expected, ref, cold)

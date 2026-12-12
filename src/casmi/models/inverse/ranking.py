@@ -57,9 +57,8 @@ class ShortlistEval(IsomerEval):
         self.queries = pl.read_parquet(resolve(manifest['inputs']['dev_queries']['path']))
         self.candidates = pl.read_parquet(resolve(manifest['inputs']['dev_candidates']['path']))
         self.mols = CachedCandidates(self.candidates)
-        # Candidates of the fingerprint and graph caches, outside the batch stores: collated on the host.
         self.collator, self.shape, self.prefix = HostCollator(shape, spectra, self.mols), shape, ""
-        self.workers = workers  # collated on the host by loader processes (`IsomerEval.batches`)
+        self.workers = workers
         specs, rows = [], []
         self.owner = []
         for qid, acquisitions in self.queries.select('qid', 'spectra').iter_rows():
@@ -87,10 +86,8 @@ class ShortlistEval(IsomerEval):
 
     @torch.no_grad()
     def __call__(self, forward, scale, device):
-        # Deployment conditions all acquisitions as the unknown library. Preserve
-        # buffer storage for both captured graphs and restore training conditioning.
         encoder = forward.model.spec
-        if not encoder.redirectable:  # no library conditioning: every acquisition is served as it is trained
+        if not encoder.redirectable:
             bi, cross = self.scores(forward, scale, device)
             return self._metrics(bi, cross)
         if encoder.unseen_lib.item() != LIB_INDEX["unknown"]:

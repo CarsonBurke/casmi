@@ -325,7 +325,6 @@ def impact(data, off, instance, reference, actual, control):
     channels = np.zeros(20)
     for lo, hi in zip(start[:-1], start[1:], strict=True):
         x, y = reference[lo:hi], actual[lo:hi]
-        # The sorted pair gives a complete certificate when every adjacent order agrees.
         order = np.argsort(x)
         if np.array_equal(np.sign(np.diff(x[order])), np.sign(np.diff(y[order]))):
             continue

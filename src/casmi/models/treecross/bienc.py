@@ -260,11 +260,9 @@ def compute_bienc_loss(
         N = zm.shape[0]
         t = tau.float()
 
-        # 1. Local (B, 1+K) hard 10-ppm DB CE over each query's truth (slot 0) + mined/foreign/hard negatives
-        c_emb = zm[cand_slot]  # (B, 1+K, D)
-        local_cos = torch.einsum("bd,bkd->bk", zs, c_emb)  # (B, 1+K)
+        c_emb = zm[cand_slot]
+        local_cos = torch.einsum("bd,bkd->bk", zs, c_emb)
         local_logits = local_cos * t
-        # Mask invalid decoys and any negative whose metric_key hash matches query truth_hash (never mask slot 0!)
         neg_coll = (cand_hash[:, 1:] == truth_hash[:, None]) | (~cand_valid[:, 1:])
         local_mask = torch.cat([torch.zeros((B, 1), dtype=torch.bool, device=zs.device), neg_coll], dim=1)
         local_logits_m = local_logits.masked_fill(local_mask, -1e9)
@@ -272,10 +270,8 @@ def compute_bienc_loss(
         loss_local = F.cross_entropy(local_logits_m, target_zero)
         local_top1 = float((local_logits_m.argmax(dim=-1) == 0).float().mean().item())
 
-        # 2. Global (B, N) in-batch InfoNCE across all ~3,000 unique batch molecules (truths + all 10-ppm decoys)
-        glob_cos = zs @ zm.T  # (B, N)
+        glob_cos = zs @ zm.T
         glob_logits = glob_cos * t
-        # Mask any duplicate-key column `j != b`
         ar_b = torch.arange(B, device=zs.device)
         ar_n = torch.arange(N, device=zs.device)
         is_pos = ar_b[:, None] == ar_n[None, :]
@@ -284,16 +280,14 @@ def compute_bienc_loss(
         loss_global = F.cross_entropy(glob_logits_m, ar_b)
         glob_top1 = float((glob_logits_m.argmax(dim=-1) == ar_b).float().mean().item())
 
-        # 3. Zero-cost rolled-spectrum anti-prior penalty: under a wrong spectrum `zs_roll`, truth must not
-        # systematically outscore its 10-ppm DB decoys (prevents corpus/NP constant-direction shortcut -> table_perm!)
         loss_perm = zs.new_zeros(())
         perm_margin = 0.0
         if w_perm > 0.0 and B >= 2:
             zs_roll = torch.roll(zs, shifts=1, dims=0)
             roll_ok = truth_hash != torch.roll(truth_hash, shifts=1, dims=0)
-            perm_cos = torch.einsum("bd,bkd->bk", zs_roll, c_emb)  # (B, 1+K)
-            neg_valid = (~neg_coll).float()  # (B, K)
-            neg_cnt = neg_valid.sum(dim=-1)  # (B,)
+            perm_cos = torch.einsum("bd,bkd->bk", zs_roll, c_emb)
+            neg_valid = (~neg_coll).float()
+            neg_cnt = neg_valid.sum(dim=-1)
             valid_row = roll_ok & (neg_cnt > 0)
             if valid_row.any():
                 neg_mean = (perm_cos[:, 1:] * neg_valid).sum(dim=-1) / neg_cnt.clamp(min=1.0)
@@ -303,7 +297,6 @@ def compute_bienc_loss(
                 perm_margin = float((perm_cos[:, 0] - neg_mean)[valid_row].mean().item())
 
         total = float(w_local) * loss_local + float(w_global) * loss_global + float(w_perm) * loss_perm
-        # Diagnostic off-diagonal cosine spread (detects cone collapse immediately!)
         off_cos = float(glob_cos[~is_pos].mean().item()) if N > 1 else 0.0
         pos_cos = float(local_cos[:, 0].mean().item())
         metrics = {
@@ -412,7 +405,6 @@ def prepare_bienc_plan(
         flush=True,
     )
 
-    # 1. Load clean corpus structures with >=1 clean eligible spectrum
     struct = pl.read_parquet(
         root / "data/corpus/structures.parquet",
         columns=["mol_id", "key", "smiles", "formula", "mass", "libs"],
@@ -426,7 +418,6 @@ def prepare_bienc_plan(
     ).join(blk_df, on="key", how="anti")
     clean_mids_set = np.sort(st_clean["mol_id"].to_numpy().astype(np.int64))
 
-    # Eligible spectra filtered strictly to clean owners + clean scans
     sp_part = SpectrumPart.open(spectra_part_dir)
     el_spec = np.asarray(sp_part.spec, dtype=np.int64)
     sp_store = SpectrumStore(root / "data/corpus/spectra_store")
@@ -457,14 +448,12 @@ def prepare_bienc_plan(
     mid_to_oid = np.full(n_corpus, -1, dtype=np.int32)
     mid_to_oid[act_mids] = np.arange(n_owners, dtype=np.int32)
 
-    # Compact per-owner spectrum CSR (indexed by owner index 0..n_owners-1)
     oid_clean = mid_to_oid[m_sorted]
     assert (oid_clean >= 0).all()
     o_sp_cnt = np.bincount(oid_clean, minlength=n_owners)
     owner_spec_off = np.zeros(n_owners + 1, dtype=np.int64)
     np.cumsum(o_sp_cnt, out=owner_spec_off[1:])
 
-    # Per-spectrum arrays aligned to SpectrumPart row `p` (store only for `p_sorted`? No, SpectrumPart has ~1.8M rows -> compact!)
     sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)[el_spec]
     sp_add = meta["adduct_id"].to_numpy().astype(np.int32)[el_spec]
     add_chg = np.asarray(sp_store.adducts.charge, dtype=np.int8)
@@ -485,7 +474,6 @@ def prepare_bienc_plan(
     sp_add_w = add_w_lut[np.clip(sp_add, 0, len(add_names))]
     sp_is_minor = is_minor_lut[np.clip(sp_add, 0, len(add_names))]
 
-    # Owner sampling weights: downweight e180-only, boost heavy (>=550 / >=650 Da) and minor-adduct owners
     owner_mass = st_act["mass"].fill_null(0.0).to_numpy().astype(np.float64)
     is_e180 = np.fromiter((libs == ["enveda-180"] for libs in st_act["libs"].to_list()), dtype=np.bool_, count=n_owners)
     has_minor = np.zeros(n_owners, dtype=np.bool_)
@@ -502,7 +490,6 @@ def prepare_bienc_plan(
         flush=True,
     )
 
-    # 2. Load & filter 10-ppm DB hard negative tables (strictly excluding blocked keys & owner self-key!)
     owner_key_df = st_act.select(pl.col("mol_id"), pl.col("key").alias("_owner_key"))
 
     def _load_owned_decoys(rel: str, limit: int, *, rank_filter: bool = False) -> pl.DataFrame:
@@ -525,7 +512,6 @@ def prepare_bienc_plan(
     df_foreign = _load_owned_decoys("data/decoys/foreign.parquet", max_foreign)
     df_hard = _load_owned_decoys("data/decoys/hard.parquet", max_hard)
 
-    # Supplement owners with few (<8) hard decoys using same-formula DB decoys
     h_cnt = df_hard.group_by("mol_id").len()
     need_fb = (
         st_act.select(["mol_id", "formula", "key"])
@@ -556,7 +542,6 @@ def prepare_bienc_plan(
         flush=True,
     )
 
-    # 3. Map ALL unique SMILES (owners + mined + foreign + hard) once via Polars Rust join in fp_cache & graph_cache
     uniq_df = (
         pl.concat(
             [
@@ -585,7 +570,6 @@ def prepare_bienc_plan(
     gr_ok = smi_map["g_row"].to_numpy().astype(np.int64)
     sm_lut = smi_map.select("smiles").with_columns(pl.Series("_uid", np.arange(n_uniq, dtype=np.int32)))
 
-    # Map owners -> uid; zero out sampling weight for any rare uncached owner (e.g. 1/238k unparseable SMILES)
     st_uid = st_act.join(sm_lut, on="smiles", how="left")
     n_owner_miss = int(st_uid["_uid"].null_count())
     if n_owner_miss > 0:
@@ -596,7 +580,6 @@ def prepare_bienc_plan(
     owner_uid = st_uid["_uid"].fill_null(0).to_numpy().astype(np.int32)
     owner_hash = _str_hashes(st_act["key"])
 
-    # Verify ZERO overlap of ALL owner + decoy keys with W1, NP500, H1, and v4 blocked keys!
     all_keys_check = pl.concat(
         [st_act.select("key"), df_mined.select("key"), df_foreign.select("key"), df_hard.select("key")]
     ).unique()
@@ -604,7 +587,6 @@ def prepare_bienc_plan(
     if overlap_n != 0:
         raise RuntimeError(f"EXPOSURE VIOLATION: {overlap_n} keys overlapped with blocked_keys!")
 
-    # Build per-owner CSR for each decoy bucket (mined, foreign, hard)
     def _build_decoy_csr(df: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         j = df.join(sm_lut, on="smiles", how="inner")
         oids = mid_to_oid[j["mol_id"].to_numpy().astype(np.int64)]
@@ -623,7 +605,6 @@ def prepare_bienc_plan(
     foreign_off, foreign_uid, foreign_hash = _build_decoy_csr(df_foreign)
     hard_off, hard_uid, hard_hash = _build_decoy_csr(df_hard)
 
-    # 4. Stream compact contiguous fp & graph stores in sorted chunks (low RAM, sequential reads!)
     t_pack = time.monotonic()
     fps = FingerprintStore.cached(fpc)
     graphs = GraphStore.cached(gc)
@@ -664,7 +645,6 @@ def prepare_bienc_plan(
     g_data_s.close()
     np.save(gr_dir / "off.npy", g_off_arr)
 
-    # Save plan CSR arrays & metadata
     np.save(out_dir / "owner_uid.npy", owner_uid)
     np.save(out_dir / "owner_hash.npy", owner_hash)
     np.save(out_dir / "owner_weight.npy", owner_w)
@@ -726,8 +706,6 @@ class GpuFpStore:
         val_np = np.load(fp_dir / "val.npy", mmap_mode="r")
         off_np = np.load(fp_dir / "off.npy")
 
-        # Stream directly to GPU in <=128 MB chunks so host anon never spikes by 4.6 GB!
-        # Store uint16 bitwise as int16 (CUDA supports int16 indexing; mask & 0xFFFF recovers exact 0..65535).
         self.idx = torch.empty(len(idx_np), dtype=torch.int16, device=device)
         for a in range(0, len(idx_np), chunk_elems):
             b = min(a + chunk_elems, len(idx_np))
@@ -917,8 +895,6 @@ class BiEncBatchDataset(IterableDataset):
         while True:
             oids = _sample_unique_owners()
 
-            # Place all B truth molecules FIRST at slots 0..B-1 (guaranteed unique since oids are unique, and
-            # handle rare duplicate SMILES across owners via uid->slot map while keeping slot b = truth[b])
             mol_uids: list[int] = [int(owner_uid[o]) for o in oids]
             mol_hashes: list[int] = [int(owner_hash[o]) for o in oids]
             uid_to_slot: dict[int, int] = {}
@@ -935,7 +911,6 @@ class BiEncBatchDataset(IterableDataset):
                 cand_valid[bi, 0] = True
                 cand_hash[bi, 0] = truth_hash[bi]
 
-                # Sample up to n_mined + n_foreign + n_hard 10-ppm DB hard negatives; reallocate spare quota!
                 um, hm = _pick_from_pool(mined_off, mined_uid, mined_hash, oid, self.n_mined)
                 uf, hf = _pick_from_pool(foreign_off, foreign_uid, foreign_hash, oid, self.n_foreign)
                 uh, hh = _pick_from_pool(hard_off, hard_uid, hard_hash, oid, self.n_hard)
@@ -943,7 +918,6 @@ class BiEncBatchDataset(IterableDataset):
                 picked_u = list(um.tolist()) + list(uf.tolist()) + list(uh.tolist())
                 picked_h = list(hm.tolist()) + list(hf.tolist()) + list(hh.tolist())
 
-                # Reallocate shortfall from any remaining bucket of the same owner
                 if len(picked_u) < K:
                     seen_h = set(picked_h)
                     seen_h.add(int(truth_hash[bi]))
@@ -988,7 +962,6 @@ class BiEncBatchDataset(IterableDataset):
                     seen_local_h.add(hh_v)
                     c_pos += 1
 
-            # Pack multi-scan spectrum bags (100% parity with TreeCrossBatchDataset & eval_biencoders.py!)
             mz = np.zeros((B, P), dtype=np.float64)
             pmz = np.zeros((B, P), dtype=np.float32)
             w = np.zeros((B, P), dtype=np.float32)
@@ -1080,7 +1053,6 @@ class BiEncBatchDataset(IterableDataset):
                 graph_rows=self.graph_rows,
                 graph_row_len=self.graph_row_len,
             )
-            # If any rare decoy overflowed graph_rows, cleanly mask it out (truths always fit in 1024 rows)
             if not fitted.all():
                 cand_valid[:, 1:] &= fitted[cand_slot[:, 1:]]
 

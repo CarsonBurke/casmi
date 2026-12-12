@@ -29,12 +29,11 @@ ARMS = ("local", "paired", "recycled")
 CONTRASTS = (("recycled", "local"), ("paired", "local"), ("recycled", "paired"))
 METRICS = ("rr", "nll", "top1")
 STATES = ("correct", "original_partner", "another", "tie")
-TIE_RULE = "e0841d56219e3e8865d1aeb92cd53e1788faa644dc5c5411c8135a410751e04c"
+TIE_RULE = "44c765ea03c4f7547614b690a1b15ade8bb484212f400648c7082d4c1a25a45b"
 FIT_GRID = "016779078d797e14abd91d26dd9d70cf68aa8566daa7fcdb818a59ec3cf74e4a"
 HELD_GRID = "c803065d25ab3f39a9a60bb64c9da108f39ac8b944888fd40dfc5dd8a799a698"
 SCANS, SLOTS, PEAKS = 6408, 29448, 1333790
 DRAWS = 4096
-# Same historical local scans, identities and components as 37336. Never import its grades.
 CENSUS = {
     "ambiguous": (530, 173),
     "clean_ambiguous": (528, 172),
@@ -165,8 +164,6 @@ def summarize(start, truth, partner, measured, component, groups, scores, *, dra
     return cells
 
 
-# Keep the judge independent of neural imports and GPU evaluation. Exact source
-# inventories bind both receipts to the same physical model and numerical path.
 FIT_MODULES = (
     "casmi.v35.choice",
     "casmi.v35.relational",
@@ -231,7 +228,6 @@ def fingerprint(code):
 
 
 def _expect(meta, **expected):
-    # Preserve the JSON types of flags, counts and numerical assertions.
     for key, value in expected.items():
         require(
             key in meta and json.dumps(meta[key], sort_keys=True) == json.dumps(value, sort_keys=True),
@@ -245,7 +241,6 @@ def load(root, issue_sha, fit_sha, code):
     fit = json.loads(authenticated(fit_path, fit_sha))
     held = root / "held"
     issue = json.loads(authenticated(held / "receipt.json", issue_sha))
-    # An issuer records its modules by `__name__`: a module's current name since the layer layout, its former before
     issue["dependencies"] = {_moved.canonical(k): v for k, v in issue.get("dependencies", {}).items()}
     common = dict(uniform=True, allow_promotion=False, grid_sha=FIT_GRID, arms=list(ARMS))
     _expect(

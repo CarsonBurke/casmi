@@ -51,7 +51,6 @@ def packed(sp, ids, slot):
 
 
 def local(store, graphs, inputs):
-    # No pair ID, scan ID, label, alternate acquisition or saved features.
     ids = np.arange(len(graphs), dtype=np.int64)
     peaks = observations(inputs, ids)
     values = paths.pathways(store, graphs, inputs, ids, peaks)

@@ -144,8 +144,6 @@ def prices(bank, layout, z, graph, public, coeff, cert, physical, adjustment, *,
                 p = rank.prefix(gate, depth, excluded.setdefault((j, i), set()))
                 pos = p + a
                 g = np.searchsorted(stop, pos, side="right")
-                # scores is the unchanged base for any replacement final reader.
-                # gate is the complete physical logit for standalone grading.
                 for key, x in (
                     ("positions", pos),
                     ("sid", bank.sid[compact[p]]),

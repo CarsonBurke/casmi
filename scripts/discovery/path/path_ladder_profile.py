@@ -38,8 +38,6 @@ def _fit():
     before = perf_counter()
     ladder = tables._mount(store, tables._fit(proof))
     print("signed FIT ladder", perf_counter() - before, "rows", len(ladder.alias), flush=True)
-    # Synthetic batch wrapper on the exact signed candidate lengths, exercising
-    # the first, last and repeated owners. No address is taken from a score.
     bands = np.linspace(0, len(idx) - 1, 128 * 12, dtype=np.int32).reshape(12, 128)
     bands[1] = bands[0, ::-1]
     bands[2, :48] = bands[0, 0]

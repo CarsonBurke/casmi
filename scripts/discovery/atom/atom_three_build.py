@@ -159,7 +159,6 @@ def full(scope, pool, pin):
     path = np.empty(off[-1], np.int32)
     active = np.ones(len(x.parts), bool)
     active[y.ids] = False
-    # The sample is sorted by master drawing.
     for u, v in [(y.paths, path), (y.mass, mass)]:
         scatter(y.ids, off, v, u)
     selected = all_ids[active]

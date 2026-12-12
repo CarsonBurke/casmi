@@ -12,10 +12,10 @@ def model(tmp_path_factory):
     rng = np.random.default_rng(0)
     n = 3000
     x = rng.normal(size=(n, 6)).astype(np.float32)
-    x[:, 2] = rng.integers(0, 40, n)  # categorical, more than 32 categories (two bitset words)
-    x[rng.random(n) < 0.2, 0] = np.nan  # NaN splits
-    x[rng.random(n) < 0.3, 1] = 0.0  # zero-heavy
-    x[:, 4] = np.round(x[:, 4], 1)  # values exactly at thresholds
+    x[:, 2] = rng.integers(0, 40, n)
+    x[rng.random(n) < 0.2, 0] = np.nan
+    x[rng.random(n) < 0.3, 1] = 0.0
+    x[:, 4] = np.round(x[:, 4], 1)
     y = (np.nan_to_num(x[:, 0]) + (x[:, 2] % 3 == 0) + x[:, 4] > 0.5).astype(int)
     data = lgb.Dataset(x, y, categorical_feature=[2], free_raw_data=False)
     booster = lgb.train({"objective": "binary", "num_leaves": 15, "verbose": -1, "min_data_per_group": 5,
@@ -28,14 +28,14 @@ def model(tmp_path_factory):
 def probe_rows(seed: int = 1) -> np.ndarray:
     rng = np.random.default_rng(seed)
     x = rng.normal(size=(2000, 6)).astype(np.float32)
-    x[:, 2] = rng.integers(-3, 70, 2000)  # negative and unseen categories
+    x[:, 2] = rng.integers(-3, 70, 2000)
     x[rng.random(2000) < 0.2, 2] = np.nan
     x[rng.random(2000) < 0.2, 0] = np.nan
     x[rng.random(2000) < 0.1, 1] = np.nan
     x[rng.random(2000) < 0.2, 1] = 0.0
     x[rng.random(2000) < 0.05, 3] = -0.0
-    x[rng.random(2000) < 0.05, 3] = 1e-38  # below kZeroThreshold: LightGBM reads it as 0
-    x[rng.random(2000) < 0.05, 3] = np.float32(-1e-35)  # at kZeroThreshold (the float 1e-35f): zero too
+    x[rng.random(2000) < 0.05, 3] = 1e-38
+    x[rng.random(2000) < 0.05, 3] = np.float32(-1e-35)
     x[:, 4] = np.round(x[:, 4], 1)
     return x
 
@@ -44,7 +44,7 @@ def test_numpy_walk_equals_lightgbm(model):
     path, booster = model
     f = forest.load(path)
     assert (f.decision & forest.CATEGORICAL).any()
-    assert not f.raw_output  # binary: predict() is the sigmoid of the raw score
+    assert not f.raw_output
     x = probe_rows()
     np.testing.assert_array_equal(forest.predict_numpy(f, x), booster.predict(x, raw_score=True))
 
@@ -97,7 +97,6 @@ def test_gpu_ladder_by_fold_equals_each_folds_increments(model, tmp_path):
     rng = np.random.default_rng(4)
     x = probe_rows(4)
     y = (np.nan_to_num(x[:, 0]) > 0).astype(int)
-    # a second fold with the same feature names: a lambdarank model over the same columns
     ranker = lgb.train({"objective": "lambdarank", "num_leaves": 7, "verbose": -1, "min_data_in_leaf": 5},
                        lgb.Dataset(x, y, group=[100] * 20, categorical_feature=[2]), num_boost_round=40)
     models = [booster, ranker]

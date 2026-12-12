@@ -76,7 +76,6 @@ def issue(slots, scores, *, apply, issuer, selected, plans, visible, loader=read
         listed, keys = issuer(offers, values, key_map=keys, workers=context["workers"])
         return offers, values, listed, keys, audit
 
-    # Freeze the actual submission before considering any optional visible-only comparison.
     final, values, issued, keys, audit = replay(selected, None)
     if visible:
         reports = {}

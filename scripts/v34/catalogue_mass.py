@@ -32,6 +32,5 @@ def peak_mass(start, generated, logits):
     group = np.repeat(2 * np.arange(start.size), widths) + generated
     peak = np.full(2 * start.size, -np.inf)
     np.maximum.at(peak, group, logits)
-    # Center before summing so even a large common score offset cancels.
     total = np.bincount(group, weights=np.exp(logits - peak[group]))
     return peak.reshape(-1, 2), logits - np.log(total[group])

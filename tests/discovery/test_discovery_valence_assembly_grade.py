@@ -5,8 +5,6 @@ from scripts.discovery import valence_assembly_grade as judge
 
 
 def test_catalogue_priority_and_omission():
-    # First query has an indexed truth rescored high by both proposals,
-    # and a catalogue rival which generated scores would promote.
     ids = np.array([[1, 1, 2, 1, 2, 1, 6], [7, 8, 9, 7, 11, 11, 13]])
     prices = np.array([[-np.inf, 1, 2, 5, 6, 4, 3], [-np.inf, 5, 6, 3, 4, 7, 1]])
     base, arms = judge.grade(ids, prices, 3)

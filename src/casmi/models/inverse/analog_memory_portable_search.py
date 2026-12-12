@@ -14,7 +14,6 @@ BASE = 1 << 24
 
 @njit(cache=True)
 def _hash(rows):
-    # Additive so h(F-A) = h(F)-h(A), even when the coefficient overflows.
     out = np.zeros(len(rows), np.uint64)
     for i in range(len(rows)):
         for v in rows[i]:
@@ -44,7 +43,6 @@ def _matches(inventory, index, targets):
     code, head, back, sizes = index
     need = _hash(targets)
     starts = np.zeros(len(targets) + 1, np.int64)
-    # Very few addresses match. Grow by occupied cells rather than targets × vocabulary.
     out = np.empty((max(128, 64 * len(targets)), 2), np.int32)
     k = 0
     for r, vector in enumerate(targets):
@@ -176,7 +174,6 @@ def best(options, ptr, order, source, freq, values, limit):
 def prefix(lex, options, values, limit):
     args = options, lex.ptr, lex.order, lex.source, lex.freq, values
     edges = best(*args, limit)
-    # The discarded tails still participate in the probability of each retained route.
     z, count = completion_search.partition(*args, lex.n_sources)
     if len(edges) != min(count, limit):
         raise ArithmeticError("inconsistent cross-witness partition")

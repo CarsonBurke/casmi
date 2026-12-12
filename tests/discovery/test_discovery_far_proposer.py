@@ -22,7 +22,6 @@ def test_parts_distinguish_attachments_without_multiplying_donor_frequency():
     assert stats["unknown"] == 1
     assert stats["occurrences"] == 20
     assert all(item == [0, 1] for item in two["owners"].to_list())
-    # Four inequivalent hydrogens can be exchanged in these unlabeled drawings.
     assert len(one.filter(pl.col("mass") > 58)) == 4
 
 
@@ -113,7 +112,6 @@ def test_factored_judge_finds_every_structural_reconstruction():
     donors = ["C", "CC", "O", "CCC", "CCO", "c1ccccc1"]
     parts, _ = index([graph(x) for x in donors])
     judge = Closure(parts)
-    # Compare to exhaustive products on this small grammar only.
     for a in range(len(parts)):
         for b in range(a, len(parts)):
             generated = product(judge.drawings[a], judge.drawings[b])

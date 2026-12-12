@@ -60,17 +60,12 @@ from casmi.data.splits import CLASS_MIX
 from casmi.metric import MAX_RANK, expected_rr, key_counts
 
 HEADLINE_POOLS = {"np": 0.5, "pub": 0.5}
-# Share of hidden C1/C2 truths outside COCONUT and LOTUS, from the prior and np-prior leaderboard probes
-# (np-prior with truths cleared scores 0.012 offline: 0.169 = (1 - f) * 0.213 + f * 0.012). Weakly
-# identified: about [0, 0.43] at 90 % (paired LB noise, offline intervals), and the probes cannot place
-# the non-members in C1 or C2, nor rule out unpopular non-members instead (about 0.3 within noise).
 NON_NP_SHARE = 0.22
-NP_FREE_SCORES = ("prior",)  # scores that read no NP-database annotation, unchanged for cleared truths
-TIES = ("midrank", "expected")  # definitions of a tied truth's reciprocal rank (module docstring)
-TRAIN_POOLS = {"np": 1.0, "pub": 1.0}  # e180 (synthetic chemistry) in training costs 0.024 [0.009, 0.042]
-POPULARITY_EDGES = (0.0, 1.5, 4.5, 8.0)  # left edges of the prior_score bins
-COVERAGE_EDGES = (0.0, 0.5, 0.6, 0.7, 0.8)  # left edges of the nn_lib bins
-# Joint shares of the reference (casmi.studies.c2_reference): rows coverage bins, columns popularity bins.
+NP_FREE_SCORES = ("prior",)
+TIES = ("midrank", "expected")
+TRAIN_POOLS = {"np": 1.0, "pub": 1.0}
+POPULARITY_EDGES = (0.0, 1.5, 4.5, 8.0)
+COVERAGE_EDGES = (0.0, 0.5, 0.6, 0.7, 0.8)
 NO_SPECTRA_SHARE = np.array([
     [0.3216, 0.1036, 0.0234, 0.0120],
     [0.1135, 0.0470, 0.0129, 0.0095],
@@ -121,7 +116,7 @@ def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame, obscurity: flo
     """
     n_pop = len(POPULARITY_EDGES)
     target = {c * n_pop + p: float(NO_SPECTRA_SHARE[c, p]) for c in range(len(COVERAGE_EDGES)) for p in range(n_pop)}
-    target |= {-1 - c: float(s) for c, s in enumerate(NO_SPECTRA_SHARE.sum(1))}  # C3 cells: -1 - coverage bin
+    target |= {-1 - c: float(s) for c, s in enumerate(NO_SPECTRA_SHARE.sum(1))}
     q = (queries.filter(pl.col("pool").is_in(list(pools))).select("qid", "pool", "cls", "nn_lib")
          .join(truth_pop, on="qid", how="left"))
     cov, pop = coverage_bin(pl.col("nn_lib")), popularity_bin(pl.col("truth_pop"))
@@ -131,7 +126,7 @@ def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame, obscurity: flo
              .group_by("cls", "cell").agg(pl.col("base").sum().alias("mass"))
              .with_columns(share=pl.col("mass") / pl.col("mass").sum().over("cls"),
                            target=pl.col("cell").replace_strict(target, return_dtype=pl.Float64))
-             .with_columns(target=pl.col("target") / pl.col("target").sum().over("cls")))  # over the occupied cells
+             .with_columns(target=pl.col("target") / pl.col("target").sum().over("cls")))
     q = q.join(cells.select("cls", "cell", "share", "target"), on=["cls", "cell"], how="left")
     iw = (1 - obscurity + obscurity * pl.col("target") / pl.col("share")).fill_null(1.0)
     q = q.with_columns(w=pl.col("base") * iw)
@@ -139,7 +134,7 @@ def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame, obscurity: flo
                             * pl.col("w") / pl.col("w").sum().over("cls")).alias("w"))
 
 
-KEY_COLUMNS = ("mkey", "smiles")  # where `tie_counts` reads a row's metric key: given, or of its SMILES (cached)
+KEY_COLUMNS = ("mkey", "smiles")
 
 
 def tie_counts(cands: pl.DataFrame, score: str | pl.Expr, workers: int = 8) -> pl.DataFrame:
@@ -272,7 +267,7 @@ def bootstrap(cands: pl.DataFrame, queries: pl.DataFrame, scores: list[str], n: 
         rr = cell.select(scores).to_numpy()
         point += wq @ rr
         idx = rng.integers(0, len(wq), (n, len(wq)))
-        ws = wq[idx]  # (n, len)
+        ws = wq[idx]
         total += wq.sum() * np.einsum("bq,bqs->bs", ws, rr[idx]) / ws.sum(1, keepdims=True)
     lo, hi = np.quantile(total, [0.05, 0.95], axis=0)
     diff = total - total[:, :1]

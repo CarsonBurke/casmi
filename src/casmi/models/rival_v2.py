@@ -39,8 +39,6 @@ class ChannelComparison(nn.Module):
     def __init__(self, width: int):
         super().__init__()
         self.log_precision = nn.Parameter(torch.zeros(3))
-        # 2 sources x 3 channels x (6 measured values + 6 overlaps).
-        # Two sets of asymmetric slopes plus a correction to the three odds.
         self.calibrate = nn.Sequential(nn.Linear(72, width), nn.SiLU(), nn.Linear(width, 27))
         nn.init.zeros_(self.calibrate[-1].weight)
         nn.init.zeros_(self.calibrate[-1].bias)
@@ -56,8 +54,6 @@ class ChannelComparison(nn.Module):
         agreement = torch.bmm(weights, weights.transpose(1, 2))
         state = torch.cat((centers, agreement), dim=-1).flatten(1)
         params = self.calibrate(state).float()
-        # Measure departures from the spectrum leader of the candidate's
-        # own route. Each channel can support or contradict this leader.
         center = torch.where(generated[..., None], centers[:, 3:4], centers[:, :1]).float()
         diff = z - center
         slopes = torch.where(generated[..., None], params[:, None, 12:24], params[:, None, :12])
@@ -99,7 +95,6 @@ class RivalPosteriorV2(RivalPosterior):
     def forward(
         self, x, generated, valid, contrast, signed_reference=False, separate=True, bayes_update=False
     ):
-        # Tensor switches keep one graph across the complete factorial.
         def switch(value):
             return x.new_tensor(value, dtype=torch.bool) if isinstance(value, bool) else value
 
@@ -111,8 +106,6 @@ class RivalPosteriorV2(RivalPosterior):
         blind_score = self.spectral(blind).squeeze(-1).float() + x[..., 0]
         evidence = torch.where(signed, blind_score + self.reference_score(u), raw_score)
 
-        # In the late update neither the popularity correction nor the route
-        # head has seen the explicit reference measurement at this point.
         h = torch.where(signed | late, blind.detach(), full.detach())
         base = torch.where(late, blind_score.detach(), evidence.detach())
         ctx = self.context(torch.cat((h, x[..., 8:], generated[..., None].float()), dim=-1))
@@ -127,10 +120,6 @@ class RivalPosteriorV2(RivalPosterior):
         adjust, odds = self.comparison(x, base, masks, generated)
         local = local + interaction + adjust * contrast
 
-        # Update within-source key ratios by the measured evidence increment.
-        # Change source odds by E[exp(increment) | source, prior-free data].
-        # Normalizing each source separately in _route keeps catalogue
-        # popularity out of the marginal source probabilities.
         change = evidence.detach() - base
         scores = local + change
         routed, outside = self._route(scores, base, h, masks, generated)

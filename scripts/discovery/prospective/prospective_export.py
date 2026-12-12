@@ -106,7 +106,6 @@ def acquire(ids):
             for batch in source.iter_batches(
                 batch_size=2048, row_groups=[i], columns=list(frame.OBSERVED), use_threads=False
             ):
-                # Arrow may keep an entire compressed chunk pinned after a slice.
                 hi = offset + len(batch)
                 p, q = sorted_ids.searchsorted([offset, hi])
                 if p < q:

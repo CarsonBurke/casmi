@@ -18,7 +18,6 @@ from scripts.discovery.mount_graph_delta import ROOT
 STAGED = Path("data/tmp/discovery_mount_catalogue_20261212/delivery")
 PIN = "6da63ddbef3c2595d79c5d13c248be44b852d62fe712e01682fcaea6544b8b26"
 BLOCK = 4 << 20
-# (bytes per word, difference before shuffling)
 SOURCES = {
     "structure.pt": (4, False),
     "transfer.pt": (4, False),
@@ -67,7 +66,7 @@ def measure(source, width, delta, expected):
             raise ValueError("non-invertible block")
         size += len(data)
         plain += len(plain_blob)
-        total += len(blob) + 9  # two u32 lengths and single mode byte
+        total += len(blob) + 9
         chunks += 1
     if sha.hexdigest() != expected:
         raise ValueError("payload differs from residual")

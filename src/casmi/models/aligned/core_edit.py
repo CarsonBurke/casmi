@@ -24,7 +24,7 @@ from casmi.chem import ELEMENTS, metric_key
 from casmi.denovo.tokens import HEAVY, Vocab
 
 MAX_CORE_ATOMS = 64
-MAX_EDIT_LEN = 96  # <bos> + up to 94 edit tokens + <eos> (median NP edit program is ~14-24 tokens)
+MAX_EDIT_LEN = 96
 EL_IDX = {e: i for i, e in enumerate(ELEMENTS)}
 HEAVY_IDX = tuple(EL_IDX[e] for e in HEAVY)
 VALENCE_CAP = {6: 4, 7: 3, 8: 2, 9: 1, 14: 4, 15: 5, 16: 6, 17: 1, 35: 1, 53: 1}
@@ -210,7 +210,6 @@ def apply_edit_program(core_mol: Chem.Mol, items: list[tuple[int, str, str]]) ->
         return None
     n_c = core_mol.GetNumAtoms()
     rw = Chem.RWMol(Chem.Mol(core_mol))
-    # Track remaining implicit H capacity on core atoms so valence is strictly respected
     rem_h = [int(rw.GetAtomWithIdx(i).GetTotalNumHs()) for i in range(n_c)]
     for a_idx, b_str, r_smi in items:
         if not 0 <= a_idx < n_c or b_str not in STR_BOND:
@@ -271,11 +270,9 @@ def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int
     n_target = target_mol.GetNumAtoms()
 
     for match in matches:
-        # Map target atom idx -> core atom idx
         t_to_c = {t_i: c_i for c_i, t_i in enumerate(match)}
         mset = set(match)
-        # Find bonds crossing between core (mset) and complement (not in mset)
-        cut_bonds: list[tuple[int, int, str]] = []  # (bond_idx, core_atom_idx, bond_str)
+        cut_bonds: list[tuple[int, int, str]] = []
         ok_bonds = True
         for b in target_mol.GetBonds():
             u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
@@ -290,7 +287,6 @@ def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int
         if not ok_bonds or not cut_bonds:
             continue
 
-        # Check every complement connected component has EXACTLY ONE cut bond (pure single-anchor tree)
         rem_atoms = [i for i in range(n_target) if i not in mset]
         rem_set = set(rem_atoms)
         vis: set[int] = set()
@@ -316,7 +312,6 @@ def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int
         if not pure_tree:
             continue
 
-        # Fragment cleanly on the crossing bonds with unique dummy isotope labels (idx + 1)
         bond_ids = [cb[0] for cb in cut_bonds]
         labels = [(k + 1, k + 1) for k in range(len(cut_bonds))]
         em = Chem.FragmentOnBonds(target_mol, bond_ids, addDummies=True, dummyLabels=labels)
@@ -325,7 +320,6 @@ def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int
         items: list[tuple[int, str, str]] = []
         valid = True
         for f, fmap in zip(frags, frags_map, strict=True):
-            # Core fragment is uniquely identified by containing original core atom indices in `mset`
             if any(orig_idx < n_target and orig_idx in mset for orig_idx in fmap):
                 continue
             dummies = [a.GetIdx() for a in f.GetAtoms() if a.GetAtomicNum() == 0]
@@ -358,7 +352,6 @@ def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int
 
         if not valid or len(items) != len(cut_bonds):
             continue
-        # Canonicalize over core automorphisms in O(1) index remaps (zero extra RDKit fragmentation!)
         best = sorted(items, key=lambda x: (x[0], x[1], x[2]))
         autos = core_mol.GetSubstructMatches(core_mol, uniquify=False, maxMatches=32)
         if len(autos) > 1:
@@ -428,20 +421,16 @@ def sample_self_cores(
             seen.add(cs)
             candidates.append(cm)
 
-    # 1. Murcko scaffold
     with contextlib.suppress(Exception):
         add(MurckoScaffold.GetScaffoldForMol(mol))
 
-    # 1b. Leaf-stripped cores (1-layer, and 2-layer under deep_cuts)
     add(_peel_leaves(mol, rounds=1, min_nh=min_nh))
     if deep_cuts:
         add(_peel_leaves(mol, rounds=2, min_nh=min_nh))
 
-    # 2. Exocyclic 1-cut cores
     exo_bonds = [b.GetIdx() for b in mol.GetBonds() if not b.IsInRing() and b.GetBondType() == Chem.BondType.SINGLE]
     if exo_bonds:
         if deep_cuts:
-            # Prioritize non-terminal (substituent/linker/glycoside) bonds over single-atom methyl/OH leaves!
             inter_or_subst = [
                 bi for bi in exo_bonds
                 if mol.GetBondWithIdx(bi).GetBeginAtom().GetDegree() > 1
@@ -471,7 +460,6 @@ def sample_self_cores(
             if not deep_cuts and len(candidates) >= max_cores + 3:
                 break
 
-    # 3. Partial multi-cut stripped cores (keep largest fragment!)
     if len(exo_bonds) >= 2:
         n_trials = 8 if deep_cuts else 3
         max_k = 7 if deep_cuts else 5
@@ -495,7 +483,6 @@ def sample_self_cores(
 
     if len(candidates) > max_cores:
         if deep_cuts:
-            # Stratify across rem = n_h - nh_core so heavy molecules get deep edits (rem 12..24) + mid (6..11) + light/Murcko!
             deep_b, mid_b, small_b, vdeep_b = [], [], [], []
             for i, cm in enumerate(candidates):
                 rem = n_h - cm.GetNumHeavyAtoms()
@@ -512,7 +499,6 @@ def sample_self_cores(
                 if pool and len(picked) < max_cores:
                     take = min(len(pool), quota, max_cores - len(picked))
                     picked.extend(int(x) for x in rng.choice(pool, size=take, replace=False))
-            # Fill remaining slots prioritizing deep -> mid -> vdeep -> small
             rem_pool = [i for pool in (deep_b, mid_b, vdeep_b, small_b) for i in pool if i not in picked]
             for i in rem_pool:
                 if len(picked) >= max_cores:
@@ -520,7 +506,6 @@ def sample_self_cores(
                 picked.append(i)
             candidates = [candidates[i] for i in picked]
         else:
-            # Always keep Murcko (index 0 if present), sample the rest
             idx = [0] + list(rng.choice(np.arange(1, len(candidates)), size=max_cores - 1, replace=False))
             candidates = [candidates[int(i)] for i in idx]
     return candidates
@@ -539,7 +524,7 @@ def extract_non_oracle_cores(
     nh_q = int(f_q[list(HEAVY_IDX)].sum())
     rdbe_q = rdbe_of(f_q)
     min_nh = max(6, int(min_frac * nh_q))
-    votes: dict[str, list] = {}  # cs -> [count, best_rank, nh, mol]
+    votes: dict[str, list] = {}
 
     def register(cm: Chem.Mol | None, dr: int, seen_in_donor: set[str]) -> None:
         if cm is None:

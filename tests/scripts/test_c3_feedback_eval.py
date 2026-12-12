@@ -131,7 +131,6 @@ def test_exact_drawing_and_no_signal_ties(tmp_path, monkeypatch):
 def test_expected_tie_at_cutoff_and_metric_key_dedup():
     import string
 
-    # 24 keys above the score of the truth, one tied key and two physical truth drawings.
     keys = [c * 14 for c in string.ascii_uppercase[:-2]] + ["Y" * 14, "Y" * 14, "Z" * 14]
     rows = pl.DataFrame({"panel": ["clean_z"] * len(keys), "qid": [1] * len(keys), "lane": ["round1"] * len(keys),
                          "mkey": keys, "score": [1.] * 24 + [.5] * 3, "spectral": [1.] * 24 + [.5] * 3})

@@ -48,7 +48,7 @@ def models():
     ("widths", "counts"),
     [
         ([3, 4, 42, 2, 1, 5], [4, 3, 1, 0, 2, 48]),
-        ([2] * 1025, [0] * 1025),  # Multiple batches, including a global-only tail batch.
+        ([2] * 1025, [0] * 1025),
     ],
     ids=["ragged", "empty-peaks"],
 )

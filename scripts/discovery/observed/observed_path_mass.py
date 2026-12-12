@@ -86,7 +86,6 @@ def candidates(menu, scores):
         out[name] = scores[name]
         for k, z in adjust(menu.groups, original, scores[name]).items():
             out[f"{name}.{k}"] = z
-    # Pure attribution diagnostics, not release options.
     for a, b in (("independent", "hazard"), ("hazard", "independent")):
         out[f"{a}_at_{b}"] = adjust(menu.groups, scores[b], scores[a])["fixed"]
     return out

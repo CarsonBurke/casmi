@@ -179,8 +179,6 @@ def direct_mass_support(test, panel):
 
 
 def select_training(q, panel, raw, held):
-    # The compact measured arm admits no external checkpoints, prior targets,
-    # published candidate lists or library indexes. Every role is explicit.
     old = ["old_alias", "old_near", "old_scaffold", "old_skeleton"]
     pool = q.filter(pl.col("approved") & pl.col("complete") & ~pl.col("selected") & ~pl.any_horizontal(old))
     pooled = len(pool)

@@ -55,8 +55,6 @@ class Reader(conditional_innovation.Reader):
         b, sides, marks, _, width, n = primary
         count = len(peaks) * width
         state = self.states(sides, environment)
-        # Keep the pre-existing post-assignment K1 response, including
-        # its site feedback, before reallocating any measured mass.
         f, _, side, first = withheld_ion.Reader.first_events(self, b, state, width, peaks, marks)
         k = second.batch
         u, v = self.ring_root(torch.cat((second.roots, second.environment), 2)).chunk(2, -1)
@@ -88,8 +86,6 @@ class Reader(conditional_innovation.Reader):
             one = path_kernels.gather(allocate(site_logits), side)
         else:
             one = allocate(path_kernels.gather(site_logits, side) + self.primary_mark(f.state).float())
-            # Work in log space for the conditional redistribution. All
-            # latent shares are positive, up to floating-point underflow.
             two = allocate(two.clamp_min(1e-30).log() + self.secondary_mark(event).float())
         s1 = path_kernels.pool(f.key, one, count * n, f.mass())
         s2 = path_kernels.pool(key, two, count * n, mass)

@@ -165,7 +165,6 @@ def build(out: Path, cfg: SelConfig) -> None:
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     store = IsomerStore.open(STORE, unmasked=True)
 
-    # S2 and the memorisation sample, from kgroups.
     members = pl.read_parquet(GROUPS / "members.parquet")
     cands = pl.read_parquet(GROUPS / "cands.parquet", columns=["group"])
     list_groups = np.unique(cands["group"].to_numpy())
@@ -178,7 +177,6 @@ def build(out: Path, cfg: SelConfig) -> None:
     memo = pick(r_train.sample(cfg.memo, seed=cfg.seed).sort("mol_id").select("mol_id", "group", "spectra"))
     log(f"S2: {held.size} held-out lists, {s2.height} members; memorisation sample {memo.height} R members")
 
-    # S1.
     queries = pl.read_parquet(GAP / "val_queries.parquet").sort("qid")
     rows = selection_rows(cfg)
     queries = queries.filter(pl.col("qid").is_in(rows.filter("is_true")["qid"].implode()))

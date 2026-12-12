@@ -164,7 +164,6 @@ def _clean_top_peaks(
             tmp_i[k] = v / max_i
             k += 1
 
-    # Sort descending by intensity to assign ranks and truncate to k_max
     order_i = np.argsort(-tmp_i)
     keep = min(cnt, k_max)
     sel_m = np.empty(keep, dtype=np.float64)
@@ -178,7 +177,6 @@ def _clean_top_peaks(
         sel_rk[r] = r
         s_sum += tmp_i[idx]
 
-    # Sort ascending by m/z for O(K_q + K_r) two-pointer alignment
     order_m = np.argsort(sel_m)
     out_m = np.empty(keep, dtype=np.float64)
     out_i = np.empty(keep, dtype=np.float64)
@@ -224,7 +222,6 @@ def _match_shifted_two_pointer(
         while j < nr and r_mz[j] <= target + tol:
             da = target - r_mz[j]
             ada = abs(da)
-            # Prefer intense and accurate peak
             sc = np.sqrt(r_in[j]) / (1.0 + ada / 0.005)
             if sc > bscore:
                 bscore = sc
@@ -283,7 +280,6 @@ def _extract_scan_pair_features_kernel(
         pq = float(prec_q[a])
         pr = float(prec_r[b])
 
-        # Metadata features (always populated even if 0 peaks match)
         aq = int(ad_q[a])
         ar = int(ad_r[b])
         cq = car_q[aq] if aq >= 0 and aq < len(car_q) else np.nan
@@ -311,7 +307,6 @@ def _extract_scan_pair_features_kernel(
         pair_ctx[t, 21] = same_adduct
         pair_ctx[t, 22] = same_pol
         pair_ctx[t, 23] = prec_res_ppm
-        # Default unmatched-peak negative evidence (overwritten below when >=1 peak matches)
         pair_ctx[t, 24] = 1.0
         pair_ctx[t, 25] = 1.0
         pair_ctx[t, 26] = 0.0
@@ -331,13 +326,11 @@ def _extract_scan_pair_features_kernel(
         if nq == 0 or nr == 0 or q_sum <= 0.0 or r_sum <= 0.0:
             continue
 
-        # Entropy similarities on cleaned fragment spectra
         ent_fine = entropy_similarity(qm, qi, rm, ri, 0.01, 10.0, 1e9)
         ent_wide = entropy_similarity(qm, qi, rm, ri, 0.03, 25.0, 1e9)
         pair_ctx[t, 0] = ent_fine
         pair_ctx[t, 1] = ent_wide
 
-        # 3 physical alignment coordinates (O(nq + nr) each)
         nl_shift = pq - pr
         j_dir, da_dir = _match_shifted_two_pointer(qm, rm, ri, 0.0, tol_da, tol_ppm)
         j_nl, da_nl = _match_shifted_two_pointer(qm, rm, ri, nl_shift, tol_da, tol_ppm)
@@ -347,7 +340,6 @@ def _extract_scan_pair_features_kernel(
             j_car = np.full(nq, -1, dtype=np.int32)
             da_car = np.zeros(nq, dtype=np.float64)
 
-        # Compute sqrt-intensity cosines & matched intensity fractions
         denom = math.sqrt(q_sum * r_sum)
         used_q_any = np.zeros(nq, dtype=np.uint8)
         used_r_any = np.zeros(nr, dtype=np.uint8)
@@ -366,7 +358,6 @@ def _extract_scan_pair_features_kernel(
         top5_q_hit = 0
         top5_q_tot = min(5, nq)
 
-        # Candidate aligned peak-pair tokens (at most nq)
         tok_score = np.empty(nq, dtype=np.float64)
         tok_q = np.empty(nq, dtype=np.int32)
         tok_r = np.empty(nq, dtype=np.int32)
@@ -395,7 +386,6 @@ def _extract_scan_pair_features_kernel(
                 used_r_car[jc] = 1
                 dot_car += sq * math.sqrt(ri[jc])
 
-            # Pick best coordinate match for query peak i (prefer highest intensity/accuracy)
             best_j = -1
             best_da = 0.0
             best_sc = -1.0
@@ -479,7 +469,6 @@ def _extract_scan_pair_features_kernel(
         pair_ctx[t, 15] = float(top5_q_hit) / float(max(1, top5_q_tot))
         pair_ctx[t, 16] = float(top5_r_hit) / float(max(1, top5_r_tot))
 
-        # Unmatched intense-peak negative evidence (critical for rejecting close structural isomers)
         q_top10_tot = 0.0
         q_top10_unm = 0.0
         max_unm_q = 0.0
@@ -517,7 +506,6 @@ def _extract_scan_pair_features_kernel(
         pair_ctx[t, 26] = min(1.0, float(top15_hit) / float(max(1, jac_den)))
         pair_ctx[t, 27] = 0.5 * (max_unm_q + max_unm_r)
 
-        # Calibration coherence stats over matched peaks
         p_abs_slice = np.sort(ppm_abs[:n_tok])
         med_abs_ppm = p_abs_slice[n_tok // 2]
         mean_s = 0.0
@@ -532,7 +520,6 @@ def _extract_scan_pair_features_kernel(
         pair_ctx[t, 17] = min(med_abs_ppm / 25.0, 2.0)
         pair_ctx[t, 18] = min(std_s / 25.0, 2.0)
 
-        # Keep top t_max aligned peak-pair tokens by tok_score
         order_t = np.argsort(-tok_score[:n_tok])
         keep_t = min(n_tok, t_max)
         for u in range(keep_t):
@@ -659,7 +646,6 @@ class _PreNormBlock(nn.Module):
         )
 
     def forward(self, x: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tensor:
-        # valid_mask: (B, L) bool, True = valid token. Caller guarantees >=1 True per row.
         h = self.ln1(x)
         out, _ = self.attn(h, h, h, key_padding_mask=~valid_mask, need_weights=False)
         x = x + out
@@ -682,7 +668,6 @@ class _PMA(nn.Module):
         b = x.shape[0]
         q = self.ln_q(self.seeds.expand(b, -1, -1))
         kv = self.ln_kv(x)
-        # Ensure at least one valid position to avoid NaN in softmax for empty rows
         has_any = valid_mask.any(dim=-1, keepdim=True)
         safe_mask = valid_mask.clone()
         safe_mask[:, 0] = safe_mask[:, 0] | (~has_any[:, 0])
@@ -729,7 +714,6 @@ class C1NeuralMatcher(nn.Module):
             nn.Linear(d // 2, 1),
         )
 
-        # Bag-level learned attention pooling over (Q_scan, R_scan) pairs + library-consistency stats
         self.bag_pma = _PMA(d, self.cfg.n_heads, n_seeds=self.cfg.n_bag_seeds, dropout=self.cfg.dropout)
         bag_in_dim = self.cfg.n_bag_seeds * d + self.cfg.bag_stat_dim
         self.bag_head = nn.Sequential(
@@ -740,7 +724,6 @@ class C1NeuralMatcher(nn.Module):
             nn.Linear(d, 1),
         )
         self.pair_logit_scale = nn.Parameter(torch.tensor(0.5))
-        # V4-clean selection Platt/temperature calibration buffers (identity until calibrated)
         self.register_buffer("cal_temp", torch.tensor(1.0, dtype=torch.float32))
         self.register_buffer("cal_bias", torch.tensor(0.0, dtype=torch.float32))
 
@@ -763,16 +746,16 @@ class C1NeuralMatcher(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Encode `(N, T, F_p)` peak tokens + `(N, F_c)` context into `(pair_emb, pair_logit)`."""
         n = peak_feats.shape[0]
-        cls_tok = self.ctx_proj(pair_ctx).unsqueeze(1)  # (N, 1, d)
+        cls_tok = self.ctx_proj(pair_ctx).unsqueeze(1)
         pk_tok = self.peak_proj(peak_feats) * peak_mask.unsqueeze(-1).to(cls_tok.dtype)
-        seq = torch.cat([cls_tok, pk_tok], dim=1)  # (N, 1 + T, d)
+        seq = torch.cat([cls_tok, pk_tok], dim=1)
         cls_valid = torch.ones((n, 1), dtype=torch.bool, device=peak_mask.device)
         valid = torch.cat([cls_valid, peak_mask], dim=1)
 
         for blk in self.blocks:
             seq = blk(seq, valid)
 
-        pooled, _ = self.peak_pma(seq, valid)  # (N, 1, d)
+        pooled, _ = self.peak_pma(seq, valid)
         pair_emb = self.pair_fuse(torch.cat([seq[:, 0], pooled[:, 0]], dim=-1))
         pair_logit = self.pair_head(pair_emb).squeeze(-1)
         return pair_emb, pair_logit
@@ -795,10 +778,8 @@ class C1NeuralMatcher(nn.Module):
         cross-polarity denominators).
         """
         b = pair_emb.shape[0]
-        pooled, weights = self.bag_pma(pair_emb, pair_mask)  # (B, n_seeds, d), (B, n_seeds, M)
+        pooled, weights = self.bag_pma(pair_emb, pair_mask)
 
-        # Attention-weighted logit over all valid pairs; mean & consistency strictly over
-        # polarity-compatible pairs (falling back to all valid pairs when 0 same-polarity pairs exist)
         if same_pol_mask is not None:
             cm = pair_mask & same_pol_mask
             compat_mask = torch.where(cm.any(dim=-1, keepdim=True), cm, pair_mask)
@@ -807,7 +788,7 @@ class C1NeuralMatcher(nn.Module):
         compat_f = compat_mask.to(pair_logit.dtype)
         compat_cnt = compat_f.sum(dim=-1).clamp_min(1.0)
 
-        w_avg = weights.float().mean(dim=1)  # (B, M), sums to 1 over valid pairs
+        w_avg = weights.float().mean(dim=1)
         w_avg = w_avg * pair_mask.float()
         w_denom = w_avg.sum(dim=-1, keepdim=True).clamp_min(1e-6)
         attn_logit = ((w_avg / w_denom) * pair_logit.float()).sum(dim=-1).to(pair_logit.dtype)
@@ -849,7 +830,6 @@ class C1NeuralMatcher(nn.Module):
         bag_in = torch.cat([flat, stats], dim=-1)
         bag_logit = self.bag_head(bag_in).squeeze(-1) + self.pair_logit_scale * attn_logit
 
-        # Hard zero-match guard: if 0 peaks matched across all scan pairs, emit ZERO_MATCH_FLOOR
         valid_bag = pair_mask.any(dim=-1)
         if has_any_peak_match is not None:
             valid_bag = valid_bag & has_any_peak_match
@@ -941,7 +921,6 @@ def score_candidate_pairs_neural(
     peak_feats, peak_mask, pair_ctx, n_matched = extract_scan_pair_features(
         qa, rb, qstore, rstore, t_max=model.cfg.t_max
     )
-    # Pre-ranking score for selecting top m_max scan pairs per candidate bag (deterministic, symmetric)
     pre_rank = pre_rank_score(pair_ctx)
     all_same_add = (pair_ctx[:, 21] > 0.5).astype(np.bool_)
     all_same_pol = (pair_ctx[:, 22] > 0.5).astype(np.bool_)
@@ -963,7 +942,6 @@ def score_candidate_pairs_neural(
         all_emb[i0:i1] = emb_t.float().cpu().numpy()
         all_logit[i0:i1] = log_t.float().cpu().numpy()
 
-    # Map each (bag_id, row, key) to its scan pair indices & pre-truncation compatible-scan fractions
     uniq_meta = uniq.with_columns(
         pl.Series("_pre", pre_rank),
         pl.Series("_nm", n_matched),
@@ -1134,9 +1112,6 @@ def compute_c1_fusion_boost(
             .alias("_boost"),
         )
 
-    # Exact O(N) within-bag second-best `p_other_max`:
-    # If c is the unique max in its bag, p_other_max = max of strictly smaller p in the bag (else 0.0);
-    # otherwise (non-max or tied for max), p_other_max = p_max1.
     bag_stats = (
         agg.with_columns(pl.col("_p").max().over("bag_id").alias("_p_max1"))
         .with_columns(

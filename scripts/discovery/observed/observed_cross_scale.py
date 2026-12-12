@@ -109,7 +109,6 @@ def transform(segments, original, changed):
     first, second = segments.center(original), segments.center(changed)
     a = np.sqrt(segments.mean(first**2))
     b = np.sqrt(segments.mean(second**2))
-    # Avoid interpreting fp64 summation residuals on a constant vector.
     varying = segments.length > 1
     old = (a > 1e-12) & varying
     new = (b > 1e-12) & varying
@@ -118,8 +117,6 @@ def transform(segments, original, changed):
     inverse = np.divide(a, b, where=both, out=np.ones_like(a))
     pooled = np.sqrt(b[old] @ b[old] / (a[old] @ a[old])) if old.any() else 1.0
     local = first * scale[segments.index]
-    # A new contrast emerging from zero is directional. A disappearing
-    # contrast is fully attributable to magnitude, preserving the old direction here.
     direction = np.where(new[segments.index], second * inverse[segments.index], first)
     cosine = segments.mean(first * second)[both] / (a[both] * b[both])
     quantiles = (0.1, 0.5, 0.9)

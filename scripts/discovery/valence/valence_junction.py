@@ -215,7 +215,6 @@ def features(table, bank, tape, projected, menu, ions, shape, rows):
         observed = table["terminal"][donors != half, :2]
         local[accept] = pair_features(shape, observed, pairs[accept])
     masses = bank["inventory"][:, :16].astype(float) @ ELEMENT_MASSES
-    # Compute ion marks once per distinct query and unordered composition pair.
     values = np.sort(masses[parts], axis=1)
     key = np.rec.fromarrays((r, values[:, 0], values[:, 1]), names=("owner", "a", "b"))
     _, chosen, back = np.unique(key, return_index=True, return_inverse=True)

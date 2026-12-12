@@ -209,7 +209,6 @@ def evaluate():
                 "exclude_owner": grades.grade(~hit),
                 "exclude_family": grades.grade(~touched_families(family, hit)),
             }
-    # Historical OOF has upstream slot and writer exposure and original oracle precursors.
     v8 = out["v8_arm_oof"].to_numpy()
     report["v8_arm_oof_diagnostic"] = {
         "members": float(v8[~masked].mean()),

@@ -90,7 +90,6 @@ def fixture(n=3):
             ids[..., 6 - j] = vocab.index["0"] + (values // 10**j) % 10
         done = np.ones((n, 256), bool)
         done[-1] = False
-        # Every trajectory on route 1 has the wrong prompt. One crosses the top.
         score = -np.broadcast_to(np.arange(256, dtype=np.float32), (n, 256)).copy()
         score[:, 7] = score[:, 6]
         score[:, 80] = 2
@@ -141,7 +140,6 @@ def test_missing_or_changed_positive_keys_are_fatal(i, value):
 
 def test_omitted_earlier_positive_at_identical_score_is_detected():
     inputs, (frames, table, stats), _, store = sample()
-    # Same score and metric key. The anchor must be draw 6, not draw 7.
     origins = frames["native"]["origins128"]
     ix = origins["draw"].to_list().index(6)
     origins[ix, "draw"] = 7
@@ -152,7 +150,6 @@ def test_omitted_earlier_positive_at_identical_score_is_detected():
 
 def test_omitted_unknown_or_false_formula_exclusion_is_detected():
     inputs, (frames, table, stats), _, store = sample()
-    # Removing an invalid row and changing the aggregate count still breaks coverage.
     incomplete = table.filter(pl.col("state") != ledger.State.INVALID)
     altered = dict(stats, described=stats["described"] - 1)
     with pytest.raises(ValueError, match="unresolved predecessor"):

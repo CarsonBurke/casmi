@@ -87,8 +87,6 @@ def responsibility():
 
 
 def projected(table, labels, keep, expected, root):
-    # The held group contributes the entire legal donor set. Apply both filtering stages
-    # as in generated_search.prepare, and require a byte-exact input match without skeletons.
     first, local = generator.bank(table, labels, keep)
     second, _ = generator.bank(first, local, np.ones(int(keep.sum()), bool))
     path = root / "replay.arrow"
@@ -167,8 +165,6 @@ class Pure:
     def filter(self, paths, centres):
         if not paths or not len(centres):
             return []
-        # The forward code uses searchsorted on left mass around centre minus
-        # right mass. Reproduce its exact floating-point endpoint convention.
         codes = np.asarray(sorted(paths), np.int64)
         left, right, k = self.spec.parts(codes)
         front = self.spec.acid[left] + self.spec.link[k]

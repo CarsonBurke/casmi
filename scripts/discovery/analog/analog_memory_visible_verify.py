@@ -47,7 +47,6 @@ def fresh_equations(current, candidates, address, previous, digest):
         all(np.array_equal(current[k][keep], prior[k][shared[keep]]) for k in ("sid", "shift")),
         "physical equation changed",
     )
-    # A matching parent in an earlier screen need not have the same measured children.
     inherited = np.zeros(len(prior["sid"]), bool)
     inherited[shared[keep]] = True
     old_eq = prior["eq"][old["request"]]

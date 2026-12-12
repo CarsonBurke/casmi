@@ -115,8 +115,6 @@ def test_staged_hit_preserves_fresh_judge_rng_gradients_and_batch_order(frozen, 
 
 def test_reader_overlap_mixed_misses_and_truncation_are_ordered(frozen, monkeypatch, tmp_path):
     model, cache, bags = frozen
-    # Truncation uses a separate per-batch generator. Populate only the first
-    # and third slates at precisely the same per-batch seeds.
     model.joint_cfg = replace(model.joint_cfg, k_total=3, k_grad=1)
     with closing(FrozenGrid(model, cache.ms, cache.spectra, tmp_path)) as changed:
         model.frozen_grid = changed

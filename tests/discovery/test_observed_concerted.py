@@ -31,13 +31,10 @@ def test_typed_masks_and_peak_counts_preserve_all_slots_and_reject_signature_dri
     signatures = groups.copy()
     first = np.zeros((3, 6, 4), np.uint32)
     second = np.zeros((2, 3, 6, 4), np.uint32)
-    # Two typed events on a single observed peak are still one peak.
     first[2, 0] = second[0, 2, 0] = 1 << 31
-    # Two distinct peaks, including equal primary with different secondary.
     first[0, 1] = second[1, 2, 1] = 1
     second[1, 2, 1, 2] = 0
     signatures[1, 2] = 1
-    # Equal broad coverage, distinct two-cut channel.
     second[0, 0, 2, :2] = second[1, 0, 2, 2] = 1
     first[0, 4, 1] = signatures[4, 1] = 1
     out = reader.subsets(menu, top, first, second, signatures)

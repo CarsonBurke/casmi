@@ -34,11 +34,9 @@ def test_ionize_forward_dense_parity_and_empty_mol() -> None:
     atom_valid[0, :7] = True
     atom_valid[1, :3] = True
     atom_valid[2, :] = True
-    # Mol 3 intentionally has 0 valid atoms to test empty-molecule parity
     atom_valid[4, :1] = True
     physchem = torch.randn(N, 54)
 
-    # Reference ragged path
     a_ref = atom_states.clone().requires_grad_(True)
     flat_a = a_ref[atom_valid]
     flat_m = torch.arange(N)[:, None].expand(N, A)[atom_valid]
@@ -46,7 +44,6 @@ def test_ionize_forward_dense_parity_and_empty_mol() -> None:
     th_ref = head_ref(flat_a, flat_m, physchem)
     th_ref.sum().backward()
 
-    # Fast dense path
     a_fast = atom_states.clone().requires_grad_(True)
     th_fast = head.forward_dense(a_fast, atom_valid, physchem)
     th_fast.sum().backward()
@@ -72,7 +69,6 @@ def test_l2sp_fast_parity_and_zero_grad_at_init() -> None:
     model = SpecUni(cfg)
     anchors = build_l2sp_anchors(model)
 
-    # At exact init (p == ref): loss == 0 and all grads == 0 (no NaN!)
     loss0 = compute_l2sp(anchors)
     assert float(loss0.item()) == 0.0
     loss0.backward()
@@ -81,7 +77,6 @@ def test_l2sp_fast_parity_and_zero_grad_at_init() -> None:
         assert torch.isfinite(p.grad).all()
         assert float(p.grad.abs().max().item()) == 0.0
 
-    # After perturbation: exact parity with scalar loop
     with torch.no_grad():
         for p, _ in anchors:
             p.grad = None
@@ -133,7 +128,6 @@ def test_candidate_axis_block_sdpa_parity_and_fp16_safe() -> None:
     torch.manual_seed(2)
     N, K, d, H = 8, 12, 32, 4
     blk = CandidateAxisBlock(d, H)
-    # Non-zero init on output projections so we test full attention path
     with torch.no_grad():
         blk.out.weight.normal_(std=0.05)
         blk.ffn[-1].weight.normal_(std=0.05)
@@ -141,9 +135,8 @@ def test_candidate_axis_block_sdpa_parity_and_fp16_safe() -> None:
     x = torch.randn(N, K, d)
     valid = torch.ones(N, K, dtype=torch.bool)
     valid[0, 5:] = False
-    valid[1, :] = False  # all-invalid row edge case!
+    valid[1, :] = False
 
-    # Reference manual matmul attention
     def _ref_forward(mod: CandidateAxisBlock, x2: torch.Tensor, v2: torch.Tensor) -> torch.Tensor:
         h = mod.norm1(x2)
         q, k, v = mod.qkv(h).chunk(3, dim=-1)
@@ -173,7 +166,6 @@ def test_candidate_axis_block_sdpa_parity_and_fp16_safe() -> None:
     assert torch.allclose(y_sdpa, y_ref, atol=1e-5, rtol=1e-5), (y_sdpa - y_ref).abs().max()
     assert torch.allclose(x_sdpa.grad, x_ref.grad, atol=1e-5, rtol=1e-5), (x_sdpa.grad - x_ref.grad).abs().max()
 
-    # FP16 safety check (no overflow!)
     blk_fp16 = copy.deepcopy(blk).half()
     y_fp16 = blk_fp16(x.half(), valid)
     assert torch.isfinite(y_fp16).all()
@@ -187,10 +179,9 @@ def test_cross_attn_bias_sdpa_parity() -> None:
     kv = torch.randn(N, Lkv, d)
     kv_valid = torch.ones(N, Lkv, dtype=torch.bool)
     kv_valid[0, 6:] = False
-    kv_valid[1, :] = False  # all-invalid kv edge case!
+    kv_valid[1, :] = False
     attn_bias = torch.randn(N, H, Lq, Lkv)
 
-    # Reference manual matmul
     x_ref = x.clone().requires_grad_(True)
     kv_ref = kv.clone().requires_grad_(True)
     q = mod.q(mod.ln_q(x_ref)).view(N, Lq, H, mod.hd).transpose(1, 2)
@@ -209,7 +200,6 @@ def test_cross_attn_bias_sdpa_parity() -> None:
     y_ref = mod.out(a.transpose(1, 2).reshape(N, Lq, d)) * any_kv[:, None, :].to(q.dtype)
     y_ref.sum().backward()
 
-    # SDPA path
     x_fast = x.clone().requires_grad_(True)
     kv_fast = kv.clone().requires_grad_(True)
     y_fast = mod(x_fast, kv_fast, kv_valid, attn_bias=attn_bias)
@@ -326,7 +316,6 @@ def test_cleaved_bond_packed_bmm_parity() -> None:
     )
     (in_b.sum() + out_b.sum() + c_feat.sum()).backward()
 
-    # Reference 5-bmm math
     dtype = a_raw_ref.dtype
     mm = frag_mask.to(dtype)
     m_cnt = mm.float().sum(dim=-1)
@@ -385,7 +374,6 @@ def test_duel_head_presorted_and_direct_k_parity() -> None:
         max_absent_channels=4, grad_checkpoint_layers=False,
     )
     m = SpecUni(cfg)
-    # Non-zero init on duel_mlp last layer to exercise full backward gradient
     with torch.no_grad():
         m.duel_head.duel_mlp[-1].weight.normal_(std=0.05)
         m.duel_head.kinetics[-1].weight.normal_(std=0.05)

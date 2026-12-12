@@ -168,16 +168,9 @@ def _write_synthetic_store(store_dir: Path, scans: list[dict]) -> SpectrumStore:
     return SpectrumStore(store_dir)
 
 
-# ==============================================================================
-# Track A Tests: Within-Channel Mass Conservation, Cross-Channel Gate, & Novelty
-# ==============================================================================
-
-
 @pytest.mark.parametrize("mode", ["bayes_renorm", "slot_reorder"])
 def test_within_channel_exact_mass_conservation_and_no_cross_leak(mode: str) -> None:
     """Within-channel IsoDiff-v2 preserves exact M_8, H_8, and sum P + P_outside == 1.0."""
-    # Query 1 has 3 members (M_8 = 0.55), 2 hypotheses (H_8 = 0.20), 1 different-formula row (0.05), P_outside = 0.20.
-    # Even with huge iso_delta favoring hypotheses (+4.0 vs -2.0 on members), within-channel MUST keep M_8 and H_8 exact!
     df = pl.DataFrame(
         {
             "qid": [1, 1, 1, 1, 1, 1],
@@ -191,7 +184,7 @@ def test_within_channel_exact_mass_conservation_and_no_cross_leak(mode: str) -> 
         }
     )
     p0 = np.array([0.30, 0.20, 0.05, 0.14, 0.06, 0.05], dtype=np.float64)
-    p_outside = 1.0 - float(p0.sum())  # 0.20
+    p_outside = 1.0 - float(p0.sum())
     base_lp = np.log(p0)
 
     cfg = IsoDiffArbitrationConfig(
@@ -207,10 +200,8 @@ def test_within_channel_exact_mass_conservation_and_no_cross_leak(mode: str) -> 
     new_lp, diag = apply_isodiff_v2_arbitration(df, base_lp, cfg)
     p1 = np.exp(new_lp)
 
-    # Within-channel reordering occurs inside BOTH channels: M2 beats M1, H2 beats H1
     assert new_lp[1] > new_lp[0]
     assert new_lp[4] > new_lp[3]
-    # Exact per-channel subset mass conservation: M_8 == 0.55, H_8 == 0.20, other formula untouched
     assert np.isclose(p1[:3].sum(), p0[:3].sum(), atol=1e-13)
     assert np.isclose(p1[3:5].sum(), p0[3:5].sum(), atol=1e-13)
     assert np.isclose(new_lp[5], base_lp[5], atol=1e-15)
@@ -222,8 +213,6 @@ def test_within_channel_exact_mass_conservation_and_no_cross_leak(mode: str) -> 
 def test_within_channel_preserves_pi_slate_zero_ulp_and_c1_35_protection() -> None:
     """`score_common_key_bundle` preserves `pi_slate` to 0.0 ULP and respects `c1_min_prob=0.35`."""
     rows = []
-    # Query 10: c1_prob=0.40 (protected at 0.35, NOT protected at 0.55)
-    # Query 20: c1_prob=0.10 (active under within_channel=True)
     for qid, c1_p in ((10, 0.40), (20, 0.10)):
         for i, (smi, ik, is_m, d_iso) in enumerate(
             [
@@ -300,11 +289,8 @@ def test_within_channel_preserves_pi_slate_zero_ulp_and_c1_35_protection() -> No
     _, sc_wc35, q_wc35, diag35, _ = score_common_key_bundle(slots, b_wc35, sf_w, key_map=km, workers=1)
     _, sc_wc55, _, diag55, _ = score_common_key_bundle(slots, b_wc55, sf_w, key_map=km, workers=1)
 
-    # pi_slate is 0.0 ULP identical
     assert np.array_equal(q_base["pi_slate"].to_numpy(), q_wc35["pi_slate"].to_numpy())
-    # Query 10 (c1_prob=0.40) is protected at c1_min_prob=0.35 (0.0 ULP unchanged), NOT protected at 0.55
     qids_out = slots.unique(["qid", "metric_key"]).sort(["qid", "metric_key"])["qid"].to_numpy()
-    # Map via diag counts and exact per-query score equality
     assert diag35["isodiff_v2"]["skipped_c1_queries"] == 1
     assert diag35["isodiff_v2"]["applied_queries"] == 1
     assert diag55["isodiff_v2"]["skipped_c1_queries"] == 0
@@ -314,11 +300,6 @@ def test_within_channel_preserves_pi_slate_zero_ulp_and_c1_35_protection() -> No
 
 def test_hybrid_cross_channel_gate_and_ce0_attenuation() -> None:
     """Cross-channel flips trigger ONLY when pi_slate >= min_pi AND iso_gate >= min_gate, attenuated by ce0_scale."""
-    # q1: high pi (0.60), high gate (0.90), CE1 -> cross-channel ALLOWED (H1 flips ahead of M1)
-    # q2: low pi (0.20), high gate (0.90), CE1 -> cross-channel BLOCKED (strictly within-channel)
-    # q3: high pi (0.60), low gate (0.70), CE1 -> cross-channel BLOCKED (strictly within-channel)
-    # q4: high pi (0.60), high gate (0.90), CE0 -> cross-channel ALLOWED, alpha scaled by ce0_scale=0.33
-    # q5: low pi (0.20), high gate (0.90), CE0 -> strictly within-channel, NOT attenuated by ce0_scale!
     df = pl.DataFrame(
         {
             "qid": [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5],
@@ -351,15 +332,12 @@ def test_hybrid_cross_channel_gate_and_ce0_attenuation() -> None:
     new_lp, diag = apply_isodiff_v2_arbitration(df, base_lp, cfg, q_pred=q_pred)
     p_new = np.exp(new_lp)
 
-    # q1: H1 flips ahead of M1!
     assert new_lp[2] > new_lp[0]
     assert np.isclose(p_new[0:3].sum(), 0.90, atol=1e-13)
-    # q2 & q3: strictly within-channel -> H1 mass (0.30) and member mass (0.60) each preserved exactly!
     assert np.isclose(p_new[3:5].sum(), 0.60, atol=1e-13)
     assert np.isclose(p_new[5], 0.30, atol=1e-13)
     assert np.isclose(p_new[6:8].sum(), 0.60, atol=1e-13)
     assert np.isclose(p_new[8], 0.30, atol=1e-13)
-    # q4 (CE0 cross-channel): matches exact alpha = 0.40 * 0.33 run
     cfg_ce0_ref = IsoDiffArbitrationConfig(
         enabled=True,
         alpha=0.40 * 0.33,
@@ -371,10 +349,9 @@ def test_hybrid_cross_channel_gate_and_ce0_attenuation() -> None:
     )
     ref_lp, _ = apply_isodiff_v2_arbitration(df.filter(pl.col("qid") == 4), base_lp[9:12], cfg_ce0_ref)
     assert np.allclose(new_lp[9:12], ref_lp, atol=1e-14)
-    # q5 (CE0 within-channel): matches q2 (CE1 within-channel) to 0.0 ULP — NOT attenuated by ce0_scale!
     assert np.allclose(new_lp[12:15], new_lp[3:6], atol=1e-15)
-    assert diag["cross_channel_queries"] == 2  # q1 and q4
-    assert diag["ce0_attenuated_queries"] == 1  # q4 only!
+    assert diag["cross_channel_queries"] == 2
+    assert diag["ce0_attenuated_queries"] == 1
 
 
 def test_iso_hyp_vs_mem_delta_computation_and_bundle_roundtrip(tmp_path: Path) -> None:
@@ -407,16 +384,12 @@ def test_iso_hyp_vs_mem_delta_computation_and_bundle_roundtrip(tmp_path: Path) -
     assert "iso_hyp_vs_mem_delta" in loaded.common_key_posterior.abs_feature_names
     assert loaded.common_key_posterior.c1_margin_gate is True
 
-    # Backward compatibility: legacy JSON missing new fields loads cleanly with safe defaults
     legacy_iso = IsoDiffArbitrationConfig.from_dict({"enabled": True, "alpha": 0.2, "mode": "bayes_renorm"})
     assert legacy_iso.within_channel is False
     assert legacy_iso.cross_channel_min_pi is None
     assert legacy_iso.cross_channel_min_gate == 0.85
     assert legacy_iso.ce0_scale == 1.0
 
-    # Verify exact numerical value of `iso_hyp_vs_mem_delta` in `_compute_route_tables`:
-    # q1: mem iso_gate*iso_delta max = 0.8 * 0.5 = 0.4; hyp max = 0.8 * 2.0 = 1.6 -> delta = +1.2
-    # q2: only members have finite iso_delta -> delta = 0.0
     common = pl.DataFrame(
         {
             "qid": [1, 1, 1, 2, 2],
@@ -456,14 +429,8 @@ def test_iso_hyp_vs_mem_delta_computation_and_bundle_roundtrip(tmp_path: Path) -
     assert np.isclose(q_map[2], 0.0, atol=1e-12)
 
 
-# ==============================================================================
-# Track B Tests: SpecEmbed-v2 ±20ppm Injection + Margin-Gated C1 min_prob=0.50
-# ==============================================================================
-
-
 def test_inject_specembed_c1_candidates_v4_zero_leak_and_cap(tmp_path: Path) -> None:
     """Verify V4 `exclude_keys` 0-leak, ±max(20ppm, 0.01Da) window, `max_inject=5` cap, & `build_live_c1_pairs`."""
-    # Query 1 neutral mass = 300.000 Da via [M+H]+ (precursor_mz = 301.007276466621)
     h_mass = 1.007276466621
     q_store = _write_synthetic_store(
         tmp_path / "q_store",
@@ -479,12 +446,6 @@ def test_inject_specembed_c1_candidates_v4_zero_leak_and_cap(tmp_path: Path) -> 
             }
         ],
     )
-    # Build 12 synthetic library molecules:
-    #   - K_EXIST0000001: already in slate (mass=300.000, cos=0.95) -> NOT re-injected, gets c1_se_cos=0.95
-    #   - K_EXCL00000001: in exclude_keys (mass=300.000, cos=1.00) -> MUST NOT LEAK!
-    #   - K_FAR000000001: mass=300.050 (outside max(20ppm=0.006, 0.01)=0.01 Da, cos=1.00) -> REJECTED!
-    #   - K_LOWCOS000001: mass=300.001, cos=0.50 (< 0.55) -> REJECTED!
-    #   - K_INJ000000001..8: 8 valid candidates within ±0.009 Da with cos 0.92..0.60 -> top-5 injected!
     rng = np.random.default_rng(7)
     d = 16
     zq = np.zeros(d, dtype=np.float32)
@@ -571,7 +532,7 @@ def test_inject_specembed_c1_candidates_v4_zero_leak_and_cap(tmp_path: Path) -> 
     assert tel["n_injected_rows"] == 5
     assert tel["n_injected_qids"] == 1
     out_keys = aug_slate["metric_key"].to_list()
-    assert len(out_keys) == 6  # 1 existing + 5 injected
+    assert len(out_keys) == 6
     assert "K_EXCL00000001" not in out_keys
     assert "K_FAR000000001" not in out_keys
     assert "K_LOWCOS000001" not in out_keys
@@ -583,12 +544,10 @@ def test_inject_specembed_c1_candidates_v4_zero_leak_and_cap(tmp_path: Path) -> 
         "K_INJ000000004",
         "K_INJ000000005",
     ]
-    # Existing row gets its SpecEmbed cosine attached too!
     cos_map = dict(zip(aug_slate["metric_key"].to_list(), aug_slate["c1_se_cos"].to_list(), strict=True))
     assert np.isclose(cos_map["K_EXIST0000001"], 0.95, atol=1e-2)
     assert np.isclose(cos_map["K_INJ000000001"], 0.92, atol=1e-2)
 
-    # Pairs built from augmented slate MUST include all 5 newly injected keys and 0 excluded keys!
     pairs, _ = build_live_c1_pairs(
         aug_slate,
         queries_df,
@@ -607,12 +566,6 @@ def test_inject_specembed_c1_candidates_v4_zero_leak_and_cap(tmp_path: Path) -> 
 
 def test_margin_gated_c1_min_prob_050_store_and_common_key() -> None:
     """Verify exact margin-gated C1 acceptance in both `C1CandidateStore` and `CommonKey` (`c1_m1_prob`)."""
-    # Bag 1: clear mid-conf TP (p1=0.62, p2=0.20, gap=0.42 >= 0.15, nm=4 >= 3) -> ACCEPT (blocked at 0.80!)
-    # Bag 2: ambiguous mid-conf isomer pair (p1=0.68, p2=0.58, gap=0.10 < 0.15, nm=6) -> REJECT
-    # Bag 3: low-peak spurious hit (p1=0.65, p2=0.05, gap=0.60, nm=2 < 3) -> REJECT
-    # Bag 4: unconditional high-conf hit (p1=0.84, p2=0.78, gap=0.06, nm=1) -> ACCEPT unconditionally
-    # Bag 5: tied top-1 mid-conf (p1=0.62, p2=0.62, gap=0.0, nm=5) -> REJECT both
-    # Bag 6: below 0.50 floor (p1=0.48, p2=0.0, nm=6) -> REJECT
     df = pl.DataFrame(
         {
             "bag_id": [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6],
@@ -639,7 +592,6 @@ def test_margin_gated_c1_min_prob_050_store_and_common_key() -> None:
     assert _active_pairs(st_legacy) == {(4, 0)}
     assert _active_pairs(st_margin) == {(1, 0), (4, 0)}
 
-    # Exact parity in CommonKey `extract_query_novelty_inputs(..., c1_margin_gate=True)`
     slots = df.rename({"bag_id": "qid"}).with_columns(
         pl.lit("C10H10O2").alias("formula"),
         pl.lit(True).alias("is_member"),

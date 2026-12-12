@@ -16,8 +16,6 @@ from casmi.lab import layout
 TREE = Path(__file__).resolve().parents[2]
 
 
-# --- former names ------------------------------------------------------------------------------------------------------
-
 @pytest.mark.parametrize(("former", "current"), [
     ("casmi.chem", "casmi.core.chem"),
     ("casmi.inverse.score", "casmi.models.inverse.score"),
@@ -33,7 +31,7 @@ def test_former_names_resolve_to_current_ones(former, current):
 
 @pytest.mark.parametrize("name", [
     "casmi", "casmi.core.chem", "casmi._moved", "casmiextra.chem",
-    "scripts.discovery", "scripts.discovery.lineage",  # a script named its prefix is its group's __init__.py
+    "scripts.discovery", "scripts.discovery.lineage",
     "scripts.discovery.atom.atom_council", "scripts.discovery._private", "scripts.other.atom_council",
 ])
 def test_names_that_never_moved_have_no_target(name):
@@ -44,7 +42,7 @@ def test_every_moved_package_maps_to_its_layer():
     for former, current in _moved.MOVED.items():
         top = former.split(".")[1]
         assert current == f"casmi.{layout.OWNER[top]}.{top}", former
-    new = {"layout"}  # written after the move, in place
+    new = {"layout"}
     assert set(_moved.MOVED) == {f"casmi.{name}" for name in layout.OWNER if name not in new}
 
 
@@ -56,7 +54,7 @@ def test_a_former_name_imports_the_same_module_object():
 
     assert casmi.chem is casmi.core.chem
     assert casmi.inverse.score is casmi.models.inverse.score
-    assert casmi.chem.__name__ == "casmi.core.chem"  # the module keeps its current name, spec and file
+    assert casmi.chem.__name__ == "casmi.core.chem"
     assert sys.modules["casmi.chem"] is casmi.core.chem
 
 
@@ -93,7 +91,7 @@ def test_a_former_import_leaves_the_module_its_own_spec():
 def test_python_m_by_a_former_name_runs_the_current_file():
     import casmi.pipeline.forest
 
-    code = _moved.Alias().get_code("casmi.forest")  # what runpy runs for `python -m casmi.forest`
+    code = _moved.Alias().get_code("casmi.forest")
     assert Path(code.co_filename) == Path(casmi.pipeline.forest.__file__)
     assert _moved.Alias().is_package("casmi.inverse")
     assert not _moved.Alias().is_package("casmi.chem")
@@ -123,11 +121,9 @@ def test_module_file_finds_a_module_by_either_name(tmp_path):
     assert _moved.module_file("casmi.core.chem", tmp_path) == tmp_path / "casmi/core/chem.py"
     assert _moved.module_file("casmi.inverse", tmp_path) == tmp_path / "casmi/models/inverse/__init__.py"
     assert _moved.module_file("casmi.forest", tmp_path) is None
-    (tmp_path / "casmi/chem.py").write_text("")  # a tree from before the move: the name as given comes first
+    (tmp_path / "casmi/chem.py").write_text("")
     assert _moved.module_file("casmi.chem", tmp_path) == tmp_path / "casmi/chem.py"
 
-
-# --- placement ---------------------------------------------------------------------------------------------------------
 
 def test_placement():
     assert layout.place_src("src/casmi/chem.py") == "src/casmi/core/chem.py"
@@ -153,8 +149,6 @@ def test_the_tree_is_in_its_layout():
     present. A new module goes in its layer (`LAYERS`), a new discovery script in its group."""
     assert layout.check() == []
 
-
-# --- paths in moved files ----------------------------------------------------------------------------------------------
 
 def test_file_chains_reach_the_same_directory_after_a_move():
     source = (
@@ -190,12 +184,12 @@ def test_a_discovery_script_finds_a_sibling_in_another_group_by_path():
     out, todo = layout.fix_file_chains(source, "scripts/discovery/atom_x.py", "scripts/discovery/atom/atom_x.py")
     assert out == (
         "from pathlib import Path\n\n"
-        "COHORT = Path(__file__).with_name('atom_cohort.py')\n"  # moved into its group too: bytes unchanged
+        "COHORT = Path(__file__).with_name('atom_cohort.py')\n"
         "BANK = Path(__file__).parent / 'atom_bank.py'\n"
         'OTHER = Path(__file__).parents[1].joinpath("free/free_draw.py")\n'
         'FAR = Path(__file__).resolve().parent.parent / "observed/observed_bank.py"\n'
-        'WHOLE = Path(__file__).parents[1].joinpath("density/__init__.py")\n'  # a group's own script
-        "PAYLOAD = Path(__file__).parent / 'atom_payload'\n"  # no moved file: what it writes beside itself
+        'WHOLE = Path(__file__).parents[1].joinpath("density/__init__.py")\n'
+        "PAYLOAD = Path(__file__).parent / 'atom_payload'\n"
         "NAMED = Path(__file__).with_name(name)\n"
     )
     assert todo == ["scripts/discovery/atom/atom_x.py:9: a computed name beside a discovery script: check its group"]
@@ -214,14 +208,14 @@ def test_relocate():
     assert layout.relocate("src/casmi/inverse/", moves) == "src/casmi/models/inverse/"
     assert layout.relocate("src/casmi/inverse/*.py", moves) == "src/casmi/models/inverse/*.py"
     assert layout.relocate("scripts/discovery/atom_council.py", moves) == "scripts/discovery/atom/atom_council.py"
-    assert layout.relocate("scripts/discovery/lineage.py", moves) is None  # not by rule; by the move map only
+    assert layout.relocate("scripts/discovery/lineage.py", moves) is None
     assert layout.relocate("src/casmi/core/chem.py", moves) is None
     text = "see src/casmi/chem.py. And scripts/discovery/atom_council.py; from tests.test_isoformer import x"
     assert layout.relocate_text(text, moves) == (
         "see src/casmi/core/chem.py. And scripts/discovery/atom/atom_council.py; "
         "from tests.models.test_isoformer import x")
     assert layout.relocate_text(text, moves, bundle=True).startswith(
-        "see src/casmi/core/chem.py. And scripts/discovery/atom_council.py;")  # a bundle's name for a script
+        "see src/casmi/core/chem.py. And scripts/discovery/atom_council.py;")
 
 
 def test_source_path_reads_a_bundle_name_from_either_layout():
@@ -238,12 +232,10 @@ def test_rewrite_imports_names_current_modules():
         "import casmi.pipeline.forest\nx = casmi.pipeline.forest.fit\n")
 
 
-# --- discovery groups --------------------------------------------------------------------------------------------------
-
 def test_a_group_script_runs_under_python_m(tmp_path):
     group = tmp_path / "scripts/discovery/solo"
     group.mkdir(parents=True)
-    (tmp_path / "scripts/discovery/__init__.py").write_text("")  # a regular package: this one, not the tree's
+    (tmp_path / "scripts/discovery/__init__.py").write_text("")
     (group / "__init__.py").write_text(
         "from .solo_part import VALUE\n"
         "def twice():\n    return 2 * VALUE\n"
@@ -252,9 +244,9 @@ def test_a_group_script_runs_under_python_m(tmp_path):
         "    print(__package__, twice(), __main__.twice is twice, sys.modules['__main__'].VALUE)\n")
     (group / "solo_part.py").write_text("VALUE = 21\n")
     (tmp_path / "scripts/discovery/other").mkdir()
-    (tmp_path / "scripts/discovery/other/__init__.py").write_text("X = 1\n")  # no main block: no __main__.py
+    (tmp_path / "scripts/discovery/other/__init__.py").write_text("X = 1\n")
     assert layout.group_mains(tmp_path) == [group / "__main__.py"]
-    assert layout.group_mains(tmp_path) == []  # already there
+    assert layout.group_mains(tmp_path) == []
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     run = subprocess.run([sys.executable, "-m", "scripts.discovery.solo"], cwd=tmp_path, env=env,
                          capture_output=True, text=True, check=True)
@@ -284,7 +276,7 @@ def test_retarget_points_a_symlink_at_the_moved_file(tmp_path):
 
     git("init", "-q")
     (tmp_path / "src/core").mkdir(parents=True)
-    (tmp_path / "src/core/a.py").write_text("A = 1\n")  # moved here from src/a.py
+    (tmp_path / "src/core/a.py").write_text("A = 1\n")
     (tmp_path / "overlay").mkdir()
     (tmp_path / "overlay/a.py").symlink_to("../src/a.py")
     git("add", "-A")

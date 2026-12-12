@@ -29,7 +29,7 @@ def test_queries_keep_their_readable_spectra_sorted_and_take_the_tables_qid_type
     q = pl.DataFrame({"qid": [3, 9], "spectra": [[5, 0, 1, 4], [2, 3]]})
     got = serve.readable_queries(q, spectra, pl.UInt32)
     assert got.schema["qid"] == pl.UInt32
-    assert got["spectra"].to_list() == [[0, 5], [2]]  # 1 doubly charged, 4 low resolution, 3 no adduct
+    assert got["spectra"].to_list() == [[0, 5], [2]]
 
 
 def test_a_store_with_another_adduct_vocabulary_is_refused(tmp_path, monkeypatch):
@@ -84,7 +84,6 @@ def test_projected_union_has_the_same_graph_and_count_arrays_as_the_full_pack(tm
     from casmi.e2s.ktrain import keys_of
     from casmi.isoformer.kaggle_serve import materialize_nominees
 
-    # Source rows and served rows differ. The selected rows share a molecule across queries.
     source_rows = np.array([4, 1, 5, 0], np.int64)
     table = pl.DataFrame({"qid": [1, 1, 1, 2, 2], "ik14": list("abcde"), "row": [0, 1, 2, 2, 3],
                           "formula": ["C"] * 5, "ok": [True] * 5})
@@ -150,7 +149,7 @@ def test_queries_that_cannot_be_the_tables_are_refused_before_anything_is_packed
 
     names = ("[M+H]+",)
     torch.save({"omni": {"adducts": list(names)}}, tmp_path / "ema.pt")
-    class Store:  # three readable spectra
+    class Store:
         adducts = SimpleNamespace(names=names, charge=np.array([1]))
         adduct_id, high_res = np.zeros(3, int), np.ones(3, bool)
 
@@ -166,11 +165,10 @@ def test_queries_that_cannot_be_the_tables_are_refused_before_anything_is_packed
     assert not (tmp_path / "work").exists()
 
 
-# A pool (`serve.Pool`): a built table's records read in place of the cache's where it is exactly the call's.
 POOL_SMILES = ["O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12", "CC(=O)Oc1ccccc1C(=O)O", "C[C@H](N)C(=O)O",
                "OCC1OC(O)C(O)C(O)C1O", "CS(=O)(=O)c1ccc(Cl)cc1Br", "c1ccc2ccccc2c1",
-               "C[C@@H](N)C(=O)O", "NC(C)C(=O)O"]  # 6: 2's enantiomer (the same record); 7: 2 drawn otherwise
-POOL_ORDER = [4, 1, 5, 0, 2, 3]  # the pool's packed row k is the cache's row POOL_ORDER[k]
+               "C[C@@H](N)C(=O)O", "NC(C)C(=O)O"]
+POOL_ORDER = [4, 1, 5, 0, 2, 3]
 POOL_KEYS = [(1, "A", 0), (1, "B", 1), (2, "C", 2), (2, "A", 0), (3, "D", 3), (3, "E", 4), (3, "F", 5)]
 
 
@@ -182,7 +180,7 @@ def cache(tmp_path_factory):
 
     out = tmp_path_factory.mktemp("cache") / "store"
     made = CSRCache(out, molstore._record_columns, molstore.GROUPS)
-    for k, smiles in enumerate(POOL_SMILES):  # one at a time, so row k is POOL_SMILES[k]
+    for k, smiles in enumerate(POOL_SMILES):
         assert made.rows(pl.Series([smiles]), workers=1, chunk=1, commit_rows=1).tolist() == [k]
     return molstore.MolStore(CSRCache(out, None, molstore.GROUPS))
 
@@ -234,14 +232,12 @@ def test_a_pools_records_gather_as_the_windows_byte_for_byte(cache, tmp_path, so
 @pytest.mark.parametrize("sourced", [True, False])
 @pytest.mark.parametrize(("keys", "rows", "message"), [
     ([(1, "A", 0), (9, "Z", 1)], [0, 1], "1 of the call's 2 rows are not the pool's"),
-    ([(1, "A", 0), (1, "B", 0)], [0], "two of the pool's"),  # one of the call's records, two pool rows
-    # The call's (2, C) is alanine drawn in another atom order than the pool's, so another record: one of many,
-    # which no sample need land on.
+    ([(1, "A", 0), (1, "B", 0)], [0], "two of the pool's"),
     ([(1, "A", 0), (1, "B", 1), (2, "C", 2), (3, "D", 3), (3, "E", 4), (3, "F", 5)], [0, 1, 7, 3, 4, 5],
      "1 of the call's 6 records are other molecules"),
 ])
 def test_a_pool_that_is_not_exactly_the_calls_is_refused(cache, tmp_path, monkeypatch, sourced, keys, rows, message):
-    monkeypatch.setattr(serve.Pool, "SAMPLE", 1)  # every record checked, not a sample's luck
+    monkeypatch.setattr(serve.Pool, "SAMPLE", 1)
     pool, (t, rows) = serve.Pool(built_pool(cache, tmp_path, sourced=sourced)), call_of(keys, rows)
     with pytest.raises(ValueError, match=message):
         pool.rows(t, cache, rows)
@@ -287,7 +283,7 @@ def test_a_call_over_a_rebuilt_cache_takes_the_window_where_a_record_is_not_the_
         server, (t, rows) = held_server([]), call_of([(1, "A", 0), (2, "C", 1)], [0, 7])
         _, pinned, served, refused, check = server.records(SimpleNamespace(t=t, mols=cache, rows=rows), out)
         assert served == "window" and pinned > 0 and check is None and "other molecules" in refused
-        t, rows = call_of([(1, "A", 0), (2, "C", 1)], [0, 2])  # the pool's own records: read from it, by graphs
+        t, rows = call_of([(1, "A", 0), (2, "C", 1)], [0, 2])
         assert server.records(SimpleNamespace(t=t, mols=cache, rows=rows), out)[2:] == ("pool", None, "graphs")
     finally:
         os.utime(first, ns=(stat.st_atime_ns, stat.st_mtime_ns))
@@ -352,12 +348,12 @@ def test_a_call_falls_back_to_the_window_and_the_log_says_which_path_served_it(c
     assert log == [f"records: pool {out.resolve()} (every record checked: source rows)"]
     assert isinstance(store, GatheredStore) and store.store is server.pools[out.resolve()].store
 
-    t, rows = call_of([(1, "A", 0), (7, "F", 1)], [0, 5])  # (7, F) is not the pool's
+    t, rows = call_of([(1, "A", 0), (7, "F", 1)], [0, 5])
     p = SimpleNamespace(t=t, mols=cache, rows=rows)
     store, pinned, served, refused, check = server.records(p, out)
     assert served == "window" and pinned > 0 and "not the pool's" in refused and check is None
     assert log[-1] == f"records: window; the pool {out.resolve()} refused: {refused}"
-    assert store.store.root is None  # the window, in memory
+    assert store.store.root is None
 
     empty = built_pool(cache, tmp_path / "empty")
     pl.read_parquet(empty / "table.parquet").clear().write_parquet(empty / "table.parquet")

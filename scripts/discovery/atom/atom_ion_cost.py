@@ -14,8 +14,6 @@ def run():
     torch.manual_seed(37883)
     fit = train.Fit()
     print(fit.epoch(12), flush=True)
-    # Replay a real matching batch at the most common length. Restoration is unnecessary as
-    # no checkpoint, selection decision or training result leaves this profiler.
     width = 24
     size = fit.graph.lengths(fit.slots.flatten()).max().item()
     if size > width:

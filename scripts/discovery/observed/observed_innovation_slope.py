@@ -26,8 +26,6 @@ def slopes(prior, native, physical, adjusted, coeff):
     active = prior[:, None, :] - 0.5 * (difference / sigma) ** 2
     first = softmax(active, axis=-1)
     second = softmax(active - native[:, None, :], axis=-1)
-    # Contribution of query-center motion goes on the diagonal. All kernel
-    # source motions enter with opposite sign.
     h = ((a / sigma**2) * (first - second)) * difference
     idx = np.arange(prior.shape[1])
     own = 1 - h.sum(2)

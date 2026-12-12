@@ -46,8 +46,6 @@ def binding():
 
 
 def anchors():
-    # No query answers or support inferred from answers here. The whole
-    # catalogued and written membership is bound to the signed physical tape.
     decisions = order.load(ORDER)
     reference = order.references()
     menus = {}
@@ -103,9 +101,6 @@ def correction(menu, visible, counts, totals, public, flags, denied):
         and np.isin(group[live], visible).all(),
         "invalid chemical membership",
     )
-    # On the prospective population a historical withdrawal can still occur
-    # as a rival under the already issued model. Keep the rival in the
-    # denominator but never inspect its withdrawn paper or registry record.
     withheld = direct & np.isin(ids, denied)
     actual = direct & ~withheld
     idx = np.full_like(group, -1)

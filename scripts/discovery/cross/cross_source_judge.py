@@ -67,7 +67,6 @@ def locked():
 
 
 def policy():
-    # The primitive snapshots and site transform have separate provenance folders.
     import tempfile
 
     from casmi.disk import clone
@@ -234,7 +233,6 @@ def main():
     family_report = {k: aggregates(panel, family, v) for k, v in rr.items()}
     changes = {k: difference(panel, family, rr["query"], v) for k, v in rr.items() if k != "query"}
     print("scored", {k: (v["all"]["hit"], v["natural"]["hit"]) for k, v in family_report.items()}, flush=True)
-    # The old closure is evaluated only inside the judge.
     old = load_index(BASE, INDEX_SHA)
     variants, profile = eligible(roster, load("fit/owners.parquet")["molecule_id"])
     _, old_winners, _ = Closure(old).audit(groups, panel)

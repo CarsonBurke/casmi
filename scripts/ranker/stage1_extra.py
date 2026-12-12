@@ -31,7 +31,7 @@ def main() -> None:
           .collect(engine="streaming"))
     assert not s1.select(pl.struct("qid", "ik14").is_duplicated().any()).item(), "(qid, ik14) not unique in stage 1"
     got = rows.join(s1, on=["qid", "ik14"], how="left", maintain_order="left")
-    bench = lab.scores_of("stage1")  # bench's stage-1 column on the same rows
+    bench = lab.scores_of("stage1")
     on = ~np.isnan(bench)
     s = got["s1"].to_numpy()
     assert got["s1"].null_count() == 0 and np.allclose(s[on], bench[on], rtol=0, atol=1e-6), "stage 1 != bench's"

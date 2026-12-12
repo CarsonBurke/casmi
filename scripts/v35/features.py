@@ -48,14 +48,11 @@ def normalize(
         raise ValueError("Expected aligned FoldA observations, global scores and boolean validity masks")
     live = peaks & valid.unsqueeze(-1)
 
-    # Work on private, contiguous storage. Views into the source tape can overlap.
     x = obs.to(dtype=torch.float32, copy=True, memory_format=torch.contiguous_format)
     g = global_scores.to(dtype=torch.float32, copy=True, memory_format=torch.contiguous_format)
     x.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
     g.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0).masked_fill_(~valid.unsqueeze(-1), 0.0)
 
-    # The same measured ion has near-identical, independently rounded copies
-    # across graphs. Accumulate those fp32 copies in fp64 before rounding once.
     wt = x[..., 7].clamp_(0, 1).masked_fill_(~live, 0.0)
     w = (wt.sum(1, dtype=torch.float64) / live.sum(1).clamp_min_(1)).float()
     observed = w.unsqueeze(1)
@@ -73,8 +70,6 @@ def normalize(
     x[..., 10:13].clamp_(0, 1)
     x[..., 13].div_(2).clamp_(0, 4)
 
-    # Replace repeated globals with unsigned log error and a bounded, signed
-    # comparison in the original probability scale. Missing p has no residual.
     x[..., 14].copy_(residual.abs())
     error = (observed - pred) / (observed + pred + 1e-8)
     x[..., 15].copy_(error.masked_fill_(~support, 0.0))

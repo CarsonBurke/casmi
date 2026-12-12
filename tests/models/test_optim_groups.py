@@ -25,7 +25,7 @@ def test_without_marks_or_flags_the_groups_are_as_before():
     torch.manual_seed(0)
     model = InverseModel(InverseConfig(**SMALL))
     muon, adam = _optimizers(model)
-    muon1, adam1 = _optimizers(model, scalar_lr_mult=10.0)  # a multiplier with nothing marked changes nothing
+    muon1, adam1 = _optimizers(model, scalar_lr_mult=10.0)
     assert _ids(muon) == _ids(muon1) and _ids(adam) == _ids(adam1)
     assert all(g["betas"] == adam.param_groups[0]["betas"] for g in adam.param_groups)
 
@@ -50,7 +50,7 @@ def test_adam_io_moves_the_projections_from_muon_to_adam(mol_tower):
     model = InverseModel(InverseConfig(**SMALL, mol_tower=mol_tower, graph_d=32, graph_heads=4, cross_heads=4,
                                        cross_layers=2 if mol_tower == "graph" else 0))
     io = {id(p) for p in io_matrices(model)}
-    assert len(io) == (4 if mol_tower == "fp" else 5)  # + the cross head's annotation input
+    assert len(io) == (4 if mol_tower == "fp" else 5)
     muon, adam = _optimizers(model)
     assert io <= set().union(*_ids(muon))
     muon, adam = _optimizers(model, adam_io=True)

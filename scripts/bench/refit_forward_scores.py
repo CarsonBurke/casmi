@@ -34,11 +34,8 @@ from scripts.bench.refit_rank_data import DRAWINGS, KEYS, output, read_manifest,
 
 SCORE_FILES = ("forward.parquet", "readout.parquet", "readout-model.pt", "readout-fit.parquet")
 WARM_FILES = ("mol-rows.npy", "labels.parquet", "query-weights.parquet")
-# Streamed peaks pack the collation units in this seeded order (`predict.host_inputs`): physical (query) order packs
-# alike neighbours and leaves blocks part full, 1,178 blocks for the donor roster against 768 shuffled.
 SHUFFLE_SEED = 0
-MIN_FREE = 150 * 10**9  # a staged pack never leaves the shared scratch disk with less free
-# The warm stage collates this many shuffled blocks as a lease would, to declare the leases from a measurement.
+MIN_FREE = 150 * 10**9
 PROBE_BLOCKS = 16
 
 
@@ -146,7 +143,6 @@ def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, recor
                                        shuffle_seed=shuffle_seed, lease=lease)
     np.savez(out / "plan.npz", offsets=plan.offsets, acquisitions=plan.acquisitions, supported=plan.supported)
     block_bytes = 0 if plan.shape is None else plan.shape.layout()[1]
-    # the pack is scratch on a shared disk: it may take the cap, and never what would leave under `min_free` free
     free = shutil.disk_usage(out).free
     limit = min(max_bytes, free - min_free)
     packed = plan.parts if lease is None else len(predict.lease_parts(plan.parts, lease))
@@ -168,7 +164,7 @@ def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, recor
             raise ValueError(f"forward pack exceeded the {limit:,}-byte scratch budget")
         covered += batch["n_spectra"]
     if len(blocks) != (packed if plan.shape is not None else 0) or lease is None and covered != int(plan.acquisitions.sum()):
-        raise ValueError("forward packing lost candidate acquisitions")  # a slice's are checked when all are scored
+        raise ValueError("forward packing lost candidate acquisitions")
     meta = {"format": 1, "host": host, "shape": asdict(plan.shape) if plan.shape else None, "parts": plan.parts,
             "lease": None if lease is None else list(lease), "shuffle_seed": shuffle_seed,
             "recipe": predict.host_recipe(cfg), "spectrum_rows": len(spectra), "blocks": blocks,
@@ -192,7 +188,7 @@ def probe_collation(loader, blocks: int) -> dict:
             del batch
             if len(stamps) == blocks:
                 break
-        del batches  # shuts the workers down inside the sampled window
+        del batches
     if len(stamps) < 2:
         raise ValueError("the collation probe needs at least two blocks")
     report = scope.report()
@@ -433,7 +429,7 @@ def main() -> None:
     with locked(work / f".{folder}.lock"):
         persistent = args.phase == "peaks"
         if args.phase == "pack" and (out / "manifest.json").exists():
-            print(out / "manifest.json")  # packed already, by a job a stopped driver left running: the driver checks it
+            print(out / "manifest.json")
             return
         if (out / "manifest.json").exists() or (out.exists() and not persistent):
             raise FileExistsError(out)

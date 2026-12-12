@@ -27,7 +27,7 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = Path("data/tmp/discovery_rotation_grade_20261211")
 ISSUE = ROOT / "issue"
-KERNEL = "066ed1bbbddba80d4ec04a3816475428e347777b778434b00c564dd03e5e9b52"
+KERNEL = "6aff2e84ef99f70acb4933164de070062c2acc13082a224465a4e564444b609d"
 ROUND = "509a509e3d9fc0d97db248a2d4faee249cb2399baaee77e1e33d345151aaf8e7"
 ROUND_FIT = "f2e57ab3a99f574c999d040202f4f24ec4ec59856cbc379d9ad6662c152a9109"
 open_bank = fixed.open_bank
@@ -80,8 +80,6 @@ def binding(fit, original, old_fit, bank, layout):
         and len(contract["rotation"]) == 64,
         "different rival support or training recipe",
     )
-    # Reuse the same binding for every part of inference, including physical
-    # query order, representative axes and the two projections' release pins.
     return dict(
         old,
         fit=fit,
@@ -127,8 +125,6 @@ def load(plan, pin):
     states = torch.load(path, weights_only=True, mmap=True, map_location="cpu")
     models = fixed.restore(states, tuple(trainer.ARMS), round_models.make, "cuda")
     require(panel_ancestry._identity(path) == identity, "checkpoint changed during load")
-    # Retain the literal treatment names through inference, so the existing
-    # smooth and combined arms see their signed continuous input exactly once.
     return models
 
 
@@ -185,7 +181,6 @@ def join(prices, reference, current, proof):
 
 
 def tape(pin, fit):
-    # The whole prior issue is authenticated before mapping any control row.
     signed = read_receipt(ISSUE / "scores.json", pin)["binding"]
     proof = binding(fit, signed["round"], signed["round_fit"], *open_bank())
     current = fixed.open_prices(ISSUE, pin, proof)
@@ -205,8 +200,6 @@ def write(scores, report, scope):
     with TemporaryDirectory(dir=ROOT, prefix=".issue-") as tmp:
         stage = Path(tmp)
         with (stage / "scores.f32").open("xb") as file:
-            # Score blocks fit in a bounded host transfer buffer. A block can
-            # cross model boundaries because every arm is row contiguous.
             chunk = min(2**24, scores.numel())
             buf = torch.empty(chunk, dtype=scores.dtype, pin_memory=scores.is_cuda)
             for part in scores.view(-1).split(chunk):

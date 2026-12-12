@@ -170,8 +170,6 @@ def boundary(orders, offsets):
         clipped = (np.diff(offsets) > n) & (n == m.valid.shape[1]) & (n >= metric.MAX_RANK)
         if clipped.any():
             scores = m.scores[clipped]
-            # Tolerance is relative to the possible answer. A middle
-            # position may tie both endpoints even when they differ.
             unpaid, _ = metric.place(scores[:, metric.MAX_RANK - 1, None], scores)
             _, extends = metric.place(scores[:, -1:], scores)
             require(not (extends & ~unpaid).any(), f"unresolved paid tie on {name}")

@@ -29,13 +29,13 @@ from scipy.optimize import minimize
 class Lists:
     """Items of contiguous queries. `*_q` give each item's query (0..n-1), sorted ascending."""
 
-    cat_x: np.ndarray  # (n_cat, Pc)
+    cat_x: np.ndarray
     cat_q: np.ndarray
-    cat_y: np.ndarray  # bool: carries the truth's key
-    w_x: np.ndarray  # (n_w, Pw)
+    cat_y: np.ndarray
+    w_x: np.ndarray
     w_q: np.ndarray
     w_y: np.ndarray
-    h: np.ndarray  # (n, Ph) query evidence
+    h: np.ndarray
 
     @property
     def n(self) -> int:
@@ -127,14 +127,12 @@ def objective(v: np.ndarray, lists: Lists, l2: np.ndarray) -> tuple[float, np.nd
     p = Params.unpack(v, pc, pw, ph)
     zc, zw, z0 = _logits(p, lists)
     lse = logsumexp3(zc, zw, z0, lists)
-    # The target is a distribution over the truth's items in proportion to their probability (alias posterior).
     zt_c = np.where(lists.cat_y, zc, -np.inf)
     zt_w = np.where(lists.w_y, zw, -np.inf)
     zt0 = np.where(lists.null_y, z0, -np.inf)
     lse_t = logsumexp3(zt_c, zt_w, zt0, lists)
     n = lists.n
     loss = float(np.sum(lse - lse_t)) / n
-    # d loss / d z = p - t
     gc = (np.exp(zc - lse[lists.cat_q]) - np.exp(zt_c - lse_t[lists.cat_q])) / n
     gw = (np.exp(zw - lse[lists.w_q]) - np.exp(zt_w - lse_t[lists.w_q])) / n
     g0 = (np.exp(z0 - lse) - np.exp(zt0 - lse_t)) / n
@@ -152,7 +150,7 @@ def fit(lists: Lists, l2: float, monotone: tuple[int, ...] = (1, -1),
     pc, pw, ph = Params.sizes(lists)
     size = pc + pw + 2 * ph + 2
     penalty = np.full(size, l2)
-    penalty[-2:] = 0.0  # intercepts
+    penalty[-2:] = 0.0
     v0 = start.pack() if start is not None else np.zeros(size)
     if start is None:
         v0[:pc] = [0.1 * s for s in monotone]
@@ -162,7 +160,6 @@ def fit(lists: Lists, l2: float, monotone: tuple[int, ...] = (1, -1),
                    options={"maxiter": 2000, "maxcor": 30, "ftol": 1e-12, "gtol": 1e-7})
     if not res.success and "ABNORMAL" not in str(res.message):
         raise RuntimeError(f"fit did not converge: {res.message}")
-    # Projected gradient: a coordinate held at its bound by a gradient pointing outward is stationary.
     pg = res.jac.copy()
     sign = np.zeros(size)
     sign[:pc] = monotone

@@ -19,7 +19,6 @@ def test_no_proposals_and_wrong_structure_on_right_formula_are_misses():
 
 
 def test_aliases_pay_once_by_key_but_each_issued_drawing_takes_a_position():
-    # Two appearances of the same rival ahead of two drawings of the truth.
     scores = np.arange(27, 0, -1, dtype=float)
     truth = np.arange(27) >= 25
     keys = [f"rival-{i}" for i in range(24)] + ["rival-0", "answer", "answer"]
@@ -28,7 +27,6 @@ def test_aliases_pay_once_by_key_but_each_issued_drawing_takes_a_position():
     assert result["rr"] == pytest.approx(1 / 25)
     assert result["paid_rr"] == 0
     assert result["formula_hit"] and result["within_rr"] == 1
-    # Missing identities cannot silently collapse two unrelated rivals.
     keys[0] = keys[24] = None
     result = judge.metrics(scores, truth, truth.copy(), keys)
     assert result["rr"] == result["hit"] == 0
@@ -49,7 +47,6 @@ def test_cutoff_tie_credits_one_third_hit_with_a_separate_paid_order(answer, pai
 
 
 def test_best_alias_beats_input_order_and_within_formula_deduplicates_rivals():
-    # In descending order the distinct keys are z, x, answer. z has the wrong formula.
     logits = np.array([1.0, 4.5, 4.0, 6.0, 5.0])
     truth = np.array([True, False, True, False, False])
     formula = np.array([True, True, True, False, True])
@@ -62,7 +59,6 @@ def test_best_alias_beats_input_order_and_within_formula_deduplicates_rivals():
 
 
 def test_relative_score_tolerance_uses_expected_rank():
-    # A near top tie under casmi.metric.place, but distinct physical scores.
     result = judge.metrics(np.array([1.0, 1.000001]), np.array([True, False]), np.ones(2, bool))
     assert result["rr"] == result["within_rr"] == pytest.approx(0.75)
     assert result["paid_rr"] == pytest.approx(0.5)
@@ -90,14 +86,12 @@ def test_whole_families_move_together_but_questions_get_equal_weight():
     grade = judge.paired(np.array([-1.0, 1.0, 0.0, 0.0]), families)
     assert grade["n"] == 4 and grade["families"] == 2
     assert grade["mean"] == pytest.approx(0)
-    # Sampling two clusters gives -1/3, zero or one. Sampling owners can reach -1.
     np.testing.assert_allclose(grade["ci95"], [-1 / 3, 1])
     cancelled = judge.paired(np.array([-1.0, 0.0, 1.0, 0.0]), families)
     np.testing.assert_array_equal(cancelled["ci95"], [0.0, 0.0])
 
 
 def test_all_304_owner_slots_survive_abstention_and_component_projection():
-    # 380 potential questions lose 76 original parent-control ordinals.
     names = np.array([f"query-{i}" for i in range(390)])
     family = np.arange(390)
     family[:380] -= family[:380] % 10
@@ -122,7 +116,6 @@ def test_all_304_owner_slots_survive_abstention_and_component_projection():
     train = roles.train(3, excluded_source_id=chosen)
     np.testing.assert_array_equal(np.flatnonzero(train), [380, 381, 386])
     np.testing.assert_array_equal(np.flatnonzero(roles.donors(380, train)), [386])
-    # The held source cannot contribute through a multi-source alias.
     np.testing.assert_array_equal(roles.donors(q[0], train), train)
     blank = np.zeros(len(q))
     trial = blank.copy()
@@ -130,13 +123,11 @@ def test_all_304_owner_slots_survive_abstention_and_component_projection():
     result = judge.paired(trial - blank, roles.family[q])
     assert result["n"] == 304 and result["families"] == 38
     assert result["mean"] == pytest.approx(1 / 304)
-    # All families have eight records, and only the first family can contribute a gain.
     draws = np.random.default_rng(20261211).multinomial(38, np.full(38, 1 / 38), size=4096)
     np.testing.assert_allclose(result["ci95"], np.quantile(draws[:, 0] / 304, [0.025, 0.975]))
 
 
 def test_injected_positive_at_either_end_of_tie_has_equal_conditional_credit():
-    # Twenty-five proposals on the right formula, none of them an answer.
     logits = np.zeros(25)
     truth = np.zeros(25, bool)
     formula = np.ones(25, bool)
@@ -159,7 +150,6 @@ def test_explicit_alias_propagation_and_missing_key_validation():
     formula = np.ones(4, dtype=bool)
     grade = judge.metrics(logits, truth, formula, ["answer", "r1", "r2", "answer"])
     assert grade["rr"] == grade["paid_rr"] == 1
-    # Label propagation for this call must leave other policy reads untouched.
     np.testing.assert_array_equal(truth, [False, False, False, True])
     for malformed in (["answer"], ["r", " ", "r", "answer"]):
         with pytest.raises(ValueError):

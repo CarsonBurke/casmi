@@ -14,7 +14,6 @@ def test_joint_ties_collisions_and_depleted_paths():
     sizes = np.array([[2, 2], [0, 2], [1, 0], [0, 0]])
     counts = np.array([[[0, 1], [0, 1]], [[25, 0], [1, 0]], [[0, 0], [25, 0]], [[25, 0], [25, 0]]])
     result = c.credit(c.coverage(counts, sizes), requests("dg", "dd", "g", ""))
-    # Two independent half hits by the second slot, certainty by the third.
     np.testing.assert_allclose(
         result, [[0.5 + 0.25 / 2 + 0.25 / 3, 0.5, 1], [0.5, 0, 1], [1, 1, 1], [0, 0, 0]]
     )

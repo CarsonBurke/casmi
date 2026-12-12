@@ -33,7 +33,6 @@ import torch
 
 from casmi.chem import ELEMENTS, MONOISOTOPIC
 
-# (isotope mass, abundance) per element: the monoisotope first (CIAAW representative abundances, AME masses).
 NUCLIDES: dict[str, tuple[tuple[float, float], ...]] = {
     "C": ((12.0, 0.9893), (13.00335483507, 0.0107)),
     "H": ((1.00782503223, 0.999885), (2.01410177812, 0.000115)),
@@ -43,11 +42,11 @@ NUCLIDES: dict[str, tuple[tuple[float, float], ...]] = {
     "Cl": ((34.968852682, 0.7576), (36.965902602, 0.2424)),
     "Br": ((78.9183376, 0.5069), (80.9162897, 0.4931)),
     "Si": ((27.97692653465, 0.92223), (28.9764946649, 0.04685), (29.973770136, 0.03092)),
-    "Se": ((79.9165218, 0.4961), (81.9166995, 0.0873)),  # the +2 isotope only (74-78Se lie below)
+    "Se": ((79.9165218, 0.4961), (81.9166995, 0.0873)),
     "K": ((38.9637064864, 0.932581), (39.963998166, 0.000117), (40.9618252579, 0.067302)),
 }
 QUANTITIES = ("R1", "S1", "R1SQ", "S1R1", "R2", "S2")
-WEIGHT_SUMS = tuple(QUANTITIES.index(q) for q in ("R1", "R1SQ", "R2"))  # the sums the weights read (`weights`)
+WEIGHT_SUMS = tuple(QUANTITIES.index(q) for q in ("R1", "R1SQ", "R2"))
 
 
 def _table() -> np.ndarray:
@@ -74,7 +73,7 @@ def _table() -> np.ndarray:
 
 
 ISOTOPES = _table()
-C13_DELTA = NUCLIDES["C"][1][0] - 12.0  # the centroid of an order without heavy atoms (any value: its weight is 0)
+C13_DELTA = NUCLIDES["C"][1][0] - 12.0
 
 
 def isotope_sums(counts: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
@@ -89,10 +88,6 @@ def weights(sums: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 def pair_weights(r1: torch.Tensor, r1sq: torch.Tensor, r2: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """`weights` from the three sums it reads (`WEIGHT_SUMS`), each its own tensor."""
-    # The pairs of distinct +1 atoms, (r1^2 - r1sq) / 2, cancel exactly where at most one atom can go +1 (C1, a lone
-    # S): rounding (a compiler's fused multiply-add included) leaves a residue of either sign at the ulp scale of r1^2,
-    # which must read as the zero it is, or an order of weight ~1e-17 gets a 0 / 0 centroid that differs between
-    # paths (a compiled step's +2 sub-row of [C+Na]+ landed on its monoisotope). Real pair terms are >= ~1e-6 of r1^2.
     pairs = 0.5 * (r1 * r1 - r1sq)
     pairs = torch.where(pairs.abs() <= 1e-12 * (r1 * r1 + r1sq), 0.0, pairs)
     return r1, r2 + pairs
@@ -128,7 +123,7 @@ def order_log_shares(ion: tuple[torch.Tensor, torch.Tensor], loss: tuple[torch.T
 def isotopologue_reference(counts: dict[str, int], max_order: int = 2) -> np.ndarray:
     """Brute force for tests: the relative weights W0..W_max_order of a composition by convolving every atom's
     isotope distribution (exact, float64), and each order's centroid offset: (orders, 2) of (weight / W0, offset)."""
-    dist = {0: (1.0, 0.0)}  # order -> (weight, weighted mass offset)
+    dist = {0: (1.0, 0.0)}
     for e, n in counts.items():
         nuc = NUCLIDES.get(e, ())
         if not nuc:

@@ -25,7 +25,7 @@ def _kind(sites, i):
     z = atom[0]
     hydrogen = atom[1] & 7
     aromatic = atom[2] & 8
-    if z == 1:  # C
+    if z == 1:
         if aromatic:
             return 0
         for k in range(4, 8):
@@ -37,7 +37,7 @@ def _kind(sites, i):
         if (atom[2] & 7) + hydrogen < 4:
             return 2
         return 3 + min(2, hydrogen)
-    if z == 3:  # N
+    if z == 3:
         if aromatic:
             return 6
         for k in range(4, 8):
@@ -47,7 +47,7 @@ def _kind(sites, i):
             if tag >> 6:
                 return 7
         return 8
-    if z == 4:  # O
+    if z == 4:
         if hydrogen:
             return 9
         if atom[2] & 7 == 1:
@@ -170,7 +170,6 @@ class Contrast(nn.Module):
 
     def forward(self, features):
         f = self.formula(features[:, : 3 * FORMULA])
-        # Isolate the formula fit from gradients of the graph correction.
         g = f.detach() + self.refine(features)
         return torch.cat((f, g), 1)
 
@@ -185,7 +184,6 @@ def shift(logits, pi):
 
 def within(scores, group, offset, eligible):
     """Conserve all formula odds, including when a withdrawn denominator is fixed."""
-    # Sort just the occupied pairs. No [owners, catalogued formulas] table.
     row, slot = np.nonzero(eligible)
     g = group[row, slot]
     _, inv = np.unique(row.astype(np.int64) * (int(g.max()) + 1) + g, return_inverse=True)

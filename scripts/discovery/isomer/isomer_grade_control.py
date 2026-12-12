@@ -28,12 +28,12 @@ SCORE = "2d499ee448aec86b5764f79460997f333eedd10acf9d33106bce34a9f74e4aaa"
 GRADE = "e95af1691c567670add7111c323e18442baad93a1dc02ac6c3381eec220bdf3e"
 NEAREST = "b909b1c51400c3f12f614224a0adbe58e6b899f7ced57289b1fc3a7143a971d8"
 CODE = {
-    stream: "930f34bbbbb9f9eff4dac55659096a9e4e7833838e434b1172481abe51b89b4f",
-    grade: "06130e01c27ef05488dc6247dde4317cadc722ac28d1fefad48c0fa40dc99578",
+    stream: "3c0ecc9e83012b35d19ee8bf282931671e39648e1c7ac2f1cb4a0373c4de385d",
+    grade: "2795ccc027903a2dc66d3b5da5bb775cf651c85457f93a0d538fc9109291b511",
     near: "334cc114c0beb8ec8af1a477231ed6163685b3e77a08f63ff7718a3cd69e9493",
-    data: "bfd424e4c5b1343b0ed92547ed9a9268807c011ad9838f50c91507f6bab4469a",
-    frozen: "04d1376e7c645b9f7d98d5106525cb3182394f8db1bdf6245c1679759ffeb1a8",
-    metric: "eb8c71c9160d6e97da33868d00711d660221c3a7764367aaf2ffbce6f0030b2e",
+    data: "c48309a9ab80fc0720044e125c92ea7cb1157b242192f606a8764bad361956eb",
+    frozen: "852c49915de2614796197c3beec193eb15209ad815e882937cd1b1bad96478ee",
+    metric: "da3c48d929eaad49a80911a8f4dd0047ce5badc835ba117cbff7195909e6ab2c",
 }
 THRESHOLDS = (0.65, 0.80)
 
@@ -107,7 +107,6 @@ def sparse(bank, layout, answers):
             slots.append((take + layout.scores[i]).astype(np.int64))
             values.append(v[take])
     require(np.array_equal(best >= 0, answers >= 0), "changed answer set")
-    # Grade order is by owner, while the packed bank is streamed by formula.
     positions = np.concatenate(slots)
     order = np.argsort(positions)
     return Edges(best, np.concatenate(members)[order], positions[order], np.concatenate(values)[order])

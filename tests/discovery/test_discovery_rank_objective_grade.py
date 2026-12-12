@@ -36,7 +36,6 @@ def ledger():
         np_shared=np.array([False, True, False]),
     )
     masks["all"] = masks["v13_C1C2"] | masks["c3"]
-    # One answer tied across ranks 25–26 and one absent answer.
     hit = np.array([True, False, True])
     rr = dict(conditional=np.array([1.0, 0.0, 0.02]), full=np.array([0.5, 0.0, 1.0]))
     paid = dict(conditional=np.array([1.0, 0.0, 0.5]), full=hit.astype(float))

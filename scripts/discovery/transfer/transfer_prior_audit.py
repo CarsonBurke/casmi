@@ -60,8 +60,6 @@ def stats(x, valid, target, donor):
             (x[sl], x[sl, :, 6:].sum(-1, keepdims=True), x[sl].any(-1, keepdims=True)), axis=-1
         )
         width = ok.sum(1)[:, None] - 1
-        # A complete within-stratum permutation leaves the marginal count
-        # distribution unchanged. Only the target column address changes.
         for source, auc_col, rr_col in ((local, 0, 2), (a[ix, local], 1, 6)):
             point = values[ix, source]
             greater = ((values > point[:, None]) & ok[..., None]).sum(1)
@@ -209,7 +207,6 @@ def historical():
         eligible = mask & (same.sum(1) > 1)
         beam = stats(pub.values[eligible], same[eligible], target[eligible], copied[eligible])
         report[cohort + "_same_formula"] = summarize(beam, hit[eligible], hit[eligible])
-    # A disjoint diagnostic strips both missing-evidence and chemical-composition differences.
     live = known & same
     eligible = (live & hits).any(1) & (live.sum(1) > 1)
     beam = stats(

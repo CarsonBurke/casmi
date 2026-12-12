@@ -22,7 +22,7 @@ PHYSICAL_SHA = "8e8652b29982bac24e0511f31ff5a4c8c1a9753d97771979dc1d526901708672
 VOTES_SHA = "0165946e1283a3770082a9624e8d8c6cd6e5d8d7f836ed72787242e05850a6ff"
 CLOSURE_SHA = "bca481eda0acbd4529cde20f48d0c1b62f16841e661265649d8fe3a1bc254a39"
 ISSUE_SHA = "b35f36adcdb1962c768e3950420b917f24d5271dadffca4391751ed4beaee8b7"
-MATCH_SHA = "c7f16221d38e0befe33e4f696548715d2170c7ef0a847b2bc6df3ab3cdf38b55"
+MATCH_SHA = "37d2c6b25fdafdc36ea9aee9ca325463d39b0d2f3513627d6c37d5b5036daa80"
 ARMS = {"raw": "raw", "conditional": "conditional", "shared": "drop_unique"}
 
 
@@ -71,8 +71,6 @@ def verify_receipt(info, digest):
 
 
 def verify(digest, receipt_digest):
-    # Do not open a label file or import the external judge until the issued
-    # margin tape passes the physics, order, sign and deployment checks.
     require(receipt_digest == ISSUE_SHA, "wrong frozen issuance")
     info = json.loads(checked(ISSUE / "receipt.json", receipt_digest).read_bytes())
     verify_receipt(info, digest)
@@ -136,7 +134,6 @@ def matched_replay(fixed, signed, masks, result):
     checked(Path(__file__).with_name("response_transfer_auc.py"), MATCH_SHA)
     from scripts.v33 import response_transfer_auc as auc
 
-    # The shared AUC helper names its two contrasting arms full and forward.
     aliases = dict(full="conditional", forward="raw", shared="shared")
     margins = {key: signed[arm] for key, arm in aliases.items()}
     labels, groups = np.unique(fixed["family"], return_inverse=True)
@@ -177,7 +174,6 @@ def grade(digest, receipt_digest, out, replay_digest):
     from scripts.v33 import response_transfer as judge
 
     require(judge.RECEIPT == VOTES_SHA and judge.CLOSURE == CLOSURE_SHA, "wrong chemistry exclusion closure")
-    # All three margins score the full acquisition when fragment selection is empty.
     judge.run(
         ISSUE / "signed.npz",
         digest,
@@ -196,8 +192,6 @@ def grade(digest, receipt_digest, out, replay_digest):
         and not result["allow_promotion"],
         "invalid external grading contract",
     )
-    # Add paired conditional-vs-raw uncertainty on exactly the same selected
-    # challenges, validating all three raw-vs-Direct changes against the judge.
     with np.load(checked(VOTES / "judge.npz", votes["judge"]), allow_pickle=False) as labels:
         fixed = dict(labels)
     signed = {k: judge.aggregate(v, off, duel, fixed["sign"], global_scan=True) for k, v in tape.items()}

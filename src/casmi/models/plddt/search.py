@@ -49,15 +49,12 @@ def _creates_small_ring(adj: np.ndarray, u: int, v: int) -> bool:
     """Return True if adding bond `(u, v)` closes a 3- or 4-membered ring (graph distance 2 or 3)."""
     if u < 0 or v < 0 or u == v:
         return False
-    # Check 2-hop (closes 3-ring) or 3-hop (closes 4-ring)
     nu = np.flatnonzero(adj[u] > 0)
     nv = np.flatnonzero(adj[v] > 0)
     if nu.size == 0 or nv.size == 0:
         return False
-    # 2-hop: common neighbor -> 3-ring
     if np.intersect1d(nu, nv).size > 0:
         return True
-    # 3-hop: edge between a neighbor of u and a neighbor of v -> 4-ring
     return bool((adj[np.ix_(nu, nv)] > 0).any())
 
 
@@ -82,7 +79,7 @@ def score_switches_plddt_refined(
     hot_mask = np.zeros(n_atoms, dtype=np.bool_)
     hot_mask[hot_atoms] = True
 
-    ends = sw[:, 3:7]  # (K, 4)
+    ends = sw[:, 3:7]
     valid = ends >= 0
     safe = np.where(valid, ends, 0)
     touches_hot = (hot_mask[safe] & valid).any(axis=1)
@@ -97,18 +94,15 @@ def score_switches_plddt_refined(
     cnt = k_valid.sum(axis=1).clip(min=1)
     mean_err = vals.sum(axis=1) / cnt
     max_err = np.where(k_valid, p_wrong[k_safe], -1.0).max(axis=1)
-    # Prefer switches where ALL touched endpoints have elevated p_wrong (penalizes breaking high-pLDDT core)
     min_err = np.where(k_valid, p_wrong[k_safe], 2.0).min(axis=1)
     scores = (0.50 * mean_err + 0.30 * max_err + 0.20 * min_err).astype(np.float32)
 
-    # Demote switches that create strained 3/4-membered rings (apply only to top-512 candidates for speed)
     pre_ord = np.argsort(-scores, kind="stable")
     if strain_penalty > 0.0:
         n_check = min(len(pre_ord), 512)
         for pos in range(n_check):
             idx = int(pre_ord[pos])
             a, b, c, d = int(k_ends[idx, 0]), int(k_ends[idx, 1]), int(k_ends[idx, 2]), int(k_ends[idx, 3])
-            # In a 2-switch (a,b,c,d), bonds (a,b) and (c,d) are decremented and (a,c)/(b,d) incremented
             if _creates_small_ring(bonds, a, c) or _creates_small_ring(bonds, b, d):
                 scores[idx] -= float(strain_penalty)
 

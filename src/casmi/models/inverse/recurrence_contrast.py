@@ -39,9 +39,6 @@ class Observation(nn.Module):
         self.attributes = nn.Linear(32, 16)
         self.chemistry = nn.Linear(16, 16, bias=False) if arm in ("chemical", "conditional") else None
         self.intensity = nn.Sequential(nn.SiLU(), nn.Linear(16, 1))
-        # Keep identical shapes and initial projection for the support control.
-        # First 16 acquisition cues, 12 signed assignment descriptors,
-        # two projected-observation fields, two candidate support fields.
         scale = torch.tensor(
             [
                 1,
@@ -92,8 +89,6 @@ class Observation(nn.Module):
             other = path_kernels.gather(roles, b)
             code = code + first + other * events.second[:, None]
         raw = self.intensity(code).squeeze(1).float()
-        # A weak event begins near the background, but a well explained
-        # observation can receive several times the mass of the background.
         return 0.025 * (6 * (raw / 6).tanh()).exp()
 
 

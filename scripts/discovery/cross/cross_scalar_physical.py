@@ -31,7 +31,6 @@ def addresses(x):
     owner, col = np.nonzero(request)
     count = request.sum(1)
     where = np.arange(len(owner)) - np.repeat(count.cumsum() - count, count)
-    # Full 128-slot virtual tiles. Last tiles only pay for owners with an actual request.
     for i in range(0, int(count.max()), WIDTH):
         keep = (where >= i) & (where < i + WIDTH)
         dest = np.flatnonzero(count > i)

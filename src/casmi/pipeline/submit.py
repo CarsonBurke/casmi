@@ -72,7 +72,7 @@ from casmi.rank import above_shortlist, aligned, named_scores, predict, shortlis
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
-FALLBACK = "CCO"  # an answer for queries without candidates; scores nothing
+FALLBACK = "CCO"
 
 
 def best_library_similarity(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore,
@@ -226,8 +226,6 @@ def stage2_model(backend: str, ranker: Path, forward: Path, readout: Path | None
     if not forward.is_file():
         raise ValueError(f"PoE Stage 2 requires its forward checkpoint: {forward}")
     required = set(model.required_columns)
-    # These are the actual producers in this submission path. Study-only
-    # feature artifacts need a corresponding serving producer before admission.
     inverse_columns = {"inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max"}
     inverse_evidence = {column if name is None else f"{name}.{column}"
                         for name in inverse_names for column in inverse_columns}
@@ -290,16 +288,12 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
     if sub.is_empty():
         return pool
     if prior_shift is not None:
-        # Attributes this rerank still produces: environment scores from --envprior, and unguided inference's
-        # explicit guided provenance (no guided routes) below. `PriorShift.adapt` rechecks the final rows.
         coming = (ENV_COLUMNS if envprior is not None else set()) | ({"guided_routes"} if "guided" not in sub.columns
                                                                      else set())
         if absent := set(prior_shift.required_columns) - set(sub.columns) - coming:
             raise ValueError(f"prior shift requires unavailable candidate attributes: {sorted(absent)}")
     if prior_shift is not None and prior_shift.top not in (None, top):
         raise ValueError(f"prior shift was calibrated on {prior_shift.top}-candidate shortlists, not {top}")
-    # Unguided inference has known, explicitly absent guided provenance. These
-    # columns describe that policy; required spectral evidence is never filled.
     if "guided" not in sub.columns:
         sub = sub.with_columns(guided=pl.lit(False), guided_kind=pl.lit(None, pl.String),
                                guided_sim=pl.lit(None, pl.Float32),
@@ -379,7 +373,6 @@ def write_submission(answers: pl.DataFrame, queries: pl.DataFrame, sample: Path,
                                  (queries, "qid", "queries"), (answers, "qid", "answers")):
         if frame[column].null_count() or frame[column].n_unique() != frame.height:
             raise ValueError(f"{label}.{column} must be unique and non-null")
-    # Test preparation intentionally omits molecules without readable spectra; those receive FALLBACK.
     if set(queries["molecule_id"]) - set(order["molecule_id"]):
         raise ValueError("queries contain molecule IDs absent from the sample")
     if set(answers["qid"]) - set(queries["qid"]):

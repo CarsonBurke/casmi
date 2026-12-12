@@ -21,8 +21,6 @@ from casmi.usage import process
 from scripts.posterior import prepare as prep
 from scripts.posterior.protocol import TENSORS, verify_inputs
 
-# Only pre-IsoRefine observations. c3_n_support and c3_gen_score can include
-# downstream decoder draws. Neither enters this representation.
 SUPPORT = (
     "in_analog_delta_m",
     "in_move_regio",
@@ -48,7 +46,6 @@ def recover_formulas(rows: pl.DataFrame) -> pl.DataFrame:
     ids = found["row"].to_numpy()
     start, end = cols["atom_off"][ids], cols["atom_off"][ids + 1]
     require(np.all(end > start), "empty cached graph")
-    # Undo charge shift. Refuse clipped atom fields if exact H is unavailable.
     sizes = end - start
     owner = np.repeat(np.arange(len(found)), sizes)
     position = np.arange(len(owner)) - (np.cumsum(sizes) - sizes)[owner]
@@ -99,7 +96,6 @@ def observations(rows: pl.DataFrame, original: dict[str, np.ndarray]) -> tuple[d
     missing = (formula == "").to_numpy()
     f = formula.rank(method="dense").to_numpy().astype(np.int64)
     f[missing] = -1 - np.arange(missing.sum())
-    # All groups are local to their question. IDs carry no chemical metadata.
     code = pl.DataFrame({"q": q, "f": f, "g": generated}).select(
         union=pl.struct("q", "f").rank(method="dense"),
         local=pl.struct("g", "f").rank(method="dense").over("q"),
@@ -111,8 +107,6 @@ def observations(rows: pl.DataFrame, original: dict[str, np.ndarray]) -> tuple[d
     maxima = np.full((len(count), 3), -np.inf, dtype=np.float32)
     np.maximum.at(maxima, group, x)
     avg = np.stack([np.bincount(group, a) / count for a in x.T], axis=1)
-    # Effective numbers of tied leaders for E and retrieval. A weak tail
-    # contributes less than another candidate on equal evidence.
     relative = np.exp((x - maxima[group])[:, (0, 2)])
     support = np.stack([np.log(np.bincount(group, a)) for a in relative.T], axis=1)
     summary = np.concatenate((maxima, avg, support), axis=1)
@@ -147,8 +141,6 @@ def audit_support(tensors: dict, extras: np.ndarray) -> dict:
     rng = np.random.default_rng(20261211)
     signal = extras[bag, :, 8:]
     alive = active[bag]
-    # Per-proposal tie-aware ranks imply exact P(win) for any chosen
-    # pseudo-positive. Sample the latter uniformly *within the same bag*.
     from scipy.stats import rankdata
 
     rank = rankdata(np.where(alive[..., None], signal, np.nan), axis=1, nan_policy="omit")

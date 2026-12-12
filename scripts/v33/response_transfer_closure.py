@@ -36,7 +36,6 @@ def cached_skeletons(names):
         atom = slice(*cols["atom_off"][row : row + 2])
         bond = slice(*cols["bond_off"][row : row + 2])
         a = cols["atom_feat"][atom]
-        # The skeleton uses element and heavy bond adjacency, independent of H and charge clipping.
         result[i] = row_digests(
             a[:, 0], a[:, 2], a[:, 3] - 2, cols["bonds"][bond], cols["bond_feat"][bond, 0], ATOMIC_NUMBER
         )[0]
@@ -66,7 +65,6 @@ def run():
     missing = (digest == 0) & (sk == 0)
     require(missing.sum() == old["fit"]["unresolved_skeleton"], "new skeleton coverage")
     recovered = cached_skeletons(names.filter(missing))
-    # A withheld certificate leaves only a conservative necessary condition for equality.
     remaining = {heavy(f) for f in formulas.filter(missing).filter(recovered == 0)}
     require(() not in remaining, "unknown unresolved formula")
     held = recovered[recovered > 0]

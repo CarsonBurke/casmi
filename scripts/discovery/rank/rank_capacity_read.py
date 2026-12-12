@@ -20,8 +20,8 @@ from scripts.discovery.rank_capacity import require
 
 ROOT = Path("data/tmp/discovery_rank_capacity_20261211")
 PIN = "3fc2351ba6ae56b7fae9edd21266969cbae0e67af5f35b3b90d7caeac86da2ea"
-MODEL = "bd115abab225d733c756a56da3f50f466d59fb2bf09f37a4ea98fd791fe76cfe"
-JUDGE = "9f44553eceb05b85546872e9bd06f5cbd2d566e8bfca40261664b0bc302540fd"
+MODEL = "03ecbc3cbd82e46aee90ec7edad61c88e7a606dbc3ed0bcf02cb088ffd76ddd8"
+JUDGE = "b89fa68c52b0729e38adaf1f31ae99b2cb58ab2f202b5fa30e06120841d0cbba"
 METRICS = "28c46fd775fe858db714f32a94021f07561aff5b47490db79d4ce585a30cb887"
 ARM = "conditional"
 
@@ -179,7 +179,6 @@ def search(d, p, q, eligible):
     all_edges = np.ones(d.n, bool)
     masks = [all_edges, homogeneous, p["member"][q], (~p["member"])[q], p["writer"][q]]
     by_library = [p["lib"][q] == label for label in groups]
-    # Greedy disjoint supports are useful even without optimizing their packing.
     for mask in masks + by_library:
         unused = np.ones(len(weights), bool)
         for _ in range(55):
@@ -218,7 +217,6 @@ def summarize(p, d, q, modes, proofs, search_counts):
     miss = active & ~hit
     aliases = np.bincount(q[d.alias], minlength=len(active))
     weight = p["weight"]
-    # Exact class weights keep upper-bound arithmetic independent of the solver.
     fractions = [Fraction(17, 20 * 604) if m else Fraction(3, 20 * 235) for m in p["member"]]
     fixed_loss = float(weight[fixed] @ (1 - p["rr"][fixed]))
     lost = float(weight[miss].sum())
@@ -255,14 +253,11 @@ def summarize(p, d, q, modes, proofs, search_counts):
         results = {}
         for scope in ("global", "library"):
             use = [c for c in chosen if scope == "global" or c[scope]]
-            # The same owner's local impossibility is already charged in local_loss.
             use = [c for c in use if (flags[q[c["ids"]]] != -1).all()]
             edges = [c["ids"] for c in use]
             k = cap.min_failures(edges, q, deadline=98)
             loss = float(cap.packed_loss(edges, q, fractions, deadline=98))
             nfail = k + int((flags == -1).sum()) + int((aliases > 0).sum())
-            # Integrality implies at least k failures, each costing at least
-            # one quarter of the smallest owner weight in these supports.
             if k:
                 loss = max(loss, k * 0.25 * min(weight[np.unique(q[np.concatenate(edges)])]))
             upper = floor - duplicate_loss - local_loss - loss

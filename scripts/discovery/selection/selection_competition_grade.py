@@ -80,7 +80,6 @@ def assess(role, controls, counts, signed, old_grade):
     rows = {**auth.common.outcomes(fixed, old, target), **auth.common.outcomes(changed, fresh, new)}
     rr = {k: x["rr"] for k, x in rows.items()}
     means, contrasts = auth.common.intervals(role, family, cells, rr, PAIRS)
-    # No newly reached owner is labelled here. This is an isolated pressure effect.
     previous = old_grade["cells"]["retained_both"]
     require(
         not old_grade["primary"]["lost"]

@@ -131,8 +131,6 @@ def _bag_inputs(data: Path, panel: str, bindings: dict):
     rows = signed("candidates", [*CANDIDATE, "ok"]).filter("ok")
     rows = rows.join(bags.select("bag_id", "qid"), on=["bag_id", "qid"], how="semi")
 
-    # Verify both the original counted files and their optional read-view
-    # projection. Existing stamps avoid hashing gigabytes of read-only arrays.
     source = Path(evidence["table"])
     for name, stamp in evidence["table_files"].items():
         if sealed_stamp(source / name) != stamp:
@@ -169,7 +167,6 @@ def _topk_inputs(data: Path, panel: str, bindings: dict):
         raise ValueError(f"{panel} nomination belongs to another acquisition table")
     raw = pl.scan_parquet(_bind(folder / "table.parquet", bindings)).select("qid", "ik14", "formula", "row", "ok", "pool")
     prop = pl.scan_parquet(_bind(folder / "scores" / "kin2.parquet", bindings)).select("qid", "ik14", "score")
-    # Match score_table's proposal ordering exactly, including null/tie policy.
     chosen = (raw.filter(pl.col("pool") == "db")
               .join(prop, on=["qid", "ik14"], how="left", maintain_order="left", validate="1:1")
               .with_columns(rank=pl.col("score").fill_nan(-1e9).fill_null(-1e9).rank(
@@ -219,9 +216,6 @@ def _cells(rows, bags, kept, path_counts, cands, eval_pairs, max_inst) -> odata.
         if tile_mass.max() * len(spec) <= eval_pairs and min(cands, len(cells)) * len(spec) <= max_inst:
             append(cells, spec)
             continue
-        # QueryReadSet's packer treats a unit as indivisible. Physical rows
-        # can be split by scans because the comparative reader sees the
-        # reconstructed complete bag after scoring, using cell and scan IDs.
         start = 0
         while start < len(cells):
             stop = min(len(cells), start + cands, start + max_inst)
@@ -362,8 +356,6 @@ def _stage_panel(out: Path, src: EvalInput, config: dict):
             return buf.nbytes, step_codec().compress(buf, asbytes=True)
 
         with (path / "steps.bin").open("wb") as f, ThreadPoolExecutor(max_workers=workers) as pool:
-            # A slow physical tile may delay the next write. Limit queued
-            # buffers and keep them in instance order without a full cache.
             width = 2 * workers
             for start in range(0, n, width):
                 for i, (nbytes, blob) in enumerate(pool.map(compress, range(start, min(start + width, n))), start):

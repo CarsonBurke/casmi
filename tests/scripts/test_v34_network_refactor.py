@@ -17,7 +17,6 @@ from scripts.v34.slate_response import Partition
 
 @pytest.mark.parametrize("split", [True, False])
 def test_blocked_training_preserves_equal_decision_scaling(split):
-    # Exercise both a full block and an uneven tail on both axes.
     rng = np.random.default_rng(7)
     widths = rng.integers(2, 43, size=1107)
     start = np.r_[0, widths.cumsum()]
@@ -158,13 +157,11 @@ def test_prior_search_uses_one_read_for_projection_and_grouping(monkeypatch):
     stamps, data, *projection = upstream.load_search()
     assert stamps is meta and data is arrays and reads == [upstream.METHOD]
     assert projection == ["search", "controls", "parts"]
-    # The existing array-only caller still checks the projection's metadata.
     monkeypatch.setattr(prior, "receipt", lambda pin: meta if pin == upstream.METHOD else None)
     assert list(upstream.raw_inputs(arrays)) == projection
 
 
 def test_nominee_reader_authenticates_fixed_scan_and_judge_axes(tmp_path, monkeypatch):
-    # A synthetic complete transfer shape, including a global-only observation.
     n, m = 9212, 3499
     off = np.r_[0, np.arange(n)]
     duel = np.linspace(0, n, m + 1, dtype=int)
@@ -212,7 +209,6 @@ def test_pair_selection_skips_singletons_and_preserves_exact_tie_order():
     pairs = np.array(
         [pair for a, b in zip(starts[:-1], starts[1:], strict=True) for pair in combinations(range(a, b), 2)]
     )
-    # Test direct addressing in arbitrary order as well as sequential output.
     pos = np.arange(len(pairs))[::-1]
     left, right = calibration_geometry._edges(starts, pos)
     np.testing.assert_array_equal(np.column_stack((left, right)), pairs[pos])
@@ -236,7 +232,7 @@ def test_blocked_joint_intervals_preserve_family_draw_order(pairs):
     estimates = rng.random((514, 21))
     left = rng.integers(0, 21, size=pairs)
     right = rng.integers(0, 21, size=pairs)
-    left[0] = right[0]  # A degenerate comparison contributes no standardized error.
+    left[0] = right[0]
     delta, ci, se, critical = slate_judge._contrast_stats(estimates, left, right, joint=True)
     dense = estimates[:, left] - estimates[:, right]
     np.testing.assert_array_equal(delta, dense[0])

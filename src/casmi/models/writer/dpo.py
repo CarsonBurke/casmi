@@ -66,11 +66,9 @@ def collect_v4_forbidden_keys(data_root: Path, pack: WriterPack, an_store_dir: P
     if fb_path.is_file():
         sources["analog_store_forbidden"] = set(np.load(fb_path, allow_pickle=True).astype(str).tolist())
 
-    # All non-train molecules in wpack2_p128_guarded (includes W1, H1, NP500, z_np, z_other, guard)
     mols = pl.read_parquet(pack.path / "molecules.parquet", columns=["key", "train"])
     sources["wpack_non_train"] = set(mols.filter(~pl.col("train"))["key"].to_list())
 
-    # Explicit checks against z_np and np500 meta files if present
     c3_meta_dir = data_root / "data/tmp/c3_writer_next_20261129/phase1_v2"
     for pname in ("z_np", "np500"):
         mp = c3_meta_dir / f"{pname}_meta.parquet"
@@ -104,7 +102,6 @@ def select_v4_train_cohort(
     for s in forbidden.values():
         all_forbidden.update(s)
 
-    # Map each molecule to its s_role == 1 scans
     role1_scans = np.flatnonzero(pack.s_role == 1)
     s_mol_r1 = pack.s_mol[role1_scans]
     order = np.argsort(s_mol_r1, kind="mergesort")
@@ -113,7 +110,6 @@ def select_v4_train_cohort(
     uniq_m, starts, counts = np.unique(s_mol_sorted, return_index=True, return_counts=True)
     mol_scan_span = {int(m): (int(st), int(st + cnt)) for m, st, cnt in zip(uniq_m, starts, counts, strict=True)}
 
-    # Eligible molecules: train=True, not forbidden, has role-1 scans, canonical length fits, valid canonical tokens
     eligible_heavy: list[int] = []
     eligible_med: list[int] = []
     masses = np.asarray(an_store.m_mass, dtype=np.float64)
@@ -146,7 +142,6 @@ def select_v4_train_cohort(
     selected_keys = [str(keys_arr[int(i)]) for i in chosen]
     overlap_report = assert_zero_exposure(selected_keys, forbidden)
 
-    # Build per-query scan lists, formulas, analog lists, and canonical truth tokens
     spectra_list: list[np.ndarray] = []
     an_list: list[tuple[np.ndarray, np.ndarray]] = []
     truth_tokens: list[np.ndarray] = []
@@ -164,7 +159,6 @@ def select_v4_train_cohort(
             pick = np.sort(rng.choice(avail, size=k_sc, replace=False)).astype(np.int64)
         spectra_list.append(pick)
 
-        # Strictly exclude self or same-key neighbors from train_nb
         nb = np.asarray(an_store.train_nb[m_idx], dtype=np.int32)
         sim = np.asarray(an_store.train_sim[m_idx], dtype=np.float32)
         keep_nb = []
@@ -184,7 +178,6 @@ def select_v4_train_cohort(
         else:
             an_list.append((np.zeros(0, dtype=np.int32), np.zeros((0, 2), dtype=np.float32)))
 
-        # Canonical token sequence for this molecule (spelling 0 in pack)
         sp_idx = int(pack.m_sp[m_idx])
         tok = np.asarray(pack.sp_tok[pack.sp_off[sp_idx] : pack.sp_off[sp_idx + 1]], dtype=np.int64)
         truth_tokens.append(tok)
@@ -251,12 +244,10 @@ def dpo_nll_loss(
     rel = sc - ref
     lengths = target_counts.float().clamp_min(1.0)
 
-    # Truth-vs-decoy pair mask within the same query
     w_mask = valid & is_truth
     l_mask = valid & (~is_truth)
     pair_mask = (owner[:, None] == owner[None, :]) & w_mask[:, None] & l_mask[None, :]
 
-    # DPO loss averaged per query, then across queries with >= 1 pair
     margin_gain = rel[:, None] - rel[None, :]
     pair_loss = F.softplus(-beta * margin_gain).masked_fill(~pair_mask, 0.0)
     pair_cnt_per_row = pair_mask.sum(dim=1).to(pair_loss.dtype)
@@ -265,12 +256,10 @@ def dpo_nll_loss(
     active_q = (q_pair_cnt > 0).sum().clamp_min(1)
     l_dpo = (q_pair_sum / q_pair_cnt.clamp_min(1.0)).sum() / active_q
 
-    # Per-token NLL anchor on truth rows (prevents probability mass collapse on y_w)
     w_cnt = w_mask.sum().clamp_min(1)
     nll_per_tok = (-sc / lengths).masked_fill(~w_mask, 0.0)
     l_nll = nll_per_tok.sum() / w_cnt
 
-    # DPO-Positive guard: penalize any decrease of s(y_w) below ref(y_w)
     pos_pen = (F.relu(ref - sc) / lengths).masked_fill(~w_mask, 0.0)
     l_pos = pos_pen.sum() / w_cnt
 
@@ -305,7 +294,6 @@ def pad_canonical_sequences(
     out = np.full((len(seqs), max_len), vocab.pad, dtype=np.int16)
     for i, tok in enumerate(seqs):
         t = np.asarray(tok, dtype=np.int64)
-        # Strip leading BOS or trailing EOS/PAD if already present
         if len(t) and t[0] == vocab.bos:
             t = t[1:]
         if len(t):
@@ -382,29 +370,29 @@ def _nb_extra_bond_deg(order: np.int32) -> np.int32:
 
 @njit(parallel=True, cache=True)
 def _compute_grammar_valid_masks_numba(
-    targets: np.ndarray,  # (B, L-1) int64
-    remaining_init: np.ndarray,  # (B, N_HEAVY) int32
-    target_h_arr: np.ndarray,  # (B,) int32
+    targets: np.ndarray,
+    remaining_init: np.ndarray,
+    target_h_arr: np.ndarray,
     seq_len: int,
-    aromatic: np.ndarray,  # (V,) bool
-    hydrogen: np.ndarray,  # (V, ORD_CAP+1, AROM_CAP+1) int32
-    feasible: np.ndarray,  # (V, ORD_CAP+1, AROM_CAP+1) bool
-    charge: np.ndarray,  # (V,) int32
-    min_future_h: np.ndarray,  # (V, ORD_CAP+1, AROM_CAP+1) int32
-    h_plus_d_max: np.ndarray,  # (V, ORD_CAP+1, AROM_CAP+1) int32
-    elem_hpd: np.ndarray,  # (N_HEAVY,) int32
-    elem_min_h: np.ndarray,  # (N_HEAVY,) int32
-    elem_pos_q: np.ndarray,  # (N_HEAVY,) int32
-    elem_neg_q: np.ndarray,  # (N_HEAVY,) int32
-    token_atoms: np.ndarray,  # (V, N_HEAVY) int32
-    tok_hpd: np.ndarray,  # (V,) int32
-    tok_min_h: np.ndarray,  # (V,) int32
-    tok_pos_q: np.ndarray,  # (V,) int32
-    tok_neg_q: np.ndarray,  # (V,) int32
-    is_atom: np.ndarray,  # (V,) bool
-    bond_tokens: np.ndarray,  # (V,) int32
-    ring_tokens: np.ndarray,  # (R,) int32
-    ring_slots: np.ndarray,  # (V,) int32
+    aromatic: np.ndarray,
+    hydrogen: np.ndarray,
+    feasible: np.ndarray,
+    charge: np.ndarray,
+    min_future_h: np.ndarray,
+    h_plus_d_max: np.ndarray,
+    elem_hpd: np.ndarray,
+    elem_min_h: np.ndarray,
+    elem_pos_q: np.ndarray,
+    elem_neg_q: np.ndarray,
+    token_atoms: np.ndarray,
+    tok_hpd: np.ndarray,
+    tok_min_h: np.ndarray,
+    tok_pos_q: np.ndarray,
+    tok_neg_q: np.ndarray,
+    is_atom: np.ndarray,
+    bond_tokens: np.ndarray,
+    ring_tokens: np.ndarray,
+    ring_slots: np.ndarray,
     open_branch: int,
     close_branch: int,
     has_open_branch: bool,
@@ -424,7 +412,6 @@ def _compute_grammar_valid_masks_numba(
     valid_mask = np.zeros((bsz, t_steps, v_size), dtype=np.bool_)
 
     for b in prange(bsz):
-        # Compute target_charge over non-pad target tokens
         target_charge = np.int32(0)
         for t in range(t_steps):
             tk = targets[b, t]
@@ -468,7 +455,6 @@ def _compute_grammar_valid_masks_numba(
             pos = t + 1
             rem_slots = (seq_len - 1) - pos
 
-            # Remaining heavy-atom sums
             rem_heavy = np.int32(0)
             rem_hpd = np.int32(0)
             rem_min_h = np.int32(0)
@@ -514,7 +500,6 @@ def _compute_grammar_valid_masks_numba(
             rem_heavy_after = rem_heavy - np.int32(1) if rem_heavy > 1 else np.int32(0)
             min_edges_atom = rem_heavy_after + open_rings
 
-            # --- 1. Atom tokens ---
             if n_atoms < seq_len:
                 for v in range(v_size):
                     if not (heavy_allowed[v] and is_atom[v]):
@@ -593,7 +578,6 @@ def _compute_grammar_valid_masks_numba(
 
                     valid_mask[b, t, v] = True
 
-            # --- 2. Branch tokens ---
             if (
                 has_open_branch
                 and active_atom
@@ -620,7 +604,6 @@ def _compute_grammar_valid_masks_numba(
                         if (not is_term_close) or ((total_h == target_h) and (invalid_atoms == 0)):
                             valid_mask[b, t, close_branch] = True
 
-            # --- 3. Ring tokens ---
             any_existing_endpoint = False
             if n_rings > 0:
                 can_ring = have_atom and (not need_atom)
@@ -705,7 +688,6 @@ def _compute_grammar_valid_masks_numba(
                             if o_h_max >= target_h and (rem_heavy + depth + open_rings + 2 <= rem_slots):
                                 valid_mask[b, t, rtok] = True
 
-            # --- 4. Bond tokens (-, =, #, :) ---
             can_bond = have_atom and (pending == 0)
             if can_bond and heavy_complete:
                 can_bond = (not need_atom) and ((depth > 0) or any_existing_endpoint)
@@ -713,7 +695,6 @@ def _compute_grammar_valid_masks_numba(
                 is_term_bond = (rem_heavy == 1) and (open_rings == 0) and (depth == 0)
                 min_edges_b = rem_heavy + open_rings
                 base_b_h_max = sealed_h + open_h_plus_d + rem_hpd - 2 * min_edges_b - ring_bond_extra
-                # Precompute terminal-bond order feasibility only when is_term_bond is True
                 order_ok_1 = True
                 order_ok_2 = True
                 order_ok_3 = True
@@ -787,7 +768,6 @@ def _compute_grammar_valid_masks_numba(
                             continue
                     valid_mask[b, t, v] = True
 
-            # --- 5. EOS token ---
             if (
                 active_atom
                 and (depth == 0)
@@ -799,13 +779,11 @@ def _compute_grammar_valid_masks_numba(
             ):
                 valid_mask[b, t, eos_id] = True
 
-            # Guarantee the true non-pad token itself is always marked valid.
             valid_mask[b, t, tok] = True
 
             if tok == eos_id:
                 break
 
-            # --- Advance grammar state ---
             t_is_atom = is_atom[tok]
             t_open_b = has_open_branch and (tok == open_branch)
             t_close_b = has_close_branch and (tok == close_branch)
@@ -847,7 +825,6 @@ def _compute_grammar_valid_masks_numba(
                 a_add = np.int32(1) if b_ord_e == 4 else np.int32(0)
                 o_add = np.int32(0) if b_ord_e == 4 else b_ord_e
 
-                # Update both endpoints (current, right_idx)
                 for ep_idx in range(2):
                     first = current if ep_idx == 0 else right_idx
                     second = right_idx if ep_idx == 0 else current
@@ -923,7 +900,6 @@ def _compute_grammar_valid_masks_numba(
             elif t_is_atom or t_is_ring:
                 pending = 0
 
-            # Subtract remaining heavy atoms
             for e in range(n_heavy):
                 rem[e] -= token_atoms[tok, e]
 
@@ -1109,7 +1085,6 @@ def grammar_smoothed_target_probs(
     else:
         scaled = ref_logits.float() / float(ref_temp)
         masked_logits = scaled.masked_fill(~m, -torch.inf)
-        # Avoid NaN on all-False pad rows by placing 0.0 at index 0 before softmax, then zeroing pad rows.
         all_false = ~non_pad.unsqueeze(-1)
         safe_logits = torch.where(all_false, torch.zeros_like(masked_logits), masked_logits)
         smooth_dist = F.softmax(safe_logits, dim=-1) * m.float()
@@ -1137,6 +1112,5 @@ def grammar_smoothed_nll_loss(
         targets, valid_mask, pad_id, eps, ref_logits=ref_logits, ref_temp=ref_temp
     )
     log_p = F.log_softmax(logits.float(), dim=-1)
-    # Zero out any -inf * 0 edge cases explicitly via where (pad rows have target_probs == 0)
     terms = torch.where(target_probs > 0.0, -target_probs * log_p, torch.zeros_like(log_p))
     return terms.sum() / denom

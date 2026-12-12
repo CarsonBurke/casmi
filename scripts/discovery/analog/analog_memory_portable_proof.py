@@ -61,7 +61,6 @@ def verify():
         "different completion cone",
     )
     planned = perf_counter()
-    # Authenticate every composition count and local route support using old actions, no outcomes.
     size = 0
     zeros = np.zeros(len(lex.source), np.float32)
     for j, u in enumerate(p.request):
@@ -73,8 +72,6 @@ def verify():
         size += n
     require(size == report["actions"], "wrong action support")
     counted = perf_counter()
-    # Retired dense cap scratch is not a source of inference evidence. Include tied
-    # log frequencies and a wide dynamic range with deterministic physical order.
     caps = np.stack([np.log(lex.freq), np.sin(np.arange(len(lex.freq))) * 13.0]).astype(np.float32)
     sample = np.unique(
         np.r_[np.linspace(0, len(p.owner) - 1, 240, dtype=int), np.argsort(menu["counts"])[-16:]]

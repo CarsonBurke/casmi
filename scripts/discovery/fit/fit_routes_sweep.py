@@ -66,8 +66,6 @@ def _combine(
     valid = pos < stop
     lo = tl.load(OFF + pos, valid, 0)
     hi = tl.load(OFF + pos + 1, valid, 0)
-    # The matched arm costs one extra reduction. Both FP32 responses
-    # share the same random 64-bit read and owner-specific memory cell.
     graph_sum = tl.full((R,), 0.0, tl.float64)
     alt_sum = tl.full((R,), 0.0, tl.float64)
     for k in range(0, tl.max(hi - lo, 0), C):
@@ -99,7 +97,6 @@ def product_array(tiles, pin, profile):
     if not profile:
         require(pin != PROFILE_PRODUCTS, "profile-only calibration")
         return products.load_values(pin, feed.layout.SOURCE, n)
-    # Only measured pilot rows were available at the first timing run.
     wave = fit_routes.load(fit_routes_extend.WAVE)
     values = products.load_values(PROFILE_PRODUCTS, wave.sha256, len(wave.routes.owner))
     counts = fit_routes.ROOT / feed.layout.SOURCE / "counts"
@@ -164,8 +161,6 @@ def dual(bank, rows, *, verify):
                 ids = destination[start + j : start + j + len(context)]
                 out[ids] = torch.stack([(context * w).sum(-1) for w in slopes], -1)
     if verify:
-        # Compare identical GEMM extents. A truncated last block can change
-        # cuBLAS's BF16 reduction even when the adjacent owners are disjoint.
         sample = np.concatenate([np.flatnonzero(bank.folds[rows] == k)[:256] for k in range(1, 5)])
         for i, arm in enumerate(arms):
             ref = fit_prior.scalar_tables(bank, rows[sample], arm=arm, tensor=True)
@@ -185,8 +180,6 @@ class Prefix:
         self.flags = torch.zeros((n, KEEP), dtype=torch.uint8, device="cuda")
 
     def update(self, frame, owners, e, raw, control, flags, *, diagnostic=None, verify=False):
-        # Earlier blocks have smaller physical ids. Preserving order on ties
-        # is therefore equivalent to sorting the full list in physical order.
         e[:, :KEEP] = self.score[owners]
         if len(frame.banned):
             e[:, upload(frame.banned) + KEEP] = -torch.inf

@@ -55,7 +55,6 @@ def read(pack, net, directed, counts):
         invalid.logical_or_(bad | ((marks > 0) != (n > 0).any(-1)).any())
         x = ions.index_select(0, rows)
         live = (x[..., 0] > 0).any(1)
-        # A blank row never receives evidence. Keep all transient denominators finite.
         x[:, 0, 0].masked_fill_(~live, 1.0)
         a, _ = directed(x, sites, n, marks)
         c, _ = counts(x, None, n, marks)

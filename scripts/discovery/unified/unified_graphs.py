@@ -31,7 +31,6 @@ def align(formula, lex, previous):
     )
     sizes = np.zeros(len(inventory), np.int64)
     sizes[old] = np.diff(previous["off"])
-    # Only physical addresses can be reused. Never pass a cached owner's choices.
     base = {k: previous[k] for k in ("first", "last", "exact")}
     return inventory, dict(**base, off=np.r_[0, sizes.cumsum()], group=group)
 
@@ -47,7 +46,6 @@ def assemble(rows, fresh, left, right, base, packed, lex):
     if n:
         features[:n] = pack.encode(lex["key"], lex["length"], left, right)
     features[n:] = packed[reused]
-    # Both runs are internally sorted. A single source already has final order.
     if n and len(reused):
         view = exact.view(f"V{exact.shape[1] * exact.itemsize}").ravel()
         order = np.argsort(view)
@@ -106,7 +104,6 @@ def write(root, formula, prices, lex, previous, packed):
             total += len(exact)
             pending_rows += len(rows)
             if pending_rows >= 128:
-                # Each owner is consumed once. Drop clean read-only mappings, not file cache.
                 for matrix in (prices, packed, previous["exact"]):
                     if isinstance(matrix, np.memmap) and matrix.mode == "r":
                         matrix._mmap.madvise(mmap.MADV_DONTNEED)

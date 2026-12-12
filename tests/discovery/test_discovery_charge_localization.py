@@ -18,7 +18,6 @@ def test_route_equivalence_distinguishes_sets_from_multisets():
 
 
 def test_native_site_occupancy_recovers_elemental_identity_across_cyclic_bonds():
-    # Square ring with a branch. Selected ring cut leaves {1, 2, 4}.
     edges = np.array([[1, 4], [0, 1], [1, 2], [2, 3], [3, 0]])
     tape = words(edges)
     src = edges.ravel()

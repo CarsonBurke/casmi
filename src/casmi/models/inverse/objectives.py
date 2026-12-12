@@ -42,7 +42,6 @@ class SIGReg(nn.Module):
         self.register_buffer("w", w * phi)
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
-        # Keep these operations exactly aligned with historical pretraining.
         a = torch.randn(z.shape[-1], self.slices, device=z.device)
         a = a / a.norm(dim=0)
         x = (z @ a)[..., None] * self.t
@@ -201,7 +200,6 @@ def supervised_contrastive_loss(
         )
         logits = scale * spec @ mol.T
     logits, corrected, _ = adjusted_logits(logits, batch, csls_alpha, csls_topk)
-    # Positive is admitted even for a dropped row; that row is made finite before CE.
     bi, acc = _classification(logits, eligible | positive, target, counted)
     stats, loss = [bi, acc], bi
     if "cross" in out:
@@ -217,7 +215,6 @@ def supervised_contrastive_loss(
     iso_counted = torch.zeros_like(counted)
     if iso_infonce_weight or sigreg_weight:
         mask = owned_formula_mask(batch, B, C)
-        # A dropped anchor spectrum cannot supply a residual group either.
         mask = mask & counted[:, None]
     if iso_infonce_weight:
         own_idx = target[:, None] + torch.arange(C, device=target.device)[None, :]
@@ -237,7 +234,6 @@ def supervised_contrastive_loss(
         sig_mol = sigreg.weighted(out["mol_raw"].float(), paired_mols.float())
         sig_resid = sigreg.weighted(residuals, residual_mask.float())
         groups = group_count.to(logits.dtype)
-        # Three fixed, candidate-slot-weighted, N_eff-scaled components; no silent retuning.
         loss = loss + sigreg_weight * (sig_spec + sig_mol + sig_resid) / 3
     coverage = corrected.sum().to(logits.dtype) / counted.sum().clamp_min(1)
     iso_coverage = iso_counted.sum().to(logits.dtype) / counted.sum().clamp_min(1)

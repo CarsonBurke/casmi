@@ -237,8 +237,6 @@ def private(rows, products, inventories, counts):
         sl = slice(ptr[begin], ptr[begin + n])
         ids = slots[sl]
         if len(ids):
-            # A deployment has one global mask. Shared local replay may have
-            # different physical inventories for its disjoint owner groups.
             if len(inventories) == 1:
                 listed = table.listed(products["digest"], products["raw"], products["off"])
                 valid[sl] = ~listed[ids]

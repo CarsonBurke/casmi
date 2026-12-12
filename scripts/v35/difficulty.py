@@ -31,8 +31,6 @@ def ambiguity_at_four(start, ordered):
         and ((np.diff(scan) != 0) | (np.diff(ordered) <= 0)).all(),
         "unordered competition",
     )
-    # A candidate wins clearly iff all three other draws fall more than a nat below it.
-    # For each candidate count strictly weaker rivals with a single segmented search.
     stride = int(np.ptp(ordered)) + 1002
     values = scan * stride - ordered
     weak = start[scan + 1] - np.searchsorted(values, values + 1000, side="right")

@@ -8,8 +8,6 @@ from scripts.discovery import density_grade as judge
 
 
 def test_spelling_axis_rejects_shifted_coverage_at_unchanged_budgets(monkeypatch):
-    # Synthetic lengths with the registered totals. Pin the framed token axis
-    # independently of the prediction file, then swap two support indicators.
     n, extra = divmod(1883435, 34454)
     target = np.zeros(34615, np.int64)
     target[:34454] = n
@@ -28,8 +26,6 @@ def test_spelling_axis_rejects_shifted_coverage_at_unchanged_budgets(monkeypatch
 
 
 def test_direct_controls_including_extra_historical_mix_and_silent_treatment():
-    # Refit family crosses the library split. Each active family contributes
-    # a member and a masked observation. Preserve an outside event per label.
     family = np.repeat(np.arange(25), 2)
     q = np.arange(len(family))
     active = family < 24
@@ -47,8 +43,6 @@ def test_direct_controls_including_extra_historical_mix_and_silent_treatment():
     d = judge.design(menu, tape)
     y = ((owner % 3) == slot) & (owner > 1)
     same = np.ones(len(owner), bool)
-    # v13cond is an extra derived archived control, absent in the new
-    # bootstrap. Make its C3 component different from the exact population.
     cells = dict(v13_C1C2=q % 2 == 0, c3=q % 2 == 1, v13_C3=q == 1)
     old = dict(fits={}, scores={k: {} for k in [*cells, "v13cond", "exact"]})
     for kind, split in axes.items():
@@ -87,8 +81,6 @@ def test_budget_clipping_and_asymmetric_unsupported_spelling_policy():
 
     full = count(score)
     assert full.rr.tolist() == [0.0, 1.0, 0.0]
-    # Unsupported rivals never tie at the cutoff. The three remaining
-    # equally scored rows compete for only one rank in the first slate.
     score[24:27] = -24
     score[width] = np.nan
     score[2 * width : 2 * width + 2] = np.nan

@@ -128,8 +128,6 @@ def test_unmasked_rule4_first_difference_on_live_hooks_and_independent_export(tm
     hook_count = len(model.pairformer._forward_hooks)
 
     def alter_second_occupancy(_module, _args, kw, result):
-        # Simulate a changed occupancy field after score computation. Rankings
-        # and all other tensors stay fixed. The hook must read the field itself.
         if (kw["peak_scan_pmz"] > 150).any():
             assert (kw["peak_scan_pmz"] < 150).any()
             return dict(result, p_occ=result["p_occ"] + 0.1)
@@ -158,7 +156,6 @@ def test_unmasked_rule4_first_difference_on_live_hooks_and_independent_export(tm
     result = compare()
     assert result["passed"], result
     for row in result["per_query"]:
-        # Different Pass-1 microbatch shapes may perturb sums. Inputs must agree.
         expected = {"p_occ"} if row["uid"] == "q2" else set()
         assert set(row["differences"]) - {"forward_ll", "seed_scores"} == expected
     traces = raw["trace"]
@@ -172,7 +169,6 @@ def test_unmasked_rule4_first_difference_on_live_hooks_and_independent_export(tm
         ("model", "precision", "torch.float16", True),
         ("model", "p_occ", "f" * 64, False),
     ):
-        # Keep the final digest and every submitted guess identical.
         stages = traces[area]["q1"]
         previous = stages[field]
         stages[field] = changed
@@ -186,7 +182,6 @@ def test_unmasked_rule4_first_difference_on_live_hooks_and_independent_export(tm
     served["q1"].reverse()
     assert compare()["per_query"][0]["blocking_differences"] == ["ranking_same_scores"]
     served["q1"].reverse()
-    # A common mask bug in both runners must still fail against the gate's mask.
     masks["q1"] = [42]
     assert compare()["per_query"][0]["first_difference"] == "expected_reference_rows"
     masks["q1"] = [2]

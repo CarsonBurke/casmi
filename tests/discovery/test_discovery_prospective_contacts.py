@@ -6,8 +6,6 @@ from scripts.discovery import prospective_library_cover as cover
 
 
 def test_direct_and_transitive_recordings_quarantined_separately():
-    # A hidden recording and a pair at +.0008 then +.0016 form one component.
-    # An orthogonal donor and an opposite-polarity donor remain.
     query = np.arange(4, dtype=np.float64)
     ref = np.concatenate((query + 0.0008, query + 0.0016, query + 1, query))
     received = contacts.donor_counts(

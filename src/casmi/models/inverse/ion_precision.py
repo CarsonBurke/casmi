@@ -14,8 +14,6 @@ def _solve(A, B, X, K: tl.constexpr, N: tl.constexpr):
     live = i < K
     a = tl.load(A + at, live[:, None] & live[None, :], 0.0)
     x = tl.load(B + batch * K + i, live, 0.0)
-    # Gauss-Jordan elimination. Each principal Schur complement has
-    # eigenvalues >= 1 because the input is I + D D^T.
     for j in range(K):
         pivot = i == j
         column = tl.sum(tl.where(pivot[None, :], a, 0.0), 1)
@@ -58,7 +56,6 @@ def reweight(features, probability, exposure, diagonal=False):
     mass = probability[:, None, :, None]
     root = exposure.clamp_min(1e-16).sqrt()
     centered = features - (mass * features).sum(2, keepdim=True)
-    # Clamp before square rooting to keep the derivative finite on masked candidates.
     scale = mass.clamp_min(1e-16).sqrt().masked_fill(mass == 0, 0.0)
     d = centered * scale * root[:, :, None, :]
     if diagonal:

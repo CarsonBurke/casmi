@@ -63,16 +63,11 @@ def columns(device, dtype=torch.float64) -> tuple[torch.Tensor, torch.Tensor, to
     """Per item column: H shift, water losses, carrier (0: proton), on `device` (made there: a CPU constant copied
     in would break CUDA-graph capture), in `dtype`: float64 so that every product with them is float64, or an
     integer type for exact counting."""
-    # Integer arithmetic, then the dtype: a compiled graph inlines these into every (row, item) element, where
-    # float64 floor division costs tens of instructions at consumer GPUs' fp64 rate.
     j = torch.arange(ITEMS, device=device)
     return tuple(c.to(dtype) for c in (j // (N_LOSS * N_CARRIER) - N_H // 2, j // N_CARRIER % N_LOSS, j % N_CARRIER))
 
 
-SCALE = 16384.0  # spectrum stride of the sort key: above any ion m/z
-# A row's item columns (`item_table`'s `cols`, int8): COL_ALL (negative) every item; else the column field
-# (cols & 3: COL_PROTON, COL_CARRIER or COL_EITHER) and, with COL_PLAIN set, only the shift-0, loss-0 items (a lattice
-# row's: every H and H2O variant of a lattice subformula is a row of its own).
+SCALE = 16384.0
 COL_ALL, COL_PROTON, COL_CARRIER, COL_EITHER, COL_PLAIN = -1, 0, 1, 2, 4
 
 
@@ -112,9 +107,6 @@ def item_table(mass, h, o, charge, carrier_mass, carrier_h, p_mz, max_water: int
         if c is None or n is None:
             raise ValueError("item_table with n_items=64 requires row_c (c) and row_n (n)")
         m = item_mz_v10(mass[:, None], charge64, carrier_mass[:, None], dev)
-    # The column and the counts in int32: the same small integers as in float64, compared exactly at the integer
-    # rate (a compiled graph evaluates these per (row, item) element; float64 runs at 1/64 of float32 on consumer
-    # GPUs). Only the masses are float64.
     shift, loss, k = columns(dev, torch.int32)
     proton = k == 0
     has_carrier = ~torch.isnan(carrier_mass)[:, None]
@@ -206,13 +198,11 @@ def _rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     n_inst = v["n"][1]
     nu = v["m_formulas"].long()
     b, x = {}, {}
-    # Formulas: compact in molecule order, as `Collator` writes them.
     umol, _, uvalid, ustart = segments(nu, U)
     b["formula_vec"] = torch.where(uvalid[:, None], v["formulas"], 0)
     fmass = torch.where(uvalid, v["formula_mass"], 0.0)
     x["formula_mol"] = torch.where(uvalid, umol, 0)
     x["formula_valid"] = uvalid
-    # Instances: conditions from their spectrum (padding as `Collator` pads).
     ivalid = torch.arange(S, device=dev) < n_inst
     im = torch.where(ivalid, v["i_mol"].long(), 0)
     isp = torch.where(ivalid, v["i_spec"].long(), 0)
@@ -223,7 +213,6 @@ def _rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     x |= {"spec_charge": charge, "spec_carrier_mass": torch.where(ivalid, v["s_carrier_mass"][isp], 0.0),
           "spec_carrier_h": torch.where(ivalid, v["s_carrier_h"][isp].long(), 0), "spec_pmz": pmz, "inst_spec": isp,
           "inst_mol_formula": torch.where(ivalid, ustart[im] + nu[im] - 1, 0).clamp(min=0)}
-    # Item rows: per instance, its molecule's formulas (mass order).
     rs, rl, rv, rstart = segments(torch.where(ivalid, nu[im], 0), R)
     fidx = (ustart[im[rs]] + rl).clamp(max=U - 1)
     b["row_spec"] = torch.where(rv, rs, S - 1).int()
@@ -235,7 +224,6 @@ def _rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     x["row_formula"] = fidx
     if native_order:
         x["row_order"] = torch.argsort(b["row_spec"].to(torch.float64) * SCALE + x["row_mass"], stable=True)
-    # Peaks: per instance, its spectrum's.
     npk = v["s_peaks"].long()
     qs, ql, qv, _ = segments(torch.where(ivalid, npk[isp], 0), Q)
     up = ((torch.cumsum(npk, 0) - npk)[isp[qs]] + ql).clamp(max=shape.upeaks - 1)
@@ -274,7 +262,6 @@ def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     mrow, moff = torch.div(tok0, L, rounding_mode="floor"), torch.remainder(tok0, L)
     b = {}
 
-    # Tokens: a global token then the atoms, per molecule; pair codes masked but for each molecule's block.
     am, aj, av, _ = segments(na, shape.atoms)
     atok = torch.where(av, tok0[am] + 1 + aj, T)
     gtok = torch.where(mvalid, tok0, T)
@@ -303,7 +290,6 @@ def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     b["pair_code"] = code.view(rows, L, L)
     b["chunk_row"] = v["chunk_row"]
 
-    # Bonds: compact in molecule order, as `Collator` writes them; formulas, instances, item rows, peaks: `_rows`.
     bm, _, bv, bstart = segments(nb, shape.bonds)
     bl = v["bonds"].long()
     b["bond_tok"] = torch.where(bv[:, None], tok0[bm][:, None] + 1 + bl, 0).int()
@@ -313,7 +299,6 @@ def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     b |= r
     ustart, ivalid, im, isp, qv, up = (at[k] for k in ("ustart", "ivalid", "im", "isp", "qv", "up"))
 
-    # Fragments into their slots.
     fm, fl, fv, fstart = segments(nf, shape.frags)
     fslot = torch.where(fv, slot0[fm] + fl, SL)
     b["frag_lo"] = _put(SL, 0, torch.int64, (fslot, v["frag_lo"]))
@@ -324,10 +309,8 @@ def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     cb = v["frag_cut_bonds"].long()
     b["frag_cut_bonds"] = _put(SL, -1, torch.int32, (fslot, torch.where(cb >= 0, cb + bstart[fm][:, None], -1)), trail=(MAX_K,))
     b["frag_formula"] = _put(SL, 0, torch.int32, (fslot, v["frag_formula"].long() + ustart[fm]))
-    # Per slot its formula, `formulas` (out of range) for padding slots.
     x = {"slot_formula": _put(SL, shape.formulas, torch.int64, (fslot, v["frag_formula"].long() + ustart[fm]))}
 
-    # Instances: conditions from their spectrum (padding as `Collator` pads); item rows and peaks (`_rows`).
     b["spec_mol"] = im.int()
     for k, src in (("lib_id", "s_lib"), ("domain_id", "s_domain")):
         b[k] = torch.where(ivalid, v[src][isp], 0).int()
@@ -336,14 +319,10 @@ def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     b["precursor_mz"] = rx["spec_pmz"].float()
     b["log_range"] = torch.where(ivalid, torch.log(rx["spec_pmz"] + 2.0), math.log(2.0)).float()
     x |= rx
-    # Pairs: per instance, every fragment of its molecule against the instance's row of the fragment's formula,
-    # the fragments taken in formula order (a stable sort of the batch's fragments by molecule, then formula). So
-    # `pair_row` is nondecreasing (the padding pairs, last, read the dummy row R - 1) and an item row's pairs are
-    # one contiguous run, which segmented row reductions rely on.
     ps, pl, pv, _ = segments(torch.where(ivalid, nf[im], 0), P)
     pm = im[ps]
     fr = (fstart[pm] + pl).clamp(max=shape.frags - 1)
-    if not native_order:  # native order: `_rows`' `row_order` sorts the rows instead
+    if not native_order:
         by_formula = torch.argsort(torch.where(fv, fm * shape.formulas + v["frag_formula"].long(),
                                               torch.iinfo(torch.int64).max), stable=True)
         fr = by_formula[fr]
@@ -353,10 +332,8 @@ def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     if shape.peak_feats:
         b["peak_feat"] = torch.where(qv[:, None], v["p_feat"][up], 0.0)
     npk = v["s_peaks"].long()
-    # Distinct spectra and their peaks (what a per-spectrum computation reads, once however many instances share a
-    # spectrum). Slots past the batch's spectra and peaks hold stale bytes: everything is masked before use.
     Su, Pu = shape.uspectra, shape.upeaks
-    uv = npk > 0  # collated spectra have peaks; `RaggedCollator` zeroes the counts past its spectra
+    uv = npk > 0
     x |= {"u_valid": uv, "u_peaks": npk, "u_adduct": torch.where(uv, v["s_adduct"].long(), 0),
           "u_lib": torch.where(uv, v["s_lib"].long(), 0), "u_domain": torch.where(uv, v["s_domain"].long(), 0),
           "u_charge": torch.where(uv, v["s_charge"].long(), 0),
@@ -387,7 +364,7 @@ def _search(v: dict[str, torch.Tensor], tol_ppm: float, tol_abs: float, *, n_ite
                           tol_ppm=tol_ppm, tol_abs=tol_abs, cap_shift=v.get("row_shift"),
                           cols=v.get("row_cols"), n_items=n_items, c=row_c, n=row_n)
     valid &= row_real[:, None]
-    shift42, loss42, k42 = (c[:, None] for c in columns(dev))  # (42, 1)
+    shift42, loss42, k42 = (c[:, None] for c in columns(dev))
     nl_delta64 = (
         torch.as_tensor(LANE64_NL_MASS_DELTA, device=dev, dtype=torch.float64)
         if n_items == ITEMS_V10
@@ -414,17 +391,17 @@ def _search(v: dict[str, torch.Tensor], tol_ppm: float, tol_abs: float, *, n_ite
     if order is not None:
         key, valid = key[order], valid[order]
     ps = v["peak_spec"].long()
-    peak_real = v["spec_valid"][ps] & (ps < S - 1)  # padded peaks point at the dummy spectrum
+    peak_real = v["spec_valid"][ps] & (ps < S - 1)
     mz = v["peak_mz"]
     w = torch.clamp(tol_ppm * 1e-6 * mz, min=tol_abs)
-    offset42 = item_mz(0.0, charge[ps][None, :], v["spec_carrier_mass"][ps][None, :], shift42, loss42, k42)  # (42, Q)
+    offset42 = item_mz(0.0, charge[ps][None, :], v["spec_carrier_mass"][ps][None, :], shift42, loss42, k42)
     if n_items == ITEMS_V8:
         offset = offset42
     else:
         assert nl_delta64 is not None
         chg_p = charge[ps][None, :]
         offset_nl = nl_delta64[ITEMS_V8:ITEMS_V10, None] + torch.sign(chg_p) * M_H - chg_p * ELECTRON
-        offset = torch.cat((offset42, offset_nl), dim=0)  # (64, Q)
+        offset = torch.cat((offset42, offset_nl), dim=0)
     base = (ps.to(torch.float64) * SCALE + mz)[None, :] - offset
     lo = torch.searchsorted(key, base - (w + 1e-6))
     hi = torch.searchsorted(key, base + (w + 1e-6), right=True)
@@ -436,8 +413,8 @@ def _windows(v: dict[str, torch.Tensor], hits: int, tol_ppm: float, tol_abs: flo
     R = v["row_mass"].shape[0]
     valid, at, lo, hi, mz, w, peak_real = _search(v, tol_ppm, tol_abs, n_items=n_items)
     dev = valid.device
-    count = (hi - lo).T  # (Q, n_items)
-    cand = lo.T[:, :, None] + torch.arange(hits, device=dev)  # (Q, n_items, hits)
+    count = (hi - lo).T
+    cand = lo.T[:, :, None] + torch.arange(hits, device=dev)
     inside = cand < hi.T[:, :, None]
     cand = torch.clamp(cand, max=R - 1)
     col = torch.arange(n_items, device=dev)[None, :, None].expand_as(cand)
@@ -481,7 +458,7 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
     if order is not None:
         item_valid = torch.empty_like(item_valid).scatter_(0, order, item_valid)
         cand = order[cand]
-    item_valid[R - 1] = 1  # the dummy row's one valid item (padding stays finite)
+    item_valid[R - 1] = 1
     flat = ok.reshape(-1)
     pos = torch.cumsum(flat.long(), 0) - 1
     keep = flat & (pos < E)
@@ -507,11 +484,6 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
     return fields, {"edges": n, "edge_overflow": torch.clamp(n - E, min=0), "hit_overflow": overflow}
 
 
-# Window rows checked at either end against the exact bounds (`count_edges`): only rows inside the 1e-6 Da widening of
-# `_search` can fail them, and a window whose last checked end row still fails is reported (`peak_edges`' `trimmed`).
-# Failing rows form a contiguous prefix or suffix (item m/z is monotone in mass within a spectrum and column), but
-# distinct rows can share the widening: kgroups_all's top-up had an M+2 sub-row and another formula's monoisotopic
-# row 3.7e-7 Da apart, both just under one window's low bound. 4 is headroom, not a bound; `trimmed` still reports.
 TRIM = 4
 
 
@@ -524,13 +496,13 @@ def peak_edges(bx: dict[str, torch.Tensor], tol_ppm: float = MATCH_PPM,
     each sorted column) less the valid rows at its ends outside [mz - w, mz + w]: no per-candidate gather."""
     valid, at, lo, hi, mz, w, peak_real = _search(bx, tol_ppm, tol_abs, n_items=n_items)
     R, dev = valid.shape[0], valid.device
-    prefix = torch.nn.functional.pad(torch.cumsum(valid.T.to(torch.int32), 1), (1, 0))  # (n_items, R + 1)
-    n = prefix.gather(1, hi) - prefix.gather(1, lo)  # (n_items, Q)
+    prefix = torch.nn.functional.pad(torch.cumsum(valid.T.to(torch.int32), 1), (1, 0))
+    n = prefix.gather(1, hi) - prefix.gather(1, lo)
     col = torch.arange(n_items, device=dev)[:, None, None]
     k = torch.arange(TRIM, device=dev)
     beyond = (lambda val: val < (mz - w)[:, None], lambda val: val > (mz + w)[:, None])
     last = []
-    for pos, outside in zip((lo[..., None] + k, hi[..., None] - 1 - k), beyond, strict=True):  # (ITEMS, Q, TRIM)
+    for pos, outside in zip((lo[..., None] + k, hi[..., None] - 1 - k), beyond, strict=True):
         p = pos.clamp(0, R - 1)
         out = (pos >= lo[..., None]) & (pos < hi[..., None]) & outside(at(p, col))
         n -= (out & valid.T[col, p]).sum(-1, dtype=torch.int32)
@@ -550,14 +522,10 @@ def count_edges(v: dict[str, torch.Tensor], shape, *, rows=None, tol_ppm: float 
     bx = count_rows(v, shape)
     bx = bx if rows is None else bx | rows(bx)
     per_peak, widest, trimmed = peak_edges(bx, tol_ppm, tol_abs)
-    # An instance's peaks are one run of `peak_spec` (nondecreasing, padding last): a prefix sum's differences, not a
-    # scatter (which lowers to a sort).
     spec = bx["peak_spec"].long()
     inst = torch.arange(shape.spectra, device=spec.device)
     total = torch.nn.functional.pad(torch.cumsum(per_peak, 0), (1, 0))
     return (total[torch.searchsorted(spec, inst, right=True)] - total[torch.searchsorted(spec, inst)]), widest, trimmed
-
-
 
 
 class EdgeCount(GraphedStep):
@@ -574,7 +542,7 @@ class EdgeCount(GraphedStep):
         def count(v):
             return count_edges(v, shape, rows=None if rows_of is None else rows_of(v))
 
-        self.fn = compiled(count, variants=2, fullgraph=True)  # this count's one StaticBatch
+        self.fn = compiled(count, variants=2, fullgraph=True)
         self.widest_max = torch.zeros((), dtype=torch.int64, device=device)
         self.trimmed_total = torch.zeros((), dtype=torch.int64, device=device)
 
@@ -605,9 +573,6 @@ class RaggedModel(torch.nn.Module):
         super().__init__()
         if getattr(model, "pair_lse_backend", "scatter") != "scatter":
             raise ValueError("ragged batches carry no segment metadata: the model must reduce pairs by scatter")
-        # The window rows enter the compiled graph as a constant: a size class (`kpack.size_class`), so datasets whose
-        # widest windows differ by a little share it. Rows past a window's end match nothing (inert, and `match`'s
-        # edges keep their order); fewer than a window holds would overflow (`hit_overflow`), so never round down.
         self.model, self.shape, self.hits = model, shape, size_class(hits, SIZE_BITS["hits"])
         self.native_order = native_order
         self.dtypes = {k: TORCH_DTYPES[np.dtype(d)] for k, (d, _) in shape.batch_shape().fields().items()}
@@ -623,7 +588,6 @@ class RaggedModel(torch.nn.Module):
         return self.model._forward_tensor(b) | info
 
     def _validate_forward(self, batch, *, amp_dtype=None):
-        # The scatter reduction reads nothing of the batch to admit it.
         return self.model._validate_forward({}, amp_dtype=amp_dtype)
 
     def _static_forward(self):

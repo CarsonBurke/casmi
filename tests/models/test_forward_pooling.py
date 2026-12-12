@@ -86,8 +86,6 @@ def test_zero_query_matches_baseline_shared_initialization_and_gradients(setup, 
             treatment.mol.global_tok.copy_(control.mol.global_tok)
     _, _, batch = _collate(store, spectra, [(0, [0, 1]), (1, [3]), (2, [6])])
     batch = {k: v.to("cuda").long() if k in INDEX_FIELDS else v.to("cuda") for k, v in batch.items()}
-    # Whole fragment path tests the query construction and chunk packing as well
-    # as the kernel; no spectra/likelihood needed for this invariant.
     outputs = []
     gradient_weight = None
     for model in (control, treatment):
@@ -112,8 +110,6 @@ def test_zero_query_matches_baseline_shared_initialization_and_gradients(setup, 
             assert torch.isfinite(other[name].grad).all(), name
             if dtype == torch.float32:
                 torch.testing.assert_close(parameter.grad, other[name].grad, atol=0.003, rtol=0.003, msg=name)
-                # Near-cancelled pool_q.bias has a ~0.05 gradient norm; measured
-                # FP32 rearrangement error is 2.94e-5, below this absolute floor.
                 assert difference.norm() <= 3e-4 * parameter.grad.norm() + 1e-4, name
     norm = sum(m["norm"] ** 2 for m in gradient_metrics) ** 0.5
     error = sum(m["difference_norm"] ** 2 for m in gradient_metrics) ** 0.5
@@ -123,9 +119,6 @@ def test_zero_query_matches_baseline_shared_initialization_and_gradients(setup, 
                       "global_gradient_norm": norm, "global_error_norm": error,
                       "global_max_absolute": maximum, "global_max_absolute_error": max_error,
                       "per_parameter": gradient_metrics}))
-    # BF16 changes the pooling arithmetic; judge the complete gradient vector,
-    # rather than imposing a relative constraint on near-cancelled coordinates.
-    # Freeze both limits before rerunning the precision diagnostic.
     if dtype == torch.bfloat16:
         assert error <= 0.03 * norm
         assert max_error <= 0.03 * maximum
@@ -147,7 +140,7 @@ def test_bf16_compiled_pool_cuda_graph():
             out.square().mean().backward()
             for x in inputs:
                 x.grad = None
-        del out  # do not retain a side-stream autograd graph across capture
+        del out
     torch.cuda.current_stream().wait_stream(stream)
     graph = torch.cuda.CUDAGraph()
     counter = torch.zeros((), device="cuda")
@@ -155,7 +148,7 @@ def test_bf16_compiled_pool_cuda_graph():
         counter.add_(1)
         captured = fn(*inputs, member)
         captured.square().mean().backward()
-    assert counter.item() == 0  # capture records operations; it does not execute a step
+    assert counter.item() == 0
     graph.replay()
     assert counter.item() == 1
     expected = captured.clone()

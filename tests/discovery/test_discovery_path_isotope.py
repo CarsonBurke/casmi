@@ -45,7 +45,6 @@ def test_all_modes_explicit_signed_composition():
     sites = alias.packed(whole, 8)
     for mode, declared, held in product(range(6), range(2), range(3)):
         carrier = observed_bridge.carriers()[8]
-        # [M+NH4]+ competes against ordinary proton transfer.
         h = np.zeros(8, np.uint8)
         if mode >= 4:
             h[1:4] = 1, mode - 4, 2 + 8 * declared
@@ -63,8 +62,6 @@ def test_all_modes_explicit_signed_composition():
 
 
 def test_gaussian_scalar_integral():
-    # One carbon and H versus a 13C. Numerical quadrature of optimal
-    # pointwise posterior prediction independently of the closed form.
     sigma = 0.0018
     keys = np.array([[513, 0, 0], [1, 0, 1 << 18]], np.int64)
     a, b, c, d = alias.integral(keys, 2, sigma, isotope.DM_C13, np.empty(2), np.empty(2, np.int32))
@@ -134,7 +131,6 @@ def test_coherent_nonmodal_parent_exposure():
     proton = chem.parse_adduct("[M+H]+")
     mass = proton.ion_mz(chem.formula_mass({"C": 30, "H": 62}))
     product_mz = proton.ion_mz(chem.formula_mass({"C": 8, "H": 16}))
-    # Alternate [M]+ 13C has comparable total mass but different product.
     assert observed_bridge.ADDUCTS[20] == "[M]+"
     delta = isotope.DM_C13 - chem.MONOISOTOPIC["H"]
     for p, (pmz, mz, declared) in enumerate(

@@ -27,8 +27,6 @@ from casmi.v33.async_pack import pack_mol_scan_host  # noqa: E402
 from casmi.v33.ion_index import IonIndex  # noqa: E402
 from scripts.v33 import profile_live as profile  # noqa: E402
 
-# Host reconstruction of 36028. Order is shard position, mass rows, valid
-# ion lanes, matched edges at 64 evenly spaced precursor fractions.
 ROSTER = (
     (0, 80000, 2829443, 9140),
     (2, 32768, 531885, 1500),
@@ -36,7 +34,6 @@ ROSTER = (
     (4, 32768, 606827, 1368),
 )
 SHARD_SHA = "a98561123eaf2a95e84e9563084df6257ea8a1d19234b1c480f058ec28145268"
-# Each digest binds ordered input tensors AND the CPU reference edges.
 EXPECTED = {
     (0, "fractions"): "25e69ed9d2e475f9d89864edbeac22605951102841a065fe94bbd20f8e4f64c7",
     (0, "observed"): "dccd7ff3ac97ec5626f24f1ab1feafe1c047db6e71779d86d880d5da6a5eda82",

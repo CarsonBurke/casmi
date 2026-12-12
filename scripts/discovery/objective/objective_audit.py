@@ -37,7 +37,6 @@ def trajectory(bank):
         and doc["schedule"]["live"] == data.sha(live),
         "different grouping",
     )
-    # Loss components are divided by the number of real owners per epoch.
     total, bce, retrieval, conditional, expanded = np.array(doc["structure"]["loss"]).T
     paired = total - 64 * bce - retrieval - expanded
     for i in [0, 1, 3, 7, 11, 17, 23]:

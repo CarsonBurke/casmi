@@ -30,7 +30,6 @@ def reference_sticks(f, adduct):
 @pytest.fixture(scope="module")
 def geometry():
     g = LatticeGeometry()
-    # Keep one-time Numba compile outside the per-test CPU budget.
     g.match(formula("CH"), "[M+H]+", [13.])
     return g
 
@@ -106,14 +105,12 @@ def test_count_box_has_partial_adduct_and_double_charge_bounds():
 
 
 def test_uncapped_matching_results_can_outgrow_buffer_and_cache(geometry):
-    # Many distinguishable paths can contribute to the same observed window.
     p = formula("C3H12N2O2")
     g = LatticeGeometry(tol_ppm=0., tol_abs=55., cache_bytes=0)
     e = g.match(p, "[M+H]+", [55.])
     assert len(e.node) > 1000
     assert not g._cache
     assert len(e.counts) == len(np.unique(np.column_stack((e.counts, e.carrier)), axis=0))
-    # Index reuse across hydrogen bounds or adducts cannot change matches.
     small = formula("C3H5N2O2")
     warm = geometry.match(small, "[M+Na]+", [52., 31.])
     cold = LatticeGeometry(cache_bytes=0).match(small, "[M+Na]+", [52., 31.])

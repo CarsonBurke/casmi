@@ -36,7 +36,6 @@ ROOT = Path(__file__).resolve().parents[4]
 DB = ROOT / "data/db/structures.parquet"
 RAW = ROOT / "data/raw"
 
-# (DOI pattern, year from its match): publishers whose DOIs carry the year of the article.
 _DOI_YEARS = (
     (r"10\.1016/j\.[a-z0-9]+\.((?:19|20)\d\d)\.", lambda m: int(m[1])),
     (r"10\.1021/acs\.[a-z]+\.(\d)([bc])\d+", lambda m: (2010 if m[2] == "b" else 2020) + int(m[1])),
@@ -197,7 +196,6 @@ def main() -> None:
         print(seeds.join(sample.select("qid", "group"), on="qid").filter("strict")
               .group_by("group", pl.col("edit").map_elements(lambda i: EDITS[i].name, return_dtype=pl.String).alias("edit"))
               .agg(pl.col("qid").n_unique().alias("targets")).sort("group", "targets", descending=[False, True]))
-    # The pool's workers are the forkserver's children, which RUSAGE_CHILDREN never sees: the job's cgroup counts them.
     print(f"usage: main {process()}, job scope {scope.report()}", flush=True)
 
 

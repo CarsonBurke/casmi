@@ -65,7 +65,6 @@ def profile():
     old = source()
     print("opened", perf_counter() - first, usage.process(), flush=True)
     witness = 19_548_573
-    # Eight tiles around the certified false bridge. Read each physical tile once.
     ix = np.searchsorted(old.sid, witness)
     sid = np.unique(np.r_[old.sid[ix - 16384 : ix + 16384], np.int32(witness)])
     index = graph.addresses(old.sid, sid)

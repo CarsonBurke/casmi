@@ -30,8 +30,6 @@ def score(model: Relation, x: Tensor, g: Tensor, w: Tensor, valid: Tensor) -> Te
     scans, rivals, peaks, _ = x.shape
     if not rivals or not peaks:
         return model(x, g, w, valid)
-    # A 32-wide activation takes 1 MiB at 4096 edges. Keep whole groups
-    # of four scans so a short linear readout tail arises only at the end.
     step = 4 * max(1, 4096 // (4 * rivals * peaks))
     if scans <= step:
         return model(x, g, w, valid)

@@ -125,8 +125,6 @@ def _checkpoint(plan, trainer, pin):
         and all(doc[k]["steps"] == 1680 and doc[k]["parameters"] == 202_415_104 for k in NAMES),
         "changed training release",
     )
-    # Compare the plan to the physical recipe in the signed parent, including
-    # every inherited role. A valid outer role alone would not establish this.
     audit = panel_inner._Audit(plan._a)
     meta = audit.document(parent)
     require(

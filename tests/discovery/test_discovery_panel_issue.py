@@ -216,8 +216,6 @@ def test_source_proof_changes_digest_even_when_scores_do_not(tmp_path):
 
 
 def test_exact_winning_drawing_and_outside_rank():
-    # Winner of shared key B changes under the cleared *scalar* rule.
-    # A wholly different drawing supplies the cleared maximum outside the slate.
     primary = [_hit(chr(65 + i) * 14, f"S{i}", 100 - i, 0, raw=f"raw{i}") for i in range(26)]
     primary.append(_hit(B, "alternate", 0, 5, raw="other"))
     other = "ZA" * 7
@@ -229,7 +227,6 @@ def test_exact_winning_drawing_and_outside_rank():
     assert other not in result.slate.keys and len(result.slate.keys) == 26
     assert source[1] == 1 and source.sum() == 1
     assert full[1] == pytest.approx(-np.log(2.0) - np.log1p(1.0) + 1.0)
-    # All retained inverse and physical rows are identical. Only rank/gap can move.
     assert clear[1] == pytest.approx(-np.log(2.0) - np.log1p(3.0) + 1.0)
     assert clear[0] == pytest.approx(-np.log(15.0) - np.log1p(8.0))
     assert result.slate.search_score[1] == 99.0 and result.slate.search_rank[1] == 2.0
@@ -284,7 +281,6 @@ def test_supported_partial_exchange_and_metric_ties(tmp_path):
     from casmi.metric import TIE_RTOL, place
 
     base = np.arange(27, 0, -1, dtype=float)
-    # A 25/26 near-tie must remain a metric tie after swapping neighboring scores.
     base[25] = base[24] - TIE_RTOL / 2
     start = np.array([0, 27])
     keys = [chr(65 + j // 26) + chr(65 + j % 26) * 13 for j in range(27)]
@@ -358,5 +354,4 @@ def test_recursive_parent_recheck_on_generated_files(tmp_path, monkeypatch):
     base.artifact.write_bytes(b"wrong teacher")
     with pytest.raises(ValueError, match="wrong ancestry"):
         p.publish(Path("next"), **args)
-    # Portable judge depends only on the already signed issue and externally frozen digest.
     p.validate(p.load(Path("signed"), digest), digest)

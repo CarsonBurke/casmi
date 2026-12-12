@@ -45,12 +45,9 @@ class ScanPair(isomer.Isomer):
         left, right = self.pair(rows).chunk(2, dim=-1)
         products = (left.unsqueeze(2) * right.unsqueeze(1)).flatten(1)
         if self.scan_arm == "paired":
-            # No invalid empty mean when there are no spare capacity slots.
             sums = torch.segment_reduce(products.float(), "sum", offsets=auxiliary, unsafe=True)[:-1]
             return sums / (auxiliary[1:-1] - auxiliary[:-2])[:, None]
         a, b = self.pair.weight.chunk(2, dim=0)
-        # Each column is one possible ion. Its variance contributes the
-        # outer product of the corresponding columns of the two projections.
         diagonal = (a.T.unsqueeze(2) * b.T.unsqueeze(1)).flatten(1)
         return products.float() + (auxiliary @ diagonal).float()
 

@@ -48,8 +48,6 @@ def _fit(steps):
 
 
 def _models():
-    # The real store fixture redirects TRAIN constants to two tiny synthetic
-    # inventories. Keep all producer files inside the private working tree.
     source = Path("driver.py")
     source.write_bytes(Path(__file__).read_bytes())
     recipe = dict(
@@ -102,7 +100,6 @@ def _panel(candidates):
         panel_issue.Group(name, tuple(next(ids) for _ in range(k)))
         for name, k in zip(owner.tolist(), count, strict=True)
     )
-    # One no-offer bag and one with no accepted physical scan.
     signal = np.linspace(0.5, 1.5, scans, dtype="<f8")
     signal[: start[1]] = -1.0
     signal[start[1] : start[2]] = 0.0
@@ -126,7 +123,6 @@ def _callbacks(artifacts, candidates, signal):
     bits = np.linspace(-0.1, 0.1, 2048, dtype=np.float32)
     a, b, c = candidates
 
-    # Search prefers a. Removing the prior switches the winner to b.
     def primary(p, ll, prior):
         hit = live_inverse.SearchHit(p.key, p.key, p.smiles, p.fp, ll + prior, 0.0, 0.0, ll, 0)
         return panel_issue.Primary(hit, ll, 0.0, prior, 0.0)
@@ -197,7 +193,6 @@ def test_train_to_blind_grade_with_interruption_and_parent_substitution(tmp_path
     with pytest.raises(ValueError, match="wrong issue receipt"):
         panel_issue.load(path, "0" * 64)
 
-    # The closed issue must be portable after the producer tree changes.
     issued = panel_issue.load(path, pin)
     np.testing.assert_array_equal(issued.origin.reshape(-1, 3), np.tile([0, 1, 2], (2599, 1)))
     assert issued.fallback.sum() == 2

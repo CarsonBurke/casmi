@@ -70,7 +70,6 @@ def test_fresh_writer_query_real_cleaner_and_retriever_share_one_encoding(writer
         assert bag.molecule_id == "query" and window_scorer is scorer
         assert len(bag.scans) == 1 and bag.scans[0].instrument == "Orbitrap"
         assert vector.z_rank.shape == (2048,)
-        # The alternate hypothesis shares a canonical key with the real Writer proposal.
         yield live.SearchHit(alt.key, alt.key, alt.smiles, alt.fp, 99.0, 0.0, 0.0, 0.0, 1)
         yield live.SearchHit(x.key, x.key, x.smiles, x.fp, 1.0, -4.0, -2.0, 5.0, 0)
 
@@ -85,7 +84,6 @@ def test_fresh_writer_query_real_cleaner_and_retriever_share_one_encoding(writer
     assert valid.sum() == 3
     assert (packed["instrument_id"][valid] == 2).all()
     torch.testing.assert_close(packed["ce_norm"][valid], torch.full((3,), 0.2))
-    # Independent torch implementation, using the same captured model result.
     bits = torch.from_numpy(
         np.unpackbits(np.frombuffer(x.fp + alt.fp, np.uint8).reshape(2, 256), axis=1)
     ).float()

@@ -178,9 +178,6 @@ def inventory():
     return _inventory(graph, data, vocab)
 
 
-# Canonical labels encode the graph's exact atom features above the emitted token.
-# Bit positions 8, 9, 12, 15, 18 and 25 hold aromatic, H, shifted charge,
-# valence, atomic number and degree, respectively. No source atom index enters.
 Z = dict(C=6, N=7, O=8, F=9, P=15, S=16, Cl=17, Br=35, I=53)
 VALENCE = dict(C=(4,), N=(3,), O=(2,), F=(1,), P=(3, 5), S=(2, 4, 6), Cl=(1,), Br=(1,), I=(1, 3))
 AROMATIC = {("C", 4): "c", ("N", 3): "n", ("O", 2): "o", ("S", 2): "s", ("P", 3): "p"}
@@ -190,8 +187,6 @@ def _atom_name(e, h, q, ar, valence):
     if e not in Z or not 0 <= h < 4 or abs(q) > 1 or valence < h:
         return ""
     if q:
-        # Every charge is explicit, including H and aromaticity. Unrepresented
-        # states (in particular [n-]) fail the vocabulary lookup below.
         elem = e.lower() if ar else e
         suffix = ("", "H", "H2", "H3")[h]
         return f"[{elem}{suffix}{'+' if q == 1 else '-'}]"
@@ -203,7 +198,6 @@ def _atom_name(e, h, q, ar, valence):
         return AROMATIC.get((e, valence), "")
     if valence in VALENCE[e]:
         return e
-    # Undercoordinated atoms must keep the exact bracket form.
     return {("C", 0, 2): "[C]", ("C", 1, 2): "[CH]", ("N", 0, 1): "[N]"}.get((e, h, valence), "")
 
 
@@ -227,7 +221,6 @@ def _tables(vocab):
                             labels[ELEMENT_INDEX[e], h, q + 2, ar, v] = (
                                 (z << 18) | (v << 15) | ((q + 2) << 12) | (h << 9) | (ar << 8) | tok[name]
                             )
-    # Decode lexical values independently, including explicit [H] states.
     read = np.zeros((len(vocab.tokens), 5), np.int64)
     for i, t in enumerate(vocab.tokens):
         if t in Z or t in ("c", "n", "o", "p", "s"):
@@ -266,8 +259,6 @@ def _write(cert, punct):
     for i, x in enumerate(bonds):
         ij, kind = x // 8, x % 8
         ends[i, 0], ends[i, 1], kinds[i] = ij // n, ij % n, kind
-    # The canonical certificate lists (i,j) in ascending order with i<j.
-    # Therefore the CSR produced in this order has sorted neighbors at each vertex.
     off, nbr, edge = certify.csr_of(n, ends, kinds)
     pos = np.full(n, -1, np.int64)
     order = np.empty(n, np.int64)
@@ -289,15 +280,12 @@ def _write(cert, punct):
         children[v] += 1
         pos[w], order[size] = size, w
         v, size = w, size + 1
-    # At most n atoms, two brackets per branch, two ring tokens per non-tree
-    # edge, one explicit bond token per edge and BOS/EOS.
     out = np.empty(3 * n + 3 * len(bonds) + 2, np.uint8)
     if size != n:
         return out[:0], order, 3
     out[0] = 1
     p = 1
     close = np.zeros(n, np.bool_)
-    # Every non-tree edge is active from its first visited atom to its last.
     pending = np.full(13, -1, np.int64)
     dest = np.full(13, -1, np.int64)
     for i in range(n):
@@ -315,7 +303,6 @@ def _write(cert, punct):
                 p += 1
         out[p] = labels[v] & 255
         p += 1
-        # Close before opening. Do not reuse a digit on the very same atom.
         freed = 0
         for e in range(off[v], off[v + 1]):
             w = nbr[e]
@@ -573,8 +560,6 @@ def _build(vocab, max_len):
     )
     law, punct, read = _tables(vocab)
     labels = _labels(g.atom, law)
-    # Ensure the original literal used the same explicit atom state. An
-    # aromatic state may be written by its uppercase Kekulé atom spelling.
     original_ids = base.tokens[g.first]
     raw = original_ids[vocab.atoms().sum(1)[original_ids] != 0]
     standard = labels & 255

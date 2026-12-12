@@ -4,8 +4,6 @@ from casmi.generate.formula_competition import WIDTH, competition
 
 
 def test_peaks_penalize_missing_support_and_attribute_only_unique_wins():
-    # Two candidates share a weak secondary peak. The stronger ion changes
-    # support between the original and permuted spectra.
     evidence = np.array([[8., 2.], [0., 2.], [0., 2.], [8., 2.]], dtype=np.float32)
     args = (np.array([0, 2, 4]), np.array([0, 2]), np.array([0, 2]), np.array([0, 2]),
             np.array([[.8, .2], [.8, .2]]), np.array([2, 2]))

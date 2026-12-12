@@ -99,8 +99,6 @@ def _capacities(atoms, charge, degree, hydrogen, lookup, prefer_degree):
     total = int(capacity.sum())
     minimum = hydrogen + 2 * (n - 1)
     while total < minimum or (total - hydrogen) % 2:
-        # Select an allowed upgrade that favours the network's weighted degrees.
-        # If only parity is missing, a parity-preserving upgrade cannot help.
         needs_parity = total >= minimum
         chosen, new, best_delta = -1, 0, 0
         cost = np.inf
@@ -155,7 +153,6 @@ def _spanning_tree(scores, capacity, prefer_single):
         u, v = _root(roots, i), _root(roots, j)
         if u == v:
             continue
-        # Keep a free endpoint on every component until the last merge.
         remaining = int(component_spare[u]) + component_spare[v] - 2
         if remaining == 0 and components > 2:
             continue
@@ -205,9 +202,6 @@ def _reroute(scores, bonds, spare):
     if left < 0:
         return False
 
-    # Replace one occupied order by a path through the spare endpoints.
-    # Distinct spare endpoints already share an order-three bond because
-    # all direct additions are exhausted.
     bonds[left, right] -= 1
     bonds[right, left] -= 1
     bonds[u, left] += 1
@@ -222,8 +216,6 @@ def _reroute(scores, bonds, spare):
 @njit(cache=True, nogil=True)
 def _fill_orders(scores, bonds, spare, extra):
     n = len(spare)
-    # The loop consumes at least one of the remaining formula order units
-    # or fails. It never queries the neural network again.
     while extra:
         best, left, right, add = -np.inf, -1, -1, 0
         for i in range(n):

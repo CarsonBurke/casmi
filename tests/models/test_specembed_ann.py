@@ -44,12 +44,11 @@ def test_specembed_param_count_and_forward() -> None:
 
 def test_tokenize_denoise_abc_keeps_water_loss_and_drops_ringing() -> None:
     pmz = 301.1434
-    # Include precursor, ringing sidelobe (pmz - 0.20), above-pmz isotope (pmz + 1.003), and [M+H-H2O]+ (pmz - 18.0106)
     mz = np.array([105.0335, pmz - 18.0106, pmz - 0.20, pmz, pmz + 1.0034], dtype=np.float64)
     inten = np.array([0.30, 0.25, 0.15, 0.20, 0.10], dtype=np.float32)
 
     p_mz, p_nl, p_int, p_mask, n_valid = tokenize_single_scan(mz, inten, pmz, 0, 1, pmz - 1.007276, max_peaks=16)
-    assert n_valid == 3  # keeps 105.0335, [M+H-H2O]+, and precursor; drops ringing & C13 isotope
+    assert n_valid == 3
     kept = {round(float(x), 2) for x in p_mz[:n_valid]}
     assert round(pmz - 18.0106, 2) in kept
     assert round(pmz, 2) in kept

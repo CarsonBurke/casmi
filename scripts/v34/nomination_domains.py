@@ -42,8 +42,6 @@ def slate(model, changed, prior, parent):
     require((np.diff(ids) >= 0).all(), "ungrouped scans")
     w = d["slot_instance"]
     mask = slate_model.aggregate(changed[ids].astype(float), d["slot_off"], w) > 0
-    # Include every measurement for a corrected slot so that mixed-domain
-    # owners retain the original all-acquisition arithmetic mean.
     slot_off, positions = subset(d["slot_off"], mask)
     use = np.isin(ids, np.unique(ids[w[positions]]))
     index = np.cumsum(use) - 1

@@ -35,7 +35,6 @@ def blocks(pair, nf, *, distinct=125_000, expanded=255_900, instances=750):
     start = work = unique = 0
     for a, b in zip(boundaries[:-1], boundaries[1:], strict=True):
         cost = int(fragments[a])
-        # Exceptional long series cannot enlarge a buffer beyond its grant.
         limit = min(instances // 2, expanded // cost)
         for left in range(a, b, limit):
             stop = min(left + limit, b)

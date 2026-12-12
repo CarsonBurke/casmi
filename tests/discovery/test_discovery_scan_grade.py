@@ -123,7 +123,6 @@ def test_tile_exactness_and_per_arm_covariance(monkeypatch):
     assert times[0]["tiles"] == 3
     bits = refit.unpack(packed, torch.arange(7, -1, -1).byte()).float()
     for j, model in enumerate(models.values()):
-        # This expression uses explicit small raw second-moment matrices on each physical owner.
         moments = []
         for a, b in zip(x.owner_offsets[:-1], x.owner_offsets[1:], strict=True):
             scans = torch.eye(4)[x.indices[a:b]]

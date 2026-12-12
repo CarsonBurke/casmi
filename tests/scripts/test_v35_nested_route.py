@@ -68,7 +68,6 @@ def test_boundary_tie_gets_fractional_allocations_and_pays_for_damage():
 
 
 def _literal(seen, full, risk):
-    # Walk distinct priority levels until the draw's own quarter-budget is spent.
     result = dict(none=seen.mean(), full=full.mean(), uniform=(0.75 * seen + 0.25 * full).mean())
     for name, values in (risk | {"oracle": full - seen}).items():
         budget = len(seen) / 4
@@ -93,7 +92,7 @@ def test_bootstrap_reallocates_after_replicating_unequal_families_in_each_draw()
         hard=np.arange(9),
         summary=np.zeros(9),
     )
-    draws = 137  # Includes a short final batch.
+    draws = 137
     result = route.report(seen, full, risk, family, draws=draws)
     assert result["components"] == 4
     members = [np.flatnonzero(family == x) for x in np.unique(family)]

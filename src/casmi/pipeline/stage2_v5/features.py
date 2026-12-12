@@ -28,7 +28,6 @@ ARMS = ("noprov", "nopop", "capped_prior")
 GRAPH_PREFIX = "graph_"
 MASK_PREFIX = "masked_"
 
-# Raw continuous engine scores that receive training-fold spread_floor standardization & within-query _pct ranks.
 ENGINE_STD_COLS = (
     "e2e_rag",
     "e2e_norag",
@@ -42,7 +41,6 @@ ENGINE_STD_COLS = (
     "writer_v5_pmi",
 )
 
-# Optional cheap non-neural Stage-1 shelf scores (used only when include_s1=True; NEVER legacy Stage-2 rankers).
 S1_STD_COLS = (
     "s1_inv_max",
     "s1_lib_sim_max",
@@ -52,7 +50,6 @@ S1_STD_COLS = (
     "s1_fwd_ll",
 )
 
-# Strict isolation guards (verified in unit tests).
 CURATED_FLAG_COLS = (
     "in_pubchem",
     "in_coconut",
@@ -65,7 +62,6 @@ CURATED_FLAG_COLS = (
     "generated",
 )
 
-# Features cleared on non-NP training copies (exact analogue of casmi.rank.NP_DB).
 NP_DB_CLEAR_COLS = (
     "in_coconut",
     "in_lotus",
@@ -96,14 +92,12 @@ RAW_POPULARITY_COLS = (
     "guided_seed_literature",
 )
 
-# Upper caps on log1p(count) for monotone capped_prior arm (prevents mega-popular drugs from crushing physics).
-# Note: pc_sids is explicitly excluded (disallowed spectral-library depositors + absent from Kaggle DB).
 POPULARITY_LOG1P_CAPS = {
-    "pc_literature": 4.0,   # ~54 papers
-    "pc_synonyms": 4.0,     # ~54 synonyms
-    "pc_patents": 4.0,      # ~54 patents
-    "pc_n_cids": 3.0,       # ~19 CIDs
-    "organisms": 3.5,       # ~32 organisms (COCONUT + LOTUS)
+    "pc_literature": 4.0,
+    "pc_synonyms": 4.0,
+    "pc_patents": 4.0,
+    "pc_n_cids": 3.0,
+    "organisms": 3.5,
 }
 
 ACQ_CONTEXT_COLS = (
@@ -118,7 +112,6 @@ ACQ_CONTEXT_COLS = (
     "median_peaks",
 )
 
-# Writer coverage/presence flags zeroed (not NaN) when writer is masked, matching an all-NaN writer query.
 WRITER_ZERO_MASK_COLS = ("writer_any_finite", "writer_q_coverage")
 
 
@@ -362,7 +355,6 @@ def clear_np_db_features(X: np.ndarray, spec: FeatureSpec) -> np.ndarray:
     for col in NP_DB_CLEAR_COLS:
         if col in idx:
             Xc[:, idx[col]] = np.nan if col == "np_likeness" else 0.0
-    # Recompute is_known_db from surviving non-NP sources (in_pubchem | in_library).
     if "is_known_db" in idx and "in_pubchem" in idx and "in_library" in idx:
         Xc[:, idx["is_known_db"]] = np.maximum(Xc[:, idx["in_pubchem"]], Xc[:, idx["in_library"]])
     return Xc
@@ -422,14 +414,12 @@ def build_features(
     def add(name: str, mono: int, arr: np.ndarray) -> None:
         cols_list.append((name, mono, np.asarray(arr, dtype=np.float64)))
 
-    # --- 1. Standardized decoupled 4-engine channels + domain-shift-invariant within-query _pct ranks ---
     z: dict[str, np.ndarray] = {}
     pct: dict[str, np.ndarray] = {}
     for c in ENGINE_STD_COLS:
         z[c] = _standardize(cache.raw_engines[c], q_idx, n_q, floors.floor_for(c))
         pct[c] = _query_pct(cache.raw_engines[c], q_idx)
 
-    # Engine A: E2E (rag, norag, pure donor delta, _pct ranks, isomer gap, query gap, p_absent)
     add("e2e_rag_z", 1, z["e2e_rag"])
     add("e2e_rag_pct", 1, pct["e2e_rag"])
     add("e2e_norag_z", 1, z["e2e_norag"])
@@ -444,7 +434,6 @@ def build_features(
     add("e2e_rag_qgap", 1, _group_max_gap(z["e2e_rag"], q_idx, n_q))
     add("e2e_p_absent", 0, cache.extra_f64["e2e_p_absent"])
 
-    # Engine B: Forward (ll, _pct rank, isomer gap, query gap, explained, explained gap)
     add("fwd_ll_z", 1, z["fwd_ll"])
     add("fwd_ll_pct", 1, pct["fwd_ll"])
     add("fwd_ll_fgap", 1, _group_max_gap(z["fwd_ll"], fg_ids, n_fg))
@@ -453,7 +442,6 @@ def build_features(
     add("fwd_explained", 1, fwd_exp)
     add("fwd_explained_qgap", 1, _group_max_gap(fwd_exp, q_idx, n_q))
 
-    # Engine C: TreeCross (norag, rag, _pct ranks, pure donor delta, isomer gaps, query gap, optional bi)
     add("tc_norag_z", 1, z["tc_norag"])
     add("tc_norag_pct", 1, pct["tc_norag"])
     add("tc_rag_z", 1, z["tc_rag"])
@@ -471,12 +459,9 @@ def build_features(
     add("tc_primary_pct", 1, tc_primary_pct)
     add("tc_primary_qgap", 1, _group_max_gap(tc_primary, q_idx, n_q))
     if not swap_clean:
-        # tc_bi carries a candidate structural prior (NP500 perm=0.120, rho=0.40); omit in swap_clean physics arm.
         add("tc_bi_z", 1, z["tc_bi"])
 
-    # Engine D: Dual-Writer (kept strictly SEPARATE from core 3-engine physics consensus so it cannot hijack physics)
     if swap_clean:
-        # Strict SwapGuard physics hygiene: use formula-prior-subtracted blind writer_pmi ONLY (perm <= 0.100).
         add("writer_pmi_z", 1, z["writer_pmi"])
         add("writer_pmi_pct", 1, pct["writer_pmi"])
         add("writer_pmi_fgap", 1, _group_max_gap(z["writer_pmi"], fg_ids, n_fg))
@@ -495,7 +480,6 @@ def build_features(
         add("writer_v5_qgap", 1, _group_max_gap(z["writer_v5"], q_idx, n_q))
         add("writer_v5_pmi_z", 1, z["writer_v5_pmi"])
         add("writer_v5_pmi_fgap", 1, _group_max_gap(z["writer_v5_pmi"], fg_ids, n_fg))
-        # Orthogonal v4+v5 consensus channel (z-blend + pct-blend).
         both_w = np.isfinite(z["writer"]) & np.isfinite(z["writer_v5"])
         w_blend = np.where(
             both_w,
@@ -513,12 +497,10 @@ def build_features(
         add("writer_v4v5_fgap", 1, _group_max_gap(w_blend, fg_ids, n_fg))
         w_fin = (np.isfinite(cache.raw_engines["writer"]) | np.isfinite(cache.raw_engines["writer_v5"])).astype(np.float64)
 
-    # Explicit writer availability gating (zeroed by drop_writer_features to match all-NaN writer queries exactly).
     add("writer_any_finite", 0, w_fin)
     w_q_cov = np.bincount(q_idx, weights=w_fin, minlength=n_q) / np.maximum(cache.q_counts, 1.0)
     add("writer_q_coverage", 0, w_q_cov[q_idx])
 
-    # --- 2. Core 3-Engine Physics Consensus (E2E + Forward + TreeCross ONLY; bounded rank consensus, NO phys_max_z) ---
     two_cut = cache.extra_f64["two_cut_hit"]
     add("two_cut_hit", 1, two_cut)
     add("two_cut_qgap", 1, _group_max_gap(two_cut, q_idx, n_q))
@@ -559,7 +541,6 @@ def build_features(
         in_k128 = cache.extra_f64["in_k128"]
         add("in_k128", 0, np.where(np.isfinite(in_k128), in_k128, 1.0))
 
-    # --- 3. Optional cheap Stage-1 shelf signals (never legacy Stage-2 rankers!) ---
     if include_s1:
         for c in S1_STD_COLS:
             sc_z = _standardize(cache.raw_s1[c], q_idx, n_q, floors.floor_for(c))
@@ -569,7 +550,6 @@ def build_features(
                 add(f"{c}_pct", 1, _query_pct(cache.raw_s1[c], q_idx))
         add("s1_fwd_explained", 1, cache.extra_f64["s1_fwd_explained"])
 
-    # --- 4. Continuous acquisition-physics context (query-level, monotone 0) ---
     for c in ACQ_CONTEXT_COLS:
         add(c, 0, cache.acq_rows[c])
 
@@ -581,7 +561,6 @@ def build_features(
     add("e2e_entropy", 0, e2e_ent[q_idx])
     add("fwd_entropy", 0, fwd_ent[q_idx])
 
-    # --- 5. Curated DB membership, intrinsic NP-likeness & formula-level structure/DB aggregates (nopop & capped_prior ONLY) ---
     if arm in ("nopop", "capped_prior"):
         curated_sum = np.zeros(n_rows, dtype=np.float64)
         for c in CURATED_FLAG_COLS:
@@ -603,14 +582,12 @@ def build_features(
         fg_cnt_f = fg_counts.astype(np.float64)
         add("log_formula_n_cands", 0, np.log1p(fg_cnt_f))
         add("formula_share", 0, fg_cnt_f / np.maximum(cache.q_counts[q_idx], 1.0))
-        # Formula-level PubChem & NP counts (PubChem survives NP clearing; NP count is zeroed by clear_np_db_features).
         f_pub_sum = _group_sum(cache.flags["in_pubchem"], fg_ids, n_fg)
         add("formula_pub_share", 0, f_pub_sum / np.maximum(fg_cnt_f, 1.0))
         add("formula_pub_count", 0, np.log1p(f_pub_sum))
         any_np_flag = np.maximum(cache.flags["in_coconut"], cache.flags["in_lotus"])
         add("formula_np_count", 0, np.log1p(_group_sum(any_np_flag, fg_ids, n_fg)))
 
-    # --- 6. Monotone log-capped popularity priors + _pct & formula aggregates (capped_prior ONLY; strictly Kaggle-present) ---
     if arm == "capped_prior":
         cap_lit = np.minimum(np.log1p(cache.pop_raw["pc_literature"]), POPULARITY_LOG1P_CAPS["pc_literature"])
         cap_syn = np.minimum(np.log1p(cache.pop_raw["pc_synonyms"]), POPULARITY_LOG1P_CAPS["pc_synonyms"])
@@ -626,14 +603,12 @@ def build_features(
         add("cap_pc_n_cids", 1, cap_cid)
         add("cap_organisms", 1, cap_org)
 
-        # Query-relative, formula-relative, and percentile popularity contrasts (domain-shift invariant).
         add("cap_syn_qgap", 1, _group_max_gap(cap_syn, q_idx, n_q))
         add("cap_syn_fgap", 1, _group_max_gap(cap_syn, fg_ids, n_fg))
         add("cap_syn_pct", 1, _query_pct(cap_syn, q_idx))
         add("cap_lit_qgap", 1, _group_max_gap(cap_lit, q_idx, n_q))
         add("cap_cid_qgap", 1, _group_max_gap(cap_cid, q_idx, n_q))
 
-        # Balanced PubChem-driven composite popularity (consistent across NP clearing).
         comp = cap_lit + cap_syn + 0.5 * cap_pat + 0.5 * cap_cid
         q_means, _ = _query_mean_std(comp, q_idx, n_q)
         shrink = cache.q_counts / (cache.q_counts + 4.0)
@@ -642,7 +617,6 @@ def build_features(
         add("cap_pop_composite_fgap", 1, _group_max_gap(comp, fg_ids, n_fg))
         add("cap_prior_pct", 1, _query_pct(comp, q_idx))
 
-        # Capped formula-level synonym & literature evidence (bounded per-candidate before summing).
         add("cap_formula_syn_sum", 0, np.log1p(_group_sum(cap_syn, fg_ids, n_fg)))
         add("cap_formula_syn_max", 1, _group_max(cap_syn, fg_ids, n_fg))
         add("cap_formula_lit_sum", 0, np.log1p(_group_sum(cap_lit, fg_ids, n_fg)))
@@ -654,12 +628,10 @@ def build_features(
     mono = tuple(c[1] for c in cols_list)
     X = np.column_stack([c[2] for c in cols_list]).astype(np.float32)
 
-    # Hard runtime invariant: pc_sids is banned across ALL arms (disallowed depositors + absent in Kaggle DB).
     sid_leaked = [n for n in names if "sid" in n.lower()]
     if sid_leaked:
         raise AssertionError(f"pc_sids-derived features are disallowed: {sid_leaked}")
 
-    # Hard runtime invariant: enforce zero raw popularity / DB leakage in noprov / nopop.
     if arm == "noprov":
         forbidden = (
             set(CURATED_FLAG_COLS)

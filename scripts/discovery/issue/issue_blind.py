@@ -283,8 +283,6 @@ def execute(manifest_sha256, preflight):
             for i, (name, draws) in enumerate(zip(ROUTE_NAMES, ROUTE_DRAWS, strict=True)):
                 route = prompts.filter(route=i)
                 check(np.array_equal(route["qid"].to_numpy(), ids), "route binding")
-                # Legacy decode retains both per-chunk and concatenated encoder
-                # memories until returning. Stream one 24-query slab at a time.
                 for j, pos in enumerate(range(0, len(ids), 24)):
                     batch = ids[pos : pos + 24]
                     formulas = route["formula"].slice(pos, 24).to_list()

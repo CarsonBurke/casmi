@@ -42,7 +42,7 @@ def _wheels_on_path(wheels: list[Path], python: Path) -> Path:
                         *wheels], check=True)
         try:
             scratch.rename(target)
-        except OSError:  # another run got there first
+        except OSError:
             subprocess.run(["rm", "-rf", scratch], check=True)
     return target
 
@@ -61,10 +61,10 @@ def test_every_module_imports_under_the_kaggle_image():
     sources = sorted(src.rglob("*.py"))
     key = _digest(stamp.encode(), *(w.name.encode() for w in wheels),
                   *(str(p.relative_to(src)).encode() + b"\0" + p.read_bytes() for p in sources))
-    passed = VENV.parent / "import-sweep-passed" / key  # shared by every tree: a key names its source
+    passed = VENV.parent / "import-sweep-passed" / key
     if passed.exists():
         return
-    with open(f"{VENV}.lock", "a") as lock:  # kaggle_env.sh's: a sync mid-sweep would uninstall packages under it
+    with open(f"{VENV}.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

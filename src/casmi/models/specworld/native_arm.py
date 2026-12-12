@@ -39,7 +39,6 @@ from scipy.optimize import minimize
 from casmi.chem import ELEMENTS
 from casmi.specworld.data import check_unsealed
 
-# Columns strictly forbidden from entering the Native Zero-LightGBM Arm (legacy LightGBM/stage-2/Arm1/Arm2 + pc_sids)
 FORBIDDEN_LEGACY_COLS: frozenset[str] = frozenset(
     {
         "pc_sids",
@@ -61,7 +60,6 @@ FORBIDDEN_LEGACY_COLS: frozenset[str] = frozenset(
     }
 )
 
-# Public clean chemical-prior attributes from `data/db/structures.parquet` + `curated_flags.parquet` (ZERO pc_sids)
 CLEAN_DB_PRIOR_COLS: tuple[str, ...] = (
     "in_coconut",
     "in_lotus",
@@ -75,7 +73,6 @@ CLEAN_DB_PRIOR_COLS: tuple[str, ...] = (
     "in_npatlas",
 )
 
-# Lean, non-collinear DB posterior feature vocabulary (v2 champion core + c2_rel gating -> ZERO H1 COCONUT crush!)
 DB_POSTERIOR_FEATURES: tuple[str, ...] = (
     "phys_consensus",
     "phys_wf_z",
@@ -128,7 +125,6 @@ DB_POSTERIOR_FEATURES: tuple[str, ...] = (
     "is_multi_route",
 )
 
-# Clean within-nonDB feature vocabulary (restores c2_q_wf_z & full np_likeness_fill, partial-coverage neutral!)
 NONDB_POSTERIOR_FEATURES: tuple[str, ...] = (
     "phys_consensus",
     "phys_wf_z",
@@ -168,8 +164,6 @@ NONDB_POSTERIOR_FEATURES: tuple[str, ...] = (
     "writer_score_z",
 )
 
-# Evidence-based route-agnostic coverage features for P_cov(S, K_nonDB) = P(truth in K_nonDB | absent, S, K_nonDB)
-# (ZERO hardcoded 0.72, ZERO static 0.15 written-only crush -> lets Blind Pass-2 GC v3 win cleanly!)
 COVERAGE_QUERY_FEATURES: tuple[str, ...] = (
     "nd_best_phys",
     "h1_vs_db_phys",
@@ -181,10 +175,8 @@ COVERAGE_QUERY_FEATURES: tuple[str, ...] = (
 )
 BRIDGE_NONDB_FEATURES: tuple[str, ...] = COVERAGE_QUERY_FEATURES
 
-# Backwards-compatible alias
 JOINT_KEY_FEATURES: tuple[str, ...] = DB_POSTERIOR_FEATURES
 
-# DB-anchored query features for P_omitted(S, slate_DB) (0.0 ULP invariant under non-DB appends)
 OMITTED_QUERY_FEATURES: tuple[str, ...] = (
     "db_best_phys",
     "db_best_su_nr",
@@ -198,9 +190,6 @@ OMITTED_QUERY_FEATURES: tuple[str, ...] = (
     "log_n_db_keys",
 )
 
-# Full Bayesian catalogue-absence features for P_absent(S, slate) comparing Top-1 scored non-DB `h1` vs Top-1 DB `d1`!
-# All `h1_* / nondb_*` terms use ONLY scored non-DB rows (`has_core_phys > 0.5`) -> `0.0 ULP` shift from unsupported writers!
-# All `c2` terms are gated by `c2_rel(S)` -> full power on in-domain W1/NP500 while protecting OOD H1!
 ABSENT_QUERY_FEATURES: tuple[str, ...] = (
     "raw_db_best_su_nr",
     "raw_db_best_fwd5",
@@ -277,11 +266,6 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-z))
 
 
-# ---------------------------------------------------------------------------
-# Fast Numba Popcount Tanimoto over packed uint64[32] Morgan2-2048 fingerprints
-# ---------------------------------------------------------------------------
-
-
 @numba.njit(cache=False, inline="always")
 def _popcnt64(x: np.uint64) -> np.int32:
     x = x - ((x >> np.uint64(1)) & np.uint64(0x5555555555555555))
@@ -309,7 +293,6 @@ def batch_analog_tanimoto_u64(
     if n == 0 or k <= 0:
         return out_max, out_cw, out_sm
 
-    # Precompute analog popcounts and positive cosine weights
     a_pop = np.empty(k, dtype=np.int32)
     a_w = np.empty(k, dtype=np.float64)
     w_sum = 0.0
@@ -357,7 +340,6 @@ def batch_analog_tanimoto_u64(
             s_val = 10.0 * t + 2.0 * a_w[j]
             if s_val > sm_max:
                 sm_max = s_val
-        # Softmax-weighted Tanimoto (temperature 0.10)
         num = 0.0
         den = 0.0
         for j in range(k):
@@ -403,7 +385,6 @@ def _score_bucket_fast_prior(
             l_syn = 0.0
             l_pat = 0.0
             n_cur = 0.0
-        # Calibrated algebraic chemical log-prior: smooth, monotone, ZERO pc_sids, ZERO LightGBM
         score = (
             1.40 * in_coc
             + 1.30 * in_lot
@@ -416,11 +397,6 @@ def _score_bucket_fast_prior(
         )
         out[i] = np.float32(score)
     return out
-
-
-# ---------------------------------------------------------------------------
-# Stage 1: Zero-RDKit IsomerBucketStore + NativeDBRetriever + ProposalTape
-# ---------------------------------------------------------------------------
 
 
 class IsomerBucketStore:
@@ -449,10 +425,8 @@ class IsomerBucketStore:
     def _ensure_formula_map(self, needed_formulas: Sequence[str] | None = None) -> dict[str, int]:
         if self._formula_to_gid is None:
             self._formula_to_gid = {}
-            # Build formula string -> group_id via exact formula vector lookup (mass-indexed when needed)
             self._formula_vec_to_gid: dict[tuple[int, ...], int] = {}
             gf = np.asarray(self.group_formula)
-            # Vectorized fast key construction for only requested formulas via mass search
             self._gf_loaded = gf
         if needed_formulas is not None:
             from casmi.chem import parse_formula
@@ -564,7 +538,6 @@ class IsomerBucketStore:
                 continue
             n_b = hi - lo
             if n_b > max_bucket_scan:
-                # Prefer non-radical NP/annotated prefix if bucket is huge
                 hi = lo + max_bucket_scan
                 n_b = hi - lo
             fl_sl = np.asarray(self.flags[lo:hi], dtype=np.uint8)
@@ -583,7 +556,6 @@ class IsomerBucketStore:
             rel_fh = max(-12.0, min(0.0, rel_fh))
             j_sc = (float(w_prior) * p_sc + float(w_ana) * a_sc + float(w_fh) * rel_fh).astype(np.float32)
 
-            # Take stratified local top candidates per formula bucket so multi-formula recall stays sharp
             take_loc = min(n_b, max(k_total, 48))
             idx_j = np.argpartition(-j_sc, take_loc - 1)[:take_loc]
             idx_a = np.argpartition(-a_sc, min(n_b, max(k_ana_quota, 16)) - 1)[: min(n_b, max(k_ana_quota, 16))]
@@ -617,7 +589,6 @@ class IsomerBucketStore:
         ik_bytes = self.ik14[rows_arr]
         ik_strs = [b.decode("ascii", errors="ignore") for b in ik_bytes]
 
-        # Stratified selection up to k_total unique ik14: joint head + pure analog quota + pure prior quota
         picked_idx: list[int] = []
         seen_ik: set[str] = set()
 
@@ -659,7 +630,7 @@ class IsomerBucketStore:
 class ProposalTape:
     """Canonical-key unified candidate slate owning DB, C1, Edit, and Written offers (ZERO LightGBM)."""
 
-    rows: pl.DataFrame  # Guaranteed 1 row per unique (qid, metric_key)
+    rows: pl.DataFrame
     key_map: dict[str, str] = field(default_factory=dict)
 
     @staticmethod
@@ -694,14 +665,11 @@ class ProposalTape:
                 .alias("metric_key")
             )
 
-        # Ensure provenance flags exist (including `is_hyp` for non-DB neural beam hypotheses)
         for col, default in (("is_db", False), ("is_c1", False), ("is_edit", False), ("is_written", False), ("is_hyp", False)):
             if col not in df.columns:
                 df = df.with_columns(pl.lit(default).alias(col))
             else:
                 df = df.with_columns(pl.col(col).fill_null(default).cast(pl.Boolean))
-        # Preserve multi-route provenance ONLY when a non-DB source has real scoring evidence
-        # (prevents an all-NaN unsupported writer duplicate from perturbing DB `is_multi_route`!)
         ev_cols = [c for c in ("specuni_norag", "fwd5_lce_bilat", "fwd6_lce_bilat", "e2e_v2_score", "tc_v3_norag", "q") if c in df.columns]
         if ev_cols:
             has_ev = pl.any_horizontal([pl.col(c).cast(pl.Float64).is_finite() for c in ev_cols])
@@ -711,7 +679,6 @@ class ProposalTape:
             ((pl.col("is_edit") | pl.col("is_written") | pl.col("is_hyp") | ~pl.col("is_db")) & has_ev).alias("is_nondb_source")
         )
 
-        # Prefer DB/C1 drawing as representative SMILES, then highest pure-physics or alphabetical ik14
         df = df.with_columns(
             (
                 pl.col("is_db").cast(pl.Int8) * 4
@@ -720,7 +687,6 @@ class ProposalTape:
             ).alias("__rep_pri")
         ).sort(["qid", "metric_key", "__rep_pri", "ik14"], descending=[False, False, True, False], nulls_last=True)
 
-        # Aggregate columns cleanly: min for lower-is-better cols, max for higher-is-better scores, first for strings
         str_first = {"ik14", "smiles", "formula", "source_tag"}
         min_num = {"abs_ppm", "fh_rank", "w_rank"}
         bool_any = {
@@ -748,14 +714,8 @@ class ProposalTape:
                 aggs.append(pl.col(c).first().alias(c))
 
         dedup = df.group_by(["qid", "metric_key"], maintain_order=True).agg(aggs)
-        # Drop any forbidden legacy columns automatically if accidentally present on raw input tables
         keep_cols = [c for c in dedup.columns if c not in FORBIDDEN_LEGACY_COLS]
         return ProposalTape(rows=dedup.select(keep_cols), key_map=km)
-
-
-# ---------------------------------------------------------------------------
-# Stage 2: Pluggable Common-Scale Pure-Physics Judge (`JudgeRegistry`)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -784,7 +744,6 @@ DEFAULT_PHYSICS_ENGINES: tuple[PhysicsEngineSpec, ...] = (
     PhysicsEngineSpec("s1u_v5", "s1u_v5", 0.03, True, True, True),
 )
 
-# Reserved plug-in specs for incoming checkpoints (SpecUni v30, URA v2.1) — zero code change required!
 PLUGIN_SLOT_SPECUNI_V30 = PhysicsEngineSpec("specuni_v30", "specuni_v30_norag", 0.20, True, True, True)
 PLUGIN_SLOT_URA_V21 = PhysicsEngineSpec("ura_v21", "ura_v21_lik", 0.18, True, True, True)
 
@@ -868,7 +827,6 @@ def db_anchored_zscore_per_query(
             mu = float(np.mean(ref))
             sd = float(np.std(ref))
         elif n_anc == 1:
-            # Strict 0.0 ULP DB invariance even with a single finite DB anchor: never blend non-DB rows!
             mu = float(seg_v[anc][0])
             sd = float(sd_floor)
         else:
@@ -1006,14 +964,12 @@ def compute_common_scale_physics(
     n = df.height
     qids = df["qid"].to_numpy().astype(np.int64)
     is_db = df["is_db"].fill_null(False).to_numpy().astype(np.bool_) if "is_db" in df.columns else np.ones(n, dtype=np.bool_)
-    # Build (qid, formula) group ids for within-formula physics contrast
     if "formula" in df.columns:
         qf_keys = [f"{int(q)}|{str(f or '')}" for q, f in zip(qids.tolist(), df["formula"].to_list(), strict=True)]
         _, qf_id = np.unique(np.asarray(qf_keys, dtype=object), return_inverse=True)
     else:
         qf_id = qids
 
-    # Precompute DB-anchored zero-bias centered TTA upgrades + fwd40_bilat (100% pure PyTorch neural physics!)
     tta_overrides: dict[str, np.ndarray] = {}
     for base_c, tta_c, st_c in (
         ("e2e_score", "e2e_tta_score", "e2e_tta_stock"),
@@ -1072,7 +1028,6 @@ def compute_common_scale_physics(
             if spec.name != "s1u_v5":
                 core_w_den += np.where(fin, spec.weight, 0.0)
 
-    # Strictly per-query core Stage-B coverage (ZERO cross-query batch dependence, NEVER promotes unscored tail rows!)
     has_core_mask = core_w_den >= 0.12
     if n > 0:
         ord_q = np.argsort(qids, kind="mergesort")
@@ -1091,9 +1046,6 @@ def compute_common_scale_physics(
         0.0,
     )
 
-    # Partial-coverage neutrality: for rows WITH core Stage-B coverage (e.g. written C3 / GC v3 with SpecUni +
-    # Fwd5 + Fwd6b + E2E-v2 + TC-v3 finite!), impute missing legacy-era partial engines (`e2e_v10`, `tc_v7b`,
-    # `fwd45`, `fwd40_bilat`, `specuni_fwd`) to `phys_consensus` so written structures suffer ZERO missing-engine penalty!
     for nm in (
         "specuni_v29_norag",
         "specuni_fwd",
@@ -1110,7 +1062,6 @@ def compute_common_scale_physics(
             fin_m = fin_by_name[nm]
             z_by_name[nm] = np.where(fin_m, z_by_name[nm], np.where(has_core_mask, phys_consensus, -2.5))
 
-    # Within-formula DB-anchored isomer contrasts for top 3 orthogonal pure-physics families
     z_su_nr = z_by_name.get("specuni_v29_norag", np.zeros(n, dtype=np.float64))
     z_fwd_avg = 0.5 * (
         z_by_name.get("fwd5_lce", np.zeros(n, dtype=np.float64))
@@ -1136,12 +1087,11 @@ def compute_common_scale_physics(
         0.0,
     )
 
-    # Multi-engine agreement / worst-of-core physics (strictly per-row, ZERO cross-query batch dependence!)
     core_names = ("specuni_v29_norag", "fwd5_lce", "fwd6b_lce", "e2e_v2", "tc_v3_norag")
     core_zs = [z_by_name[nm] for nm in core_names if nm in z_by_name]
     core_fs = [fin_by_name[nm] for nm in core_names if nm in z_by_name]
     if len(core_zs) >= 2 and n > 0:
-        mat = np.stack(core_zs, axis=1)  # (N, M)
+        mat = np.stack(core_zs, axis=1)
         fmat = np.stack(core_fs, axis=1)
         cnt_raw = fmat.sum(axis=1)
         cnt = np.maximum(cnt_raw, 1)
@@ -1154,7 +1104,6 @@ def compute_common_scale_physics(
         phys_neg_std = np.zeros(n, dtype=np.float64)
         phys_min3 = phys_consensus.copy()
 
-    # Bounded [0, 1] physical explained-intensity residual (scale-invariant, RAG-free, CE-invariant)
     expl_parts: list[np.ndarray] = []
     for ec in ("fwd5_explained", "fwd6_explained", "fwd45_expl", "fwd40_expl"):
         if ec in df.columns:
@@ -1196,11 +1145,6 @@ def compute_common_scale_physics(
     return out
 
 
-# ---------------------------------------------------------------------------
-# Stage 3: Calibrated Open-Support Exact-Key Posterior (`OpenSupportKeyPosterior`)
-# ---------------------------------------------------------------------------
-
-
 def build_native_feature_matrices(
     df: pl.DataFrame,
     registry: JudgeRegistry,
@@ -1219,13 +1163,10 @@ def build_native_feature_matrices(
         is_nondb_source = df["is_nondb_source"].fill_null(False).to_numpy().astype(np.bool_) | is_edit | is_written | is_hyp | ~is_db
     else:
         is_nondb_source = is_edit | is_written | is_hyp | ~is_db
-    # Strictly disjoint support partition: K_DB = is_db, K_nonDB_only = ~is_db.
-    # A catalogue key rediscovered by a writer/edit stays in K_DB (boosted via is_multi_route, NEVER absent mass!).
     is_nondb = ~is_db
 
     phys = compute_common_scale_physics(df, registry)
 
-    # (qid, formula) group id for within-formula relative analog & chemical prior
     if "formula" in df.columns:
         qf_keys = [f"{int(q)}|{str(f or '')}" for q, f in zip(qids.tolist(), df["formula"].to_list(), strict=True)]
         _, qf_id = np.unique(np.asarray(qf_keys, dtype=object), return_inverse=True)
@@ -1238,7 +1179,6 @@ def build_native_feature_matrices(
         arr = df[col].cast(pl.Float64).to_numpy()
         return np.where(np.isfinite(arr), arr, default)
 
-    # FormulaHead features (ZERO f0_missing: relative to query best formula, cleanly bounded)
     fh_lp_raw = df["fh_logp"].cast(pl.Float64).to_numpy() if "fh_logp" in df.columns else np.full(n, np.nan)
     fh_prob = np.clip(_f64("fh_prob", 0.0), 0.0, 1.0)
     abs_ppm = np.clip(_f64("abs_ppm", 5.0), 0.0, 25.0)
@@ -1264,7 +1204,6 @@ def build_native_feature_matrices(
                 mx = float(np.max(seg[fin]))
                 fh_logp_rel[idx] = np.where(fin, np.clip(seg - mx, -12.0, 0.0), -6.0)
 
-    # SpecEmbed-ANN v3 strictly V4+H2-clean analog-Tanimoto features (DB-anchored within-formula!)
     ana_lib_max = np.clip(_f64("ana_lib_max", 0.0), 0.0, 1.0)
     ana_lib_cos_tan = np.clip(_f64("ana_lib_cos_tan", 0.0), 0.0, 1.0)
     ana_uni_max = np.clip(_f64("ana_uni_max", 0.0), 0.0, 1.0)
@@ -1272,7 +1211,6 @@ def build_native_feature_matrices(
     ana_uni_wf_z = _zscore_within_group(ana_uni_max, qf_id, anchor_mask=is_db, sd_floor=0.05)
     ana_phys_synergy = np.clip(ana_lib_max - 0.45, 0.0, 0.55) * np.clip(phys["phys_consensus"], -2.0, 4.0)
 
-    # Calibrated chemical prior features (ZERO pc_sids; clean PubChem popularity separated from gated NP DB flags!)
     in_coc = _f64("in_coconut", 0.0)
     in_lot = _f64("in_lotus", 0.0)
     in_hmdb = _f64("in_hmdb", 0.0)
@@ -1287,18 +1225,14 @@ def build_native_feature_matrices(
     log_pc_syn = np.log1p(np.maximum(_f64("pc_synonyms", 0.0), 0.0))
     log_pc_pat = np.log1p(np.maximum(_f64("pc_patents", 0.0), 0.0))
     n_curated = in_hmdb + in_chebi + in_lipidmaps + in_npatlas
-    # Pure PyTorch Neural IsoDiff-v2 (ZERO LightGBM, DB-anchored per query)
     iso_col = next((c for c in ("isodiff_v2", "isodiff_score", "isodiff") if c in df.columns), None)
     iso_raw = df[iso_col].cast(pl.Float64).to_numpy() if iso_col is not None else np.full(n, np.nan)
     z_isodiff, _ = db_anchored_zscore_per_query(iso_raw, qids, is_db, sd_floor=0.25, missing_fill=0.0)
-    # Strictly PubChem/curated popularity (DB-anchored within-formula -> 0.0 ULP invariant under writer appends!)
     raw_prior_proxy = 0.70 * log_pc_lit + 0.45 * log_pc_syn + 0.20 * log_pc_pat + 0.65 * n_curated
     prior_wf_z = _zscore_within_group(raw_prior_proxy, qf_id, anchor_mask=is_db, sd_floor=0.50)
-    # Low-prior regime trust release: when a molecule is obscure (low PubChem prior), trust pure-physics more
     low_prior_ind = np.clip(1.0 - 0.25 * raw_prior_proxy, 0.0, 1.0)
     low_prior_x_phys = low_prior_ind * phys["phys_consensus"]
 
-    # Top-of-slate smooth margins & interactions (100% DB-anchored, ZERO cohort drift, ZERO LightGBM)
     phys_gap_to_qmax = _gap_to_group_max(phys["phys_consensus"], qids, anchor_mask=is_db, clamp_lo=-8.0)
     phys_gap_to_fmax = _gap_to_group_max(phys["phys_consensus"], qf_id, anchor_mask=is_db, clamp_lo=-6.0)
     phys_top_hinge = np.minimum(0.0, phys_gap_to_qmax + 0.5)
@@ -1308,7 +1242,6 @@ def build_native_feature_matrices(
     phys_x_lit = phys["phys_consensus"] * np.clip(log_pc_lit, 0.0, 5.0)
     phys_x_fh = phys["phys_consensus"] * fh_prob
 
-    # Independent C1BagGraphMatcher v4 exact-match confirmation + direct library spectral refutation
     c1_prob_raw = np.clip(_f64("c1_prob", 0.0), 0.0, 1.0)
     c1_active = c1_prob_raw >= float(c1_gate_thr)
     c1_prob_gated = np.where(c1_active, c1_prob_raw, 0.0)
@@ -1317,18 +1250,14 @@ def build_native_feature_matrices(
     c1_log_odds_gated = np.where(c1_active, np.log(p_clip / (1.0 - p_clip)) - thr_logit, 0.0)
     c1_high_conf = np.where(c1_prob_raw >= 0.70, c1_log_odds_gated, 0.0)
     in_lib = _f64("in_library", 0.0) > 0.5
-    # Direct physical refutation: molecule HAS a reference spectrum in clean library_open_v2 yet query does NOT match it
     in_lib_not_c1 = (is_db & in_lib & (c1_prob_raw < 0.20)).astype(np.float64)
 
-    # Pure PyTorch Neural Generative Writer likelihood (casmi.aligned c2: q, pmi, prior; ZERO LightGBM, DB-anchored)
     q_raw = df["q"].cast(pl.Float64).to_numpy() if "q" in df.columns else np.full(n, np.nan)
     pmi_raw = df["pmi"].cast(pl.Float64).to_numpy() if "pmi" in df.columns else np.full(n, np.nan)
     pri_raw = df["prior"].cast(pl.Float64).to_numpy() if "prior" in df.columns else np.full(n, np.nan)
     z_c2_q_raw, fin_c2_q = db_anchored_zscore_per_query(q_raw, qids, is_db, sd_floor=0.50, missing_fill=0.0)
     z_c2_pmi_raw, fin_c2_pmi = db_anchored_zscore_per_query(pmi_raw, qids, is_db, sd_floor=0.50, missing_fill=0.0)
     z_c2_prior, _ = db_anchored_zscore_per_query(pri_raw, qids, is_db, sd_floor=0.50, missing_fill=0.0)
-    # Partial-coverage neutrality for blind Pass-2 / GC v3 written offers: if a candidate HAS core Stage-B
-    # physics yet lacks c2 `q`/`pmi`, map missing `z_c2_q` smoothly to `0.65 * phys_consensus` (ZERO missing-c2 crush!).
     h_core_mask = phys["has_core_phys"] > 0.5
     p_cons = phys["phys_consensus"]
     z_c2_q = np.where(fin_c2_q, z_c2_q_raw, np.where(h_core_mask, 0.65 * p_cons, -1.5))
@@ -1337,8 +1266,6 @@ def build_native_feature_matrices(
     c2_q_gap_to_qmax = _gap_to_group_max(np.where(fin_c2_q, z_c2_q, np.nan), qids, anchor_mask=is_db, clamp_lo=-6.0)
     c2_q_gap_to_qmax = np.where(fin_c2_q, c2_q_gap_to_qmax, 0.0)
 
-    # Strictly DB-anchored, instrument-free query-level c2 reliability gate `c2_rel(S)` + query-level DB context
-    # (0.0 ULP DB invariance under written appends!)
     c2_rel = np.full(n, 0.5, dtype=np.float64)
     q_db_in_lib_not_c1 = np.zeros(n, dtype=np.float64)
     q_c1_max = np.zeros(n, dtype=np.float64)
@@ -1380,7 +1307,6 @@ def build_native_feature_matrices(
             else:
                 c2_rel[idx] = 0.35
 
-            # Query-level DB spectral fit context for non-DB novelty potential (strictly DB-anchored)
             pd = p_cons[db_i]
             p_ord = np.argsort(-pd, kind="stable")
             d1_p = int(db_i[p_ord[0]])
@@ -1412,7 +1338,6 @@ def build_native_feature_matrices(
     in_lotus_gated = c2_rel * in_lot
     in_npatlas_gated = c2_rel * in_npatlas
 
-    # Multi-route canonical overlap (catalogue key rediscovered by a writer/edit) & pure neural writer score
     is_multi_route = (is_db & is_nondb_source).astype(np.float64)
     if "writer_score" in df.columns:
         w_raw = df["writer_score"].cast(pl.Float64).to_numpy()
@@ -1491,7 +1416,6 @@ def build_native_feature_matrices(
         "c1_high_conf": c1_high_conf,
         "in_lib_not_c1": in_lib_not_c1,
         "is_multi_route": is_multi_route,
-        # Strictly DB-masked features for the Unified Open-Support Softmax (0.0 on K_nonDB_only)
         "db_in_np_gated": db_f * in_np_db_gated,
         "db_in_np": db_f * in_np_db,
         "db_np_like": db_f * np_like_fill,
@@ -1506,7 +1430,6 @@ def build_native_feature_matrices(
         "db_c1_high_conf": db_f * c1_high_conf,
         "db_in_lib_not_c1": db_f * in_lib_not_c1,
         "db_is_multi_route": db_f * is_multi_route,
-        # Strictly Non-DB-masked features for the Unified Open-Support Softmax (0.0 on K_DB)
         "nd_bias": nd_f,
         "nd_phys_delta": nd_f * p_cons,
         "nd_e2e_p_absent": nd_f * q_e2e_p_absent,
@@ -1558,7 +1481,6 @@ def _listwise_softmax_nll_grad(
         ex = np.exp(ug - mx)
         z = float(np.sum(ex))
         p_all = ex / z
-        # Positive mass (usually 1 canonical metric_key, safe for >=1)
         pos_ex = np.where(pm, ex, 0.0)
         z_pos = float(np.sum(pos_ex))
         loss -= gw * (math.log(max(z_pos, 1e-30)) - math.log(max(z, 1e-30)))
@@ -1581,7 +1503,6 @@ def _logistic_nll_grad(
     b = theta[-1]
     z = X @ w + b
     p = _sigmoid(z)
-    # Numerically stable BCE
     pos_term = np.where(z >= 0.0, np.log1p(np.exp(-z)), -z + np.log1p(np.exp(z)))
     neg_term = np.where(z >= 0.0, z + np.log1p(np.exp(-z)), np.log1p(np.exp(z)))
     loss = float(np.sum(sample_w * (y * pos_term + (1.0 - y) * neg_term))) + 0.5 * l2 * float(np.dot(w, w))
@@ -1630,7 +1551,6 @@ def _fit_temperature_1d(
             z_pos = float(np.sum(pos_ex))
             p_pos = pos_ex / max(z_pos, 1e-30)
             loss -= gw * (math.log(max(z_pos, 1e-30)) - math.log(max(z, 1e-30)))
-            # d(sg)/d(lt) = -sg
             g_lt += gw * float(np.dot(p_pos - p_all, sg))
         loss += 0.5 * prior_l2 * lt * lt
         g_lt += prior_l2 * lt
@@ -1852,7 +1772,7 @@ class OpenSupportKeyPosterior:
     omitted_feature_names: tuple[str, ...] = OMITTED_QUERY_FEATURES
     w_db: tuple[float, ...] = ()
     w_nondb: tuple[float, ...] = ()
-    w_bridge: tuple[float, ...] = ()  # Learned logistic weights for evidence-calibrated P_cov(S, K_nonDB)
+    w_bridge: tuple[float, ...] = ()
     b_cov: float = 0.0
     cov_mu: tuple[float, ...] = ()
     cov_sd: tuple[float, ...] = ()
@@ -1982,7 +1902,6 @@ class OpenSupportKeyPosterior:
         q_weight_map = {int(q): float(w) for q, w in zip(owner_qids.tolist(), owner_weights.tolist(), strict=True)}
         q_c3_map = {int(q): bool(c) for q, c in zip(owner_qids.tolist(), owner_is_c3.tolist(), strict=True)}
 
-        # 1) Fit `w_db` and calibrated `tau_db` STRICTLY within K_DB on DB-present training queries
         X_db_full = np.column_stack([feat_map[c] for c in DB_POSTERIOR_FEATURES])
         db_idx = np.flatnonzero(is_db)
         q_db = qids[db_idx]
@@ -2051,7 +1970,6 @@ class OpenSupportKeyPosterior:
             w_db = np.zeros(X_db_full.shape[1], dtype=np.float64)
             tau_db = 1.0
 
-        # 2) Fit `w_nondb` and calibrated `tau_nondb` STRICTLY within K_nonDB_only on C3 queries
         X_nd_full = np.column_stack([feat_map[c] for c in NONDB_POSTERIOR_FEATURES])
         nd_idx = np.flatnonzero(is_nondb)
         q_nd = qids[nd_idx]
@@ -2103,7 +2021,6 @@ class OpenSupportKeyPosterior:
         u_db = X_db_full @ w_db
         u_nondb = X_nd_full @ w_nondb
 
-        # 3) Compute per-query matrices for P_omitted, P_absent, and P_cov
         uq, X_omi, X_abs, X_cov, aux = _compute_query_state_matrices(qids, u_db, u_nondb, feat_map)
         y_abs = np.array([1.0 if q_c3_map.get(int(q), False) else 0.0 for q in uq.tolist()], dtype=np.float64)
         qw = np.array([q_weight_map.get(int(q), 0.0) for q in uq.tolist()], dtype=np.float64)
@@ -2133,7 +2050,6 @@ class OpenSupportKeyPosterior:
             nd_has_truth[q_id] = bool((t_mask[idx] & is_nondb[idx]).any())
             wri_has_truth[q_id] = bool((t_mask[idx] & is_wri_row[idx]).any())
 
-        # 3a) Fit calibrated `P_omitted(S, slate_DB)` via omitted-truth augmentation on DB-present queries
         rng = np.random.default_rng(seed)
         omi_X_rows: list[np.ndarray] = []
         omi_y_rows: list[float] = []
@@ -2155,7 +2071,6 @@ class OpenSupportKeyPosterior:
             if del_qids:
                 n_del = max(1, int(round(len(del_qids) * omit_aug_frac)))
                 chosen = set(rng.choice(del_qids, size=min(n_del, len(del_qids)), replace=False).tolist())
-                # Recompute DB-anchored features & u_db cleanly on truth-deleted slates (exact inference parity!)
                 row_sel = np.array(
                     [int(qids[i]) in chosen and not (bool(is_db[i]) and bool(t_mask[i])) for i in range(len(qids))],
                     dtype=np.bool_,
@@ -2200,7 +2115,6 @@ class OpenSupportKeyPosterior:
             w_omitted = np.zeros(X_omi.shape[1], dtype=np.float64)
             b_omitted = -3.0
 
-        # 3b) Fit calibrated `P_absent(S, slate)` strictly on training queries with `has_db = True`!
         abs_m = qw_valid & aux["has_db"]
         if abs_m.any() and len(set(y_abs[abs_m].tolist())) >= 2:
             Xa = X_abs[abs_m]
@@ -2226,7 +2140,6 @@ class OpenSupportKeyPosterior:
             w_absent = np.zeros(X_abs.shape[1], dtype=np.float64)
             b_absent = b_absent_empty
 
-        # 3c) Empirically calibrate `rho_cov_edit` & `rho_cov_written_only` AND fit evidence-based `P_cov(S, K_nonDB)`!
         c3_edit_num = c3_edit_den = 0.0
         c3_wri_num = c3_wri_den = 0.0
         n_wri_c3 = 0
@@ -2340,7 +2253,6 @@ class OpenSupportKeyPosterior:
         u_db = np.column_stack([feat_map[c] for c in self.db_feature_names]) @ w_db
         u_nd = np.column_stack([feat_map[c] for c in self.nondb_feature_names]) @ w_nd
 
-        # Activate any registered plug-in pure-physics judges (e.g. SpecUni v30, URA v2.1) directly at inference!
         default_names = {e.name for e in DEFAULT_PHYSICS_ENGINES}
         plugin_specs = [e for e in reg.engines if e.name not in default_names and f"z_plugin_{e.name}" in feat_map]
         if plugin_specs:
@@ -2477,7 +2389,6 @@ class OpenSupportKeyPosterior:
         key_prob, q_states = self.score_posterior(
             tape.rows, registry=registry, c3_prior_shift=c3_prior_shift, enforce_no_lightgbm=enforce_no_lightgbm
         )
-        # Fail-closed NaN check
         if not bool(np.all(np.isfinite(key_prob))):
             raise ValueError("Non-finite posterior probabilities detected in OpenSupportKeyPosterior.issue_top25")
 

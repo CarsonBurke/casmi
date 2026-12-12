@@ -58,7 +58,6 @@ def archive(menu, family, axis, active, key):
 
 
 def learner(menu, train, y):
-    # Any exposure of a held, inactive or purged label fails by construction.
     assert not train.flags.writeable and not y.flags.writeable
     assert not y[~train[menu.owner]].any()
     x = menu.x[audit.DIRECT]
@@ -201,7 +200,6 @@ def test_complete_synthetic_two_axis_read_reproduces_baselines_and_zero_misses()
         for k in audit.CONTROLS
     ]
     kset = [f"{a}/{k}" for a in axes for k in audit.CONTROLS]
-    # Both controls assign equal scores to all three options here.
     expected = np.full(len(axis), (1 + 0.5 + 1 / 3) / 3)
     expected[4] = 0
     control = {name: dict.fromkeys(kset, expected[active & m].mean()) for name, m in cells.items()}

@@ -17,8 +17,6 @@ def indexed_guided(masses: pl.DataFrame, refs: pl.DataFrame, isomers: Path,
     from casmi.generate import pipeline
     from casmi.generate.guided import guided_products
 
-    # The seed picker comes from the checkout. Products and all other W1 stages
-    # continue to use the frozen runtime.
     helper = Path(__file__).resolve()
     source = helper.parents[2] / "src"
     with TemporaryDirectory(dir=scratch, prefix="guided-seeds-") as tmp:

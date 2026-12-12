@@ -60,7 +60,6 @@ def test_overlapping_catalogues_gather_only_new_rows(monkeypatch):
     for name in ("ring_off", "ring", "group", "exposure"):
         np.testing.assert_array_equal(getattr(inv, name), getattr(expected, name))
 
-    # A missing first bridge cannot be detected from n*(n-1)/2 alone.
     mixed.cut_off[2:] -= 1
     with pytest.raises(ValueError, match="bridge coordinates"):
         reuse.inventory(mixed)

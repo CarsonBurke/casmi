@@ -51,10 +51,10 @@ def inventory(grid, admitted, banned):
 
 @dataclass(frozen=True, slots=True)
 class Routes:
-    owner: np.ndarray  # one row per distinct (owner, target formula)
+    owner: np.ndarray
     formula: np.ndarray
     evidence: np.ndarray
-    parent: np.ndarray  # each row below points to one formula branch above
+    parent: np.ndarray
     shift: np.ndarray
     branch: np.ndarray
     costs: np.ndarray
@@ -83,7 +83,6 @@ def _plans(grid, index, q, ad, pmz, vocab):
         scans = np.flatnonzero(ad == k)
         for channel in search.channels(vocab[k]):
             origin, hit, shift = _intervals(grid, index, channel, pmz[scans])
-            # Several measurements and carriers can support one physical proposal.
             events.append((q[scans[origin]] * len(index.groups) + hit) * len(SHIFT) + shift)
     unique = np.unique(np.concatenate(events))
     pair, shift = np.divmod(unique, len(SHIFT))
@@ -96,14 +95,12 @@ def _score(grid, index, q, ad, pmz, vocab, depth):
     targets = grid.formula[index.groups[parent]].astype(np.int16) + DELTA[shift]
     if len(q) > 32767:
         raise ValueError("unexpected measurement tile")
-    # Use exact count vectors, with no hash collisions or privileged target formula.
     keys = np.column_stack((owner.astype(np.int16), targets))
     _, first, branch = np.unique(
         keys.view(np.dtype((np.void, keys.dtype.itemsize * keys.shape[1]))).ravel(),
         return_index=True,
         return_inverse=True,
     )
-    # search.evidence needs owners sorted and consecutive on the measurement side.
     order = np.argsort(first)
     first = first[order]
     branch = np.argsort(order)[branch.ravel()]

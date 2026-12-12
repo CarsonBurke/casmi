@@ -35,7 +35,6 @@ ISSUE_ARMS = (*PANEL_ARMS, "ll_fwd", "cleared_ll_phys")
 HEADLINES = ("ll_total", "ll_phys", "ll_fwd")
 POLICY = ("policy_ll_total", "policy_ll_phys")
 ISSUE = "panel/issue"
-# Only this exact, already published evaluator predates per-issuance registration.
 LEGACY_EVALUATOR = "699281658dc0cd604c3e19a7095c36c521aa8e5f43aaa8515d3602d7faea607c"
 MENUS = {
     "panel": {*PANEL_ARMS, *("vs_" + name for name in PANEL_REFS)},
@@ -106,7 +105,6 @@ class Design:
         stream = hashlib.sha256()
         for i in range(0, self.draws, 512):
             out = errors[i : i + 512]
-            # Each row is an ordinary draw of 'size' families with replacement.
             sample = rng.integers(0, size, (len(out), size))
             stream.update(sample.tobytes())
             sample += size * np.arange(len(out))[:, None]
@@ -120,7 +118,6 @@ class Design:
             require(stream.hexdigest() == self.draw_sha, "changed family draw sequence")
         se = errors.std(axis=0, ddof=1)
         se[se < 1e-14] = 0
-        # An invariant contrast contributes no sampling noise to the maximum.
         z = np.divide(errors, se, out=np.zeros_like(errors), where=se > 0)
         maximum = abs(z).max(axis=1)
         rows = {}
@@ -226,8 +223,6 @@ def _report(records, critical, tail, prefix):
 
 
 def _check_publications(records, heads, publications, contrasts):
-    # Check the receipt's original head as an ancestor. A different valid
-    # database with the same seed must not silently omit the issued attempt.
     positions = {key: i for i, key in enumerate(records, 1)}
     for issued, values in publications:
         key = issued["comparison"]
@@ -244,8 +239,6 @@ def _check_publications(records, heads, publications, contrasts):
             "owner grades differ from panel publication",
         )
     (a, control), (b, trial) = publications
-    # Both publication vectors subtract v32, so the shared reference cancels
-    # to float64 precision. Catch reversed arms and the wrong cleared stream.
     require(
         a["comparison"] != b["comparison"]
         and np.array_equal(contrasts["vs_v32"], trial["ll_total"])
@@ -277,8 +270,6 @@ def record(data, ids, member, kind, control, trial, contrasts, *, publications=(
             "incomplete publication pair",
         )
     if kind in RAW_KINDS:
-        # Keep zero positive in both directions so a reread after a reversal
-        # hashes identically whether the difference was negated or recomputed.
         contrasts = {"rr": np.asarray(contrasts["rr"], dtype=float) + 0.0}
     key = digest(encode([kind, control, trial]))
     rows, maxima = design.measure(contrasts)

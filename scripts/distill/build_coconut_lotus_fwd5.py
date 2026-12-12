@@ -172,8 +172,8 @@ def simulate_batch_trunk_once(
         )
         fin = torch.isfinite(row_logits_k)
         lk = torch.where(fin, row_logits_k.float(), torch.zeros_like(row_logits_k, dtype=torch.float32)) + trans[None, :, None]
-        row_lse_k = safe_row_lse(lk, fin)  # (K_E, R)
-        spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), row_spec, S, presorted=True, all_finite=False)  # (S, K_E)
+        row_lse_k = safe_row_lse(lk, fin)
+        spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), row_spec, S, presorted=True, all_finite=False)
         z_safe = torch.where(torch.isfinite(spec_z), spec_z, torch.zeros_like(spec_z))
         log_p_k = torch.where(fin, lk - z_safe[row_spec].transpose(0, 1)[:, :, None], -torch.inf)
 
@@ -185,7 +185,7 @@ def simulate_batch_trunk_once(
             shift[None, :],
             loss[None, :],
             k_col[None, :],
-        )  # (R, ITEMS) float64
+        )
 
         counts = torch.bincount(row_spec, minlength=S)
         real_counts = counts[:n_inst]
@@ -201,7 +201,7 @@ def simulate_batch_trunk_once(
             -1e9,
         )
         k_eff = min(top_k, max_r * ITEMS)
-        top_lp, top_pos = torch.topk(lp_grid, k=k_eff, dim=-1)  # (K_E, n_inst, k_eff)
+        top_lp, top_pos = torch.topk(lp_grid, k=k_eff, dim=-1)
         mz_grid = mz_ri[r_idx, :].reshape(n_inst, max_r * ITEMS)
         top_mz = torch.gather(mz_grid[None, :, :].expand(K_E, -1, -1), dim=-1, index=top_pos).float()
         top_prob = torch.exp(top_lp.clamp(max=0.0))
@@ -215,7 +215,6 @@ def simulate_batch_trunk_once(
             top_mz = torch.nn.functional.pad(top_mz, (0, pad_k), value=0.0)
             top_prob = torch.nn.functional.pad(top_prob, (0, pad_k), value=0.0)
 
-    # Return (n_inst, K_E, top_k)
     return top_mz.transpose(0, 1).contiguous(), top_prob.transpose(0, 1).to(torch.float16).contiguous()
 
 
@@ -225,7 +224,6 @@ def run_prep(work_dir: Path, *, workers: int = 6, max_mols: int | None = None) -
     work_dir.mkdir(parents=True, exist_ok=True)
     n_workers = max(1, min(int(workers), grant()))
 
-    # 1. Strict V4 + SpecGen zero-exposure union (NEVER touches sealed H2 or pc_sids)
     blocked_v4, _, _, _, v4_receipt = _build_strict_v4_blocked(DATA_ROOT)
     pack = WriterPack(DATA_ROOT / DEFAULT_WPACK)
     sg_forb_dict = collect_specgen_forbidden_keys(DATA_ROOT, pack, DATA_ROOT / DEFAULT_ANALOG_STORE)
@@ -249,7 +247,6 @@ def run_prep(work_dir: Path, *, workers: int = 6, max_mols: int | None = None) -
         clean = clean.head(int(max_mols))
     n_clean = clean.height
 
-    # Double-assert zero overlap against BOTH sets!
     clean_keys = set(clean["ik14"].to_list())
     v4_overlap = len(clean_keys & blocked_v4)
     sg_overlap = len(clean_keys & sg_forb)
@@ -260,7 +257,6 @@ def run_prep(work_dir: Path, *, workers: int = 6, max_mols: int | None = None) -
         flush=True,
     )
 
-    # 2. Resolve mol_cache rows and pack temporary PackedStore (status == 0 only)
     t_mc = time.monotonic()
     mc = mol_cache()
     rows = mc.rows(clean["smiles"], workers=n_workers, chunk=512)
@@ -273,7 +269,6 @@ def run_prep(work_dir: Path, *, workers: int = 6, max_mols: int | None = None) -
     pack_store([(store_src, int(r)) for r in ok_rows.tolist()], packed_dir, threads=n_workers)
     packed = PackedStore(packed_dir)
 
-    # Keep strictly status == 0 molecules and record atom/fragment counts for size-sorted GPU batching
     st_arr = np.asarray(packed.status)
     valid_packed_idx = np.flatnonzero(st_arr == 0).astype(np.int32)
     n_atoms_arr = (np.asarray(packed.atom_off[valid_packed_idx + 1]) - np.asarray(packed.atom_off[valid_packed_idx])).astype(np.int32)
@@ -286,7 +281,6 @@ def run_prep(work_dir: Path, *, workers: int = 6, max_mols: int | None = None) -
         pl.Series("n_frags", n_frags_arr),
     )
 
-    # Compute contiguous formula CSR offsets (since valid_df is sorted by (formula, ik14)!)
     formulas_list = valid_df["formula"].to_list()
     f_grp_id = np.empty(len(formulas_list), dtype=np.int32)
     f_off_list = [0]
@@ -348,7 +342,6 @@ def run_gpu(
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
-    # Load frozen Forward-v5-10xData-ZeroCE
     cfg_json = json.loads((fwd5_dir / "config.json").read_text())
     adducts = list(cfg_json["adducts"])
     ckpt_p = fwd5_dir / "ema_fixed.pt"
@@ -362,14 +355,12 @@ def run_gpu(
         p.requires_grad_(False)
     n_params = sum(p.numel() for p in model.parameters())
 
-    # Allocate disk-backed memmap outputs directly in out_dir (zero giant RAM spike!)
     out_dir.mkdir(parents=True, exist_ok=True)
     mz_path = out_dir / "top_mz.npy"
     pr_path = out_dir / "top_prob.npy"
     out_mz = np.lib.format.open_memmap(mz_path, mode="w+", dtype=np.float32, shape=(N, 6, top_k))
     out_pr = np.lib.format.open_memmap(pr_path, mode="w+", dtype=np.float16, shape=(N, 6, top_k))
 
-    # Sort molecules by fragment count for maximally dense, zero-overflow RaggedShape packing!
     packed_rows = meta["packed_row"].to_numpy().astype(np.int64)
     n_frags = meta["n_frags"].to_numpy().astype(np.int64)
     mono_arr = meta["mono"].to_numpy().astype(np.float64)
@@ -378,27 +369,23 @@ def run_gpu(
     done_mols = 0
     t_gpu0 = time.monotonic()
 
-    # Process in size-homogeneous chunks of `chunk_mols` so RaggedShape.fit(quantile=1.0) is tight & never overflows!
     for c0 in range(0, N, chunk_mols):
         c1 = min(c0 + chunk_mols, N)
-        ord_chunk = order[c0:c1]  # indices in 0..N (mol_idx)
+        ord_chunk = order[c0:c1]
         m_chunk = len(ord_chunk)
         p_rows_chunk = packed_rows[ord_chunk]
         mono_chunk = mono_arr[ord_chunk]
 
         sp_chunk = _make_dual_spectra(adducts, mono_chunk)
-        # Interleave [M+H]+ and [M-H]- per molecule so trunk runs STRICTLY ONCE per unique molecule!
         n_a = len(ADDUCTS_DUAL)
         i_mol = np.repeat(p_rows_chunk, n_a)
         i_spec = np.empty(m_chunk * n_a, dtype=np.int64)
-        # Map each instance back to (mol_idx_in_output, adduct_idx)
         inst_mol_out = np.repeat(ord_chunk, n_a)
         inst_add_idx = np.tile(np.arange(n_a, dtype=np.int64), m_chunk)
         for ai in range(n_a):
             i_spec[ai::n_a] = ai * m_chunk + np.arange(m_chunk, dtype=np.int64)
 
         costs = Costs.of(packed, sp_chunk, i_mol, i_spec)
-        # Fit tight quantile=1.0 RaggedShape so zero batches overflow even on the largest NPs in this size chunk
         shape = RaggedShape.fit(
             costs,
             pair_budget=int(batch_mols) * 4096,
@@ -409,7 +396,6 @@ def run_gpu(
         ends = pack_instances(costs, shape)
         collator = RaggedCollator(packed, sp_chunk, shape)
 
-        # Background CPU collation producer feeding GPU consumer cleanly
         batch_slices: list[tuple[int, int]] = []
         s_idx = 0
         for e_idx in ends.tolist():
@@ -450,10 +436,9 @@ def run_gpu(
             top_mz_t, top_pr_t = simulate_batch_trunk_once(
                 model, raw_dev, shape, n_inst, top_k=top_k, amp_dtype=torch.bfloat16
             )
-            mz_np = top_mz_t.cpu().numpy()  # (n_inst, 3, top_k) float32
-            pr_np = top_pr_t.cpu().numpy()  # (n_inst, 3, top_k) float16
+            mz_np = top_mz_t.cpu().numpy()
+            pr_np = top_pr_t.cpu().numpy()
 
-            # Scatter back into deterministic (mol_idx, 6, top_k) memmap
             mo = inst_mol_out[a:b]
             ad = inst_add_idx[a:b]
             pos_mask = ad == 0
@@ -483,19 +468,16 @@ def run_gpu(
     gpu_s = time.monotonic() - t_gpu0
     peak_vram = round(float(torch.cuda.max_memory_allocated(device)) / (1024**3), 3) if device.type == "cuda" else 0.0
 
-    # Flush memmaps cleanly to disk
     out_mz.flush()
     out_pr.flush()
     del out_mz, out_pr
 
-    # Write final meta.parquet (drop internal `packed_row` temp column) + formula_off.npy
     final_meta = meta.drop(["packed_row", "n_frags"])
     meta_path = out_dir / "meta.parquet"
     foff_path = out_dir / "formula_off.npy"
     final_meta.write_parquet(meta_path)
     np.save(foff_path, formula_off)
 
-    # Run Stage 1 Sanity Gate BEFORE writing final manifest!
     t_sg = time.monotonic()
     sanity = run_sanity_gate(out_dir, DATA_ROOT, n_sample=500, seed=20261203)
     print(f"[stage1-sanity] passed={sanity['passed']} in {time.monotonic() - t_sg:.1f}s", flush=True)
@@ -503,7 +485,6 @@ def run_gpu(
     if not sanity["passed"]:
         raise RuntimeError(f"Stage 1 Sanity Gate FAILED: {sanity}")
 
-    # Compute SHA-256 digests and write manifest.json
     disk_bytes = sum(p.stat().st_size for p in (mz_path, pr_path, meta_path, foff_path))
     manifest = {
         "version": "distill_coconut_lotus_fwd5_v4clean_v1",

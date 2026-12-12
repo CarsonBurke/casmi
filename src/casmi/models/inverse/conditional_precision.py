@@ -59,7 +59,6 @@ def layout(groups: Tensor) -> Layout:
 
 
 class Powers(NamedTuple):
-    # Each row has one power for each non-empty group slot, one shared formula power.
     within: Tensor
     formula: Tensor
 
@@ -86,8 +85,6 @@ def posterior(groups: Layout, prior: Tensor, evidence: Tensor, powers: Powers) -
     nominal = base + evidence
     local = base + groups.gather(within) * evidence
     start, full, changed = groups.partitions(torch.stack((base, nominal, local))).unbind(0)
-    # Center numerical changes at the nominal power. Both terms vanish
-    # exactly at one, including when the input is far from the origin.
     revised = full + (formula - 1) * (full - start)
     selected = (groups.count > 0) | ~groups.valid.any(1, keepdim=True)
     z = torch.stack((full, revised)).masked_fill(~selected, -torch.inf).logsumexp(-1, keepdim=True)
@@ -115,8 +112,6 @@ def contrasts(groups: Layout, signals: Tensor) -> tuple[Tensor, Tensor]:
 
     def features(moment):
         a, b, ab = moment.unbind(0)
-        # One nat of noise in the correlation denominator makes this
-        # smooth at zero variance, including singleton formulas.
         agreement = ab * ((1 + a) * (1 + b)).rsqrt()
         return torch.stack((a.log1p(), b.log1p(), agreement), dim=-1)
 
@@ -141,8 +136,6 @@ class Reader(scan_marks.Reader):
             nn.init.zeros_(self.across.weight)
 
     def acquisition(self, peaks: Tensor, context: Tensor) -> Tensor:
-        # Exposure features intentionally omit both local scan ordinal
-        # and carrier code, the only field that can change across routes.
         mask = (peaks[..., 2:3] > 0).float()
         features = torch.cat((ion_hazard.exposure_features(peaks), context.float()), dim=-1)
         return (features * mask).sum(1) / mask.sum(1).clamp_min(1)
@@ -160,7 +153,6 @@ class Reader(scan_marks.Reader):
             nominal = ion_hazard.conditional(mass, area, weights, scans)
             change = torch.zeros_like(nominal)
         features = self.acquisition(peaks, context)
-        # Keep the small calibration heads at FP32 precision.
         with torch.autocast(peaks.device.type, enabled=False):
             raw = self.owner(features)
         left, right = raw.expand(-1, 2).unbind(-1)
@@ -171,8 +163,6 @@ class Reader(scan_marks.Reader):
     def powers(self, groups: Layout, raw: Tensor) -> Powers:
         if raw.shape != (4, *groups.valid.shape):
             raise ValueError("expected four restored evidence channels")
-        # Repeated virtual observations are identical. Select a single
-        # occurrence per owner, including for sparse physical orderings.
         first = groups.valid.to(torch.int32).argmax(-1, keepdim=True)
         left, right = raw[2:].gather(-1, first.expand(2, -1, -1)).unbind(0)
         if self.arm == "stability":

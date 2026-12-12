@@ -34,7 +34,7 @@ def candidates(rng, n_queries: int, n_cands: int = 30) -> pl.DataFrame:
     })
 
 
-MU = 2.5  # the truth's evidence shift; the Bayes posterior logit is MU * evidence + prior
+MU = 2.5
 
 
 def draw(rng, cands: pl.DataFrame, prior: np.ndarray):
@@ -52,7 +52,6 @@ def draw(rng, cands: pl.DataFrame, prior: np.ndarray):
     return evidence, codes, starts, truth
 
 
-# Log prior per pattern (code = origin * 2 + library), additive in the factors: the model is well specified.
 SOURCE = PATTERNS.design() @ np.array([-1.4, 0.4, -0.8, 0.6])
 
 
@@ -82,13 +81,11 @@ def test_calibration_recovers_temperature_and_source_mass():
     rng = np.random.default_rng(0)
     cands = candidates(rng, 1500)
     evidence, codes, starts, truth = draw(rng, cands, SOURCE)
-    # The ranker scores at twice the evidence's scale and omits the prior: calibration must undo both.
     cal = fit_calibration(2.0 * evidence, codes, starts, truth, np.ones(len(truth)), PATTERNS)
     assert cal.scale == pytest.approx(MU / 2, rel=0.08)
     assert cal.bias == pytest.approx([-1.4, 0.4, -0.8, 0.6], abs=0.2)
     empirical = np.bincount(codes[truth], minlength=PATTERNS.count) / len(truth)
-    assert cal.source_null < 0.02  # every truth is listed: the null learns to vanish
-    # At the likelihood optimum the source mass matches the truths' pattern frequency per factor level.
+    assert cal.source_null < 0.02
     lv = PATTERNS.levels(np.arange(PATTERNS.count))
     for j, k in enumerate(PATTERNS.sizes):
         for level in range(k):
@@ -112,11 +109,10 @@ def test_no_shift_estimates_no_tilt_and_label_shift_is_recovered():
 
     same, _, _ = estimate(SOURCE)
     assert np.abs(same.theta).max() < 0.15
-    shifted_prior = SOURCE + PATTERNS.design() @ np.array([0.0, 1.2, 0.5, -1.0])  # edit/none up, library down
+    shifted_prior = SOURCE + PATTERNS.design() @ np.array([0.0, 1.2, 0.5, -1.0])
     shifted, true, (ev, c, st, tr, logits) = estimate(shifted_prior)
     assert shifted.theta == pytest.approx([0.0, 1.2, 0.5, -1.0], abs=0.25)
     assert 0.5 * np.abs(shifted.target_mass - true).sum() < 0.05
-    # Adapting ranks the truth better than the calibrated source posterior on the shifted lists.
     adapted = logits + (PATTERNS.design() @ shifted.theta)[c]
     seg = np.repeat(np.arange(len(st) - 1), np.diff(st))
 
@@ -124,7 +120,6 @@ def test_no_shift_estimates_no_tilt_and_label_shift_is_recovered():
         return np.mean(np.bincount(seg, score > np.repeat(score[tr], np.diff(st)), len(tr)))
 
     assert mean_rank(adapted) < mean_rank(logits)
-    # The prior shrinks the estimate toward no shift.
     strong = fit_shift(*(lambda p, p0: (pattern_mass(p, c, st, PATTERNS.count), p0))(*cal.posterior(ev, c, st)[:2]),
                        cal, ridge=1e4)
     assert np.abs(strong.theta).max() < 0.05
@@ -145,7 +140,6 @@ def test_artifact_round_trip_adapts_any_row_order_within_pattern_order(tmp_path)
     a, shift_a = model.adapt(tgt, scores)
     b, _ = model.adapt(tgt[perm], scores[perm])
     assert np.allclose(a[perm], b)
-    # Within a query and pattern, the adapted order is the score order.
     df = tgt.with_columns(code=pl.Series(PATTERNS.codes(tgt)), s=pl.Series(scores), a=pl.Series(a))
     assert df.group_by("qid", "code").agg(ok=(pl.col("s").rank() == pl.col("a").rank()).all())["ok"].all()
     assert set(model.describe(shift_a)["target"]) == {"origin", "library", "absent"}
@@ -182,7 +176,7 @@ def test_failed_or_extreme_fit_serves_the_scores_unchanged(tmp_path):
     evidence, codes, starts, truth = draw(rng, src, SOURCE)
     cal = fit_calibration(evidence, codes, starts, truth, np.ones(len(truth)), PATTERNS)
     made = manifest(cal, 0.0, {}, top=30)
-    made["max_tilt"] = 1e-9  # any fitted tilt counts as extreme
+    made["max_tilt"] = 1e-9
     model = PriorShift(made)
     assert model.top == 30
     tgt = candidates(rng, 40)
@@ -204,7 +198,7 @@ def test_cross_fit_scores_each_fold_by_a_calibration_fitted_without_it():
     rng = np.random.default_rng(5)
     src = candidates(rng, 600, n_cands=12)
     evidence, codes, starts, truth = draw(rng, src, SOURCE)
-    truth[:50] = -1  # some truths not listed
+    truth[:50] = -1
     weights = rng.uniform(0.5, 2.0, len(truth))
     folds = np.arange(len(truth)) % 3
     cals, logits, mass, null = cross_fit(evidence, codes, starts, truth, weights, folds, PATTERNS)
@@ -256,7 +250,6 @@ def test_target_mass_stays_finite_for_a_runaway_tilt():
     from casmi.prior_shift import Calibration
 
     cal = Calibration(PATTERNS, 1.0, np.zeros(PATTERNS.dims), 0.0, np.full(PATTERNS.count, 0.9 / PATTERNS.count), 0.1)
-    # Every query's mass sits on one pattern the source rarely lists: unregularised, its tilt runs off.
     mass = np.zeros((50, PATTERNS.count))
     mass[:, -1] = 1.0
     shift = fit_shift(mass, np.zeros(50), cal, ridge=0.0)

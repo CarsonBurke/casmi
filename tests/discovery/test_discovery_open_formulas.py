@@ -50,7 +50,6 @@ def test_every_writer_coordinate_is_addressable_and_empty_composition_is_exclude
     assert not list(index.interval(np.nextafter(exact, np.inf), 1e6))
     assert not list(FormulaIndex({}).interval(0, 1e6))
     assert not list(FormulaIndex({"C": 1}).interval(0, 11))
-    # Adding two int16 halves must allow the largest legal total count.
     large = FormulaIndex({"H": 32767}, lower={"H": 32766})
     assert large.max_count == 32767
     with pytest.raises(AttributeError):

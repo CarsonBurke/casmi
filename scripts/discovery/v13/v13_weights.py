@@ -79,7 +79,6 @@ class Heads:
     def grade(self, logp, odds):
         """Compare only against opposite-source rivals. Preserve archived ik14 tie order."""
         require(odds.ndim == 2 and len(odds) == len(logp) and np.isfinite(odds).all(), "invalid log odds")
-        # Arm2 clamps source probabilities before computing its final log score.
         odds = np.clip(odds, -np.log(999999), np.log(999999))
         valid = self.target.any(axis=(1, 2))
         i, h, r = np.nonzero(self.target)
@@ -122,7 +121,6 @@ def verify_replay(panel, saved, row, arr, logits, logp, tau, gamma):
     h = arr["hyp"].astype(int)
     r = arr["rank_ch"].astype(int) - 1
     raw = arr["gap_ch"] * tau[h] - np.log(r + 1) * gamma[h]
-    # Each present source's leader has a zero gap in the literal archive.
     require(np.all(raw[r == 0] == 0), "missing leader scores")
     prior = np.clip(expit(logits[row]), 1e-6, 1 - 1e-6)
     reconstructed = raw + logp[row, h, 0] + np.where(h, np.log(prior), np.log1p(-prior))
@@ -201,7 +199,7 @@ def run():
     require(np.array_equal(rr[:, -1], p["v13_raw_window"].to_numpy()), "changed archived grades")
     share = shapley(rr, len(TERMS))
     top_share = shapley(first.astype(float), len(TERMS))
-    both = 6  # bits for the two release terms
+    both = 6
     no_rel = (len(players) - 1) ^ both
     no_level = (len(players) - 1) ^ (1 << (len(TERMS) - 1))
     selected = {"deployed": -1, "equal": 0, "no_release": no_rel, "no_release_or_level": no_level ^ both}
@@ -209,8 +207,6 @@ def run():
     outcomes = {k: rr[:, v] for k, v in selected.items()}
     winners = {k: first[:, v] for k, v in selected.items()}
 
-    # Read the physical incumbent slot layout without changing leader identities,
-    # F0, the absent score, or any conditional ranking.
     original = np.full((n, 2), -np.inf)
     np.maximum.at(original, (row, h.astype(int)), mod["release"].to_numpy())
     layout = features.copy()
@@ -221,7 +217,6 @@ def run():
         "held": p["initial_odds"].to_numpy() + p["shift_held"].to_numpy(),
         "pooled": p["initial_odds"].to_numpy() + p["shift_pooled"].to_numpy(),
     }
-    # Trace only the direct path through the fixed hypothesis leader level.
     initial = level.sum(1)
     require(
         np.allclose(np.clip(initial[mixed] / 3, -3, 3), features[mixed, -1], atol=1e-9), "wrong leader score"

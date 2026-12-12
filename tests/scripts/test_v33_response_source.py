@@ -44,7 +44,7 @@ def test_embargo_follows_components_and_keeps_diagnosis_distinct_from_unused():
     s.validate([2, 5])
     with pytest.raises(ValueError, match="indices"):
         s.validate([2, 4, 5])
-    m[2, 0] = True  # public owner with any other Enveda acquisition
+    m[2, 0] = True
     assert np.flatnonzero(split.assign(p, m).fit).tolist() == [5]
 
 

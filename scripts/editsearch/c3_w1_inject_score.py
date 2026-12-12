@@ -23,7 +23,6 @@ CEILING = .11
 PRECISION = "native unchunked K128 changed injection bags; no library sidecar or scalar candidate evidence"
 
 
-
 def project_rows(base_store, beam_store, base: pl.DataFrame, extra: pl.DataFrame) -> tuple[pl.DataFrame, np.ndarray]:
     """Reuse a graph only if its physical drawing, formula and every packed byte agree."""
     from scripts.iso_unified.pack_w1 import same_record
@@ -197,7 +196,6 @@ def _count(geometry: Path, meta: dict, out: Path) -> None:
 def _exact_scores(rows: pl.DataFrame, got: pl.DataFrame, bags: pl.DataFrame) -> pl.DataFrame:
     required = rows.select(ID)
     score = got.select(*ID, "score").cast(required.schema)
-    # A scorer must return every physical drawing, even if a bag has no readable spectrum.
     if not score.select(ID).sort(ID).equals(required.sort(ID)):
         raise ValueError("native scores do not cover the exact unchunked candidate slate")
     checked = score.join(bags.select("bag_id", readable=pl.col("spectra").list.len() > 0),

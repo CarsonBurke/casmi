@@ -128,7 +128,6 @@ def fixture(*, wide=False):
         for i, (key, n) in enumerate(counts.items())
         for j in range(n)
     ]
-    # Exact duplicate, valid scan without fragment peaks, singleton, no measured peaks.
     raw += [
         raw[0],
         acquisition("precursor", 2, size=1),
@@ -205,7 +204,6 @@ def compare(old, new):
 
 
 def issue(root, identity, work, obs, roster, reason=None):
-    # The child sees only the two current tables, the package and external caches.
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         wd = Path(tmp)
         obs.write_parquet(wd / "obs.parquet")

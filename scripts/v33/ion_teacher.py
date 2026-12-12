@@ -125,7 +125,6 @@ def frequency_table(hits, y, weight):
 
 
 def margins(prob):
-    # This is a decision convention for shared ions, not a fitted owner classifier.
     return np.log(prob[:, 0] + prob[:, 2] * 0.5) - np.log(prob[:, 1] + prob[:, 2] * 0.5)
 
 

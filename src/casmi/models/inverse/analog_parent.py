@@ -53,7 +53,6 @@ def spans(plans, tile):
     """Group queries sharing parent rows across all requested panels for one Structure call."""
     active = []
     for p in plans:
-        # A displacement can recur for one parent across many owners. Mark its interval once.
         use = np.zeros(len(p.sid) + 1, np.int32)
         np.add.at(use, p.first, 1)
         np.add.at(use, p.first + p.width, -1)
@@ -181,8 +180,6 @@ def agreements(rows, products):
     votes = _votes(path, req, rows["eq"], rows["score"], rows["skeleton"], legal)
     alive = has | (votes >= 2)
 
-    # Keep only qualified path occurrences. Pair sibling frequencies include
-    # currently listed drawings, since the catalogue veto comes after support.
     request = req[np.repeat(alive, count)]
     path = np.r_[0, count[alive].cumsum()]
     votes = votes[alive]
@@ -206,8 +203,6 @@ def agreements(rows, products):
         raise ValueError("unsupported private position")
 
     owner, graph = np.divmod(key[alive], 1 << 32)
-    # The original narrow beam resolves ties by first physical occurrence,
-    # with digest order for the wider additions.
     old = has[alive]
     tie = np.where(old, products["first"][graph], products["digest"][graph])
     order = np.lexsort((tie, ~old, owner))

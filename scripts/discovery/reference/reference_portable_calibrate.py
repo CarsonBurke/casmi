@@ -132,8 +132,6 @@ def run(profile):
     r = live.scores(t, weight)
     reference = calibration(r.total, t.peaks, data.cut)
     print("null", reference.off, len(t.key), int(t.pairs.sum()), usage.process(), flush=True)
-    # Remove the entire acquisition source from all hypotheses for the positive
-    # probe. Reverse measurement orientation was present in FIT, so diagnostic only.
     elsewhere = data.eligible & (index.names[index.source] != "enveda-180")
     q = live.measure(index, data.probe, elsewhere)
     true = np.zeros(len(q.ids), bool)

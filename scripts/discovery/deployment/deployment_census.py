@@ -56,8 +56,6 @@ def custody():
 
 
 def unambiguous(keys, components):
-    # A public recording cannot teach two different answers even if one
-    # of those drawings was disqualified for another reason.
     return ~cap.graph.touches(components, keys != keys[components])
 
 

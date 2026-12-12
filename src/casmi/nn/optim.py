@@ -23,8 +23,7 @@ import torch
 
 from casmi.cuda_graph import compiled
 
-NEWTON_SCHULZ = ((3.4445, -4.7750, 2.0315),) * 5  # torch.optim.Muon / Keller Jordan's coefficients
-# Computed for 5 iterations, safety factor 2e-2, cushion 2 (modded-nanogpt).
+NEWTON_SCHULZ = ((3.4445, -4.7750, 2.0315),) * 5
 POLAR_EXPRESS = (
     (8.156554524902461, -22.48329292557795, 15.878769915207462),
     (4.042929935166739, -2.808917465908714, 0.5000178451051316),
@@ -60,36 +59,22 @@ def polar_express(g: torch.Tensor) -> torch.Tensor:
 def _muon_update(p, buf, grad, lr, momentum: float, scale: float, weight_decay: float) -> None:
     """Muon step for a stack of same-shape weights (k, out, in)."""
     buf.lerp_(grad, 1 - momentum)
-    g = grad.lerp(buf, momentum)  # Nesterov
+    g = grad.lerp(buf, momentum)
     p.sub_(lr * scale * newton_schulz(g).to(p.dtype) + lr * weight_decay * p)
 
 
 def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, scale: float, weight_decay: float) -> None:
     """NorMuon step for a stack of same-shape weights (k, out, in)."""
     buf.lerp_(grad, 1 - momentum)
-    g = grad.lerp(buf, momentum)  # Nesterov
+    g = grad.lerp(buf, momentum)
     v = polar_express(g).float()
-    # Neuron-wise normalisation (rows = output neurons), rescaled to keep each update's Frobenius norm.
     second.lerp_(v.square().mean(dim=-1, keepdim=True), 1 - beta2)
     scaled = v * second.clamp_min(1e-10).rsqrt()
     v = scaled * (v.norm(dim=(-2, -1), keepdim=True) / scaled.norm(dim=(-2, -1), keepdim=True).clamp_min(1e-10))
-    mask = (v * p) >= 0  # cautious: decay only where the update also shrinks the weight
+    mask = (v * p) >= 0
     p.sub_(lr * scale * v.to(p.dtype) + lr * weight_decay * p * mask)
 
 
-# A graph per stack shape (stack size, out, in), its kernels tuned to it. Not one dynamic-shape graph for all:
-# Inductor tunes a dynamic graph's kernels (e.g. split or serial reductions) for the sizes it first compiles at, and
-# its on-disk cache hands that choice to every later process. After a toy model's compile, the trainer's NorMuon
-# step on its 38 hidden matrices ran in 6.5 ms against 1.8 ms compiled fresh (jobs 20233, 20234).
-# The float hyperparameters are constants of a graph too: only the lr (a device tensor) may change between steps.
-# Up to 64 graphs each, over Dynamo's default limit (a model here has 8-16 stack shapes).
-# Compiled on first use, not at import: serving imports this module through the training code it shares, and the
-# Kaggle image's torch (2.10) takes no per-region budget (`casmi.cuda_graph.compiled` falls back there).
-# `tuned`: the same graphs with every matmul benchmarked against Inductor's Triton GEMM templates and the fastest
-# kept. At the writer's stack shapes cuBLAS picks small-tile kernels that reach 0.4-56 TFLOP/s on these batched
-# (k, m, m) / (k, m, n) products; a Triton template reached 183 on bmm(16x512x2048, 16x2048x512) (job 21367).
-# Not bitwise: another kernel sums in another order (bf16 products, fp32 accumulation either way). The choice is
-# measured once per shape and kept in Inductor's on-disk autotune cache, so a later process (or snapshot) reuses it.
 @functools.cache
 def _compiled(update, tuned: bool = False):
     return compiled(update, variants=64, fullgraph=True, mode="max-autotune-no-cudagraphs" if tuned else "default")
@@ -141,7 +126,6 @@ class Muon(torch.optim.Optimizer):
                     raise ValueError(f"{group['blocks']} row blocks do not split a {tuple(p.shape)} weight")
             group["lr"] = torch.tensor(float(group["lr"]), device=group["params"][0].device)
         self._stacks: dict[tuple[int, torch.Size], tuple[int, ...]] = {}
-        # Per group, per shape: (weights, weight stack, gradient stack), when `stacked`.
         self._standing: list[dict[torch.Size, tuple[list[torch.nn.Parameter], torch.Tensor, torch.Tensor]]] = []
         if stacked:
             with torch.no_grad():
@@ -188,7 +172,6 @@ class Muon(torch.optim.Optimizer):
         """One shape's update, in place on its (k, out, in) weight stack and its state."""
         rows = shape[0] // group["blocks"]
         scale = max(1.0, rows / shape[1]) ** 0.5
-        # (k, out, in) as (k * blocks, rows, in): views, so the steps update the stacks in place.
         w, buf, g = (t.view(-1, rows, shape[1]) for t in (weights, state["momentum_buffer"], grads))
         if group["normuon"]:
             self._normuon_step(w, buf, state["second"].view(-1, rows, 1), g, group["lr"], group["momentum"],

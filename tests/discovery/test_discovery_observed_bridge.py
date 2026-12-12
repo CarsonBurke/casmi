@@ -17,7 +17,6 @@ def test_same_sid_separate_observations_reused_within_owner():
     assert gather[0, 0, 0] == gather[1, 0, 1]
     assert gather[0, 0, 0] != gather[1, 1, 0]
     assert np.all(merged.ravel()[gather[0, 2]] == 0)
-    # Give every owner/graph pair a distinct observable count.
     length = np.where(merged.ravel() > 0, np.arange(merged.size), 0)
     offset = np.r_[0, np.cumsum(length)].astype(np.int32)
     payload = np.repeat(np.arange(merged.size), length).astype(np.uint8)

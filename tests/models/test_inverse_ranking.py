@@ -15,7 +15,6 @@ def test_acquisitions_average_joint_before_query_macro(monkeypatch):
                                      'metric_key': ['a', 'b', 'c', 'absent']})
     evaluator.candidates = pl.DataFrame({'qid': [1, 1, 2, 3, 4], 'metric_key': ['a', 'wrong', 'b', 'c', 'd']})
     evaluator.owner = np.array([0, 1, 0, 1, 2, 3, 4])
-    # Candidate a wins only after aggregating its two complementary acquisitions.
     bi = torch.tensor([2., 5., 8., 2., 1., 1., 1.])
     cross = torch.tensor([1., 0., 1., 0., 0., 0., 0.])
     monkeypatch.setattr(evaluator, 'scores', lambda *args: (bi, cross))
@@ -51,7 +50,7 @@ def test_physics_encoder_is_scored_without_library_conditioning(monkeypatch):
     evaluator.candidates = pl.DataFrame({'qid': [1, 1, 2, 3, 4], 'metric_key': ['a', 'wrong', 'b', 'c', 'd']})
     evaluator.owner = np.array([0, 1, 2, 3, 4])
     monkeypatch.setattr(evaluator, 'scores', lambda *args: (torch.tensor([1., 2., 1., 1., 1.]), None))
-    physics = SimpleNamespace(model=SimpleNamespace(spec=SimpleNamespace(redirectable=False)))  # no library buffers
+    physics = SimpleNamespace(model=SimpleNamespace(spec=SimpleNamespace(redirectable=False)))
     result = evaluator(physics, 1., 'cpu')
     np.testing.assert_allclose(evaluator.last_scores, [1., 2., 1., 1., 1.])
     assert result['ranking_macro_mrr25'] == .875

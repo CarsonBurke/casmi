@@ -83,7 +83,6 @@ def _complete(v, i, src, ids, pool):
     for j, r in enumerate(ids):
         start, end = src.peak_off[r : r + 2]
         if end - start >= cap and np.count_nonzero(ad == ad[j]) > 1:
-            # Stable ties at rank 128 cannot certify an unused observation.
             cutoff[j] = np.partition(src.p_w[start:end], -cap)[-cap]
     if not cutoff.any():
         return
@@ -96,7 +95,6 @@ def _complete(v, i, src, ids, pool):
     original = v["p_sw"][i, dst, :k]
     proposed = weights[right[b]]
     agree = np.all((original == 0) | (original == proposed), axis=1)
-    # A changed assignment on any occupied slot invalidates the entire match.
     add = agree[:, None] & (original == 0) & (proposed > 0) & (proposed < cutoff)
     row, slot = np.nonzero(add)
     v["p_sw"][i, dst[row], slot] = proposed[row, slot]
@@ -135,8 +133,6 @@ class Breakdown:
         rows = np.unique(np.concatenate(physical))
         ids = [np.searchsorted(rows, q) for q in physical]
         src = Acquired.of(store, rows, vocab, peaks=config.peaks)
-        # Select at the original intensity precision for native tokens, even
-        # if the full-view float32 weights would break a tie differently.
         sizes = store.peak_off[rows + 1] - store.peak_off[rows]
         widest = int(sizes.max())
         pool = Acquired.of(store, rows, vocab, peaks=widest) if widest > config.peaks else src

@@ -99,7 +99,6 @@ def extract(obs, g, off, scans, block=2048):
         slots = np.repeat(off[ids] - bounds[:-1], lengths) + np.arange(bounds[-1])
         a, b = obs[slots], g[ids]
         names, x, tally = pc.features(a, b, bounds)
-        # A small invariant check on every block including its first/last rows.
         take = min(4, len(ids))
         n, y, _ = pc.features(a[: bounds[take], ::-1], b[:take, ::-1], bounds[: take + 1])
         require(n == names and np.array_equal(y, -x[:take]), "graph permutation or cross-scan mixing")

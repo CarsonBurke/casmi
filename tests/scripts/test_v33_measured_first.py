@@ -62,12 +62,10 @@ def test_full_and_partial_budget_in_same_pack_matches_explicit_limits(toy_world)
     assert [o["n_obs"] for o in pack.obs_infos] == [n + 1, n]
     with torch.no_grad():
         result = model(bags, ms, sp, prepacked_all=pack, return_debug=True)
-        # Explicit single-slate allocations must agree with joint budget selection.
         for i, absences in enumerate((0, 1)):
             model.joint_cfg = replace(
                 cfg, measured_first=False, max_obs_peaks=n + 1 - absences, max_absent_peaks=absences
             )
-            # The tiny fixture's static reader cap can be smaller than the combined limit.
             model.pairformer.cfg = replace(model.pairformer.cfg, max_obs_peaks=n + 1)
             ref = model([bags[i]], ms, sp, return_debug=True)
             assert int(result["peak_is_absent"][i].sum()) == absences

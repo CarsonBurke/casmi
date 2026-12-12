@@ -95,12 +95,11 @@ class FragmentEnergyPathways(nn.Module):
                              persistent=False)
 
     def forward(self, frag: torch.Tensor, b: dict[str, torch.Tensor], spec: SpectrumTerms) -> torch.Tensor:
-        # These axes already follow the same physical energy quadrature as the native emissions.
         axes = torch.stack((spec.u1, spec.u2), -1).asinh()
         films = self.energy(axes) + self.adduct(self.adduct_class[b["u_adduct"].long()])[:, None, :]
         inst = b["inst_spec"].long()
         row_spec = b["row_spec"].long()
-        row = b["pair_row"].long()  # native expand sorts these pairs by formula row
+        row = b["pair_row"].long()
         f = self.fragment(frag)
         h = gather(f, b["pair_frag"].long())
         at_instance = gather(films.float().tanh().to(f.dtype), inst)

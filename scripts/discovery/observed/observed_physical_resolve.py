@@ -82,8 +82,6 @@ def resolve(m, raw, take, layers):
     valid = take >= 0
     oldrow = take // k
     require(np.array_equal(virtual_owner[oldrow[valid]], np.nonzero(valid)[0]), "owner changed")
-    # The first occurrence of each measured carrier defines its lexicographic
-    # order. Repeated peaks with that carrier share its assignment.
     _, first, count = channel._axis(raw.values)
     choice = channels[oldrow[:, :, None], first[:, None, : int(count.max())]]
     owner, position, index, _ = channel._pack(raw.index, choice)

@@ -21,7 +21,6 @@ pytestmark = pytest.mark.gpu
 
 def case(d=256, dp=128, dtype=torch.float32, slots=79):
     torch.manual_seed(524)
-    # Extra empty source rows; mol/formula zero and dummy cut receive 1/3 slots.
     specs = [(slots, 3*d), (2*d, 7*d), (2*d,), (37, 2*d), (29, 2*d),
              (9, 2*d), (4, 2*d), (d, 2*d), (d,), (d,), (d,), (dp, d), (dp,)]
     args = []
@@ -84,7 +83,6 @@ def test_values_every_gradient_and_determinism(d, dp, dtype):
     tolerance = 5e-5 if dtype == torch.float32 else .015
     errors = [assert_error(a, e, tolerance) for a, e in zip((out, *actual_g), (ref, *reference_g), strict=True)]
     assert actual_g[1][:, 3*d:].count_nonzero() == 0
-    # No source slot points at these empty rows.
     assert actual_g[3][24:36].count_nonzero() == 0
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16):
         again = custom(*args, *idx)
@@ -97,7 +95,6 @@ def test_values_every_gradient_and_determinism(d, dp, dtype):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_fp64_oracle(dtype):
     args, idx = case(dtype=dtype, slots=79)
-    # CPU FP64 is independent of the GPU GEMM/reduction implementation.
     exact_args = [a.detach().cpu().double().requires_grad_() for a in args]
     exact_idx = [a.cpu() for a in idx]
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16):

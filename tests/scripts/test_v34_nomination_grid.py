@@ -8,7 +8,6 @@ from scripts.v34 import nomination_grid as grid
 
 
 def fixture(graph_first=True):
-    # Alternating full archive roles, non-monotone scanner and molecule IDs.
     frame = pl.DataFrame({"cell": [9, 1, 9]})
     ids = np.array([100, 105, 8, 7, 110, 106])
     rows = np.array([102, 100, 40, 39, 101, 3])

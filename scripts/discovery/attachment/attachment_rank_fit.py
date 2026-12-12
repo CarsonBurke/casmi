@@ -34,9 +34,6 @@ def train(x, counts, owner, target):
     scale = np.maximum(rms, 0.025)
     x /= scale
 
-    # At zero logits centered columns give the exact listwise Hessian
-    # from a single weighted Gram matrix. Whiten the optimizer coordinates,
-    # keeping the original penalty and empirical odds unchanged.
     eye = np.eye(x.shape[1])
     gram = x.T @ (x * (weights / counts)[groups, None]) + eye
     change = solve_triangular(np.linalg.cholesky(gram).T, eye)

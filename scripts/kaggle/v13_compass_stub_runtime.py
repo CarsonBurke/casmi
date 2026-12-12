@@ -76,8 +76,6 @@ def fixture(root, raw, runtime, capture):
     sample = pl.read_parquet(raw, columns=["molecule_id"]).unique(maintain_order=True).head(3)
     queries = root / "queries.parquet"
     sample.with_row_index("qid").write_parquet(queries)
-    # Deliberately unrelated to the acquisition identities. Two mixed 25-candidate
-    # menus exercise distinct graph buckets and cuts. A third short list must abstain.
     mols = [
         "CCO",
         "c1ccccc1",

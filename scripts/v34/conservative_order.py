@@ -13,7 +13,6 @@ from math import isclose, lcm
 
 from casmi.metric import MAX_RANK
 
-# Common integer units keep exact ties from turning into tiny positive gains.
 _SCALE = lcm(*range(1, MAX_RANK + 1))
 _CREDIT = tuple(_SCALE // rank for rank in range(1, MAX_RANK + 1))
 
@@ -53,8 +52,6 @@ def _weights(row: Posterior, keys: set[str]) -> tuple[dict[str, int], int]:
     values = [float(row.mass[key]) for key in labels] + [float(row.outside)]
     if not all(0 <= p <= 1 for p in values):
         raise ValueError("probabilities must be finite and in [0, 1]")
-    # Binary64 denominators are powers of two. Scale once per member and
-    # correct only rounding drift in the total, including the outside atom.
     ratios = [p.as_integer_ratio() for p in values]
     scale = max(d for _, d in ratios)
     units = [n * (scale // d) for n, d in ratios]

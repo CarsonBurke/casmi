@@ -9,7 +9,6 @@ from scripts.v33.response_tree_features import design
 
 
 def example():
-    # Two nonempty scans separated by an empty train scan.
     x = np.zeros((5, 2, 78), np.float32)
     x[0, 0, [0, 2, 60]] = np.log1p([2, 1, 3])
     x[1, 0, [0, 2]] = np.log1p([2, 2])
@@ -28,9 +27,7 @@ def test_opportunities_use_candidate_support_and_within_scan_relative_intensity(
     data = design(x, q, off, [0])
     assert len(data.names) == len(set(data.names)) == len(data.parity)
     f = dict(zip(data.names, data.values[0], strict=True))
-    # Ion 0 has two paths, one of which is a no-loss path.
     assert f["unique_weight_d01_no_loss"] == pytest.approx(0.5 / 2)
-    # Ion 1 supports both structures through different channels.
     assert f["shared_weight_d01_no_loss"] == pytest.approx(0.25)
     assert f["shared_weight_d01_water"] == pytest.approx(-0.25)
     assert f["wins_weight_any_count"] == pytest.approx(0.5 - 0.25)
@@ -88,7 +85,6 @@ def test_local_split_rejects_overlap(key):
 def test_judge_half_ties_and_cluster_size_weighting():
     from scripts.v33.response_tree_grade import comparison
 
-    # Large group contributes three ties for X, small group two correct directions.
     ref = np.zeros((4, 2))
     trial = np.asarray([[0, -1]] * 3 + [[1, -1]])
     result = comparison(trial, ref, np.array(["A", "A", "A", "B"]), draws=256)

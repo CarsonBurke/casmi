@@ -181,7 +181,6 @@ def test_yield_latent_ce_zeroce_parity_and_grad() -> None:
     cfg = _tiny_cfg(use_yield_latent_ce=True)
     model = TreeCrossFormer(cfg)
     assert model.peak_coord_latent_ce is not None
-    # Give peak_coord_latent_ce nonzero weights to test parity & sensitivity
     with torch.no_grad():
         model.peak_coord_latent_ce.weight.fill_(0.25)
     model.eval()
@@ -205,13 +204,11 @@ def test_yield_latent_ce_zeroce_parity_and_grad() -> None:
     assert o_nan.yield_logits is not None and o_zero.yield_logits is not None
     assert torch.equal(o_nan.yield_logits, o_zero.yield_logits)
 
-    # Verify TTA stock view matches TreeCrossFormer.forward cleanly with use_yield_latent_ce=True
     mcache = encode_treecross_molecules(model, b_nan)
     sc_tta, bi_tta, _ = evaluate_treecross_view(model, mcache, b_nan, TreeCrossViewSpec(name="stock"))
     assert torch.allclose(o_nan.score, sc_tta, atol=1e-5, rtol=1e-5)
     assert torch.allclose(bi_tta, (o_nan.z_spec[:, None, :] * o_nan.z_mol[b_nan["cand_mol"]]).sum(-1), atol=1e-5)
 
-    # Verify peak_coord_latent_ce receives finite nonzero gradient from yield_kl
     model.train()
     out = model(b_nan)
     assert out.yield_logits is not None
@@ -229,7 +226,6 @@ def test_bag_f_ann_exact_equivalence_to_4d_and_3d() -> None:
     B_q, C, P = 2, 6, 12
     F_max = 4
 
-    # 1. Pure same-formula (all fid=0): bag_f_ann must match 3D ann
     fid_pure = torch.zeros((B_q, C), dtype=torch.long)
     bag_f_pure = torch.zeros((B_q, F_max, P, N_ANN), dtype=torch.int16)
     bag_f_pure[:, 0] = batch["ann"]
@@ -239,7 +235,6 @@ def test_bag_f_ann_exact_equivalence_to_4d_and_3d() -> None:
         o_fp = model(b_f_pure)
     assert torch.allclose(o_3d.score, o_fp.score, atol=1e-5, rtol=1e-5)
 
-    # 2. Mixed-formula (fid in {0, 1, 2}): compact bag_f_ann must match full 4D (B_q, C, P, N_ANN)
     fid_mix = torch.tensor([[0, 0, 0, 1, 1, 2], [0, 1, 2, 2, 0, 3]], dtype=torch.long)
     bag_f_mix = torch.zeros((B_q, F_max, P, N_ANN), dtype=torch.int16)
     bag_f_mix[:, 0] = batch["ann"]
@@ -252,7 +247,6 @@ def test_bag_f_ann_exact_equivalence_to_4d_and_3d() -> None:
     ann_4d = bag_f_mix.gather(1, fid_mix[:, :, None, None].expand(B_q, C, P, N_ANN))
     b_compact = dict(batch, cand_formula_id=fid_mix, bag_f_ann=bag_f_mix)
     b_4d = dict(batch, ann=ann_4d, cand_formula_id=fid_mix)
-    # With formula-label-blind _apply_dead_scan_veto, compact bag_f_ann must match 4D ann EVEN with veto enabled!
     assert model.cfg.use_dead_scan_veto is True
     with torch.no_grad():
         o_comp = model(b_compact)
@@ -266,7 +260,6 @@ def test_mixed_formula_loss_and_perm_var_cap_no_tie_dust() -> None:
     torch.manual_seed(2)
     B_q, C, d_e = 4, 6, 16
     score = torch.randn((B_q, C), requires_grad=True)
-    # Tiny permuted score spread (sd_p = 5e-4, where old perm_sd_floor=0.02 died!)
     score_perm = (torch.randn((B_q, C)) * 5e-4).detach().requires_grad_(True)
     poe = torch.zeros((B_q, C), requires_grad=True)
     z_spec = torch.nn.functional.normalize(torch.randn((B_q, d_e)), dim=-1)
@@ -281,9 +274,9 @@ def test_mixed_formula_loss_and_perm_var_cap_no_tie_dust() -> None:
     )
     cand_fid = torch.tensor(
         [
-            [0, 1, 1, 2, 2, 2],  # SO singleton truth (f_size_true=1) vs 2 wrong formulas!
             [0, 1, 1, 2, 2, 2],
-            [0, 0, 0, 1, 2, 2],  # MO mixed formula (f_size_true=3)
+            [0, 1, 1, 2, 2, 2],
+            [0, 0, 0, 1, 2, 2],
             [0, 0, 0, 1, 2, 2],
         ],
         dtype=torch.long,
@@ -315,7 +308,6 @@ def test_mixed_formula_loss_and_perm_var_cap_no_tie_dust() -> None:
         aux_peak_weight=0.0,
     )
     assert torch.isfinite(loss_out.total)
-    # Under deadband perm_var_cap=0.12, tiny sd_p=5e-4 gets ZERO perm_var crushing while perm_cov/perm_pair stay O(1)!
     assert float(loss_out.perm_var) == 0.0
     loss_out.total.backward()
     assert score.grad is not None and torch.isfinite(score.grad).all()
@@ -323,7 +315,6 @@ def test_mixed_formula_loss_and_perm_var_cap_no_tie_dust() -> None:
 
 
 def test_warm_start_from_v2_and_legacy_config_compat() -> None:
-    # Legacy v2 checkpoint dict lacks `use_yield_latent_ce`
     cfg_v2 = _tiny_cfg(use_yield_latent_ce=False)
     m_v2 = TreeCrossFormer(cfg_v2)
     sd_v2 = m_v2.state_dict()
@@ -346,7 +337,6 @@ def test_exchangeable_formula_caps_zero_singleton_shortcut() -> None:
     from casmi.treecross.data import _sample_exchangeable_formula_caps
 
     rng = np.random.default_rng(42)
-    # SO bags (min_per_formula=1): true and wrong formulas must have identical f_size distributions
     for n_wrong in (1, 2, 3):
         true_caps = []
         wrong_caps = []
@@ -361,7 +351,6 @@ def test_exchangeable_formula_caps_zero_singleton_shortcut() -> None:
         assert abs(p1_true - p1_wrong) < 0.025, f"Singleton rate mismatch: true={p1_true:.4f} vs wrong={p1_wrong:.4f}"
         assert abs(float(np.mean(true_caps)) - float(np.mean(wrong_caps))) < 0.25
 
-    # MO bags (min_per_formula=2): every formula >= 2 slots and exchangeable
     mo_t, mo_w = [], []
     for _ in range(4000):
         tc, wc = _sample_exchangeable_formula_caps(rng, total_slots=16, n_wrong=2, min_per_formula=2)
@@ -370,12 +359,10 @@ def test_exchangeable_formula_caps_zero_singleton_shortcut() -> None:
         mo_w.extend(wc)
     assert abs(float(np.mean(mo_t)) - float(np.mean(mo_w))) < 0.25
 
-    # P1-1 shared availability bound: C=4, wrong pool=1 -> shared_max=1 -> strictly (1, [1]), zero leak!
     for _ in range(200):
         tc, wc = _sample_exchangeable_formula_caps(rng, total_slots=4, n_wrong=1, min_per_formula=1, max_per_formula=1)
         assert (tc, wc) == (1, [1])
 
-    # Bounded DP (n_f=4, C=16, max_per_formula=5): exact symmetry across all realized sizes
     t_cnt = np.zeros(6, dtype=np.int64)
     a_cnt = np.zeros(6, dtype=np.int64)
     for _ in range(6000):
@@ -389,7 +376,6 @@ def test_exchangeable_formula_caps_zero_singleton_shortcut() -> None:
         assert a_cnt[s] > 100
         assert abs(t_cnt[s] / a_cnt[s] - 0.25) < 0.025
 
-    # P1-2: infeasible inputs must strictly raise ValueError
     import pytest
 
     with pytest.raises(ValueError):
@@ -412,25 +398,19 @@ def test_emitted_mixed_slates_marginal_invariance_and_zero_perm_collision() -> N
     from casmi.inverse.store import ANN_BYTES
     from casmi.treecross.data import CorpusIndex, TreeCrossBatchDataset
 
-    # Build a tiny synthetic CorpusIndex with deliberately ASYMMETRIC pool sizes (1, 2, 3, 10)
-    # all within 20 ppm (same nominal mass via C/H/N/O swaps)
     n_mo = 4
     n_so = 4
-    n_corpus = n_mo * 2 + n_so  # 12 owners
+    n_corpus = n_mo * 2 + n_so
     grp_owner_off = np.array([0, 2, 4, 6, 8], dtype=np.int64)
     grp_owners = np.arange(8, dtype=np.int64)
-    # Deliberately asymmetric DB decoy counts per MO group: [8, 0, 1, 8]
     grp_decoy_off = np.array([0, 8, 8, 9, 17], dtype=np.int64)
     grp_decoys = np.arange(17, dtype=np.int64)
-    # 4 MO + 4 SO formulas all with near-identical mass (~300 Da, within 0.004 Da)
     base_f = np.zeros((n_mo + n_so, N_ELEMENTS), dtype=np.int16)
-    # Use small variations of C/H/N/O all within 0.005 Da mass window (floor tol is 0.005 Da!)
     for i in range(n_mo + n_so):
-        base_f[i, 0] = 15  # C
-        base_f[i, 1] = 20 + i  # distinct formulas
+        base_f[i, 0] = 15
+        base_f[i, 1] = 20 + i
     grp_formula = base_f[:n_mo].copy()
     so_formula = base_f[n_mo:].copy()
-    # Set xf_mass_sorted artificially identical so all 8 formulas are 20ppm neighbors!
     xf_formula = np.vstack([grp_formula, so_formula])
     xf_is_mo = np.array([True] * n_mo + [False] * n_so, dtype=np.bool_)
     xf_local_id = np.array(list(range(n_mo)) + list(range(n_so)), dtype=np.int32)
@@ -438,7 +418,6 @@ def test_emitted_mixed_slates_marginal_invariance_and_zero_perm_collision() -> N
     xf_mass_sorted = np.full(n_mo + n_so, 300.0, dtype=np.float64)
 
     so_owners = np.arange(8, 12, dtype=np.int64)
-    # Deliberately asymmetric SO decoy counts: [0, 0, 1, 8] -> pool sizes [1, 1, 2, 9]!
     so_decoy_off = np.array([0, 0, 0, 1, 9], dtype=np.int64)
     so_decoys = np.arange(17, 26, dtype=np.int64)
 
@@ -496,7 +475,6 @@ def test_emitted_mixed_slates_marginal_invariance_and_zero_perm_collision() -> N
         def _open_stores(self):
             return stub_sp
 
-    # 1. Verify P1-2: C=5, K=2, xform_f_max=4 -> F_mix = floor(5/2) = 2 (never >2 formulas!)
     ds = _StubDS(
         idx,
         u_groups=4,
@@ -523,14 +501,12 @@ def test_emitted_mixed_slates_marginal_invariance_and_zero_perm_collision() -> N
         th = b["truth_hash"]
         ch = b["cand_hash"]
         is_mo = b["group_is_mo"]
-        # P1-4: check zero collision on every valid perm row!
         pq = b["perm_q_idx"]
         pv = b["perm_valid"]
         for bp in range(len(pq)):
             if pv[bp]:
                 donor_h = int(th[pq[bp]])
                 assert donor_h not in set(ch[bp, cv[bp]].tolist())
-        # Check every group (u=0..3, query k=0)
         for u in range(4):
             bq = u * 2
             v_fids = fid[bq, cv[bq]]
@@ -562,9 +538,6 @@ def test_dead_scan_veto_formula_label_blind_and_permutation_invariant() -> None:
     F_max = 3
     fid = torch.tensor([[0, 0, 1, 1, 2, 2], [0, 1, 1, 2, 2, 0]], dtype=torch.long)
     bag_f_ann = torch.zeros((B_q, F_max, P, N_ANN), dtype=torch.int16)
-    # Scan 0 (peaks 0,3,6,9): matched ONLY by formula 1 (not formula 0!)
-    # Scan 1 (peaks 1,4,7,10): matched ONLY by formula 0
-    # Scan 2 (peaks 2,5,8,11): matched by NONE (truly dead!)
     s0_pk = batch["scan_idx"][0] == 0
     s1_pk = batch["scan_idx"][0] == 1
     bag_f_ann[:, 0, s1_pk, A_MATCHED] = 1
@@ -575,11 +548,9 @@ def test_dead_scan_veto_formula_label_blind_and_permutation_invariant() -> None:
     bag_f_ann[:, 2, s1_pk, 3] = 2
 
     b_a = dict(batch, cand_formula_id=fid, bag_f_ann=bag_f_ann, ann=bag_f_ann[:, 0].clone())
-    # Corrupt batch["ann"] completely (all zeros): must have 0.0 ULP effect on score & ce_hat!
     b_corrupt_ann = dict(b_a, ann=torch.zeros_like(batch["ann"]))
 
-    # Permute formula IDs: 0->2, 1->0, 2->1
-    perm_f = torch.tensor([1, 2, 0], dtype=torch.long)  # new_bag[:, new_id] = old_bag[:, perm_f[new_id]]
+    perm_f = torch.tensor([1, 2, 0], dtype=torch.long)
     inv_perm_f = torch.tensor([2, 0, 1], dtype=torch.long)
     b_perm = dict(
         b_a,
@@ -598,7 +569,6 @@ def test_dead_scan_veto_formula_label_blind_and_permutation_invariant() -> None:
     assert torch.allclose(oa.score, op.score, atol=1e-5, rtol=1e-5)
     assert torch.allclose(oa.ce_hat, op.ce_hat, atol=1e-6, rtol=1e-6)
 
-    # P2-1: TTA stock view must match model.forward on compact mixed slate AND be formula-order invariant!
     mc_a = encode_treecross_molecules(model, b_a)
     mc_p = encode_treecross_molecules(model, b_perm)
     sc_tta_a, _, _ = evaluate_treecross_view(model, mc_a, b_a, TreeCrossViewSpec(name="stock"))
@@ -606,7 +576,6 @@ def test_dead_scan_veto_formula_label_blind_and_permutation_invariant() -> None:
     assert torch.allclose(oa.score, sc_tta_a, atol=1e-5, rtol=1e-5)
     assert torch.allclose(sc_tta_a, sc_tta_p, atol=1e-5, rtol=1e-5)
 
-    # Also verify veto_dead TTA view is formula-order invariant
     sc_v_a, _, _ = evaluate_treecross_view(model, mc_a, b_a, TreeCrossViewSpec(name="veto_dead", veto_dead_scans=True))
     sc_v_p, _, _ = evaluate_treecross_view(model, mc_p, b_perm, TreeCrossViewSpec(name="veto_dead", veto_dead_scans=True))
     assert torch.allclose(sc_v_a, sc_v_p, atol=1e-5, rtol=1e-5)
@@ -631,7 +600,6 @@ def test_cross_view_uses_mixed_annotations_and_latent_ce() -> None:
     b["cand_formula_id"] = fid
     b["bag_f_ann"] = bag_f
 
-    # Attach cross-view keys identical to queries 0..1
     cv_idx = torch.tensor([0, 1], dtype=torch.long)
     b_cv = dict(b)
     b_cv["cv_q_idx"] = cv_idx
@@ -653,11 +621,9 @@ def test_latent_ce_nan_safety_and_yield_intensity_independence() -> None:
 
     from casmi.treecross.data import _scan_energy_features
 
-    # 1. _scan_energy_features sanitizes NaN/Inf cleanly
     e_nan = _scan_energy_features(np.array([100.0, np.nan, 200.0]), np.array([np.nan, 0.5, np.inf]), float("nan"))
     assert np.isfinite(e_nan).all()
 
-    # 2. estimate_latent_ce & zero-init peak_coord_latent_ce never emit NaNs even when s_energy/pmz have NaN
     torch.manual_seed(17)
     cfg = _tiny_cfg(use_yield_latent_ce=True)
     model = TreeCrossFormer(cfg).eval()
@@ -672,7 +638,6 @@ def test_latent_ce_nan_safety_and_yield_intensity_independence() -> None:
     assert torch.isfinite(out_nan.score).all()
     assert out_nan.yield_logits is not None and torch.isfinite(out_nan.yield_logits).all()
 
-    # 3. On known-CE scans, YieldHead is 0.0 ULP invariant to observed intensities w / s_energy
     with torch.no_grad():
         assert model.peak_coord_latent_ce is not None
         model.peak_coord_latent_ce.weight.fill_(0.5)
@@ -688,7 +653,6 @@ def test_latent_ce_nan_safety_and_yield_intensity_independence() -> None:
     assert y1 is not None and y2 is not None
     assert torch.equal(y1, y2), "Known-CE YieldHead must be 0.0 ULP intensity-free!"
 
-    # 4. On Zero-CE scans, yield loss must NOT backprop into latent_ce_est, while updating peak_coord_latent_ce
     model.train()
     model.zero_grad(set_to_none=True)
     out_z = model(b)
@@ -716,7 +680,6 @@ def test_swapguard_masks_colliding_donors_and_legacy_eps_parity() -> None:
     )
     cand_hash = torch.arange(100, 100 + B_q * C).view(B_q, C)
     truth_hash = cand_hash[:, 0].clone()
-    # Force group 0's slate to contain group 1's truth hashes (colliding donors!)
     cand_hash[0, 4] = truth_hash[2]
     cand_hash[0, 5] = truth_hash[3]
     cand_hash[1, 4] = truth_hash[2]
@@ -740,9 +703,7 @@ def test_swapguard_masks_colliding_donors_and_legacy_eps_parity() -> None:
     assert torch.isfinite(loss_out.total)
     loss_out.total.backward()
     assert score_perm.grad is not None
-    # Group 0 (rows 0, 1) collided with donors 2, 3 -> MUST receive zero perm gradient!
     assert float(score_perm.grad[:2].abs().max()) == 0.0
-    # Group 1 (rows 2, 3) had clean donors 0, 1 -> MUST receive nonzero perm gradient!
     assert float(score_perm.grad[2:].abs().sum()) > 0.0
 
 
@@ -754,16 +715,12 @@ def test_hard_mining_uses_full_fp_dim_and_counts() -> None:
 
     from casmi.treecross.data import _mine_tanimoto_hard_decoys
 
-    # Owner 0 has features ONLY at idx >= 4096 (5000: count=4, 6500: count=2)
     m0 = SimpleNamespace(
         rows=np.array([0], dtype=np.int64),
         fp_off=np.array([0, 2], dtype=np.int64),
         fp_idx=np.array([5000, 6500], dtype=np.int16),
         fp_val=np.array([4, 2], dtype=np.uint8),
     )
-    # Decoy 0: matches idx 5000 with count=1 only (Ruzicka = 1 / 6 = 0.167)
-    # Decoy 1: matches idx 5000 (count=4) and 6500 (count=2) exact (Ruzicka = 6 / 6 = 1.0)
-    # Decoy 2: matches idx 5000 (count=3) and 6500 (count=1) (Ruzicka = 4 / 6 = 0.667)
     m1 = SimpleNamespace(
         rows=np.array([0, 1, 2], dtype=np.int64),
         fp_off=np.array([0, 1, 3, 5], dtype=np.int64),
@@ -788,11 +745,6 @@ def test_hard_mining_uses_full_fp_dim_and_counts() -> None:
 
 def test_ce_adj_formula_size_prior_exact_zero_singleton_bias() -> None:
     """TreeCross-v4.2: `-log(f_size)` in `ce_adj` gives exact 1/F formula prior & zero singleton gradient."""
-    # Mixed slate with F=3 unequal formula sizes: f0 has s=1, f1 has s=2, f2 has s=5 (plus 1 invalid slot).
-    # Under exchangeable formula prior P(formula f)=1/3 and uniform within-formula 1/s_f:
-    #   P_true(slot 0) = 1/3
-    #   P_true(slot 1..2) = 1/6 each
-    #   P_true(slot 3..7) = 1/15 each
     C = 9
     cand_fid = torch.tensor([[0, 1, 1, 2, 2, 2, 2, 2, -1]], dtype=torch.long)
     cand_valid = torch.tensor([[True, True, True, True, True, True, True, True, False]], dtype=torch.bool)
@@ -847,19 +799,15 @@ def test_ce_adj_formula_size_prior_exact_zero_singleton_bias() -> None:
             g_poe += p_t * poe.grad[0].double()
         return g_score, g_poe
 
-    # Without the prior offset (v4.1): expected grad pushes singleton (slot 0) strongly UP (neg grad)
-    # and large formula (slots 3..7) DOWN (pos grad)!
     gs_off, gp_off = _expected_grad(False)
     assert float(gs_off[0]) < -0.15, f"Expected negative singleton grad without prior, got {gs_off[0]:.4f}"
     assert float(gs_off[3:8].mean()) > 0.04, f"Expected positive large-formula grad without prior, got {gs_off[3:8].mean():.4f}"
     assert float(gp_off[0]) < -0.15
 
-    # With `-log(f_size)` (v4.2): EXACT zero expected gradient for BOTH score and poe across EVERY slot!
     gs_on, gp_on = _expected_grad(True)
     assert float(gs_on.abs().max()) < 1e-6, f"Expected exact zero score grad with prior, got {gs_on.tolist()}"
     assert float(gp_on.abs().max()) < 1e-6, f"Expected exact zero poe grad with prior, got {gp_on.tolist()}"
 
-    # Pure same-formula slate: prior offset is constant across eligible slots -> exact invariance!
     torch.manual_seed(99)
     score_sf = torch.randn((2, C), requires_grad=True)
     poe_sf = torch.randn((2, C), requires_grad=True)
@@ -895,14 +843,13 @@ def test_ce_adj_formula_size_prior_exact_zero_singleton_bias() -> None:
     assert torch.allclose(outs_sf[0][2], outs_sf[1][2], atol=1e-6)
     assert torch.allclose(outs_sf[0][3], outs_sf[1][3], atol=1e-6)
 
-    # Duplicate same_key slot excluded by `elig` must not distort `f_size`!
     b_dup = {
         "cand_valid": torch.tensor([[True, True, True, True]], dtype=torch.bool),
         "cand_mol": torch.arange(4)[None, :],
-        "cand_hash": torch.tensor([[100, 100, 200, 201]], dtype=torch.long),  # slot 1 is duplicate of truth slot 0!
+        "cand_hash": torch.tensor([[100, 100, 200, 201]], dtype=torch.long),
         "truth_slot": torch.tensor([0], dtype=torch.long),
         "truth_hash": torch.tensor([100], dtype=torch.long),
-        "cand_formula_id": torch.tensor([[0, 0, 1, 1]], dtype=torch.long),  # elig f_sizes are [1, (masked), 2, 2]
+        "cand_formula_id": torch.tensor([[0, 0, 1, 1]], dtype=torch.long),
     }
     s_dup = torch.zeros((1, 4), requires_grad=True)
     p_dup = torch.zeros((1, 4), requires_grad=True)
@@ -918,7 +865,6 @@ def test_ce_adj_formula_size_prior_exact_zero_singleton_bias() -> None:
         yield_quartet_weight=0.0,
         aux_peak_weight=0.0,
     )
-    # With elig f_sizes [1, masked, 2, 2]: softmax(-log(f_size)) = [0.5, 0, 0.25, 0.25] -> CE = -log(0.5) = ln(2)
     assert abs(float(lo_dup.ce_match) - float(torch.log(torch.tensor(2.0)))) < 1e-6
 
 

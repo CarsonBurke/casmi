@@ -53,31 +53,23 @@ SHORT = GATE / "a3_short.parquet"
 FOLDS = GATE / "fold_map.parquet"
 QUERIES = ROOT / "data/tmp/novelty_inverse_20261025/truth_novelty.parquet"
 
-# Evidence scores, each read three ways within its query.
 EVIDENCE = ["inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max",
             "fwd_ll", "fwd_explained", "fwd_readout",
             "lib_sim_max", "lib_sim_mean", "lib_frag_max",
             "ana_max", "ana_wmean", "ana_t1", "ana_tmax5", "ana_s1",
             "env_ratio", "env_np", "env_np_min"]
-# Database priors and provenance, read as they are (log counts where they are counts).
 LOG_COUNTS = ["pc_n_cids", "pc_literature", "pc_patents", "pc_synonyms", "coconut_organisms", "coconut_collections",
               "lotus_organisms", "seed_organisms", "seed_literature", "n_routes", "guided_seed_literature",
               "guided_routes", "lib_n", "env_seen"]
 PLAIN = ["np_likeness", "seed_np_likeness", "guided_sim"]
 FLAGS = ["in_pubchem", "in_coconut", "in_lotus", "in_library", "generated", "guided"]
-# Curated-database memberships (host-allowed since October 17), read as flags when an --extra table supplies them.
 EXT_FLAGS = ["in_hmdb", "in_chebi", "in_lipidmaps", "in_npatlas"]
 KINDS = ["edit_kind", "guided_kind"]
 CLIP = 5.0
-# Membership columns of a database candidate; every other row was only generated.
 DB_FLAGS = ["in_pubchem", "in_coconut", "in_lotus"]
-# Mass error in ppm clipped to the retrieval scale: rows hundreds of ppm off otherwise set the standardising SD.
 PPM_CLIP = 20.0
-# The LB calibration's class mix over reachable test mass (ABLATIONS "LB calibration refit with W0 and W1").
 LB_MIX = {"C1": 0.20, "C2": 0.61, "C3": 0.19}
-KNOTS = 17          # on [-CLIP, CLIP] after standardisation with training statistics: spacing 0.625 SD
-# Knot values of f_j from its coordinates u: column 0 a centred unit-range slope, column m the ramp max(0, k - m)
-# whose second difference is 1 at knot m (m = 1 .. KNOTS - 2).
+KNOTS = 17
 _k = np.arange(KNOTS, dtype=np.float64)
 RAMPS = np.column_stack([(_k - (KNOTS - 1) / 2) / ((KNOTS - 1) / 2)]
                         + [np.maximum(0.0, _k - m) for m in range(1, KNOTS - 1)])
@@ -99,8 +91,6 @@ def features(t: pl.DataFrame, evidence: list[str], dbgap: list[str] = (), absolu
     the best of weak ones."""
     q, f = ["qid"], ["qid", "formula"]
     ex = []
-    # Membership comes from `_db` when the caller fixed it on the as-is table: clearing a truth's NP annotations
-    # must not move the other rows' gaps (serving reads the as-is flags, as here without `_db`).
     db = pl.col("_db") if "_db" in t.columns else pl.any_horizontal([pl.col(c).fill_null(False) for c in DB_FLAGS])
     for e in dbgap:
         x = pl.col(e).cast(pl.Float64)
@@ -112,8 +102,6 @@ def features(t: pl.DataFrame, evidence: list[str], dbgap: list[str] = (), absolu
     for e in evidence:
         x = pl.col(e).cast(pl.Float64)
         sd = x.std().over(q)
-        # A query whose values are all equal has sd 0 but may differ from its mean by rounding: z is then
-        # +-inf, which is missing information like the 0/0 NaN, not an extreme.
         ex += [finite((x - x.mean().over(q)) / sd).alias(f"{e}.z"),
                finite((x - x.max().over(f)) / sd).alias(f"{e}.fgap"),
                (x.rank("average", descending=True).over(q) / x.count().over(q)).alias(f"{e}.pct"),
@@ -132,7 +120,6 @@ def features(t: pl.DataFrame, evidence: list[str], dbgap: list[str] = (), absolu
     return t.select("qid", "is_true", *ex)
 
 
-# ---------------------------------------------------------------- hat-basis kernels
 @njit(parallel=True, cache=True)
 def score_rows(theta, idx, frac, flags, rows, flag_off):
     """s[i] = sum_j hat interpolation of theta at (idx, frac)[rows[i], j] + flags[rows[i]] . theta[flag_off:]."""
@@ -152,8 +139,8 @@ def score_rows(theta, idx, frac, flags, rows, flag_off):
     return s
 
 
-GTOL = 1e-7  # gradient tolerance of `Combiner.fit`: its optimum is reached when max |grad| is within it
-GRAD_BLOCK = 1 << 14  # rows per partial sum of `grad_rows`: fixed, so the sum's order is the thread count's no more
+GTOL = 1e-7
+GRAD_BLOCK = 1 << 14
 
 
 def grad_rows(g, idx, frac, flags, rows, flag_off, n_params):
@@ -331,7 +318,6 @@ class Lists:
         self.found = self.true.any(1)
         t = true[self.rows]
         self.true_rows, self.true_qi, self.true_pos = self.rows[t], self.qi[t], self.pos[t]
-        # The same lists flat (rows are sorted by query): offsets, truth mask, positions of the truth rows.
         self.start = np.concatenate([[0], np.cumsum(counts)])
         self.flat_true = t
         self.true_flat = np.flatnonzero(t)
@@ -360,7 +346,6 @@ class Combiner:
         self.a, self.c, self.smooth, self.ridge, self.F = asis, cleared, smooth, ridge, n_cont
         self.qids, self.share = qids, share
         self.readout_share = share if readout_share is None else readout_share
-        # Optional rank objective, fitted from the convex list-softmax optimum (it is not convex).
         self.rank_loss, self.tau = rank_loss, tau
         self.n_coef = n_cont * (KNOTS - 1) + (asis.n_params - n_cont * KNOTS)
         self._hvp_cache: tuple[Lists, np.ndarray, np.ndarray, np.ndarray] | None = None
@@ -391,7 +376,6 @@ class Combiner:
         cs = self.cleared_share(L)
         la = list_nll(s, L.start, L.flat_true, (1 - cs) * w, ga)
         lc = list_nll(sc, L.start, L.flat_true, cs * w, gc)
-        # Non-truth rows are shared by both lists; truth rows of the cleared list are the cleared design's.
         grad = grad_rows(ga + np.where(L.flat_true, 0.0, gc), a.idx, a.frac, a.flags, L.rows, a.flag_off, a.n_params)
         grad += grad_rows(gc[L.true_flat], c.idx, c.frac, c.flags, L.true_rows, c.flag_off, c.n_params)
         norm = w.sum()
@@ -412,8 +396,6 @@ class Combiner:
     def hessp(self, u: np.ndarray, v: np.ndarray, L: Lists, w: np.ndarray) -> np.ndarray:
         """Exact Hessian of `objective` at u times v (scores are linear in u, so H = J^T H_s J + penalties)."""
         a, c = self.a, self.c
-        # Krylov products vary v repeatedly at the same u. Keep the original
-        # score arithmetic, and copy u because the optimizer may reuse its array.
         cached = self._hvp_cache
         if cached is None or cached[0] is not L or not np.array_equal(cached[1], u):
             theta = self.theta(u)
@@ -625,8 +607,6 @@ def assert_clearing_unchanged(asis: pl.DataFrame, cleared: pl.DataFrame,
     for name in names:
         left = asis[name].cast(pl.Float64).fill_null(-1e300).fill_nan(-1e300)
         right = cleared[name].cast(pl.Float64).fill_null(-1e300).fill_nan(-1e300)
-        # Process every column, even after a difference, retaining strict casts
-        # on truth rows as well as non-truth rows.
         changed |= bool((left != right).filter(nontruth).any())
     if is_true.null_count():
         raise TypeError("cannot invert a truth mask containing null")
@@ -689,7 +669,6 @@ def main() -> None:
     names = [c for c in asis.columns if c not in ("qid", "is_true", *mass) and not any(c.startswith(p) for p in args.drop)]
     flags = [c for c in names if asis.schema[c] == pl.Boolean]
     cont = [c for c in names if c not in flags]
-    # Clearing may change truth rows only: the cleared list reuses every other row of the as-is design.
     assert_clearing_unchanged(asis, cleared, names, t["is_true"])
     assert set(NP_DB) & set(t.columns)
     print(f"{len(cont)} continuous x {KNOTS} knots + {len(flags)} flags = {len(cont) * KNOTS + len(flags)} parameters; "
@@ -713,7 +692,6 @@ def main() -> None:
            "rank_loss": args.rank_loss, "tau": args.tau,
            "parameters": len(cont) * KNOTS + len(flags), "continuous": cont, "flags": flags, "drop": args.drop,
            "only": args.only, "extra": [str(p) for p in args.extra], "ridge": args.ridge, "arms": {}}
-    # Folds outer, penalties inner (descending): each fit starts from the next-smoother optimum of its fold.
     grid = sorted(args.smooth, reverse=True)
     binding = None
     if args.resume:

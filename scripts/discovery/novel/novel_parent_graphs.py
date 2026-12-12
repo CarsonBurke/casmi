@@ -101,7 +101,6 @@ def expand(choices, table, tmp):
 
 def addresses(rows, count, handles, slot):
     """Each private offer has a single physical graph, retaining every distinct derivation."""
-    # Repeat the graph edits under each owner allowed to use that parent.
     per = np.repeat(np.arange(len(count)), np.diff(rows["block"]))
     paths = count[per]
     request = np.repeat(np.arange(len(per), dtype=np.int32), paths)
@@ -111,7 +110,6 @@ def addresses(rows, count, handles, slot):
     support = drawings.site_values(delta, request, rows["anchor"], rows["site"])
     graph = slot[which]
     idx = np.lexsort((graph, request, rows["owner"][request]))
-    # Symmetry-related edits count once. Preserve the strongest matched site.
     starts = np.flatnonzero(np.r_[True, (np.diff(graph[idx]) != 0) | (np.diff(request[idx]) != 0)])
     chosen = idx[starts]
     return dict(

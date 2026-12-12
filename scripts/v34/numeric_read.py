@@ -84,7 +84,6 @@ def sensitivity(c, proposed, rr, radius, slots=None):
             require(grade.reference == rr[i], "Direct grade changed")
             low[i], high[i] = grade.lower, grade.upper
         elif width[i]:
-            # Even an ineligible rival occupies a slot. Grade against the entire owner.
             possible = c.score[rows[rank.lower - 1 : rank.upper]]
             above, tied = place(c.score[c.start[i] : ends[i]], possible[:, None])
             values = expected_rr(above.sum(1), tied.sum(1) - 1)

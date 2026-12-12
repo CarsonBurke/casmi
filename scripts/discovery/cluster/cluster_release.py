@@ -15,8 +15,6 @@ def projection(x):
     counts = np.diff(x.bond_off)
     keep = np.repeat(~skip, counts)
     offsets = np.r_[np.int32(0), np.cumsum(counts * (~skip), dtype=np.int32)]
-    # The placeholder has only isolated vertices. At scoring, suppress the
-    # entire question containing this slot, even if the slot is low-ranked.
     return x._replace(bond_off=offsets, src=x.src[keep], dst=x.dst[keep])
 
 

@@ -114,7 +114,6 @@ def measure(pairs, codes, donors, offset, fold, owner, scan, mass, pmz, peaks):
         if not count:
             continue
         for t in range(count):
-            # Both donors contribute the same upper precursor window.
             lim = min(pmz[q], pmz[chosen[0, t]], pmz[chosen[1, t]]) - 5
             for j in (0, 1):
                 d = chosen[j, t]
@@ -143,7 +142,6 @@ def stats(fam, codes, fold, values):
         d["paired"] = scoring.summary((0.5 * (np.sign(res) - np.sign(upper)))[mask], fam[mask])
         result[label] = d
     result["anchor_checks"] = [int(all_.sum()), int(bad.sum())]
-    # Reciprocal pairs share two alternative charged signatures and a held donor fold.
     bins = {}
     pairs = []
     for i in np.flatnonzero(valid & (res_mass > 0)):

@@ -90,9 +90,6 @@ def _peaks(ids, off, mz, w, pmz, charge, ce):
         keep = idx[(mz[idx] > 1) & (mz[idx] < pmz[s] - 1.5) & (w[idx] > 0)]
         n = len(keep)
         if n > MAX_IONS:
-            # Cached Numba sort and argsort can share a quicksort symbol for
-            # int64 arrays. Never reorder the m/z stream. A bounded min-heap
-            # determines the weight threshold and how many ties to keep.
             top = [w[keep[i]] for i in range(MAX_IONS)]
             heapq.heapify(top)
             for i in range(MAX_IONS, n):
@@ -166,8 +163,6 @@ def presence_labels(ids, offsets, peaks, off, mz, w):
 @njit(cache=True, nogil=True)
 def _paths(n_formulas, atoms, bonds, types, cuts, cut_bonds, frag_formula):
     """Compress equivalent cuts once per graph, before seeing any measured peaks."""
-    # Columns: total multiplicity, 0..3 cuts, most labile path, acyclic,
-    # heteroatom cut, ring cut, conjugated cut. Keep alternatives, not just a winner.
     paths = np.zeros((n_formulas, 10), np.float32)
     for f, u in enumerate(frag_formula):
         k = int(cuts[f])
@@ -294,7 +289,6 @@ def _block(indices, rows, data, obs, out):
             frag_formula[slf],
         )
         order = np.argsort(mass[slu])
-        # Shared graph computation, separate observation and condition for each scan.
         for j in range(i - i % 2, i - i % 2 + 2):
             sl = slice(off[j], off[j + 1])
             _match(
@@ -324,7 +318,6 @@ def graph_evidence(
     data = tuple(getattr(store, col) for col in COLUMNS)
     obs = peaks.off, peaks.mz, sp.charge[ids], sp.carrier_mass[ids], sp.carrier_h[ids]
     out = np.zeros((len(peaks.mz), 2, len(EVIDENCE)), np.float32)
-    # Read nearby rows together. Only one thread writes each (query, graph) slice.
     indices = np.argsort(rows)
     with ThreadPoolExecutor(max_workers=grant()) as pool:
         jobs = [

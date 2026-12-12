@@ -20,7 +20,6 @@ from scripts.v34 import fit_response as fit
 
 PRIOR = "03cfb123a0ce8bc6539d9ce67959566500157938e950d39975969161870344b0"
 OUT = replay.OUT.with_name("patch.json")
-# Bit i toggles the same route in both exchange blocks to its attenuated state.
 ROUTES = ("local", "routing", "values")
 
 

@@ -39,7 +39,6 @@ def perturb(primary, second, shifts):
 
     def change(values, offset, addresses):
         response = path_kernels.gather(offset.flatten(0, 1).contiguous(), addresses)
-        # Dummy records remain masked in the formation probabilities.
         return values + response.to(values.dtype)
 
     new = (b, sides, change(marks, first, bkey), scans, width, n)
@@ -66,8 +65,6 @@ class Reader(cross_formula.Reader):
         if not isinstance(neighbors, tuple):
             return super().reliability(peaks, neighbors)
         observed, shift = neighbors
-        # Parallel preactivation. Routing a new, zero-initialized signal
-        # through the zero-initialized repeat map blocks its first gradient.
         first, active, read = self.exposure.rule
         base = first(ion_hazard.exposure_features(peaks))
         hidden = base + self.repeat(observed.to(base.dtype))

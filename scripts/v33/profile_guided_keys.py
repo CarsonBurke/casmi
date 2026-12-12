@@ -49,7 +49,6 @@ def _paired(samples):
         ref = None
         cpu = {"A": 0.0, "B": 0.0}
         for arm in "ABBA":
-            # Disabling only the equality shortcut reproduces the old two-call path.
             with patch.object(c3, "_guided_graph_bytes", lambda _: None) if arm == "A" else nullcontext():
                 wall = time.perf_counter()
                 t = time.process_time()

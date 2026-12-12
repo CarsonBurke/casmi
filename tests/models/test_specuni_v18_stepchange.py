@@ -78,11 +78,9 @@ def test_backward_compat_defaults_and_ckpt_loading():
     sd = base_model.state_dict()
     assert not any("atom_peak" in k or "peak_duel" in k for k in sd)
 
-    # Strict load into baseline
     base_model2 = SpecUni(_tiny_cfg(use_atom_peak=False, use_peak_duel=False))
     base_model2.load_state_dict(sd, strict=True)
 
-    # Warm-start load into v18 model -> 0 unexpected keys, only atom_peak & peak_duel missing
     v18_model = SpecUni(
         _tiny_cfg(
             use_atom_peak=True,
@@ -113,7 +111,6 @@ def test_atom_peak_zero_init_identity_and_grad_flow():
     cand_mol = torch.tensor([[0, 1, 2, 3], [2, 3, 4, 5]], dtype=torch.long)
     cand_valid = torch.tensor([[True, True, True, False], [True, True, True, True]])
 
-    # 1. Exact zero-init identity
     out0 = ap(
         mol_atoms=mol_atoms,
         mol_atom_valid=mol_atom_valid,
@@ -126,13 +123,11 @@ def test_atom_peak_zero_init_identity_and_grad_flow():
     assert out0.shape == (B_q, C, 32)
     assert torch.allclose(out0, torch.zeros_like(out0), atol=0.0)
 
-    # Gate receives immediate nonzero gradient at step 0
     loss0 = (out0 * torch.randn_like(out0)).sum()
     loss0.backward()
     assert ap.res_gate.grad is not None
     assert float(ap.res_gate.grad.abs().sum()) > 0.0
 
-    # 2. After gate moves off zero, both mol_atoms and qp receive finite nonzero gradients
     ap.zero_grad()
     mol_atoms.grad = None
     qp.grad = None
@@ -148,7 +143,7 @@ def test_atom_peak_zero_init_identity_and_grad_flow():
         cand_valid=cand_valid,
     )
     assert torch.isfinite(out1).all()
-    assert torch.allclose(out1[0, 3], torch.zeros(32), atol=1e-7)  # masked invalid candidate == 0
+    assert torch.allclose(out1[0, 3], torch.zeros(32), atol=1e-7)
     loss1 = out1.pow(2).sum()
     loss1.backward()
     assert mol_atoms.grad is not None and torch.isfinite(mol_atoms.grad).all()
@@ -156,7 +151,6 @@ def test_atom_peak_zero_init_identity_and_grad_flow():
     assert qp.grad is not None and torch.isfinite(qp.grad).all()
     assert float(qp.grad.abs().sum()) > 0.0
 
-    # 3. Candidate permutation equivariance
     perm = torch.tensor([2, 0, 3, 1], dtype=torch.long)
     with torch.no_grad():
         out_p = ap(
@@ -184,21 +178,16 @@ def test_peak_duel_zero_init_and_permutation_equivariance():
     pv_in[1, -2:] = False
     cand_valid = torch.tensor([[True, True, True, True, False], [True, True, True, True, True]])
 
-    # 1. Exact leave-one-out max check (including tie handling!)
-    x_tie = torch.tensor([[[0.9, 0.5], [0.9, 0.2], [0.4, 0.8]]])  # (1, 3, 2)
+    x_tie = torch.tensor([[[0.9, 0.5], [0.9, 0.2], [0.4, 0.8]]])
     cv_tie = torch.ones(1, 3, dtype=torch.bool)
     loo = _leave_one_out_max(x_tie, cv_tie)
-    # Peak 0: cand 0 & 1 tied at 0.9 -> max_other is 0.9 for both, 0.9 for cand 2
     assert torch.allclose(loo[0, :, 0], torch.tensor([0.9, 0.9, 0.9]))
-    # Peak 1: cand 2 uniquely wins 0.8 -> max_other for cand 2 is 0.5, for cand 0 & 1 is 0.8
     assert torch.allclose(loo[0, :, 1], torch.tensor([0.8, 0.8, 0.5]))
 
-    # 2. Exact zero-init identity
     dz0 = pd_blk(resp_p=resp_p, gain_p=gain_p, qp=qp, w_in=w_in, pv_in=pv_in, cand_valid=cand_valid)
     assert dz0.shape == (B, K, d_duel)
     assert torch.allclose(dz0, torch.zeros_like(dz0), atol=0.0)
 
-    # 3. With nonzero gate, exact permutation equivariance & valid-candidate masking
     with torch.no_grad():
         pd_blk.res_gate.fill_(0.5)
     dz1 = pd_blk(resp_p=resp_p, gain_p=gain_p, qp=qp, w_in=w_in, pv_in=pv_in, cand_valid=cand_valid)
@@ -220,21 +209,20 @@ def test_peak_duel_zero_init_and_permutation_equivariance():
 
 def test_tanimoto_hard_mining_and_bag_sampling():
     """Exact Numba Tanimoto top-K mining excludes self/same-key, dedupes keys, and mixes 50/50 in sample_bag."""
-    # Construct synthetic packed uint64 fingerprints (1 group, 1 owner, 6 candidates)
     owner_fp = np.zeros((1, 32), dtype=np.uint64)
-    owner_fp[0, 0] = np.uint64(0xFFFF)  # 16 bits on
+    owner_fp[0, 0] = np.uint64(0xFFFF)
     owner_pop = _popcount_fp_matrix(owner_fp)
     assert int(owner_pop[0]) == 16
 
     cand_row = np.array([10, 11, 12, 13, 14, 15], dtype=np.int32)
-    cand_kh = np.array([100, 100, 102, 102, 104, 105], dtype=np.int64)  # 10==self, 11==same kh as owner, 12&13 dup kh
+    cand_kh = np.array([100, 100, 102, 102, 104, 105], dtype=np.int64)
     cand_fp = np.zeros((6, 32), dtype=np.uint64)
-    cand_fp[0, 0] = np.uint64(0xFFFF)  # self (excluded)
-    cand_fp[1, 0] = np.uint64(0xFFFF)  # same kh as owner (excluded)
-    cand_fp[2, 0] = np.uint64(0x0FFF)  # 12/16 = 0.75 (kh 102)
-    cand_fp[3, 0] = np.uint64(0x7FFF)  # 15/16 = 0.9375 (kh 102 -> should beat row 12!)
-    cand_fp[4, 0] = np.uint64(0x00FF)  # 8/16 = 0.50 (kh 104)
-    cand_fp[5, 0] = np.uint64(0x000F)  # 4/16 = 0.25 (kh 105)
+    cand_fp[0, 0] = np.uint64(0xFFFF)
+    cand_fp[1, 0] = np.uint64(0xFFFF)
+    cand_fp[2, 0] = np.uint64(0x0FFF)
+    cand_fp[3, 0] = np.uint64(0x7FFF)
+    cand_fp[4, 0] = np.uint64(0x00FF)
+    cand_fp[5, 0] = np.uint64(0x000F)
     cand_pop = _popcount_fp_matrix(cand_fp)
 
     hr, ht = _mine_topk_tanimoto_same_formula(
@@ -250,13 +238,11 @@ def test_tanimoto_hard_mining_and_bag_sampling():
         cand_pop=cand_pop,
         k=4,
     )
-    # Expect descending order: row 13 (0.9375), row 14 (0.50), row 15 (0.25), -1 (padding)
     assert hr[0].tolist() == [13, 14, 15, -1]
     assert pytest.approx(float(ht[0, 0]), abs=1e-5) == 15.0 / 16.0
     assert pytest.approx(float(ht[0, 1]), abs=1e-5) == 8.0 / 16.0
     assert pytest.approx(float(ht[0, 2]), abs=1e-5) == 4.0 / 16.0
 
-    # Verify V4ExpandedBagSource.sample_bag draws Tanimoto-hard + diverse rivals without duplicates
     u_rows = np.arange(100, 140, dtype=np.int32)
     u_grps = np.full(40, 7, dtype=np.int32)
     u_kh = np.arange(1000, 1040, dtype=np.int64)
@@ -293,11 +279,11 @@ def test_tanimoto_hard_mining_and_bag_sampling():
     bag = src.sample_bag(0, rng, c_max=17, s_max=2, absent_frac=0.0, cross_formula_prob=0.0, tanimoto_hard_frac=0.50)
     rows = bag["rows"]
     assert len(rows) == 17
-    assert len(set(rows)) == 17  # zero duplicates
+    assert len(set(rows)) == 17
     assert bag["bag_has_truth"] is True
     assert rows[bag["truth_idx"]] == 10
     n_from_hard = sum(1 for r in rows if r in set(hard_rows[0].tolist()))
-    assert n_from_hard >= 8  # at least 50% of the 16 negatives came from top-8 hard rivals
+    assert n_from_hard >= 8
 
 
 def test_tanimoto_hard_cache_strict_v4_clean():
@@ -318,7 +304,6 @@ def test_tanimoto_hard_cache_strict_v4_clean():
     hr = np.load(th_dir / "hard_rows.npy", mmap_mode="r")
     orow = np.load(th_dir / "owner_row.npy", mmap_mode="r")
     assert hr.shape == (235183, 24)
-    # No owner should ever appear as its own hard rival
     assert not bool(np.any(hr == orow[:, None]))
 
 
@@ -331,10 +316,8 @@ def test_init_head1_only_and_atom_peak_gate_init_frozen_training(tmp_path):
     from casmi.specuni.losses import compute_specuni_loss
     from casmi.specuni.train import _ema_update, build_specuni_param_groups, run_unified_step_from_raw
 
-    # 1. Backward-compat default
     assert SpecUniConfig().atom_peak_gate_init == 0.0
 
-    # 2. Save a source checkpoint (like data10x_v1: no atom_peak / no peak_duel) with distinct weights
     torch.manual_seed(11)
     src_cfg = _tiny_cfg(use_atom_peak=False, use_peak_duel=False)
     src_model = SpecUni(src_cfg)
@@ -349,7 +332,6 @@ def test_init_head1_only_and_atom_peak_gate_init_frozen_training(tmp_path):
     ckpt_path = tmp_path / "src_ema.pt"
     torch.save({"model": src_model.state_dict()}, ckpt_path)
 
-    # 3. Target model with AtomPeak(gate_init=0.05) + PeakDuel, initialized via load_head1_from_specuni_ckpt
     torch.manual_seed(22)
     tgt_cfg = _tiny_cfg(
         use_atom_peak=True,
@@ -368,16 +350,13 @@ def test_init_head1_only_and_atom_peak_gate_init_frozen_training(tmp_path):
     n_loaded = tgt_model.load_head1_from_specuni_ckpt(ckpt_path)
     assert n_loaded == len(src_fwd_snap)
 
-    # forward_v5 matches src_ckpt bit-identically
     for k, ref in src_fwd_snap.items():
         assert torch.equal(tgt_model.forward_v5.state_dict()[k], ref), f"forward_v5.{k} did not match init_ckpt"
 
-    # cross_layers, duel_head, spec remain freshly initialized (NOT overwritten with src's sentinel values)
     assert not any(torch.allclose(p, torch.full_like(p, 0.1234)) for p in tgt_model.cross_layers.parameters())
     assert not any(torch.allclose(p, torch.full_like(p, -0.2345)) for p in tgt_model.duel_head.parameters())
     assert not any(torch.allclose(p, torch.full_like(p, 0.3456)) for p in tgt_model.spec.parameters())
 
-    # 4. Freeze Head-1 and run 2 training steps on switch-pack -> forward_v5 stays bit-identical while Heads 2/3 & AtomPeak update
     packed_dir = ROOT / "data/tmp/iso_unified_20261124/switch-pack/packed"
     if not packed_dir.is_dir():
         pytest.skip("switch-pack not present")
@@ -465,7 +444,6 @@ def test_init_head1_and_duel_and_min_mass_filter(tmp_path):
 
     from casmi.specuni.data import sample_weighted_epoch_order
 
-    # 1. Build a source checkpoint (like data10x_v1: no atom_peak, no peak_duel) with sentinel weights
     torch.manual_seed(31)
     src_cfg = _tiny_cfg(use_atom_peak=False, use_peak_duel=False)
     src_model = SpecUni(src_cfg)
@@ -483,7 +461,6 @@ def test_init_head1_and_duel_and_min_mass_filter(tmp_path):
     ckpt_path = tmp_path / "data10x_like_ema.pt"
     torch.save({"model": src_model.state_dict()}, ckpt_path)
 
-    # 2. Target model with AtomPeak(gate_init=0.05) + PeakDuel initialized via load_head1_and_duel_from_specuni_ckpt
     torch.manual_seed(42)
     tgt_cfg = _tiny_cfg(
         use_atom_peak=True,
@@ -502,27 +479,22 @@ def test_init_head1_and_duel_and_min_mass_filter(tmp_path):
     assert len(duel_missing) > 0
     assert all(k.startswith("peak_duel.") for k in duel_missing)
 
-    # forward_v5 bit-identical to src
     for k, ref in src_fwd_snap.items():
         assert torch.equal(tgt_model.forward_v5.state_dict()[k], ref), f"forward_v5.{k} mismatch"
 
-    # compatible duel_head tensors bit-identical to src
     tgt_duel_sd = tgt_model.duel_head.state_dict()
     for k, ref in src_duel_snap.items():
         assert torch.equal(tgt_duel_sd[k], ref), f"duel_head.{k} mismatch"
 
-    # new peak_duel stays fresh (res_gate == 0.0, not overwritten with -0.4444)
     assert tgt_model.duel_head.peak_duel is not None
     assert torch.allclose(tgt_model.duel_head.peak_duel.res_gate, torch.zeros_like(tgt_model.duel_head.peak_duel.res_gate))
 
-    # cross_layers, atom_peak, spec, absent_mlp stay freshly initialized
     assert not any(torch.allclose(p, torch.full_like(p, 0.1111)) for p in tgt_model.cross_layers.parameters())
     assert not any(torch.allclose(p, torch.full_like(p, 0.2222)) for p in tgt_model.spec.parameters())
     assert not any(torch.allclose(p, torch.full_like(p, 0.3333)) for p in tgt_model.absent_mlp.parameters())
     assert tgt_model.atom_peak is not None
     assert torch.allclose(tgt_model.atom_peak.res_gate, torch.full((tgt_cfg.d_cross,), 0.05))
 
-    # freeze_head1 locks forward_v5 while leaving duel_head trainable
     ema = copy.deepcopy(tgt_model).eval()
     duel_trainable_before = {n for n, p in tgt_model.duel_head.named_parameters() if p.requires_grad}
     assert len(duel_trainable_before) > 0
@@ -531,21 +503,18 @@ def test_init_head1_and_duel_and_min_mass_filter(tmp_path):
     assert {n for n, p in tgt_model.duel_head.named_parameters() if p.requires_grad} == duel_trainable_before
     assert all(torch.equal(ema.forward_v5.state_dict()[k], ref) for k, ref in src_fwd_snap.items())
 
-    # 3. Verify --expanded-min-mass 450.0 filtering zeroes <450 Da owners & renormalizes active mean to 1.0
     masses = np.array([180.1, 312.2, 449.99, 450.0, 512.4, 780.5], dtype=np.float64)
     base_w = np.array([2.0, 1.5, 1.0, 0.5, 1.0, 1.5], dtype=np.float64)
     w_filt = apply_min_mass_filter(base_w, masses, min_mass=450.0)
     assert np.all(w_filt[:3] == 0.0)
     assert np.all(w_filt[3:] > 0.0)
     assert pytest.approx(float(w_filt[3:].mean()), abs=1e-12) == 1.0
-    assert pytest.approx(float(w_filt[5] / w_filt[3]), abs=1e-12) == 3.0  # relative weights preserved
+    assert pytest.approx(float(w_filt[5] / w_filt[3]), abs=1e-12) == 3.0
 
-    # Residual resampling never draws any owner with mass < 450.0
     rng = np.random.default_rng(7)
     for _ in range(5):
         order = sample_weighted_epoch_order(w_filt, rng)
         assert len(order) > 0
         assert np.all(masses[order] >= 450.0)
-
 
 

@@ -149,7 +149,7 @@ def main():
     i_mol, i_spec = keys >> 32, keys & 0xFFFFFFFF
     costs = Costs.of(store, spectra, i_mol, i_spec)
     ragged = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
-    hits = int(ref["hits"])  # the count's window cap: `count_pass`' widest must fit it
+    hits = int(ref["hits"])
     ends = pack_instances(costs, ragged)
     starts = np.r_[0, ends[:-1]]
     shapes = {"ragged": ragged, "count": CountShape(ragged)}
@@ -159,7 +159,7 @@ def main():
     log = lambda m: print(m, flush=True)  # noqa: E731
     stages = args.stages.split(",")
     if "host" in stages:
-        pick = np.linspace(0, len(ends) - 2, args.host_batches).round().astype(np.int64)  # the last batch is partial
+        pick = np.linspace(0, len(ends) - 2, args.host_batches).round().astype(np.int64)
         res["host"] = host(collators, i_mol, i_spec, starts[pick], ends[pick])
         log(json.dumps(res["host"], default=float))
     if "pass" in stages:

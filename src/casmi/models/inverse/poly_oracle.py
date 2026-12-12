@@ -29,7 +29,6 @@ def _rows(phase, charge, keep, parent):
 def _stack(outputs, phase, charge, keep):
     if outputs and phase.size(1):
         return torch.stack(outputs)
-    # Preserve shape, dtype and the zero adjoint for empty batches or forests.
     return (phase * charge[..., None]).sum(1) + keep.sum(1, keepdim=True) * 0
 
 
@@ -38,7 +37,7 @@ def enumerate_components(phase, charge, keep, parent):
     outputs = []
     for z, c, p, parents in _rows(phase, charge, keep, parent):
         edges = [i for i, j in enumerate(parents) if j != -1]
-        total = p.sum() * 0  # Keep the zero derivative even for an edgeless batch.
+        total = p.sum() * 0
         for state in product((False, True), repeat=len(edges)):
             probability = 1.0
             neighbors = [[] for _ in parents]

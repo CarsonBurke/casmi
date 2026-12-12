@@ -45,8 +45,6 @@ def terms(menu, axis, fits):
         g = np.asarray(w["global"][:6])
         rows = (axis == k)[menu.owner]
         changes[rows] = x[rows] * (b - np.r_[g, np.zeros(10)])
-        # Remove only the negative part on a shared key. x[:,14] already
-        # multiplies relative retrieval by the shared indicator.
         clamp[rows] = -min(b[6] + b[14], 0.0) * x[rows, 14]
         coefficients[str(k)] = {
             "global": g.tolist(),

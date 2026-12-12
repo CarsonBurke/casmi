@@ -81,8 +81,6 @@ def test_unexposed_acquisitions_may_split_candidate_masks():
             (b, (k.off, k.hits, k.isotope)),
         ):
             spans = packed[0][j * 3 : j * 3 + 4]
-            # The one-off direct call repacks live candidates to the left.
-            # The incremental call preserves the parent's previous column.
             counts = direct.restore(np.diff(expected[0]).reshape(1, -1))
             np.testing.assert_array_equal(np.diff(spans), counts[0])
             np.testing.assert_array_equal(packed[1][spans[0] : spans[-1]], expected[1])

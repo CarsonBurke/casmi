@@ -60,11 +60,6 @@ from casmi.v8_unify.serve_specuni import (
 
 _DEFAULT_RESOLVE_METRIC_KEYS = resolve_metric_keys
 
-# Default 4-model Stage-2b FP16 All-C1 SpecUni ensemble (`v10-RC2-Final` / `Alt4-V23-D10x1-V7-D10x3`, relative to repo root):
-#   - data10x_v1_pf3_g8:       235k V4-clean physics + SpecDenoise ABC + PF3 g=8 C1 readout (#1 solo NP500 / W1)
-#   - v7_arch_pf3_g8:          hard-isomer S3 raw-spectrum anchor + PF3 g=8 C1 readout + exact flash_entropy
-#   - v23_scale384_zeroce_pf3: d_cross=384 (46.1M) Zero-CE Head-1 trunk + PF3 g=8 C1 readout
-#   - data10x_v3_c1rag:        235k V4-clean + S3 FT + SpecDenoise ABC + C1 readout (#1 solo NP500 Flash-only)
 DEFAULT_SPECUNI_CKPTS: tuple[str, ...] = (
     "runs/specuni/data10x_v1_pf3_g8/ema_stage2b.pt",
     "runs/specuni/v7_arch_pf3_g8/ema_stage2b.pt",
@@ -89,7 +84,6 @@ ORTHO_PHYSICS_COLS: tuple[str, ...] = (
     "phys_fwd40_bilat",
 )
 
-# Legacy Stage-2 LightGBM / e0 / Forward-v4/v5 columns explicitly stripped on entry
 LEGACY_FORBIDDEN_SCORE_COLS: frozenset[str] = frozenset(
     {
         "s2",
@@ -137,7 +131,6 @@ class V10NativeDecisionParams:
     require zero LightGBM or legacy engine columns.
     """
 
-    # Within-channel reliability-gated c2 weight: w_c2(q) in [w_c2_lo, w_c2_hi]
     w_c2_lo: float = 0.55
     w_c2_hi: float = 1.65
     alpha_q: float = 0.80
@@ -146,7 +139,6 @@ class V10NativeDecisionParams:
     gate_bias: float = -0.25
     gate_weights: tuple[float, float, float, float] = (0.35, 0.35, 0.50, 0.25)
 
-    # Cross-formula prior, hypothesis A' writer prior, & optional spectral-analog Tanimoto channel
     w_f0: float = 0.45
     w_fh: float = 0.35
     fh_scale: float = 5.0
@@ -158,12 +150,8 @@ class V10NativeDecisionParams:
     ana_s1_thresh: float = 0.50
     ana_s1_scale: float = 0.10
 
-    # Optional bounded Stage-A pre-writer `s2` fusion ONLY on DB members (`~hyp`), unit-SD re-standardized
-    # with `z_su` inside `(qid, hyp=False)` so `w_c2`, `tau_m`, and `pi(q)` keep their exact calibrated scale.
-    # Strictly `0.0` on ALL `hyp` rows; ZERO `pc_sids`, ZERO `slot_fill` `inc_slot1_hyp`, ZERO legacy `s`/`e0`.
     w_s2: float = 0.0
 
-    # Calibrated cross-channel posterior: (1 - pi(q)) * softmax(u_M / tau_m) vs pi(q) * softmax(u_H / tau_h)
     tau_m: float = 0.85
     tau_h: float = 0.90
     pi_bias: float = -2.40
@@ -238,7 +226,6 @@ class OrthogonalPhysicsCheckpoints:
     tcv2_ckpt: Path | None = None
     fwd40_ckpt: Path | None = None
     fwd45_ckpt: Path | None = None
-    # Tracks which engines were explicitly supplied (overrides or standalone ckpts) so explicit overrides never silently skip
     explicit_engines: frozenset[str] = frozenset()
 
     @classmethod
@@ -444,7 +431,6 @@ def _dedup_raw_by_skeleton_gate(
     from casmi.chem import MetricKeys, skeletons
     from casmi.structure.composition import composition_rings
 
-    # First read any already-cached metric_keys from the persistent MetricKeys store (zero compute!)
     uniq_all = df["smiles"].drop_nulls().unique()
     unmapped = [s for s in uniq_all.to_list() if s not in km]
     if unmapped:
@@ -453,7 +439,6 @@ def _dedup_raw_by_skeleton_gate(
             k_str = raw_k.decode("ascii") if isinstance(raw_k, (bytes, bytearray)) else (str(raw_k) if raw_k else "")
             km[sm] = k_str
 
-    # Identify rows whose (qid, composition, rings) has a partner in the same query
     still_unmapped = [s for s in uniq_all.to_list() if s not in km]
     if still_unmapped:
         comp, rings = composition_rings(uniq_all)
@@ -483,13 +468,11 @@ def _dedup_raw_by_skeleton_gate(
             if need_exact:
                 km = resolve_metric_keys(need_exact, km, workers=workers)
 
-        # Validate remaining unmapped singletons (cheap RDKit parse + InChIKey check, ~0.1 ms/mol)
         to_check = [s for s in still_unmapped if s not in km and s not in checked_singletons]
         if to_check:
             valid_singletons.update(_validate_singleton_smiles(to_check, workers))
             checked_singletons.update(to_check)
 
-    # Build temporary dedup key column: exact metric_key if known, else "~<hash>" for valid singletons, else ""
     dkeys: list[str] = []
     for s in df["smiles"].to_list():
         if not s:
@@ -536,7 +519,6 @@ def _resolve_selected_keys_for_c1(
         from casmi.chem import keys_sharing
 
         ref_key_col = "key" if "key" in c1_ref_structures.columns else "metric_key"
-        # 1. Free exact-SMILES hits from c1_ref_structures
         if "smiles" in c1_ref_structures.columns and ref_key_col in c1_ref_structures.columns:
             ref_hits = (
                 c1_ref_structures.select(pl.col("smiles").cast(pl.String), pl.col(ref_key_col).cast(pl.String).alias("key"))
@@ -549,7 +531,6 @@ def _resolve_selected_keys_for_c1(
 
         still_surr = surr_rows.filter(~pl.col("smiles").is_in(pl.Series(list(km.keys()), dtype=pl.String).implode()))
         if not still_surr.is_empty():
-            # 2. Any row whose raw ik14 matches a key in c1_ref_structures must get its exact metric_key
             ref_keys_set = (
                 c1_ref_structures.select(pl.col(ref_key_col).cast(pl.String).alias("k"))
                 .filter(pl.col("k").is_not_null() & (pl.col("k").str.len_bytes() == 14))
@@ -559,18 +540,12 @@ def _resolve_selected_keys_for_c1(
             if ik_hits:
                 km = resolve_metric_keys(ik_hits, km, workers=workers)
 
-            # 3. Exact `keys_sharing` against c1_ref_structures (composition -> rings -> skeleton -> metric_key)
             rem_smiles = [s for s in still_surr["smiles"].unique().to_list() if s not in km]
             if rem_smiles and "smiles" not in c1_ref_structures.columns:
-                # Without ref SMILES we cannot prove skeleton non-collision against library tautomers; resolve exact.
                 km = resolve_metric_keys(rem_smiles, km, workers=workers)
             elif rem_smiles and "smiles" in c1_ref_structures.columns:
                 from casmi.structure.composition import composition_rings
 
-                # Prefilter ref_structures by (comp, rings) before passing to keys_sharing so skeletons() only
-                # touches the small ref subset sharing a composition with our slate!
-                # Any rare rem_smiles with unknown composition (`c == 0`) is resolved directly via
-                # `resolve_metric_keys` (~25ms each) instead of forcing skeletons() over all 400k ref SMILES!
                 c_sel, r_sel = composition_rings(pl.Series("smiles", rem_smiles, dtype=pl.String))
                 loose_rem = [s for s, cv in zip(rem_smiles, c_sel.tolist(), strict=True) if int(cv) == 0]
                 if loose_rem:
@@ -606,7 +581,6 @@ def _resolve_selected_keys_for_c1(
                             if k_str:
                                 km[sm] = k_str
 
-    # Apply any newly resolved exact keys; keep deterministic "~<hash>" for remaining certified non-library singletons
     new_keys: list[str] = []
     for sm, cur_mk in zip(selected["smiles"].to_list(), selected["metric_key"].to_list(), strict=True):
         if sm in km:
@@ -858,8 +832,6 @@ def select_v10_native_slate(
     )
     if use_skeleton_gate:
         selected, km = _resolve_selected_keys_for_c1(selected, km, c1_ref_structures, workers=workers)
-        # Keep km populated for every selected row (including certified "~" singletons) so downstream
-        # `allocate_v10_native_slots` never triggers redundant RDKit resolution on already-certified rows!
         for sm, mk in selected.select("smiles", "metric_key").unique().iter_rows():
             if sm and mk and sm not in km:
                 km[sm] = mk
@@ -922,7 +894,6 @@ def pack_v10_native_candidates(
         }
     packed_dir.mkdir(parents=True, exist_ok=True)
     pack_store(refs, packed_dir)
-    # Ensure packed.json carries a non-null rows_id so pack_live_library verifies row identity
     pj_path = packed_dir / "packed.json"
     pj = json.loads(pj_path.read_text())
     if not pj.get("rows_id"):
@@ -1338,7 +1309,6 @@ def score_v10_native_specuni(
         torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
 
-    # Use (id_col, row) as unique key so distinct stereoisomers / metric_keys sharing ik14 never collide
     key_cols = [id_col, "row"]
     keys_df = mat_cands.select(key_cols)
     grp_ids = mat_cands[id_col].to_numpy()
@@ -1366,15 +1336,11 @@ def score_v10_native_specuni(
         anchor_k=anchor_k,
     )
 
-    # Open PackedStore & PackedSpectra ONCE across the entire ensemble.
     unsealed_spec = check_unsealed(spectra_dir)
     unsealed_pack = check_unsealed(packed_dir)
     shared_store = PackedStore(unsealed_pack)
     shared_spectra_raw = PackedSpectra.load(unsealed_spec)
 
-    # For batch_queries > 1, keep every GPU step strictly <= max_frags_per_unit (<= 120k frags):
-    # bags <= max_frags_per_unit // batch_queries run batched with sort_by_cands=True, while
-    # mid-sized normal bags (between half and full limit) run unchunked at batch_queries=1.
     eff_bq = max(1, int(batch_queries))
     if eff_bq > 1 and max_frags_per_unit > 0 and not normal_df.is_empty():
         rows_np = normal_df["row"].to_numpy()
@@ -1495,7 +1461,6 @@ def score_v10_native_specuni(
             peak_prepack_bytes = max(peak_prepack_bytes, cache_state[0])
         return sc
 
-    # Optional content-addressed per-model score cache (keyed by ckpt_sha256 + slate + sidecar + c1 + cfg)
     cache_keys_by_m: dict[int, Path] = {}
     cache_hits = 0
     if model_cache_dir is not None:
@@ -1565,7 +1530,6 @@ def score_v10_native_specuni(
             if tmp_p.exists():
                 tmp_p.unlink(missing_ok=True)
 
-    # Group uncached checkpoints by pack_sig so shared signatures reuse chunks cleanly
     uncached_indices = [i for i in range(n_models) if per_rag[i] is None]
     sig_groups: dict[tuple, list[int]] = {}
     if share_packed_inputs and len(uncached_indices) > 1:
@@ -1579,9 +1543,6 @@ def score_v10_native_specuni(
     max_res_models = _max_resident_specuni_models(device)
     for m_indices in sig_groups.values():
         if shared_chunk_multi_model and share_packed_inputs and len(m_indices) >= 2 and max_res_models >= 2:
-            # Chunk-outer, models-inner execution: packs each chunk ONCE with pinned memory, prefetches H2D
-            # asynchronously, runs expand/peak_feat/mol_graph_aux/WL/compact_match/form_atoms/SPD ONCE across
-            # all models in the sub-group, and requires 0 MB CPU prepacked_cache (T4-safe <= 4 GiB VRAM).
             for g0 in range(0, len(m_indices), max_res_models):
                 sub_indices = m_indices[g0 : g0 + max_res_models]
                 t_g0 = time.monotonic()
@@ -1789,7 +1750,6 @@ def score_v10_native_specuni(
             per_pabs[m_idx] = pa_arr
             _save_model_cache(m_idx)
 
-        # Release this pack_sig's cached chunks immediately before moving to the next signature.
         prepacked_cache.clear()
         gc.collect()
 
@@ -1960,7 +1920,6 @@ def fuse_orthogonal_physics_consensus(
         raw_cons = raw_cons + w * z_eng
         active.append({"col": col, "weight": w, "rows_finite": n, "coverage": 1.0})
 
-    # Re-standardize consensus to exact unit SD within each `(qid, hyp)` group
     tmp_df = scored_slate.select(*grp).with_columns(pl.Series("__raw_cons", raw_cons, dtype=pl.Float64))
     cons_z = _z_col(tmp_df, "__raw_cons", grp, clip_val=z_clip)
     if not np.isfinite(cons_z).all():
@@ -2107,8 +2066,6 @@ def score_v10_native_orthogonal_physics(
     engines_tel: dict[str, dict] = {}
     peak_vram_gib = 0.0
 
-    # Defense-in-depth: cap extreme multi-scan outlier bags (e.g. 28-106 scans) to max_scans (default 16)
-    # via CE/polarity/adduct-stratified cap_query_spectra_for_pack so E2E kinetics.edge_table never OOMs T4.
     q_sub_eff = q_sub
     if (
         query_store_dir is not None
@@ -2128,7 +2085,6 @@ def score_v10_native_orthogonal_physics(
     with TemporaryDirectory(prefix="v105-ortho-", dir=mat_dir.parent) as otmp:
         otmp_p = Path(otmp)
 
-        # Build shared CountFP sidecar ONCE for E2E-TTA and TreeCross-TTA (reuses cached Morgan/CountFP)
         fp_dir: Path | None = None
         fp_sha = ""
         fp_wall_s = 0.0
@@ -2152,7 +2108,6 @@ def score_v10_native_orthogonal_physics(
             fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
             fp_wall_s = round(time.monotonic() - t_fp, 2)
 
-        # 1. E2E-TTA (`fast_v1`, 100.0% of mat_slate, keyed by unique per-(qid, row) `_lib_ik14 = "R{row}"`)
         if need_e2e:
             if device.type != "cuda":
                 raise RuntimeError("E2E-TTA live scoring requires CUDA")
@@ -2175,13 +2130,10 @@ def score_v10_native_orthogonal_physics(
             t_e2e0 = time.monotonic()
             prev_fp32_prec = torch.get_float32_matmul_precision()
             try:
-                # SpecUni enables TF32 ("high") earlier in the same process; IsoFormer's score_packed
-                # enforces `require_fp32_matmul` ("highest") before FP16 autocast inference.
                 torch.set_float32_matmul_precision("highest")
                 with torch.cuda.device(device):
                     if force_fp16:
                         configure_fp16()
-                    # Count edges on GPU into mat_dir/edges.npz if not already present
                     count_s = 0.0
                     if not (mat_dir / "edges.npz").is_file():
                         t_cnt = time.monotonic()
@@ -2238,7 +2190,6 @@ def score_v10_native_orthogonal_physics(
                         e2e_chunks_used = 1
                         e2e_vram_gib = round(float(rep_e2e["reserved_bytes"]) / (1024**3), 3)
                     else:
-                        # Anchored chunking (ZERO s2; ordered by release/_proposal_rank_expr)
                         ord_cols = ["qid", pl.col("_lib_ik14").alias("ik14")]
                         if "release" in lib_rows_df.columns:
                             ord_cols.append("release")
@@ -2254,7 +2205,6 @@ def score_v10_native_orthogonal_physics(
                             cdf.select("qid", "ik14").write_parquet(c_slate_p)
                             c_max_w = int(cdf.group_by("qid").len()["len"].max()) if cdf.height else 1
                             c_raw_p = otmp_p / f"e2e_raw_c{ci}.parquet"
-                            # Preserve LibrarySidecar RAG across chunked E2E slates via signed subset binding
                             rep_c = score_packed(
                                 e2e_p,
                                 mat_dir,
@@ -2333,8 +2283,6 @@ def score_v10_native_orthogonal_physics(
                 "has_library_sidecar": bool(e2e_lib),
             }
 
-        # 2. TreeCross-TTA (default `norag`: library_sidecar=None; opt-in `tc_use_rag=True` emits BOTH
-        #    `phys_tc_tta_norag` [== bit-exact TC-v2] and `phys_tc_v3_rag` [SEv2-406k + C1PF3] in ONE pass!)
         adducts_p: Path | None = None
         if need_tc or need_tcv2:
             if query_store_dir is not None and (check_unsealed(query_store_dir) / "adducts.txt").is_file():
@@ -2393,7 +2341,6 @@ def score_v10_native_orthogonal_physics(
                 "rag_enabled": bool(tc_lib_sidecar is not None and rep_tc.get("rag_enabled", False)),
             }
 
-        # 2b. TreeCross-v2-10xData-ZeroCE (`norag`, formula-local comparative + SpecDenoise ABC + NeutralLoss + LatentCE)
         if need_tcv2:
             if ortho_ckpts.tcv2_ckpt is None:
                 raise ValueError("TreeCross-v2 enabled (w_tcv2 > 0) but tcv2_ckpt not provided")
@@ -2407,7 +2354,7 @@ def score_v10_native_orthogonal_physics(
                 adducts_p,
                 mat_slate.select("qid", "row", "formula"),
                 q_sub_eff.select("qid", "spectra"),
-                None,  # Explicitly norag!
+                None,
                 device,
                 tta_enabled=bool(ortho_cfg.tcv2_tta_enabled),
             )
@@ -2424,7 +2371,6 @@ def score_v10_native_orthogonal_physics(
                 "rag_enabled": False,
             }
 
-        # 3. Forward engine (`Forward-v4.0` TTA+bilat OR drop-in `ForwardPhysicsV5` bilateral + ppm TTA)
         if need_fwd40:
             if ortho_ckpts.fwd40_ckpt is None:
                 raise ValueError("Forward engine enabled (w_fwd40 > 0) but fwd40_ckpt not provided")
@@ -2442,7 +2388,6 @@ def score_v10_native_orthogonal_physics(
             fwd_ckpt_p = check_unsealed(ortho_ckpts.fwd40_ckpt)
             fwd_state = torch.load(fwd_ckpt_p, map_location="cpu", weights_only=False)
             if is_forward_v5_state(fwd_state):
-                # Single-pass native bilateral_ll (`with_ppm_tta=False`), with opt-in trunk-once Anchored Latent-CE.
                 use_lce = bool(ortho_cfg.fwd5_latent_ce)
                 tta_v5, stock_v5, unm_v5, rep40 = score_forward_v5_tta_live(
                     fwd_ckpt_p,
@@ -2491,8 +2436,6 @@ def score_v10_native_orthogonal_physics(
             results["phys_fwd40_unm_sum"] = unm_arr
             results["phys_fwd40_bilat"] = bilat_arr
             if eng_key == "forward_v5_physics":
-                # Keep `fwd5_bilat = stock_v5` when `fwd5_latent_ce=True` so `add_bilat_forward_column`'s
-                # centered upgrade `fwd5_bilat + centered(fwd5_lce_bilat - fwd5_stock_bilat)` never double-counts!
                 results["fwd5_bilat"] = tta_arr if use_lce else bilat_arr
                 results["fwd5_ll"] = tta_arr
                 results["fwd5_unmatched"] = unm_arr
@@ -2509,7 +2452,6 @@ def score_v10_native_orthogonal_physics(
                 "nan_count": 0,
             }
 
-        # 4. Forward-v4.5 ([M+Na]+ coverage; live FP16 TTA, no bilat)
         if need_fwd45:
             if ortho_ckpts.fwd45_ckpt is None:
                 raise ValueError("Forward-v4.5 enabled (w_fwd45 > 0) but fwd45_ckpt not provided")
@@ -2612,13 +2554,10 @@ def allocate_v10_native_slots(
         empty_df = pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))})
         return np.zeros(0, dtype=np.float64), empty_df, dict(key_map or {}), {"rows": 0, "queries": 0}
 
-    # Normalize rank_phys_col per-channel (member vs hyp) so hyp offset does not compress member spread.
-    # Normalize q/pmi within qid (not formula) with lower-tail null imputation and Winsorized clipping.
     z_su = _z_col(clean, rank_phys_col, ("qid", "hyp"), clip_val=5.0)
     z_q = _z_col(clean, "q", ("qid",), clip_val=p.z_q_clip, null_z=p.z_q_null)
     z_pmi = _z_col(clean, "pmi", ("qid",), clip_val=p.z_q_clip, null_z=p.z_q_null)
 
-    # Query-level shift-invariant c2 reliability gate using corr(specuni_rag, q) (ZERO s2!)
     has_q = "q" in clean.columns
     has_pmi = "pmi" in clean.columns
     if has_q or has_pmi:
@@ -2659,7 +2598,6 @@ def allocate_v10_native_slots(
         w_c2 = np.zeros(n, dtype=np.float64)
         c2_sig = np.zeros(n, dtype=np.float64)
 
-    # Shift-invariant cross-formula f0 gap (0 where absent)
     if "f0" in clean.columns and p.w_f0 != 0.0:
         f0_v = pl.when(pl.col("f0").is_finite()).then(pl.col("f0").cast(pl.Float64)).otherwise(None)
         f0_gap = (
@@ -2670,8 +2608,6 @@ def allocate_v10_native_slots(
     else:
         f0_gap = np.zeros(n, dtype=np.float64)
 
-    # Shift-invariant blind FormulaHead (±20 ppm) log-posterior gap (0 on unscored queries;
-    # candidates whose formula was rejected by FormulaHead on a scored query receive fh_null_gap).
     fh_scored_rows = 0
     if "fh_logp" in clean.columns and p.w_fh != 0.0:
         fh_scale = max(float(p.fh_scale), 1e-4)
@@ -2690,7 +2626,6 @@ def allocate_v10_native_slots(
     else:
         fh_gap = np.zeros(n, dtype=np.float64)
 
-    # Optional A' series-held-out writer signal on hypotheses only
     hyp_mask = clean["hyp"].to_numpy().astype(bool)
     if "a" in clean.columns and p.w_a_hyp != 0.0 and hyp_mask.any():
         z_a = _z_col(clean, "a", ("qid",), clip_val=4.0)
@@ -2698,8 +2633,6 @@ def allocate_v10_native_slots(
     else:
         a_term = np.zeros(n, dtype=np.float64)
 
-    # Optional gated spectral-analog Tanimoto channel (`ana_tan`, `ana_s1` from `casmi.analogs_c2`,
-    # hinge-thresholded `t_min=0.30` + `withhold_own=True` for SwapGuard hubness immunity; 0 where absent)
     if "ana_tan" in clean.columns and p.w_ana_tan != 0.0:
         z_ana = _z_col(clean, "ana_tan", ("qid",), clip_val=3.0, null_z=-1.0)
         if "ana_s1" in clean.columns and p.ana_s1_scale > 0.0:
@@ -2711,10 +2644,6 @@ def allocate_v10_native_slots(
     else:
         ana_term = np.zeros(n, dtype=np.float64)
 
-    # Optional bounded member-only Stage-A `s2` fusion (`v10.6`):
-    # Standardize `s2` strictly over DB members (`~hyp`), fuse `z_su + w_s2 * z_s2` on members,
-    # and re-standardize to exact unit SD within `(qid, hyp=False)` so `w_c2`, `tau_m`, and `pi(q)`
-    # retain their exact calibrated scale while `hyp` rows remain 100% untouched (`0.0`).
     m_mask = ~hyp_mask
     member_s2_cov = 0.0
     if use_s2:
@@ -2745,10 +2674,8 @@ def allocate_v10_native_slots(
     else:
         z_rank = z_su
 
-    # Within-channel unified logit (unit-SD anchored on both member and hyp channels)
     u = z_rank + w_c2 * c2_sig + p.w_f0 * f0_gap + p.w_fh * fh_gap + a_term + ana_term
 
-    # Calibrated cross-channel posterior allocation: (1 - pi(q)) * p^M_i vs pi(q) * p^H_j
     qids = clean["qid"].to_numpy()
     log_p = np.full(n, -1e9, dtype=np.float64)
     if m_mask.any():
@@ -2756,7 +2683,6 @@ def allocate_v10_native_slots(
     if hyp_mask.any():
         log_p[hyp_mask] = _log_softmax_per_group(u[hyp_mask], qids[hyp_mask], p.tau_h)
 
-    # Query-level absence posterior pi(q) from SpecUni Head-4 p_absent + direct cross-channel SpecUni comparison
     f0_sel = (
         pl.when(pl.col("f0").is_finite()).then(pl.col("f0").cast(pl.Float64)).otherwise(None)
         if "f0" in clean.columns
@@ -2847,8 +2773,6 @@ def allocate_v10_native_slots(
         n_bad = int((~np.isfinite(final_scores)).sum())
         raise RuntimeError(f"v10-Native slot allocation produced {n_bad} nonfinite scores")
 
-    # Reuse already-resolved metric_key column from scored_slate when key_map is omitted,
-    # avoiding redundant RDKit SMILES parsing on hot evaluation/serving paths.
     if key_map is None and "metric_key" in clean.columns:
         valid_mk = (
             clean.select("smiles", "metric_key")
@@ -2871,7 +2795,6 @@ def allocate_v10_native_slots(
         workers=workers,
     )
 
-    # Strict post-issuance invariants: 0 duplicate metric_keys per query
     dup_qids = 0
     for sm_list in top25["smiles"].to_list():
         mkeys = [km.get(s, "") for s in sm_list]
@@ -3554,7 +3477,6 @@ def serve_v10_native(
             fwd_cascade._can_flex_dag = lambda _dev: False
         torch.use_deterministic_algorithms(False)
 
-    # 1. Channel-balanced top-K unique metric_key selection (ZERO s2 unless opt-in w_s2 > 0) or reuse preselected_slate
     t_sel = time.monotonic()
     keep_s2 = float(cfg.decision.w_s2) > 0.0
     if preselected_slate is not None:
@@ -3593,7 +3515,6 @@ def serve_v10_native(
             reason="empty_selected_slate",
         )
 
-    # 1b. Optional V4-clean SpecEmbed-v2 ±20ppm C1 library candidate injection before packing
     c1_se_inject_tel: dict | None = None
     _c1_se_root = c1_corpus_dir or reference_root
     if (
@@ -3631,7 +3552,6 @@ def serve_v10_native(
         mat_dir.mkdir(parents=True, exist_ok=True)
         packed_dir = mat_dir / "packed"
 
-        # 2. Pack 100% of unique SMILES in slate
         mat_slate, pack_stats = pack_v10_native_candidates(slate, packed_dir, workers=workers)
         if mat_slate.is_empty():
             return _write_empty_v10_outputs(
@@ -3647,7 +3567,6 @@ def serve_v10_native(
                 reason="all_candidates_failed_packing",
             )
 
-        # Drop any 0-readable-scan queries from mat_slate before building mat_dir / live_library
         sel_qids = sorted(mat_slate["qid"].unique().to_list())
         q_sub = _filter_readable_pack_queries(pack_queries, sel_qids, spectra_dir, query_store_dir)
         valid_qids = sorted(q_sub["qid"].unique().to_list())
@@ -3666,12 +3585,8 @@ def serve_v10_native(
                 reason="zero_readable_scan_queries",
             )
 
-        # Always guarantee non-null formulas so neither live_library nor build_panel_bags_meta sees NULL formulas
         mat_slate = _ensure_nonnull_formulas(mat_slate)
 
-        # 3. Optional live LibrarySidecar v3 over the exact 100%-covered packed slate
-        #    Supports Union RAG (`SpecEmbed-ANN v1/v2` top-32 + `FlashHybrid` top-16 -> top-25 V4-clean donors)
-        #    against `reference_root` (`data/library_open_v2`), or direct `hybrid_hits`.
         lib_sidecar: LibrarySidecar | None = None
         lib_opts: dict | None = None
         lib_rep: dict | None = None
@@ -3691,8 +3606,6 @@ def serve_v10_native(
             and reference_root is not None
             and hybrid_hits is not None
         )
-        # When v10.5 orthogonal physics is enabled, stratify extreme multi-scan outlier bags (>16 scans)
-        # before building mat_dir/queries.parquet & LibrarySidecar so E2E kinetics.edge_table stays <= 2.5 GiB VRAM.
         q_sub_was_capped = False
         if (
             cfg.orthogonal_physics.enabled
@@ -3708,20 +3621,14 @@ def serve_v10_native(
                 q_sub, SpectrumStore(check_unsealed(query_store_dir)), max_scans=int(cfg.orthogonal_physics.max_scans)
             )
             q_sub_was_capped = True
-        # 3b. Run live V4-clean C1CandidateStore (`C1BagGraphMatcher` / `C1PeakFormer` / `C1NeuralMatcher`)
-        # BEFORE `build_live_library` so confirmed `(qid, key)` pairs cleanly gate `exact_eligible` and
-        # permanently eliminate unconfirmed same-formula library decoys from SpecUni/TreeCross/E2E RAG!
         active_c1 = c1_store
         c1_wall_s = 0.0
         c1_tel: dict | None = None
         c1_shared_ctx: tuple | None = None
         c1_mapped_buf: list[pl.DataFrame] = []
-        # Whenever `c1_gate_exact_eligible=True`, initialize to empty `set()` (NEVER `None`!)
-        # so zero-pair shards and prebuilt stores always fail closed identically.
         c1_confirmed_keys: set[tuple[int, str]] | None = set() if cfg.c1_gate_exact_eligible else None
         c1_root = c1_corpus_dir or reference_root
         if want_live_lib:
-            # Filter out candidates with unsupported elements / empty formula / morgan_cache=-1 before live C1 & library
             mat_slate, live_filter_stats = _filter_valid_live_candidates(mat_slate, workers=workers)
             if mat_slate.is_empty():
                 return _write_empty_v10_outputs(
@@ -3789,7 +3696,6 @@ def serve_v10_native(
                 if c1_se_inject_tel is not None:
                     c1_tel["c1_se_inject"] = c1_se_inject_tel
                 c1_wall_s = round(float(c1_tel["wall_s"]), 2)
-                # Attach calibrated C1 probability (`c1_prob`) and matched-peak count (`c1_max_n_matched`)
                 if c1_mapped_buf and not c1_mapped_buf[0].is_empty() and "c1_prob" in c1_mapped_buf[0].columns:
                     c1_aggs: list[pl.Expr] = [pl.col("c1_prob").cast(pl.Float64).max().alias("c1_prob")]
                     has_nm_col = "c1_max_n_matched" in c1_mapped_buf[0].columns
@@ -3812,9 +3718,6 @@ def serve_v10_native(
                 elif "c1_prob" not in mat_slate.columns:
                     mat_slate = mat_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"))
 
-        # Derive confirmed `(qid, key)` pairs UNCONDITIONALLY outside the live-build guard so
-        # freshly scored C1 stores, zero-pair shards, AND prebuilt `c1_store` honor the gate
-        # identically AND require non-missing packed graph coverage before exact confirmation.
         c1_confirmed_keys = derive_c1_confirmed_keys(
             active_c1,
             mat_slate,
@@ -3831,7 +3734,6 @@ def serve_v10_native(
             from casmi.isoformer.library_live import build_live_library, hybrid_binding
             from casmi.v8_unify.serve_engines import upgrade_live_library_to_v3
 
-            # Symlink spectra and write minimal build.json so pack_live_library verifies row identity
             (mat_dir / "spectra").symlink_to(check_unsealed(spectra_dir).resolve())
             (mat_dir / "build.json").write_text(
                 json.dumps(
@@ -3841,8 +3743,6 @@ def serve_v10_native(
                     }
                 )
             )
-            # Key ephemeral table/slate/proposals by unique per-(qid, row) string so distinct
-            # stereoisomers/tautomers sharing (qid, ik14) are NEVER dropped from LibrarySidecar.
             lib_rows = mat_slate.unique(["qid", "row"], keep="first", maintain_order=True).with_columns(
                 pl.format("R{}", pl.col("row")).alias("_lib_ik14")
             )
@@ -3907,7 +3807,6 @@ def serve_v10_native(
                         use_fp16=force_fp16,
                     )
                     union_rag_s = round(float(union_rag_tel["wall_s"]), 2)
-                    # Persist immutable per-query Union RAG hits + binding digest so Pass 2 reuses them ONLY on exact match!
                     pl.read_parquet(h_hits).write_parquet(out_dir / "union_rag_hits.parquet")
                     (out_dir / "union_rag_qids.json").write_text(json.dumps(sorted(need_qids_set)))
                     (out_dir / "union_rag_meta.json").write_text(json.dumps(ur_binding, sort_keys=True, indent=2))
@@ -3922,8 +3821,6 @@ def serve_v10_native(
                     if q_sub_was_capped
                     else (check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet"))
                 )
-                # Filter & sanitize Flash hybrid_hits to h_q's exact qid set AND enforce `rag_exclude_keys`
-                # BEFORE top-K ranking (critical for 2-GPU sharding & donor embargo integrity).
                 hq_qids = (
                     pl.read_parquet(h_q, columns=["qid"])["qid"].cast(pl.Int64).unique().implode()
                 )
@@ -3999,7 +3896,6 @@ def serve_v10_native(
             ).write_parquet(mat_dir / "table.parquet")
             q_sub.write_parquet(mat_dir / "queries.parquet")
 
-        # 5. Fused FP16 SpecUni pass over 100.0% of mat_slate
         mat_cands_sel = mat_slate.select(
             "qid",
             "ik14",
@@ -4156,7 +4052,6 @@ def serve_v10_native(
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
-        # 5b. Optional v10.5 100%-slate-coverage orthogonal physics stage (reuses mat_dir, zero repacking!)
         if cfg.orthogonal_physics.enabled:
             assert resolved_ortho_ckpts is not None
             ce_in_map: dict[int, np.ndarray] | None = None
@@ -4188,7 +4083,6 @@ def serve_v10_native(
                     [pl.Series(cname, arr, dtype=pl.Float64) for cname, arr in ortho_scores.items()]
                 )
 
-    # Optional explicit FlashEntropySearch Tanimoto analog channel (`ana_tan`, `ana_s1`, withhold_own=True, t_min=0.30)
     ana_c2_tel: dict | None = None
     if hybrid_hits is not None and (flash_reference_root is not None or reference_root is not None):
         from casmi.analogs_c2 import load_flash_c2_donors, score_c2_tanimoto
@@ -4250,7 +4144,6 @@ def serve_v10_native(
             pl.Series("ana_s1", ana_s1, dtype=pl.Float64),
         )
 
-    # Attach strictly query-only acquisition regime columns (`REGIME_ACQ_COLS`) directly from `spectra_store`
     if query_store_dir is not None and not mat_slate.is_empty():
         from casmi.spectra import SpectrumStore
         from casmi.v8_unify.decision import REGIME_ACQ_COLS, extract_query_acquisition_features
@@ -4262,7 +4155,6 @@ def serve_v10_native(
         mat_slate = mat_slate.join(acq_df, on="qid", how="left", maintain_order="left")
 
     if skip_allocation:
-        # Shard mode: write raw per-model arrays so parent runs global_sd combination + allocation once.
         assert pm_local is not None
         pm_series: list[pl.Series] = []
         for m_i, ckpt_p in enumerate(ckpt_paths):
@@ -4375,7 +4267,6 @@ def serve_v10_native(
             per_trunk_norag=per_trunk_nr,
         )
 
-    # 6. Low-DOF posterior + calibrated p_absent 25-slot allocation
     t_dec = time.monotonic()
     final_scores, top25, km, dec_diag = allocate_v10_native_slots(
         scored_slate,

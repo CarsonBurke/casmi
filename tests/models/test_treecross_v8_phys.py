@@ -100,7 +100,6 @@ def test_comparative_permutation_equivariance_decoy_isolation_and_gradients():
         torch.testing.assert_close(shuf.score, ext.score[:, order], atol=1e-6, rtol=1e-5)
         torch.testing.assert_close(shuf.score_perm, ext.score_perm[:, order], atol=1e-6, rtol=1e-5)
 
-    # Gradient sanity across all new stepped + comparative params
     model.train()
     batch_g = _batch(cands=4, p_max=12)
     batch_g["ce"][:, :, 0] = 20.0
@@ -152,7 +151,6 @@ def test_stepped_flag_distinguishes_stepped_vs_single_same_mean():
 
 
 def test_soft_grass_downweights_sub_1pct_peaks_and_renormalizes():
-    # Scan 0: base peak w=0.9 (rel_i=1.0), grass peak w=0.02846 (rel_i=0.001)
     w_raw = torch.tensor([[0.9, 0.02846, 0.07154, 0.0]], dtype=torch.float32)
     mz = torch.tensor([[200.0, 150.0, 100.0, 0.0]], dtype=torch.float64)
     pmz = torch.tensor([[300.0, 300.0, 300.0, 300.0]], dtype=torch.float32)
@@ -163,7 +161,6 @@ def test_soft_grass_downweights_sub_1pct_peaks_and_renormalizes():
     w_out, se_out = _apply_soft_grass_and_energy(mz, pmz, w_raw, pv, si, sv, grass_tau=0.01)
     assert torch.isclose(w_out[0, :3].sum(), torch.tensor(1.0), atol=1e-5)
     assert w_out[0, 3] == 0.0
-    # Grass peak (rel_i=0.001) should lose ~10x its relative weight vs base peak
     ratio_before = w_raw[0, 1] / w_raw[0, 0]
     ratio_after = w_out[0, 1] / w_out[0, 0]
     assert ratio_after < 0.15 * ratio_before
@@ -171,8 +168,6 @@ def test_soft_grass_downweights_sub_1pct_peaks_and_renormalizes():
 
 
 def test_dead_scan_veto_masks_ringing_scan_and_never_empties_bag():
-    # Bag 0: scan 0 is clean (100% matched), scan 1 is dead (0% matched) -> veto scan 1
-    # Bag 1: both scans are dead (0% matched) -> keep both (never empty!)
     w = torch.tensor([[0.5, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]], dtype=torch.float32)
     pv = torch.ones((2, 4), dtype=torch.bool)
     si = torch.tensor([[0, 0, 1, 1], [0, 0, 1, 1]])

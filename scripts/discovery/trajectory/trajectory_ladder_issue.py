@@ -66,9 +66,6 @@ def load(plan, pin):
 def delta(models, physical, ions):
     """One application to a batch of whole, independent physical positions."""
     b = physical.batch
-    # The likelihood uses candidate-local peak indices. The observation
-    # gather instead addresses the corresponding physical owners so no
-    # [slot,96,16] matrix is repeated across the many formula competitors.
     by_owner = b._replace(candidate=physical.owner[b.candidate])
     sides = cleavage_features.sides(b)
     marks = cleavage_features.marks(by_owner, ions, 1)

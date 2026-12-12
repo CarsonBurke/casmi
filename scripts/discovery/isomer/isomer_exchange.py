@@ -391,7 +391,6 @@ def main():
         acquisition, metadata = measurements(c.bank.owners)
         p, census = roster(c, acquisition)
         print("Fixed", census["supported_pairs"], census["strata"]["close"][0], flush=True)
-        # Authenticate the old grade only after all pair memberships are fixed.
         grading = prior.entry(prior.ROOT / "grade" / "grade.json", GRADE)
         require(
             tuple(prior.stream.refit.ARMS) + issued.ARMS == ARMS and grading["controls"] == judge.CONTROL,

@@ -27,8 +27,6 @@ class Trees:
     """One word per postorder vertex and tree, shared by all slots of each graph."""
 
     def __init__(self, position, start, size, words, device):
-        # Row zero is a real padding record. Positive sizes have four trees,
-        # negative sizes alias one acyclic schedule for every variant.
         self.position = torch.tensor(position, device=device, dtype=torch.int64)
         self.start = torch.tensor(start, device=device, dtype=torch.int32)
         self.size = torch.tensor(size, device=device, dtype=torch.int32)

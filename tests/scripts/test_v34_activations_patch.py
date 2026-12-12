@@ -39,8 +39,6 @@ def test_qk_and_v_are_both_clamped_at_both_layers(inputs):
     _, base = study.capture(full, obs)
     _, altered = study.capture(donor, obs)
     actual = study.patch(full, obs, base, altered)
-    # Even if the network no longer computes any attention maps, the clamped
-    # donor messages should be the only source of attention updates.
     with torch.no_grad():
         for layer in full.exchange:
             layer.qkv[-1].weight.zero_()
@@ -52,7 +50,6 @@ def test_qk_and_v_are_both_clamped_at_both_layers(inputs):
 
 
 def test_shapley_splits_interactions_and_retains_negative_shares():
-    # f=A - 3B + 6BC + 3ABC gives (2,1,4) by sharing interactions.
     a, b, c = (np.array([(i >> k) & 1 for i in range(8)], float) for k in range(3))
     t = a - 3 * b + 6 * b * c + 3 * a * b * c
     np.testing.assert_allclose(list(study.allocate(t).values()), [2, 1, 4])

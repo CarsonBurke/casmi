@@ -257,8 +257,6 @@ def measure(panel, rows, issued, duels, *, legacy_zero_domain: bool = False):
         [col.to_numpy().astype("S14") for col in (train["key"], panel["key"], endpoints["mk"])]
     )
     require((official[0] > 0).all(), "missing teacher skeleton")
-    # Use both conventions for the teacher. A registered OOF key resolves its exact family
-    # even when the graph digest store does not carry the drawing.
     query_flags = {}
     candidate_flags = {}
     source_counts = {}

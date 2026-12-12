@@ -26,13 +26,11 @@ _HEAVY_ATOMIC = frozenset(_ATOMIC) - {1}
 _MAX_Z = max(_ATOMIC)
 _BONDS_RDKIT = (None, Chem.BondType.SINGLE, Chem.BondType.DOUBLE, Chem.BondType.TRIPLE, Chem.BondType.AROMATIC)
 
-# Monoisotopic atomic masses indexed by atomic number Z (0.._MAX_Z)
 _MASS_BY_Z = np.zeros(_MAX_Z + 1, dtype=np.float32)
 for _sym, _z, _m in zip(ELEMENTS, _ATOMIC, ELEMENT_MASSES, strict=True):
     _MASS_BY_Z[_z] = float(_m)
 _H_MASS = float(ELEMENT_MASSES[_HYDROGEN_IDX])
 
-# (Z, formal_charge) pairs whose RDKit GetValenceList produces radical electrons (verified empirically)
 _RADICAL_STATES = frozenset({(11, 2), (19, 2)})
 
 
@@ -51,7 +49,6 @@ def _build_certified_valence_table() -> tuple[dict[tuple[int, int], tuple[int, .
     org_max = np.zeros((_MAX_Z + 1, 5), dtype=np.int8)
     for (z, q), vals in table.items():
         arr[z, q + 2, : len(vals)] = vals
-        # Organic hypervalent headroom: S(q=0) -> 6, P(q=0) -> 5; all other pairs default to minimal certified valence
         if z == 16 and q == 0:
             org_max[z, q + 2] = 6
         elif z == 15 and q == 0:
@@ -129,11 +126,6 @@ def kekulize_drawn_bonds(
         order = int(round(b.GetBondTypeAsDouble()))
         kek[u, v] = kek[v, u] = order
     return kek, arom_mask
-
-
-# ---------------------------------------------------------------------------
-# Numba-compiled Union-Find & Exact Constrained Bond-Frontier Kernels
-# ---------------------------------------------------------------------------
 
 
 @njit(cache=True, nogil=True)
@@ -258,17 +250,14 @@ def _compute_legal_mask(
             new_c = n_comp - 1 if cross else n_comp
             for delta in range(1, max_d + 1):
                 new_e = e_rem - delta
-                # Connectivity budget invariant: enough bond units left to merge remaining components
                 if new_e < new_c - 1:
                     break
-                # Component open-valence invariant: never seal off a component while >1 components remain
                 if cross:
                     new_cr = int(comp_rem[ru]) + int(comp_rem[rv]) - 2 * delta
                 else:
                     new_cr = int(comp_rem[ru]) - 2 * delta
                 if new_c > 1 and new_cr < 1:
                     break
-                # Non-stranding invariant: no single atom can exceed H_target + E_rem'
                 if _new_max_after_move(u, v, delta, rem, m1, i1, m2, i2, m3) > h_target + new_e:
                     continue
                 legal[u, v, delta] = True
@@ -370,7 +359,6 @@ def _frontier_reroute(
     rem[u] -= 1
     rem[v] -= 1
 
-    # Recompute components cleanly after reroute
     new_roots, new_crem, new_nc = _init_components(bonds, rem)
     for i in range(n):
         roots[i] = new_roots[i]
@@ -425,7 +413,7 @@ def compute_observed_partial_features(
     n = len(atoms_z)
     obs_rem = np.zeros(n, dtype=np.int16)
     max_rem = np.zeros(n, dtype=np.int16)
-    obs_q_enc = np.full(n, 5, dtype=np.int64)  # MASK_CHARGE = 5 for non-donor atoms
+    obs_q_enc = np.full(n, 5, dtype=np.int64)
     sum_v_min = 0
     b_cur = 0
 
@@ -459,7 +447,6 @@ def compute_observed_partial_features(
         v_base = int(val_table[z, qi, 0]) if (0 < z < val_table.shape[0] and int(val_table[z, qi, 0]) >= 0) else v_obs
         sum_v_min += v_base
 
-    # Union-Find components strictly from observed `bonds`
     roots = np.arange(n, dtype=np.int32)
     n_comp = n
     for i in range(n):
@@ -613,8 +600,6 @@ def _try_adjust_hypervalent_single(
         if (z != 16 and z != 15) or int(charges[i]) != 0:
             continue
         v_cur = int(valences[i])
-        # Build candidate hypervalent step (+2 or -2) strictly within certified neutral ladder
-        # S(0): 2 <-> 4 <-> 6; P(0): 3 <-> 5
         best_v = v_cur
         best_sc = float(v_logp[i, v_cur]) if v_cur < v_logp.shape[1] else -1e9
         if temperature > 0.0:
@@ -652,7 +637,6 @@ def _try_adjust_hypervalent_single(
 
         ri = _uf_find(roots, i)
         if best_v > v_cur:
-            # Upgrade by +2 => e_rem += 1, rem[i] += 2
             new_e = e_rem + 1
             rem[i] += 2
             max_r = 0
@@ -667,7 +651,6 @@ def _try_adjust_hypervalent_single(
             else:
                 rem[i] -= 2
         else:
-            # Downgrade by -2 => e_rem -= 1, rem[i] -= 2
             if int(rem[i]) < 2:
                 continue
             new_e = e_rem - 1
@@ -804,7 +787,6 @@ def try_reversible_edits_batch(
                 old = int(bonds[idx, u, v])
                 if old <= 0:
                     continue
-                # Never break locked donor core edges unless a double/triple bond order is clearly wrong
                 if donor_mask[idx, u] and donor_mask[idx, v] and old == 1:
                     continue
                 gain = float(scores[idx, u, v, old - 1]) - float(scores[idx, u, v, old])
@@ -915,13 +897,11 @@ def try_core_rewrite_batch(
 
                     if gain <= best_gain:
                         continue
-                    # Non-stranding invariant check (always holds for valid state, checked explicitly for safety)
                     if (
                         int(rem[idx, u]) + cand_delta > cur_h + cur_e + cand_delta
                         or int(rem[idx, v]) + cand_delta > cur_h + cur_e + cand_delta
                     ):
                         continue
-                    # Optional bridge check if caller disables bridge-breaking (test FULL cand_delta decrement!)
                     if (
                         (not allow_bridge)
                         and (old - cand_delta == 0)
@@ -951,8 +931,6 @@ def try_core_rewrite_batch(
                 need_uf_rebuild = True
                 donor_pair_state[idx, best_u, best_v] = 0
                 donor_pair_state[idx, best_v, best_u] = 0
-                # If a neutral donor atom becomes completely detached (deg==0), release its donor tag
-                # AND clear its entire incident donor_pair_state row/column so no stale donor-nonbond remains!
                 for end_a in (best_u, best_v):
                     if donor_mask[idx, end_a] and int(donor_charges[idx, end_a]) == 0:
                         deg_a = 0
@@ -1072,7 +1050,6 @@ def _advance_frontier_single(
             cls_rep[i] = i
             cls_second[i] = -1
 
-        # Group isolated non-donor atoms by identical `(atoms_z, rem)` into canonical equivalence classes
         for i in range(n):
             if not is_iso[i] or rem[i] <= 0:
                 continue
@@ -1406,7 +1383,6 @@ def _advance_frontier_single(
             )
             if not ok:
                 break
-            # Refresh degrees after reroute
             for i in range(n):
                 s_d = 0
                 for j in range(n):
@@ -1504,11 +1480,6 @@ def compute_component_masses_batch(
     return out
 
 
-# ---------------------------------------------------------------------------
-# Exact Charge & Valence Feasibility Solver
-# ---------------------------------------------------------------------------
-
-
 def _solve_feasible_charges_and_valences(
     atoms: np.ndarray,
     h_target: int,
@@ -1538,7 +1509,6 @@ def _solve_feasible_charges_and_valences(
     min_deg = 1 if n > 1 else 0
     lower_v = np.maximum(d0, min_deg)
 
-    # Connected components of initial donor graph
     init_roots = np.arange(n, dtype=np.int32)
     c0 = n
     for i in range(n):
@@ -1568,7 +1538,6 @@ def _solve_feasible_charges_and_valences(
                 return None
             opts.append(av)
 
-        # Pick initial valence per atom (best logit if provided, else minimal)
         val = np.empty(n, dtype=np.int16)
         for i in range(n):
             av = opts[i]
@@ -1583,7 +1552,6 @@ def _solve_feasible_charges_and_valences(
             else:
                 val[i] = av[0]
 
-        # Enforce component open-valence >= 1 when c0 > 1
         if c0 > 1:
             for members in comp_members.values():
                 crem = sum(int(val[i] - d0[i]) for i in members)
@@ -1609,7 +1577,6 @@ def _solve_feasible_charges_and_valences(
         min_sum_v = h_target + 2 * (b0 + max(c0 - 1, 0))
         sum_v = int(val.sum())
 
-        # Upgrade valences if sum_v < min_sum_v or parity is wrong
         while sum_v < min_sum_v or (sum_v - h_target) % 2 != 0:
             need_parity = sum_v >= min_sum_v
             best_i = -1
@@ -1633,12 +1600,10 @@ def _solve_feasible_charges_and_valences(
             sum_v += best_v - int(val[best_i])
             val[best_i] = best_v
 
-        # Downgrade valences if non-stranding or pair capacity is violated (e.g. over-predicted hypervalent S/P)
         for _ in range(2 * n):
             e_rem0 = (sum_v - h_target) // 2 - b0
             rem0 = val - d0
             max_rem0 = int(rem0.max()) if n > 0 else 0
-            # Check pair capacity bound
             cap_sum = 0
             for i in range(n):
                 if rem0[i] <= 0:
@@ -1651,7 +1616,6 @@ def _solve_feasible_charges_and_valences(
                         cap_sum += c_ij
             if max_rem0 <= h_target + e_rem0 and cap_sum >= e_rem0 and e_rem0 >= c0 - 1:
                 return charges.copy(), val
-            # Try downgrading an atom's valence by an even amount >= 2
             best_i = -1
             best_v = 0
             best_cost = np.inf
@@ -1681,7 +1645,6 @@ def _solve_feasible_charges_and_valences(
             val[best_i] = best_v
         return None
 
-    # Candidate 1: predicted formal charges (preserving donor charges on donor_mask) balanced to q_target
     q_cand = np.zeros(n, dtype=np.int8)
     fixed = donor_mask.copy()
     if donor_charges is not None:
@@ -1700,7 +1663,6 @@ def _solve_feasible_charges_and_valences(
                     best_s, best_q = s, q
             q_cand[i] = best_q
 
-    # Balance sum(q_cand) == q_target by greedily adjusting free atoms
     def _balance_charges(q_arr: np.ndarray, free_mask: np.ndarray) -> np.ndarray | None:
         q_cur = q_arr.copy()
         for _ in range(4 * n):
@@ -1734,7 +1696,6 @@ def _solve_feasible_charges_and_valences(
         if res is not None:
             return res
 
-    # Candidate 2: neutral on all free atoms (preserving donor charges), balanced to q_target
     q_neut = np.zeros(n, dtype=np.int8)
     if donor_charges is not None:
         q_neut[fixed] = donor_charges[fixed]
@@ -1744,7 +1705,6 @@ def _solve_feasible_charges_and_valences(
         if res is not None:
             return res
 
-    # Candidate 3: fully neutral (unfixing donor charges if needed, e.g., zwitterion adjustment)
     q_zero = np.zeros(n, dtype=np.int8)
     q_bal3 = _balance_charges(q_zero, np.ones(n, dtype=np.bool_))
     if q_bal3 is not None:
@@ -1752,7 +1712,6 @@ def _solve_feasible_charges_and_valences(
         if res is not None:
             return res
 
-    # Candidate 4: allow a single (+1, -1) zwitterion pair (e.g., nitro [N+](=O)[O-] or [O+]-[B-])
     for i in range(n):
         if not _allowed_vals(i, 1):
             continue
@@ -1772,11 +1731,6 @@ def _solve_feasible_charges_and_valences(
     return None
 
 
-# ---------------------------------------------------------------------------
-# Public `BondFrontierState` API
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class BondFrontierState:
     """Constrained bond-frontier state guaranteeing 100% exact-formula connected graphs.
@@ -1790,20 +1744,20 @@ class BondFrontierState:
       - `e_rem >= n_components - 1` and `comp_rem[r] >= 1` for every component when `n_components > 1`.
     """
 
-    atoms: np.ndarray            # (n,) int16 atomic numbers
-    formula: tuple[int, ...]     # (16,) int counts matching ELEMENTS
+    atoms: np.ndarray
+    formula: tuple[int, ...]
     h_target: int
     q_target: int
-    charges: np.ndarray          # (n,) int8 signed formal charges (-2..+2)
-    valences: np.ndarray         # (n,) int16 certified total valences
-    bonds: np.ndarray            # (n, n) int8 symmetric Kekule bond orders (0..3)
-    rem: np.ndarray              # (n,) int16 remaining open valence (= final H when e_rem == 0)
-    roots: np.ndarray            # (n,) int32 Union-Find roots
-    comp_rem: np.ndarray         # (n,) int16 open valence per component root
+    charges: np.ndarray
+    valences: np.ndarray
+    bonds: np.ndarray
+    rem: np.ndarray
+    roots: np.ndarray
+    comp_rem: np.ndarray
     n_components: int
     e_rem: int
-    donor_mask: np.ndarray       # (n,) bool atoms seeded from partial donor subgraph
-    forbidden_pairs: np.ndarray  # (n, n) bool pairs forbidden from bonding (optional locked donor non-bonds)
+    donor_mask: np.ndarray
+    forbidden_pairs: np.ndarray
 
     @property
     def n_atoms(self) -> int:
@@ -1847,7 +1801,6 @@ class BondFrontierState:
         n = len(full_atoms)
         h_target = int(f_vec[_HYDROGEN_IDX])
 
-        # Align optional partial donor subgraph in slots 0..m-1, residual heavy atoms in m..n-1
         donor_mask = np.zeros(n, dtype=np.bool_)
         init_bonds = np.zeros((n, n), dtype=np.int8)
         init_donor_charges: np.ndarray | None = None
@@ -1858,7 +1811,6 @@ class BondFrontierState:
             m = len(d_atoms)
             if m > n:
                 raise ValueError(f"Donor subgraph has {m} heavy atoms > target formula {n}")
-            # Verify donor element inventory <= target formula inventory
             rem_counts = list(f_vec)
             for z in d_atoms:
                 eidx = _ATOMIC_TO_ELEM_IDX.get(z)

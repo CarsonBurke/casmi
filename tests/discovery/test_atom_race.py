@@ -5,7 +5,6 @@ from scripts.discovery.atom_race import race, rates
 
 
 def test_threshold_likelihood():
-    # Target 2 and first two arrivals 1,3. The excluded set is exactly {0,4}.
     w = torch.tensor([[0.2, 0.3, 1.0, 0.1, 0.5]], dtype=torch.float64)
     mask, adjust = race(w, torch.tensor([2]), 3, clocks=w * torch.tensor([[7.0, 1.0, 10.0, 2.0, 4.0]]))
     assert mask.tolist() == [[False, True, True, True, False]]

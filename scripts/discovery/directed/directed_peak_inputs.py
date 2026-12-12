@@ -45,7 +45,6 @@ def summarize(keys, values, live, total, degree):
     count = values.new_zeros(total).index_add_(0, keys, live.float())
     summed = path_kernels.pool(keys, values, total, live.float())
     mean = (summed / (degree * count.clamp_min(1))[:, None]).round()
-    # Signed int8 code: 16*log(1+n) accommodates counts up to 2889.
     number = (count.log1p() * 16).round()
     return torch.cat((number[:, None], mean), 1).to(torch.int8), (number > 127).any()
 

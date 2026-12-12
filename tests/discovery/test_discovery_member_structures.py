@@ -95,7 +95,6 @@ def test_shifted_peak_and_intensity_control():
 
 
 def test_morgan_store_bit_order_and_disagreement():
-    # Bits zero and seven are at opposite ends of the first packed byte.
     idx = np.array([0, 7, 8], np.uint16)
     packed = chem.pack_morgan(idx, np.array([0, 1, 3]), np.array([0, 1]))
     db = {"a": 0x80}

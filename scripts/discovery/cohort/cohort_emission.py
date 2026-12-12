@@ -115,7 +115,6 @@ def predict(role, emission, prior):
     view = emission.observe(readings(raw, scans))
     table = base.graphs.load(role, base.graphs.PINS[role], menu)
     valid = pos >= 0
-    # Only unique molecular embeddings are needed, even on reciprocal blocks.
     slots, inverse = np.unique(pos[valid], return_inverse=True)
     loc = torch.as_tensor(slots, device="cuda")
     widths = torch.tensor((*base.BUCKETS, 128), device="cuda")

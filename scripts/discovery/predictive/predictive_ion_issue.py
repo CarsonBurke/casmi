@@ -52,7 +52,6 @@ def price(net, pack, db, scan, projection):
     require(error < 1e-3, "wrong direct likelihood")
     upload = fit.base.path_device._upload
     slope = (db.native.astype(float) * archive.writer.catalogue.BETA).astype(np.float32)
-    # Chunk the ion comparisons to the 128 physical owners used during learning.
     outputs = {k: np.full(db.sid.shape, -np.inf, dtype=np.float64) for k in ARMS}
     for i in range(0, len(db.sid), fit.BATCH):
         rows = slice(i, i + fit.BATCH)

@@ -40,7 +40,6 @@ def measure(model, role, tape, pos, target, before, family, cells, anchor, expec
             require(unchanged.all(), "base mismatch")
             return
         moved = before.copy()
-        # Preserve exact tie credit for every unchanged slot and every unselected key.
         moved[keep] = np.where(unchanged, before[keep], 1.0 / rank)
         values[name] = moved
 

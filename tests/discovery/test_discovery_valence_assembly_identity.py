@@ -8,8 +8,6 @@ from scripts.discovery import valence_assembly_identity as identity
 
 
 def fixture():
-    # A low catalogue anchor of a higher written alias, a true positional
-    # isomer, a repeated drawing, and unrelated ambiguous low drawings.
     native = np.array([[40, 20, 30, 22, 40, 44, 34], [10, 11, 15, 12, 13, 16, 17]], np.uint64)
     skeleton = np.array([[4, 2, 3, 2, 4, 4, 3], [1, 3, 2, 1, 1, 2, 3]], np.uint64)
     prices = np.array([[-np.inf, -20, -11, 4, 3, 1, -12], [-np.inf, -3, -1, 2, 1, -3, -4]])

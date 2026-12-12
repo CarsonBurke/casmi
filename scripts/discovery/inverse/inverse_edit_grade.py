@@ -387,8 +387,6 @@ def graph_scores(q, axis, delta, scratch, archive):
     )
     base = op["score"][mix.fit.law.ARMS.index("uniform")].astype(np.float64)
     del op
-    # An additive change common to all operations for the same parent/displacement
-    # leaves the competition between its own possible operators unchanged.
     logits = np.column_stack((q["reference"], base, base + delta[row, 0], base + delta[row, 1]))
     native, paired = (mix.placement.ARMS.index(s) for s in ("native", "paired"))
     pairs = np.array([[0, native], [1, paired], [2, paired], [3, paired]])

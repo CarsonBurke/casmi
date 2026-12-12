@@ -55,7 +55,6 @@ def test_anchored_latent_ce_permutation_invariance_and_bounds():
         np.testing.assert_allclose(q_p, q_orig, atol=1e-12, rtol=1e-12)
         np.testing.assert_allclose(sc_p, sc_orig[perm], atol=1e-12, rtol=1e-12)
 
-    # Also verify EM variant (cand_temp=1.0, n_iters=3) is strictly permutation-invariant
     sc_em, q_em = infer_query_shared_ce_bag(L_kse, beta=8.0, cand_temp=1.0, n_iters=3)
     perm = rng.permutation(K)
     sc_em_p, q_em_p = infer_query_shared_ce_bag(L_kse[perm], beta=8.0, cand_temp=1.0, n_iters=3)
@@ -106,7 +105,6 @@ def test_v5_packed_module_trunk_once_latent_ce_parity_and_zeroce_invariance():
     assert torch.allclose(ce_mat[:4, 0], bilat_default[:4], atol=1e-6, rtol=1e-6)
     assert torch.allclose(unm_lce[:4], unm_default[:4], atol=1e-6, rtol=1e-6)
 
-    # Zero-CE sentinel parity: CE=0.0 produces exact 0.0 diff vs CE=NaN across all columns!
     inp_nan = dict(inputs)
     inp_nan["ce"] = torch.full_like(inputs["ce"], math.nan)
     inp_zero = dict(inputs)
@@ -122,7 +120,6 @@ def test_v5_packed_module_trunk_once_latent_ce_parity_and_zeroce_invariance():
         )
     assert float((mat_nan[:4] - mat_zero[:4]).abs().max().item()) == 0.0
 
-    # AMP grid-column parity: each grid column under FP16 autocast matches single-energy stock pass to 0.0 diff!
     inp_30 = dict(inputs)
     inp_30["ce"] = torch.tensor([[30.0, math.nan, math.nan]] * inputs["ce"].shape[0], dtype=torch.float32)
     with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
@@ -153,9 +150,6 @@ def test_anchored_latent_ce_config_rejects_nonfinite():
 
 def test_extract_features_numba_physical_properties_and_empty_safety():
     """Physical breakdown features separate low-CE (high precursor) from high-CE (deep NL) and handle empty scans."""
-    # Scan 0: soft scan (strong precursor at 400.20, minor fragment at 382.19 [-H2O])
-    # Scan 1: hard scan (no precursor, deep low-mass fragments at 85.05, 110.07, 145.09)
-    # Scan 2: empty scan (0 peaks -> all finite zeros)
     mz = np.array([382.19, 400.20, 400.40, 85.05, 110.07, 145.09], dtype=np.float64)
     w = np.array([0.15, 0.80, 0.05, 0.40, 0.35, 0.25], dtype=np.float32)
     off = np.array([0, 3, 6, 6], dtype=np.int64)
@@ -165,8 +159,6 @@ def test_extract_features_numba_physical_properties_and_empty_safety():
 
     assert feats.shape == (3, 44)
     assert np.isfinite(feats).all()
-    # Soft scan has much higher precursor survival (col 0) & much lower neutral-loss depth (col 9) than hard scan
     assert feats[0, 0] > 0.80 and feats[1, 0] == 0.0
     assert feats[0, 9] < 0.05 and feats[1, 9] > 0.65
-    # Low-mass <150 Da fraction (col 29): 0 on soft scan, 1.0 on hard scan
     assert feats[0, 29] == 0.0 and feats[1, 29] > 0.99

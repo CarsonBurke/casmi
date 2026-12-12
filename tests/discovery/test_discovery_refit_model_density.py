@@ -28,7 +28,6 @@ def test_channel_centering_has_zero_mean_and_is_equivalent_to_explicit_scoring()
         torch.testing.assert_close(cosine, model.score(torch.zeros_like(law), spec, x))
         for channel in law.split(widths[:1] if j == 0 else widths, dim=1):
             channel.sub_(channel.mean(dim=1, keepdim=True))
-        # Clamping a second time would change this decomposition.
         expected = cosine + model.alpha_nb() * model.nb_scale() * (law @ x.T)
         torch.testing.assert_close(centered, expected)
 

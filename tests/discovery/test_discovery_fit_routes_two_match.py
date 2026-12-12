@@ -18,9 +18,7 @@ from scripts.discovery import observed_two_channel as second
 def test_sorted_mixed_reuse(shared):
     virtual, inventory = _inputs()
     s = virtual.source
-    # The old catalogue ends at the selected point. The suffix is new.
     if shared == 1:
-        # Keep the triangle as old to exercise a non-prefix merge.
         old = replace(s, sid=s.sid[[0, 2]], whole=s.whole[[0, 2]], cut_off=np.zeros(3, np.int32))
         off = np.array([0, 0, 3], np.int32)
         a = replace(inventory, ring_off=off, exposure=inventory.exposure[[0, 2]])
@@ -60,7 +58,6 @@ def test_sorted_mixed_reuse(shared):
 def test_ordered_reuse_does_not_change_any_events(shift):
     original, inventory = _inputs(shift)
     s = original.source
-    # Common and novel offers share an owner. Include an empty owner.
     old = SimpleNamespace(bridge=s, paths=raw.assign(s, inventory))
     new = first.condition(replace(s, index=np.array([[2, 1], [1, 2], [0, 0]], np.int32)))
     expected = second.assign(new, inventory)

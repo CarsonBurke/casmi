@@ -51,12 +51,10 @@ RAW = ROOT / "data/raw/gnps2"
 LICENSE = "CC0-1.0"
 LIB = "gnps_ext"
 MULTIPLEX_LIB = "gnps-multiplex_ext"
-INCHI_CACHE = CACHE / "smiles_of_inchi"  # SMILES of InChI-only records (RDKit's MolFromInchi, MolToSmiles)
+INCHI_CACHE = CACHE / "smiles_of_inchi"
 
 ADMIT = "admit"
-# Library -> its decision: ADMIT, or the reason it stays out. Libraries not listed are refused ("unreviewed").
 LIBRARIES: dict[str, str] = {
-    # Contributed directly by the groups that measured them (GNPS type), CC0.
     **dict.fromkeys((
         "GNPS-LIBRARY", "GNPS-SELLECKCHEM-FDA-PART1", "GNPS-SELLECKCHEM-FDA-PART2", "GNPS-PRESTWICKPHYTOCHEM",
         "GNPS-NIH-CLINICALCOLLECTION1", "GNPS-NIH-CLINICALCOLLECTION2", "GNPS-NIH-NATURALPRODUCTSLIBRARY",
@@ -75,13 +73,10 @@ LIBRARIES: dict[str, str] = {
         "PHENOLICSDB", "PNNL-LIPIDS-POSITIVE", "PNNL-LIPIDS-NEGATIVE", "PYRROLIZIDINE-ALKALOID-SPECTRAL-LIBRARY",
         "TUEBINGEN-NATURAL-PRODUCT-COLLECTION", "UM-NPDC", "WFSR-LIBRARY", "WINE-DB-ORBITRAP", "WINE-DB-QTOF",
         "XANTHONES-DB", "AASDB",
-        # Explicitly allowed (AGENTS.md): the depositors' spectra, labelled by a NIST14 library match.
         "GNPS-NIST14-MATCHES",
-        # Measured multiplexed-synthesis products, labelled by precursor mass (module docstring).
         *(f"MULTIPLEX-SYNTHESIS-LIBRARY-ALL-PARTITION-{i}" for i in range(1, 7)),
         "GNPS-SYNTHESIS-CARNITINES",
     ), ADMIT),
-    # Labels inferred computationally on public data.
     **dict.fromkeys((
         "GNPS-IIMN-PROPOGATED", "GNPS-SUSPECTLIST", "GNPS-BILE-ACID-MODIFICATIONS", "GNPS-DRUG-ANALOG",
         "GNPS-CONJUGATED-METABOLOME-NEGATIVE", "GNPS-CONJUGATED-METABOLOME-POSITIVE-PARTITION-1",
@@ -89,24 +84,15 @@ LIBRARIES: dict[str, str] = {
         "GNPS-CANDIDATE-CARNITINES-MASSQL", "GNPS-MASSQL-BILE-ACID-ISOMER", "GNPS-N-ACYL-LIPIDS-MASSQL",
         "DEREPLICATOR_IDENTIFIED_LIBRARY",
     ), "propagated_label"),
-    # Vendor content: a vendor's library deposited by a third party; Bruker-Sumner MetaboBASE.
     "GNPS-SCIEX-LIBRARY": "vendor_library", "SUMNER": "vendor_library",
-    # Imports of releases read directly (casmi.data.massbank, the corpus's MoNA, casmi.data.hmdb).
     **dict.fromkeys(("MASSBANK", "MASSBANKEU", "MONA", "HMDB"), "duplicate_release"),
-    # A subset of the ALL partitions under new accessions (undocumented filter; census 2026-11-20: 270,082 of its
-    # 271,019 admissible spectra copy an ALL spectrum of the same key, 260 of its 83,067 keys are not in ALL).
     **dict.fromkeys((f"MULTIPLEX-SYNTHESIS-LIBRARY-FILTERED-PARTITION-{i}" for i in range(1, 5)), "duplicate_release"),
-    # Imports whose licence and provenance are not verified.
     **dict.fromkeys(("CASMI", "RESPECT", "BMDMS-NP", "BIRMINGHAM-UHPLC-MS-POS", "BIRMINGHAM-UHPLC-MS-NEG"),
                     "license_unverified"),
-    # REFRAME drug plates (GNPS-PROPOGATED type, labels unexplained; the measured single-compound REFRAME runs are
-    # GNPS-REFRAME-DRUG-CCS-LIBRARY).
     **dict.fromkeys(("REFRAME-POSITIVE-LIBRARY", "REFRAME-NEGATIVE-LIBRARY"), "provenance_unclear"),
 }
-# The stepped normalised collision energies of every multiplexed-synthesis spectrum (the paper's Methods, LC-MS/MS
-# data collection), in eV as `massbank.collision_energy` converts NCE.
 MULTIPLEX_NCE = (25.0, 40.0, 60.0)
-QUALITY = frozenset({1, 2, 3})  # gold, silver, bronze; 4 marks propagated candidates, 10 unknown
+QUALITY = frozenset({1, 2, 3})
 REFUSALS = ("library_not_admitted", "nist_origin", "vendor_library", "library_quality", "not_ms2", "no_structure",
             "no_precursor", "no_adduct")
 COLUMNS = ("accession", "contributor", "license", "spectrum_type", "ingest_lib", "normalized_smiles", "inchikey14",
@@ -131,7 +117,6 @@ def read_library(path: Path) -> pl.DataFrame:
     lines = (lines.with_columns(line=line)
              .with_columns(begin=(pl.col("line") == "BEGIN IONS").cum_sum(),
                            end=(pl.col("line") == "END IONS").cum_sum())
-             # inside a record: after its BEGIN IONS and before its END IONS
              .filter((pl.col("begin") > pl.col("end")) & (pl.col("line") != "BEGIN IONS"))
              .select(pl.col("begin").alias("rec"), "line"))
     peak = pl.col("line").str.contains(r"^[0-9.]")
@@ -189,7 +174,6 @@ def _read(path: Path, adduct_spellings: list[str]) -> pl.DataFrame:
     mode = pl.col("ionization_mode").str.to_lowercase()
     charge = pl.col("charge").str.extract(r"(\d+)").cast(pl.Int64, strict=False).fill_null(1).clip(1)
     token = pl.col("name").str.extract(r"\s(\S+)\s*$")
-    # GNPS names end in a bare ion type ("M+H", "2M-2H+Na"); bracket it with the record's charge and polarity.
     ion = (pl.when(token.str.starts_with("[")).then(token)
            .when(mode.is_in(["positive", "negative"]))
            .then(pl.concat_str(pl.lit("["), token, pl.lit("]"),
@@ -241,7 +225,6 @@ def read_release(paths: list[Path] | None = None, adduct_spellings: list[str] = 
     records = pl.concat(frames, rechunk=False)
     del frames
 
-    # Identities only for records not yet refused. Lookups replace values in place: a join would copy the peaks.
     open_ = pl.col("refusal").is_null()
     inchi = open_ & pl.col("smiles").is_null()
     if records.select(inchi.any()).item():
@@ -258,7 +241,6 @@ def read_release(paths: list[Path] | None = None, adduct_spellings: list[str] = 
     records = records.with_columns(
         inchikey14=pl.when(open_).then(pl.col("normalized_smiles").replace_strict(
             identity["smiles"], identity["ik14"], default=None)),
-        # an InChI RDKit cannot read leaves the record without a structure
         refusal=pl.when(open_ & pl.col("normalized_smiles").is_null()).then(pl.lit("no_structure"))
         .otherwise("refusal"))
 

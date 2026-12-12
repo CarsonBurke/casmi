@@ -53,8 +53,6 @@ def disjoint(ptr, key, stride, counts, pair):
             raise ValueError("duplicated pair")
         degree = adjacency.sum(1)
         sum_edges, squares, deg_sq = counted[r], w @ w, degree @ degree
-        # Ordered distinct pairs counted twice, then average the three
-        # pairings per independent four-element set.
         four[r] = (sum_edges**2 + squares - deg_sq) / 6
         if k < 6:
             continue
@@ -65,7 +63,6 @@ def disjoint(ptr, key, stride, counts, pair):
         sq_lost = diag[left] + diag[right]
         edge2 = sum_edges - lost + w
         sq2 = squares - sq_lost + w**2
-        # Each surviving degree d_i loses edges to the removed vertices.
         deg2 = (
             deg_sq
             - degree[left] ** 2
@@ -75,7 +72,6 @@ def disjoint(ptr, key, stride, counts, pair):
             - 2 * w**2
             + 2 * common[left, right]
         )
-        # Each three-edge matching appears for each of its three edges.
         six[r] = w @ (edge2**2 + sq2 - deg2) / (2 * 3 * 15)
     if np.any(four < 0) or np.any(six < 0) or not np.isfinite(four + six).all():
         raise ValueError("invalid disjoint evidence")

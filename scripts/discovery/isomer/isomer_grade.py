@@ -97,8 +97,6 @@ def evaluate(control, scores, arms, *, pairs):
     counts = [control.counts]
     uniform = [control.uniform]
     orders = []
-    # The reference ranker supports exactly two score rows. Duplicate an odd
-    # tail by a broadcasted zero stride, and discard its redundant outputs.
     for lo in range(0, len(arms), 2):
         view = scores[lo : lo + 2]
         chunk = np.broadcast_to(view, (2, view.shape[1]))
@@ -172,7 +170,6 @@ def main():
     output = prior.ROOT / "grade"
     require(not output.exists() and not output.is_symlink(), "already issued")
     with usage.Scope() as scope:
-        # Authenticate the score producer and prior controls independently.
         scores = issuer.tape(option.pin, option.fit)
         control = prior.prepare(CONTROL)
         pairs = (("contrast", "joint"), ("catalogue", "joint"), ("contrast", "catalogue"))

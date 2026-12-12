@@ -149,7 +149,6 @@ def main():
                     or profile['profile']['wall_seconds'] > 120):
                 raise ValueError(f'incomplete GPU contract: {arm}')
             profiles[arm] = profile
-        # Cost is an output of reviewed, frozen computation, not a mutable input assumption.
         training = json.loads(Path(manifest['inputs']['neural_feasibility']['path']).read_text())
         train_ratio = training['costs']['resident_copy_and_replay_ms_median']['ratio']
         costs = {'manifest_sha256': api.digest(out / 'manifest.json'), 'systems': {}}

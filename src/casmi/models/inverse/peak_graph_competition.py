@@ -87,7 +87,6 @@ class Reader(nn.Module):
         self.layers = nn.ModuleList(Block(width, depth) for _ in range(depth))
         self.read = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 1, bias=False))
         nn.init.zeros_(self.read[-1].weight)
-        # Unvisited acquisition codes remain exactly neutral.
         nn.init.zeros_(self.chemical.weight)
         nn.init.zeros_(self.adduct.weight)
 

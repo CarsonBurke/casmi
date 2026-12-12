@@ -59,7 +59,6 @@ def test_match_requires_same_source_and_complete_energy_cover():
 def test_known_weights_reconstruct_squared_normalized_mixture_and_win_over_reversed():
     parents = np.array([[8, 8, 1, 1], [1, 1, 8, 8]], dtype=float) / 18
     weights = np.array([0.8, 0.2])
-    # The components have identical L1 square-root norms.
     step = np.square(weights @ np.sqrt(parents))
     result = mixtures(parents, step / step.sum(), weights)
     assert result["learned"] == pytest.approx(1.0)

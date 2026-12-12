@@ -70,7 +70,6 @@ def polynomial(phase, charge, keep, src, dst, exchange, hydrogen):
     transfer = (
         1 - plus[:, None] - minus[:, None] + plus[:, None] * hydrogen + minus[:, None] * hydrogen.conj()
     )
-    # Preserve zero adjoints even on graphs without boundary edges.
     total = (exchange.sum() + hydrogen.sum()) * 0
     for component, indices in occurrences.items():
         atoms = sorted(component)

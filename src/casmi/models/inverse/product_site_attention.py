@@ -98,7 +98,6 @@ class Reader(conditional_innovation.Reader):
         kept = charge_reader.enrichment(
             path_kernels.gather(flux, side), one, sides[:, :, 20].flatten()[side], b.whole[b.edge, 5]
         )
-        # Ring flux has meaning only after both boundary contributions are summed.
         paired = charge_reader.enrichment(
             path_kernels.pair_sum(flux, k.link), two, second.inventory[:, 0, 4], k.whole[k.candidate, 5]
         )

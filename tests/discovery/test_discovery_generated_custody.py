@@ -41,8 +41,6 @@ def test_global_and_per_query_exclusions_apply_before_search():
     np.testing.assert_array_equal(np.flatnonzero(test), [9, 11])
     assert not (train & test).any()
     assert not np.intersect1d(r.family[train], r.family[test]).size
-    # The first other owner has a disjoint source but is a component alias.
-    # The third has a different component but one of its two sources overlaps.
     np.testing.assert_array_equal(np.flatnonzero(r.donors(0, train)), [4])
     np.testing.assert_array_equal(np.flatnonzero(r.donors(3, train)), [1, 4])
     np.testing.assert_array_equal(r.donors(9, train), train)
@@ -87,7 +85,6 @@ def test_malformed_source_or_family_fails_closed():
 def test_signed_projection_reads_only_compact_suffix_and_detects_order_changes(tmp_path, monkeypatch):
     from scripts.discovery import attachment_rank_split as split
 
-    # A fully synthetic roster exercises the exact counts and balances of the loader.
     fit, domain = tmp_path / "fit", tmp_path / "sources"
     fit.mkdir()
     domain.mkdir()

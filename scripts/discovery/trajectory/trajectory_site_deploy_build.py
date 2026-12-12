@@ -83,7 +83,6 @@ def _encode(words, ranks, dictionary, size):
     for i in range(len(words)):
         word = np.int64(words[i])
         tag = word & mask
-        # Mix the low chemistry word and both high pointer fields.
         mix = tag ^ (tag >> 29)
         pos = ((mix * 2654435761) >> 15) & (len(ranks) - 1)
         while ranks[pos] >= 0 and dictionary[ranks[pos]] != tag:
@@ -163,9 +162,6 @@ def borrowed(key, encoder, stage, one, seen, index, bonds, pairs, files):
     require(len(chosen) > 0, "no prior geometry")
     words = cols["words"].read()[0]
     if key == "fit":
-        # The left corpus is the complete initial segment in its exact
-        # original order. A B4 row can reference a left drawing even when
-        # a subsequent training policy omits every FIT exposure to it.
         require(bonds == pairs == 0, "unordered left geometry")
         index[chosen] = spans[:, :3]
         encoder.append(words)

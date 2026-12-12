@@ -88,7 +88,6 @@ def _cached(names, keys):
     cached = match(MetricKeys().held(names), "key")
     rows = match(graph.found(names), "row")
     missing = rows.null_count()
-    # A missing row never becomes an index into the last drawing.
     found = rows.drop_nulls().to_numpy()
     status = graph.columns()["status"]
     _require(np.all(found >= 0) and np.all(found < len(status)), "invalid graph row")

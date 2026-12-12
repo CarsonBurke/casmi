@@ -96,7 +96,6 @@ def metadata():
 
 
 def labels(rows, owners):
-    # Membership is determined by the raw alias, never by the post-filtered spectrum store.
     aliases = (
         owners.select("mol_id", "train_ik14s")
         .explode("train_ik14s", empty_as_null=False)

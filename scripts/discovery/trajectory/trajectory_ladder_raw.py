@@ -60,7 +60,6 @@ def profiles(values, formula, owners, groups):
         and (groups < len(formula)).all(),
         "unordered raw owners or unknown formula",
     )
-    # Bucketing limits virtual padding even for an extremely ambiguous owner.
     order = np.floor(np.log2(np.maximum(1, counts))).astype(np.int32)
     result = []
     assignment = np.full(len(groups), -1, np.int32)
@@ -398,7 +397,6 @@ def inventory(columns):
     require(len(bad) > 0 and (feat[bad, 2] == 0).all(), "unexplained bridge discrepancy")
     row = np.searchsorted(bo[1:], bad, side="right")
     witnesses = np.column_stack((row, bad - bo[row], bond[bad], feat[bad, 0])).astype(np.int32)
-    # Preserve native site features; only the topological cut set changes.
     seq = np.arange(len(bo) - 1, dtype=np.int32)
     sites = np.empty((len(seq), op.rel_sites.SITES, op.rel_sites.WIDTH), np.uint8)
     op.rel_sites._gather(

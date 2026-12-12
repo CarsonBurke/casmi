@@ -77,7 +77,6 @@ class Extra:
         return self.support
 
     def check(self, table):
-        # Include extreme sizes and a padded observation. Exercise both compiled kernels.
         w = self.sizes[self.groups]
         ids = torch.cat((w.argmin()[None], w.argmax()[None], torch.arange(100, 148, device=w.device)))
         y = table.owners.fingerprints(ids)
@@ -86,7 +85,6 @@ class Extra:
         z = (
             q + (torch.arange(y.numel(), device=w.device).float().reshape_as(y) * 0.032).cos() * 4.0
         ).requires_grad_()
-        # View as signed for devices without uint16 advanced indexing.
         k = self.counts.view(torch.int16)[self.groups[ids]].view(torch.uint16)
         stats = {}
         for arm in ARMS:

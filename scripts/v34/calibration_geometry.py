@@ -65,7 +65,6 @@ def _edges(boundaries, positions=None):
     stop = np.repeat(boundaries[1:], np.diff(boundaries))
     rows = np.arange(len(stop))
     gap = stop - rows - 1
-    # Column indexes end at stop[i] exactly when the pair cursor reaches cumsum(gap)[i].
     cursor = gap.cumsum()
     if positions is not None:
         left = np.searchsorted(cursor, positions, side="right")
@@ -151,7 +150,6 @@ def diagnostics(cache, arm):
     nonadd = np.zeros(len(n), bool)
     nonadd[scan[abs(residual) > 1e-10]] = True
     ms = np.bincount(scan, weights=residual**2, minlength=len(n))
-    # For divergence-free residual R, sum of squared oriented triangle sums = n * ||R||².
     cycle_rms = np.sqrt(n @ ms / max(1, triangles.sum()))
     score = np.maximum.reduceat(u, b[:-1]) if len(n) else np.empty(0)
     top = (u[left] == score[scan]) | (u[right] == score[scan])

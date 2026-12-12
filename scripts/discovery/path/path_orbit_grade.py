@@ -96,8 +96,6 @@ def contrasts(left, right):
 
 def physical(role, table, ref):
     bridge = grade.old.ion_bridge.load(role) if role == "receiver" else grade.old.ion_bridge_live.load()
-    # All necessary K2 values are already in the signed combined count projection.
-    # Authenticate just the K2 axis and bindings, without remounting its event payload.
     pin = table.doc["products"]
     doc = path_counts_issue._receipt(ion_two_cut.ROOT / role, pin)
     identity = SimpleNamespace(sha256=pin, role=doc["binding"]["role"], bridge=doc["binding"]["bridge"])
@@ -129,8 +127,6 @@ def roster(p, old, lexical, sparse, index, counts):
     actual = opportunities(draws, counts.offsets, counts.codes, counts.values)
     target, peer = actual[remap.reshape(2, -1)]
     signs = contrasts(target, peer)
-    # Old K2 counts include all historical candidates, but only some of the new
-    # receiver rivals. Exclude unprojected positions from this sensitivity alone.
     ids = np.minimum(np.searchsorted(sparse.slots, right), len(sparse.slots) - 1)
     known = sparse.slots[ids] == right
     signs["k2"] = np.where(known, np.sign(sparse.delta["redundant"][ids]), np.nan)

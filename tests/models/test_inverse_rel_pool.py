@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-import torch.utils._triton  # Register the cache cleared by the shared GPU fixture.
+import torch.utils._triton
 
 from casmi.inverse.rel_pool import pool, reference
 

@@ -196,7 +196,6 @@ def source(role):
         menu = menus.inputs.Menu(
             role, m.owners, m.sid, m.groups, m.valid, m.scores.astype(np.float32), m.native
         )
-        # Stable owner sampling. No truth availability filter.
         key = menu.owners.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
         ids = np.flatnonzero((key >> 61) == 0)
         return menu, ids, np.broadcast_to(np.arange(128), menu.valid.shape)

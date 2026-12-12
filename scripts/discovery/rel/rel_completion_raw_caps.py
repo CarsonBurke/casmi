@@ -36,7 +36,6 @@ def binding():
 def query(model, projection):
     ptr = projection.sparse[0]
     active = np.diff(ptr) > 0
-    # Deliberately independent of the catalogue surviving any particular branch.
     layout = SimpleNamespace(offsets=np.r_[0, np.cumsum(active)])
     q = observed_issue.encode(model, projection.sparse, layout)
     require(q.shape == (len(projection), source.WIDTH), "wrong model representation")

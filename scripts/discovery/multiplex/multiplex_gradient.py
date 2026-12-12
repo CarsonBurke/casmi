@@ -174,7 +174,6 @@ def run(scope):
         mass = x.ions[extra, 0, 2]
         perm = scramble(carrier, x.width[extra], mass)
         forecast = predictions(k, single, extra, pair, x.width, y, perm)
-        # Join recipient labels only after acquiring the full set of fitted contrasts.
         held = y[0][pair[:, 0]] - y[0][pair[:, 1]]
         for name, estimate in forecast.items():
             values[name][valid] = 0.5 * np.einsum("ij,ij->i", estimate, held)

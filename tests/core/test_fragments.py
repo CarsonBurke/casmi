@@ -10,7 +10,6 @@ from rdkit import Chem
 
 from casmi.fragments import cut_labels, enumerate_fragments, mol_graph
 
-# Chains, single, fused, spiro and bridged rings, and two disconnected components (a salt).
 SMILES = ["CCOC(=O)CN", "c1ccccc1CO", "C1CCC2CCCCC2C1", "C1CCC12CCCC2", "C1CC2CCC1C2", "OC1C2CC3CC1CC(C2)C3",
           "CC(=O)[O-].[Na+]", "c1ccc2[nH]ccc2c1"]
 
@@ -52,7 +51,7 @@ def test_enumeration_matches_definition(smiles, k):
     got = [(int(m), int(c)) for m, c in zip(lo, cuts, strict=True)]
     assert len(got) == len(set(got)), "a fragment enumerated twice"
     assert set(got) == brute_force(n, bu, bv, k)
-    for m, c, idx in zip(lo, cuts, cut_idx, strict=True):  # the recorded cut bonds are the boundary
+    for m, c, idx in zip(lo, cuts, cut_idx, strict=True):
         boundary = [b for b in range(len(bu)) if ((int(m) >> int(bu[b])) & 1) != ((int(m) >> int(bv[b])) & 1)]
         assert sorted(idx[:c].tolist()) == boundary and (idx[c:] == -1).all()
 

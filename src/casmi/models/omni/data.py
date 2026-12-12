@@ -107,13 +107,10 @@ from casmi.forward.data import BatchOverflow
 from casmi.omni.contracts import DROP_BITS, OmniShape
 from casmi.omni.lattice import Lattice, pair_seeds
 
-TRUTH, NEAREST = 0, 1  # `casmi.e2s.kgroups.KINDS`' "truth" and "nearest" (pinned by the tests)
-MINED = 255  # a mined row's kind where the table gives none
+TRUTH, NEAREST = 0, 1
+MINED = 255
 UNIT_MEMBERS = ("all", "r")
 UNITS = ("rank", "group")
-
-
-# ------------------------------------------------------------------------------------------------------- lists
 
 
 @dataclass
@@ -192,9 +189,6 @@ def list_keys(groups: Path, g: Groups) -> tuple[np.ndarray, np.ndarray]:
     k = j["key"].fill_null("").to_numpy().astype(str)
     ids = np.where(k != "", np.searchsorted(vocab, k), -1)
     return ids.astype(np.int64), vocab
-
-
-# ------------------------------------------------------------------------------------------------- unit stream
 
 
 @dataclass
@@ -302,8 +296,6 @@ def unit_keys(us: UnitStream, lists: Lists) -> np.ndarray:
     return np.unique(ktrain.keys_of(i_mol, i_spec))
 
 
-# The hidden test's spectra per query, 1 to 9 (data/test/spectra.parquet: 400 queries; acquisition counts, no
-# labels): training's are 4 or fewer, 70% exactly 4 (the leakage audit, data/tmp/leakage_audit_20261115).
 TEST_SPECTRA_COUNTS = (55, 97, 99, 106, 24, 14, 2, 2, 1)
 
 
@@ -316,8 +308,8 @@ class UnitConfig:
     `spectra_per_mol`."""
 
     unit_members: str = "all"
-    members: int = 6  # K: the most members a unit holds (kgroups' max_members)
-    cands: int = 64  # C
+    members: int = 6
+    cands: int = 64
     rank_pairs: int = 600_000
     spectra_per_mol: int = 4
     delete_share: float = 0.55
@@ -325,9 +317,8 @@ class UnitConfig:
     seed: int = 0
     single_dataset: bool = False
     spectra_counts: tuple[float, ...] = ()
-    coverage: str = ""  # optional lookup of physical public acquisition strata
-    donors: str = ""  # signed pairs of positive members with matched acquisitions
-    # Q's layout: a step lays its spectra out per (query, spectrum) slot (`write_slots`), and the packer counts them so.
+    coverage: str = ""
+    donors: str = ""
     queries: bool = False
 
     def __post_init__(self):
@@ -438,7 +429,6 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
     Returns the units and the epoch's counts."""
     rng = np.random.default_rng((ucfg.seed, 3, epoch))
     ok = eligible(g, ucfg.unit_members)
-    # A unit's source: its group, and with `single_dataset` its members' dataset class (two per group).
     split = 2 if ucfg.single_dataset else 1
     src = g.group * split + (g.e180.astype(np.int64) if split == 2 else 0)
     per_src = np.bincount(src[ok], minlength=(len(g.g_off) - 1) * split)
@@ -449,7 +439,7 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
     out = {k: [] for k in ("group", "k", "member", "truth", "deleted", "n", "col", "kspec", "spec_cap")}
     counts = {"units": 0, "members": 0, "deleted": 0, "near_rows_deleted": 0, "metric_dups_dropped": 0,
               "members_dropped_budget": 0, "groups_dropped_budget": 0, "cols_cut": 0, "members_dropped_dataset": 0}
-    if split == 2:  # members whose group has two or more but whose class in it has one
+    if split == 2:
         per_group = np.bincount(g.group[ok], minlength=len(g.g_off) - 1)
         alone = ok & (per_src[src] == 1) & (per_group[g.group] >= 2)
         counts["members_dropped_dataset"] = int(alone.sum())
@@ -464,8 +454,6 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
         is_truth = kind == TRUTH
         drawn = g.l_drawn[g.g_off[grp] + g.truth_pos[mem]]
         deleted = drawn & (rng.random(len(mem)) < ucfg.delete_share)
-        # Never a negative: a non-truth row that is a member truth under the metric (its key), a member's database
-        # form (its store row) or a member truth's own (drawn) row (a keyless mined row may be one).
         t_keys = key[is_truth & (key >= 0)]
         db_rows = g.row[g.mol_id.searchsorted(owner[is_truth])] if is_truth.any() else np.zeros(0, np.int64)
         dup = ~is_truth & ((np.isin(key, t_keys) & (key >= 0)) | np.isin(row, db_rows) | np.isin(row, row[is_truth]))
@@ -480,7 +468,7 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
             counts["near_rows_deleted"] += int((near & keep).sum())
             keep &= ~near
         cols = entries[keep]
-        if len(cols) > ucfg.cands:  # a mined list longer than C: its last non-truth rows go
+        if len(cols) > ucfg.cands:
             t = lists.kind[cols] == TRUTH
             extra = len(cols) - ucfg.cands
             drop = np.flatnonzero(~t)[-extra:]
@@ -489,7 +477,7 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
         ck, co = lists.kind[cols], lists.owner[cols]
         truth = np.array([int(np.flatnonzero((ck == TRUTH) & (co == m))[0]) for m in g.mol_id[mem]], np.int64)
         lf = int(frags[lists.row[cols]].sum())
-        budget = ucfg.rank_pairs // max(lf, 1)  # spectra the unit may take in all
+        budget = ucfg.rank_pairs // max(lf, 1)
         k = min(len(mem), ucfg.members, budget)
         if k < 2:
             counts["groups_dropped_budget"] += 1
@@ -589,7 +577,7 @@ def mixed_parts(us: UnitStream, solo: tuple, lists: Lists, is_solo: np.ndarray, 
     idx[is_solo] = len(us) + np.arange(int(is_solo.sum()))
     inst, lens = ranges(off, idx)
     query = None
-    if queries:  # a solo is its own query, after the members
+    if queries:
         s_query = len(us.member) + np.repeat(np.arange(len(solo[0])), np.diff(s_off))
         query = np.r_[u_query, s_query][inst]
     return (np.r_[u_mol, s_mol][inst], np.r_[u_spec, s_spec][inst], np.r_[0, np.cumsum(lens)].astype(np.int64),
@@ -666,7 +654,7 @@ def pack_units(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, limits
         en = en[: n_batches - len(u_ends)] if n_batches else en[: max(1, round(min(1.0, epochs - e) * len(en)))]
         e += 1
         solo_before = np.r_[0, np.cumsum(it["is_solo"])]
-        su = solo_before[en]  # solos (and so units) in the epoch's first batches
+        su = solo_before[en]
         uu = en - su
         u_parts.append(it["units"].slice(0, int(uu[-1])))
         u_ends += (uu + n_u).tolist()
@@ -710,9 +698,6 @@ def nll_epoch_steps(cfg, g: Groups, ct: CostTables, pairs: int) -> int:
     return len(pack_items(ct, *a, shape.limits(), shape.rows, cfg.row_len)[0])
 
 
-# ------------------------------------------------------------------------------------------------------- plan
-
-
 @dataclass
 class OmniPlan(Plan):
     """`ktrain.Plan` with stream B either rung 1's rank stream (`units == "rank"`) or a `UnitStream`; every shape an
@@ -744,7 +729,7 @@ def step_negatives(plan: OmniPlan, g: Groups, lists: Lists | None) -> tuple[np.n
         unit_of = np.repeat(np.arange(len(us)), us.n)
         bare = np.bincount(unit_of, weights=~np.isin(lists.row[us.col], spectral), minlength=len(us)).astype(np.int64)
         terms, neg = us.k, us.n - 1
-    else:  # rung 1's: a term per R member, its group's whole list
+    else:
         grp = np.repeat(np.arange(len(g.g_off) - 1), np.diff(g.g_off))
         per_group = np.bincount(grp, weights=~np.isin(g.l_row, spectral), minlength=len(g.g_off) - 1).astype(np.int64)
         gi = g.group[plan.rank.item]
@@ -768,8 +753,6 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     that differ by a little (a seed, a list source, a share) compile the same graphs and reuse them from the
     caches."""
     t0 = time.monotonic()
-    # No training shape carries the scalar prior's inputs: nothing trains it (`train.OConfig.omni`: it is fitted
-    # after the run, from the reads), and a field no forward reads would only be collated.
     query, prior_inputs, drop = cfg.query, False, cfg.emission == "kinetics"
     if cfg.arm == "mle" or cfg.units == "rank":
         if cfg.pin_shapes:
@@ -786,8 +769,6 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     assert lattice is None, "lattice rows are the rank units' (`train.OConfig`)"
     ucfg = unit_config(cfg)
     solos = cfg.likelihood
-    # The unit shape is fitted over the epochs the stream uses (a unit's spectra are redrawn each epoch, so epoch
-    # 0's largest unit need not bound a later one's): fitted on epoch 0, refitted with each epoch that overflows.
     cache = {0: epoch_items(g, lists, ct, ucfg, 0, solos)}
     fitted = [0]
     length = {"epochs": cfg.unit_epochs} if cfg.unit_epochs else {"n_batches": cfg.steps}
@@ -798,7 +779,7 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
         u_shape = OmniShape.from_caps(caps_dict(u_caps), cfg.row_len, cfg.chunk_len, units=int(u_caps[-1]),
                                       cands=cfg.cands, members=K)
         rows = max(unit_rows(cache[e]["units"], lists, ct, cfg.row_len) for e in fitted)
-        if rows > u_shape.rows:  # chunks carry a row's padding each (`RaggedShape.from_caps`)
+        if rows > u_shape.rows:
             u_shape = replace(u_shape, rows=rows, atoms=rows * cfg.row_len, chunks=u_shape.chunks + rows - u_shape.rows)
         try:
             units, solo, u_epochs, counts, epoch_steps = pack_units(
@@ -818,12 +799,6 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     need = ktrain._combined_layout(nll.ends, nll.item, units.ends, ar, ar, units.c_off, lists.row[units.col], ct.atoms,
                                    ct.frags, cfg.row_len, cfg.chunk_len, comb.rows + 64)
     assert (need[:, 0] > 0).all(), "a combined step needs more token rows than allowed"
-    # Buckets of size-class chunk caps (the steps' needs rounded up first, so the programme's caps are classes), each
-    # bucket's token rows its steps' most, rounded up alike. A bucket's fragments and pair codes are what its chunks
-    # and rows can hold (a fragment takes a chunk slot; a molecule's pair codes, its atoms squared, fill part of
-    # its row's matrix), as its atoms are its rows': no capacity of their own to vary between plans, and padding
-    # either costs no measurable step time (job 20920; the whole of size classes, pair codes 8-10x the fitted,
-    # cost the omni plan 1.7 ms of its 79 a step: job 20926).
     classed = size_class(need[:, 1], SIZE_BITS["chunks"])
     caps = bucket_caps(classed, cfg.comb_shapes)
     bucket = np.searchsorted(caps, classed)
@@ -835,7 +810,6 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     per_batch = np.diff(np.r_[0, units.ends])
     batch_sum = lambda x: np.where(per_batch > 0, np.add.reduceat(x, np.minimum(starts, len(x) - 1)), 0)  # noqa: E731
     terms = batch_sum(units.k)
-    # A member's truth cell holds its spectra once each: the units' truth spectra a step.
     truth_draws = np.add.reduceat(np.diff(units.spec_off), units.m_off[:-1])
     if units.matched is not None:
         truth_draws = np.where(units.matched, 0, truth_draws)
@@ -852,8 +826,6 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
                      "truth_spectra_per_batch": float(truths.mean()), "cols_mean": float(units.n.mean()),
                      "counts": counts, "caps": caps_dict(u_caps) | {"units": int(u_caps[-1])}, "mined": lists.marked,
                      "digest": units.digest()}
-    # The schedule's epoch: rung 1's NLL epoch at `nll_pairs` (one stream has no NLL epoch of its own; at 600k it is
-    # the two-stream omni-full2's 694 steps, so the schedule did not move when stream A went).
     epoch = nll_epoch_steps(cfg, g, ct, cfg.nll_pairs)
     info["schedule"] = {"pairs": cfg.nll_pairs, "steps_per_epoch": epoch}
     plan = OmniPlan(nll=nll, rank=units, nll_shape=None, comb_shapes=comb_shapes, comb_bucket=bucket,
@@ -869,7 +841,6 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     return _with_negatives(plan, g, lists)
 
 
-# Shape fields a pin must match exactly: layout flags and the grid's fixed widths, not capacities.
 PIN_EXACT = ("row_len", "chunk_len", "cands", "lattice_sample")
 
 
@@ -893,7 +864,7 @@ def pin_shapes(plan: OmniPlan, need: np.ndarray, pinned: tuple[OmniShape, ...], 
     chunks, rows = np.array([s.chunks for s in pinned]), np.array([s.rows for s in pinned])
     if (np.diff(chunks) <= 0).any():
         raise ValueError(f"pin {source}: shapes must be in increasing chunk order, not {chunks.tolist()}")
-    derived = {"rows", "atoms", "codes", "chunks", "frags"}  # per shape: the bucket's (tested per step below)
+    derived = {"rows", "atoms", "codes", "chunks", "frags"}
     problems = []
     for name in asdict(plan.comb_shapes[0]):
         for own in plan.comb_shapes:
@@ -994,8 +965,6 @@ def count_lattice(store_dir: Path, spectra_dir: Path, keys: np.ndarray, sample: 
 
     parts = [keys[a : a + chunk] for a in range(0, len(keys), chunk)]
     out = []
-    # forkserver, not fork: the caller holds polars' and torch's thread pools, and a fork beside a thread holding a
-    # lock deadlocks the child.
     with ProcessPoolExecutor(workers, mp.get_context("forkserver"), initializer=_lattice_init, initargs=(str(store_dir), str(spectra_dir), sample)) as ex:
         for i, n in enumerate(ex.map(_lattice_chunk, parts)):
             out.append(n)
@@ -1073,9 +1042,6 @@ def omni_universe(g: Groups, lists: Lists, members: str) -> np.ndarray:
     return np.unique(ktrain.keys_of(rows, specs))
 
 
-# --------------------------------------------------------------------------------------------------- collation
-
-
 def fresh(nbytes: int) -> np.ndarray:
     """A zeroed batch buffer. `RaggedCollator` writes its large fields only up to their counts, into `np.empty`
     buffers otherwise: padding the device reads (and masks after: NaN * 0 is NaN) must hold numbers, so every omni
@@ -1093,7 +1059,7 @@ class OmniCollator:
                  raw_peaks: np.ndarray | None = None, dropout: float | tuple[float, ...] = 0.0, seed: int = 0,
                  acquire=None):
         self.k = KCollator(store, spectra, shape, g)
-        self.acquire = acquire  # `casmi.omni.acquire.Acquire`: each step's spectra read as another acquisition
+        self.acquire = acquire
         self.base, self.shape, self.g, self.lists, self.spectra = self.k.base, shape, g, lists, spectra
         self.nbytes = self.base.nbytes
         if shape.prior_inputs and prior is None:
@@ -1103,7 +1069,6 @@ class OmniCollator:
             raise ValueError("the shape carries raw peak counts: give one per spectrum (`store_peak_counts`)")
         self.prior, self.raw, self.dropout, self.seed = prior, raw_peaks, dropout, seed
         self.lat = Lattice(store, spectra, shape.lattice_sample) if shape.lattice else None
-        # Whether a rank-unit batch needs anything beyond `KCollator`'s buffer (an augmented one rewrites its peaks).
         self.extras = acquire is not None or bool(set(self.base.layout) - set(ktrain.KShape(**{
             f: getattr(shape, f) for f in ktrain.KShape.__dataclass_fields__}).layout()[0]))
 
@@ -1129,7 +1094,7 @@ class OmniCollator:
         sh = self.shape
         if self.acquire is not None and sh.lattice:
             raise ValueError("lattice rows read the pack's peaks: an acquisition variant would contradict them")
-        if out is None:  # rung 1's too: `np.empty` padding would hold a previous step's bytes, or NaNs
+        if out is None:
             out = fresh(self.nbytes)
         if (sh.drop or sh.lattice or self.acquire is not None) and step < 0:
             raise ValueError("a dropout, lattice or augmented batch is drawn for its step")
@@ -1144,7 +1109,7 @@ class OmniCollator:
                 else:
                     res["mols"], _ = first_unique(np.asarray(n_mol_m, np.int64))
             if not self.extras:
-                return res  # rung 1's buffer, byte for byte
+                return res
             v = self.base.views(res["buf"].numpy())
             n_mol, n_spec, item_off = nll_instances(*nll)
             q = [np.repeat(np.arange(n_items), np.diff(item_off))]
@@ -1173,7 +1138,6 @@ class OmniCollator:
         k, n = us.k, us.n
         if nu > U or (k > K).any() or (n > C).any():
             raise BatchOverflow(f"units: {nu} of {U}, k up to {k.max(initial=0)} of {K}, n up to {n.max(initial=0)} of {C}")
-        # Host-side checks: every truth a column of its list, distinct within its unit.
         unit_of = np.repeat(np.arange(nu), k)
         if (us.truth >= n[unit_of]).any() or (us.truth < 0).any():
             raise ValueError("a member's truth column is outside its list")
@@ -1185,8 +1149,6 @@ class OmniCollator:
         rep = np.repeat(np.arange(nu), np.diff(item_off))
         v["i_cell"][:] = U * K * C
         v["i_cell"][nn_ : nn_ + nr] = (rep * K + mem) * C + col
-        # No cell lists a spectrum twice: R's list term counts each (cell, peak) of a step once (`readout.list_stats`
-        # takes the step's elements as distinct; a read dedups its swap repeats, `readout.list_post`).
         pair = (v["i_cell"][nn_ : nn_ + nr].astype(np.int64) << 32) | np.asarray(r_spec, np.int64)
         if len(np.unique(pair)) != nr:
             raise ValueError("a unit cell lists a spectrum twice")
@@ -1207,15 +1169,13 @@ class OmniCollator:
                 if ((k[us.matched] != 2) | (n[us.matched] != 2)).any():
                     raise ValueError("matched donor units require two members and their two truth columns")
                 v["q_matched"][:nu] = us.matched
-        # Column c's batch molecule: the first instance of (unit, member 0, c), member 0's spectra c-major.
         im = v["i_mol"][: nn_ + nr]
         k0 = np.diff(us.spec_off)[us.m_off[:-1]]
         cu = np.repeat(np.arange(nu), n)
         c = within(n)
         v["q_mol"][cu * C + c] = im[nn_ + item_off[:-1][cu] + c * k0[cu]]
-        # The prior's denominator per (member, column): every row but another member's truth (rung 1's rule).
         ent = us.col[us.c_off[cu] + c]
-        mi = np.repeat(np.arange(len(us.member)), n[unit_of])  # (member, column) pairs, member-major
+        mi = np.repeat(np.arange(len(us.member)), n[unit_of])
         cc = within(n[unit_of])
         e2 = us.col[us.c_off[unit_of[mi]] + cc]
         own = (lists.kind[e2] != TRUTH) | (lists.owner[e2] == g.mol_id[us.member[mi]])
@@ -1239,7 +1199,7 @@ class OmniCollator:
             v["n_omni"][:] = (n_queries if sh.queries else 0, n_units, 0, 0)
         if sh.queries:
             slot_spec = write_slots(v, self.spectra, inst_spec, inst_query, n_queries, sh)
-        else:  # slots are the distinct spectra, in `RaggedCollator`'s (sorted) order
+        else:
             slot_spec = np.unique(np.asarray(inst_spec, np.int64))
             pad_slots(v, len(slot_spec))
         if self.has_raw:
@@ -1247,15 +1207,14 @@ class OmniCollator:
             v["s_raw_peaks"][: len(slot_spec)] = self.raw[slot_spec]
         if self.acquire is not None:
             self.acquire(v, slot_spec, step, self.has_raw)
-        if sh.drop:  # rung 2's draw (`ktrain.KCollator`, rung 2): every slot of the shape, padding too
+        if sh.drop:
             bits = np.random.default_rng((self.seed, 2, step)).random((sh.uspectra, len(DROP_BITS))) < np.asarray(self.dropout)
             v["s_drop"][:] = bits @ np.array(list(DROP_BITS.values()), np.uint8)
-        if self.lat is not None:  # fills its fields whole; raises on overflow (the plan's capacity bounds it)
-            # The sampled rows' draws: fresh each step, and a function of the step (a resumed run draws the same).
+        if self.lat is not None:
             seeds = np.random.default_rng((self.seed, 4, step)).integers(0, 2**63, len(inst_mol), dtype=np.uint64)
             self.lat(np.asarray(inst_mol, np.int64), np.asarray(inst_spec, np.int64), seeds, v)
         if sh.prior_inputs:
-            mols, _ = first_unique(np.asarray(inst_mol, np.int64))  # the collator's molecule order
+            mols, _ = first_unique(np.asarray(inst_mol, np.int64))
             cls_, lit = self.prior
             v["m_class"][:] = 0
             v["m_lit"][:] = 0
@@ -1295,7 +1254,7 @@ def write_slots(v: dict, sp: PackedSpectra, inst_spec: np.ndarray, inst_query: n
         raise BatchOverflow("instance peaks")
     for k, x in (("adduct", sp.adduct_id), ("lib", sp.lib_id), ("domain", sp.domain_id), ("charge", sp.charge),
                  ("ce", sp.ce), ("pmz", sp.precursor_mz), ("carrier_mass", sp.carrier_mass), ("carrier_h", sp.carrier_h)):
-        v[f"s_{k}"][:] = 0  # padding slots too: a condition index must be valid wherever it is gathered
+        v[f"s_{k}"][:] = 0
         v[f"s_{k}"][:ns] = x[slot_s]
     v["s_peaks"][:] = 0
     v["s_peaks"][:ns] = npk
@@ -1328,7 +1287,7 @@ class ReadCollator:
     def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None, *,
                  include_mols: bool = False) -> dict:
         res = self.base(i_mol, i_spec, fresh(self.nbytes) if out is None else out, include_mols=include_mols)
-        if self.lat is not None:  # a read's draw is its keys' (`pair_seeds`): every read samples the same rows
+        if self.lat is not None:
             v = self.base.views(res["buf"].numpy())
             i_mol, i_spec = np.asarray(i_mol, np.int64), np.asarray(i_spec, np.int64)
             self.lat(i_mol, i_spec, pair_seeds(i_mol, i_spec), v)
@@ -1367,10 +1326,9 @@ class QueryCells:
         at = np.repeat(np.arange(len(cells)), per_cell)
         if (query != c_query[at]).any() or (row != c_row[at]).any():
             raise ValueError("a cell's terms are not its row against every spectrum of its one query")
-        # Each query's spectra: its first cell's; every cell of the query must hold that same sorted list.
         n_q = int(query.max()) + 1 if len(query) else 0
         ref = np.full(n_q, -1, np.int64)
-        ref[c_query[::-1]] = np.arange(len(cells))[::-1]  # the query's first cell (lowest id)
+        ref[c_query[::-1]] = np.arange(len(cells))[::-1]
         k = np.zeros(n_q, np.int64)
         has = ref >= 0
         k[has] = per_cell[ref[has]]
@@ -1404,8 +1362,8 @@ class QueryReadSet:
         self.cell, self.row = cells.cell[order], cells.row[order]
         self.u_query = q[new]
         self.u_off = np.r_[np.flatnonzero(new), len(q)].astype(np.int64)
-        self.col = pos % cands  # each ordered cell's column within its unit
-        self.cell_k = k = np.diff(cells.spec_off)[q]  # each ordered cell's instances: its query's spectra
+        self.col = pos % cands
+        self.cell_k = k = np.diff(cells.spec_off)[q]
         t = within(k)
         rep = np.repeat(np.arange(len(q)), k)
         self.i_mol = self.row[rep]
@@ -1467,7 +1425,6 @@ class QueryReadCollator:
         i_mol, i_spec = rs.i_mol[ia:ie], rs.i_spec[ia:ie]
         res = self.base(i_mol, i_spec, fresh(self.nbytes) if out is None else out, include_mols=include_mols)
         v = self.base.views(res["buf"].numpy())
-        # Each instance's grid cell: its unit within the batch, its cell's column.
         k = np.diff(rs.item_off[a : e + 1])
         unit = np.repeat(np.arange(nu), k)
         ca, ce = int(rs.u_off[a]), int(rs.u_off[e])
@@ -1480,7 +1437,6 @@ class QueryReadCollator:
             if f in v:
                 v[f][:] = 0
         v["q_n"][:nu] = n
-        # Column c's batch molecule: its cell's first instance.
         first = np.r_[0, np.cumsum(kc)[:-1]]
         cu = np.repeat(np.arange(nu), n)
         v["q_mol"][cu * C + rs.col[ca:ce]] = v["i_mol"][first]

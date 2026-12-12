@@ -45,7 +45,6 @@ def test_units_alignment_ownerwise_origin_and_missing_policy():
         assert not block[~d.valid, 17:].any()
         assert d.menu.outside[arm] is m.outside["direct"]
         assert d.menu.fallback is m.fallback
-    # P first two sum logs tie, P per token is -4 and -2. N-P is 3 and 5.
     expected = np.array([[0, -2, -2, 0], [0, 0, 0, -0.25]])
     np.testing.assert_allclose(d.menu.x["native"][:2, 17:], 0.5 * np.arcsinh(expected))
     assert d.single["native_lift"][1] == 5
@@ -154,7 +153,7 @@ def test_library_purge_holds_relatives_and_frozen_repair_local():
 
 def test_signed_input_rejects_substitution(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "ROOT", tmp_path)
-    monkeypatch.setattr(g, "__file__", str(tmp_path / "density/judge.py"))  # the producer is its group's own script
+    monkeypatch.setattr(g, "__file__", str(tmp_path / "density/judge.py"))
     blob = tmp_path / "scores.npz"
     np.savez(blob, **tape())
     (tmp_path / "density").mkdir()

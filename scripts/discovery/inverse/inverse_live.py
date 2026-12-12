@@ -221,7 +221,6 @@ def score(model, projection, *, chunk=4096):
     for i, slab in enumerate(packed.split(chunk)):
         bits = refit.unpack(slab, table.shifts).float()
         candidates = model.candidate(bits)
-        # Slots sharing a drawing reuse the projection. Expand only this block.
         lo, hi = offsets[i : i + 2]
         result[lo:hi] = (q[owners[lo:hi]] * candidates[gather[lo:hi] - i * chunk]).sum(1)
     scores = np.empty(len(order), np.float32)

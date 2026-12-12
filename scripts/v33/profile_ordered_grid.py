@@ -67,8 +67,6 @@ def profile(model, case, device):
             delta = None
             if pair:
                 delta = retention._compare(refs[reference], fields, exact=device.type == "cpu")
-                # N/N and O/N expose the natural native drift and roundoff
-                # shift. Only same-arithmetic ordered comparisons test retention.
                 if reference == "O":
                     passed &= delta["passed"]
             if arm != "R":

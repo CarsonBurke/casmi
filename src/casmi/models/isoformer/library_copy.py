@@ -72,7 +72,7 @@ def _anchor(mz, sorted_mz):
     return lo, hi
 
 
-SUBSET_PREC_TOL = 0.05  # Da: precursor m/z gate for >=8-peak subset_copy (prevents cross-mass snowballing)
+SUBSET_PREC_TOL = 0.05
 
 
 @njit(cache=True)
@@ -94,13 +94,10 @@ def _quarantine(offsets, mz, intensity, sorted_mz, posting_rows, n_hidden, prec,
             seen[other] = here
             c, d = offsets[other], offsets[other + 1]
             larger = d - c
-            # Equal-sized raw lists with unresolved peaks can contain each other in only one direction.
             if other == here or larger < size or (size < PROCESSED_MIN_PEAKS and
                                                    (larger != size or other < here)):
                 continue
             if size >= PROCESSED_MIN_PEAKS:
-                # Never allow asymmetric ref-ref subset containment to snowball unrelated clusters;
-                # equal-size ref-ref copies still close indirect copies of the same peak list.
                 if here >= n_hidden and other >= n_hidden and larger != size:
                     continue
                 if mode[here] != 0 and mode[other] != 0 and mode[here] != mode[other]:

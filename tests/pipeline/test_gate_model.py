@@ -8,14 +8,13 @@ def toy(seed: int = 0) -> model.Lists:
     rng = np.random.default_rng(seed)
     n = 7
     n_cat = rng.integers(0, 6, n)
-    n_cat[0] = 0  # a query without catalogue rows
+    n_cat[0] = 0
     n_w = rng.integers(0, 4, n)
-    n_w[1] = 0  # a query without writes
+    n_w[1] = 0
     cat_q = np.repeat(np.arange(n), n_cat)
     w_q = np.repeat(np.arange(n), n_w)
     cat_y = np.zeros(len(cat_q), bool)
     w_y = np.zeros(len(w_q), bool)
-    # query 2: the truth twice in its catalogue (aliases); query 3: in a write; query 4: in both channels; others: none
     for q, arr, ys, k in ((2, cat_q, cat_y, 2), (3, w_q, w_y, 1), (4, cat_q, cat_y, 1), (4, w_q, w_y, 1)):
         idx = np.flatnonzero(arr == q)[:k]
         ys[idx] = True
@@ -43,7 +42,7 @@ def test_probabilities_normalise_and_nll_counts_aliases():
     nll = model.query_nll(p, lists)
     q2 = lists.cat_y & (lists.cat_q == 2)
     assert nll[2] == pytest.approx(-np.log(np.exp(lp.cat[q2]).sum()))
-    assert nll[0] == pytest.approx(-lp.null[0])  # no truth item: the null outcome is the target
+    assert nll[0] == pytest.approx(-lp.null[0])
     gate = lp.absent()
     np.testing.assert_allclose(gate, 1 - np.bincount(lists.cat_q, np.exp(lp.cat), lists.n))
 

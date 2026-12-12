@@ -41,16 +41,13 @@ from pathlib import Path
 
 RECEIPTS = Path("/home/marvin/Documents/repositories/casmi/data/kaggle/receipts")
 RELEASE = "casmi-release.json"
-# A sealed inverse catalogue (`casmi.inverse.catalogue`) carries no release manifest: its own manifest pins every
-# shard file's digest, and the overlay pins that manifest's digest, so it is the catalogue's identity.
 CATALOGUE = "casmi-inverse-catalogue.json"
-COMPETITION = "competition"  # the competition mount, which is not a dataset of ours
+COMPETITION = "competition"
 DENSE_MORGAN = "marvintmb/casmi-isomers-morgan2"
 COMPACT_MORGAN = Path("data/e2s/morgan_rows")
 COMPACT_FILES = ("meta.json", "count.npy", "hash.npy", "block_start.npy", "gaps.bin")
 DB = Path("data/db/structures.parquet")
-STRESS_ROOT = RECEIPTS.parent.parent / "tmp/kaggle_stress"  # where `stress_sets.py` writes them
-# Each stress set by the SHA-256 of its test.parquet, as `stress_sets.py` writes it.
+STRESS_ROOT = RECEIPTS.parent.parent / "tmp/kaggle_stress"
 STRESS = {"ood": "1819a6accdb73db1e3e6383cb19cd99b409b57e5e49d7b6bbdda2268165b54e1",
           "big": "ddb7d977c4ee5d2dafc8d9429b7f6f69091152700d3f9663c20ce4e0407a01b2"}
 

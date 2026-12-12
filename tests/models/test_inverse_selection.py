@@ -7,7 +7,6 @@ from casmi.inverse import selection as sel
 
 
 def inventory():
-    # First formula has three representatives, one held, plus an alias.
     off = np.array([0, 4, 6, 8])
     reps = np.array([3, 2, 2])
     flags = np.array([sel.NP, 0, sel.LITERATURE, sel.NP, 0, sel.NP, sel.NP, 0], np.uint8)

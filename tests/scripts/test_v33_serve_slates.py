@@ -159,7 +159,6 @@ def test_ordered_digest_covers_slots_templates_raw_and_packed_scans(exported):
     assert digest() == original
     with pytest.raises(ValueError, match="molecule row"):
         digest(replace(bag, cand_mc_rows=bag.cand_mc_rows[::-1]))
-    # A consistent permutation of all slots changes no candidate set, but must change the digest.
     perm_bag = replace(
         bag,
         **{

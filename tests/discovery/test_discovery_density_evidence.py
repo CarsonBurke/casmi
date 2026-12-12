@@ -83,7 +83,6 @@ def test_reuses_unique_pairs_and_shields_native_from_free_context_mutation(examp
     assert native.keys() == set((*evidence_fields(cfg), *d.CONTEXT))
     for key in evidence_fields(cfg):
         np.testing.assert_array_equal(native[key], baseline[key])
-    # The first candidate is too long. Admit the next four in nomination order.
     assert native["c_tok"].shape == (4, 4, 128)
     np.testing.assert_array_equal(native["c_tok"][1, :, 0], [2, 3, 4, 5])
     np.testing.assert_array_equal(native["c_feat"][1, :, 0], np.array([2, 4, 6, 8], np.float32) / 24)

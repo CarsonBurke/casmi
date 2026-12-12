@@ -49,8 +49,6 @@ def _split(widths: dict[int, int], capacity: int) -> tuple[dict[int, int], dict[
 
 
 def _masses(counts: np.ndarray) -> np.ndarray:
-    # Fixed-order float64 addition gives identical endpoints regardless of
-    # query block shape, BLAS tiling and partition of the dimensions.
     masses = np.zeros(len(counts), np.float64)
     for i, mass in enumerate(ELEMENT_MASSES):
         masses += counts[:, i] * mass
@@ -62,7 +60,6 @@ def _table(
 ) -> tuple[np.ndarray, np.ndarray]:
     """A sorted slice of a Cartesian product, without constructing the product."""
     counts = np.zeros((rows, len(ELEMENTS)), np.int16)
-    # Carry the arbitrary-precision starting position one digit at a time.
     offset = np.arange(rows, dtype=np.int64)
     for col, width in widths.items():
         start, digit = divmod(start, width)
@@ -99,9 +96,6 @@ class FormulaIndex:
         self.probe_rows = math.prod(self._probe.values())
         self._index, self._mass = _table(indexed, 0, self.index_rows, lo)
         self._cached = _table(self._probe, 0, self.probe_rows) if self.probe_rows <= self._page else None
-        # Both halves are nonnegative. Widen the search by more than the
-        # rounding error of both 16-term sums and the boundary subtraction.
-        # The final inclusive comparison uses the original interval.
         self._guard = 64 * np.finfo(np.float64).eps * max(1.0, _masses(hi[None])[0])
 
     @property
@@ -132,8 +126,6 @@ class FormulaIndex:
             rows = np.flatnonzero(left < right)
             if not len(rows):
                 continue
-            # Expand the ragged gather in bounded blocks, even when all
-            # indexed entries match a single probe or the entire box matches.
             sizes = right[rows] - left[rows]
             end = np.cumsum(sizes)
             offset = left[rows] - (end - sizes)
@@ -225,7 +217,6 @@ class FormulaIndex:
         best = native[:0]
         values = np.empty(0, np.float64)
         floor = -np.inf
-        # All coordinates participate in identity, including zero counts.
         key = np.dtype((np.void, native.itemsize * len(ELEMENTS)))
         native_keys = native.view(key).ravel()
         for rows in self.writer_window(measured, chunk_size=chunk_size):
@@ -244,8 +235,6 @@ class FormulaIndex:
             for start in range(0, n, batch or chunk_size):
                 candidates = rows
                 if prefix is not None:
-                    # The kth best score only increases. Keep equality so
-                    # count-vector ties have the same outcome in every page.
                     ids = order[start : start + batch]
                     ids = ids[upper[ids] >= floor]
                     if not len(ids):
@@ -331,7 +320,6 @@ def main() -> None:
             for counts in index.writer_window(mass):
                 graded = perf_counter()
                 sizes[i] += len(counts)
-                # Census only, never a veto. All remaining benchmark elements are zero.
                 c, h, n, _, p, s, f, cl, br, iodine = counts[:, :10].T
                 multi = np.count_nonzero(counts[:, 6:10], axis=1) > 1
                 dbe2 = 2 + 2 * c + n + 3 * p + 4 * s - f - cl - br - iodine - h

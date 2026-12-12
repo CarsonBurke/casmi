@@ -254,12 +254,12 @@ def own_keys(x):
 
 def test_a_served_analogs_differing_only_on_the_feature_side_is_search_equivalent(builder):
     assert builder.search_equivalent(NATIVE_ANALOGS, WITHHOLDING) == ["analog_features", "fspath", "own_keys"]
-    for bad in (NATIVE_ANALOGS.replace("np.sort(store)", "store"),  # the index build
-                NATIVE_ANALOGS.replace("TOL_DA = 0.01", "TOL_DA = 0.02"),  # what the search reads
-                NATIVE_ANALOGS + "\nfrom os import path as build_index\n",  # an import rebinding the build
-                NATIVE_ANALOGS + "\nnp = None\n",  # a definition rebinding an import
-                NATIVE_ANALOGS.replace("import numpy as np\n", ""),  # an import the rest reads, gone
-                NATIVE_ANALOGS + "\nprint(TOL_DA)\n"):  # any other top-level statement
+    for bad in (NATIVE_ANALOGS.replace("np.sort(store)", "store"),
+                NATIVE_ANALOGS.replace("TOL_DA = 0.01", "TOL_DA = 0.02"),
+                NATIVE_ANALOGS + "\nfrom os import path as build_index\n",
+                NATIVE_ANALOGS + "\nnp = None\n",
+                NATIVE_ANALOGS.replace("import numpy as np\n", ""),
+                NATIVE_ANALOGS + "\nprint(TOL_DA)\n"):
         with pytest.raises(ValueError, match="beyond the feature side"):
             builder.search_equivalent(NATIVE_ANALOGS, bad)
 
@@ -298,7 +298,7 @@ def test_entropy_projection_stages_under_a_feature_side_patch_of_the_frozen_sour
         "outputs": {"usable.sha256": builder.file_digest(reference / "usable.sha256")}}))
 
     with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
-        builder.stage_entropy_reference(reference, tmp_path / "unbound", base, overlay)  # no frozen tree to read
+        builder.stage_entropy_reference(reference, tmp_path / "unbound", base, overlay)
     binding = builder.stage_entropy_reference(reference, tmp_path / "staged", base, overlay, frozen)
     assert binding["search_equivalent"]["casmi/analogs.py"] == {
         "native_sha256": builder.file_digest(frozen / "src/casmi/analogs.py")["sha256"],
@@ -308,7 +308,7 @@ def test_entropy_projection_stages_under_a_feature_side_patch_of_the_frozen_sour
     with pytest.raises(ValueError, match="beyond the feature side"):
         builder.stage_entropy_reference(reference, tmp_path / "search-changed", base, overlay, frozen)
     (overlay / "src/casmi/analogs.py").write_text(WITHHOLDING)
-    (overlay / "src/casmi/spectra.py").write_text("changed")  # the spectrum reader has no such allowance
+    (overlay / "src/casmi/spectra.py").write_text("changed")
     with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
         builder.stage_entropy_reference(reference, tmp_path / "reader-changed", base, overlay, frozen)
 
@@ -364,7 +364,6 @@ def test_legacy_export_requires_exact_explicit_fold_count(builder, tmp_path, mon
 
 
 def test_managed_incomplete_ranker_rejected_even_with_legacy_override(builder, tmp_path):
-    # A managed directory can never fall back to accepting an arbitrary partial fold set.
     (tmp_path / "contract.json").write_text(json.dumps({"format": "casmi.ranker.v1", "folds": 5,
                                                         "features": ["x"], "receipt": {}}))
     (tmp_path / "fold0.txt").write_text("partial")
@@ -396,7 +395,6 @@ def test_overlay_requires_its_source_data_from_the_base_or_itself(builder, tmp_p
     with pytest.raises(ValueError, match="not staged base assets"):
         builder.stage_overlay("code", None, None, None, None, "ranker", [], tmp_path / "src")
 
-    # The overlay may carry the library itself.
     for rel in builder.REQUIRED:
         if rel.startswith("data/library/"):
             (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -405,7 +403,6 @@ def test_overlay_requires_its_source_data_from_the_base_or_itself(builder, tmp_p
     header = json.loads((tmp_path / "data/kaggle/code/casmi-overlay.json").read_text())
     assert header["requires"] == list(builder.REQUIRED)
     builder.stage_overlay("code", None, None, None, None, "ranker", [], staged_base(builder, tmp_path / "new"))
-    # A library comes whole: a structures table over another build's store is refused.
     with pytest.raises(ValueError, match="part of the reference library"):
         builder.stage_overlay("code", None, None, None, None, "ranker", ["data/library/structures.parquet"],
                               tmp_path / "new")
@@ -789,7 +786,7 @@ def test_a_probe_dataset_names_one_of_the_entry_points_probes(builder, tmp_path)
 def test_a_token_probe_dataset_names_one_domain_and_nothing_else(builder, tmp_path):
     builder.stage_token_probe("token-qtof", "qtof", data_root=tmp_path)
     release = tmp_path / "kaggle/token-qtof"
-    assert json.loads((release / "casmi-token-probe.json").read_text()) == {"inverse_domain": "qtof"}  # the kernel's name
+    assert json.loads((release / "casmi-token-probe.json").read_text()) == {"inverse_domain": "qtof"}
     assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"casmi-token-probe.json"}
     with pytest.raises(ValueError, match="unknown domain"):
         builder.stage_token_probe("token-x", "tof", data_root=tmp_path)
@@ -827,7 +824,7 @@ def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weigh
         torch.save({"step": step}, path / "best.pt")
     from casmi.absent.slotfill import Weights
 
-    fitted = {"weight": 2.0, "top": 500, "draws": "512", "insert": "50", "bias": "-0.5"}  # as a release header has them
+    fitted = {"weight": 2.0, "top": 500, "draws": "512", "insert": "50", "bias": "-0.5"}
 
     def weights_file(name, names, stage=fitted):
         path = tmp_path / name
@@ -852,7 +849,7 @@ def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weigh
         builder.stage_writer("filler2", run, 2.0, 500, {"policy": "interleave"}, aprime=aprime, slot_fill=weights)
     with pytest.raises(ValueError, match="slot_fill"):
         builder.stage_writer("filler3", run, 2.0, 500, {"policy": "slot_fill"})
-    builder.stage_writer("filler-fast", None, None, 500, frozen=release)  # a performance copy keeps both
+    builder.stage_writer("filler-fast", None, None, 500, frozen=release)
     fast = tmp_path / "data/kaggle/filler-fast"
     assert (fast / "aprime/best.pt").read_bytes() == (aprime / "best.pt").read_bytes()
     assert (fast / "slot_fill.json").read_bytes() == weights.read_bytes()
@@ -862,7 +859,7 @@ def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weigh
     (release / "slot_fill.json").write_text('{"variant": "other"}\n')
     with pytest.raises(ValueError, match="slot-fill digest"):
         builder.stage_writer("filler-fast3", None, None, 500, frozen=release)
-    with pytest.raises(ValueError, match="stage differs"):  # the features are of the stage the weights were fitted on
+    with pytest.raises(ValueError, match="stage differs"):
         builder.stage_writer("filler6", run, 2.0, 500, fill | {"insert": 30}, aprime=aprime, slot_fill=weights)
     with pytest.raises(ValueError, match="refit"):
         builder.stage_writer("filler7", run, 2.0, 500, fill, aprime=aprime, slot_fill=weights_file("old.json", ["a_gap"], None))
@@ -1062,7 +1059,6 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     assert header["omni_ckpt_sha256"] == builder.file_digest(fitted)["sha256"]
     assert (archive / "src/casmi/submit.py").read_text() == "frozen submit.py"
 
-    # A checkpoint probe serves another checkpoint of the same network; one of another network is refused.
     import torch
 
     torch.save({"model_config": {"d": 8}, "model": {}}, fitted)
@@ -1125,7 +1121,7 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     git("add", "-A")
     git("commit", "-qm", "runner, bench and omni")
     commit = git("rev-parse", "HEAD")
-    write("src/casmi/omni/evaluate.py", "READ = 2\n")  # the live tree moves on; the pin keeps the committed one
+    write("src/casmi/omni/evaluate.py", "READ = 2\n")
     git("commit", "-qam", "omni moves on")
 
     work = tmp_path / "work"
@@ -1133,7 +1129,7 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     write("work/omni-archive/src/casmi/omni/evaluate.py", "READ = 1\n")
     write("work/omni-archive/src/casmi/omni/__pycache__/evaluate.pyc", "bytecode")
     write("work/runtime/src/casmi/inverse/score.py", "SCORE = 1\n")
-    (work / "runtime/data").symlink_to(tmp_path / "scripts", target_is_directory=True)  # a reader's tree's data/
+    (work / "runtime/data").symlink_to(tmp_path / "scripts", target_is_directory=True)
     write("work/inverse-pack/blocks/000000.pt", "block")
     write("work/inverse-pack/manifest.json", "{}")
     write("work/spectra/meta.parquet", "meta")
@@ -1142,7 +1138,7 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     write("work/graphs/packed/rows.bin", "shared graphs")
     for panel in ("p128", "p512"):
         (work / panel).mkdir()
-        (work / panel / "packed").symlink_to(work / "graphs/packed", target_is_directory=True)  # a farm of links
+        (work / panel / "packed").symlink_to(work / "graphs/packed", target_is_directory=True)
         write(f"work/{panel}/spectra/mz.npy", panel)
     arms = {"inverse": {"src": "runtime/src", "pack": "inverse-pack", "checkpoint": "best.pt", "spectra": "spectra",
                         "reference": "ref.parquet"},
@@ -1158,7 +1154,6 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     pins = {"omni128": commit, "omni512": commit[:10]}
     with pytest.raises(ValueError, match="needs"):
         stage("missing", {**arms, "omni512": {k: v for k, v in arms["omni512"].items() if k != "reference"}}, pins)
-    # An omni reference must be a read at T4 precision or finer, as its receipt beside it declares.
     with pytest.raises(ValueError, match="omni128's reference .* declares precision None"):
         stage("no_receipt", arms, pins)
     write("work/ref128.json", json.dumps({"precision": "bfloat16"}))
@@ -1177,12 +1172,12 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
 
     out = stage("qual", arms, pins)
     manifest = json.loads((out / builder.QUALIFICATION).read_text())
-    assert manifest["omni128"]["src"] == manifest["omni512"]["src"]  # one copy of a shared source
+    assert manifest["omni128"]["src"] == manifest["omni512"]["src"]
     assert len(list((out / "sources").iterdir())) == 2
     assert (out / manifest["omni128"]["src"] / "casmi/omni/evaluate.py").read_text() == "READ = 1\n"
     assert not list((out / "sources").rglob("__pycache__"))
     inverse_root = (out / manifest["inverse"]["src"]).parent
-    assert sorted(p.name for p in inverse_root.iterdir()) == ["src"]  # not the reader tree's data/
+    assert sorted(p.name for p in inverse_root.iterdir()) == ["src"]
     for arm, fields in manifest.items():
         for field, rel in fields.items():
             assert not Path(rel).is_absolute() and (out / rel).exists()
@@ -1204,16 +1199,12 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
 
 
 def test_the_frozen_w1_updates_are_checked_in_copies(builder):
-    # the build snapshots these, not the live tree's files: the live molgraph.py moved on (device-built pairs)
-    # while the frozen inverse/data.py did not, and an overlay staged from the live tree failed every inverse batch
     source = builder.ROOT / builder.FROZEN_W1_SOURCE
     shipped = {str(f.relative_to(source)) for f in source.rglob("*.py")}
     assert shipped == set(builder.FROZEN_W1_UPDATES)
 
 
 def test_the_s2o_patch_and_the_frozen_w1_updates_ship_disjoint_files(builder):
-    # stage_s2o refuses a patch file the frozen tree already has unless base.json says it was cut from it; a file
-    # both ship (as structure/__init__.py once was) trips that guard on every S2o build
     patch = {str(f.relative_to(builder.S2O_PATCH / "casmi")) for f in builder.S2O_PATCH.rglob("*.py")}
     assert patch and not patch & set(builder.FROZEN_W1_UPDATES)
 
@@ -1294,9 +1285,9 @@ def test_the_runtime_is_staged_as_one_tarred_site_directory_with_its_bytecode(bu
     with tarfile.open(out / builder.RUNTIME_SITE) as tar:
         names = tar.getnames()
     assert "./probe/__init__.py" in names and "./probe-1.0.dist-info/METADATA" in names
-    assert any(n.startswith("./probe/__pycache__/__init__.cpython-312") for n in names)  # compiled for the image's 3.12
-    assert (tmp_path / "data/cache/kaggle-wheels" / wheel.name).is_file()  # kept for the next staging
-    assert [p.name for p in (tmp_path / "data/kaggle").glob(".*")] == [".casmi-torch-site.lock"]  # no scratch left
+    assert any(n.startswith("./probe/__pycache__/__init__.cpython-312") for n in names)
+    assert (tmp_path / "data/cache/kaggle-wheels" / wheel.name).is_file()
+    assert [p.name for p in (tmp_path / "data/kaggle").glob(".*")] == [".casmi-torch-site.lock"]
 
 
 def test_a_plain_runtime_is_repacked_byte_for_byte_without_reinstalling(builder, tmp_path, monkeypatch):

@@ -6,7 +6,6 @@ from scripts.specworld.union_family_routes import assign
 
 
 def inputs():
-    # A and B share a scaffold. B and C share a copy component.
     key = ["A", "B", "C", "D", "E", "F", "G"]
     scans = pl.DataFrame({
         "scan": [10, 11, 12, 13, 14, 15, 16, 17],

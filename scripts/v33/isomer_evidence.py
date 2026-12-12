@@ -204,7 +204,6 @@ def reference_data(pairs: pl.DataFrame, bound: pl.DataFrame):
         .select("row", "mol_id", "adduct", "mode", "domain", "lib", "high_res", "precursor_mz", "spec_id")
         .collect()
     )
-    # A library store extension must preserve the original acquisition rows.
     corpus = (
         pl.scan_parquet(DATA / "corpus/spectra_store/meta.parquet")
         .with_row_index("row")

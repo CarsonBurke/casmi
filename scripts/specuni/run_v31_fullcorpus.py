@@ -391,7 +391,6 @@ def run_profile(args: argparse.Namespace, device: torch.device) -> dict:
     mean_w = float(np.mean(watts)) if watts else 0.0
     mean_sm = float(np.mean(sm_utils)) if sm_utils else 0.0
 
-    # FP16 T4 VRAM check on heaviest H1-k128 and NP500-k128 bags (chunk_k=32, max_frags=120k)
     del opt, anchors, lo2, lo2_packer, pf, model
     gc.collect()
     eval_model = SpecUni(cfg).to(device)
@@ -512,7 +511,6 @@ def run_gate(
     model.eval()
     dmode = str(getattr(cfg, "denoise_mode", "ABC"))
 
-    # 1. SwapGuard NP500-k64 (NoRAG) + per-head breakdown
     sg = _eval_swapguard(model, out_dir, device, batch_queries=4, use_tta=False, denoise_mode=dmode)
     z_perm_true = _compute_z_perm_true(sg["perm_df"], "specuni_score", "qid")
     z_perm_heads = {
@@ -552,7 +550,6 @@ def run_gate(
     sg["perm_df"].write_parquet(out_dir / f"{tag}_sg_perm.parquet")
     print(f"[v31 {tag} SG k64] {json.dumps(sg_rep)}", flush=True)
 
-    # 2. H1-k128 (normal + Zero-CE) & NP500-k128 (normal + Zero-CE) + live T4 FP16 peak VRAM
     res: dict = {"tag": tag, "ckpt": str(ckpt_path), "swapguard_k64": sg_rep, "panels": {}, "t4_vram_gib": {}}
     scored: dict[str, pl.DataFrame] = {}
     for pname, p_in_rel, p_ev_rel, bq in (
@@ -591,7 +588,6 @@ def run_gate(
         df_n.write_parquet(out_dir / f"{tag}_{pname}.parquet")
         scored[pname] = df_n
 
-        # Zero-CE check (exact intact slate, chunk_k=32)
         df_z = score_specuni_panel(
             model, qdf, cdf, p_in / "read-table/spectra", p_in / "read-table/packed",
             device, id_col="bag_id", batch_queries=bq, chunk_k=32, denoise_mode=dmode, mask_zero_ce=True,
@@ -613,7 +609,6 @@ def run_gate(
         }
         print(f"[v31 {tag} {pname}] {json.dumps(res['panels'][pname])} vram={res['t4_vram_gib'][pname]}", flush=True)
 
-    # 3. k128 SwapGuard (acquisition-matched disjoint-scan derangement, NEVER naive circular shift)
     from casmi.e2s.kpack import PackedSpectra as _PackedSpectra
 
     np_in_sg = DATA / "tmp/iso_rag_20261125/wide-donors/np500-k128-input"
@@ -713,7 +708,6 @@ def run_gate(
     }
     print(f"[v31 {tag} SG k128] {json.dumps(res['swapguard_k128'])}", flush=True)
 
-    # 4. W1 Strict (2,736 queries) NoRAG
     w1_in = DATA / "tmp/iso_rag_20261125/wide-donors/w1-input"
     w1_pk = DATA / "tmp/iso_unified_20261124/w1-packed"
     w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -734,7 +728,6 @@ def run_gate(
     }
     print(f"[v31 {tag} w1] norag={json.dumps(w1_sl)} ll_fwd={json.dumps(w1_fwd_sl)}", flush=True)
 
-    # 5. Optional Clean Slim-Stack Open-Support Issuer v1 plug-in parquet export
     if export_issuer_dir is not None:
         export_issuer_dir.mkdir(parents=True, exist_ok=True)
         col_map = {
@@ -764,7 +757,6 @@ def run_gate(
         res["export_issuer_dir"] = str(export_issuer_dir)
         print(f"[v31 {tag}] Exported Clean Slim-Stack Issuer plug-in parquets to {export_issuer_dir}", flush=True)
 
-    # 6. Paired comparison vs v30 clean baseline if parquets exist
     v30_dir = DATA / "tmp/specuni_v30_libopen2_recip_c1v4_20261205/gate_v30_s2a_clean"
     if (v30_dir / "v30_s2a_clean_h1.parquet").is_file():
         res["vs_v30"] = {}

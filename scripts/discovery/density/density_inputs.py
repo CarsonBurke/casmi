@@ -20,8 +20,8 @@ from scripts.discovery import leader_channel_writer as lexical
 from scripts.discovery.choice_observations import slot_hash
 
 FIT = "8bed6d3381a0c9372ab2792330ca34e14d4ce29db7ae7096719aef08c4cf108b"
-LEXICAL = "d28a6707ad0703f93095163ff858d67a1f00f2740c8b9c24d7816807c5105682"
-LIMIT = 162  # frozen V5 metadata, 37606
+LEXICAL = "e12dbac32d714baef78bcf5d981245df7923a6c735cf0d9646ce936d1bf91353"
+LIMIT = 162
 COLUMNS = [ELEMENT_INDEX[e] for e in HEAVY]
 
 
@@ -128,7 +128,6 @@ def _encode(rows, vocab, max_len):
             length[i] = len(ids)
             tokens[i, : len(ids)] = ids
     require((f >= 0).all() and (f[:, COLUMNS].sum(1) > 0).all(), "invalid candidate composition")
-    # Count each placed heavy element. Nonnegative prefix counts imply no prefix overdrew.
     atoms = vocab.atoms()
     require((atoms >= 0).all() and (atoms.sum(1) <= 1).all() and not atoms[:3].any(), "bad token law")
     live = np.flatnonzero(length)

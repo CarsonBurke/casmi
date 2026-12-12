@@ -30,9 +30,6 @@ BRACKET = re.compile(r"\[(?:\d+)?([A-Z][a-z]?|[a-z]{1,2})[^\]]*\]")
 
 
 def count_no(s):
-    # Only count N and O. Treat bracketed aromatic nH as one atom, and
-    # preserve distinctions between N, Na and Ni or O, Os. Cl and Br
-    # cannot contribute n or o outside brackets in a valid literal.
     def atom(m):
         x = m[1].upper()
         return x if x in ("N", "O") else "X"
@@ -120,8 +117,6 @@ def candidates():
             .collect()
         )
         yield k, rows
-    # Select only the approved public high-resolution source projection.
-    # Do not open any downstream split or other private annotations.
     rows = (
         pl.scan_parquet(UPDATE)
         .filter(pl.col("admissible"), pl.col("high_res"))

@@ -63,7 +63,6 @@ def queries(model, x, selected):
     ptr, ids = scan.subset(x.indptr, selected)
     n = len(selected)
     dense = torch.zeros((n, 65536), dtype=torch.float32)
-    # The issuer stores observation values in BF16 before the FP32 projection.
     col = torch.tensor(x.indices[ptr], dtype=torch.long)
     val = torch.tensor(x.values[ptr]).bfloat16().float()
     row = torch.repeat_interleave(torch.arange(n), torch.tensor(np.diff(ids)))

@@ -62,7 +62,6 @@ def _atom_orders(rows, formula, atom_offsets, atom, atomic_numbers, order_offset
         if counts[HYDROGEN] or not supported[i] or hi == lo or hi - lo > MAX_ATOMS:
             supported[i] = False
             continue
-        # Every tied element retains the stable original store order.
         start = order_offsets[i]
         for j in range(hi - lo):
             z = atomic_numbers[atom[lo + j, 0]]
@@ -106,7 +105,6 @@ class GeneratorData:
     """View signed targets in packed graph order and preserve physical scan ownership."""
 
     def __init__(self):
-        # Graph and posterior readers use the signed raw acquisition tape.
         self.source = source = open_signed_fit(read_peak_features=False)
         members = source.members
         self.rows = members["row"].to_numpy().astype(np.int64)
@@ -173,7 +171,6 @@ class GeneratorData:
         scan_count = np.minimum(available, max_scans)
         scan_slots = np.arange(max_scans)
         while True:
-            # Rotate the slice each epoch to expose the owner's other measured scans.
             begin = np.zeros_like(available) if held else rng.integers(0, np.where(available > max_scans, available, 1))
             positions = (begin[:, None] + scan_slots) % available[:, None] + self.scan_offsets[population, None]
             scans = self.scan_positions[positions]
@@ -274,13 +271,12 @@ def _cost(batch, cfg, generator):
     atoms = (batch[0] > 0).sum(-1)
     peaks = batch[8].sum(-1)
     width = generator.atom.embedding_dim
-    layers = len(generator.blocks) + 1  # Includes the graph posterior.
+    layers = len(generator.blocks) + 1
     atom_outputs, bond_outputs = generator.atom_out.out_features, generator.bond_out.out_features
 
     def flops(a, p):
         trunk = encoder_flops(p.sum(), (p ** 2).sum(), cfg.d_model, cfg.spec_layers)
         graph = encoder_flops(a.sum(), (a ** 2).sum(), width, layers)
-        # Condition, posterior and output projection matmuls outside the attention blocks.
         extra = 6 * (
             (2 * width * (cfg.d_model + 5)) * p.sum()
             + (2 * width * width + width * (5 * width + 10 + atom_outputs + bond_outputs)) * a.sum()
@@ -363,8 +359,6 @@ def _run(args, scope, throughput):
                 wait = time.perf_counter()
                 tensors = to_cuda(batch)
                 if args.compile:
-                    # Keep batch size independent of atom and peak widths. Equal observed
-                    # sizes otherwise share a symbol, which can break fused bond reductions.
                     for tensor in tensors:
                         torch._dynamo.maybe_mark_dynamic(tensor, 0)
                 seen += len(batch[0])

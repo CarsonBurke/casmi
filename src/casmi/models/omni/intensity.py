@@ -17,17 +17,15 @@ from casmi.forward.kinetics import ISOTOPE_ORDERS
 from casmi.kernels.gather import gather, segment_amax, segment_pool
 from casmi.omni.contracts import EdgeTable
 
-# Fixed uniform contamination of the conditional mark distribution. It bounds the evidence against an
-# otherwise well-supported candidate when an intensity is out of family for the physical condition.
 UNIFORM_MIX = 0.05
 CONDITION_RANK = 4
 
 
 class IntensityOut(NamedTuple):
-    score: torch.Tensor  # Candidate/acquisition, intensity log-score over the uniform predictor.
-    nll: torch.Tensor  # Candidate/acquisition, true-label training uses live instances with >= 2 reached peaks.
-    log_probability: torch.Tensor  # All observed instance peaks, including the uniform baseline at unreached peaks.
-    reached: torch.Tensor  # Candidate/acquisition, number of reached observed peaks.
+    score: torch.Tensor
+    nll: torch.Tensor
+    log_probability: torch.Tensor
+    reached: torch.Tensor
 
 
 def relative_intensity(log_height: torch.Tensor, reached: torch.Tensor, peak_spec: torch.Tensor,
@@ -59,11 +57,9 @@ def relative_intensity(log_height: torch.Tensor, reached: torch.Tensor, peak_spe
     delta = torch.where(support, height - top[peak_spec], 0.0)
     mass = torch.where(support, delta.exp(), 0.0)
     z = segment_pool(mass[:, None], peak_spec, scans, presorted=True)[:, 0]
-    # By construction z >= 1 when there is a reached peak (one mass is exp(0)). Empty rows use a safe denominator.
     ratio = mass * (k / torch.where(k > 0, z, 1.0))[peak_spec]
     log_ratio = torch.log1p((1 - UNIFORM_MIX) * (ratio - 1))
     usable = (k >= 2) & (weight_sum > 0)
-    # Prediction remains independent of the weights even for a malformed all-zero observation.
     log_ratio = torch.where(support & (k[peak_spec] >= 2), log_ratio, 0.0)
     uniform = n.clamp_min(1.0).log()
     log_p = torch.where(live, log_ratio - uniform[peak_spec], 0.0)
@@ -117,7 +113,6 @@ class IntensityHead(nn.Module):
         inst_spec = batch["inst_spec"].long()
         spec_valid = batch["spec_valid"]
         peak_count = peak_spec.numel()
-        # Unreferenced row padding can contain arbitrary bytes. Only valid structure rows influence edges.
         rows = self.row(row_state.detach().nan_to_num(0.0, posinf=0.0, neginf=0.0))
         acquisition = self._acquisition(batch)
         peak = table.peak.long()
@@ -133,15 +128,12 @@ class IntensityHead(nn.Module):
         height = (gather(rows, row).float() * gather(acquisition, physical_scan).float()).sum(1)
         height = height + gather(self.ion, item)[:, 0].float()
         height = torch.where(real, height, 0.0)
-        # Finite dummy contributions are masked before reduction. Native padding edges already occur last.
         peak = torch.where(real, peak, peak_count)
         top = segment_amax(torch.where(real, height, -torch.inf), peak, peak_count + 1)
         delta = torch.where(real, height - top[peak], 0.0)
         mass, count = segment_pool(torch.stack([torch.where(real, delta.exp(), 0.0), real.float()], 1),
                                    peak, peak_count, presorted=True).unbind(1)
         reached = count > 0
-        # Where supported, mass is at least one. An inequality clamp at one would erase gradients for
-        # every single-edge peak. Replace the empty rows only.
         empty_safe_mass = torch.where(reached, mass, 1.0)
         log_height = top[:peak_count] + (empty_safe_mass / count.clamp_min(1.0)).log()
         return relative_intensity(log_height, reached, peak_spec, spec_valid, batch["peak_w"])

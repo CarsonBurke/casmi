@@ -93,7 +93,6 @@ def projected(model, bags):
         hook.remove()
     counts = np.array([len(b["ll_fwd"]) for b in bags])
     start = counts.cumsum() - counts
-    # Reconstruct the batching permutation. Retain each valid row, never a padding token.
     targets = []
     for ids, block in zip(e.batches(bags), captured, strict=True):
         b, k, d = block.shape
@@ -173,7 +172,6 @@ def prepare():
     with np.load(INPUT, allow_pickle=False) as z:
         bags, _ = app.unflatten({k: z[k] for k in (*app.FIELDS, "p", "n", "order")})
     count = np.array([len(b["peak_mz"]) for b in bags])
-    # Test a 25-candidate owner, a median-length owner and the peak cap.
     selected = [
         np.argmin([len(b["ll_fwd"]) for b in bags]),
         np.argsort(count)[len(count) // 2],

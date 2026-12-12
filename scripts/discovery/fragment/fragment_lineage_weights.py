@@ -23,8 +23,6 @@ def audit(pin):
     direction = weights["effect.weight"].double().flatten()
     intercept = weights["effect.bias"].double().squeeze()
     slope = torch.minimum(intercept, torch.zeros_like(intercept)).exp()
-    # When all SiLU preactivations vanish their outputs do as well. The
-    # readout still has an intercept and ELU is nonlinear below zero.
     local = 0.5 * slope * direction
     features = weights["reaction.weight"].double()
     nominal = local @ features

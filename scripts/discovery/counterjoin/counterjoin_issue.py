@@ -69,8 +69,6 @@ def project(lex, witness, workers):
     exact = np.isin(identity, lex["physical"], kind="sort")
     overlap = np.isin(skeleton, lex["skeleton"], kind="sort")
     eligible = ~(wrong | exact | overlap)[rev].any(1)
-    # The first encounter determines the v1 atom order. Repeated certificates
-    # are projected once. A 64-bit collision must not merge different drawings.
     used = np.unique(rev[eligible])
     _, take, inv, counts = np.unique(
         identity[used], return_index=True, return_inverse=True, return_counts=True
@@ -147,8 +145,6 @@ def commit(pairs, sides, products, valid, n):
 def finish(lex, owners, witness, orientation, products, matrix):
     reference = np.frombuffer(vocab.column("bits"), np.uint8).reshape(-1, bits.WIDTH)
     require(len(reference) == len(lex["owners"]), "positive order")
-    # Treat any match on all 8192 non-torsion bits as unsafe, even when the
-    # final channel differs. This includes all exact full-bit collisions.
     p = hashes(reference.view(np.uint64))
     q = hashes(matrix.view(np.uint64))
     duplicate = np.isin(q, p, kind="sort")

@@ -33,7 +33,6 @@ def test_correct_pair_modes_can_still_trigger_an_absent_edge_in_greedy_frontier(
     logits = np.log(score)
     assert state.advance_k(logits, k_steps=1) == 1
     assert np.triu(state.bonds[:4, :4], 1).sum() == 1
-    # No generated link was supplied to the whole-inventory decoder.
     out = decode(state.atoms, 11, logits, local_charges=(0,), limit=1)
     assert sorted(out.drawings[0].edges) == wanted
     assert out.drawings[0].score == 0 and out.remaining_upper < 0
@@ -42,7 +41,6 @@ def test_correct_pair_modes_can_still_trigger_an_absent_edge_in_greedy_frontier(
 def test_neutral_bootstrap_cannot_admit_a_fixed_charge_cation():
     with pytest.raises(ValueError):
         BondFrontierState.from_formula("C4H12N")
-    # The lower-level legacy state *does* accept an explicit total charge.
     assert BondFrontierState.from_formula("C4H12N", q_target=1).q_target == 1
     atoms = [6] * 4 + [7]
     edges = [(i, 4, 1) for i in range(4)]
@@ -86,7 +84,6 @@ def _canonical(n, edges):
 
 
 def _four_carbon_oracle(scores, hydrogen):
-    # All 4^6 order patterns, then check valence and connectivity literally.
     ends = list(combinations(range(4), 2))
     optimum = {}
     for orders in product(range(4), repeat=6):
@@ -144,8 +141,6 @@ def test_inventory_trees_and_ambiguity_of_marginal_scores(n, isomers):
     assert out.remaining_upper == -np.inf
     assert len(out.drawings) == isomers
     if n == 6:
-        # Two methylpentanes have identical H histograms and the same single
-        # bond probability on every pair after a uniform slot permutation.
         two = [g for g in out.drawings if sorted(g.hydrogen) == [1, 2, 2, 3, 3, 3]]
         assert len(two) == 2 and two[0].key() != two[1].key()
         for graph in two:
@@ -261,7 +256,6 @@ def test_distance_target_and_its_ceiling_on_all_exhausted_ten_carbon_trees():
     signatures = [set() for _ in range(4)]
     for graph in out.drawings:
         expected = distance_counts(graph, 9)
-        # Floyd-Warshall gives an independent check of every count and degree bin.
         d = np.full((10, 10), 10)
         np.fill_diagonal(d, 0)
         for u, v, _ in graph.edges:

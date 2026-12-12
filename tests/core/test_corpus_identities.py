@@ -13,4 +13,4 @@ def test_representative_does_not_follow_row_order():
             for order in ([0, 1, 2], [1, 0, 2], [2, 1, 0])}
     assert len(seen) == 1
     k = identities(rows).filter(pl.col("key") == "K")
-    assert k["smiles"].item() == "CC(=O)O" and k["n_spectra_raw"].item() == 4  # "CC(=O)O" < "CC(=O)[O-]"
+    assert k["smiles"].item() == "CC(=O)O" and k["n_spectra_raw"].item() == 4

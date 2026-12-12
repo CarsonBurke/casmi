@@ -152,7 +152,6 @@ def paired(
     n = int(groups.max() + 1)
     require(len(groups) == len(values), "different result and family rosters")
     rng = np.random.default_rng(20261211)
-    # Reuse the same multiplicities for duplicates and every contrast.
     counts = rng.multinomial(n, np.full(n, 1 / n), size=draws).astype(float)
     metrics = {}
     for key, mask in cells.items():

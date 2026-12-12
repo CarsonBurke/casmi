@@ -64,7 +64,6 @@ def prepare(data, device, *, training):
     batches = []
     obs = torch.as_tensor(data["obs"], device=device)
     g = torch.as_tensor(data["global"], device=device)
-    # A single empty observation makes the zero-peak-only case gatherable.
     if not len(obs):
         obs = obs.new_zeros(1, 16)
     for ids in choice_plan.plan(start, off, budget=BUDGET):
@@ -94,7 +93,6 @@ def fit_arm(batches, arm, device, *, epochs=EPOCHS):
             with torch.amp.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
                 logits = model(*batch.inputs())
                 loss = cross_entropy(logits, batch.target, reduction="sum")
-            # A mean inside each bucket would upweight wide slates and short tail batches.
             (loss * (len(batches) / n)).backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0, foreach=True)
             opt.step()

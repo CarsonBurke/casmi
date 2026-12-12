@@ -102,8 +102,6 @@ class Shortlist:
             ranks.setdefault(_key(k), len(ranks) + 1)
         if len(ranks) > WRITER_DEPTH:
             raise ValueError("too many distinct writer proposals")
-        # Search ties have average rank on *all* search keys. Trim only
-        # search-exclusive keys and include every member of the cutoff tie.
         keys = sorted(best, key=lambda k: (-best[k], k))
         score = np.fromiter((best[k] for k in keys), np.float64, len(keys))
         writer_rank = np.fromiter((ranks.get(k, np.inf) for k in keys), np.float64, len(keys))
@@ -160,8 +158,6 @@ def _observations(slate, evidence):
 
 def _features(slate, observations):
     raw, selected = observations
-    # Relative maxima are on retained keys. Search physics is missing for
-    # writer-only keys. Exclude them from both maxima and the resulting terms.
     inv = raw[:, :4]
     phys = raw[selected, 4:]
     inv = np.arcsinh((inv - inv.max(axis=0)) / [4.0, 0.10, 55.0, 0.12])

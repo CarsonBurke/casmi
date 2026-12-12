@@ -44,7 +44,6 @@ def validate_axis(ids, raw, scans, owners):
 
 
 def verify_sources(scans, owners):
-    # Re-establish the draw from physical IDs, without consulting any search outcome.
     rows, origin = custody.frame(rehash=False)
     roster = issuer.roles()
     index = roster["acquisition_index"]

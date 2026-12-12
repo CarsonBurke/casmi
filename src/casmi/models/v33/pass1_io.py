@@ -21,7 +21,6 @@ def _offsets(ms: MolStore, rows: np.ndarray) -> None:
     for name in ms._groups:
         column = ms._mapped[name if name is not None else "status"]
         random_access(column)
-        # One status per molecule and a start/end offset pair per CSR row.
         read_ahead(column, rows, rows + (2 if name is not None else 1))
 
 

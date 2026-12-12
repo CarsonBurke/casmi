@@ -100,7 +100,6 @@ def test_dispersion_must_not_explain_physical_ties():
     out, _ = x.decide(m, vals, c)
     with pytest.raises(ValueError):
         x.audit(m, vals["conditional"].astype(float), out["conditional_scalar"], c["conditional"])
-    # Even a small unadvertised formula shift must close the issue.
     out["angular"][1, 0] += 1e-7
     with pytest.raises(ValueError):
         x.audit(m, vals["angular"].astype(float), out["angular"], c["angular"])

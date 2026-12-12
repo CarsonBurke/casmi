@@ -305,7 +305,6 @@ def diagnostics(frame, prior, actions, wins, possible, raw, panel):
 
     ranks["parent"] = woven("bridge")
     ranks["new_parent"] = woven("new_bridge")
-    # Only 25-position listed candidates require a metric lookup; traces never materialize a deep product.
     lists = {k: frame[k].to_list() for k in (*FIELDS, "parent", "new_parent", "graph128", "distal")}
     lists["site"] = prior["query"]["site"]
     names = [sorted({v for rows in lists.values() for v in rows[q] if v}) for q in range(len(panel))]

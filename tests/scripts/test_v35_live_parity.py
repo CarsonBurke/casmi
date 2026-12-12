@@ -18,11 +18,7 @@ from scripts.v35.live_reader import LiveReader
 
 
 def _evidence(scan, row):
-    # Rivals 24 and 25 have identical physical evidence, despite different
-    # chemical keys. Their order must follow the incumbent through the cutoff.
     rival = 24 if row == 25 else row
-    # Several other pairs tie only on Forward, leaving distinct evidence
-    # to distinguish which neural readout was used for ranking.
     initial = rival - 1 if rival in (9, 13, 17) else rival
     g = np.array([-initial / 2 - scan, -rival / 4, (rival % 4) / 5, -scan / 2], np.float32)
     ions = np.zeros(((4, 2, 0)[scan], 16), np.float32)
@@ -48,8 +44,6 @@ def _forward(model, store, spectra, ids, rows, device, **options):
 
 
 def _models():
-    # Synthetic coefficients in all four architectures. The serialized copy
-    # exercises the bridge's normal weight loader without opening a checkpoint.
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(853)
         models = {arm: PeakCompetition(arm).eval() for arm in ARMS}
@@ -59,8 +53,6 @@ def _models():
 
 
 def _reader(payload):
-    # Only the unrelated V34 physical readout is stubbed. The actual physical
-    # grid and V35 normalization, packing, competing models and ranking all run.
     projection = SimpleNamespace(
         aggregate=slate_model.aggregate,
         potentials=lambda *args: dict.fromkeys(
@@ -78,8 +70,6 @@ def _reader(payload):
 
 
 def _roster():
-    # Owner 0 gets one real peak-bearing scan and one global-only acquisition,
-    # owner 1 gets no votes, and owner 2 shares some drawing rows with both.
     groups = [np.array(a, np.int64) for a in ([2, 0], [], [1])]
     slots = [(0, i) for i in range(27)] + [(1, 4), (1, 2), (2, 3), (2, 1), (2, 4)]
     ordered = [slots[i * 11 % len(slots)] for i in range(len(slots))]
@@ -97,8 +87,6 @@ class _Store:
 
 
 def _reference(models, groups, owners, rows):
-    # Construct the independent archive by scan first, with no call to the
-    # bridge's permutation, packing or slot-restoration utilities.
     unique = sorted(set(zip(owners, rows, strict=True)))
     votes = {(i, row): [(scan, row) for scan in groups[i]] for i, row in unique if len(groups[i])}
     pairs = sorted(v for series in votes.values() for v in series)
@@ -118,8 +106,6 @@ def _reference(models, groups, owners, rows):
 
 
 def _ranking(owners, keys, direct, challenger):
-    # Scalar slot exchange, including unchanged unsupported owners. Compare all
-    # positions by original index and chemical key instead of set overlap.
     post = direct.copy()
     order, start = [], [0]
     for owner in range(3):
@@ -174,7 +160,6 @@ def test_repeated_rival_shares_archive_votes_but_cannot_occupy_two_ranked_keys()
     models, weights = _models()
     reader = _reader(weights)
     spectra, groups, owners, rows, keys, direct = _roster()
-    # Two distinct drawings of the same canonical key also need upstream resolution.
     aliases = keys.copy()
     aliases[rows == 25] = aliases[rows == 24]
     with pytest.raises(ValueError, match="duplicate"):

@@ -39,8 +39,6 @@ def _assign(
     mode = tl.load(MODE + s, real, other=0)
     offset = tl.load(OFFSET + 2 * dom + mode, real, other=0.0)
     error = tl.abs(d - offset * mz * 1e-6) + 0.0
-    # Nonnegative float32 bit order equals numerical order. The edge suffix
-    # gives the earlier measured peak on ties and identifies the sole winner.
     key = (error.to(tl.int32, bitcast=True).to(tl.int64) << 32) | edge.to(tl.int64)
     tl.atomic_min(OWNER + owner, key, sem="relaxed", mask=real)
 
@@ -110,8 +108,6 @@ def _js_term(a, mix):
 
 @tr.jit
 def _rank_keys(weight, index, CAP: tl.constexpr):
-    # Compare nonnegative float32s by weight, then by increasing peak index.
-    # Zero encodes an absent peak and cannot win against positive support.
     hi = weight.to(tl.uint32, bitcast=True).to(tl.uint64) << 32
     lo = (CAP - index).to(tl.uint64)
     return tl.where(weight > 0.0, hi | lo, tl.full((), 0, tl.uint64))
@@ -130,8 +126,6 @@ def _features(P, W, GATE, MZ, PMZ, PP, PRED, ABSENCE, SV, OUT, CAP: tl.constexpr
         intensity = qroot * qroot
         gate = tl.load(GATE + a + j, on, other=0.0)
         gated = intensity / (1.0 + tl.exp(gate))
-        # Duplicate centroids share the first bin, which already owns each
-        # predicted ion on equal-error ties. Shift observed mass into it too.
         previous = tl.load(MZ + a + j - 1, on & (j > 0), other=-1.0)
         repeat = on & (mz == previous)
         right = (j + 1) % CAP
@@ -141,8 +135,6 @@ def _features(P, W, GATE, MZ, PMZ, PP, PRED, ABSENCE, SV, OUT, CAP: tl.constexpr
             repeat = repeat & tl.gather(repeat, right, 0)
         q = _safe_ratio(intensity, tl.sum(intensity, 0))
         p_raw = tl.load(P + a + j, on, other=0.0)
-        # Guard only floating-point accumulation above unit mass. Every valid
-        # ion can deposit into one measured bin at most once by construction.
         p = p_raw / tl.maximum(tl.sum(p_raw, 0), 1.0)
         assigned = tl.minimum(tl.sum(p, 0), 1.0)
         other = 1.0 - assigned

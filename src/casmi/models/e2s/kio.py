@@ -84,7 +84,7 @@ def ktrain_layout(g, reader, n: int) -> tuple[np.ndarray, dict]:
     grp = np.r_[g.group[m], *(c[0] for c in cells)]
     sub = np.r_[np.zeros(len(m), np.int64), np.ones(sum(len(c[0]) for c in cells), np.int64)]
     rows = np.r_[g.row[m], *(c[1] for c in cells)]
-    hot = rows[np.lexsort((np.arange(len(rows)), sub, grp))]  # stable within (group, kind)
+    hot = rows[np.lexsort((np.arange(len(rows)), sub, grp))]
     units = np.flatnonzero(g.is_r & g.trains & (g.truth_pos >= 0))
     lg = np.unique(g.group[units])
     idx, _ = ranges(g.g_off, lg)
@@ -141,8 +141,6 @@ def analyse(groups: Path) -> dict:
     info |= {"store_gb": round(nb.sum() / 1e9, 3), "hot_gb": round(nb[hot].sum() / 1e9, 3),
              "list_gb": round(nb[(pos >= info["hot_rows"]) & (pos < info["hot_rows"] + info["list_rows"])].sum() / 1e9, 3)}
     reads = ktrain_reads(plan, g, reader)
-    # Rows a rank list shares with another list or with the hot region: their bytes are what duplicating them
-    # into every list would cost.
     units = np.flatnonzero(g.is_r & g.trains & (g.truth_pos >= 0))
     idx, _ = ranges(g.g_off, np.unique(g.group[units]))
     lr = g.l_row[idx]
@@ -291,9 +289,6 @@ def _read_pass(reader, workers: int) -> dict:
     return {"batches": n, "seconds": round(time.monotonic() - t0, 1), "disk_read_mb": round(c1["disk_read_mb"] - c0["disk_read_mb"])}
 
 
-# ---------------------------------------------------------------------------------------------- loader passes
-
-
 def step_rows(plan, g, s: int, with_rank: bool) -> np.ndarray:
     """Store rows step `s` of `plan` collates (`KCollator`'s instances): its NLL items, and with the rank stream its
     units' list rows."""
@@ -322,7 +317,7 @@ class _Measured(StepBatches):
                 (Path(self.io_dir) / f"{os.getpid()}.json").write_text(json.dumps({k: c1[k] - c0[k] for k in c0}))
 
 
-ARMS = {"baseline": False, "read_ahead": True}  # arm -> `StepBatches`' read_ahead
+ARMS = {"baseline": False, "read_ahead": True}
 
 
 def _proc_io() -> dict[str, float]:

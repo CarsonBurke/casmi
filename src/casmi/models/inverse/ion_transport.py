@@ -24,7 +24,6 @@ class ReactionGraph(nn.Module):
     def __init__(self):
         super().__init__()
         self.project = nn.Linear(128, 2 * 4 * 32, bias=False)
-        # 8 physical periods for each of two mass coordinates.
         self.register_buffer("frequency", 2 * math.pi / torch.logspace(math.log10(0.02), math.log10(512), 8))
 
     def forward(self, probe, query, phase=True):

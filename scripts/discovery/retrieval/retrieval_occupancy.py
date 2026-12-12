@@ -131,7 +131,6 @@ def make(arm):
 
 class Update(adaptive_fit.Update):
     def __init__(self, arm, table, extra):
-        # Preserve the original random stream, replacing only the constructor.
         torch.manual_seed(37883)
         self.net = make(arm).cuda()
         if arm != "event":

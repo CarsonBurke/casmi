@@ -66,7 +66,6 @@ def frontier(panels, name):
     events = [line(p, p.scores[name]) for p in panels]
     knots = np.unique(np.concatenate([np.array([-1.0, 0.0, 1.0]), *(e[1] for e in events)]))
     scales = np.r_[0.0, knots[:-1] + np.diff(knots) * 0.5]
-    # Remove empty representable intervals between adjacent floating-point crossings.
     valid = np.r_[True, (scales[1:] > knots[:-1]) & (scales[1:] < knots[1:])]
     values = []
     for first, t, jump in events:
@@ -85,7 +84,6 @@ def frontier(panels, name):
 
 
 def family(p):
-    # W1 is a separate clustering system from H1/NP500 text family keys.
     return np.array([("W" if p.name == "w1" else "L") + str(v) for v in p.family])
 
 

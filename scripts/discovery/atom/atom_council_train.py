@@ -43,7 +43,6 @@ class Fit(base.Fit):
         self.graph = recipe.inputs(self.graph, "fit")
         self.ids = self.ids[:BATCH]
         self.slots = torch.empty((BATCH, self.width), device="cuda", dtype=torch.long)
-        # Full menu loss and forward supervision use the original truth address.
         self.positions = self.rows[:, None] * self.width + torch.arange(self.width, device="cuda")
         self.lengths = self.graph.lengths(self.positions.flatten()).view_as(self.positions).amax(1)
         require(
@@ -107,7 +106,6 @@ class Fit(base.Fit):
         rows, positions, widths = base.batches(self.rows, self.positions, self.lengths, BATCH)
         sequence = range(len(rows))
         if limit:
-            # Sample all rare kernel shapes and include complete update blocks.
             extra = []
             for L in set(widths):
                 extra.extend([i for i, w in enumerate(widths) if w == L][:4])

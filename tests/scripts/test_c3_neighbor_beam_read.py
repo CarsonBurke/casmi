@@ -93,7 +93,6 @@ def test_auditor_checks_all_payload_seals_before_opening_labels(monkeypatch, tmp
             "seeds.parquet": _write(slate, "seeds.parquet", candidates.head(0)),
         },
     })
-    # This is a valid first-arm ledger until its score payload is altered.
     full_first = arms.filter(arm="first").with_columns(rank=pl.Series([1, 2]))
     files = {"candidates.parquet": candidates, "arms.parquet": full_first, "frontier.parquet": candidates.head(0)}
     receipt.write(ledger / "draws.json", {

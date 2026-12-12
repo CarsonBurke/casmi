@@ -34,25 +34,25 @@ from casmi.structure.inchi import METAL
 UNKNOWN_RINGS = -1
 
 _TABLE = Chem.GetPeriodicTable()
-ONE = np.zeros(128, np.int64)  # an ASCII uppercase letter -> atomic number of that one-letter symbol (0: none)
-TWO = np.zeros(128 * 128, np.int64)  # uppercase * 128 + lowercase -> atomic number of that two-letter symbol (0: none)
+ONE = np.zeros(128, np.int64)
+TWO = np.zeros(128 * 128, np.int64)
 for _z in range(1, 119):
     _symbol = _TABLE.GetElementSymbol(_z)
     if len(_symbol) == 1:
         ONE[ord(_symbol)] = _z
     else:
         TWO[ord(_symbol[0]) * 128 + ord(_symbol[1])] = _z
-AROMATIC = np.zeros(128, np.int64)  # lowercase letter -> atomic number of that one-letter aromatic symbol
+AROMATIC = np.zeros(128, np.int64)
 for _symbol, _z in (("b", 5), ("c", 6), ("n", 7), ("o", 8), ("p", 15), ("s", 16)):
     AROMATIC[ord(_symbol)] = _z
-AROMATIC_TWO = np.zeros(128 * 128, np.int64)  # bracket-only two-letter aromatic symbols
+AROMATIC_TWO = np.zeros(128 * 128, np.int64)
 for _symbol, _z in (("se", 34), ("as", 33), ("te", 52)):
     AROMATIC_TWO[ord(_symbol[0]) * 128 + ord(_symbol[1])] = _z
-ORGANIC = np.zeros(128, np.int64)  # one-letter organic-subset symbols outside brackets
+ORGANIC = np.zeros(128, np.int64)
 for _symbol in "BCNOPSFI":
     ORGANIC[ord(_symbol)] = ONE[ord(_symbol)]
-DUMMY = 128  # the counts' slot for `*` (atomic number 0)
-LABELS = 100_000  # ring-closure labels: a digit, %nn and %(n) (up to 5 digits) name the integer n alike
+DUMMY = 128
+LABELS = 100_000
 
 
 @njit(cache=True, inline="always")
@@ -82,7 +82,7 @@ def _scan(heap: np.ndarray, off: np.ndarray, one: np.ndarray, two: np.ndarray, a
     rings = np.full(n, UNKNOWN_RINGS, np.int32)
     counts = np.zeros(DUMMY + 1, np.int64)
     is_open = np.zeros(LABELS, np.bool_)
-    opened = np.empty(LABELS, np.int64)  # labels opened in this structure, to reset `is_open` after it
+    opened = np.empty(LABELS, np.int64)
     for r in range(n):
         lo, hi = off[r], off[r + 1]
         counts[:] = 0
@@ -90,17 +90,17 @@ def _scan(heap: np.ndarray, off: np.ndarray, one: np.ndarray, two: np.ndarray, a
         i = lo
         while i < hi and ok:
             c = heap[i]
-            z = -1  # an atom read: its atomic number (0: dummy)
-            if c == 91:  # [
+            z = -1
+            if c == 91:
                 i += 1
-                while i < hi and _digit(heap[i]):  # isotope
+                while i < hi and _digit(heap[i]):
                     i += 1
                 if i >= hi:
                     ok = False
                     break
                 c = heap[i]
                 nxt = heap[i + 1] if i + 1 < hi else 0
-                if c == 42:  # *
+                if c == 42:
                     z, i = 0, i + 1
                 elif 65 <= c <= 90:
                     if _lower(nxt):
@@ -121,28 +121,28 @@ def _scan(heap: np.ndarray, off: np.ndarray, one: np.ndarray, two: np.ndarray, a
                 if i < hi and _lower(heap[i]):
                     ok = False
                     break
-                while i < hi and heap[i] != 93 and heap[i] != 91:  # up to ]
+                while i < hi and heap[i] != 93 and heap[i] != 91:
                     i += 1
                 if i >= hi or heap[i] != 93:
                     ok = False
                     break
                 i += 1
-            elif c == 42:  # *
+            elif c == 42:
                 z, i = 0, i + 1
-            elif c == 66 and i + 1 < hi and heap[i + 1] == 114:  # Br
+            elif c == 66 and i + 1 < hi and heap[i + 1] == 114:
                 z, i = 35, i + 2
-            elif c == 67 and i + 1 < hi and heap[i + 1] == 108:  # Cl
+            elif c == 67 and i + 1 < hi and heap[i + 1] == 108:
                 z, i = 17, i + 2
             elif c < 128 and organic[c]:
                 z, i = organic[c], i + 1
             elif c < 128 and aromatic[c]:
                 z, i = aromatic[c], i + 1
-            elif _digit(c) or c == 37:  # a ring-closure label
+            elif _digit(c) or c == 37:
                 if c != 37:
                     label, i = c - 48, i + 1
                 elif i + 2 < hi and _digit(heap[i + 1]) and _digit(heap[i + 2]):
                     label, i = (heap[i + 1] - 48) * 10 + heap[i + 2] - 48, i + 3
-                elif i + 1 < hi and heap[i + 1] == 40:  # %(n)
+                elif i + 1 < hi and heap[i + 1] == 40:
                     j, label = i + 2, 0
                     while j < hi and _digit(heap[j]) and j - i - 2 < 5:
                         label = label * 10 + heap[j] - 48
@@ -167,7 +167,7 @@ def _scan(heap: np.ndarray, off: np.ndarray, one: np.ndarray, two: np.ndarray, a
                     ok = False
                     break
                 continue
-            elif c == 46:  # . : a ring-closure bond open across it joins two parts
+            elif c == 46:
                 if n_open:
                     known = False
                 i += 1
@@ -189,7 +189,7 @@ def _scan(heap: np.ndarray, off: np.ndarray, one: np.ndarray, two: np.ndarray, a
                     known = False
         for k in range(n_opened):
             is_open[opened[k]] = False
-        if n_open:  # a ring-closure label left open: not a SMILES RDKit reads
+        if n_open:
             ok = False
         if not ok:
             continue

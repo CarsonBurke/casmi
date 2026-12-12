@@ -48,7 +48,6 @@ def load(pin, tag="all"):
 
 @njit(cache=True, inline="always")
 def locate(mass, slots):
-    # The exact integer, never its hash, determines a hit.
     mask = len(slots) - 1
     x = (mass ^ (mass >> 23)) * 6364136223846793005
     s = (x ^ (x >> 32)) & mask
@@ -173,7 +172,6 @@ def scan(target, slots, ids, arity, mass, size, score, quotas, limits):
 
 
 def sample(x):
-    # Keep each supplied composition indivisible, across both producer routes.
     _, groups = np.unique(x["target"], return_inverse=True)
     return np.flatnonzero(groups.ravel() % 64 == 0)
 

@@ -51,21 +51,19 @@ def test_indexed_guided_seeds_preserve_database_windows_and_order(tmp_path, monk
                         morgan_fingerprints(refs["smiles"].to_list())).max(1).astype(np.float32)
     np.testing.assert_array_equal(known["seed_sim"].to_numpy(), baseline)
 
-    # The compact store of the same database (row 2, OCC, which the isomer store lacks, computed): the same seeds,
-    # with no seed through the cache; a row whose SMILES hash disagrees falls back to the cache, still the same.
     compact = tmp_path / "morgan_rows"
     morgan_rows.build(compact, db, store, chunk=morgan_rows.BLOCK)
     for drawn in (True, False):
         if not drawn:
             hashes = np.load(compact / "hash.npy")
-            hashes[2] ^= 1  # A (OCC)
+            hashes[2] ^= 1
             np.save(compact / "hash.npy", hashes)
         cache = FingerprintCache(tmp_path / f"morgan_{drawn}", _morgan_bits_chunk, val_dtype=None)
         monkeypatch.setattr(guided, "morgan_cache", lambda cache=cache: cache)
         got = guided.select_seeds(masses, refs, 3, 10, 1, isomers=tmp_path / "empty", morgan_rows=compact).sort(sort)
         assert got.equals(expected)
         through_cache = set(cache.index().collect()["smiles"])
-        assert through_cache == ({"CCO", "CCN"} if drawn else {"CCO", "CCN", "OCC"})  # the references, and A unbound
+        assert through_cache == ({"CCO", "CCN"} if drawn else {"CCO", "CCN", "OCC"})
 
     mapping[1] = len(fp)
     np.save(store / "db_to_row.npy", mapping)

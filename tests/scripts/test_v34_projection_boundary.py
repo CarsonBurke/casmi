@@ -49,8 +49,6 @@ def _bundle(root, patch, *, attack=None):
     for name in ("BASE", "INTENSITY", "PHYSICS", "EDIT"):
         patch.setattr(fit, name, root / name)
 
-    # The first peak belongs to a diagnostic query. It is also the physical
-    # address used for padding every short scan, including training scans.
     lengths = np.repeat((fold == 0).astype(int), 2)
     lengths[:8] = [48, 1, 3, 0, 2, 3, 1, 4]
     off = np.r_[0, lengths.cumsum()]
@@ -117,7 +115,6 @@ def test_reissuing_held_labels_and_all_prior_logits_changes_only_archived_compar
     assert (y[held] == 2).all() and not ratio[held].any() and not shared[held].any()
     assert shared.any() and (y[~held] < 2).any()
 
-    # Deployment has only query observations and stored normalization.
     deployed = finalists.project(*raw, norm)
     ids = torch.tensor([2, 3, 0, 5, 1, 2])
     for arm in fit.ARMS:

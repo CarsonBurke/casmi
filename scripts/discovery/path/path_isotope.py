@@ -49,8 +49,6 @@ FIELDS = (
     "class_label",
     "no_observation",
 )
-# A nine-bit limb accommodates the full uint8 inventory plus any
-# carrier. Seven limbs fit an int64, including a signed intermediate.
 BITS = 9
 LABEL = 18
 MASSES = chem.ELEMENT_MASSES
@@ -77,8 +75,6 @@ def _mass(a, b, c, step):
 
 @njit(cache=True, inline="always")
 def _key(primary, h, held, unit, adduct, full, first, ring):
-    # Endpoints name the retained neutral segment BEFORE carrier and
-    # H allocation. Preserve orientation even on symmetric drawings.
     if primary:
         i, j = np.int64(h[1]), 0
         mode = 4 + np.int64(h[2])
@@ -108,11 +104,7 @@ def _key(primary, h, held, unit, adduct, full, first, ring):
     else:
         a += np.int64(adduct[16]) << BITS
     a += shift << BITS
-    # A single isotope type is selected for the parent of a given
-    # acquisition. Within this peak the retained count suffices.
     c += np.int64(held) << LABEL
-    # Same cleavage, carrier and nominal shift after exchanging H
-    # against heavy atoms. Each exchange has a distinct exact mass.
     tag = (((mode << 16) + (i << 8) + j) * 2 + carrier) * 32 + shift + np.int64(held) * unit + 8
     ticks = np.int64(h[4]) | np.int64(h[5]) << 8 | np.int64(h[6]) << 16 | np.int64(h[7]) << 24
     return a, b, c, tag, ticks

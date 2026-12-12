@@ -46,7 +46,6 @@ def measure(bag, spectra, fixed, pc):
     _, abs_left = first.peak_limits(pc, after)
     if before + abs_cap != after + abs_left:
         raise ValueError("Bilateral budget changed")
-    # With equal support there is no need to run a second selector.
     missing_before = missing_after = 0.0
     if n > before:
 

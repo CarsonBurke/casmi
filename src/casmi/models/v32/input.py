@@ -48,7 +48,6 @@ _ISOMER_ELEMENTS_16: tuple[str, ...] = (
     "As",
 )
 
-# 32 deterministic valid-SMILES natural-product fallbacks with distinct metric_keys.
 CURATED_FALLBACK_SMILES: tuple[str, ...] = (
     "O=C(O)c1ccccc1O",
     "O=C(O)c1cc(O)c(O)c(O)c1",
@@ -214,8 +213,6 @@ class CachedMetricKeys:
     No writes or lookups by catalogue identifiers.
     """
 
-    # Keep only a few chunks of index hits. Only uncached chemistry needs a
-    # run-long memo to avoid re-enumerating the same tautomers across chunks.
     _WINDOW = 65536
 
     def __init__(self, store: MetricKeys, *, training: bool = False):
@@ -230,14 +227,11 @@ class CachedMetricKeys:
             try:
                 self._values = np.memmap(store.root / "key.bin", store.DTYPE, "r", shape=(n,))
             except (OSError, ValueError):
-                # A partial deployment cannot supply exact keys. Use RDKit for every spelling.
                 self._arrays = None
         if training and generation and self._arrays is not None:
             try:
                 parts = tuple(part.name for part in store.index_parts() if int(part.stem) >= n)
                 if parts:
-                    # functools allows concurrent misses to run twice. Bound peak memory
-                    # to one build even if a process starts two captures together.
                     with _TRAINING_TAIL_LOCK:
                         tail = _training_key_tail(store.root.resolve(), generation, n, parts, store.KEY_TAIL)
                     if tail is not None:
@@ -276,7 +270,6 @@ class CachedMetricKeys:
         if s in self._memo:
             return self._memo[s]
         if self._arrays is not None:
-            # Curated injections and wrapped callbacks may arrive outside a DB batch.
             if s not in self._hits and s not in self._unindexed:
                 self.prefetch((s,))
             if s in self._hits:
@@ -658,7 +651,6 @@ def strip_stereo_smiles(smi: str) -> str:
             return s
         Chem.RemoveStereochemistry(mol)
         canonical = Chem.MolToSmiles(mol, isomericSmiles=False, canonical=True)
-        # Preserve an explicit-bond rescue when re-canonicalizing for CSV.
         if canonical != s and drawing_morgan(canonical) is None:
             return s
         return canonical

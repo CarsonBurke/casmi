@@ -16,7 +16,6 @@ def group_partition(scores, group, valid):
     s = scores.float().masked_fill(~valid, -torch.inf)
     empty = torch.full_like(s, -torch.inf)
     center = empty.scatter_reduce(1, group, s.detach(), "amax").gather(1, group)
-    # Invalid slots can point to an otherwise empty group.
     center = center.masked_fill(~valid, 0)
     weight = (s - center).exp()
     total = torch.zeros_like(s).scatter_add(1, group, weight).gather(1, group)
@@ -31,7 +30,6 @@ def within_group(scores, delta, group, valid):
 
 
 def _route_partition(scores, masks):
-    # Keep the empty-route adjoint finite when a question has one source only.
     x = scores[:, None].masked_fill(~masks, torch.finfo(scores.dtype).min)
     return x.logsumexp(-1).masked_fill(~masks.any(-1), 0)
 
@@ -71,12 +69,9 @@ class RivalPosteriorV3(RivalPosterior):
         self.proposal = _residual(16, width)
 
     def forward(self, x, generated, valid, group, extra, formula, support):
-        # The original normalized source model is an exact nested control.
         scores, evidence, outside = super().forward(x, generated, valid, True, False, True)
         shared = extra[..., :8]
         e = evidence.detach().masked_fill(~valid, 0)
-        # The family and proposal corrections cannot access catalogue priors.
-        # Support features include only the selected, pre-decoder pathways.
         family = self.family(shared).squeeze(-1).float()
         paths = extra[..., 8:13].sum(-1, keepdim=True).log1p()
         generator_input = torch.cat((extra[..., 8:], x[..., :5], e[..., None], paths), -1)
@@ -84,8 +79,6 @@ class RivalPosteriorV3(RivalPosterior):
         delta = family * formula + proposal * support
         revised = update_source(scores, e, delta, generated, valid)
 
-        # Gaps to the strongest spectral, correction and retrieval explanations
-        # in the same formula, plus the gap to the collective explanation.
         local = torch.cat(
             (
                 x[..., :3] - shared[..., :3],
@@ -100,8 +93,6 @@ class RivalPosteriorV3(RivalPosterior):
         reranked = within_group(revised, adjustment, group, valid)
         if isinstance(formula, bool):
             formula = x.new_tensor(formula, dtype=torch.bool)
-        # Bypass the cancelling partition gradients in the control. Adding
-        # them separately can perturb the first Adam update by roundoff.
         corrected = torch.where(formula, reranked, revised)
         return torch.where(formula | support, corrected, scores), evidence, outside
 
@@ -130,7 +121,6 @@ def grouped_objective(scores, evidence, outside, target, include, generated, wei
     members = scores.masked_fill(generated, -torch.inf)
     pos = target.masked_fill(~present, 0)
     hit = present & ~generated.gather(1, pos[:, None]).squeeze(1)
-    # Rows without a member target may have no DB candidates at all.
     conditional = F.cross_entropy(members.masked_fill(~hit[:, None], 0), pos, reduction="none")
     corrected = conditional * hit * (weights - 1) * keep.flatten()
     return base + balance * corrected.sum() / (target != -100).sum().clamp_min(1)

@@ -19,7 +19,7 @@ def inputs(tmp_path, monkeypatch):
     """A pool sorted by (qid, ik14) with one truth per query, two score tables holding its candidates in its
     order (`inv_mean`: weakly informative; `fwd_ll`: strongly), and the queries. Some truths are COCONUT
     members, so their queries change when cleared (`rank_score_non_np`)."""
-    monkeypatch.setitem(rank.PARAMS, "num_threads", FOLDS)  # one thread per concurrent fold
+    monkeypatch.setitem(rank.PARAMS, "num_threads", FOLDS)
     rng = np.random.default_rng(0)
     qid = np.repeat(np.arange(N_Q, dtype=np.uint32), N_C)
     is_true = np.zeros(N_Q * N_C, bool)
@@ -32,7 +32,7 @@ def inputs(tmp_path, monkeypatch):
         "pc_literature": rng.poisson(3, N_Q * N_C), "pc_patents": 0, "pc_synonyms": 1, "pc_n_cids": 1,
         "in_pubchem": True, "in_coconut": is_true & member_q[qid], "in_lotus": False, "in_library": False,
         "is_true": is_true,
-    }).with_columns(mkey=pl.col("ik14"))  # distinct structures: a metric key each (`tie_counts`)
+    }).with_columns(mkey=pl.col("ik14"))
     keys = pool.select("qid", "ik14")
     inv = keys.with_columns(inv_mean=pl.Series(rng.normal(size=N_Q * N_C) + 1.5 * is_true))
     fwd = keys.with_columns(fwd_ll=pl.Series(rng.normal(size=N_Q * N_C) + 4.0 * is_true))
@@ -67,15 +67,12 @@ def test_stage1_scores_every_candidate(inputs, tmp_path, monkeypatch):
     pool = pl.read_parquet(inputs["pool"])
     assert s1.columns == ["qid", "ik14", "is_true", "rank_score", "rank_score_non_np", "fold"]
     assert s1.select("qid", "ik14", "is_true").equals(pool.select("qid", "ik14", "is_true"))
-    # Each query's fold, as fit_oof split them, and a receipt of what the table was computed from.
     assert_frame_equal(rank.ranked_folds(tmp_path / "ranked.parquet", FOLDS), rank.fold_table(np.arange(N_Q, dtype=np.uint32), FOLDS))
     made = json.loads((tmp_path / "ranked.receipt.json").read_text())
     assert set(made["inputs"]) == {"pool", "queries", "scores"} and made["config"]["folds"] == FOLDS
     assert "casmi.pipeline.rank" in made["source"] and "folds" in made["tables"]
     assert np.isfinite(s1["rank_score"].to_numpy()).all() and np.isfinite(s1["rank_score_non_np"].to_numpy()).all()
-    # Learned from the informative score: well above chance (a random order's MRR over N_C candidates).
     assert _mrr(s1, "rank_score") > 2 * np.mean(1 / np.arange(1, N_C + 1))
-    # Clearing the truths changes only the queries whose truth is a database member.
     member = pool.filter(pl.col("is_true") & pl.col("in_coconut"))["qid"].to_numpy()
     changed = np.unique(s1.filter(pl.col("rank_score") != pl.col("rank_score_non_np"))["qid"].to_numpy())
     assert len(changed) and set(changed) <= set(member)
@@ -85,7 +82,6 @@ def test_rerank_lifts_the_shortlist_above_the_rest(inputs, tmp_path, monkeypatch
     s1 = _stage1(inputs, tmp_path, monkeypatch)
     s1.write_parquet(ranked := tmp_path / "ranked_s1.parquet")
     out, models = tmp_path / "ranked_s2.parquet", tmp_path / "s2_model"
-    # The forward score under a model name (`named_scores`), as an ensemble's further model.
     _run(monkeypatch, "--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
          f"fwd={inputs['fwd']}", "--rerank", ranked, "--top", TOP, "--out", out, "--model-out", models)
     assert sorted(p.name for p in models.glob("fold*.txt")) == [f"fold{f}.txt" for f in range(FOLDS)]
@@ -99,21 +95,17 @@ def test_rerank_lifts_the_shortlist_above_the_rest(inputs, tmp_path, monkeypatch
         s2["rank_score"].alias("s2"), s2["rank_score_non_np"].alias("s2_non_np"))
     for s, s_new in (("rank_score", "s2"), ("rank_score_non_np", "s2_non_np")):
         assert np.isfinite(both[s_new].to_numpy()).all()
-        # Each query's shortlist is TOP rows, all of them above every other row of the query ...
         lifted = both.with_columns(short=pl.col(s_new).rank("ordinal", descending=True).over("qid") <= TOP)
         per_q = lifted.group_by("qid").agg(
             short_min=pl.col(s_new).filter("short").min(), rest_max=pl.col(s_new).filter(~pl.col("short")).max(),
-            # ... and it is stage 1's top TOP (by `rank_score`, for both columns).
             s1_short_min=pl.col("rank_score").filter("short").min(),
             s1_rest_max=pl.col("rank_score").filter(~pl.col("short")).max(),
         )
         assert (per_q["short_min"] > per_q["rest_max"]).all()
         assert (per_q["s1_short_min"] >= per_q["s1_rest_max"]).all()
-        # The rest keep their stage-1 scores up to one shift, so their stage-1 order.
         rest = lifted.filter(~pl.col("short"))
         shift = (rest[s_new] - rest[s]).to_numpy()
         assert np.allclose(shift, shift[0])
-    # Stage 2 adds the strong forward score, which stage 1 lacked.
     assert _mrr(s2, "rank_score") > _mrr(s1, "rank_score") + 0.05
 
 
@@ -243,7 +235,7 @@ def test_train_folds_spreads_one_fit_over_invocations(inputs, tmp_path, monkeypa
     assert (split_dir / "fold0.json").exists() and (split_dir / "fold2.json").exists()
     assert not (split_dir / "fold1.json").exists() and not (split_dir / "manifest.json").exists()
     _run(monkeypatch, *base, "--out", tmp_path / "split.parquet", "--model-out", split_dir, "--train-folds", "0")
-    assert len(calls) == 2  # already trained: nothing to do
+    assert len(calls) == 2
     _run(monkeypatch, *base, "--out", tmp_path / "split.parquet", "--model-out", split_dir)
     assert len(calls) == 3 and (split_dir / "manifest.json").exists()
     _run(monkeypatch, *base, "--out", tmp_path / "whole.parquet", "--model-out", whole_dir)
@@ -296,7 +288,7 @@ def test_factorize_fits_each_tree_on_one_block(inputs, tmp_path, monkeypatch):
     data does), both blocks are used, and the receipt records the setting."""
     from casmi.ranker_artifact import load_boosters
 
-    pool = pl.read_parquet(inputs["pool"])  # a prior signal as well as the spectral one: truths are better studied
+    pool = pl.read_parquet(inputs["pool"])
     pool.with_columns(pl.col("pc_literature") + 6 * pl.col("is_true").cast(pl.Int64)).write_parquet(inputs["pool"])
 
     def trees(model: str, *flags: str, how: rank.Factorization = rank.SPLIT
@@ -323,13 +315,12 @@ def test_factorize_fits_each_tree_on_one_block(inputs, tmp_path, monkeypatch):
     assert any(t & (spectral - shape) for t in fact) and any(t & (prior - shape) for t in fact)
     assert not any(mixed(t, spectral, prior) for t in fact)
     assert json.loads((tmp_path / "fact" / "contract.json").read_text())["receipt"]["config"]["factorize"] is True
-    # query shape in neither block: the fit never splits on it, and the booster keeps the full feature contract
     how = rank.Factorization(shared=("in_coconut",), shape="none")
     fact, spectral, prior = trees("noshape", "--factorize", "--factor-shared", "in_coconut", "--factor-shape", "none",
                                   how=how)
     n = len(load_boosters(tmp_path / "noshape", allow_legacy=False)[0].feature_name())
     unconstrained = set(range(n)) - spectral - prior
-    assert unconstrained  # the query-shape features
+    assert unconstrained
     assert not any(mixed(t, spectral, prior) for t in fact) and not any(t & unconstrained for t in fact)
     config = json.loads((tmp_path / "noshape" / "contract.json").read_text())["receipt"]["config"]
     assert config["factor_shared"] == ["in_coconut"] and config["factor_shape"] == "none"

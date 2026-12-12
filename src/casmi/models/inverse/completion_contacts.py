@@ -45,8 +45,6 @@ def incoming(atoms, edges, state, keys, offsets):
         raise ValueError("inconsistent group")
     z = _labels(atoms)
     if np.any((z & 255) == 1):
-        # DigestStore folds explicit H into its neighbour, while production
-        # uses the drawn heavy atom graph. Do not compare across conventions.
         return -2, refused, positions
     ends = edges.astype(np.int64)
     orders = state[:, 0].astype(np.int64)

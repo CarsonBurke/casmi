@@ -21,8 +21,6 @@ def parity(table, args, rows):
         for key, a, b in zip(obs._fields, obs, expected, strict=True):
             require(a.dtype == b.dtype and torch.equal(a, b), "different calibration " + key)
         require((obs.retained <= obs.parent).all().item(), "retained extra isotopes")
-        # A pair of 1e-5 Da ticks plus FP32 roundoff from the three
-        # measurements and the two possible heavy-label adjustments.
         owner = obs.candidate // table.store.width
         point = args[1][owner, obs.peak, :3]
         scale = point.abs().sum(1) + obs.shift

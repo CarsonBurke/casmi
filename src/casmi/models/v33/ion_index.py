@@ -11,7 +11,7 @@ from casmi.chem import ELECTRON
 from casmi.e2s import gpumatch
 from casmi.forward.data import ITEMS_V8, ITEMS_V10, LANE64_NL_MASS_DELTA, M_H
 
-_STRIDE = 1.0e5  # Same double-precision spectrum keys as _match_absent_queries.
+_STRIDE = 1.0e5
 
 
 @dataclass(frozen=True)
@@ -80,11 +80,6 @@ class IonIndex:
         q_lo = base + (mz - tol).clamp_min(0.0)
         q_hi = base + (mz + tol).clamp_max(_STRIDE - 1.0)
 
-        # Coordinates and tolerances are binary64. Inverting the rounded
-        # forward additions is only a *coarse* filter. Allow 32 ulps at the
-        # spectrum-key scale (mass and shift magnitudes < one stride).
-        # Use the same forward arithmetic and inclusive test below for every
-        # candidate, including near-boundary ties and coincident ion lanes.
         guard = (base + _STRIDE) * (32 * torch.finfo(torch.float64).eps)
         move = shifts[inst]
         start = torch.searchsorted(keys, (q_lo - guard)[:, None] - move)
@@ -103,8 +98,6 @@ class IonIndex:
         keep = valid[row, col] & (spec == inst[q]) & (mass >= 0.0) & (mass < _STRIDE - 10.0)
         edge = torch.nonzero(keep & (key >= q_lo[q]) & (key <= q_hi[q]), as_tuple=True)[0]
 
-        # Original ordering was by query then composite m/z with a stable
-        # row-major tie break. Ordering matters for floating-point reductions.
         edge = edge[torch.argsort(row[edge] * self.n_items + col[edge], stable=True)]
         edge = edge[torch.argsort(key[edge], stable=True)]
         edge = edge[torch.argsort(q[edge], stable=True)]
@@ -179,8 +172,6 @@ def peak_edges(
         fields = (src[keep] if observed else keep, dest_bag[keep], slot[keep], col[keep])
         indices = torch.from_numpy(np.stack(fields)).to(device, non_blocking=True)
         return indices[0], None, indices[1:].unbind() if keep.size else ()
-    # The mass row is float64. Carry its original bytes alongside the four
-    # integer coordinate rows to avoid a separate blocking upload.
     fields = (src, dest_bag, cand[positions], col)
     packed = fields if observed else (*fields, selected.view(np.int64))
     indices = torch.from_numpy(np.stack(packed)).to(device, non_blocking=True)

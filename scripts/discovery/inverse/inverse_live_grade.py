@@ -22,7 +22,7 @@ from scripts.posterior import domains
 from scripts.v34 import slate_prior
 
 PIN = "e01d023823ab3359a6120dce0d0c16a6b9e7776f6db27e76623819cb299a5e9f"
-LOADER = "066ed1bbbddba80d4ec04a3816475428e347777b778434b00c564dd03e5e9b52"
+LOADER = "6aff2e84ef99f70acb4933164de070062c2acc13082a224465a4e564444b609d"
 ARMS = ("catalogue", "pair", "local", "smooth", "views", "regular", "combined")
 CONTRASTS = [(k, "spec2fp") for k in ARMS] + [(k, "catalogue") for k in ARMS[1:]]
 

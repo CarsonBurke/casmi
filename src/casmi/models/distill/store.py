@@ -125,7 +125,6 @@ def run_sanity_gate(
     N = int(top_mz.shape[0])
     assert meta.height == N, f"meta height {meta.height} != top_mz N {N}"
 
-    # 1. Full-store non-finite & range audit (chunked so peak RAM stays tiny!)
     n_nan_mz = 0
     n_nan_pr = 0
     n_neg_pr = 0
@@ -139,7 +138,6 @@ def run_sanity_gate(
         n_neg_pr += int(np.count_nonzero(pr_c < 0.0))
         n_empty_spec += int(np.count_nonzero(pr_c.sum(axis=-1) <= 0.0))
 
-    # 2. Sample `n_sample` random distilled molecules across all 6 channels ([M+H]+/[M-H]- x 20/40/60 eV)
     rng = np.random.default_rng(seed)
     pick = rng.choice(N, size=min(n_sample, N), replace=False)
     mono_arr = meta["mono"].to_numpy()
@@ -170,7 +168,6 @@ def run_sanity_gate(
             "mean_base_peak_ratio": round(float(np.mean(bpr_l)), 4),
         }
 
-    # 3. Compare against real `library_open_v2` `timsTOF` spectra in 20/40/60 eV bins
     real_by_ch: dict[str, dict[str, float]] = {}
     lib_dir = check_unsealed(root / "data/library_open_v2")
     sp_pq = lib_dir / "spectra.parquet"
@@ -219,7 +216,6 @@ def run_sanity_gate(
                     "mean_base_peak_ratio": round(float(np.mean(bpr_l)), 4),
                 }
 
-    # Check monotonic precursor survival 20 > 40 > 60 eV for BOTH polarities!
     pos_mono = (
         distill_by_ch["[M+H]+_20eV"]["mean_prec_survival"]
         > distill_by_ch["[M+H]+_40eV"]["mean_prec_survival"]

@@ -175,7 +175,6 @@ def main():
     fit, q = protocol.split(plan, targets, train_hi=22, query_hi=14)
     d, meta = load(q, targets.owners)
     scores, weights, weight_sha = replay(d, meta, targets.rows[fit.idx], fit.formulas)
-    # No receiving graph row is accessed until every rank has been locked and independently replayed.
     col = model.store_columns()
     rows = [
         grade_one(d, i, model.read(col, row), scores, weights) for i, row in enumerate(targets.rows[q.idx])

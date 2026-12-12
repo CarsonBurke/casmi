@@ -37,19 +37,18 @@ def cache(tmp_path, monkeypatch):
 def test_rows_are_read_once_a_structure_and_spectrum_and_summed_over_their_querys_spectra(tmp_path, cache):
     rows = pl.DataFrame({"qid": [0, 0, 0, 1, 2], "ik14": ["a", "b", "c", "d", "e"],
                          "smiles": ["CCO", "Oc1ccccc1", None, "CCO", "CCO"]})
-    queries = pl.DataFrame({"qid": [1, 0, 2], "spectra": [[2, 3], [0, 1], [3]]})  # F reads no spectrum 3
+    queries = pl.DataFrame({"qid": [1, 0, 2], "spectra": [[2, 3], [0, 1], [3]]})
     t, report = fserve.prepare(rows, queries, Spectra(), tmp_path / "work", 1)
-    assert len(cache()) == 2  # each structure featurised once, into the molecule cache omni's serve path reads
+    assert len(cache()) == 2
     assert t["supported"].to_list() == [True, True, False, True, True]
-    assert t["spec_id"].to_list() == [[0, 1], [0, 1], [0, 1], [2], []]  # query 2 has no spectrum F reads
+    assert t["spec_id"].to_list() == [[0, 1], [0, 1], [0, 1], [2], []]
     ethanol, phenol = t["graph"][0], t["graph"][1]
     with np.load(tmp_path / "work/instances.npz") as d:
         got = sorted(zip(d["row"].tolist(), d["spec"].tolist(), strict=True))
-        assert got == list(zip(d["row"].tolist(), d["spec"].tolist(), strict=True))  # sorted by (graph, spectrum)
+        assert got == list(zip(d["row"].tolist(), d["spec"].tolist(), strict=True))
         assert got == sorted([(ethanol, 0), (ethanol, 1), (ethanol, 2), (phenol, 0), (phenol, 1)])
         ll = np.array([-1.0, -2.0, -4.0, -8.0, np.nan]) if ethanol < phenol else np.array([-8.0, np.nan, -1.0, -2.0, -4.0])
         f0 = fread.row_scores(t, d["row"], d["spec"], ll).to_list()
-    # phenol's second spectrum unread: its row is unscored, as are c (no SMILES) and e (no spectrum F reads)
     assert f0 == [-3.0, None, None, -4.0, None]
     assert report["instances"] == 5 and report["rows_without_smiles"] == 1 and report["spectra"] == 3
     assert report["spectra_unknown_adduct"] == 2

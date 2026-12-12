@@ -96,8 +96,6 @@ def geometry(stage, fresh, right, files):
         enc = deployment.Encoder(stream)
         enc.dictionary[: len(labels)] = labels
         enc.size = len(labels)
-        # Existing codes keep their exact old ranks. The incremental
-        # dictionary only needs its own private hash table.
         for key in ("receiver", "history", "prospective", "routes"):
             n, m, p, d = deployment.borrowed(key, enc, stage, fresh, seen, index, bonds, pairs, files)
             reuse[key] = [n, m, p]
@@ -139,8 +137,6 @@ def publish(scope):
     with TemporaryDirectory(dir=ROOT.parent) as tmp:
         stage = Path(tmp) / "release"
         stage.mkdir()
-        # Check the immutable boundary projection for both origins before
-        # allocating storage for the larger measured assignments.
         raw = source.routes()[0]
         extra = coordinates.supplement()
         geo = geometry(stage, raw, extra, files)

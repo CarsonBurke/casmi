@@ -85,7 +85,7 @@ def test_candidate_major_sum_preserves_repeated_scans_and_order(monkeypatch, ste
 
     def predict(mc, sid):
         calls.extend(zip(mc, sid, strict=True))
-        return np.append(values[sid], np.float32(np.nan))  # ignored dummy slot
+        return np.append(values[sid], np.float32(np.nan))
 
     _mock_scorer(monkeypatch, predict)
     scores, stats = pass1.score_pass1_forward_v10(

@@ -72,7 +72,6 @@ def test_warm_start_parity_and_grads() -> None:
     bi = Stage1BiEncoder(bi_cfg).eval()
     bi.load_from_treecross_state(tc.state_dict())
 
-    # Encode 4 tiny real molecules into synthetic FingerprintStore + GraphStore
     smiles = ["CCO", "CC(=O)O", "c1ccccc1", "CC(C)O"]
     recs = [encode(s) for s in smiles]
     g_data = np.concatenate(recs)
@@ -89,7 +88,6 @@ def test_warm_start_parity_and_grads() -> None:
     )
     assert fitted.all()
 
-    # Verify exact numerical parity of z_mol between TreeCrossFormer.mol and Stage1BiEncoder
     t_packed = {k: torch.from_numpy(v) for k, v in packed.items()}
     z_bi = bi.encode_mol(
         t_packed["g_feat"],
@@ -103,7 +101,6 @@ def test_warm_start_parity_and_grads() -> None:
         t_packed["fp_row"],
         n_mols=4,
     )
-    # Run TreeCross graph tower directly on same packed batch
     glob_tc = tc.mol.fp(t_packed["fp_idx"], t_packed["fp_val"], t_packed["fp_row"], 4)
     glob_pad = torch.zeros((8, 32))
     glob_pad[:4] = glob_tc
@@ -121,7 +118,6 @@ def test_warm_start_parity_and_grads() -> None:
     z_tc = F.normalize(tc.mol.embed_out(g_tc[:4].float()), dim=-1, eps=1e-6)
     assert torch.allclose(z_bi, z_tc, atol=1e-5), f"max diff={(z_bi - z_tc).abs().max().item()}"
 
-    # Verify full forward + backward produces finite gradients on spec, fp, graph, embed_out, log_tau
     bi.train()
     B, P, S = 2, 16, 2
     mz = torch.linspace(50.0, 200.0, P, dtype=torch.float64)[None, :].expand(B, P).clone()
@@ -131,7 +127,7 @@ def test_warm_start_parity_and_grads() -> None:
     scan_idx = torch.zeros((B, P), dtype=torch.long)
     adduct = torch.ones((B, P), dtype=torch.long)
     polarity = torch.ones((B, P), dtype=torch.long)
-    ce = torch.full((B, P, MAX_CE_VALUES), float("nan"), dtype=torch.float32)  # 0%-CE robustness!
+    ce = torch.full((B, P, MAX_CE_VALUES), float("nan"), dtype=torch.float32)
     s_valid = torch.tensor([[True, False], [True, False]])
     s_add = torch.ones((B, S), dtype=torch.long)
     s_pol = torch.ones((B, S), dtype=torch.long)
@@ -172,15 +168,14 @@ def test_warm_start_parity_and_grads() -> None:
 
 def test_key_collision_masking_and_perm_penalty() -> None:
     torch.manual_seed(1)
-    # Construct z_spec and z_mol where column 2 is an exact duplicate key of query 0's truth (slot 0)
     z_spec = F.normalize(torch.tensor([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]), dim=-1)
     z_mol = F.normalize(
         torch.tensor(
             [
-                [1.0, 0.0, 0.0, 0.0],  # truth 0 (hash 10)
-                [0.0, 1.0, 0.0, 0.0],  # truth 1 (hash 20)
-                [1.0, 0.0, 0.0, 0.0],  # duplicate of truth 0 (hash 10!)
-                [0.0, 0.0, 1.0, 0.0],  # true negative (hash 30)
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
             ]
         ),
         dim=-1,
@@ -192,14 +187,12 @@ def test_key_collision_masking_and_perm_penalty() -> None:
     truth_hash = torch.tensor([10, 20], dtype=torch.long)
     tau = torch.tensor(10.0)
 
-    # Because duplicate key (slot 2, hash 10) is masked for query 0, query 0 achieves ~0 loss (not log(2)!)
     loss, m = compute_bienc_loss(
         z_spec, z_mol, cand_slot, cand_valid, cand_hash, mol_hash, truth_hash, tau, w_perm=0.0
     )
     assert m["l_local"] < 0.01 and m["l_global"] < 0.01, m
     assert m["top1_loc"] == 1.0 and m["top1_glob"] == 1.0
 
-    # Verify perm anti-prior penalty is > 0 when truths share a constant bias direction aligned with all spectra
     z_spec_b = F.normalize(torch.tensor([[1.0, 0.3, 0.0, 0.0], [1.0, -0.3, 0.0, 0.0]]), dim=-1)
     z_mol_b = F.normalize(
         torch.tensor(

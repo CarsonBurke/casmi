@@ -176,7 +176,7 @@ def test_pending_cannot_park(repo):
 
 def test_a_merge_does_not_reanswer_for_an_edit_its_branch_excused(repo):
     root, path = repo
-    git(root, "config", "log.diffMerges", "first-parent")  # the check must not depend on the user's config
+    git(root, "config", "log.diffMerges", "first-parent")
     git(root, "checkout", "-qb", "side")
     path.write_text(path.read_text().replace("Structure is the only path", "Structure is the sole path"))
     git(root, "commit", "-qam", "typo", "-m", "Idea-edit: lattice: wording")

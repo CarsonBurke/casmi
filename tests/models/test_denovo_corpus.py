@@ -49,7 +49,6 @@ def test_b2_tautomer_and_additional_holdouts_are_excluded(tmp_path):
 
 
 def test_metric_equivalence_screen_does_not_require_same_hydrogen_count():
-    # InChIKey14 ignores protonation, and an explicit ik14 set need not be supplied.
     table = rows(["CC(=O)[O-]", "CCN"])
     result = corpus.exclude_equivalents(table, set(), {metric_key("CC(=O)O")}, {"C2H4O2"})
     assert result["excluded"].to_list() == [True, False]
@@ -80,7 +79,6 @@ def test_repair_preserves_alignment_and_is_idempotent(tmp_path, monkeypatch):
     (out / "vocab.json").write_text('{"tokens":["C"]}')
     ckpt = tmp_path / "best.pt"
     ckpt.write_bytes(b"expected checkpoint")
-    # Tests hash fixture sources, not the real 75.9M-row database.
     monkeypatch.setattr(corpus, "MINED", tmp_path / "missing")
     monkeypatch.setattr(corpus, "DB", tmp_path / "missing.parquet")
     monkeypatch.setattr(corpus, "ROOT", tmp_path)

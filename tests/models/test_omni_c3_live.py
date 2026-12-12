@@ -6,7 +6,6 @@ from casmi.omni.c3_live import checked_nominees, checked_scores, physical_querie
 
 @pytest.fixture
 def rows():
-    # The query order differs from the source, and qid 7 spans two formula hypotheses.
     return pl.DataFrame({
         "qid": [7, 7, 2], "key": ["A" * 14, "B" * 14, "A" * 14],
         "rank": [1, 2, 1], "smiles": ["CC", "CCC", "CC"], "formula": ["C2H6", "C3H8", "C2H6"],

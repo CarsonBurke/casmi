@@ -59,7 +59,6 @@ def metadata(d, grade, sp):
     )
     np.testing.assert_array_equal(np.logical_and.reduce(list(criteria.values())), d["supported"])
     kept, allocation = accounting(scan_owner, criteria, len(panel))
-    # Owners may have multiple acquisitions. Preserve a joint source as one cell.
     md_lib = pl.read_parquet(
         grid.checked(audit.DATA / audit.domains.S, audit.domains.INPUTS[audit.domains.S]), columns=["lib"]
     )[md["row"]]

@@ -50,8 +50,6 @@ def _upload(source, slots):
     stage = torch.empty((2, TILE, rel_bank.WIDTH), dtype=torch.uint8, pin_memory=True)
     ready = [torch.cuda.Event(), torch.cuda.Event()]
     total, read = 0, 0.0
-    # Retain the first and last selected representative of every physical tile
-    # to verify the asynchronous gather against independently copied host bytes.
     sample, observed = [], []
     cuts = _cuts(slots, len(source), TILE)
     with rel_bank_io.open_readers(source) as readers:
@@ -144,8 +142,6 @@ def run(i, role_path, expected, output):
     )
     private = _private(proposal, bits, index, proof["files"]["maps"])
     table = rel_oof_train.Training(inputs, private)
-    # The shared trainer notes its default support ID on construction. Bind
-    # the actual local proposal before passing the table to the optimizer.
     table.stats.update(rotation=BANK, route=i, support=proof, **cache_stats)
     require(table.stats["without_sharing"] == proof["drawn"], "changed interaction count")
     report = dict(binding=inputs.binding, schedule=table.stats, setup_s=perf_counter() - start)

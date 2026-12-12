@@ -74,7 +74,6 @@ def targets(rows, prior):
 def inputs():
     meta, d = tapes.projection(tapes.PROJECTION)
     receipt = slate_prior.receipt(tapes.PRIOR)
-    # The prior also contains decision scores. Project only the six necessary fields.
     fields = ["start", "owner", "generated", "formula_id", "channel", "ll_E"]
     with np.load(checked(slate_prior.ROOT / "prior.npz", receipt["predictions"]), allow_pickle=False) as z:
         p = {k: z[k] for k in fields}

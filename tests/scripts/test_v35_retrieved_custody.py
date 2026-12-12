@@ -9,7 +9,6 @@ MASKED, ALIAS, MEMBER, DECOY = (x * 14 for x in "ABCD")
 
 @pytest.fixture
 def questions():
-    # Owner 4 has no issued proposals. Its aliases still belong to the mask.
     return pl.DataFrame(
         {
             "owner_id": [1, 2, 3, 4],
@@ -20,7 +19,6 @@ def questions():
 
 
 def rows(*extra):
-    # A generated exact hit, a catalogue member hit, and an ordinary miss.
     return pl.DataFrame(
         [
             (1, MASKED, MASKED, MASKED, 1),
@@ -39,8 +37,6 @@ def test_miss_or_generated_answer_is_not_a_catalogue_exposure(questions):
 
 @pytest.mark.parametrize("column", ["ik14", "metric_key", "issued_key"])
 def test_catalogue_alias_in_another_owners_discarded_hypothesis(questions, column):
-    # Every historical field except one is stale. The archived truth flag and
-    # alternate-hypothesis filter must never suppress the exposure check.
     raw = rows((2, DECOY, DECOY, DECOY, 0)).with_row_index("ordinal")
     last = pl.col("ordinal") == 3
     raw = raw.with_columns(
@@ -53,8 +49,6 @@ def test_catalogue_alias_in_another_owners_discarded_hypothesis(questions, colum
 
 
 def test_pre_dedup_canonical_collision_quarantines_the_query(questions):
-    # A generated hit was also present as an unmarked catalogue seed. Removing
-    # only the seed or labelling the result a miss would retain the exposure.
     raw = rows((1, DECOY, DECOY, MASKED, 0), (1, DECOY, DECOY, MASKED, 0))
     assert quarantine(questions, raw) == {1}
 

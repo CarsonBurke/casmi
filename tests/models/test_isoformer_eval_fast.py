@@ -72,7 +72,6 @@ def _build_tiny_eval_fixture(tmp_path: Path, packed):  # noqa: F811
         "row_context_format": ROW_CONTEXT_FORMAT,
     }, ckpt)
 
-    # Two distinct bags with 2 candidates each, matching packed rows 0 and 1 and spectra 0 and 1.
     bags_dir = tmp_path / "bags"
     bags_dir.mkdir()
     pl.DataFrame({
@@ -155,14 +154,12 @@ def test_score_bags_also_norag_max_units_and_suite_parity(tmp_path, monkeypatch,
 
     monkeypatch.setattr(library_data, "project_library", fake_project)
 
-    # 1. Standalone RAG + standalone no-RAG (max_units=1)
     out_rag_1 = tmp_path / "rag_u1.parquet"
     out_nr_1 = tmp_path / "nr_u1.parquet"
     score_bags(ckpt, bags_dir, {"default": table_dir}, out_rag_1, cands=4, ctx_k=2, max_units=1, hits=4,
                library_map={"default": lib_dir})
     score_bags(ckpt, bags_dir, {"default": table_dir}, out_nr_1, cands=4, ctx_k=2, max_units=1, hits=4)
 
-    # 2. Shared-backbone --also-norag-out with max_units=2: must call extract_backbone ONCE per batch & match standalone
     bb_calls = 0
     real_extract = iso_eval.extract_backbone
 
@@ -180,7 +177,6 @@ def test_score_bags_also_norag_max_units_and_suite_parity(tmp_path, monkeypatch,
 
     df_r1, df_r2 = pl.read_parquet(out_rag_1), pl.read_parquet(out_rag_2)
     df_n1, df_n2 = pl.read_parquet(out_nr_1), pl.read_parquet(out_nr_2)
-    # Confirm RAG actually changed scores vs no-RAG so the parity check is non-vacuous.
     assert not np.allclose(df_r1["score"].to_numpy(), df_n1["score"].to_numpy())
     for col in ("score", "ll_weighted", "r_iso", "w_ll", "z_absent", "p_absent"):
         np.testing.assert_allclose(df_r2[col].to_numpy(), df_r1[col].to_numpy(), rtol=0, atol=1e-5)
@@ -192,7 +188,6 @@ def test_score_bags_also_norag_max_units_and_suite_parity(tmp_path, monkeypatch,
     assert rec_n2["inputs"].keys() == rec_n1["inputs"].keys()
     assert rec_n2["config"]["library_ablated"] is True
 
-    # 3. score_suite loads bundle once across bags (+norag) and table jobs and matches standalone score_table
     out_tab_ref = tmp_path / "tab_ref.parquet"
     score_table(ckpt, table_dir, out_tab_ref, mode="full", max_units=1, hits=4)
 

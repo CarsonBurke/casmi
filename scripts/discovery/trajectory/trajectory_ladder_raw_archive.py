@@ -166,8 +166,6 @@ class Writer:
                 self.sink.write(name, np.zeros(1, np.int32))
         s = self.sink
         n = s.shape
-        # Entries include signed shifts into the mass stream. Only the
-        # sum of this shift and the local alias is an array address.
         arrays["entry"][:, 1] += n["cut_off"] - 1
         arrays["entry"][:, 4] += n["moments"]
         arrays["cut_off"] += n["code"]

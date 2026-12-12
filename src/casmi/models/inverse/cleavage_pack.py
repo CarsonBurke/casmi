@@ -18,21 +18,19 @@ from torch import Tensor
 
 
 class Batch(NamedTuple):
-    cut: Tensor  # [C,24]
-    whole: Tensor  # [C,24]
-    roots: Tensor  # [C,2,4]
-    candidate: Tensor  # [C] local candidate, query * K + column
+    cut: Tensor
+    whole: Tensor
+    roots: Tensor
+    candidate: Tensor
     cut_live: Tensor
-    hit: Tensor  # [E,8]
-    edge: Tensor  # [E] local cut, indexing the outputs above
+    hit: Tensor
+    edge: Tensor
     hit_live: Tensor
-    overflow: Tensor  # [] reject the whole batch if true
+    overflow: Tensor
 
 
 @triton.jit
 def _roots(OFF, CUT, SITES, ROOTS, ERROR):
-    # Each distinct cut is projected exactly once. The signed graph axis
-    # includes contractions for large molecules, so use u/v slots 0:2.
     draw = tl.program_id(0)
     start = tl.load(OFF + draw)
     end = tl.load(OFF + draw + 1)
@@ -65,7 +63,6 @@ def _prefix(IDS, C_OFF, H_OFF, PLAN, SIZES, ERROR, N, C, E, B, K: tl.constexpr, 
     tl.store(ERROR, bad.to(tl.int32))
     tl.store(SIZES, tl.where(bad, 0, cuts))
     tl.store(SIZES + 1, tl.where(bad, 0, hits))
-    # Add a constant shift to every source CSR position in the same query.
     tl.store(PLAN + 3 * q, first, q < B)
     tl.store(PLAN + 3 * q + 1, tl.cumsum(nc, 0) - c1, q < B)
     tl.store(PLAN + 3 * q + 2, tl.cumsum(nh, 0) - h1, q < B)
@@ -92,8 +89,6 @@ def _pack(
     ERROR,
     K: tl.constexpr,
 ):
-    # One warp handles a candidate. Copy physical rows as three 64-bit
-    # words, paired roots and hit records as a single word each.
     row = tl.program_id(0)
     if tl.load(SIZES) != 0:
         owner = PLAN + row // K * 3
@@ -136,7 +131,6 @@ def _padding(SIZES, CUT, MOL, UV, CANDIDATE, LIVE_C, HIT, EDGE, LIVE_H, C, E, BL
     nc, nh = tl.load(SIZES), tl.load(SIZES + 1)
     tl.store(LIVE_C + row, row < nc, row < C)
     tl.store(LIVE_H + row, row < nh, row < E)
-    # Shift the write stream to start at the first padded element.
     c = row + nc
     h = row + nh
     for j in tl.static_range(3):
@@ -170,8 +164,6 @@ def _layout(bridge, sites):
     lengths = np.diff(raw)
     if lengths.min() < 0 or lengths.max() > 127 or (hit[1:] < hit[:-1]).any():
         raise ValueError("invalid bridge span")
-    # Signed offsets into cuts belong to unique drawings. Only the active
-    # menu length prefix is needed to recover the destination offsets.
     expanded = np.empty(index.size + 1, np.int32)
     expanded[0] = 0
     expanded[1:] = lengths[index.ravel()]
@@ -245,7 +237,6 @@ class Store:
             raise ValueError("expected CPU fixtures or CUDA device")
 
         def upload(array):
-            # Immutable mapped arrays are never written. A copy lives in device storage.
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
                 return torch.from_numpy(np.asarray(array)).to(self.device)

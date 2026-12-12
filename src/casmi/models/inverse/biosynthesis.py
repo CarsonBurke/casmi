@@ -59,7 +59,6 @@ def component(graph, start, cut, seen, queue):
 
 @njit(cache=True)
 def reattach(graph, i, k, j, out):
-    # Single bridge i -> b. Anchor i loses a bond and gains a hydrogen.
     b = graph[i, k] - 1
     out[:] = graph
     out[i, 1:3] = graph[j, 1:3]

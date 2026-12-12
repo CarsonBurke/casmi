@@ -45,7 +45,6 @@ def compare(scores, positive, negative, groups, cell, bootstrap):
     estimate = wins.mean(0)
     diff = wins[:, names.index("full")] - wins[:, names.index("forward")]
     ag, bg = groups[i], groups[j]
-    # A single family draw changes all pair counts containing any owner in that family.
     lohi = []
     for offset in range(0, len(bootstrap), 128):
         block = bootstrap[offset : offset + 128]

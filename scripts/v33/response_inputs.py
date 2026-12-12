@@ -29,7 +29,7 @@ from scripts.v33.blind_split import _sha
 ROOT = Path("data/tmp/v34_response_20261211")
 ROWS = 1_475_125
 SCANS = 33_700
-ISSUER = "eecc557063f1d33a6cba435f23120381a31d434b310984de8f52269190c43977"
+ISSUER = "5d844d93306130c1080342b44fd9b4682aa852d859a85f20b04ddba9c1130e4c"
 
 
 def validate(data, n=ROWS, scans=SCANS):

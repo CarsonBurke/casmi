@@ -21,8 +21,6 @@ def sample():
             torch.randn(n, requires_grad=True),
         )
 
-    # Two bags with two drawings each and three physical observations.
-    # Multiple explanations of one peak, and two assignments sharing both cuts.
     primary = events([0, 0, 1, 3, 4, 6, 7, 9, 10], 32)
     secondary = events([0, 1, 1, 2, 3, 5, 6, 8, 9, 11], 16)
     side = torch.tensor([0, 1, 0, 4, 5, 8, 9, 12, 15], dtype=torch.int32)
@@ -41,7 +39,6 @@ def dense(reader, batch, width, n, p, s, side, link, _, context):
     z = torch.cat((p.logit, s.logit))
     mass = scale * (5 * (z / 5).tanh()).exp()
     prior = indicators.T @ mass
-    # Sum competition explicitly among all K1 and K2 routes at the same observation.
     posterior = mass / (1 + (indicators @ indicators.T) @ mass)
     pos = torch.stack([context[k // (n * width) * n + k % n] for k in keys])
     direction = torch.cat(

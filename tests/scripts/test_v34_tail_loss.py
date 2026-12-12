@@ -10,7 +10,6 @@ from scripts.v34.tail_loss import expected_rr25, tail_loss
 
 
 def _enumerate(scores, target):
-    # Sequential sampling without replacement, including all suffix orders.
     orders = list(itertools.permutations(range(len(scores))))
     ordered = scores[torch.tensor(orders)]
     remaining = ordered.flip(1).logcumsumexp(1).flip(1)
@@ -32,7 +31,6 @@ def test_permutations_and_gradients(row):
 
 
 def test_tie_straddling_cutoff_and_swap_gradient():
-    # 24 certain winners, then truth races one rival for the last paid rank.
     scores = torch.tensor([[1000.0] * 24 + [0.0, 0.0, -1000.0]], requires_grad=True)
     rr = expected_rr25(scores, torch.tensor([25]))
     torch.testing.assert_close(rr, torch.tensor([0.5 / 25]))

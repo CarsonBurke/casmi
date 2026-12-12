@@ -156,8 +156,6 @@ def panel_pairs(data: Path, panel: str, incumbent: str, inputs: Inputs) -> tuple
         raise ValueError(f"{panel}: score and signed graph identities disagree")
     remapped = rows.filter(pl.col("_row") != pl.col("row")).height
     if panel == "w1":
-        # The frontier keeps each input shard's source row. The physical
-        # unified reader deliberately projects those onto one graph store.
         pack = data / COUNT[panel]
         build = read(pack / "build.json")
         table = inputs.bind(pack / "table.parquet", build["outputs"]["table.parquet"])

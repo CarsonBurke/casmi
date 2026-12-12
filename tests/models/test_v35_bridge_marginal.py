@@ -17,9 +17,8 @@ ATOM = ([8], [])
 
 
 def _offers():
-    # Blind menus assembled directly from unmarked fragments.
-    a = bridge([6] * 4, [(0, 1, 1), (1, 2, 1)])  # 1+3 carbons
-    b = bridge([6] * 4, [(0, 1, 1), (2, 3, 1)])  # 2+2 carbons
+    a = bridge([6] * 4, [(0, 1, 1), (1, 2, 1)])
+    b = bridge([6] * 4, [(0, 1, 1), (2, 3, 1)])
     other = bridge([7, 8], [])
     return a, b, other
 
@@ -71,7 +70,6 @@ def test_permutation_and_cut_multiplicity(drawing):
 def test_closed_product_simplex_counts_each_emission_once():
     a, b, _ = _offers()
     menu = bind(pack([CHAIN, STAR]), [[a, b], [a, b]])
-    # Only 10 actions require scoring. All four 2+2 actions return the chain.
     assert len(menu.batch.group) == 3 + 4 + 3
     event = menu_loss(menu, torch.zeros(4), torch.zeros(10), torch.zeros(2))
     expected = torch.tensor([1 / 2, 1 / 6])
@@ -80,8 +78,6 @@ def test_closed_product_simplex_counts_each_emission_once():
     torch.testing.assert_close(event.event_nll, -expected.log())
     assert event.supported.all()
     assert (event.exact_logp.exp().sum() + event.outside_logp[0].exp()).item() == pytest.approx(1)
-    # One offered question is missing for the straight chain. Reverse indexing
-    # must never silently add the missing pair back.
     reduced = bind(pack([CHAIN]), [[a]])
     partial = menu_loss(reduced, torch.zeros(1), torch.zeros(3), torch.zeros(1))
     assert partial.exact_logp.exp().item() == pytest.approx(0.25)
@@ -90,7 +86,6 @@ def test_closed_product_simplex_counts_each_emission_once():
 @pytest.mark.parametrize("balanced", [True, False])
 def test_ragged_event_and_gradients_against_independent_probability_tree(balanced):
     a, b, other = _offers()
-    # Identify the central site by degree without using any class markers.
     degrees = [sum(i in (u, v) for u, v, _ in a.bonds) for i in range(4)]
     central = next(k for k, pair in enumerate(a.pairs) if degrees.index(2) in pair)
     ends = [i for i in range(3) if i != central]
@@ -122,9 +117,9 @@ def test_ragged_event_and_gradients_against_independent_probability_tree(balance
     reference = torch.autograd.grad(expected.sum(), inputs)
     for actual, literal in zip(grads, reference, strict=True):
         torch.testing.assert_close(actual, literal, atol=1e-13, rtol=1e-12)
-    assert grads[0][1] > 0  # wrong pair competes in the denominator
-    assert grads[2][2] < 0  # a missing answer rewards escape
-    assert grads[2][3] == 0  # no other legal outcome in an empty menu
+    assert grads[0][1] > 0
+    assert grads[2][2] < 0
+    assert grads[2][3] == 0
 
 
 def test_open_writer_preserves_external_denominator_and_credit_shares():
@@ -142,7 +137,6 @@ def test_open_writer_preserves_external_denominator_and_credit_shares():
         for owner, cut in zip(batch.owner, batch.cuts, strict=True)
     ]
     torch.testing.assert_close(posterior, pair.new_tensor(expected))
-    # One generator may assign no mass to the 1+3 emission at all.
     mask = torch.tensor([c.question == a for c in batch.cuts])
     unsupported = open_logp(batch, pair.masked_fill(mask, -torch.inf), joins)
     assert unsupported[0].item() == pytest.approx(log(0.1))
@@ -231,8 +225,6 @@ def test_every_missed_cut_score_has_zero_gradient_and_no_false_hits():
     e = menu_loss(menu, _scores([0.2]), x, _scores([0.1, 0.2, 0.3]))
     assert torch.isneginf(e.exact_logp).all()
     assert torch.autograd.grad(e.event_nll.sum(), x)[0].numel() == 0
-    # Even if an external writer can emit no pair for this batch, the loss
-    # path must stay connected with zero derivative on unsupported scores.
     s = _scores([-torch.inf] * len(batch.cuts))
     a = _scores([0.0] * len(batch.group))
     lp = open_logp(batch, s, a)
@@ -243,14 +235,11 @@ def test_every_missed_cut_score_has_zero_gradient_and_no_false_hits():
 
 @pytest.mark.parametrize("balanced", [False, True])
 def test_pentane_drawings_conserve_mass_and_end_to_end_gradients(balanced):
-    # CH4 + straight butane, CH4 + branched butane, or ethane + propane.
-    # All valid joins are one of exactly three five-carbon trees.
     z = [6] * 5
     offers = [bridge(z, CHAIN[1]), bridge(z, STAR[1]), bridge(z, [(0, 1, 1), (2, 3, 1), (3, 4, 1)])]
     products = [(z, CHAIN[1] + [(3, 4, 1)]), (z, CHAIN[1] + [(1, 4, 1)]), (z, STAR[1] + [(0, 4, 1)])]
     batch = pack(products)
     assert torch.bincount(batch.owner).tolist() == [2, 3, 1]
-    # The fourth emission is incompatible with all three answers.
     writer = _scores([-0.8, 0.7, 0.2, 0.1])
     endpoint = _scores([k / 6 for k in range(sum(len(q.pairs) for q in offers))])
     offsets = torch.split(endpoint, [len(q.pairs) for q in offers])
@@ -262,11 +251,8 @@ def test_pentane_drawings_conserve_mass_and_end_to_end_gradients(balanced):
     torch.testing.assert_close(total, writer.softmax(0)[:3].sum())
     (d_endpoint,) = torch.autograd.grad(total, endpoint, retain_graph=True)
     torch.testing.assert_close(d_endpoint, torch.zeros_like(d_endpoint), atol=1e-13, rtol=0)
-    # No registered pair in this small menu admits the straight product.
     closed = bind(pack([products[0]]), [[offers[1]]])
     assert not closed.supported.item()
-    # Every compatible route receives posterior credit in the open model,
-    # even though the first route's prior probability is lower.
     (d_writer,) = torch.autograd.grad(lp[0], writer)
     posterior = d_writer + writer.softmax(0)
     assert (posterior[[0, 2]] > 0).all()

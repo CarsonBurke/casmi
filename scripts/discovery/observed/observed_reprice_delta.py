@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from casmi.lab.layout import source_path
 
 ROOT = Path(__file__).resolve().parents[3]
-NATIVE = "cd9aa497a114f045c27d10f15ac699d47b04e2e2f80ec9cbd26bbd1c8f5860e4"
+NATIVE = "0e8cbd6eded1eef7ab115a8a745d903e7171da138df7b489f04d822ab2fc1ffc"
 INNOVATION = "3f1af38f7d224ec06b41c0e3d76c9b7df75a1cf95e5345a089f2afb81799955f"
 SERVICE = "scripts/discovery/observed_product_runtime.py"
 

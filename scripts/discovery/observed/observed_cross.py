@@ -47,7 +47,6 @@ def validate(groups, result, nominal, integrated):
     i, j = np.nonzero(live)
     if not len(i):
         return
-    # Independent group indexing, no assumptions on order or integer range.
     key = (i.astype(np.uint64) << 32) | groups[i, j].astype(np.uint64)
     require(groups[i, j].max() <= np.iinfo(np.uint32).max, "group identifier too large")
     unique, inv = np.unique(key, return_inverse=True)

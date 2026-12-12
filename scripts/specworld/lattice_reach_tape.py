@@ -25,8 +25,6 @@ from scripts.specworld.lattice_batches import (
 )
 
 FORMAT = "casmi-lattice-reach-v1"
-# The writer is identical in the initial revision. The reader now supplies
-# the exact uncompressed size required by the already-recorded Zstd codec.
 COMPATIBLE_WRITERS = {
     "273b989f488234935cba063cd7a347e20547c0140ee0e2daa6a69968c38e392a",
     "d650370cde3cb94cffb6a7a29af12411df903de80facd23e2cb1f80fce72ca6d",
@@ -79,8 +77,6 @@ class CutCache:
             p = parent[live]
             if len(p):
                 elements = vals["prefix_element"][p]
-                # The prefix stores zeros beyond its current element. Later
-                # elements are fixed at the carrier lower bound on this path.
                 depth = ELEMENT_DEPTH[elements]
                 earlier = ELEMENT_DEPTH[None] < depth[:, None]
                 counts[live] = np.where(earlier, vals["prefix_counts"][p], counts[live])

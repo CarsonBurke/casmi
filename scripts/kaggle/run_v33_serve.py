@@ -83,7 +83,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--writer-offers", type=Path, help="Pinned raw V5 proposals for masked development only")
     p.add_argument("--fresh-observations", action="store_true", help="Seal a signed training export for fresh-v1")
 
-    # Core v33 joint checkpoint (or Forward-v10 init for dry/verification runs)
     p.add_argument("--joint-ckpt", type=Path, default=None, help="Path to JointForwardPairformerV33 checkpoint (.pt)")
     p.add_argument(
         "--init-from-forward-ckpt",
@@ -94,7 +93,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-ema", action="store_true", help="Load raw model_state_dict instead of ema_model_state_dict")
     p.add_argument("--spec2fp-ckpt", type=Path, default=None, help="Path to Spec2FP-v4 checkpoint")
 
-    # Retrieval, template & reference stores
     p.add_argument("--isomers-index-dir", type=Path, default=None)
     p.add_argument("--isomers-morgan2-dir", type=Path, default=None)
     p.add_argument("--a1-priors", type=Path, default=None)
@@ -114,7 +112,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--analog-store", type=Path, default=None, help="Optional fallback DualSourceAnalogStore .npz")
     p.add_argument("--mol-store", type=Path, default=None, help="Optional persistent MolStore dir (default: temp dir)")
 
-    # C3 generators
     p.add_argument("--brics-index", type=Path, default=None)
     p.add_argument("--isorefine-ckpt", type=Path, default=None)
     p.add_argument("--isorefine-trunk-ckpt", type=Path, default=None)
@@ -126,7 +123,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--disable-alt-hyps", action="store_true")
     p.add_argument("--precursor-physics", choices=("observed-ion-v1",))
 
-    # Matched sigma_ppm & Stage-1/2 budgets
     p.add_argument("--ppm-tol", type=float, default=20.0)
     p.add_argument("--ppm-sigma-floor", type=float, default=2.0)
     p.add_argument("--pin-ppm-cal", action="store_true")
@@ -148,7 +144,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--isorefine-sampling", choices=ISOREFINE_POLICIES, help="Instrument a masked sampling comparison"
     )
 
-    # Runtime & fail-safe controls
     p.add_argument("--max-queries", type=int, default=None)
     p.add_argument(
         "--scan-selection", choices=("coverage-v1",),
@@ -486,7 +481,6 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
 
     observation_binding = observation_runtime(args, ckpt_meta, capture)
     if excluded is not None:
-        # Stage-6 training exports also wrap a trained OOF Forward at joint step zero.
         if not ckpt_meta.get("used_ema") or (args.slate_digests and (ckpt_meta.get("step") or 0) <= 0):
             raise ValueError("Catalogue replay requires EMA and raw scoring requires a trained joint model")
         if args.training_export_cache is not None and ckpt_meta.get("step") != 0:

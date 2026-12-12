@@ -57,7 +57,6 @@ def test_measured_share_respects_isotope_endpoints_and_intensity_in_shared_bins(
     mixed = np.flatnonzero(token == 500)[0] + t
     isotope = np.flatnonzero(token == BASE[5] + 10)[0] + t
     assert val[1, isotope] == 0 < val[2, isotope]
-    # Equal total intensity. The two occurrences at m/z=10 have sqrt weights 2 and 1.
     ratio = val[:, mixed] / val[:, shared]
     np.testing.assert_allclose(ratio, [ratio[0], ratio[0] * 2 / 3, ratio[0] / 3, 0], rtol=2e-7)
 

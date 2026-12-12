@@ -51,9 +51,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DIR = ROOT / "data/tmp/prior_shift_20261109"
 RIDGES = (0.0, 1.0, 3.0, 10.0, 30.0, 100.0)
 CLEARED_SHARE = 0.22
-POP_REPS = 10  # replicates that also get the population-level references (slow)
-ORACLE_RIDGE = 1e-4  # keeps the hindsight tilt finite when a level has no truths
-PRUNE = 40.0  # rivals this far below the truth's logit are dropped; `rr` checks no tilt can bring them back
+POP_REPS = 10
+ORACLE_RIDGE = 1e-4
+PRUNE = 40.0
 
 
 def source_queries(q: pl.DataFrame) -> pl.DataFrame:
@@ -91,7 +91,6 @@ class System:
             fit_w = w * source_boot.poisson(1.0, int(qid.max()) + 1)[qid]
         self.calibrations, logits, self.mass, self.null = cross_fit(s, codes, starts, truth, fit_w, fold, patterns,
                                                                     bias=bias)
-        # The tilt's normaliser: the source mass of the held-out posteriors.
         wn = fit_w / fit_w.sum()
         self.cal_x = replace(self.calibrations[0], source_mass=wn @ self.mass, source_null=float(wn @ self.null))
         present = truth >= 0
@@ -193,9 +192,6 @@ def scenarios(meta: pl.DataFrame, lv: np.ndarray, factors: tuple[str, ...]) -> d
     def tilt(x: np.ndarray) -> np.ndarray:
         return w0 * np.where(shown, x, 1.0)
 
-    # e180 queries (the test instrument; synthetic-typical PubChem-only truths, realistic generation coverage)
-    # given a share of the whole population, each weighted equally (they have no member copies). LB forensics
-    # (docs/history/lb-forensics-2026-11-09.md) put e180-like truths at about .3 to .6 of the hidden test.
     e180 = pool == "e180"
 
     def e180_share(f: float, w: np.ndarray = w0) -> np.ndarray:
@@ -203,14 +199,12 @@ def scenarios(meta: pl.DataFrame, lv: np.ndarray, factors: tuple[str, ...]) -> d
 
     out = {
         "none": w0,
-        # Pure label shift on the bins.
         "popular": tilt(np.exp(0.7 * pop)),
         "obscure": tilt(np.exp(-0.7 * pop)),
         "low_routes": tilt(np.where(routes >= 2, 0.25, 1.0)),
         "pubchem_only_x3": tilt(np.where(origin == 1, 3.0, 1.0)),
         "nodb_x0.3": tilt(np.where(origin >= 2, 0.3, 1.0)),
         "synthetic_env_x3": tilt(np.where(env == 0, 3.0, 1.0)),
-        # Shifts the bins describe only in part.
         "nonmember_0.5": clear_share(0.5),
         "nonmember_0": clear_share(0.0),
         "c3_heavy": class_mix({"C1": 0.1, "C2": 0.4, "C3": 0.5}, w0),
@@ -249,7 +243,6 @@ def run(name: str, variant: str, reps: int, n: int, seed: int) -> None:
     src_m = marginals(patterns, sys.cal_x.source_mass, sys.cal_x.source_null)
     for scen, wt in scenarios(meta, truth_levels(sys), patterns.factors).items():
         for r in range(reps):
-            # Outer bootstrap of eval queries (both copies of a query share its draw).
             wb = wt * rng.poisson(1.0, qidx.max() + 1)[qidx]
             wb = wb / wb.sum()
             pop_raw, pop_cal = float(wb @ sys.raw_rr), float(wb @ sys.cal_rr)
@@ -266,7 +259,7 @@ def run(name: str, variant: str, reps: int, n: int, seed: int) -> None:
             raw, cal = float(sys.raw_rr[idx].mean()), float(sys.cal_rr[idx].mean())
             for ridge in RIDGES:
                 sh = fit_shift(sys.mass[idx], sys.null[idx], sys.cal_x, ridge)
-                fallback = falls_back(sh)  # serving then keeps the raw Stage-2 scores
+                fallback = falls_back(sh)
                 est = marginals(patterns, sh.target_mass, sh.target_null)
                 out.append({"system": name, "variant": variant, "scenario": scen, "rep": r, "ridge": ridge,
                             "raw": raw, "cal": cal, "fallback": fallback,

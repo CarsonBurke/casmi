@@ -90,7 +90,6 @@ def _linear_gelu_grad(G, W, Z, OUT, S: tl.constexpr, K: tl.constexpr, D: tl.cons
         w = tl.load(W + k[:, None] * W0 + col[None, :] * W1,
                     (k[:, None] < K) & (col[None, :] < D), 0)
         acc = tl.dot(g, w, acc)
-    # The Linear2 adjoint was BF16 before the original GELU backward.
     g = acc.to(tl.bfloat16).to(tl.float32)
     mask = (row[:, None] < S) & (col[None, :] < D)
     z = tl.load(Z + row[:, None] * D + col[None, :], mask, 0).to(tl.float32)
@@ -145,7 +144,6 @@ def _gather_gelu(H, C, Fm, M, N, DI, FI, MI, NI, Y, Z,
     z += tl.load(Fm + fi * D + col, mask, 0).to(tl.float32)
     z += tl.load(M + mi * D + col, mask, 0).to(tl.float32)
     z += tl.load(N + ni * D + col, mask, 0).to(tl.float32)
-    # Rounding before GELU is part of the original autocast function.
     z = z.to(Y.dtype.element_ty).to(tl.float32)
     y = (0.5 * z) * (1.0 + libdevice.erf(z * 0.7071067811865476))
     tl.store(Y + x, y, mask)
@@ -176,7 +174,7 @@ def _table_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int, dtype: torch.dt
     offsets = torch.searchsorted(keys, torch.arange(rows + 1, device=idx.device, dtype=keys.dtype))
     nnz, features = keys.numel(), grad.shape[1]
     blocks = triton.cdiv(nnz, _BLOCK)
-    out = torch.zeros((rows, features), device=grad.device, dtype=dtype)  # rows without entries
+    out = torch.zeros((rows, features), device=grad.device, dtype=dtype)
     partial = torch.empty((blocks, 2, features), device=grad.device, dtype=torch.float32)
     block_f = min(64, triton.next_power_of_2(features))
     if blocks:
@@ -184,7 +182,6 @@ def _table_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int, dtype: torch.dt
         wrap_triton(_uniform_or_segmented)[grid](
             grad, perm, keys, offsets, out, partial, nnz, rows, features,
             1 if idx.ndim == 1 else idx.shape[1], block_f, _BLOCK)
-        # One program per block, not per table row (`segment_sum`'s finish): most rows lie within a block.
         wrap_triton(_block_finish_kernel)[grid](
             keys, offsets, out, partial, rows, features, features, BLOCK=_BLOCK, BLOCK_F=block_f, BLOCK_B=16)
     return out

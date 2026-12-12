@@ -50,7 +50,6 @@ def test_orthogonality_shared_measurements_and_permutation():
     delta = train.perturbations(start, off, obs)
     np.testing.assert_allclose(delta.mean(1), 0, atol=1e-15)
     np.testing.assert_array_equal(train.CONTRASTS.T @ train.CONTRASTS, 64 * np.eye(48))
-    # .5, .2 and the three tied .1 peaks contribute three signs.
     dot = obs[:5, 3].astype(float) * issuer.shared_weights(start, off, obs)[:5]
     np.testing.assert_allclose(
         delta[2], 0.5 * (train.CONTRASTS[:, :3] @ [dot[3], dot[0], dot[[1, 2, 4]].sum()])

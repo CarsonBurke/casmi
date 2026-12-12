@@ -47,7 +47,6 @@ REPORTS = {
     ),
 }
 FAMILY = Path("docs/experiments/2026-12-11_v34_family-leverage.md")
-# The disclosure can be appended to. Pin the reviewed section, including its numeric table.
 FAMILY_PREFIX = 5297
 FAMILY_SHA = "3efaa2545aa6ca014da41039381a470fbc6f30f5adf04e282203265f726eedde"
 POOL, RAW, CONDITIONAL = "combined_domains/pool", "model_domains/raw", "model_domains/conditional"
@@ -84,7 +83,6 @@ def read(path, sha):
     raw = Path(path).read_bytes()
     require(hashlib.sha256(raw).hexdigest() == sha, f"unverified summary {path}")
     report = json.loads(raw, object_pairs_hook=_unique)
-    # The sealed local multiway summary predates the development-only flag.
     if sha != REPORTS["37246"][1]:
         require(report["allow_promotion"] is False, "expected a development report")
     return report
@@ -143,8 +141,6 @@ def contrast(judge, trial, control):
     diagnostics["masked_39"] = 0.61 * diagnostics["v13_C1C2"] + 0.39 * diagnostics["c3"]
     reverse = [label for label, value in diagnostics.items() if value * exact["delta"] < -1e-14]
     gross = p.get("gross", {}).get(name)
-    # The 37110 schema reported gross movement only versus the actual slot
-    # surface. Never substitute gain vs Direct for gain vs physical raw.
     summary = judge["summary"]["strict/all/" + trial]
     if gross is None and summary["control"] == control:
         gross = summary["vs_control"]
@@ -292,8 +288,6 @@ def new_comparisons(previous, extension):
                     require(arm.split("/")[0] in extension["receipts"], "unbound arm")
             items.append((trial, control))
     require(items, "no new strict comparisons")
-    # The issuer repeats each pair over four eligibility rules and two formula
-    # policies. Missing any placement would selectively reduce multiplicity.
     expected = {
         f"{scope}/{policy}/{trial} - " + (f"{scope}/{policy}/{control}" if "/" in control else control)
         for scope in ("technical", "strict", "skeleton", "unseen_formula")

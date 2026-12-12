@@ -17,13 +17,13 @@ from scripts.discovery import refit_model_data as data
 from scripts.discovery import scan_grade_issue as issuer
 from scripts.discovery.refit_model_data import require
 
-JUDGE = "e13c1eba8603e002e7c4e25b2fd4c01b46f3d30fc7c82c265261b213c36c7ad3"
+JUDGE = "a56f1f616f6edc6da9fe9c6f8335708ad48ada88d086f4e71391b9589cc65422"
 REFERENCE = "d2df5e3798642d4b6be823bfaa7a940ef6b832fddf7d7bb71ad09a372196cd14"
 HARD = "bb4e02e195f4f60d3f7f1f8aeb808685467ddb78f82d61bd8ae1c05065b40ce2"
 ORDER = "e97d8dd20dd4fd9cef40f4d599a4d2d3da78880e0e7a16dd9737e8fd0aa1c1cb"
 CONTROL = "562a17e0bb62d6205f2d82cabbc74d66d275b031cde732ae318f74182cf40b9b"
 EXCHANGE = "d87c5a6be64f853c1f02f944ab504c011380489bc857f158c32e810c885a8f4d"
-EXCHANGE_CODE = "20d3e5a25353bb13efa887a865d8839ad9bb99f1802799a591e968f21b5843d8"
+EXCHANGE_CODE = "07f5eca05a8c29d1e450eb4cd16d1deb7b66738ef405a0cbece4472276b20e3c"
 PAIRS = (("paired", "catalogue"), ("diagonal", "catalogue"), ("paired", "diagonal"))
 ROOT = issuer.ROOT / "grade"
 
@@ -95,7 +95,6 @@ def reciprocal(c, p, use, scores):
 
 
 def audit_exchange(c, scores, eligible, offsets):
-    # Bind the exact earlier support before extracting any pair scores.
     obs, meta = exchange.measurements(c.bank.owners)
     p, census = exchange.roster(c, obs)
     record = lab.prior.entry(exchange.ROOT / "report.json", EXCHANGE)
@@ -143,7 +142,6 @@ def run(pin, fit):
         "changed activation support",
     )
     issuer.stream.release_pages(scores)
-    # No answers or prior outcomes before authentication above.
     c = lab.prior.prepare(lab.judge.CONTROL)
     require(
         data.sha(c.bank.owners) == binding["owners"]

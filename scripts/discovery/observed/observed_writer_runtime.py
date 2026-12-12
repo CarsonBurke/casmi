@@ -30,7 +30,6 @@ def physical(drawn, values, model, scan, pool, *, native_bf16=None):
 
 def assemble(root, pins, test, bank, cert, menu, price, names):
     def fill(extra, rows):
-        # Keep complete rows out of the helper's fallback measurement set.
         extra[~np.isin(np.arange(len(extra)), rows)] = 0
         scalar.catalog.submission.fill_short(root, test, bank, cert, extra)
 

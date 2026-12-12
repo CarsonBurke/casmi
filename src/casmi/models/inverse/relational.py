@@ -24,7 +24,6 @@ RADII = ((1, 1023), (1024, 3072), (4096, 6144), (10240, 6144))
 
 
 def _mix(x: Tensor) -> Tensor:
-    # int32 overflow is the desired ring arithmetic. Zero-fill the shift.
     x = (x ^ ((x >> 16) & 65535)) * 0x45D9F3B
     x = (x ^ ((x >> 16) & 65535)) * 0x45D9F3B
     return x ^ ((x >> 16) & 65535)
@@ -83,7 +82,6 @@ class IonEncoder(nn.Module):
 
     def __init__(self):
         super().__init__()
-        # Resolve coarse scale, mass defects and sub-centidalton differences.
         self.register_buffer("freq", torch.exp2(torch.arange(-8, 8).float()))
         self.chemical = nn.Embedding(4096, 32)
         self.adduct = nn.Embedding(22, 16)
@@ -96,7 +94,6 @@ class IonEncoder(nn.Module):
 
     def describe(self, ions: Tensor) -> Tensor:
         mz, loss, pmz, fraction, power, _, adduct, polarity, nce, nscan = ions[..., :10].unbind(-1)
-        # Reduce modulo a cycle before multiplication by tau to preserve a few mDa at high mass.
         phase = (ions[..., :3, None] * self.freq).remainder(1.0).flatten(-2) * math.tau
         real = torch.stack(
             (
@@ -113,7 +110,6 @@ class IonEncoder(nn.Module):
             ),
             -1,
         )
-        # Integer cells supplement the continuous path and can learn recurring ions.
         cells = self.chemical(
             ions[..., :2].round().long().remainder(2048) + torch.arange(2, device=ions.device) * 2048
         )
@@ -139,7 +135,6 @@ class IonEncoder(nn.Module):
         state = x + self.after(encoded.transpose(1, 2).reshape(b, count, HIDDEN))
         key, value = self.read(state).chunk(2, -1)
         query = self.slot.to(key.dtype).expand(b, -1, -1)
-        # A learned slot can identify a weak peak. No mandatory TIC multiplier.
         slots = F.scaled_dot_product_attention(
             query[:, None], key[:, None], value[:, None], attn_mask=valid[:, None, None, :]
         ).squeeze(1)
@@ -160,7 +155,6 @@ class Reader(nn.Module):
         self.null = nn.Sequential(nn.Linear(68, 64), nn.SiLU(), nn.Linear(64, 1))
         self.log_scale = nn.Parameter(torch.zeros(()))
         if prior:
-            # Static slots can express graph plausibility with the same site decoder.
             self.ions.requires_grad_(False)
             self.ions.slot.requires_grad_(True)
 
@@ -186,8 +180,6 @@ class Reader(nn.Module):
         evidence = rel_pool.pool(table, codes)
         count = available.sum(1, keepdim=True).float()
         weight = available.float() / count.clamp_min(1)
-        # All competition statistics ignore absent candidates. Centering the
-        # energy at the best graph fixes the gauge for the outside class.
         best = prices.masked_fill(~available, -torch.inf).amax(1, keepdim=True)
         best = torch.where(count > 0, best, 0.0)
         gap = (prices - best).masked_fill(~available, 0.0)

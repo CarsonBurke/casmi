@@ -75,7 +75,6 @@ def test_bridge_h_exchange_exact_and_no_mutation():
     from casmi.inverse.completion_trace import related
     from casmi.structure.certify import atom_label, certificate, csr_of
 
-    # n-butane to isobutane. Atom 3 attaches to 1, atom 2 gains H.
     z = np.zeros(4, np.int64)
     labels = atom_label(z + 6, z, np.array([3, 2, 2, 3]), z, z)
     edges = np.array([[0, 1], [1, 2], [2, 3]], np.int64)

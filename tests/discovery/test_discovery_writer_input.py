@@ -95,8 +95,6 @@ def test_no_displacement_rejects_ties_neighbors_and_reassignment():
         np.array([80.0, 90.0, 90.001, 100.0, 105.0, 110.0]),
         np.array([[1.0, 0.3], [0.9, 0.1], [0.0, 0.25], [0.0, 0.5], [0.1, 0.15], [0.0, 0.45]]),
     )
-    # 90.001 conflicts with a native ion, 100 is exactly at the cutoff,
-    # and 105 is preferred to 110 despite lower intensity because it repeats.
     out = supplement(native, pool, np.array([1, 1]), np.array([0.4, 0.5]), 3)
     np.testing.assert_array_equal(out, [[1.0, 0.3], [0.9, 0.8], [0.1, 0.15]])
     np.testing.assert_array_equal(native.sw, [[1.0, 0.0], [0.9, 0.8]])

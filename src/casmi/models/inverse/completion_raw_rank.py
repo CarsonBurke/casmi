@@ -73,7 +73,6 @@ def compete(catalogue, prior, index, novel, splice, mass, duplicate, ptr, source
         raise ValueError("unmatched proposal axis")
     scores = np.full((2, 2, 2, len(novel)), -np.inf)
     p = np.asarray(PRIORS)
-    # Source probabilities before calibrating any individual attempted route.
     volume = np.zeros((2, 2, 2, 3))
     volume[..., 0] = 1 - p
     volume[..., 2] = p

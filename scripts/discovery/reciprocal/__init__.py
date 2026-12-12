@@ -50,7 +50,6 @@ def _axis(index, formulas):
     slot_formula[live] = formulas[group]
     first = np.full(len(formulas), len(index), np.int64)
     np.minimum.at(first, group, live)
-    # Every encoder address was bound to a unique (owner, formula) in 37736.
     _, inv, count = np.unique(formulas, axis=0, return_inverse=True, return_counts=True)
     inv = inv.reshape(-1)
     order = inv.argsort(kind="stable")
@@ -135,7 +134,6 @@ def score(model, arrays, projection, *, batch=48):
     )
     groups, addr = np.unique(np.stack((index[slot[live]], index[peer[live]]), 1), return_inverse=True)
     addr = addr.reshape(-1, 2)
-    # Sort by the larger spelling. Neither serialization nor bundle can change the other axis's padding.
     sizes = length[live].max(1) + 1
     order = sizes.argsort(kind="stable")
     cfg, device = model.config, next(model.parameters()).device
@@ -153,7 +151,6 @@ def score(model, arrays, projection, *, batch=48):
         for i, k in enumerate(uniform.CONDITIONS):
             memory = density._encode(model, f, ev, ctx, k)
             bundles = 1 if k == "prior" else 2
-            # Two copies of the same formula-only memory cannot distinguish the bundle.
             for start in range(0, len(order), batch):
                 pick = order[start : start + batch]
                 width = int(sizes[pick[-1]])

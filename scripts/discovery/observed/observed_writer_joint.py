@@ -160,8 +160,6 @@ def select(price, menu, names, fill, read):
     i, j = np.nonzero(cat)
     ids = menu.sid[i, order[i, j]]
     short = np.flatnonzero(~valid.all(1))
-    # Request a disjoint skeleton suffix from the established fallback. Up to 25
-    # generated names can collide with it when the catalogue has no measured row.
     extra = np.full((n, 50), -1, np.int32) if len(short) else None
     if len(short):
         for r in short:

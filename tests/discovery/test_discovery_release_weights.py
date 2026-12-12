@@ -20,10 +20,8 @@ def test_gate_bounds_include_opposing_coefficients_and_off_center_optimum():
 
 
 def test_simplex_reach_can_require_combination_or_several_obstructing_rivals():
-    # A single component beats both, or a single rival beats the entire simplex.
     assert best_mix(np.array([[2, -1], [1, -1]])) == "single"
     assert best_mix(np.array([[-2, -1], [1, -1]])) == "dominated"
-    # Neither expert wins alone. The same-sign assertions hold with 3 components.
     assert best_mix(np.array([[2, -1, 0], [-1, 2, 0]])) == "mixture"
     assert best_mix(np.array([[1, -2, -1], [-2, 1, -1]])) == "blocked"
     assert best_mix(np.array([[-1, 1], [1, -1]])) == "boundary"
@@ -43,14 +41,10 @@ def test_same_formula_filter_and_ties():
 
 def test_gate_can_fail_even_when_physics_alone_would_win():
     counts = Counter()
-    # Truth at index 1 leads in physics. The S2 + q deficit is larger
-    # than the physics gap for every allowed q multiplier.
     terms = np.array([[2, 1, 2, 0, 0], [0, 0, 0, 2, 0], [0, 0, 0, 0, 0]])
     gate = dict(lo=0.8, hi=2.3)
     geometry(counts, np.array([2, 1, 0]), 1, terms, np.full(3, 2.0), gate)
     assert counts == {"eligible": 1, "gate_dominated": 1, "any_single": 1}
-    # If the rival instead has just a slightly stronger q term, the
-    # current answer still loses but the low end of the gate rescues it.
     terms[0] = [0, 0, 3, 0, 0]
     geometry(counts, np.array([2, 1, 0]), 1, terms, np.full(3, 2.0), gate)
     assert counts["eligible"] == counts["any_single"] == 2

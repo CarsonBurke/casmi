@@ -15,8 +15,6 @@ from scripts.discovery.prospective_frame import require
 
 @njit(cache=True)
 def _tuples(values):
-    # Exact scan identity plus exact positive float32 mass. Preserve
-    # multiplicity for equal masses and exclude padding without tolerance.
     n = len(values)
     keys = np.empty(n, np.int64)
     for i in range(n):

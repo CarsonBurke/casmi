@@ -131,7 +131,6 @@ def evaluate(
             and (rr[name] <= upper[active] + 1.0e-12).all(),
             "catalogue or absent answer moved, or exceeded position oracle",
         )
-        # Compare against generated alternatives alone under inherited D tie bands.
         within[name] = density_grade.credit(menu, truth, route, p.logits).same[active]
         voted[name] = d.origins["nomination"][p.order[menu.start]][active] == 2
     rr["native"] = density_grade.credit(menu, truth, route, native).rr[active]

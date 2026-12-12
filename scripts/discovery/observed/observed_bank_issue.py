@@ -31,11 +31,10 @@ STRIDE = 8 * TILE
 
 
 def sources():
-    # Input releases already bind each producer and catalogue generation.
     require(
         sha(Path(physical.__file__)) == "c4258eb170d25ac2b26818de387e8c98a8cce500dd5c5e88576f5779ff0d61bd"
         and sha(Path(rel_bank.__file__))
-        == "a89fb7412a4f0ee729c2454b9dd10a40cc9205b97f7af252c4fee26ee3f52f32",
+        == "c9c41badba835307e40d5d2d8b4c302006e08becceecfe9a1189fd6ce8e82969",
         "different projection source",
     )
     return dict(
@@ -60,7 +59,6 @@ class Projection:
         self.source = np.full(len(sizes), 2, dtype=np.uint8)
         self.address = np.zeros(len(sizes), np.int64)
         require(self.off[-1] == ROWS and np.all(np.diff(self.starts) >= sizes[:-1]), "physical prefixes")
-        # Read only the physical range columns, without loading either prior's query roster.
         prior = rel_bank.issue._shared()
         proof = json.loads(rel_bank.original._small(rel_bank.ROOT, "receipt.json", rel_bank.RECEIPT_SHA))
         path = rel_bank.ROOT / "layout.npz"
@@ -124,8 +122,6 @@ def encode(x):
 
 def ordered(project, spans, *, profile=False):
     workers = max(1, grant() - 1)
-    # Detached slices remain valid while their strided parent is in flight. A
-    # bounded queue keeps the reader one source block ahead of the encoders.
     queue = deque()
     with ThreadPoolExecutor(workers) as pool:
         for a, b in spans:

@@ -49,14 +49,12 @@ def measurements(ions):
         ),
         -1,
     )
-    # A mass defect and low harmonics expose elemental effects without a learned global ID.
     phase = torch.stack((ions[..., :3] * torch.pi * 2, ions[..., :3] * torch.pi * 4), -1)
     field = torch.cat((real, ions[..., 10:] / 50, phase.sin().flatten(2), phase.cos().flatten(2)), 2)
     return field, same, valid
 
 
 def conditional_power(power, acquisition):
-    # The same yield support as the original acquisition allocation.
     return acquisition.score((3 * (power / 3).tanh()).expm1())
 
 
@@ -83,7 +81,6 @@ class Reader(nn.Module):
         bias = same.to(h.dtype).masked_fill(~valid[:, None], -torch.inf)[:, None]
         for layer in self.layers:
             h = layer(h, bias)
-        # Only the admitted contact chemistry differs between rival hypotheses.
         local = self.site(sites.flatten(-2)) + self.count(count) + self.head(h)[:, None]
         local = F.silu(local)
         return self.outputs(local + self.context(local)).float()

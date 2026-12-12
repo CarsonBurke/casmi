@@ -17,7 +17,6 @@ from scripts.v35.submit_contract import write_submission
 
 @pytest.fixture
 def key_of(tmp_path):
-    # The run-local resolver has no shared catalogue and memoizes distinct spellings.
     return CachedMetricKeys(MetricKeys(tmp_path / "keys"))
 
 
@@ -54,8 +53,6 @@ def _csv(path):
 
 def test_interleaved_ties_charged_cutoff_and_explicit_fallback(tmp_path, key_of):
     chain = ["C" * i for i in range(1, 28)]
-    # Every Direct score ties. Sorting the final scores again would lose the
-    # challenger order and change the key assigned to the final paid position.
     first = CURATED_FALLBACK_SMILES[0]
     slots = _slots(
         key_of,

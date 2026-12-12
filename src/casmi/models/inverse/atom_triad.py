@@ -70,7 +70,6 @@ def _triad(
     tol = tl.maximum(0.02, (mz + loss) * 50e-6)
     tight = tl.maximum(0.003, (mz + loss) * 10e-6)
     valid = (loss > 0.55) & (tl.abs(z) == 1.0)
-    # The product and loss can favor different carrier/transfer hypotheses.
     product = mz + z * EL
     complement = total - loss + carrier
     radius = 9 * HY + tol + 0.001

@@ -24,7 +24,6 @@ def bind_peak_view(directory: Path, view: str) -> None:
         f.seek(0)
         existing = f.read().strip()
         if not existing:
-            # Packs produced before this marker always preferred clean peaks.
             patterns = ("part-*.npz", "part-*.pt", "chunk_*.npz", "chunk_*.pt", "bags_shard_*.pt")
             prior = any(
                 next(root.glob(pattern), None) is not None

@@ -66,7 +66,6 @@ def publish_and_verify(tmp_path, data, menu, meta):
     uid, ranking = grade.unpack(doc, (path / "predictions.npz").read_bytes(), len(data["uid"]), owners)
     for name in grade.CONTROLS:
         np.testing.assert_array_equal(ranking[name], grade.order(data["start"], data["mk"], data[name]))
-    # This is the old support-only criterion. Every negative below meets it.
     grade.support_counts(data["start"], data["mk"], ranking, ranking["assembly"])
     return grade.verify_assembly(doc, uid, data, data["mk"], ranking)
 
@@ -97,7 +96,6 @@ def test_arm_content_bound_even_with_all_names_present(tmp_path, release, change
     elif change == "omit":
         menu["mixture"][:] = ""
     else:
-        # Same first appearances and direct controls. Only the normalized reserved mass changes.
         altered = policy.project(data, tape.with_columns((100 * pl.col("joint")).alias("joint")))
         np.testing.assert_array_equal(altered["assembly"], menu["assembly"])
         assert not np.array_equal(altered["mixture"], menu["mixture"])

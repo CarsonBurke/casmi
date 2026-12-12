@@ -19,7 +19,6 @@ def observed(real, shuffled):
     for (precursor, sign, mz, y), (_, _, same, control) in zip(
         observations(real), observations(shuffled), strict=True
     ):
-        # Repeated or zero intensities do not carry a support decision.
         if not np.array_equal(mz, same):
             raise ValueError("placebo changed positive peak support")
         if not len(mz):
@@ -35,7 +34,6 @@ def observed(real, shuffled):
     mass = np.concatenate(masses)
     idx = np.argsort(mass, kind="stable")
     mass = mass[idx]
-    # A coarse index only bounds exact m/z interval lookups.
     off = np.searchsorted(mass, np.arange(int(20 * mass[-1]) + 3) / 20.0)
     return mass, np.concatenate(values)[idx], np.concatenate(channels)[idx], off
 
@@ -67,7 +65,6 @@ def evidence(n, masses, mask, observations):
                     if h == 0:
                         marks[placebo, depth, peak, 3] |= allowed
     out = np.zeros((n, 3, 2 * ONE), np.float32)
-    # The per-peak specificity discounts choices shared with many alternative sites.
     for offmass in range(2):
         for depth in range(2):
             for p in range(len(mz)):

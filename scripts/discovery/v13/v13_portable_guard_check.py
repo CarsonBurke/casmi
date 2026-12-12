@@ -21,7 +21,6 @@ require(digest(PARENT) == "e49645f3014a573272ed5ef57f8b7cf694c05c0a59e36e0fb11ea
 
 
 def integration(work):
-    # Use exactly the previous merger and archive assertions, feeding the same path as main().
     run = parent["run"]
     run.__globals__.update(ROOT=ROOT, PIN=PIN)
     original = verify["code"]

@@ -49,8 +49,6 @@ def split(owner, adduct, ce, scan):
     boundary[1:] |= adduct[order[1:]] != adduct[order[:-1]]
     rank = i - np.maximum.accumulate(new * i)
     local = i - np.maximum.accumulate(boundary * i)
-    # The last unpaired scan of an adduct keeps the parity of the owner-wide
-    # rank. Otherwise odd adduct counts could accumulate in one view.
     paired = (local % 2 == 1) | ~np.r_[boundary[1:], True]
     flip = paired & (local % 4 >= 2)
     side = np.empty(len(order), bool)
@@ -71,7 +69,6 @@ def scatter(batch, selected):
     require((left > 0).all() and (np.abs(left - right) <= 1).all(), "invalid partition")
     grouped = select(batch, np.r_[first, second], np.r_[left, right[~single]])
     ptr, cols, val = encoder.encode(grouped)
-    # Both public axes stay in canonical ascending scan order within an owner.
     yield owners, left, batch.scan[first], ptr[: n + 1], cols[: ptr[n]], val[: ptr[n]]
     lookup = np.where(single, np.arange(n), n + np.cumsum(~single) - 1)
     lengths = np.diff(ptr)[lookup]

@@ -19,8 +19,6 @@ from scripts.discovery.refit_model_data import digest, require
 
 
 def balanced(cost, owners=32):
-    # Deal the largest event bags across blocks first. A fixed offer order
-    # remains intact. Repeat only the cheapest padding owners in the tail.
     blocks = (len(cost) + owners - 1) // owners
     ids = np.argsort(cost[:, -1], kind="stable").astype(np.int32)
     rows = np.pad(ids, (blocks * owners - len(ids), 0), mode="edge").reshape(owners, blocks)
@@ -86,7 +84,6 @@ def profile():
         mark_errors.append(distances(marks, decode.marks_reference(b, peaks, two.width), b.hit_live))
     times = _timings(active, ids, zero, graphs)
 
-    # An extra capture gives aggregate latency with no Python between kernels.
     def grouped():
         packed = two.batch(active, c, r, e)
         return decode.roots(packed), decode.sides(one, packed), decode.marks(packed, peaks, two.width)

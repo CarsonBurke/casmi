@@ -45,11 +45,8 @@ from casmi.inverse.annotate import N_ELEMENTS
 
 FORMAT = 1
 STORE_ROOT = CACHE / "inverse_store"
-# A compact annotation (`casmi.inverse.annotate`, N_ANN int16 fields) of one query against one formula: the
-# subformula's element counts (N_ELEMENTS bytes; every formula count is below 256), matches, ion kind, and the
-# error (int16, little-endian). F - f and `matched` follow from the formula and `matches`.
 ANN_BYTES = N_ELEMENTS + 4
-WIDE_ATOMS = 64  # molecules of more atoms carry a second mask word per fragment
+WIDE_ATOMS = 64
 
 
 def _digest(value) -> str:
@@ -187,9 +184,6 @@ def _pool(workers: int):
     return mp.get_context("forkserver").Pool(workers)
 
 
-# ----------------------------------------------------------------------------------------------------- spectra
-
-
 @dataclass(frozen=True)
 class SpectrumRecipe:
     """What a spectrum part's contents depend on beyond the stores: eligibility, the peak cut and the queries."""
@@ -259,7 +253,6 @@ def spectrum_arrays(spectra, ids: np.ndarray, formulas: np.ndarray, max_peaks: i
         if len(m) > max_peaks:
             keep = np.sort(np.argpartition(-i, max_peaks)[:max_peaks])
             m, i = m[keep], i[keep]
-        # As `casmi.inverse.data.spectrum_peaks`: the base peak is the raw maximum (peak dropout keeps it).
         b = int(np.argmax(i)) if len(m) else 0
         m = np.asarray(m, np.float64)
         inten = (np.sqrt(i / i.max()) if len(m) else np.zeros(0)).astype(np.float32)
@@ -355,8 +348,6 @@ class SpectrumPart(_Part):
         from casmi.spectra import AdductVocab
 
         files = [_stat(p) for p in sorted(Path(spectra_path).glob("*")) if p.is_file()]
-        # The annotations' ion deltas are computed from each adduct's charge and carrier mass, as parsed at load:
-        # digested as values, which covers every function the parse calls.
         adducts = AdductVocab((Path(spectra_path) / "adducts.txt").read_text().split("\n"))
         ions = {"charge": adducts.charge.tolist(), "carrier_mass": adducts.carrier_mass.tolist()}
         return _digest({"format": FORMAT, "spectra": files, "recipe": recipe.__dict__, "structures": _stat(structures),
@@ -382,7 +373,7 @@ class SpectrumPart(_Part):
                 ids = np.flatnonzero(eligible_spectra(spectra, None, recipe))
                 tasks = [(ids[a : a + chunk], formula[spectra.mol_id[ids[a : a + chunk]]], recipe.max_peaks,
                           recipe.cross_peaks, str(spectra.path)) for a in range(0, len(ids), chunk)]
-                with _PartWriter(path) as writer, _pool(workers) as pool:  # chunks written as they come, never all held
+                with _PartWriter(path) as writer, _pool(workers) as pool:
                     usage = write_spectrum_part(writer, pool.imap(_spectra_chunk, tasks), ids,
                                                 formula[spectra.mol_id[ids]])
                     writer.commit({"key": key, "kind": "spectra", "recipe": recipe.__dict__, "spectra": str(spectra.path),
@@ -395,9 +386,6 @@ class SpectrumPart(_Part):
         if not path.exists():
             raise FileNotFoundError(f"{path}: the spectrum part is not built; run python -m casmi.inverse.store")
         return cls.open(path)
-
-
-# --------------------------------------------------------------------------------------------------- molecules
 
 
 def molecule_arrays(data: np.ndarray, off: np.ndarray, cuts: int) -> dict[str, np.ndarray]:
@@ -544,8 +532,6 @@ class MoleculePart(_Part):
             if not path.exists():
                 fp = FingerprintStore.load(train.ROOT / train.FP_STORES[source])
                 tasks = [(graph_rows[rows[a : a + chunk]], cuts) for a in range(0, len(rows), chunk)]
-                # Formula decoys already have a whole-table part. A sampled view copies its records without
-                # re-running fragment enumeration for those same structures.
                 full = (cls.path_for(source, cls.key(source, np.arange(len(graph_rows)), cuts))
                         if source == train.DECOY and len(rows) < len(graph_rows) else None)
                 with _PartWriter(path) as writer:
@@ -553,7 +539,7 @@ class MoleculePart(_Part):
                         chunks = _cached_molecule_chunks(cls.open(full).arrays, rows, cuts, chunk)
                         usage = write_molecule_part(writer, rows, fp, chunks, cuts, fp_chunk=chunk)
                     else:
-                        with _pool(workers) as pool:  # chunks written as they come, never all held
+                        with _pool(workers) as pool:
                             usage = write_molecule_part(writer, rows, fp, pool.imap(_mol_chunk, tasks), cuts,
                                                         fp_chunk=chunk)
                     writer.commit({"key": key, "kind": "molecules", "source": source, "rows": len(rows), "cuts": cuts,

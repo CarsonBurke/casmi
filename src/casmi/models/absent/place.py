@@ -63,12 +63,9 @@ from casmi.gate.run import (
 F0 = Path("eval_lists/v1/f0_step4737/scores.parquet")
 APRIME = Path("eval_lists/v1/q_aprime_step15000/scores.parquet")
 C2TABLES = Path("aligned/c2tables/v1/eval")
-# The writer release whose answers the dev lists hold (eval_lists/v1/build.json binds its header): the slot fill's
-# features are of its stage, so the weights may serve only a release of the same stage (`slotfill.check_stage`)
 RELEASE_HEADER = Path("kaggle/casmi-writer-c2-insert/casmi-writer.json")
 LISTS_BUILD = Path("eval_lists/v1/build.json")
 
-# Hypothesis features (columns of `Evidence.hyp`), all within-query.
 HYP = {
     "kind": ("is_write", "generated"),
     "writer": ("q_gap", "sampled_gap", "log_w_rank"),
@@ -82,12 +79,10 @@ INDEP_QUERY = ("i_f0_margin", "i_a_margin", "i_pmi_margin", "i_f0_head", "i_a_he
 NOMEM = tuple(c for name, g in GROUPS.items() if name != "membership" for c in g)
 NOWRITER = tuple(c for name, g in GROUPS.items() if name not in ("membership", "writer") for c in g)
 
-# variant -> (hypothesis feature families, query evidence columns)
 VARIANTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "writer_only": (("kind", "writer", "w1"), NOMEM),
     "indep": (("kind", "writer", "pmi", "w1", "indep"), NOMEM + INDEP_QUERY),
     "indep_noc2": (("kind", "w1", "indep"), NOWRITER + ("i_f0_margin", "i_a_margin", "i_f0_head", "i_a_head")),
-    # which independent scorer serving needs: each alone beside c2's own evidence
     "indep_noa": (("kind", "writer", "pmi", "w1", "f0"), NOMEM + ("i_f0_margin", "i_pmi_margin", "i_f0_head")),
     "indep_nof0": (("kind", "writer", "pmi", "w1", "aprime"), NOMEM + ("i_a_margin", "i_pmi_margin", "i_a_head")),
 }
@@ -136,9 +131,6 @@ def evidence(bench: Bench, data: Path, gaps: Path | None = None) -> pl.DataFrame
         raise ValueError("listed bench rows missing from the manifest")
     if e.filter(pl.col("written"))["w_rank"].null_count():
         raise ValueError("written bench rows missing from the manifest's admitted writes")
-    # Coverage as serving has it: c2's prior and A′ on rows of W1's formula and on writes (all written under it).
-    # c2tables also holds the truth formula's rows where it is not W1's (50 dev queries), which would make
-    # `pmi_missing` mark the truth's formula.
     served_formula = pl.col("written") | pl.col("in_chosen_formula").fill_null(False)
     if gaps is not None:
         g = pl.read_parquet(gaps).select(pl.col("qid").cast(pl.Int64), pl.col("drawing_id").cast(e.schema["drawing_id"]),
@@ -147,7 +139,6 @@ def evidence(bench: Bench, data: Path, gaps: Path | None = None) -> pl.DataFrame
             a=pl.coalesce("a", "gap_a"), prior=pl.coalesce("prior", "gap_prior")).drop("gap_a", "gap_prior")
     e = e.with_columns(pl.col("member", "generated").fill_null(False),
                        prior=pl.when(served_formula).then("prior"), a=pl.when(served_formula).then("a"))
-    # the bench stores W1's fused score as NaN on writes; `features` reads NaN as missing
     return slotfill.features(e)
 
 
@@ -177,7 +168,6 @@ def build(bench: Bench, data: Path, gaps: Path | None = None) -> tuple[Items, pl
     e = e.with_columns(y=pl.Series(bench.rows["key"][e["bench_row"].to_numpy()] == truth[e["qid"].to_numpy()]))
     cat = e.filter(pl.col("member") & ~pl.col("written")).sort("qid", "rank")
     hyp = e.filter("hyp").sort("qid", "rank")
-    # The catalogue channel keeps the release's order among members: score gap to the members' head, log member rank.
     cat = cat.with_columns(m_rank=pl.int_range(1, pl.len() + 1).over("qid"),
                            m_s1=pl.col("s").first().over("qid")).with_columns(
         s_gap_m=pl.col("s") - pl.col("m_s1"), log_rank_m=pl.col("m_rank").cast(pl.Float64).log())
@@ -241,7 +231,7 @@ def release_stage(data: Path) -> dict:
     """The stage arguments (`slotfill.STAGE`) of the writer release the dev lists were made from."""
     header = data / RELEASE_HEADER
     inputs = json.loads((data / LISTS_BUILD).read_text())["inputs"]
-    bound = next((v for k, v in inputs.items() if Path(k).resolve() == header.resolve()), {})  # any spelling of the path
+    bound = next((v for k, v in inputs.items() if Path(k).resolve() == header.resolve()), {})
     if bound.get("sha256") != receipt.file_digest(header)["sha256"]:
         raise ValueError(f"{LISTS_BUILD} does not bind {header} as it is")
     arguments = json.loads(header.read_text())["arguments"]
@@ -277,7 +267,6 @@ def fit_weights(items: Items, hyp: pl.DataFrame, e: pl.DataFrame, bench: Bench, 
     m_serve = np.full(len(release), np.nan)
     m_serve[served["bench_row"].to_numpy()] = served["m"].fill_null(np.nan).to_numpy()
     h = hyp["bench_row"].to_numpy()
-    # per query, the model's logit and the served score differ by a constant: check it
     d = pl.DataFrame({"qid": hyp["qid"], "d": lp.w - m_serve[h]}).group_by("qid").agg(spread=pl.col("d").max() - pl.col("d").min())
     differs = via_model[rows] != via_serve[rows]
     if differs.any() or not d["spread"].max() < 1e-6:

@@ -86,7 +86,6 @@ from scripts.v12_unify.fit_eval_v12_unify import (  # noqa: E402
 V29_NAME = "v29_clean_scratch_sev2_pf3"
 V29_LIVE_DIR = DATA / "tmp/specuni_v29_clean_scratch_20261203/live_v10"
 
-# Budget-matched 6-model SpecUni swap: +v29 replacing d10x3
 SEV2_6M_V29_SWAP_NAMES: tuple[str, ...] = (
     "v26_physics_sev2_pf3",
     "data10x_v1_sev2_pf3",
@@ -95,7 +94,6 @@ SEV2_6M_V29_SWAP_NAMES: tuple[str, ...] = (
     "v28_scratch_v26_sev2_pf3",
     V29_NAME,
 )
-# 7-model SpecUni: SEv2-5m + v28 + v29
 SEV2_7M_V29_NAMES: tuple[str, ...] = (
     "v26_physics_sev2_pf3",
     "data10x_v1_sev2_pf3",
@@ -111,7 +109,6 @@ WEIGHTS_4: tuple[float, ...] = E2E_WEIGHTS
 ENGINES_5: tuple[str, ...] = ("specuni_eff", "e2e_score", "tc_v3_rag_eff", "fwd5_eff", "fwd45_eff")
 WEIGHTS_5: tuple[float, ...] = (0.25, 0.25, 0.10, 0.26, 0.14)
 
-# Principled low-DOF candidate-symmetric regime feature sets
 REGIME_ACQ_ONLY: tuple[str, ...] = (
     "has_na",
     "has_neg",
@@ -170,11 +167,11 @@ REGIME_FULL_SEP: tuple[str, ...] = (
 class TrackEArmSpec:
     name: str
     desc: str
-    specuni_tag: str  # "5m_v28", "6m_v29", "7m_v29"
+    specuni_tag: str
     use_fwd5_lce: bool
     engine_cols: tuple[str, ...] = ENGINES_4
     prior_weights: tuple[float, ...] = WEIGHTS_4
-    fit_phys: bool = False  # False -> fixed static weights; True -> fit_regime (even with empty features -> learned static)
+    fit_phys: bool = False
     regime_features: tuple[str, ...] = ()
     l2_bias: float = 0.25
     l2_regime: float = 0.50
@@ -223,7 +220,6 @@ def _load_per_model_with_v29(
     )
     pm = _load_per_model_npz(base_dir / "per_model.npz")
 
-    # Merge v28
     v28_pm_p = v28_dir / f"{sub}/per_model.npz"
     if v28_pm_p.is_file():
         v28_keys = pl.read_parquet(v28_dir / f"{sub}/scored_slate.parquet", columns=["qid", "ik14"]).with_columns(
@@ -238,7 +234,6 @@ def _load_per_model_with_v29(
                 al = keys_df.join(tmp.unique(["qid", "ik14"], keep="first"), on=["qid", "ik14"], how="left", maintain_order="left")
                 pm[nm] = {f: al[f].fill_null(np.nan).to_numpy() for f in d}
 
-    # Merge v29 (from v12_cache if present, else live_v10 exact-matched cache)
     v29_p_candidates = [
         (v12_cache / f"su1m_v29/{sub}/per_model.npz", v12_cache / f"su1m_v29/{sub}/scored_slate.parquet"),
         (V29_LIVE_DIR / f"{sub}/per_model.npz", V29_LIVE_DIR / f"{sub}/scored_slate.parquet"),
@@ -267,7 +262,6 @@ def _build_specuni_df_with_basin_std(
 ) -> pl.DataFrame:
     gids = keys_df["qid"].to_numpy()
     comb = _combine_specuni_from_per_model(pm, wanted_names, gids)
-    # Compute inter-basin std strictly from the models present in wanted_names
     sub_pm = {nm: pm[nm] for nm in wanted_names if nm in pm}
     basin_sd = compute_specuni_basin_std(sub_pm, gids, field="norag")
     return (
@@ -384,7 +378,6 @@ def _fit_phys_for_spec(
             w_su_inv_ortho=0.05,
             align_partial_coverage=True,
         )
-    # Use class-balanced weights across W1 C1/C2/C3 so C3 & heavy/OOD regimes carry full representation
     cls_w = {"C1": 1.0, "C2": 1.0, "C3": 1.0}
     q_weights = {
         int(q): cls_w.get(str(c), 1.0)
@@ -662,7 +655,6 @@ def _evaluate_track_e_arm(
     w1_rr, _, key_map = eval_issued_rr(w1_issued, w1_owners, key_map, workers=workers)
     c3_diag = _c3_hyp_diagnostics(w1_slots, oof_scores, w1_owners, oof_pi)
 
-    # Full-W1 fit for zero-shot H1, NP500, SwapGuard & production bundle
     full_phys = _fit_phys_for_spec(spec, w1_slots, w1_truth, w1_owners)
     full_a1 = _fit_arm1_for_spec(spec, w1_slots, w1_truth, w1_owners, full_phys, sf_weights)
     m_full, sc_full, hm_full, _ = full_a1.apply_to_slots(
@@ -692,7 +684,6 @@ def _evaluate_track_e_arm(
         slot_fill_weights_rel=str(SLOT_WEIGHTS_REL),
     )
 
-    # Zero-shot H1 & NP500
     m_h1, sc_h1, hm_h1, d_h1 = full_a1.apply_to_slots(
         h1_panel.slots, sf_weights, upgrade_hypotheses=True, member_only_within_formula=True
     )
@@ -711,10 +702,8 @@ def _evaluate_track_e_arm(
     np_iss, key_map = issue_top25_from_scores(np_panel.slots, np_sc, key_map, workers=workers)
     np_rr, _, key_map = eval_issued_rr(np_iss, np_panel.owners, key_map, workers=workers)
 
-    # SwapGuard on exact full_phys
     sg_res = _eval_swapguard(full_phys, sg_right, sg_perm)
 
-    # Standalone PurePhysicsModel MRR diagnostics (W1 OOF, H1, NP500)
     w1_phys_rr = _eval_standalone_phys_mrr(w1_slots, oof_phys_scores, w1_owners, w1_truth)
     h1_phys_sc = full_phys.score(h1_panel.slots, group=("qid",))
     h1_phys_rr = _eval_standalone_phys_mrr(h1_panel.slots, h1_phys_sc, h1_panel.owners, h1_truth)
@@ -837,7 +826,6 @@ def main() -> None:
         h1_panel = load_h1_panel(DATA, include_archived_plugins=False, extra_plugins=_v11_plugins(args.v11_cache_dir, "h1"))
         np_panel = load_np500_panel(DATA, include_archived_plugins=False, extra_plugins=_v11_plugins(args.v11_cache_dir, "np500"))
 
-        # Truth masks for standalone PurePhysicsModel evaluation on H1 & NP500
         def _panel_truth_mask(panel: UnifiedPanel) -> np.ndarray:
             j = panel.slots.select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String)).join(
                 panel.owners.select(pl.col("qid").cast(pl.Int64), pl.col("truth_key").cast(pl.String)),
@@ -850,7 +838,6 @@ def main() -> None:
         h1_truth = _panel_truth_mask(h1_panel)
         np_truth = _panel_truth_mask(np_panel)
 
-        # Query-only acquisition features (strictly candidate-permutation invariant!)
         w1_q = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"), columns=["qid", "spectra"])
         h1_q = pl.read_parquet(check_unsealed(DATA / "tmp/kaggle_v8_composition_20261128/readers/h1/shelf/pack/queries.parquet"), columns=["qid", "spectra"])
         np_q = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet"), columns=["qid", "spectra"])
@@ -866,7 +853,6 @@ def main() -> None:
         h1_panel.slots = _attach_acq_features(h1_panel.slots, h1_acq)
         np_panel.slots = _attach_acq_features(np_panel.slots, np_acq)
 
-        # SwapGuard base tables
         e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
         e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
         sg_r_base, sg_p_base, _ = load_swapguard_tables(
@@ -889,7 +875,6 @@ def main() -> None:
         sg_r_base = _attach_acq_features(sg_r_base.join(sg_f_r, on=["qid", "ik14"], how="left", maintain_order="left"), np_acq)
         sg_p_base = _attach_acq_features(sg_p_base.join(sg_f_p, on=["qid", "ik14"], how="left", maintain_order="left"), sgp_acq)
 
-        # Precompute SpecUni ensembles (5m_v28, 6m_v29, 7m_v29) with 3-basin su_basin_std
         w1_k, w1_pm = _load_per_model_with_v29(args.v11_cache_dir, args.v12_cache_dir, "w1")
         h1_k, h1_pm = _load_per_model_with_v29(args.v11_cache_dir, args.v12_cache_dir, "h1")
         np_k, np_pm = _load_per_model_with_v29(args.v11_cache_dir, args.v12_cache_dir, "np500")
@@ -930,7 +915,6 @@ def main() -> None:
         sg_r_cur, sg_p_cur = _set_engine_state("5m_v28", False)
         cur_state = ("5m_v28", False)
 
-        # Exact committed bundle parity on H1/NP500
         h1_sc_v11_b, _ = score_bundle(h1_panel.slots.drop("e2e_p_absent"), v11_bundle, sf_weights, arm="arm2")
         h1_iss_v11_b, key_map = issue_top25_from_scores(h1_panel.slots, h1_sc_v11_b, key_map, workers=args.workers)
         h1_rr_v11_b, _, key_map = eval_issued_rr(h1_iss_v11_b, h1_panel.owners, key_map, workers=args.workers)
@@ -996,9 +980,7 @@ def main() -> None:
             flush=True,
         )
 
-        # Cleanly ordered experimental arms (grouped by engine state to avoid redundant reloads!)
         arms: list[TrackEArmSpec] = [
-            # --- BLOCK 1: Regime gating on OLD v11 engines (isolates pure gating vs v12_blend75!) ---
             TrackEArmSpec(
                 name="reg_v11eng_core_5eng",
                 desc="Pure RegimeTrust (Acq+SelfDiag 5-eng) on OLD v11 engines (5m_v28 + fwd5_ppm)",
@@ -1011,7 +993,6 @@ def main() -> None:
                 l2_bias=0.25,
                 l2_regime=0.50,
             ),
-            # --- BLOCK 2: Engine-only ablation (Fwd5-LCE alone, v29 6m alone, v29 7m alone — ALL static!) ---
             TrackEArmSpec(
                 name="eng_fwd5_lce_static",
                 desc="Engine upgrade: +Forward-v5 Anchored Latent-CE ONLY (5m_v28, static 4-eng)",
@@ -1030,7 +1011,6 @@ def main() -> None:
                 specuni_tag="7m_v29",
                 use_fwd5_lce=False,
             ),
-            # --- BLOCK 3: Combined fresh engines (6m_v29 + Fwd5-LCE): static vs learned-static (B=0) vs RegimeTrust ---
             TrackEArmSpec(
                 name="eng_6m_v29_lce_static",
                 desc="Combined fresh engines (6m_v29 swap + Fwd5-LCE), STATIC [0.25,0.25,0.10,0.40]",
@@ -1157,7 +1137,6 @@ def main() -> None:
                 l2_regime=0.50,
                 arm1_mode="cf_v12",
             ),
-            # --- BLOCK 4: 7-model SpecUni (SEv2-5m + v28 + v29) + Fwd5-LCE ---
             TrackEArmSpec(
                 name="eng_7m_v29_lce_static",
                 desc="Combined fresh engines (7m_v29 + Fwd5-LCE), STATIC [0.25,0.25,0.10,0.40]",
@@ -1188,7 +1167,6 @@ def main() -> None:
                 l2_regime=0.50,
                 fix_bias=True,
             ),
-            # --- BLOCK 5: Unshrunk RegimeTrust (proper mean-NLL L2 scale 0.02..0.10 + separated RAG spans + 5m_v28+LCE) ---
             TrackEArmSpec(
                 name="reg_5m_lce_selfdiag_5eng_l005",
                 desc="RegimeTrust (SelfDiag 5-eng, L2=0.05) on 5m_v28 + Fwd5-LCE (zero v29 NP500 dip)",

@@ -149,8 +149,6 @@ def veto(roots, direct, formula, scan_owner, scan_hit):
     )
     contacts = np.bincount(scan_owner[scan_hit], minlength=size) > 0
     support = ~proposal.groups.touches(roots, direct | formula | contacts)
-    # The published H2 projection has no domain beyond the old library. All
-    # seven new rows must remain ineligible regardless of the contact counts.
     return np.ones(size, bool), dict(
         identities=size,
         contact_owners=int(contacts.sum()),

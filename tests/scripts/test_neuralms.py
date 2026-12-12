@@ -89,7 +89,6 @@ def test_ramp_is_probability_mixture_and_missing_marginalizes_scan(model):
     expected = ((p[:, -4:].log() * weight[:, None]).sum(-1).exp().mean(-1)).log()
     torch.testing.assert_close(model.score(ions, mz, weight, ce * torch.nan, noise), expected)
 
-    # Correlated peaks distinguish scan-level integration from a per-peak energy mixture.
     probabilities = torch.tensor([[[.1, .9], [.9, .1], [.3, .7], [.7, .3], [.3, .7], [.7, .3]]])
     ramp = scan_likelihood(probabilities, torch.full((1, 2), .5), torch.tensor([[True, True]]), 4)
     latent = scan_likelihood(probabilities, torch.full((1, 2), .5), torch.tensor([[False, False]]), 4)

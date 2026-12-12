@@ -9,7 +9,6 @@ from scripts.discovery import fit_rare_raw as raw
 @pytest.mark.parametrize("delta", [[-2, 4, 0.1, -0.1, 11, 0.1], [0, 0, 0, 0, -10.3, 0], [0] * 6])
 def test_full_mask_intersections(delta):
     weights = np.random.default_rng(314).integers(1, 256, (16, 64)).astype(float)
-    # Include absent, degenerate, perfectly overlapping and complementary bits.
     weights[np.arange(6)] *= raw.BITS.T
     weights[6] = 0
     weights[7, 1:-1] = 0
@@ -27,8 +26,6 @@ def test_full_mask_intersections(delta):
 
 
 def test_streaming_precision_and_zero_tail():
-    # Membership 0 perfectly tracks 2. All opportunities for bit 4 are below
-    # the rank cutoff and one observation has only one eligible candidate.
     scores = np.array([[300, 298, 293, 292], [-3, -18, -23, -74], [0, -np.inf, -np.inf, -np.inf]])
     flags = np.array([[5, 5, 16, 23], [0, 2, 16, 21], [5, 0, 0, 0]], np.uint8)
     mask = np.c_[np.ones(64), raw.rare.BITS]

@@ -40,8 +40,6 @@ def population():
             rows.update({k: direct.Evidence(12.0 if scenario else -12.0, 0, 0, 0) for k in keys[25:27]})
             rows.update(dict.fromkeys(writer))
             menu = dc.prepare(search, writer, rows, primary_count=27)
-            # Exact conditional counts. Five strong search candidates get a
-            # 4:1 advantage per key, writer odds 3:1, pruned odds 1:1.
             h, w, t, u = (40, 80, 60, 20) if scenario else (120, 40, 10, 30)
             truth = keys[:5] * (h // 10) + keys[5:25] * (h // 40)
             truth += writer[:1] * (3 * w // 4) + writer[1:] * (w // 4)
@@ -85,8 +83,6 @@ def test_oof_recovers_probabilities_and_exploits_only_the_discarded_measurement(
     for q, m in menus.items():
         f, s, _ = q.split(".")
         partner = menus[f"{f}.{1 - int(s)}.0"]
-        # These two strata differ only in the two omitted retrieval measurements.
-        # They are constant within each pruned source, so relative logits coincide.
         wrong[q] = replace(m, context=partner.context)
     issued = {}
     for f, fitted in treatment.fits.items():

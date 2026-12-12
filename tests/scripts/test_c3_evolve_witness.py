@@ -18,7 +18,6 @@ def test_witness_requires_exact_rooted_graph_and_distinct_keys():
     assert direct.confirmations_failed == 0 and len(set(direct.donor_keys)) == 2
     assert direct.certified_bridges == 5 == direct.truth_bridges
 
-    # Branched C3H7 can fill the formula slot but is a different rooted graph.
     roots = _witness(_parents("CCOC", "CC(C)Br"), truth, metric_key(truth))
     assert not roots.both_pieces and not roots.donor_keys
 

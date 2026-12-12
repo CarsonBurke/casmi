@@ -12,8 +12,6 @@ def test_random_boxes_against_all_corners_and_centres():
     for _ in range(80):
         n = rng.integers(1, 7)
         truth = rng.integers(n)
-        # Binary fractions give exactly representable endpoints. Exercise
-        # tolerance transitions at both signs and on either side of |x|=1.
         unit = rng.choice([1.0, 2.0**-17, 2.0**-15])
         logits = rng.choice([-3, -1, 0, 1, 3]) + unit * rng.integers(-4, 5, n)
         error = unit * rng.integers(0, 4, n)

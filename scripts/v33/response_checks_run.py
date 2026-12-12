@@ -78,7 +78,6 @@ def load():
 
 
 def scaffolds(smiles):
-    # Exact spelling only, using the same resources as the prospective panel.
     corpus = (
         pl.scan_parquet(checked(Path("data") / CORPUS, SMILES))
         .filter(pl.col("smiles").is_in(smiles.implode()))

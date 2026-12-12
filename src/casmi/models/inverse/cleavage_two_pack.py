@@ -20,18 +20,18 @@ from torch import Tensor
 
 
 class Batch(NamedTuple):
-    whole: Tensor  # [B*K,24] original inventory
-    exposure: Tensor  # [B*K,2] chain and ring products
-    ring: Tensor  # [R,24] ordered ring prefix, never a product by itself
-    ring_roots: Tensor  # [R,2,4] site attributes
-    ring_candidate: Tensor  # [R] q*K+column
-    group: Tensor  # [R] local series class
-    ring_live: Tensor  # [R]
-    hit: Tensor  # [E,8] original K2 event bytes
-    candidate: Tensor  # [E] q*K+column
-    link: Tensor  # [E,2] directed concatenated bond addresses
-    hit_live: Tensor  # [E]
-    overflow: Tensor  # [] reject all model results if true
+    whole: Tensor
+    exposure: Tensor
+    ring: Tensor
+    ring_roots: Tensor
+    ring_candidate: Tensor
+    group: Tensor
+    ring_live: Tensor
+    hit: Tensor
+    candidate: Tensor
+    link: Tensor
+    hit_live: Tensor
+    overflow: Tensor
 
 
 def _layout(k1, bridge, two, sites):
@@ -331,8 +331,6 @@ class Store:
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
                 value = torch.from_numpy(np.asarray(array))
-                # A zero-length NumPy allocation can have zero byte stride.
-                # Reinterpreting its empty rows as words still requires stride 1.
                 if not value.numel():
                     return torch.empty(value.shape, device=self.device, dtype=value.dtype)
                 return value.to(self.device)

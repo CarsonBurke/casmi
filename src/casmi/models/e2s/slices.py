@@ -37,7 +37,6 @@ def prefix(store: IsomerStore, groups: np.ndarray, cap: int) -> tuple[np.ndarray
     for s, r in zip(start.tolist(), reps.tolist(), strict=True):
         rows = np.arange(s, s + r)
         if store.blocked.size:
-            # A prefix of the drawable rows: read no more of the mask than the cap needs, in doubling steps.
             taken, step = [], max(2 * cap, 64)
             for lo in range(0, r, step):
                 part = rows[lo:lo + step]
@@ -74,9 +73,8 @@ def np_members(store: IsomerStore, groups: np.ndarray, cap: int = NP_ROWS) -> tu
         rows = rows[~store.blocked[rows]]
     of = store.group_of(rows)
     at = np.minimum(np.searchsorted(groups, of), len(groups) - 1)
-    # Representative rows (a group's first) of the groups asked for.
     held = (groups[at] == of) & (rows < store.group_off[of] + store.group_rep[of])
-    rows, at = rows[held], at[held]  # ascending rows are ascending groups
+    rows, at = rows[held], at[held]
     start = np.searchsorted(at, np.arange(len(groups) + 1))
     keep = np.arange(len(rows)) - start[at] < cap
     rows, at = rows[keep], at[keep]
@@ -120,7 +118,7 @@ def build_index(out: Path, splits: Path) -> None:
     groups = anchor_groups(store)
     np_rows, np_off = np_members(store, groups)
     for name, a in {"groups": groups, "np_off": np_off, "np_rows": np_rows}.items():
-        _save_array(out / f"{name}.npy", a)  # a reader that has the old index mapped keeps the old one
+        _save_array(out / f"{name}.npy", a)
     manifest = {"np_rows": NP_ROWS, "splits": str(splits), "blocked": json.loads(store.exclusions.read_text())["blocked"],
                 "groups": len(groups), "np_members": len(np_rows)}
     (out / "index.json").write_text(json.dumps(manifest, indent=2) + "\n")

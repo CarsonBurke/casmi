@@ -96,7 +96,6 @@ def load_w1(data: Path, nomination: tuple[Path, Path] | None = None) -> Panel:
     writer = data / "tmp/omnifull_20261120/readout/cands_base.parquet"
     rows = pl.read_parquet(signed(union, json.loads(union_json.read_text())["slate"])).rename({"mkey": "key"})
     current = json.loads(current_json.read_text())
-    # The archived release keyed its outputs by stem, while later writers used the filename.
     q_binding = current["outputs"].get(q_path.name) or current["outputs"][q_path.stem]
     q = pl.read_parquet(signed(q_path, q_binding))
     if nomination is not None and seal["queries"] != q_binding:
@@ -344,7 +343,6 @@ def prepare(data: Path, name: str, out: Path, limit: int | None = None, *,
     if limit is not None:
         if not 1 <= limit <= 128:
             raise ValueError("bounded Stage 3 nomination needs an integer limit from 1 to 128")
-        # W1's archive is already a multi-reader union. Its negative nomination rank is the proposal order.
         reader = {"w1": "score", "np500": "kin2", "h1": "omni_total"}[name]
         panel.rows = nominate(panel.rows, reader, limit)
     selected_rows = primary_reach(panel.queries, panel.rows)
@@ -390,7 +388,6 @@ def load_arm(directory: Path, arm: str, slate: dict, evidence: dict,
         raise ValueError(f"{arm} bag probability rows do not cover the frozen bags")
     if len(scored) != len(candidates) or scored.select(CANDIDATE_ID).is_duplicated().any():
         raise ValueError(f"{arm} candidate score rows are incomplete or duplicated")
-    # Validate full identities, including exact metric_key and formula, without relying on scorer row order.
     if not scored.select(CANDIDATE_ID).sort(CANDIDATE_ID).equals(candidates.select(CANDIDATE_ID).sort(CANDIDATE_ID)):
         raise ValueError(f"{arm} candidate identities differ from the frozen rows")
     scores = scored[["bag_id", "ik14", "score"]].rename({"score": arm})

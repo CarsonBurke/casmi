@@ -89,8 +89,6 @@ def grade(m, scores, mask, slots, family, *, pairs=issued.PAIRS, draws=8192):
         "scalar" in scores and all(x.shape == (n, k) and np.isfinite(x).all() for x in scores.values()),
         "different score support",
     )
-    # The exact same nominal top two in the retained answer's formula
-    # under the unperturbed scalar model are used for all interventions.
     live = mask["formula"].copy()
     hit = np.flatnonzero(slots < k)
     live[hit, slots[hit]] = True

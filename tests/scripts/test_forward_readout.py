@@ -22,7 +22,6 @@ from casmi.forward.readout import (
 
 
 def cache(tmp_path):
-    # Query IDs are arbitrary and input order differs from the cache layout.
     fwd = pl.DataFrame({"qid": [9001, -30, 9001, 77, 9001], "ik14": ["b", "x", "a", "z", "unsupported"],
                         "fwd_ll": [2., 5., 1., 0., None]})
     pl.DataFrame({"qid": [9001, 9001, -30, 9001, 9001],
@@ -159,7 +158,6 @@ def test_queued_current_head_parity_and_streaming_ensemble(tmp_path):
     fwd = cache(tmp_path)
     table = PeakCache(tmp_path, fwd)
     expected = np.full(fwd.height, np.nan, np.float32)
-    # Held-out scoring: odd queries by one head (their fold's), even ones by the ensemble.
     held = np.where(fwd["qid"].to_numpy() % 2 == 1, fwd["qid"].to_numpy() % 5, -1)
     expected_held = expected.copy()
     head_error = 0.
@@ -177,8 +175,6 @@ def test_queued_current_head_parity_and_streaming_ensemble(tmp_path):
         reference_raw = torch.stack(per_head)
         new_raw = compiled_new(d, d.float().amax(0), torch.isfinite(d).float().mean(0), desc, w.float())
         new_raw = new_raw + torch.stack([h.a.float() for h in network.heads])[:, None] * ll
-        # Frozen before qualification: FP32 scalar reductions vs the reference's
-        # FP64 stored-weight products, with native low-precision MLPs common.
         torch.testing.assert_close(new_raw.double(), reference_raw.double(), atol=1e-4, rtol=1e-5)
         head_error = max(head_error, (new_raw.double() - reference_raw.double()).abs().max().item())
         mean = reference_raw.mean(0)

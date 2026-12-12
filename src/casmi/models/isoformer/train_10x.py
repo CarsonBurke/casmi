@@ -104,7 +104,6 @@ class Train10xConfig:
     packed_dir: str = DEFAULT_PACKED_DIR
     spectra_dir: str = DEFAULT_SPECTRA_DIR
 
-    # Model & physics recipe
     denoise_mode: str = "ABC"
     ce_drop_prob: float = 0.45
     unfreeze_backbone_mode: str = "full"
@@ -116,7 +115,6 @@ class Train10xConfig:
     library_dropout: float = 0.20
     omni_r_dropout: float = 0.50
 
-    # Batch geometry for 10xData streams
     x10_bags_per_step: int = 6
     x10_cands: int = 32
     x10_s_max: int = 6
@@ -133,7 +131,6 @@ class Train10xConfig:
     edge_mult: int = 10
     max_edges_cap: int = 524_288
 
-    # Optimization
     total_steps: int = 5000
     optimizer: str = "normuon"
     lr: float = 2.0e-4
@@ -151,7 +148,6 @@ class Train10xConfig:
     backbone_max_grad_norm: float = 2.0
     ema_decay_val: float = 0.996
 
-    # Loss weights (proven v10.2 SwapGuard-passing balance + strengthened perm guard)
     absent_bce_weight: float = 0.5
     qce_weight: float = 1.0
     hard_aux_weight: float = 0.5
@@ -175,7 +171,6 @@ class Train10xConfig:
     gen_lin_weight: float = 0.5
     gen_miss_weight: float = 0.5
 
-    # Runtime
     seed: int = 0
     workers: int = 3
     compile: bool = True
@@ -297,7 +292,7 @@ def filter_v4_source_by_fp_coverage(source: V4ExpandedBagSource, row_to_cache: n
 
 
 class _DynamicBatch(NamedTuple):
-    kind: str  # "10x_s3" | "10x_donor" | "s3_rag"
+    kind: str
     shape: OmniShape
     buf: torch.Tensor
     pre: PrecomputedBagCPU
@@ -352,7 +347,6 @@ def _build_dynamic_shape(
         "chunks": n_chunks_exact,
     }
 
-    # Fixed 2-tier static buckets eliminate dynamic-shape Inductor recompiles completely.
     tiers = (
         {
             "mols": 192, "tokens": 6144, "bonds": 12288, "codes": 262144, "frags": 65536, "formulas": 16384,
@@ -371,7 +365,6 @@ def _build_dynamic_shape(
             chosen = t
             break
     if chosen is None:
-        # Rare extreme outlier fallback: coarse power-of-2 ladder
         chosen = {
             "mols": _ladder(need["mols"], 128),
             "tokens": _ladder(need["tokens"], 4096),
@@ -441,7 +434,6 @@ def _collate_dynamic_units(
     nu = len(unit_specs)
     assert 1 <= nu <= U
 
-    # 1. Gather unique physical scan IDs and denoise ONLY those scans (zero global RAM!)
     all_phys_scans: list[int] = []
     for u in unit_specs:
         for ms in u["member_scans"]:
@@ -450,7 +442,6 @@ def _collate_dynamic_units(
     mini_sp, _orig_local, mini_raw = denoise_subset_spectra(spectra, raw_peaks, uniq_phys, denoise_cfg)
     phys_to_mini = {int(s): i for i, s in enumerate(uniq_phys.tolist())}
 
-    # 2. Build flat instance arrays `(i_mol, i_spec_mini, i_cell, inst_query)`
     i_mol_l: list[int] = []
     i_spec_l: list[int] = []
     i_cell_l: list[int] = []
@@ -462,7 +453,6 @@ def _collate_dynamic_units(
     q_prior = np.zeros(U * K * C, dtype=np.uint8)
     col_phys_row = np.full((U, C), -1, dtype=np.int64)
 
-    # S3 metadata arrays (populated when K == 1)
     B_q = U * K
     cand_fid = np.full((B_q, C), -1, dtype=np.int64)
     truth_idx_s3 = np.full(B_q, -1, dtype=np.int64)
@@ -483,7 +473,6 @@ def _collate_dynamic_units(
         q_k[u_i] = ku
         col_phys_row[u_i, :nc] = rows_u
 
-        # Identify truth columns of all members in this unit (for donor-centred q_prior)
         truth_cols = set(int(t) for t, ht in zip(m_truth, m_has_t, strict=True) if ht and 0 <= t < nc)
 
         for m_i in range(ku):
@@ -500,12 +489,10 @@ def _collate_dynamic_units(
             if fids_u is not None:
                 cand_fid[slot, :nc] = fids_u
 
-            # Prior denominator: every live column except OTHER members' truths (exact OmniCollator rule)
             for c_i in range(nc):
                 if K == 1 or (c_i not in truth_cols) or (has_t and c_i == t_col):
                     q_prior[slot * C + c_i] = 1
 
-            # Deduplicated mini scans for this member
             scans_m = [phys_to_mini[int(s)] for s in dict.fromkeys(m_scans[m_i])]
             for c_i, r_mol in enumerate(rows_u):
                 cell_id = slot * C + c_i
@@ -545,7 +532,6 @@ def _collate_dynamic_units(
     v["q_prior"][:] = q_prior
     v["q_query"][:] = q_query
 
-    # Map physical candidate rows -> batch molecule index (0..nm-1)
     mol_to_local = {int(r): idx for idx, r in enumerate(mols.tolist())}
     for u_i in range(nu):
         nc = int(q_n[u_i])
@@ -592,7 +578,6 @@ def _collate_dynamic_units(
 class Mixed10xIterableDataset(IterableDataset):
     """Infinite streaming dataset interleaving `10x_s3` (60%), `10x_donor` (20%), and `s3_rag` (20%)."""
 
-    # Deterministic 10-step cycle: 6x 10x_s3, 2x 10x_donor, 2x s3_rag
     CYCLE: tuple[str, ...] = (
         "10x_s3", "10x_s3", "10x_s3", "10x_donor", "10x_s3",
         "s3_rag", "10x_s3", "10x_s3", "10x_donor", "s3_rag",
@@ -625,11 +610,9 @@ class Mixed10xIterableDataset(IterableDataset):
         self.cfg = cfg
         self.denoise_cfg = DenoiseConfig.from_mode(cfg.denoise_mode)
 
-        # Active owner sampling probabilities (domain-rebalanced)
         ow = np.maximum(0.0, np.asarray(v4_source.owner_weights, dtype=np.float64))
         self.owner_probs = ow / max(1e-12, float(ow.sum()))
 
-        # Build k>=2 formula-group index for 10xData Donor-Centred Units (47k+ groups, 213k+ owners!)
         grp_to_owners: dict[int, list[int]] = {}
         for oid in range(len(v4_source.owner_row)):
             if ow[oid] <= 0.0:
@@ -641,7 +624,6 @@ class Mixed10xIterableDataset(IterableDataset):
         d_oids: list[int] = []
         d_w: list[float] = []
         for g, olist in grp_to_owners.items():
-            # Require >=2 distinct key_hashes so donor members have distinct truths
             seen_k: set[int] = set()
             uniq_o: list[int] = []
             for oid in olist:
@@ -730,7 +712,6 @@ class Mixed10xIterableDataset(IterableDataset):
                 cand_rows.append(r)
                 member_scans.append(self._sample_owner_scans(oid, rng, cfg.donor_s_max))
 
-            # Fill remaining slots up to donor_cands with Tanimoto-hard + corpus + DB same-formula rivals
             n_rem = cfg.donor_cands - len(cand_rows)
             if n_rem > 0 and self.v4.hard_rows is not None:
                 n_hard_want = max(1, n_rem // 2)
@@ -769,7 +750,6 @@ class Mixed10xIterableDataset(IterableDataset):
                     grp, rem3, seen_kh, seen_rows, rng, cand_rows, dummy_grps,
                 )
 
-            # Uniformly permute candidate columns so truth columns have zero position bias
             nc = len(cand_rows)
             perm = rng.permutation(nc)
             rows_p = [cand_rows[i] for i in perm]
@@ -813,7 +793,6 @@ class Mixed10xIterableDataset(IterableDataset):
             self.spectra, self.raw_peaks, uniq_phys, self.denoise_cfg
         )
 
-        # Collate against mini_sp using the exact signed Stage 3 OmniShape (denoised peaks <= raw peaks -> 0 overflow!)
         rc = RaggedCollator(self.store, mini_sp, sh)
         res = rc(i_mol, i_spec_mini, np.zeros(rc.nbytes, dtype=np.uint8), include_mols=True)
         buf = res["buf"]
@@ -1000,7 +979,6 @@ def _load_warmstart_e2e(cfg: Train10xConfig, device: torch.device) -> tuple[IsoF
         init_path = ROOT / init_path
     ck = load_checkpoint(init_path)
 
-    # 1. Build base OmniModel and overlay E2E v10.2's converged backbone_state
     backbone = load_frozen_omni(bb_path, torch.device("cpu"))
     overlay = ck.get("backbone_state")
     if overlay is None:
@@ -1014,7 +992,6 @@ def _load_warmstart_e2e(cfg: Train10xConfig, device: torch.device) -> tuple[IsoF
     backbone.to(device)
     configure_unfreeze(backbone, cfg.unfreeze_backbone_mode, checkpoint=cfg.backbone_grad_checkpoint)
 
-    # 2. Build IsoFormer with updated denoise_mode & ce_dropout and load converged E2E v10.2 weights
     mc_dict = dict(ck["model_config"])
     mc_dict["denoise_mode"] = cfg.denoise_mode
     mc_dict["ce_dropout"] = float(cfg.ce_drop_prob)
@@ -1059,8 +1036,6 @@ def _build_fit_parts(cfg: Train10xConfig, model: IsoFormer, backbone, bb_sha: st
             if p.requires_grad and getattr(p, "scalar", False):
                 scales[id(p)] = scales.get(id(p), 1.0) * scalar_mult
 
-    # Route conditionally-active heads (library*, absent*, fit_summary*) to AdamW so NorMuon's
-    # matrix stacks stay 100% invariant across 10x_s3, 10x_donor, and s3_rag steps!
     cond_ids = {
         id(p)
         for name, p in model.named_parameters()
@@ -1074,7 +1049,6 @@ def _build_fit_parts(cfg: Train10xConfig, model: IsoFormer, backbone, bb_sha: st
     params = [p for p in model.parameters() if p.requires_grad] + list(selected.values())
     opts = make_optimizers(network, hidden, cfg, lr_scale=scales, params=params)
 
-    # Give sparse 7,168-dim CountFP embedding explicit AdamW weight decay (protects table_perm)
     fp_emb_w = (
         model.mol_contrastive.fp_emb.weight
         if (getattr(model, "mol_contrastive", None) is not None and model.mol_contrastive.fp_emb is not None)
@@ -1112,14 +1086,12 @@ def run_train_10x(cfg: Train10xConfig, *, profile_steps: int = 0) -> None:
     log_path = run_dir / "log.jsonl"
     t_wall0 = time.monotonic()
 
-    # 1. Load warm-started model + backbone
     model, mcfg, bb_path, backbone, bb_sha = _load_warmstart_e2e(cfg, device)
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
     parts = _build_fit_parts(cfg, model, backbone, bb_sha)
     ema = EMA(parts.params, decay=cfg.ema_decay_val)
 
-    # 2. Load shared stores, FP cache index, V4ExpandedBagSource (FP-filtered), and signed S3 plan
     packed_dir = Path(cfg.packed_dir) if Path(cfg.packed_dir).is_absolute() else (ROOT / cfg.packed_dir)
     spectra_dir = Path(cfg.spectra_dir) if Path(cfg.spectra_dir).is_absolute() else (ROOT / cfg.spectra_dir)
     fp_idx_path = Path(cfg.fp_cache_index) if Path(cfg.fp_cache_index).is_absolute() else (ROOT / cfg.fp_cache_index)
@@ -1221,8 +1193,7 @@ def run_train_10x(cfg: Train10xConfig, *, profile_steps: int = 0) -> None:
         torch.cuda.reset_peak_memory_stats(device)
 
     model.train()
-    # On-device accumulators (zero per-step GPU->CPU syncs; synced only every log_every steps!)
-    acc_gpu = torch.zeros(4, dtype=torch.float64, device=device)  # [x10_s3_ce, donor_ce, s3_rag_ce, abs_bce]
+    acc_gpu = torch.zeros(4, dtype=torch.float64, device=device)
     acc_cnt = [0, 0, 0, 0]
     overflow_tot = torch.zeros((), dtype=torch.int64, device=device)
     step_times: list[float] = []
@@ -1303,7 +1274,6 @@ def run_train_10x(cfg: Train10xConfig, *, profile_steps: int = 0) -> None:
                     **model_kw, **gen_kw, **perm_kw,
                 )
 
-        # Compute objective in fp32
         if is_donor:
             U, K, C = sh.units, sh.members, sh.cands
             hc = bag.hard_cols.view(U, K, C)[:, 0, :] if bag.hard_cols is not None else None
@@ -1440,7 +1410,6 @@ def run_train_10x(cfg: Train10xConfig, *, profile_steps: int = 0) -> None:
                 return
             continue
 
-        # On-device scalar accumulation (zero per-step host sync!)
         if item.kind == "10x_s3":
             acc_gpu[0].add_(step_ce_val.double())
             acc_cnt[0] += 1

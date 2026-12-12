@@ -16,25 +16,19 @@ def _make_synthetic_runs(device: torch.device, lengths: tuple[int, ...], *, seed
         torch.tensor(lengths, device=device),
         output_size=n,
     )
-    # Mark middle runs as padding to exercise mixed valid/invalid tiles
     valid = (run != 2) & (run != 5)
-    # Realistic 128-bit fragment masks with subset/superset, genuine disjoint pairs, and bit-63 negative int64
     lo = torch.randint(0, 1 << 20, (n,), device=device, dtype=torch.int64, generator=g)
     hi = torch.randint(0, 1 << 8, (n,), device=device, dtype=torch.int64, generator=g)
     idx_ar = torch.arange(n, device=device)
-    # Inject parent/child pairs explicitly by AND-ing neighbors inside runs
     lo_child = lo & lo.roll(1)
     hi_child = hi & hi.roll(1)
     lo = torch.where((idx_ar % 3) == 0, lo_child, lo)
     hi = torch.where((idx_ar % 3) == 0, hi_child, hi)
-    # Inject genuine disjoint masks (low-bits-only vs high-bits-only) so exact_dag head 2 (`use_disj`) is non-trivial!
     lo = torch.where((idx_ar % 5) == 1, torch.full_like(lo, 0x0F), lo)
     hi = torch.where((idx_ar % 5) == 1, torch.zeros_like(hi), hi)
     lo = torch.where((idx_ar % 5) == 2, torch.full_like(lo, 0xF0), lo)
     hi = torch.where((idx_ar % 5) == 2, torch.zeros_like(hi), hi)
-    # Inject bit-63 signed int64 mask (negative int64) for 64..128-atom molecule safety
     lo = torch.where((idx_ar % 7) == 0, lo | (1 << 63) - (1 << 64), lo)
-    # Ensure non-zero mask on valid slots without forcing a universal shared bit, 0 on invalid slots
     zero_valid = valid & (lo == 0) & (hi == 0)
     lo = torch.where(valid, torch.where(zero_valid, torch.full_like(lo, 2), lo), torch.zeros_like(lo))
     hi = torch.where(valid, hi, torch.zeros_like(hi))
@@ -67,7 +61,6 @@ def test_triton_dag_run_attention_matches_packed_sdpa(exact_dag, head_dim):
     plan = build_run_tile_plan(run, valid, len(lengths) + 4, query_tile=query_tile_for_head_dim(head_dim))
 
     with torch.inference_mode():
-        # Reference via exact Math SDPA
         q_ref = q.transpose(0, 1)[None]
         k_ref = k.transpose(0, 1)[None]
         v_ref = v.transpose(0, 1)[None]
@@ -82,7 +75,6 @@ def test_triton_dag_run_attention_matches_packed_sdpa(exact_dag, head_dim):
                 )
                 expected = _packed_dag_sdpa(q_ref, k_ref, v_ref, dummy_ctx, hybrid=(exact_dag == "hybrid"))[0].transpose(0, 1)
 
-        # Must also work bitwise-deterministically under torch.use_deterministic_algorithms(True)
         torch.use_deterministic_algorithms(True)
         try:
             actual_1 = triton_dag_run_attention(q, k, v, plan, lo=lo, hi=hi, exact_dag=exact_dag)
@@ -92,9 +84,7 @@ def test_triton_dag_run_attention_matches_packed_sdpa(exact_dag, head_dim):
 
     assert torch.isfinite(actual_1).all()
     assert torch.count_nonzero(actual_1[~valid]) == 0
-    # Strict bitwise determinism (0.0 ULP)
     assert torch.equal(actual_1, actual_2)
-    # Exact FP16 parity vs Math SDPA reference
     torch.testing.assert_close(actual_1, expected, rtol=2e-3, atol=2e-3)
 
 
@@ -109,7 +99,6 @@ def test_triton_dag_run_attention_empty_and_single():
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (7, 5):
         pytest.skip("requires CUDA SM75+")
     dev = torch.device("cuda")
-    # Empty N=0
     empty_run = torch.empty(0, dtype=torch.int32, device=dev)
     empty_v = torch.empty(0, dtype=torch.bool, device=dev)
     plan0 = build_run_tile_plan(empty_run, empty_v, 1, query_tile=query_tile_for_head_dim(32))
@@ -117,7 +106,6 @@ def test_triton_dag_run_attention_empty_and_single():
     out0 = triton_dag_run_attention(q0, q0, q0, plan0, exact_dag=False)
     assert out0.shape == (0, 4, 32)
 
-    # Single token N=1 (all 3 modes -> self-attention == v)
     run1 = torch.zeros(1, dtype=torch.int32, device=dev)
     val1 = torch.ones(1, dtype=torch.bool, device=dev)
     lo1 = torch.tensor([1], dtype=torch.int64, device=dev)
@@ -129,7 +117,6 @@ def test_triton_dag_run_attention_empty_and_single():
     for mode in (False, True, "hybrid"):
         o1 = triton_dag_run_attention(q1, k1, v1, plan1, lo=lo1, hi=hi1, exact_dag=mode)
         torch.testing.assert_close(o1, v1, rtol=1e-3, atol=1e-3)
-    # Also check query_tile > BLOCK_M guard on HD=128 (zero-sync ValueError instead of silent uninit memory)
     plan_bad = build_run_tile_plan(run1, val1, 1, query_tile=64)
     q128 = torch.randn(1, 4, 128, dtype=torch.float16, device=dev)
     with pytest.raises(ValueError, match="query_tile"):
@@ -188,10 +175,9 @@ def test_scatter_unique_into_deterministic_parity():
         perm = torch.randperm(n_out, device=dev)[:n_real]
         idx = torch.full((n_in,), n_out, dtype=torch.int64, device=dev)
         idx[:n_real] = perm
-        idx[-10:] = -1  # negative out-of-range guard
+        idx[-10:] = -1
 
         for dtype in (torch.uint8, torch.int32, torch.int64):
-            # 1D tensor scatter
             vals = torch.randint(0, 120, (n_in,), dtype=dtype, device=dev)
             out_t = torch.full((n_out,), 7, dtype=dtype, device=dev)
             scatter_unique_into(out_t, idx, vals)
@@ -200,14 +186,12 @@ def test_scatter_unique_into_deterministic_parity():
             ref = ref.index_put((safe_idx,), vals)[:n_out]
             assert torch.equal(out_t, ref), f"1D mismatch for {dtype}"
 
-            # 1D const scatter
             out_c = torch.full((n_out,), 3, dtype=dtype, device=dev)
             scatter_unique_into(out_c, idx, 42)
             ref_c = torch.full((n_out + 1,), 3, dtype=dtype, device=dev)
             ref_c = ref_c.index_put((safe_idx,), torch.full_like(safe_idx, 42, dtype=dtype))[:n_out]
             assert torch.equal(out_c, ref_c), f"const mismatch for {dtype}"
 
-            # 2D tensor scatter
             vals2 = torch.randint(0, 120, (n_in, 8), dtype=dtype, device=dev)
             out_2 = torch.full((n_out, 8), 5, dtype=dtype, device=dev)
             scatter_unique_into(out_2, idx, vals2)
@@ -215,7 +199,6 @@ def test_scatter_unique_into_deterministic_parity():
             ref_2 = ref_2.index_put((safe_idx,), vals2)[:n_out]
             assert torch.equal(out_2, ref_2), f"2D mismatch for {dtype}"
 
-        # int32 index dtype and empty-input edge cases
         idx32 = idx.to(torch.int32)
         v32 = torch.randint(0, 120, (n_in,), dtype=torch.int32, device=dev)
         out32 = torch.full((n_out,), 9, dtype=torch.int32, device=dev)

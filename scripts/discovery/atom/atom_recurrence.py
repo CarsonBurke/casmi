@@ -31,8 +31,6 @@ class Update(nn.Module):
             self.interaction[-1].weight.mul_(0.35)
 
     def forward(self, sites, messages):
-        # Keep message magnitude relative to the initial key. Independent normalization
-        # would confuse a site that receives almost nothing with a frequently used one.
         return self.interaction(torch.cat((sites, messages), -1))
 
 

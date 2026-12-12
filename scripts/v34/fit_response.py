@@ -260,7 +260,6 @@ def run(out, physics_sha, edit_sha):
         inputs = data.select(arm)
         model, trace = train(inputs, targets, fit, arm)
         raw = predict(model, inputs, held)
-        # Shuffle acquisitions and reverse the graph axis. Inputs to the reader contain no role column.
         order = torch.randperm(len(held), generator=torch.Generator().manual_seed(405))
         restored = -predict(model, inputs, held[order.cuda()], flip=True)[order.argsort().numpy()]
         if not np.isfinite(raw).all() or not np.array_equal(raw, restored):

@@ -39,7 +39,7 @@ def to_cpu(obj: object) -> object:
     if isinstance(obj, torch.Tensor):
         return obj.detach().to("cpu", copy=True)
     if isinstance(obj, dict):
-        out = copy.copy(obj)  # the mapping's own type and attributes (a state_dict's `_metadata`, a default factory)
+        out = copy.copy(obj)
         for k, v in obj.items():
             out[k] = to_cpu(v)
         return out

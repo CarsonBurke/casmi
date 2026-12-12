@@ -70,7 +70,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--forward", type=Path, default=ROOT / "runs/forward/v2/best.pt")
     ap.add_argument("--inverse", type=Path, help="inverse checkpoint scored on the same candidates")
-    ap.add_argument("--per-mol", type=int, default=4)  # as `val_spectra_per_mol`
+    ap.add_argument("--per-mol", type=int, default=4)
     ap.add_argument("--splits", default="data/splits")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=14)
@@ -82,13 +82,11 @@ def main() -> None:
     held_out = np.load(splits / "train_excluded_mols.npy")
     spectra = SpectrumStore()
     mols = MoleculeData(held_out, graphs=args.inverse is not None)
-    # The inverse run's spectrum selection, so its metrics reproduce the run's validation; defaults otherwise.
     inv_cfg = InverseTrainConfig(splits=args.splits)
     if args.inverse is not None:
         apply_overrides(inv_cfg, json.loads((args.inverse.parent / "config.json").read_text()), ignore_unknown=True)
     assert inv_cfg.splits == args.splits
     binding = kept_from(inv_cfg, selection=False)
-    # Evaluated, not trained from: how their weights were picked is not inherited.
     require_kept_from(args.forward, torch.load(args.forward, map_location="cpu", weights_only=False), binding,
                       args.splits, legacy_negatives=None, selection=False)
     val = validation_spectra(spectra, mols, inv_cfg)

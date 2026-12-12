@@ -101,7 +101,6 @@ class Targets:
         object.__setattr__(self, "sha256", RECEIPT_SHA)
 
     def _column(self, name):
-        # A fresh header over immutable bytes prevents accidental shape or dtype changes.
         return np.frombuffer(self._data[name], LAYOUT[name])
 
     owners = property(lambda self: self._column("owners"))

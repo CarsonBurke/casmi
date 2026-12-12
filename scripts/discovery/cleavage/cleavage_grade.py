@@ -44,7 +44,6 @@ def _signatures(off, hits, scan, width):
     """Stream physical events once. A multiply assigned peak cannot witness both ends."""
     words = np.zeros((len(off) - 1, 3), np.uint32)
     flags = np.zeros(len(words), np.uint8)
-    # Epoch stamps avoid clearing an entire scan table on each of ~19M cuts.
     epoch = np.full(96, -1, np.int64)
     first_scan = np.zeros(96, np.uint8)
     directions = np.zeros(96, np.uint8)
@@ -110,8 +109,6 @@ def signatures(bridge, valid):
         and bridge.values.shape == (n, 96, 16),
         "invalid incidence axes or event on padding",
     )
-    # A scan's physical index may exceed 95 when only a subset is represented.
-    # Dense equality codes keep its occurrence relation without clipping identities.
     scans = np.where(bridge.values[..., 0] > 0, bridge.values[..., 5], -1).astype(np.int32)
     if scans.max() >= 96:
         for i in np.flatnonzero(scans.max(1) >= 96):
@@ -122,7 +119,6 @@ def signatures(bridge, valid):
 
 
 def population(bridge, valid, words, flags):
-    # Sorting within a menu avoids forming a quadratic comparison cube.
     order = np.lexsort((*words.transpose(2, 0, 1), ~valid), axis=1)
     sorted_words = np.take_along_axis(words, order[..., None], axis=1)
     ordered = np.take_along_axis(valid, order, axis=1)

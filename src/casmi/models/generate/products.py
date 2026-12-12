@@ -50,29 +50,23 @@ from casmi.generate.exchange import Vocabulary, load_vocabulary
 from casmi.structure.certify import atom_label, certificates, csr_of
 from casmi.structure.skeleton import skeleton_digest, skeleton_of  # noqa: F401  (this module's API too)
 
-# Products a list holds of a query's best formula, its second, its third: serving's budget, and the training rows'
-# (`casmi.generate.reach`: the owner's formula, then its wrong formulas), so a model trains on the lists it is served.
 BUDGET = (300, 100, 100)
-# Exchanges a list may examine per product it may hold: its work budget. On the training rows' lists (parts 0-10
-# of `casmi.generate.reach`, made under a CPU clock) a full list of 300 examined 358 exchanges at the median,
-# 874 at the 99th percentile and 2,098 at most; one of 16 at most 208, one of 100 at most 359.
 EXCHANGES = 16
 
-SeedCuts = tuple[tuple[str, str, int, str], ...]  # (core, the substituent on it, core heavy atoms, core formula)
+SeedCuts = tuple[tuple[str, str, int, str], ...]
 
 
 class Product(NamedTuple):
-    key: str | None  # its metric key where the caller named its skeleton (`known`), else None
-    skel: int  # digest of its heavy-atom skeleton certificate (`skeleton_digest`): every drawing of a key shares it
-    ident: int  # digest of its identity certificate: products of one digest are one molecule as drawn
-    seed: int  # index into the seeds given: the best-placed seed that makes it
-    depth: int  # the place of its exchange among all the list's, scored
-    sub: str  # the substituent put on
-    cores: int  # that substituent's vocabulary count
-    rate: float = 0.0  # its exchange's score
-    core: str = ""  # the core it was put on (a canonical SMILES with the mark)
-    site: int = -1  # the seed's first cut that core is (`Seed.attach`, `Seed.lost`): the product's graph is the
-    # seed's atoms but those the cut takes off, then the substituent's (`product_graph`)
+    key: str | None
+    skel: int
+    ident: int
+    seed: int
+    depth: int
+    sub: str
+    cores: int
+    rate: float = 0.0
+    core: str = ""
+    site: int = -1
 
     @property
     def smiles(self) -> str | None:
@@ -84,7 +78,6 @@ class Rates:
     """How often the world's cores that carry substituent a also carry b at the same mark: rate(a -> b)."""
 
     def __init__(self, a: Iterable[str], b: Iterable[str], rate: np.ndarray):
-        # Coded in polars: a table of millions of pairs is never a list of Python strings.
         a, b = pl.Series("a", a, dtype=pl.String), pl.Series("b", b, dtype=pl.String)
         subs = pl.concat([a, b]).unique(maintain_order=True)
         self.names = subs
@@ -121,7 +114,7 @@ def cuts(smiles: str) -> tuple[str | None, SeedCuts]:
 
 _BOND = {Chem.BondType.SINGLE: 1, Chem.BondType.DOUBLE: 2, Chem.BondType.TRIPLE: 3, Chem.BondType.AROMATIC: 4}
 _OTHER_BOND = 5
-_H_SHIFT = 13  # where `certify.atom_label` packs the hydrogen count
+_H_SHIFT = 13
 _BOND_SINGLE = 1
 
 
@@ -159,7 +152,7 @@ def database_identities(smiles: str) -> tuple[int, int]:
     if mol is None:
         return 0, 0
     Chem.RemoveStereochemistry(mol)
-    mol = Chem.RemoveHs(mol)  # an [H] kept for a double bond's stereo is a hydrogen once the stereo is gone
+    mol = Chem.RemoveHs(mol)
     drawn = digests(mol)[0]
     try:
         return drawn, digests(_TAUTOMER.Canonicalize(mol))[0]
@@ -285,7 +278,7 @@ class Seed:
 def seed_of_mol(key: str | None, mol: Chem.Mol) -> Seed:
     """The `Seed` of a standardised structure (`cuts.standardise`'s, parsed)."""
     bonds, hydrogens = sites(mol)
-    found: dict = {}  # `cuts.single_cuts`' cuts, each distinct one once, first first; and where it is
+    found: dict = {}
     for b in bonds:
         bond = mol.GetBondWithIdx(b)
         a, z = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
@@ -307,7 +300,7 @@ def seed_of(smiles: str) -> Seed | None:
     return None if mol is None else seed_of_mol(std[1], mol)
 
 
-_ISOTOPE_SHIFT = 21  # where `certify.atom_label` packs the isotope
+_ISOTOPE_SHIFT = 21
 
 
 def _plain(label: np.ndarray, element: np.ndarray) -> bool:
@@ -357,14 +350,12 @@ class Order:
         return cls(Rates.load(rates), None if library is None else Rates.load(library), dict(zip(table["sub"].to_list(), table["share"].to_list(), strict=True)))
 
 
-# --- the generator as arrays --------------------------------------------------------------------------------
-
 @lru_cache(maxsize=1 << 16)
 def _atoms(formula: str) -> dict[str, int]:
     return parse_formula(formula)
 
 
-SUBSTITUENTS = "substituents.parquet"  # `write_substituents`' file, beside the vocabulary
+SUBSTITUENTS = "substituents.parquet"
 SUB_SCHEMA = {"sub": pl.String, "label": pl.List(pl.Int64), "ends": pl.List(pl.Int16), "bond": pl.List(pl.Int8), "end": pl.Int16}
 
 
@@ -420,10 +411,10 @@ class _Tables:
         self.rates = [(t, np.array([t.ids.get(s, -1) for s in self.subs], np.int64)) for t in (order.rates, order.library) if t is not None]
         self.prior = None if order.prior is None else np.array([order.prior.get(s, 0.0) for s in self.subs], np.float64)
         self.hydrogen = self.id.get(HYDROGEN, -1)
-        self.outside: dict[tuple, int] = {(): 0}  # the elements of a formula no vocabulary formula has, interned
+        self.outside: dict[tuple, int] = {(): 0}
         self._formulas: dict[str, tuple[np.ndarray, int]] = {}
         self.graphs = self._graphs(table)
-        self.held = (vocab, order)  # what the arrays are of: `_tables` keys these by identity
+        self.held = (vocab, order)
 
     def _graphs(self, table: pl.DataFrame | None) -> tuple:
         """The kernel's substituent arrays, by id: (offsets, labels, elements, bond offsets, bonds, bond labels,
@@ -566,16 +557,16 @@ def _seed_set(seeds: Sequence[Seed | None], library: Sequence[bool], tables: _Ta
             counted.append((rank, seed))
     width = len(tables.alphabet)
     stores = {id(seed.stored[0]) if seed.stored is not None else None for _, seed in counted}
-    if len(stores) == 1 and None not in stores:  # one `SeedGraphs`' seeds: coded together
+    if len(stores) == 1 and None not in stores:
         code, sizes = counted[0][1].stored[0].codes(np.array([seed.stored[1] for _, seed in counted], np.int64), tables)
     else:
         codes = [seed.code(tables) for _, seed in counted]
         code, sizes = _cat_codes(codes, width, len(tables.rates)), np.array([len(c.core) for c in codes], np.int64)
     position = np.repeat(np.arange(len(counted), dtype=np.int64), sizes)
-    carried = code.old >= 0  # a substituent's carriers: the counted seeds with it on a cut
+    carried = code.old >= 0
     carriers = np.bincount(np.unique(position[carried] * len(tables.subs) + code.old[carried]) % max(len(tables.subs), 1), minlength=len(tables.subs))
     excess = None if tables.prior is None else np.maximum(carriers / max(len(given), 1) - tables.prior, 0.0).astype(np.float32)
-    if code.space is not None:  # one store's ranks: equal ranks are one core, and order as the strings do
+    if code.space is not None:
         core = order = code.core
     else:
         strings = [cut[0] for _, seed in counted for cut in seed.cuts]
@@ -625,7 +616,7 @@ def _scores(core: np.ndarray, sub: np.ndarray, rank: np.ndarray, rate: np.ndarra
         if k < 0 or core[e] != core[first[k]] or sub[e] != sub[first[k]]:
             k += 1
             first[k], score[k], best[k] = e, 0.0, rank[e]
-        top = 0.0  # this seed's best way to the exchange
+        top = 0.0
         j = i
         while j < n and core[order[j]] == core[e] and sub[order[j]] == sub[e] and rank[order[j]] == rank[e]:
             top = max(top, rate[order[j]])
@@ -684,7 +675,6 @@ def _exchanges(seeds: SeedSet, formula: str, tables: _Tables) -> Exchanges:
     return Exchanges(best[place], seeds.cut_site[c[place]], s[place], score[place], count[first][place], c[place])
 
 
-# What `_make` stops for, and how the caller resumes it.
 _FULL, _END, _RDKIT, _KEY = 0, 1, 2, 3
 _FRESH, _GIVEN, _SKIP, _KEEP, _DROP = 0, 1, 2, 3, 4
 
@@ -804,7 +794,7 @@ class Products:
     checked: int = 0
     dropped: int = 0
     rdkit: int = 0
-    menu: int = 0  # exchanges ranked before the construction limit
+    menu: int = 0
 
     def __len__(self) -> int:
         return len(self.seed)
@@ -839,7 +829,7 @@ def _products(seeds: SeedSet, formula: str, count: int, tables: _Tables, exchang
     masks = blocked is not None
     blocked = np.zeros(0, np.uint64) if blocked is None else blocked
     at, rdkit = 0, 0
-    keyed: tuple[int, int, str] | None = None  # (place, exchange, key) of a keyed product the masks may yet drop
+    keyed: tuple[int, int, str] | None = None
     while True:
         at, why = _make(ex.seed, ex.site, ex.sub, at, stop, want, *seeds.kernel, *tables.graphs, tables.hydrogen, known, blocked, masks,
                         seen, out_ex, out_skel, out_ident, state, pending)
@@ -893,9 +883,9 @@ class Generator:
     substituents' graphs. One path, so the rows a model trains on are the lists it is served."""
     vocab: Vocabulary
     order: Order
-    substituents: pl.DataFrame | None = None  # `substituent_table`'s; None: made here from the vocabulary
+    substituents: pl.DataFrame | None = None
 
-    FILES: ClassVar[tuple[str, ...]] = ("vocabulary.parquet", "rates.parquet", "rates_lib.parquet", SUBSTITUENTS)  # what `load` reads
+    FILES: ClassVar[tuple[str, ...]] = ("vocabulary.parquet", "rates.parquet", "rates_lib.parquet", SUBSTITUENTS)
 
     @classmethod
     def load(cls, tables: Path) -> Generator:
@@ -961,7 +951,7 @@ def smiles_hash(smiles: str) -> int:
     return int.from_bytes(hashlib.blake2b(smiles.encode(), digest_size=8).digest(), "little")
 
 
-CODED = ("core", "sub", "formula")  # structures.arrow's cut columns, dictionary-encoded with sorted dictionaries
+CODED = ("core", "sub", "formula")
 
 
 def encode_structures(table: pa.Table) -> pa.Table:
@@ -1021,12 +1011,12 @@ class SeedGraphs:
     """`casmi.generate.reach graphs`' structures.arrow (in `path`, `encode_structures`' form), memory-mapped:
     `Seed`s by their stored SMILES without RDKit, their cuts as numbers for a generator's tables (`code`)."""
 
-    FILES: ClassVar[tuple[str, ...]] = ("structures.arrow",)  # what it reads of `path`
+    FILES: ClassVar[tuple[str, ...]] = ("structures.arrow",)
 
     def __init__(self, path: Path):
         self.path = Path(path)
         table = pa.ipc.open_file(pa.memory_map(str(self.path / self.FILES[0]))).read_all()
-        self.table = table.combine_chunks() if table.num_rows else table.schema.empty_table()  # one chunk a column
+        self.table = table.combine_chunks() if table.num_rows else table.schema.empty_table()
         if not pa.types.is_dictionary(self.table.schema.field("core").type.value_type):
             raise ValueError(f"{path}: structures.arrow is not in `encode_structures`' form")
         self.hash = self.table["hash"].to_numpy()
@@ -1035,7 +1025,6 @@ class SeedGraphs:
         for name in CODED:
             column = self.table[name].chunk(0)
             self.coded[name] = (column.offsets.to_numpy(), column.values.indices.to_numpy(), column.values.dictionary)
-        # The dictionaries' strings as (offsets, UTF-8 bytes): one is read without making an Arrow scalar.
         self._text = {name: _string_buffers(self.coded[name][2]) for name in CODED}
         self._columns = {name: (*_string_buffers(self.table[name].chunk(0)), self.table[name].chunk(0).is_valid().to_numpy(zero_copy_only=False))
                          for name in ("smiles", "key", "std")}

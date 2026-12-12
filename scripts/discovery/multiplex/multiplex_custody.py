@@ -32,8 +32,6 @@ def schema():
 
 
 def hard(table, canonical, cert, denied):
-    # Empty Murcko fields intentionally leave analogues on distinct skeletons
-    # separate. The control custodian can apply a stricter opaque veto.
     atom = family.static(table, canonical, cert, pl.Series([""] * len(table)))
     return atom, closing.touches(atom, denied)
 
@@ -59,7 +57,6 @@ def publish(scope):
         p = Path(d) / "output"
         p.mkdir()
         np.save(p / "veto.npy", suffix, allow_pickle=False)
-        # Group coordinates are compact within this suffix. Never issue prefix labels.
         local = np.full(len(suffix), -1, np.int32)
         local[~suffix] = np.unique(group[~ban], return_inverse=True)[1].ravel()
         np.save(p / "group.npy", local, allow_pickle=False)

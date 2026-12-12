@@ -60,8 +60,6 @@ def solve_coefficients(x, value, remove=None):
     rows = qr(x[:, cols].T, mode="economic", pivoting=True)[2][:rank]
     square = x[rows][:, cols]
     beta = np.zeros(x.shape[1])
-    # Quantization eliminates floating noise on inactive features. Enforce the
-    # same absolute error bound after this operation on all untouched rows.
     beta[cols] = np.round(np.linalg.solve(square, value[rows]), 12)
     error = float(np.max(np.abs(x @ beta - value)))
     require(error < 1e-10, "prior component identity failed")
@@ -75,7 +73,6 @@ def separate(x, value, remove=None):
         return value, evidence
     evidence["removed"] = float(beta[remove])
     beta[remove] = 0
-    # Dot only the non-measured columns so an equal route always gives a tie.
     keep = np.flatnonzero(beta)
     clean = (x[:, keep] * beta[keep]).sum(axis=1)
     return clean, evidence

@@ -78,7 +78,6 @@ def inventory(ids, g, b):
     far = g.atom[start[slot] + b.v[row]]
     pair = np.column_stack((near, far)).astype(np.uint64)
     code = ((pair << 32) + pair[:, ::-1]).ravel()
-    # Commutative hashed endpoint multiset preserves multiplicity at a single observed m/z.
     code = (code ^ (code >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
     code = (code ^ (code >> 27)) * np.uint64(0x94D049BB133111EB)
     code ^= code >> 31
@@ -107,7 +106,6 @@ def spectrum(x, owner):
 
 
 def observed(mass, slot, code, peaks, weight, strong, n):
-    # Sorted targets and a range query keep every possible hydrogen shift and coincident match.
     idx = np.argsort(peaks)
     centers = peaks[idx]
     ions = (mass[:, None] + np.array([-1, 0, 1]) * 1.00782503).ravel()

@@ -115,8 +115,6 @@ def project(lo, hi, ao, bo, atom, bond, rows):
         out[3] = out[5] = (w & 255) ^ ((w >> 8) & 255) ^ out[2]
         if m == 1:
             continue
-        # A non-ring bond is always a DFS tree edge. Entry/exit intervals identify
-        # which endpoint faces the other bridge, independent of native orientation.
         top = 0
         stack[0] = 0
         entry[0] = 0

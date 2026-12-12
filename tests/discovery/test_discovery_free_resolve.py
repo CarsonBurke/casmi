@@ -32,7 +32,7 @@ def fixture():
         done[q, j] = True
         scores[q, j] = score
 
-    add(0, 0, "C", 12)  # Wrong composition here, eligible later on a different route
+    add(0, 0, "C", 12)
     add(0, 1, "CCO", 9)
     add(0, 79, "COC", 9)
     add(0, 80, "COC", 11)
@@ -100,7 +100,6 @@ def test_paired_release_and_integrity(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "ROOT", tmp_path)
     monkeypatch.setattr(r, "OWNERS", len(roster))
     monkeypatch.setattr(r, "inputs", lambda: (vocab, roster))
-    # The store in each pytest fixture is private. Test both positive and negative hits.
     r.chem.MetricKeys().add(["C", "N"], {"key": np.asarray(["VNWKTOKETHGBQD", ""], dtype=r.chem.KEY)})
     pins = {arm: write_arm(tmp_path / arm, arm, raw) for arm in r.ARMS}
     with pytest.raises(ValueError, match="input drift"):

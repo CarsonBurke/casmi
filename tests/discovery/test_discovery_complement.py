@@ -82,7 +82,6 @@ def test_insertion_connectivity_and_activation():
         }
     )
     result = proposals(search, closure, groups, frame, np.array([0.5]))
-    # The same acetamide arises through both typed linker directions and consumes only one output.
     smiles = [Chem.MolToSmiles(Chem.MolFromSmiles(v)) for v in result["extended"]]
     assert smiles.count(product) == 1
     assert result["routes"] >= 2
@@ -151,5 +150,4 @@ def test_direct_count_factorization_matches_tied_cartesian_pairs():
     groups = np.array([[0, 0, 0], [0, 1, 0]], np.int32)
     energy = np.array([4.0, 5.0])
     axis = (np.array([2.0, 1.0, 1.0]), np.array([50.0]), np.array([0, 3]), np.arange(3), np.array([2.0]))
-    # Within first class one route above 3 and four tied. In the second, five above 3.
     assert count(groups, energy, *axis, *axis, np.array([10.0, 11.0]), 3.0, 110.0, 0) == (6, 1, 1, 4)

@@ -11,8 +11,6 @@ from scripts.discovery import cleavage_alias as alias
 
 
 def fixture():
-    # Two representations of the same molecule, with an asymmetric charged cut
-    # flipped, a second unsupported cut, reversed cut order and shuffled marks.
     whole = np.zeros((3, 24), np.uint8)
     whole[1:, 5:10] = [5, 128, 2, 4, 8]
     whole[1:, 11] = 1
@@ -108,7 +106,6 @@ def test_compressed_inventory_and_root_code_equivalence_matches_reader():
     roots = np.repeat(sites[1:2, 1:3, :4], n, axis=0)
     roots[:, 0, 0] = [8, 10, 9, 7, 8, 14]
     roots[:, 0, 2] = [65, 129, 193, 65, 65, 65]
-    # The reader encodes one group for boron and arsenic in every field.
     whole[1, 19], whole[1, 23] = 1, 0
     cuts[1, 19], cuts[1, 23] = 1, 0
     cuts[2, 6] += 1

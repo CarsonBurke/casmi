@@ -77,7 +77,6 @@ class IsoDiffV3Arbitrator(nn.Module):
         dp = float(cfg.dropout)
         scan_dim = N_SCAN_FEAT_V3
 
-        # 1. Zero-CE-safe scan encoder & dual-backbone observed/absent peak encoders
         self.scan_enc = nn.Sequential(
             nn.Linear(scan_dim, d),
             nn.SiLU(),
@@ -86,7 +85,6 @@ class IsoDiffV3Arbitrator(nn.Module):
             nn.LayerNorm(d),
         )
 
-        # obs_in: 9 (v5) + 6 (v45 + dual-backbone agree/disagree) + (N_PEAK_FEATURES + 4) + 2*de
         obs_in = 15 + (N_PEAK_FEATURES + 4) + 2 * de
         abs_in = 10 + 2 * de
         self.obs_in = nn.Sequential(nn.Linear(obs_in, d), nn.LayerNorm(d), nn.SiLU(), nn.Dropout(dp))
@@ -95,7 +93,6 @@ class IsoDiffV3Arbitrator(nn.Module):
         self.obs_axial = nn.ModuleList(CandidateAxisBlock(d, cfg.n_heads) for _ in range(cfg.n_axial_layers))
         self.abs_axial = nn.ModuleList(CandidateAxisBlock(d, cfg.n_heads) for _ in range(cfg.n_axial_layers))
 
-        # 2. Unique-Subgraph Difference Cross-Attention Queries (ONLY query differential peaks!)
         self.sub_obs_q = nn.Sequential(
             nn.Linear(de + 4, d), nn.LayerNorm(d), nn.SiLU(), nn.Dropout(dp), nn.Linear(d, d)
         )
@@ -107,11 +104,9 @@ class IsoDiffV3Arbitrator(nn.Module):
         self.abs_k = nn.Linear(d, d, bias=False)
         self.abs_v = nn.Linear(d, d, bias=False)
 
-        # Learned attention bias weights on dual-backbone peak disagreement & pairwise WL uniqueness
         self.obs_att_bias = nn.Linear(6, 1, bias=False)
         self.abs_att_bias = nn.Linear(4, 1, bias=False)
 
-        # 3. Candidate-symmetric Spectrum-Support & Uncertainty Gate (dual-backbone + Latent-CE entropy!)
         self.spec_gate = nn.Sequential(
             nn.Linear(13, 32),
             nn.SiLU(),
@@ -119,9 +114,8 @@ class IsoDiffV3Arbitrator(nn.Module):
             nn.Linear(32, 1),
         )
         nn.init.zeros_(self.spec_gate[-1].weight)
-        nn.init.constant_(self.spec_gate[-1].bias, 1.0)  # sigmoid(1.0) = 0.73 open at step 0
+        nn.init.constant_(self.spec_gate[-1].bias, 1.0)
 
-        # 4. Per-scan pairwise state fusion (26 directional dual-backbone + LCE + WL physical scalars)
         self.n_scan_pair_scalars = 26
         self.pair_scan_fuse = nn.Sequential(
             nn.Linear(2 * d + self.n_scan_pair_scalars, d, bias=False),
@@ -131,7 +125,6 @@ class IsoDiffV3Arbitrator(nn.Module):
             nn.Linear(d, d, bias=False),
         )
 
-        # 5. Candidate-symmetric scan-reliability gate (zero-init -> uniform 1/M_b at step 0)
         self.rel_gate = nn.Sequential(
             nn.Linear(scan_dim + 10, d),
             nn.SiLU(),
@@ -141,12 +134,10 @@ class IsoDiffV3Arbitrator(nn.Module):
         nn.init.zeros_(self.rel_gate[-1].weight)
         nn.init.zeros_(self.rel_gate[-1].bias)
 
-        # 6. Multi-CE breakdown regime parameters (Low=15, Mid=35, High=60 eV; works on 0%-CE via q_ge!)
         self.register_buffer("ce_centers", torch.tensor([15.0, 35.0, 60.0], dtype=torch.float32), persistent=False)
         self.register_buffer("ce_grid_buf", torch.tensor(ANCHORED_CE_GRID, dtype=torch.float32), persistent=False)
         self.ce_log_width = nn.Parameter(torch.tensor(math.log(14.0)))
 
-        # 7. Dual-Polarity, Latent-Multi-CE, & Dual-Backbone Antisymmetric Readout
         self.n_bag_pair_scalars = 20
         readout_in = 5 * d + self.n_bag_pair_scalars
         self.readout = nn.Sequential(
@@ -161,9 +152,8 @@ class IsoDiffV3Arbitrator(nn.Module):
         )
         nn.init.normal_(self.readout[-1].weight, mean=0.0, std=1e-3)
 
-        # Standalone dual-backbone physical anchor slopes (strictly positive; v5 LCE + v4.5)
-        self.beta_v5_raw = nn.Parameter(torch.tensor(0.0))    # softplus(0) ~ 0.693
-        self.beta_v45_raw = nn.Parameter(torch.tensor(-0.9))  # softplus(-0.9) ~ 0.341
+        self.beta_v5_raw = nn.Parameter(torch.tensor(0.0))
+        self.beta_v45_raw = nn.Parameter(torch.tensor(-0.9))
 
     @property
     def beta_v5(self) -> torch.Tensor:
@@ -176,55 +166,50 @@ class IsoDiffV3Arbitrator(nn.Module):
     def forward(
         self,
         *,
-        # Bag / scan-group topology
-        group_bag: torch.Tensor,          # (G,) int64 in [0, B)
-        group_valid: torch.Tensor,        # (G, K) bool
-        group_real: torch.Tensor,         # (G,) bool
+        group_bag: torch.Tensor,
+        group_valid: torch.Tensor,
+        group_real: torch.Tensor,
         n_bags: int,
-        bag_cand_valid: torch.Tensor,     # (B, K) bool
-        # Per-scan Forward-v5 + Anchored Latent-CE + Forward-v4.5 tensors
-        spec_ll: torch.Tensor,            # (G, K) float32
-        bilateral_ll: torch.Tensor,       # (G, K) float32 (native Forward-v5)
-        lce_bilat: torch.Tensor,          # (G, K) float32 (Anchored Latent-CE Forward-v5)
-        lce_resid: torch.Tensor,          # (G, K) float32 (lce_bilat - bilateral_ll)
-        explained: torch.Tensor,          # (G, K) float32
-        v45_spec_ll: torch.Tensor,        # (G, K) float32
-        v45_bilat_ll: torch.Tensor,       # (G, K) float32
-        v45_explained: torch.Tensor,      # (G, K) float32
-        spec_charge: torch.Tensor,        # (G,) float32 (+1 / -1)
-        scan_feat: torch.Tensor,          # (G, N_SCAN_FEAT_V3) float32
-        ce_vals: torch.Tensor,            # (G, MAX_CE_VALUES) float32
-        ce_known: torch.Tensor,           # (G, MAX_CE_VALUES) bool
-        has_ce_raw: torch.Tensor,         # (G,) bool
-        ce_nat_mean: torch.Tensor,        # (G,) float32
-        q_ge: torch.Tensor,               # (G, 5) float32 Anchored Latent-CE posterior
-        q_ent: torch.Tensor,              # (G,) float32 normalized posterior entropy [0, 1]
-        scan_min_w: torch.Tensor,         # (G,) float32
-        prec_mz: torch.Tensor,            # (G,) float32
-        # Observed peak tensors aligned across K candidates (P_grp unique group-peaks)
-        gpeak_group: torch.Tensor,        # (P_grp,) int64 in [0, G)
-        gpeak_valid: torch.Tensor,        # (P_grp,) bool
-        gain: torch.Tensor,               # (P_grp, K) float32 (Forward-v5)
-        resp: torch.Tensor,               # (P_grp, K) float32 (Forward-v5)
-        supported: torch.Tensor,          # (P_grp, K) float32 (Forward-v5)
-        dmz_ppm: torch.Tensor,            # (P_grp, K) float32
-        v45_gain: torch.Tensor,           # (P_grp, K) float32 (Forward-v4.5)
-        v45_resp: torch.Tensor,           # (P_grp, K) float32 (Forward-v4.5)
-        u_obs_pair: torch.Tensor,         # (P_grp, K, K, 12) float32 pairwise WL diff
-        e_obs: torch.Tensor,              # (P_grp, K, de) float32
-        peak_w: torch.Tensor,             # (P_grp,) float32
-        peak_mz: torch.Tensor,            # (P_grp,) float32
-        peak_noise: torch.Tensor,         # (P_grp,) float32
-        peak_feat: torch.Tensor,          # (P_grp, 14) float32
-        # Top-T predicted-but-ABSENT ions per (G, K, T)
-        top_mz: torch.Tensor,             # (G, K, T) float64
-        top_p: torch.Tensor,              # (G, K, T) float32
-        top_valid: torch.Tensor,          # (G, K, T) bool
-        top_u_pair: torch.Tensor,         # (G, K, T, K, 12) float32
-        top_e: torch.Tensor,              # (G, K, T, de) float32
-        # Unique-subgraph difference embeddings per ordered pair (i > j)
-        sub_diff_emb: torch.Tensor,       # (B, K, K, de) float32
-        sub_diff_frac: torch.Tensor,      # (B, K, K, 4) float32
+        bag_cand_valid: torch.Tensor,
+        spec_ll: torch.Tensor,
+        bilateral_ll: torch.Tensor,
+        lce_bilat: torch.Tensor,
+        lce_resid: torch.Tensor,
+        explained: torch.Tensor,
+        v45_spec_ll: torch.Tensor,
+        v45_bilat_ll: torch.Tensor,
+        v45_explained: torch.Tensor,
+        spec_charge: torch.Tensor,
+        scan_feat: torch.Tensor,
+        ce_vals: torch.Tensor,
+        ce_known: torch.Tensor,
+        has_ce_raw: torch.Tensor,
+        ce_nat_mean: torch.Tensor,
+        q_ge: torch.Tensor,
+        q_ent: torch.Tensor,
+        scan_min_w: torch.Tensor,
+        prec_mz: torch.Tensor,
+        gpeak_group: torch.Tensor,
+        gpeak_valid: torch.Tensor,
+        gain: torch.Tensor,
+        resp: torch.Tensor,
+        supported: torch.Tensor,
+        dmz_ppm: torch.Tensor,
+        v45_gain: torch.Tensor,
+        v45_resp: torch.Tensor,
+        u_obs_pair: torch.Tensor,
+        e_obs: torch.Tensor,
+        peak_w: torch.Tensor,
+        peak_mz: torch.Tensor,
+        peak_noise: torch.Tensor,
+        peak_feat: torch.Tensor,
+        top_mz: torch.Tensor,
+        top_p: torch.Tensor,
+        top_valid: torch.Tensor,
+        top_u_pair: torch.Tensor,
+        top_e: torch.Tensor,
+        sub_diff_emb: torch.Tensor,
+        sub_diff_frac: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
         G, K = group_valid.shape
         B = n_bags
@@ -242,7 +227,6 @@ class IsoDiffV3Arbitrator(nn.Module):
         pair_off = pair_ok & ~eye_k
         g_pair_off = (gv[:, :, None] & gv[:, None, :]) & ~eye_k
 
-        # ---- 0. Hard Zero-Signal Mask & Candidate-Symmetric Dual-Backbone Spectrum-Support Gate ----
         pw_clean = torch.where(gpeak_valid, peak_w.clamp_min(0.0), torch.zeros_like(peak_w))
         scan_pw_sum = _seg_sum(pw_clean, gpeak_group, G, presorted=True)
         expl_max_g = _masked_max_k(explained, gv, dim=1).squeeze(1)
@@ -284,14 +268,13 @@ class IsoDiffV3Arbitrator(nn.Module):
             dim=-1,
         )
         spec_gate_g = torch.sigmoid(self.spec_gate(gate_in.to(dtype)).squeeze(-1).float())
-        spec_gate_g = torch.where(has_obs_signal_g, spec_gate_g, torch.zeros_like(spec_gate_g))  # EXACT 0.0 when empty!
+        spec_gate_g = torch.where(has_obs_signal_g, spec_gate_g, torch.zeros_like(spec_gate_g))
 
-        scan_emb = self.scan_enc(scan_feat.to(dtype))  # (G, d)
+        scan_emb = self.scan_enc(scan_feat.to(dtype))
         sub_in = torch.cat((sub_diff_emb.float(), sub_diff_frac.float()), dim=-1).to(dtype)
         q_sub_obs = self.sub_obs_q(sub_in).float() * pair_off[:, :, :, None].float()
         q_sub_abs = self.sub_abs_q(sub_in).float() * pair_off[:, :, :, None].float()
 
-        # ---- 1. Consensus-Subtracted Dual-Backbone Observed Peak Representation + Cross-Attention ----
         pk_cand_all = group_valid[gpeak_group] & gpeak_valid[:, None] & (pw_clean[:, None] > 0.0)
         pk_active = pk_cand_all.any(dim=1) & (
             (gain.abs() + resp.abs() + supported.abs() + dmz_ppm.abs() + v45_gain.abs() + v45_resp.abs())
@@ -376,7 +359,6 @@ class IsoDiffV3Arbitrator(nn.Module):
             dg45_ij = a_g45[:, :, None] - a_g45[:, None, :]
             dr45_ij = a_r45[:, :, None] - a_r45[:, None, :]
 
-            # Vanishes identically whenever candidates i and j have identical v5 AND v4.5 predictions!
             diff_act_obs = (
                 torch.tanh(dg_ij.abs() + dr_ij.abs() + ds_ij.abs() + dd_ij.abs() + dg45_ij.abs() + dr45_ij.abs())
                 * pk_pair_ok.float()
@@ -436,7 +418,6 @@ class IsoDiffV3Arbitrator(nn.Module):
             sc_v45_obs_win = torch.zeros((G, K, K), dtype=torch.float32, device=dev)
             sc_bb_peak_agree = torch.zeros((G, K, K), dtype=torch.float32, device=dev)
 
-        # ---- 2. Comparative Predicted-but-ABSENT Falsification + Pairwise Graph-Diff Cross-Attention ----
         dummy_u = torch.zeros((G, K, self.cfg.top_ions, 16), dtype=torch.float32, device=dev)
         absent = build_comparative_absent_tensor(
             top_mz,
@@ -519,7 +500,6 @@ class IsoDiffV3Arbitrator(nn.Module):
         sc_abs_uin = (cw * F.relu(dp_ij) * u_abs_in).sum(dim=1)
         sc_abs_ucut = (cw * F.relu(dp_ij) * u_abs_cut).sum(dim=1)
 
-        # ---- 3. Per-Scan Dual-Backbone + Latent-CE Pairwise State Fusion ----
         spec_ll_ij = (spec_ll[:, :, None] - spec_ll[:, None, :]) * g_pair_off.float()
         bilat_ll_ij = (bilateral_ll[:, :, None] - bilateral_ll[:, None, :]) * g_pair_off.float()
         lce_bilat_ij = (lce_bilat[:, :, None] - lce_bilat[:, None, :]) * g_pair_off.float()
@@ -574,7 +554,7 @@ class IsoDiffV3Arbitrator(nn.Module):
                 sc_bb_peak_agree.asinh(),
             ),
             dim=-1,
-        )  # (G, K, K, 26)
+        )
 
         sg_b = spec_gate_g[:, None, None, None]
         obs_pair_vec = obs_pair_vec * sg_b
@@ -585,7 +565,6 @@ class IsoDiffV3Arbitrator(nn.Module):
         ).float()
         h_scan_pair = h_scan_pair * g_pair_off[:, :, :, None].float() * sg_b
 
-        # ---- 4. Candidate-Symmetric Scan-Reliability Gate + Dual-Polarity & Latent-Multi-CE Pooling ----
         ll_diff_k = torch.where(gv, bl_ref - ll_mean_g[:, None], torch.zeros_like(bl_ref))
         ll_std_k = _masked_mean_k(ll_diff_k ** 2, gv, dim=1).squeeze(1).clamp_min(1e-8).sqrt()
         v45_diff_k = torch.where(gv, v45_bilat_ll - v45_mean_g[:, None], torch.zeros_like(v45_bilat_ll))
@@ -594,7 +573,6 @@ class IsoDiffV3Arbitrator(nn.Module):
         abs_sum_k = (chan_w[:, :, None] * P_k).sum(dim=1)
         abs_mean_k = _masked_mean_k(abs_sum_k, gv, dim=1).squeeze(1)
         abs_std_k = _masked_mean_k((abs_sum_k - abs_mean_k[:, None]) ** 2, gv, dim=1).squeeze(1).clamp_min(1e-8).sqrt()
-        # Symmetric cosine agreement between v5 LCE and v4.5 centered scan profiles (candidate-permutation-invariant!)
         bb_cov = _masked_mean_k(ll_diff_k * v45_diff_k, gv, dim=1).squeeze(1)
         bb_corr_g = (bb_cov / (ll_std_k * v45_std_k).clamp_min(1e-6)).clamp(-1.0, 1.0)
 
@@ -636,7 +614,6 @@ class IsoDiffV3Arbitrator(nn.Module):
             B,
         ).view(B, K, K, self.n_scan_pair_scalars)
 
-        # Calibrated Forward-v5 Anchored-LCE & Forward-v4.5 bag LLs
         LL_v5 = _seg_sum(ll_weight_g[:, None] * ll_diff_k, group_bag, B)
         LL_v5 = (LL_v5 - _masked_mean_k(LL_v5, bag_cand_valid, dim=1)) * bag_cand_valid.float()
         ll_v5_ij = (LL_v5[:, :, None] - LL_v5[:, None, :]) * pair_off.float()
@@ -653,7 +630,6 @@ class IsoDiffV3Arbitrator(nn.Module):
             rms = (sq / cnt).clamp_min(0.0625).sqrt()
             return (m / rms).clamp(-4.5, 4.5) * pair_off.float()
 
-        # View 2 & 3: Explicit Dual-Polarity (`+1` vs `-1`) Cross-View Complementarity
         is_pos = group_real & (spec_charge > 0.0)
         is_neg = group_real & (spec_charge < 0.0)
         alpha_pos = _seg_softmax(rel_logit, group_bag, B, is_pos)
@@ -696,21 +672,18 @@ class IsoDiffV3Arbitrator(nn.Module):
             torch.zeros_like(m_lce_z),
         )
 
-        # View 4: Latent-CE-Powered Multi-Energy Breakdown Consistency (works on BOTH CE-present AND 0%-CE bags!)
         ce_width = self.ce_log_width.exp().clamp(4.0, 50.0)
-        # Known-CE membership via RBF on raw ce_vals
         rbf_known = torch.exp(-0.5 * ((ce_vals[:, :, None] - self.ce_centers[None, None, :]) / ce_width) ** 2)
         rbf_known = rbf_known * ce_known[:, :, None].float()
-        ce_w_known = rbf_known.sum(dim=1)  # (G, 3)
+        ce_w_known = rbf_known.sum(dim=1)
         ce_w_known = ce_w_known / ce_w_known.sum(dim=-1, keepdim=True).clamp_min(1e-6)
 
-        # Latent-CE membership for 0%-CE scans via Anchored Latent-CE posterior q_ge over [ce_nat_mean, 15, 30, 45, 65]!
         nodes_lat = torch.cat(
             (ce_nat_mean.clamp(2.0, 180.0)[:, None], self.ce_grid_buf[None, :].expand(G, -1)),
             dim=-1,
-        )  # (G, 5)
-        rbf_lat = torch.exp(-0.5 * ((nodes_lat[:, :, None] - self.ce_centers[None, None, :]) / ce_width) ** 2)  # (G, 5, 3)
-        ce_w_lat = (q_ge[:, :, None] * rbf_lat).sum(dim=1)  # (G, 3)
+        )
+        rbf_lat = torch.exp(-0.5 * ((nodes_lat[:, :, None] - self.ce_centers[None, None, :]) / ce_width) ** 2)
+        ce_w_lat = (q_ge[:, :, None] * rbf_lat).sum(dim=1)
         ce_w_lat = ce_w_lat / ce_w_lat.sum(dim=-1, keepdim=True).clamp_min(1e-6)
 
         has_ce_g = ce_known.any(dim=-1, keepdim=True)
@@ -752,7 +725,6 @@ class IsoDiffV3Arbitrator(nn.Module):
             m_pol_bal,
         )
 
-        # 20 bag-level pairwise scalars (ALL strictly 0.0 on identical predictions / empty spectrum!)
         bag_scalars = (
             torch.stack(
                 (
@@ -762,14 +734,14 @@ class IsoDiffV3Arbitrator(nn.Module):
                     m_pol_min,
                     m_pol_conc,
                     m_ce_min,
-                    S_all[..., 3],   # obs_win
-                    S_all[..., 5],   # obs_disagree_win
-                    S_all[..., 7],   # obs_u_in
-                    S_all[..., 9],   # obs_u_cut
-                    S_all[..., 12],  # abs_pen
-                    S_all[..., 13],  # abs_above_floor
-                    S_all[..., 14],  # abs_u_in
-                    S_all[..., 15],  # abs_u_cut
+                    S_all[..., 3],
+                    S_all[..., 5],
+                    S_all[..., 7],
+                    S_all[..., 9],
+                    S_all[..., 12],
+                    S_all[..., 13],
+                    S_all[..., 14],
+                    S_all[..., 15],
                     ll_v45_ij.asinh(),
                     ll_v45_ij / 10.0,
                     m_v45_pol_bal,
@@ -783,7 +755,6 @@ class IsoDiffV3Arbitrator(nn.Module):
             * bag_has_signal[:, None, None, None]
         )
 
-        # ---- 5. Strictly Antisymmetric & Zero-Prior-Guaranteed Readout + Cycle-Free Projection ----
         feat_ij = torch.cat((H_all, H_pol_bal, H_pol_agree, H_ce_min, H_ce_spread, bag_scalars), dim=-1)
         f_ij = self.readout(feat_ij.to(dtype)).squeeze(-1).float()
 
@@ -842,17 +813,17 @@ class IsoDiffV3(nn.Module):
         shape,
         hits: int,
         *,
-        bag_mols: torch.Tensor,         # (B_o, K) int64
-        bag_valid: torch.Tensor,        # (B_o, K) bool
-        inst_owner: torch.Tensor,       # (S,) int64 in [0, B_o)
-        inst_cand: torch.Tensor,        # (S,) int64 in [0, K)
-        inst_group: torch.Tensor,       # (S,) int64 in [0, G)
-        group_bag: torch.Tensor,        # (G,) int64 in [0, B_all)
-        group_spec: torch.Tensor,       # (G,) int64
-        group_real: torch.Tensor,       # (G,) bool
-        bag_cand_valid: torch.Tensor,   # (B_all, K) bool
+        bag_mols: torch.Tensor,
+        bag_valid: torch.Tensor,
+        inst_owner: torch.Tensor,
+        inst_cand: torch.Tensor,
+        inst_group: torch.Tensor,
+        group_bag: torch.Tensor,
+        group_spec: torch.Tensor,
+        group_real: torch.Tensor,
+        bag_cand_valid: torch.Tensor,
         gpeaks_cap: int,
-        ce_drop_bag: torch.Tensor | None = None,  # (B_all,) bool optional bag-level CE-dropout mask
+        ce_drop_bag: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         dev = raw["n"].device
         S = shape.spectra
@@ -863,7 +834,6 @@ class IsoDiffV3(nn.Module):
         n_inst = raw["n"].long()[1]
         inst_valid = torch.arange(S, device=dev) < n_inst
 
-        # Optional bag-level CE-dropout projected cleanly onto instances BEFORE frozen backbones!
         ce_drop_inst = None
         if ce_drop_bag is not None:
             G_tot = group_bag.shape[0]
@@ -871,17 +841,14 @@ class IsoDiffV3(nn.Module):
             inst_bag = group_bag[safe_g_all].clamp(0, B_all - 1)
             ce_drop_inst = ce_drop_bag[inst_bag] & inst_valid & (inst_group < G_tot)
 
-        # 1. Exact GPU pairwise WL structural diff
         pair_diff, row_pair_wl, _slot_na = compute_batch_pairwise_wl(
             raw, shape, bag_mols, bag_valid, inst_owner, inst_cand, inst_valid, atom_cap=self.cfg.atom_cap
         )
 
-        # 2. Dual-backbone (Frozen Forward-v5 + 4-grid LCE + Frozen Forward-v4.5) extraction
         ev = self.extractor(
             raw, shape, hits, row_pair_wl=row_pair_wl, ce_drop_inst=ce_drop_inst, with_embeddings=True
         )
 
-        # 3. Unique-subgraph difference embeddings
         sub_emb_o, sub_frac_o = compute_sub_diff_embeddings(
             ev["atom_h_tok"], ev["tok_mol"], ev["tok_kind"], bag_mols, bag_valid, pair_diff, shape.mols
         )
@@ -899,7 +866,6 @@ class IsoDiffV3(nn.Module):
         group_spec_e = group_spec[:G_eff]
         group_real_e = group_real[:G_eff]
 
-        # 4. Scatter per-instance tensors into scan-group x candidate layout (G_eff, K, ...)
         real_i = inst_valid & (inst_group < G_eff)
         safe_g = torch.where(real_i, inst_group, torch.zeros_like(inst_group))
         safe_k = torch.where(real_i, inst_cand, torch.zeros_like(inst_cand))
@@ -946,7 +912,6 @@ class IsoDiffV3(nn.Module):
         scan_conc = _scatter_g(ev["scan_conc"])
         prec_mz = _scatter_g(ev["precursor_mz"])
 
-        # 5. Compute exact candidate-permutation-invariant Anchored Latent-CE posterior on GPU!
         lce = compute_anchored_latent_ce_gpu(
             bilat_5,
             group_valid,
@@ -972,7 +937,6 @@ class IsoDiffV3(nn.Module):
             breakdown_6=breakdown_6,
         )
 
-        # 6. Align observed peaks across K candidates into compact (P_eff, K, ...)
         s_peaks = raw["s_peaks"].long()
         g_npk = torch.where(
             group_real_e, s_peaks[group_spec_e.clamp(0, shape.uspectra - 1)], torch.zeros_like(group_spec_e)
@@ -1085,10 +1049,10 @@ def isodiff_v3_loss(
     out_right: dict[str, torch.Tensor],
     out_wrong: dict[str, torch.Tensor] | None,
     *,
-    bag_valid: torch.Tensor,          # (B, K) bool
-    positive: torch.Tensor,           # (B, K) bool
-    donor_truth: torch.Tensor | None, # (B, K) bool
-    use_recip: torch.Tensor | None,   # (B,) bool
+    bag_valid: torch.Tensor,
+    positive: torch.Tensor,
+    donor_truth: torch.Tensor | None,
+    use_recip: torch.Tensor | None,
     label_smoothing: float = 0.03,
 ) -> dict[str, torch.Tensor]:
     """Calibrated Dual-Backbone + 0%-CE Uncertainty-Aware Objective for IsoDiff-v3:
@@ -1115,7 +1079,6 @@ def isodiff_v3_loss(
     ar_b = torch.arange(B, device=dev)
     rival_mask = bag_valid & ~positive
 
-    # Dual-backbone hard-blocker weights: emphasize rivals that score high on EITHER Forward-v5 LCE OR Forward-v4.5!
     ll_v5 = out_right["LL"].detach()
     ll_v45 = out_right.get("LL_v45", torch.zeros_like(ll_v5)).detach()
     ll_ref = 0.65 * ll_v5 + 0.35 * ll_v45
@@ -1124,7 +1087,6 @@ def isodiff_v3_loss(
     n_riv = rival_mask.float().sum(dim=1, keepdim=True).clamp_min(1.0)
     pair_w = torch.where(rival_mask, 0.4 / n_riv + 0.6 * hard_w, torch.zeros_like(hard_w))
 
-    # 1. Direct pairwise BCE + margin on A_neural(t, j) and A_total(t, j)
     a_n_tj = A_n[ar_b, t_idx, :]
     a_t_tj = A_t[ar_b, t_idx, :]
     bce_n = (F.softplus(-a_n_tj) * pair_w).sum(dim=1)
@@ -1135,7 +1097,6 @@ def isodiff_v3_loss(
     loss_pair_total = (bce_t * comp.float()).sum() / denom_c
     loss_margin = (margin_n * comp.float()).sum() / denom_c
 
-    # 2. Label-smoothed Top-8 listwise CE over valid slots
     def _valid_ls_ce(logits: torch.Tensor, target_idx: torch.Tensor, valid_m: torch.Tensor) -> torch.Tensor:
         masked = logits.masked_fill(~valid_m, -1e9)
         log_p = F.log_softmax(masked, dim=1)
@@ -1149,14 +1110,11 @@ def isodiff_v3_loss(
     loss_list_delta = (_valid_ls_ce(d_sc, t_idx, bag_valid) * comp.float()).sum() / denom_c
     loss_list_total = (_valid_ls_ce(t_sc, t_idx, bag_valid) * comp.float()).sum() / denom_c
 
-    # 3. Mild scan-reliability L2
     loss_rel = 0.04 * out_right["rel_logit"].square().mean()
 
-    # 4. Calibrated uncertainty / gate loss (1.35x emphasis on 0%-CE bags!)
     zero_ce_w = torch.where(has_ce_r, torch.ones_like(gate_r), torch.full_like(gate_r, 1.35))
     max_riv_d = d_sc.detach().masked_fill(~rival_mask, -1e9).amax(dim=1)
     margin_r = (d_sc.detach()[ar_b, t_idx] - max_riv_d).clamp(-6.0, 6.0)
-    # Soft correctness-calibrated target in [0.50, 1.00]: crisp wins -> ~0.95, ambiguous -> ~0.55!
     y_gate_r = 0.50 + 0.50 * torch.sigmoid(margin_r)
     loss_gate = 0.45 * ((gate_r - y_gate_r).square() * zero_ce_w * comp.float()).sum() / denom_c
 

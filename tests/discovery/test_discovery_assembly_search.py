@@ -70,7 +70,6 @@ def test_linker_and_ring_match_complete_graph_certificates():
         name = spelling(code.tobytes())
         assert name
         code[1 + decode(code.tobytes())[0]] ^= SITE
-        # Rooted sorting differs, so canonicalize the unrooted graph independently.
         from casmi.structure.certify import certificate, csr_of
 
         labels = atoms[:, 0] | (atoms[:, 2] << 4) | ((atoms[:, 3] + 16) << 8) | (atoms[:, 4] << 14)

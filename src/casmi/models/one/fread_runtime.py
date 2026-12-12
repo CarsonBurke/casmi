@@ -184,7 +184,6 @@ def raw_package_path(root, shape, cond_dim, device):
 
 
 def raw_forward(model):
-    # Keep the acquisition and noise modules inside the same traced call as spectrum_ll.
     def forward(batch):
         return model(batch)
 
@@ -267,7 +266,7 @@ def raw_functions(model, buckets, device, package_root=None):
     def fallback():
         nonlocal compiled_fallback
         if compiled_fallback is None:
-            compiled_fallback = partial(compile_fn(ftrain.read_fn, variants=2 * len(buckets)), model)  # any bucket
+            compiled_fallback = partial(compile_fn(ftrain.read_fn, variants=2 * len(buckets)), model)
         return compiled_fallback
 
     for k in sorted(buckets):
@@ -315,7 +314,6 @@ def lookup_functions(model, buckets, paths, slot, cond, noise, *, aot=False, loo
         if tail:
             package_cond = torch.cat((cond, cond.new_zeros((tail, cond.shape[1]))))
             package_noise = torch.cat((noise, noise.new_zeros((tail, noise.shape[1]))))
-        # Match the serialized guard's metadata on detached, no-grad inputs.
         package_cond = package_cond.detach().requires_grad_()
         package_noise = package_noise.detach().requires_grad_()
         for k, path in paths.items():
@@ -345,7 +343,7 @@ def lookup_functions(model, buckets, paths, slot, cond, noise, *, aot=False, loo
             return model(batch)
 
         for k in legacy:
-            functions[k] = model, partial(raw_on_wire, compile_fn(forward, variants=2))  # this bucket's region
+            functions[k] = model, partial(raw_on_wire, compile_fn(forward, variants=2))
     return functions
 
 

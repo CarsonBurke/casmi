@@ -22,8 +22,6 @@ def _require(ok, message):
 
 
 def _families(approved):
-    # Components were closed across acquisition copies, scaffolds, skeletons
-    # and Morgan neighbours before filtering. Never reclose on a subset.
     with np.load(source.ROLES, allow_pickle=False) as archive:
         ids = archive["mol_id"]
         groups = archive["family"]

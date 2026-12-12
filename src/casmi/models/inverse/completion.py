@@ -57,7 +57,6 @@ def _atoms(labels, off, root):
 def _invariant(layer, center, neighbors):
     """Sorted (bond order, neighbor hash) messages in the fitted Morgan basis."""
     h = _combine(np.uint64(layer), center)
-    # All messages are local (typical degree 1–4).
     for i in range(1, len(neighbors)):
         item = neighbors[i]
         j = i

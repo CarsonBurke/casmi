@@ -53,7 +53,7 @@ def condition(B: int, d: int, seed: int = 0) -> Condition:
 def model():
     torch.manual_seed(0)
     m = Denoiser(SMALL).eval()
-    for p in m.parameters():  # zero-initialised outputs would make the equivariance checks trivial
+    for p in m.parameters():
         with torch.no_grad():
             p.add_(torch.randn_like(p) * 0.05)
     return m
@@ -196,7 +196,6 @@ def test_samples_respect_the_valence_bound(model):
     low = torch.tensor([0, 1, 2, 3, 1])[drawn.edge].sum(-1) + torch.as_tensor(CLASS_HS)[drawn.node]
     q = torch.as_tensor(CLASS_CHARGE)[drawn.node]
     cap = torch.as_tensor(MAX_VALENCE)[g.element.clamp(min=0), q + 1]
-    # Two bonds of one atom drawn in the same step may overfill it; with one variable a step none can.
     one = sample(model, g, None, steps=int(variables(real).max()), generator=torch.Generator().manual_seed(1))[0]
     low1 = torch.tensor([0, 1, 2, 3, 1])[one.edge].sum(-1) + torch.as_tensor(CLASS_HS)[one.node]
     cap1 = torch.as_tensor(MAX_VALENCE)[g.element.clamp(min=0), torch.as_tensor(CLASS_CHARGE)[one.node] + 1]
@@ -213,7 +212,6 @@ def test_decoding_a_true_graph_gives_its_structure_with_the_exact_formula(smiles
     out = structure(g.element[0, :n].numpy(), g.node[0, :n].numpy(), g.edge[0, :n, :n].numpy(), h, int(g.charge[0]))
     assert out is not None and metric_key(out) == metric_key(smiles)
     assert sorted(heavy_atoms(g.formula[0].numpy()).tolist()) == sorted(g.element[0, :n].tolist())
-    # A hydrogen moved off the formula, or a broken valence, is not a structure.
     assert structure(g.element[0, :n].numpy(), g.node[0, :n].numpy(), g.edge[0, :n, :n].numpy(), h + 1, int(g.charge[0])) is None
     bad = g.edge[0, :n, :n].numpy().copy()
     i, j = np.argwhere(np.triu(bad == 1))[0]

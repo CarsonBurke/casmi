@@ -143,8 +143,8 @@ def test_ctx_feat_24_parity_and_rule5_hard_lock() -> None:
         },
         {
             "is_c3": 1.0,
-            "np_likeness": 4.2,  # MUST be hard-locked to 0.0 by Rule 5!
-            "in_coconut": 1.0,  # MUST be masked to 0.0 on C3!
+            "np_likeness": 4.2,
+            "in_coconut": 1.0,
             "in_lotus": 1.0,
             "in_coconut_or_lotus": 1.0,
             "n_curated_dbs": 2.0,
@@ -332,7 +332,6 @@ def test_joint_serve_scorer_parity_vs_eval_panel(tmp_path: Path) -> None:
         eval_ord = np.argsort(-eval_df["ll_total"].to_numpy())
         assert [(metric_key(s) or "")[:14] for s in top_serve[:4]] == [mks[i] for i in eval_ord.tolist()]
 
-        # Also verify fragment-budgeted Mode-1 chunking (T4 16 GiB heavy-bag path) matches unchunked!
         orig_cfg = model.joint_cfg
         try:
             with pytest.raises(ValueError, match="Full-slate"):
@@ -348,8 +347,6 @@ def test_joint_serve_scorer_parity_vs_eval_panel(tmp_path: Path) -> None:
         finally:
             model.joint_cfg = orig_cfg
 
-        # Split inside a candidate's scans and across bags. A per-chunk
-        # missing-peak selection would change both the axis and posteriors.
         spectra2, sids2, rmz2, inst2 = packer.pack_chunk(
             [recs + [replace(recs[0], ce=(35.0,))], recs], max_scans_per_bag=4,
         )
@@ -371,7 +368,6 @@ def test_joint_serve_scorer_parity_vs_eval_panel(tmp_path: Path) -> None:
 
 def test_run_v33_serving_e2e_synthetic_submission_schema(tmp_path: Path) -> None:
     model = _make_tiny_joint_model(seed=99)
-    # Build a tiny CuratedCatalogue with 3 candidates at mass ~138.0317 Da (C7H6O3)
     miss_rows = [
         {
             "smiles": "O=C(O)c1ccccc1O",
@@ -474,7 +470,7 @@ def test_run_v33_serving_e2e_synthetic_submission_schema(tmp_path: Path) -> None
 @pytest.mark.slow(reason="Full AST parse across ~100 casmi modules (~2.0s CPU)")
 def test_stage_v33_ast_closure_clean() -> None:
     files = collect_v33_import_closure(_WT_ROOT)
-    rels = {bundle_name(f, _WT_ROOT / "src") for f in files}  # as the release zip names them
+    rels = {bundle_name(f, _WT_ROOT / "src") for f in files}
     assert "casmi/v33/serve_pipeline.py" in rels
     assert "casmi/v33/pass1.py" in rels
     assert "casmi/v33/pass1_io.py" in rels

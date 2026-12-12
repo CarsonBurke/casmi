@@ -59,7 +59,7 @@ def test_policy_matches_training_quota_shuffle_and_metadata(tmp_path):
     bags, metas = panel.training_policy_bags([bag], [meta], path, 4)
     b, m = bags[0], metas[0]
     kept = select_topk_candidates(raw, 4).sort("metric_key")["metric_key"].to_list()
-    assert set(kept) == {"key0", "key1", "key2", "key3"}  # low score generated + top formula quotas
+    assert set(kept) == {"key0", "key1", "key2", "key3"}
     assert m["metric_keys"] == np.random.default_rng(_bag_shuffle_seed("q")).permutation(kept).tolist()
     slots = b.cand_mc_rows - 100
     assert m["metric_keys"] == [f"key{i}" for i in slots]
@@ -71,7 +71,6 @@ def test_policy_matches_training_quota_shuffle_and_metadata(tmp_path):
     np.testing.assert_array_equal(b.ctx_feat[:, 0], slots)
     np.testing.assert_array_equal(b.cand_phys_extra[:, 0], slots)
     np.testing.assert_array_equal(m["c3_routes"]["ADM"], b.is_gen)
-    # Changing the label cannot change the selected slots. The miss remains a real query.
     alt, m_alt, _ = _query(target=6)
     b2, m2 = panel.training_policy_bags([alt], [m_alt], path, 4)
     assert m2[0]["metric_keys"] == m["metric_keys"]
@@ -130,7 +129,6 @@ def test_misses_ties_unscored_and_drawing_dedup():
 
 
 def test_family_paired_effects_separate_context_competition_and_reach():
-    # a loses to an added rival. b is gained. c is absent. d wins on contextual rescoring.
     full = pl.DataFrame({
         "qid": ["a", "a", "a", "b", "b", "c", "d", "d"],
         "metric_key": ["t", "x", "y", "x", "t", "x", "t", "x"],
@@ -175,7 +173,6 @@ def test_rival_bias_uses_checkpoint_union(tmp_path):
 
 
 def _publication(tmp_path: Path, passed: bool):
-    # Use a genuinely ragged batch. Padded scores must never make it into the tape.
     _, a, _ = _query()
     _, b, _ = _query("r", -1)
     for key in ["smiles", "metric_keys", "is_true", "is_c3", "formulas", "c1_sim_max"]:

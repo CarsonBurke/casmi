@@ -112,7 +112,6 @@ def test_molecular_ranks_exclude_dominant_null_and_loss_is_finite_for_extreme_lo
 
 
 def test_family_draws_resample_whole_clusters_and_detect_concentration():
-    # Repeated owners in one family receive the same resampling weight.
     family = np.array([101, 101, 101, 200])
     rank = np.zeros((4, 6, 3))
     rank[:3, 0, 0] = 1

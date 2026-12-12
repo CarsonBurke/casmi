@@ -171,7 +171,6 @@ def prefix_paths(counts, carrier, upper, lower):
     before = np.zeros_like(counts, dtype=I16)
     previous = np.full(len(counts), -1, dtype=I32)
     previous_count = np.zeros(len(counts), dtype=I16)
-    # Geometry already certifies the full carrier-by-count box fits int64.
     key = carrier.astype(I64)
     prefixes, elements, classes, parents, taken = [], [], [], [], []
     offset = 0
@@ -299,7 +298,6 @@ def matches_for_tile(cache, scans, formulas, i_mol, i_spec, adduct, pmz, p_off, 
 
 
 def copy_features(sidecar, scans, lengths, peak):
-    # A physical spectrum may occupy two query-local scan slots in a held tile.
     if (scans.min() < 0 or scans.max() + 1 >= len(sidecar.off)
             or not np.array_equal(sidecar.off[scans + 1] - sidecar.off[scans], lengths)):
         raise ValueError("native features disagree with exact packed peak lengths")
@@ -378,7 +376,6 @@ def bucket_shapes(sizes, buckets, *, carriers=None):
         raise ValueError("empty lattice geometry or invalid bucket count")
     keys = tuple(f.name for f in fields(LatticeShape))
     item_sizes = np.array([tuple(asdict(size).values()) for size in sizes], I64)
-    # Conditional and leaf reads dominate. Keep different native row lengths separate.
     groups = []
     for row_len in np.unique(item_sizes[:, 1]):
         ids = np.flatnonzero(item_sizes[:, 1] == row_len)
@@ -390,9 +387,8 @@ def bucket_shapes(sizes, buckets, *, carriers=None):
     for bid, ids in enumerate(groups):
         index[ids] = bid
         vals = np.maximum(item_sizes[ids].max(0), 1)
-        vals[keys.index("scans")] += 1  # the inactive scan owns all padded peak rows
+        vals[keys.index("scans")] += 1
         vals[2:] = ((vals[2:] + 63) // 64) * 64
-        # The known CE and carrier axes are small and should not round to 64.
         carrier = keys.index("carriers")
         vals[carrier] = carriers if carriers is not None else max(sizes[i].carriers for i in ids)
         caps.append(LatticeShape(*map(int, vals)))

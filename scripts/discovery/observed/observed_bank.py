@@ -216,7 +216,6 @@ def from_search(search, grid, *, pin, root=ROOT, full=False, sequential=True):
     a = axes(search, grid, full=full)
     raw = search.sha256
     if not raw:
-        # Production projections are fresh and have no archived search receipt.
         arrays = {k: _sha(np.ascontiguousarray(x)) for k, x in search.arrays().items()}
         raw = _sha(json.dumps(arrays, sort_keys=True).encode())
     binding = dict(

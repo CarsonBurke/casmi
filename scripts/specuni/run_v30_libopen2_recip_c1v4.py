@@ -324,7 +324,6 @@ def run_micro_profile(args: argparse.Namespace, device: torch.device) -> dict:
     steady_wait_ms = float(np.median(wait_times[10:])) * 1000.0 if len(wait_times) > 10 else float(np.mean(wait_times)) * 1000.0
     mean_w = float(np.mean(watts)) if watts else 0.0
 
-    # 2. Exact FP16 inference VRAM & overflow audit on real H1-k128 (top-20 heaviest) & NP500-k128 (top-20 heaviest)
     del opt, anchors, lo2, lo2_packer, pf
     gc.collect()
     eval_model = SpecUni(cfg).to(device)
@@ -348,7 +347,6 @@ def run_micro_profile(args: argparse.Namespace, device: torch.device) -> dict:
         p_ids = lbl_b["bag_id"].implode()
         qdf = pl.read_parquet(p_in / "bags.parquet").filter(pl.col("bag_id").is_in(p_ids))
         cdf = pl.read_parquet(p_in / "lists_s3.parquet").filter(pl.col("bag_id").is_in(p_ids))
-        # Pick 20 heaviest queries (highest candidate count and scan count)
         q_cnt = cdf.group_by("bag_id").len().rename({"len": "_nc"})
         top_ids = (
             qdf.join(q_cnt, on="bag_id", how="inner")
@@ -450,7 +448,6 @@ def run_stage1_gate(
     model.eval()
     dmode = str(getattr(cfg, "denoise_mode", "ABC"))
 
-    # 1. SwapGuard NP500-k64 (NoRAG) + per-head z_perm_true breakdown (URA v2.1 audit)
     sg = _eval_swapguard(model, out_dir, device, batch_queries=4, use_tta=False, denoise_mode=dmode)
     z_perm_true = _compute_z_perm_true(sg["perm_df"], "specuni_score", "qid")
     z_perm_heads = {
@@ -471,7 +468,6 @@ def run_stage1_gate(
     sg["right_df"].write_parquet(out_dir / f"{tag}_sg_right.parquet")
     sg["perm_df"].write_parquet(out_dir / f"{tag}_sg_perm.parquet")
 
-    # 2. H1-k128 & NP500-k128 (normal + Zero-CE) + W1 (full 2,736)
     res: dict = {"tag": tag, "ckpt": str(s1_ckpt), "swapguard": sg_rep, "panels": {}, "vs_v29": {}}
     scored_v30: dict[str, pl.DataFrame] = {}
 
@@ -528,7 +524,6 @@ def run_stage1_gate(
         }
         print(f"[v30 {tag} {pname}] {json.dumps(res['panels'][pname])}", flush=True)
 
-    # W1 NoRAG
     w1_in = DATA / "tmp/iso_rag_20261125/wide-donors/w1-input"
     w1_pk = DATA / "tmp/iso_unified_20261124/w1-packed"
     w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -553,7 +548,6 @@ def run_stage1_gate(
         "overflow_stats": ov_w1,
     }
 
-    # 2b. k128 NoRAG SwapGuard check (exact primary 500q circular shift, BEFORE releasing model)
     np_in_sg = DATA / "tmp/iso_rag_20261125/wide-donors/np500-k128-input"
     np_ev_sg = DATA / "tmp/iso_unified_20261124/eval/np500-k128"
     np_lbl_b_sg = pl.read_parquet(np_ev_sg / "bags.parquet").filter(pl.col("variant") == "primary")
@@ -598,7 +592,6 @@ def run_stage1_gate(
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    # 3. Matched NoRAG head-to-head against SpecUni v29 (scored fresh under identical post-b2cf5eda6 code!)
     v29_dir = out_dir.parent / "v29_norag_ref"
     v29_dir.mkdir(parents=True, exist_ok=True)
     need_v29 = not all((v29_dir / f"v29_{p}.parquet").is_file() for p in ("h1", "np500", "w1", "sg_perm"))
@@ -655,7 +648,6 @@ def run_stage1_gate(
             db = pl.read_parquet(v29_dir / f"v29_{pname}.parquet")
             ma = qo.join(mrr25_per_query(da, "bag_id", "is_true", "specuni_score"), on="bag_id", how="left")["mrr25"].fill_null(0.0).to_numpy()
             mb = qo.join(mrr25_per_query(db, "bag_id", "is_true", "specuni_score"), on="bag_id", how="left")["mrr25"].fill_null(0.0).to_numpy()
-            # 50/50 blend
             jb = da.select("bag_id", "row", "is_true", pl.col("specuni_score").alias("_a")).join(
                 db.select("bag_id", "row", pl.col("specuni_score").alias("_b")), on=["bag_id", "row"], how="inner"
             ).with_columns((0.5 * pl.col("_a") + 0.5 * pl.col("_b")).alias("_ens"))
@@ -696,7 +688,6 @@ def run_stage1_gate(
             "np500_beats_v29": bool(res["panels"]["np500"]["norag"] > res["vs_v29"]["np500"]["v29_norag"]),
             "w1_envnp_beats_v29": bool(res["panels"]["w1"]["norag"]["envnp"] > res["vs_v29"]["w1"]["v29_norag"]["envnp"]),
         }
-        # Promotion gate: strict SwapGuard k64 + k128 + Zero-CE stability + (beats v29 solo on H1 & SIG blend lift)
         res["stage1_promotion_gate_pass"] = bool(
             sg_rep["gate_pass"] and k128_ok and zeroce_ok and h1_solo_ok and blend_sig_ok
         )
@@ -765,13 +756,11 @@ def build_c1v4_caches(c1_ckpt: Path, cache_dir: Path, device: torch.device) -> d
         df.write_parquet(out_p)
         return df
 
-    # 1. S3 fit (strictly V4+H2-clean: exclude both V4 blocked-fit-bags and H2-embargoed keys!)
     s3_out = cache_dir / "s3_fit_c1_scores.parquet"
     if not s3_out.is_file():
         t1 = time.monotonic()
         blk_path = DATA / "tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
         s3_pairs = build_s3_fit_c1_pairs(guard, S3_STRICT_DIR, blk_path, max_cands=24, max_scans=12)
-        # Filter out H2-embargoed bags and reference/candidate keys
         s3_b = pl.read_parquet(S3_STRICT_DIR / "bags.parquet", columns=["bag_id", "truth_key"])
         h2_bags = s3_b.filter(pl.col("truth_key").is_in(h2_drop_list))["bag_id"].implode()
         s3_pairs = s3_pairs.filter((~pl.col("bag_id").is_in(h2_bags)) & (~pl.col("key").is_in(h2_drop_list)))
@@ -786,7 +775,6 @@ def build_c1v4_caches(c1_ckpt: Path, cache_dir: Path, device: torch.device) -> d
     else:
         stats["s3_fit"] = {"cached": True, "cand_bags": int(pl.read_parquet(s3_out).height)}
 
-    # 2. W1 (reuse exact verified C1BagGraphMatcher v4 scores on library_open_v2 xpol if available!)
     w1_out = cache_dir / "w1_c1_scores.parquet"
     w1_v4_src = DATA / "tmp/c1_bag_graph_v4_20261205/w1_open2_xpol_v4_c1_scores.parquet"
     w1_in_lists = pl.read_parquet(
@@ -816,7 +804,6 @@ def build_c1v4_caches(c1_ckpt: Path, cache_dir: Path, device: torch.device) -> d
     else:
         stats["w1"] = {"cached": True, "cand_bags": int(pl.read_parquet(w1_out).height)}
 
-    # 3. NP500-k128 & H1-k128
     for pname, in_rel, ev_rel, q_store_path, out_name in (
         ("np500", "wide-donors/np500-k128-input", "eval/np500-k128", DATA / "bench/np-series/input-v1/input/spectra_store", "np500_c1_scores.parquet"),
         ("h1", "wide-donors/h1-k128-input", "eval/h1-k128", DATA / "tmp/lead/h1e2e/run/tree/data/test/spectra_store", "h1_c1_scores.parquet"),
@@ -836,7 +823,6 @@ def build_c1v4_caches(c1_ckpt: Path, cache_dir: Path, device: torch.device) -> d
         else:
             stats[pname] = {"cached": True, "cand_bags": int(pl.read_parquet(p_out).height)}
 
-    # 3b. Permuted NP500-k128 C1BagGraphMatcher v4 cache (circularly shifted spectra for authentic RAG SwapGuard!)
     np_perm_out = cache_dir / "np500_perm_c1_scores.parquet"
     if not np_perm_out.is_file():
         t1 = time.monotonic()
@@ -1255,7 +1241,6 @@ def main(argv: list[str] | None = None) -> None:
                         "--export-dir", str(args.out_work / "v8_export"),
                     ]
                 )
-            # Authentic RAG + C1v4 SwapGuard (real shifted-spectrum sidecar + real shifted-spectrum C1v4!)
             sg_rag_p = args.out_work / "rag_swapguard.json"
             if not sg_rag_p.is_file():
                 perm_sc_dir = args.np500_perm_sidecar or (args.out_work / "sidecars_perm/np500_perm")
@@ -1284,7 +1269,6 @@ def main(argv: list[str] | None = None) -> None:
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
-            # Matched v29 scoring on IDENTICAL C1v4 + c1_gate_exact_eligible sidecars + Zero-CE diagnostic
             v29_c1v4_dir = args.out_work / "v29_c1v4_eval"
             if not (v29_c1v4_dir / "eval_report.json").is_file() and V29_CKPT.is_file():
                 eval_main(
@@ -1304,7 +1288,6 @@ def main(argv: list[str] | None = None) -> None:
                     ]
                 )
 
-            # Paired comparison + Zero-CE + drift audit + v29+v30 blend
             z_dir = args.out_work / "zeroce_diag"
             z_dir.mkdir(parents=True, exist_ok=True)
             h2h: dict = {"drift": {}, "per_head": {}, "paired_vs_v29": {}, "blends": {}, "zeroce": {}}
@@ -1313,7 +1296,6 @@ def main(argv: list[str] | None = None) -> None:
                     h2h["drift"][f"{mtag}_{pn}"] = _drift_and_spike_audit(pl.read_parquet(mdir / fn))
                     h2h["per_head"][f"{mtag}_{pn}"] = _per_head_breakdown(mdir, fn)
 
-            # Paired bootstraps on H1, NP500, W1 (NoRAG & RAG) + v29+v30 blend
             for pn, ev_rel, fn in (
                 ("h1", "eval/h1-k128", "h1_k128.parquet"),
                 ("np500", "eval/np500-k128", "np500_k128.parquet"),
@@ -1345,7 +1327,6 @@ def main(argv: list[str] | None = None) -> None:
                     }
                 h2h["paired_vs_v29"][pn] = p_rec
 
-            # W1 NoRAG & RAG paired
             da_w1 = pl.read_parquet(eval_dir / "w1.parquet")
             db_w1 = pl.read_parquet(v29_c1v4_dir / "w1.parquet")
             h2h["paired_vs_v29"]["w1"] = {}
@@ -1367,7 +1348,6 @@ def main(argv: list[str] | None = None) -> None:
                     "boot_blend_strict": paired_family_bootstrap(per_e["_sc"].to_numpy(), per_b["_sc"].to_numpy(), fams_w1),
                 }
 
-            # Query-CE-masking diagnostic for v30 & v29 (holds entry point, batch_queries, AND r25 donor layout FIXED!)
             h2h["query_ce_masked"] = {}
             for mtag, ck_p, _edir in (("v30", s2b_ckpt, eval_dir), ("v29", V29_CKPT, v29_c1v4_dir)):
                 ck = torch.load(ck_p, map_location="cpu", weights_only=False)

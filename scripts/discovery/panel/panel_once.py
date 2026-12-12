@@ -77,7 +77,6 @@ def _plan(path, identity, *, custody, target_sha, nonce):
 
 
 def _append(fd, data):
-    # Write complete canonical frames or leave the ledger spent on any short write.
     if os.write(fd, data) != len(data):
         raise OSError("Short ledger write")
     os.fsync(fd)
@@ -148,7 +147,6 @@ def _evaluate(issue, issue_sha, custody, target_sha, read_private):
         )
         return _line(report)
     except Exception:
-        # Do not forward private callback errors or any private rows to the caller.
         pass
     raise Spent("Private grade failed after reservation")
 
@@ -204,7 +202,6 @@ def grade_once(
         with os.fdopen(writer, "ab", buffering=0):
             if not os.path.samestat(os.fstat(writer), identity):
                 raise ValueError("Changed ledger under lock")
-            # Only this already-open writer needs to append after reservation.
             os.fchmod(writer, 0o400)
             _append(writer, reservation)
             body = _evaluate(issue, issue_sha, custody, target_sha, read_private)

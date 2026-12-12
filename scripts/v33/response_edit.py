@@ -69,7 +69,6 @@ def _series(mz, weight, precursor, available, out):
                 start += 1
             child = start
             while child < p and mz[child] <= center + tol:
-                # Difference precision is bounded by the parent measurement.
                 strength = available[p, k] * max(0.0, 1 - abs(center - mz[child]) / tol)
                 source = 1.0 if p == n else min(2.0, np.sqrt(n * weight[p]))
                 out[child, 20 + k] += strength * source
@@ -139,8 +138,6 @@ def _join(mz, weight, charge, carrier, carrier_h, precursor, molecule, out):
                     totals[j, 18] += fit * row[6]
                     totals[j, 19] += fit * row[7]
                     if direct:
-                        # No second use of a group that may already have left.
-                        # Multiple explanations of one parent are alternatives.
                         quality = fit / (1 + 0.5 * abs(shift) + 0.5 * n)
                         for g in range(len(LOSSES)):
                             available[j, g] = max(available[j, g], quality * row[8 + g])

@@ -8,7 +8,6 @@ from scripts.v34.slate_response import Partition
 
 
 def test_aliases_follow_instance_and_shared_peak_permutations():
-    # Two scans share a drawing but have distinct evidence. The middle scan is empty.
     owner = np.array([0, 0, 0, 1, 2, 2])
     rows = np.array([7, 3, 7, 9, 7, 1])
     grid = slate_inputs.schedule(owner, rows, np.arange(3), 3)
@@ -20,7 +19,6 @@ def test_aliases_follow_instance_and_shared_peak_permutations():
     np.testing.assert_array_equal(instances, [0, 1, 1, 2, 3, 4])
     np.testing.assert_array_equal(off, [0, 3, 6, 9, 9, 11, 13])
     np.testing.assert_array_equal(take, [2, 0, 1, 5, 3, 4, 5, 3, 4, 7, 6, 9, 8])
-    # A subsequent draw must not inherit the first draw's permutations.
     _, _, _, fresh = slate_profile.remap(grid, np.arange(6), np.arange(5), peak_off)
     np.testing.assert_array_equal(fresh, [3, 4, 5, 0, 1, 2, 3, 4, 5, 8, 9, 6, 7])
 

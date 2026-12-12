@@ -43,8 +43,6 @@ def profile():
     joined, _ = _capture(both)
     ms = _timings(active, ids, zero, (first, second))
     total = _timings(active, ids, zero, (joined,))[:, 0]
-    # Count physical paths on unique queries only. Static padding repeats
-    # the cheapest owner many times, so this check explicitly deduplicates.
     used = np.zeros(len(bridge.index), dtype=bool)
     keep = torch.empty((len(active),), dtype=torch.bool, device="cuda")
     live = torch.zeros((2,), device="cuda", dtype=torch.int64)

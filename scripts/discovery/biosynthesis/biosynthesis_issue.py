@@ -145,7 +145,6 @@ def project(pin):
     sites = np.concatenate([all_sites[used], deploy["sites"][~aligned]])
     del all_sites
     stats = dict(shared=int(aligned.sum()), drawings=len(sites), setup=perf_counter() - t)
-    # Both heads read the same encoded drawing once, including duplicates across FIT and deployment.
     score = torch.empty((len(sites), 2), device="cuda")
     batch = 2048
     a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)

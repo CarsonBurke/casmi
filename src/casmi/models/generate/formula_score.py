@@ -19,8 +19,6 @@ from casmi.generate.formula_loss import LOSS_COUNTS, LOSS_MASS, loss_evidence
 from casmi.inverse.annotate import I_H, M_H, RDBE_WEIGHT
 from casmi.omni.lattice import _heavy, _tables
 
-# Admit radicals in fragments and losses (RDBE >= -1). Common higher
-# valences prevent P/S-containing precursors from being excluded by fiat.
 VALENCE = (2 * RDBE_WEIGHT).astype(np.int64)
 VALENCE[ELEMENT_INDEX["P"]] = 3
 VALENCE[ELEMENT_INDEX["S"]] = 4
@@ -104,8 +102,6 @@ def _ion_geometry(formula, heavy, digits, precursor, fragment):
         top = min(formula[I_H], 4 + composition)
         raw[i, 0] = raw_h_min
         raw[i, 1] = top if raw_valid else raw_h_min - 1
-        # The precursor ion minus the observed fragment ion gives the
-        # neutral complement, including atoms exchanged with the carrier.
         paired[i, 0] = max(raw_h_min, parent[I_H] - 4 - complement_valence)
         paired[i, 1] = min(top, parent[I_H]) if raw_valid and paired_valid else paired[i, 0] - 1
         for lane in range(2):

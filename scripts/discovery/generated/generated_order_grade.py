@@ -97,8 +97,6 @@ def ceiling(menu, truth, route, direct, order):
     owner, start = menu.owner, menu.start
     present = np.logical_or.reduceat(truth, start)
     requested = np.logical_or.reduceat(truth & route, start)
-    # A larger scored slot cannot have a worse canonical expected RR because
-    # both ends of the relative tie band are monotonic in the slot's score.
     peak = np.maximum.reduceat(np.where(route, direct, -np.inf), start)
     original = np.maximum.reduceat(np.where(truth, direct, -np.inf), start)
     target = np.where(requested, peak, original)

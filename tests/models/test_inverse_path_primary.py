@@ -1,6 +1,6 @@
 import pytest
 import torch
-import torch.utils._triton  # Shared GPU conftest clears its cached availability.
+import torch.utils._triton
 from test_inverse_path_reader import fixture
 
 from casmi.inverse import path_primary as primary
@@ -8,7 +8,6 @@ from casmi.inverse import path_reader
 
 
 def _occupancy(device):
-    # Even the padded slots with zero forward mass have a real derivative.
     k = torch.tensor([1, 0, 1, 2, 2, 0] + [0] * 913, dtype=torch.int32, device=device)
     x = torch.zeros(len(k), device=device)
     x[:6] = torch.tensor([2, 0, -1, 3, 1, -1], device=device)

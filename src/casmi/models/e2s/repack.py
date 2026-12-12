@@ -26,7 +26,6 @@ import polars as pl
 from casmi.e2s.kpack import PackedSpectra
 from casmi.spectra import CORPUS, SpectrumStore
 
-# What the peaks determine: not linked, made again under the new cap.
 DERIVED = ("spectra", "edges*.npz", "count.json", "scores", "report*.json", "panelread*.json", "same_formula*.json",
            "repack.json")
 

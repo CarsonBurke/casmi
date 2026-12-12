@@ -47,8 +47,6 @@ def identifiers():
             raise ValueError("column address drift")
         lo = c.dictionary_page_offset if c.has_dictionary_page else c.data_page_offset
         chunks[lo] = fetch(lo, lo + c.total_compressed_size, receipts)
-    # Parquet readers may request padding for old writers. Only explicit fields
-    # are available. The anonymous mapping faults in just the pages written.
     import mmap
 
     sparse = mmap.mmap(-1, SIZE)
@@ -59,8 +57,6 @@ def identifiers():
     return frame, receipts
 
 
-# Positive source notation from the release manifest. No inferred restrictions
-# treated as grants. Riskier tiers are left out even in this metadata screen.
 ALLOWED = {
     "COCONUT",
     "COCONUT 2.0",

@@ -55,7 +55,6 @@ def _legacy_inputs(data, model):
     e = data.evidence @ model.physical
     local = data.prior @ model.prior + data.proposal @ model.proposal
     bag, stats, _ = _summary(data, e)
-    # 'SUPPORT' in prepare_groups. Do not reconstruct the decoder route from zeros.
     routes = data.proposal
     ctx = e.new_zeros((*e.shape, 24))
     ctx[..., 0] = data.gen
@@ -85,7 +84,6 @@ class Controls:
         args, stats = _legacy_inputs(data, model)
         pooled = predictions[..., ARMS.index("pooled")]
         conditional = predictions[..., ARMS.index("normalized")]
-        # Train and infer partition calibration on the unshifted aggregate.
         raw = args[0] + args[1]
         offset, slope = self.partition.model.calibration(pad(stats, (0, 3))).unbind(-1)
         logit = offset + softplus(slope + 0.541324854612918) * _source_gap(raw, data)

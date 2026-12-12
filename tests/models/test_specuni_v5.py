@@ -67,7 +67,6 @@ def test_v5_layerscale_6l4l_params_and_zero_wd() -> None:
     assert len(model.duel_head.obs_axial) == 4
     assert len(model.duel_head.abs_axial) == 4
 
-    # Every TreeCrossAxialLayer has learnable per-channel LayerScale initialized to 0.1
     for i, layer in enumerate(model.cross_layers):
         assert isinstance(layer, TreeCrossAxialLayer)
         for attr in ("ls_p2a", "ls_p_attn", "ls_p_ffn"):
@@ -83,7 +82,6 @@ def test_v5_layerscale_6l4l_params_and_zero_wd() -> None:
         else:
             assert layer.ls_a2p is None and layer.ls_a_ffn is None
 
-    # Every SpecDuel CandidateAxisBlock has learnable per-channel LayerScale initialized to 0.1
     for blk in (*model.duel_head.obs_axial, *model.duel_head.abs_axial):
         assert isinstance(blk, CandidateAxisBlock)
         assert blk.ls_attn is not None and blk.ls_ffn is not None
@@ -91,7 +89,6 @@ def test_v5_layerscale_6l4l_params_and_zero_wd() -> None:
         assert torch.allclose(blk.ls_attn.detach(), torch.full((cfg.d_duel,), 0.1))
         assert torch.allclose(blk.ls_ffn.detach(), torch.full((cfg.d_duel,), 0.1))
 
-    # LayerScale parameters must have weight_decay=0.0 and full head LR
     groups = build_specuni_param_groups(
         model,
         base_lr=3e-4,
@@ -115,7 +112,6 @@ def test_v5_backward_compat_layerscale_zero_no_extra_keys() -> None:
     ls_keys = [k for k in m0.state_dict() if ".ls_" in k or k.endswith(".ls")]
     assert ls_keys == [], f"layerscale_init=0.0 must not add state_dict keys, got {ls_keys}"
 
-    # Verify CandidateAxisBlock exact forward equivalence at layerscale_init=0.0 vs 1.0
     blk0 = CandidateAxisBlock(32, 2, layerscale_init=0.0)
     blk1 = CandidateAxisBlock(32, 2, layerscale_init=1.0)
     blk1.load_state_dict(blk0.state_dict(), strict=False)
@@ -146,7 +142,6 @@ def test_v5_writer_hn_bag_loader_shuffles_truth_slot(tmp_path: Path) -> None:
     bags = _load_writer_hn_bags(tmp_path, max_cands=24, max_scans=6, seed=42)
     assert len(bags) == 20
     t_slots = [b["truth_idx"] for b in bags]
-    # Truth must be shuffled away from fixed slot 0 while pointing to the original truth row
     assert len(set(t_slots)) > 1
     for b in bags:
         assert b["bag_has_truth"] is True

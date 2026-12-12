@@ -49,8 +49,8 @@ from numba import njit
 
 from casmi.omni.contracts import PEAK_POWER
 
-GRID = 10.0 ** np.linspace(-6.0, 0.0, 25)  # the count curve's relative intensities, 4 a decade
-CHUNK = 1 << 15  # spectra a chunk of the build: its peaks are what memory holds
+GRID = 10.0 ** np.linspace(-6.0, 0.0, 25)
+CHUNK = 1 << 15
 
 
 def _segments(off: np.ndarray, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -96,10 +96,8 @@ def build(spectra: Path, out: Path, store: Path | None = None, chunk: int = CHUN
     return info
 
 
-# What the training spectra themselves show (data/tmp/omniscale_20261120/acq_stats.json, kgroups' 1.90M kept
-# spectra): quantiles of log10 (weakest peak / base peak) in the store, against which a target's are matched.
 TRAIN_FLOOR = {0.05: -4.99, 0.1: -4.65, 0.25: -3.93, 0.5: -2.78, 0.75: -2.0, 0.9: -1.4, 0.95: -0.97}
-FLOOR_X = np.linspace(-7.0, 0.0, 281)  # log10 relative intensities the floor's CDF is held on
+FLOOR_X = np.linspace(-7.0, 0.0, 281)
 NO_FLOOR, NO_CAP = 1e-300, 1 << 30
 
 
@@ -127,8 +125,8 @@ class Prior:
     broad: float = 0.25
     floor_range: tuple[float, float] = (1e-4, 5e-2)
     cap_range: tuple[float, float] = (16.0, 256.0)
-    width_max: float = 0.5  # decades: the detection probability's rise, uniform from 0 (a hard floor)
-    scatter_max: float = 0.3  # the intensities' log-normal scatter, uniform from 0
+    width_max: float = 0.5
+    scatter_max: float = 0.3
     seed: int = 0
 
     def __post_init__(self):
@@ -206,7 +204,7 @@ def _floors(cdf: np.ndarray, u: np.ndarray) -> np.ndarray:
 def _caps(sf: np.ndarray, u: np.ndarray) -> np.ndarray:
     """Caps of uniforms `u` from a survival function over k = 1, 2, ...: the largest k with P(cap >= k) >= u;
     `NO_CAP` past its end."""
-    n = np.searchsorted(-sf, -u, side="right")  # entries with sf >= u (sf nonincreasing)
+    n = np.searchsorted(-sf, -u, side="right")
     return np.where(n >= len(sf), NO_CAP, n).astype(np.int64)
 
 
@@ -270,7 +268,7 @@ def _apply(p_mz, p_w, s_peaks, raw, ns, curve, grid, t, width, k, scatter, key, 
     src, dst = 0, 0
     for s in range(ns):
         n = s_peaks[s]
-        if n == 0:  # nothing to read (no kept spectrum is empty)
+        if n == 0:
             continue
         lt, wd = math.log10(t[s]), width[s]
         rel0 = np.empty(n)
@@ -281,7 +279,7 @@ def _apply(p_mz, p_w, s_peaks, raw, ns, curve, grid, t, width, k, scatter, key, 
         for j in range(n):
             rel0[j] = (np.float64(p_w[src + j]) / wmax) ** inv
             z = 0.0
-            if scatter[s] > 0:  # Box-Muller
+            if scatter[s] > 0:
                 u1 = max(_u(key[s], 16 + 2 * j), 1e-300)
                 z = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * _u(key[s], 17 + 2 * j))
             rel[j] = rel0[j] * math.exp(scatter[s] * z)
@@ -289,20 +287,20 @@ def _apply(p_mz, p_w, s_peaks, raw, ns, curve, grid, t, width, k, scatter, key, 
         for j in range(n):
             if rel[j] > rel[top]:
                 top = j
-        m = rel[top]  # the scattered base peak, on the source's scale (its base peak 1)
+        m = rel[top]
         keep = np.zeros(n, np.bool_)
         for j in range(n):
             rel[j] /= m
             keep[j] = j == top or _u(key[s], 1000 + j) < _detect(math.log10(rel[j]), lt, wd)
         detected = keep.sum()
         kept = min(detected, k[s])
-        if kept < detected:  # the export's k strongest
+        if kept < detected:
             idx = np.flatnonzero(keep)
             order = np.argsort(-rel[idx], kind="mergesort")
             keep[:] = False
             for i in range(kept):
                 keep[idx[order[i]]] = True
-        if kept == n and scatter[s] == 0:  # read as recorded
+        if kept == n and scatter[s] == 0:
             for j in range(n):
                 p_mz[dst + j] = p_mz[src + j]
                 p_w[dst + j] = p_w[src + j]
@@ -319,10 +317,8 @@ def _apply(p_mz, p_w, s_peaks, raw, ns, curve, grid, t, width, k, scatter, key, 
                     dst += 1
         if raw is not None:
             r0 = raw[s]
-            whole = detected  # the acquisition's detections before the export's cap
+            whole = detected
             if r0 > n:
-                # The source's peaks past the pack's cut, by relative intensity: the curve less the pack's peaks;
-                # those of a bin [grid[g-1], grid[g]) at its centre, read on the variant's scale.
                 tail = np.empty(len(grid))
                 for g in range(len(grid)):
                     above = 0
@@ -331,8 +327,6 @@ def _apply(p_mz, p_w, s_peaks, raw, ns, curve, grid, t, width, k, scatter, key, 
                             above += 1
                     tail[g] = max(np.float64(curve[s, g]) - above, 0.0)
                 expected = tail[len(grid) - 1] * _detect(-math.log10(m), lt, wd)
-                # The source's peaks under the grid's first point (a count the store knows only below its limit):
-                # a bin below it.
                 under = max(np.float64(r0) - np.float64(curve[s, 0]), 0.0) if r0 <= max_peaks else 0.0
                 expected += under * _detect(lg[0] - 0.125 - math.log10(m), lt, wd)
                 for g in range(len(grid) - 1, 0, -1):
@@ -341,10 +335,9 @@ def _apply(p_mz, p_w, s_peaks, raw, ns, curve, grid, t, width, k, scatter, key, 
                         expected += c * _detect(0.5 * (lg[g - 1] + lg[g]) - math.log10(m), lt, wd)
                 left = int(expected + _u(key[s], 999))
                 if r0 == max_peaks + 1 and detected == n and left >= tail[0] + under:
-                    whole = max_peaks + 1  # nothing lost: the store's limit still cut it
+                    whole = max_peaks + 1
                 else:
                     whole = detected + left
-            # A cap at or past the store's limit cannot tell more of a spectrum it holds whole (`DegradedSpectra`).
             raw[s] = whole if whole == max_peaks + 1 and k[s] >= max_peaks else min(whole, k[s])
         s_peaks[s] = kept
         src += n
@@ -358,7 +351,7 @@ class Acquire:
     the pack it reads."""
 
     prior: Prior
-    curve: np.ndarray  # (spectra, len(GRID)) uint16
+    curve: np.ndarray
 
     @classmethod
     def load(cls, curves: Path, source: Path, target: str | None = None, **kw) -> Acquire:

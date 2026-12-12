@@ -75,15 +75,11 @@ def draw(bank, donor_owners, donor_slots):
     prefix = np.r_[np.int64(0), sizes.cumsum()]
     holes = np.sort(offset + prefix[local[hit]])
     require(np.all(np.diff(holes) > 0), "duplicate donor witness")
-    # Draw in native slot coordinates, which have the same within-formula
-    # order as the public physical representatives. Seeds are formula bytes.
     formula = bank.formula[physical]
     proposal = SimpleNamespace(formula=formula, **first.sample(formula, start, sizes, holes))
     order, extra = rotation_plan.sample(proposal, holes)
     maps, tail = rotation_support.address_maps(proposal, order)
 
-    # Canonical increasing slots permit a single sequential feature stream.
-    # No selected structure or feature bytes are written to a parallel store.
     raw = np.r_[proposal.address, extra].astype("<i4")
     permutation = np.argsort(raw, kind="stable")
     slots = raw[permutation]
@@ -165,8 +161,6 @@ def publish():
     owners, routes = rel_oof._axes(plan)
     bank, _ = rel_bank.open_bank()
     require(np.array_equal(owners, bank.owners), "wrong catalogue owner axis")
-    # Authenticate the published FIT witness file once. Each sampler gets a
-    # fresh projection, with no reference to the opposite positive array.
     witnesses = rel_bank.answers(bank)
     with TemporaryDirectory(dir=ROOT.parent, prefix=".bank-") as tmp:
         root = Path(tmp)

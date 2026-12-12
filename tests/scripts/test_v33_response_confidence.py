@@ -21,8 +21,6 @@ def sample():
 
 @pytest.mark.parametrize("shifted", [True, False])
 def test_loss_gradient_and_proper_probability(shifted):
-    # Three-to-one likelihood ratio. Marginalizing a favorite independent
-    # conditional on the answer must leave the underlying ratio unchanged.
     x = np.asarray([[1.0], [1.0], [1.0], [-1.0]])
     value, derivative = model.loss_grad(np.array([logit(0.75)]), x, np.zeros(1), shifted)
     assert np.isfinite(value)
@@ -46,7 +44,6 @@ def test_orientation_and_structure_only_effect():
     tape = job.score(fitted, (*data, scans), np.arange(13) < 12)
     for a in tape.values():
         assert a.shape == (13,) and a[-1] == 0
-    # A fixed graph shift must add a constant to every measurement.
     raw, obs, q, off, graph = data
     graph[:, 0, 0] += 1
     altered = job.independent(raw, obs, q, off, graph, scans)
@@ -79,7 +76,6 @@ def test_unequal_candidate_priors_and_boundary():
     measured = np.array([[2, -4], [-3, 6]])
     null = reference(measured)
     assert null["nine"] == {"harm": 0.5, "rescue": 0.25}
-    # At equality with the 9:1 threshold, the current score remains unchanged.
     evidence = np.array([-model.Z, -model.Z - 1, -model.Z + 1])
     p = policies({"confidence": evidence}, np.full(3, model.Z + 2))
     np.testing.assert_array_equal(p["confidence"] < 0, [False, True, False])
@@ -136,7 +132,6 @@ def test_conditional_bootstrap_weights_families_and_near_components():
     from scripts.v33.response_confidence_shift import estimate
 
     fav = np.array([True, False, True, False])
-    # One family, one near component. Frequencies are fixed within each draw.
     result = estimate(
         np.array([0.2, 0.3, 0.8, 0.1]),
         np.zeros(4),

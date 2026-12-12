@@ -65,7 +65,6 @@ class FpSidecar:
     def __init__(self, root: Path):
         self.root = Path(root)
         self._open()
-        # Warm up Numba JIT once on the main thread before ThreadPoolExecutor workers call gather() concurrently
         self.gather(np.zeros(0, dtype=np.int64))
 
     def _open(self) -> None:
@@ -81,7 +80,6 @@ class FpSidecar:
         self.n_packed_mols = int(self.row_to_local.shape[0])
 
     def __getstate__(self) -> dict:
-        # Pickle only the directory path so forkserver/spawn workers reopen read-only mmaps with zero RAM copy
         return {"root": self.root}
 
     def __setstate__(self, state: dict) -> None:
@@ -191,8 +189,6 @@ def build_fp_sidecar(
     fc = fp_cache()
     if compute_missing:
         uniq_sm = df["smiles"].unique()
-        # Fast lock-free lookup first: if 100% of requested SMILES are already cached (e.g. pre-populated in
-        # parent before multi-GPU sharding), skip fc.rows() write lock & featurise warmup completely!
         found = fc.found(uniq_sm)
         if found.height < uniq_sm.len():
             c_rows = fc.rows(uniq_sm, workers=workers)
@@ -213,7 +209,6 @@ def build_fp_sidecar(
     if src_val is None:
         raise ValueError("fp_cache() has no count values")
     c_i32 = cache_rows.astype(np.int64, copy=False)
-    # Count & copy directly from mmap fp_cache via @njit
     nnz = _count_nnz(c_i32, src_off)
     dst_off = np.empty(len(active_mol) + 1, dtype=np.int64)
     dst_idx = np.empty(nnz, dtype=np.uint16)

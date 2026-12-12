@@ -130,8 +130,8 @@ def matching(sc: Scores, u: Units) -> dict[str, torch.Tensor]:
     it at 0. Its gradient is the same for every member of a cell, orthogonal to the centred directions, so it
     rewards no f(c) and leaves both CEs' optimum where it was. "gauge_spread" (detached): per term the variance of
     m(c) over the columns, the part of the gauge that would reorder a raw ranking."""
-    two = (u.k >= 2)[:, None] & u.member  # (U, K): terms of either direction
-    q = query_scores(sc, u)  # [u, i, j]: a softmax over i for each j
+    two = (u.k >= 2)[:, None] & u.member
+    q = query_scores(sc, u)
     qce = _lse(q, u.member[:, :, None].expand_as(q), 1) - q.diagonal(dim1=1, dim2=2)
     z = donor_centred(sc, u) + u.logw[:, None, :]
     cce = _lse(z, u.live, -1) - z.gather(-1, u.truth[..., None]).squeeze(-1)
@@ -194,9 +194,9 @@ def gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
     """`matching`'s "gauge" and "gauge_spread" of R's logits r (U, K, C): sums over the units of k >= 2, each unit
     weighing k (its terms) times its mean over the list's columns, so the step's division by the term count makes
     both per-term means."""
-    cols = u.live.any(1)  # (U, C): the list's columns (the same for every member)
+    cols = u.live.any(1)
     k = u.k.to(r.dtype)
-    m = torch.where(u.live, r, 0).sum(1) / k.clamp(min=1)[:, None]  # (U, C) the member-mean
+    m = torch.where(u.live, r, 0).sum(1) / k.clamp(min=1)[:, None]
     n = cols.sum(-1).clamp(min=1).to(r.dtype)
     sq = torch.where(cols, m * m, 0).sum(-1) / n
     md = m.detach()

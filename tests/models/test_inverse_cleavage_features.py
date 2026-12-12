@@ -4,14 +4,13 @@ import math
 
 import pytest
 import torch
-import torch.utils._triton  # Shared GPU fixture cache registration.
+import torch.utils._triton
 
 from casmi.inverse import cleavage_features as f
 from casmi.inverse.cleavage_pack import Batch
 
 
 def fixture():
-    # A charged cut, an exchanged labeling of that same cut, then padding.
     whole = torch.zeros((3, 24), dtype=torch.uint8)
     whole[:2, 5:14] = torch.tensor([12, 129, 6, 7, 8, 2, 3, 0, 0])
     cut = torch.zeros_like(whole)
@@ -75,7 +74,6 @@ def test_signed_hit_bytes_and_calibration():
     assert m["sqrt_fraction"] == pytest.approx([0.4, 0.5, 0.5, 0.5, 0])
     assert m["h"] == [-0.5, 0, 1, 0, 0]
     assert m["retains_adduct"] == [1, 0, 0, 0, 0]
-    # sigma(m/z=100)^2 in the release's 1e−5 Da ticks is 12500.
     assert m["direct_error"][0] == pytest.approx(-100 / math.sqrt(12500 + 10000))
     assert m["direct_reliability"][0] == pytest.approx(12500 / 22500)
     assert m["loss_error"][0] == pytest.approx(200 / math.sqrt(12500 + 72500 + 40000))

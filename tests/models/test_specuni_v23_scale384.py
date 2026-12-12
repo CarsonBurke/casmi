@@ -166,7 +166,6 @@ def test_v23_stage1_stage2a_stage2b_and_zeroce_parity(tmp_path):
     packer = FastBagPacker(store, spectra, p_max=cfg.p_max)
     raw, shape, meta = packer.pack(bags, c_max=3, s_max=2, perm_b=2)
 
-    # 1. Stage-1 (unfrozen Head-1 + d_cross scaled; 2 steps so zero-init readouts open)
     m1 = SpecUni(cfg)
     m1.train()
     opt1 = torch.optim.AdamW(build_specuni_param_groups(m1, base_lr=1e-2))
@@ -201,7 +200,6 @@ def test_v23_stage1_stage2a_stage2b_and_zeroce_parity(tmp_path):
     torch.save({"model": m1.state_dict()}, ckpt1)
     snap_fwd = {k: v.detach().clone() for k, v in m1.forward_v5.state_dict().items()}
 
-    # 2. Stage-2a (load_head1_from_specuni_ckpt + freeze_head1)
     m2 = SpecUni(cfg)
     n_loaded = m2.load_head1_from_specuni_ckpt(ckpt1)
     assert n_loaded == len(snap_fwd)
@@ -234,7 +232,6 @@ def test_v23_stage1_stage2a_stage2b_and_zeroce_parity(tmp_path):
         assert torch.equal(v, snap_fwd[k]), f"frozen forward_v5 drifted on {k}"
         assert torch.equal(ema2.forward_v5.state_dict()[k], snap_fwd[k]), f"EMA forward_v5 drifted on {k}"
 
-    # 3. Bit-identical CE<=0.0 sentinel vs CE=NaN
     m2.eval()
     with torch.no_grad():
         raw_nan = dict(raw)
@@ -249,7 +246,6 @@ def test_v23_stage1_stage2a_stage2b_and_zeroce_parity(tmp_path):
         assert torch.equal(o_nan.r_cross, o_zero.r_cross)
         assert torch.equal(o_nan.s_duel, o_zero.s_duel)
 
-    # 4. Stage-2b RAG + C1 readout forward
     m2.cfg.use_exact_flash_feat = True
     m2.cfg.use_c1_readout = True
     m2.cfg.c1_dropout = 0.45

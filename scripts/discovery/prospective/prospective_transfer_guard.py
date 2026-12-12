@@ -51,8 +51,6 @@ def incoming():
 
 
 def controls(table):
-    # This approved cover predates every secondary assignment and vetoes all
-    # eligible raw controls. Add historical roles without selecting a study.
     mask = np.load(BytesIO(custody.bound(policy.INFERENCE, OPAQUE)), allow_pickle=False)
     source = issuer.roles()
     raw = np.unique(source["owner"])

@@ -71,7 +71,7 @@ def test_heap_strings_read_as_strings_and_series():
     assert len(strings) == len(GRAPH_SMILES) and strings[2] == GRAPH_SMILES[2] and strings[1:4] == GRAPH_SMILES[1:4]
     series = strings.series(1, 5)
     assert series.to_list() == GRAPH_SMILES[1:5]
-    assert (series.hash(seed=0) == pl.Series(GRAPH_SMILES[1:5]).hash(seed=0)).all()  # what the molgraph join keys on
+    assert (series.hash(seed=0) == pl.Series(GRAPH_SMILES[1:5]).hash(seed=0)).all()
 
 
 def _graph_task(task: tuple[int, list[str]]) -> tuple[dict, dict]:
@@ -110,8 +110,6 @@ def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
     assert current.rows(pl.Series([first]), workers=1).tolist() == [0]
     assert len(drawn) == 0
 
-    # Exercise signed charges, clipped H, unusable graphs, large atom counts,
-    # and an append to both stores after the canonical database build.
     requested = [first, "[NH4+]", "C[Xe]C", "C" * 128, "[P+3]", "CCO", "[NH4+]"]
     drawn.rows(pl.Series(requested[1:5]), workers=1)
     (drawn.root / "database.json").write_text("{}")
@@ -146,7 +144,7 @@ def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path, monkeypatch):
     parsed, real = [], featurise.Chem.MolFromSmiles
     monkeypatch.setattr(featurise.Chem, "MolFromSmiles", lambda s: parsed.append(s) or real(s))
     rows = legacy.rows(pl.Series(["CCO", "CCN"]), workers=1)
-    assert parsed == ["CCN"]  # the mounted snapshot's graph of CCO is read, not parsed again
+    assert parsed == ["CCN"]
     monkeypatch.undo()
     data, _, off = legacy.arrays()
     for smiles, row in zip(["CCO", "CCN"], rows, strict=True):
@@ -155,7 +153,7 @@ def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path, monkeypatch):
     rows = forward.rows(pl.Series(["CCO", "CCN"]), workers=1)
     store = MolStore(forward)
     for smiles, row in zip(["CCO", "CCN"], rows, strict=True):
-        expected, got = process_smiles(smiles), store.record(row)  # a new store computes its fragment columns
+        expected, got = process_smiles(smiles), store.record(row)
         assert store.status[row] == expected.status
         for group, columns in FORWARD_GROUPS.items():
             if group is not None:

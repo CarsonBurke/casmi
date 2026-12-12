@@ -67,9 +67,6 @@ from casmi.specworld.specmaster_issuer import (
     assert_clean_feature_names,
 )
 
-# ---------------------------------------------------------------------------
-# Plug-in Spec for SpecMaster-Physics v1 (`33153`) & External Physics Engines
-# ---------------------------------------------------------------------------
 
 PLUGIN_SPECMASTER_PHYSICS: tuple[tuple[str, str, float], ...] = (
     ("sm_phys_score", "sm_phys_score", 0.35),
@@ -81,7 +78,6 @@ PLUGIN_SPECMASTER_PHYSICS: tuple[tuple[str, str, float], ...] = (
 
 _KEY_COLS: frozenset[str] = frozenset({"qid", "metric_key", "key", "ik14", "smiles", "formula"})
 
-# Strict allowlist for external pure-physics plug-in columns (zero metadata/prior/leak columns!)
 ALLOWED_EXTRA_PHYSICS_EXACT: frozenset[str] = frozenset(
     {
         "sm_phys_score",
@@ -374,7 +370,6 @@ def _apply_e2e_eq(
         if raw_p2_cols
         else pl.lit(False)
     )
-    # Strict route precedence: DB, SA_edit, and ANY raw Pass-2 flag NEVER receive coalesce_sawri fill!
     is_wri_expr = raw_wri_expr & (~is_db_expr) & (~is_edit_expr) & (~raw_p2_expr)
     mk_col = "metric_key" if "metric_key" in out.columns else ("ik14" if "ik14" in out.columns else None)
 
@@ -408,8 +403,6 @@ def _apply_e2e_eq(
             dst_f = pl.col(dst_col).cast(pl.Float64)
             dst_fin = dst_f.is_not_null() & dst_f.is_finite()
             if mode in ("coalesce_anchored", "coalesce_sawri"):
-                # Deduplicate DB anchors by canonical `(qid, metric_key)` BEFORE computing median shift
-                # so duplicating or reordering any DB row has exact 0.0 ULP effect on filled scores!
                 anch_df = out.filter(is_db_expr & dst_fin & src_fin)
                 sh_col = f"__e2e_shift_{dst_col}"
                 if anch_df.height > 0:
@@ -456,7 +449,6 @@ def _apply_e2e_eq(
                 )
         else:
             if mode == "coalesce_sawri":
-                # Strictly SA_wri-only when legacy column is absent (never populate DB or SA_edit rows!)
                 exprs.append(
                     pl.when(is_wri_expr & src_fin).then(src_f).otherwise(pl.lit(None, dtype=pl.Float64)).alias(dst_col)
                 )
@@ -588,11 +580,6 @@ def attach_extra_physics_parquets(
     return out, tuple(attached)
 
 
-# ---------------------------------------------------------------------------
-# Flat-Top Deadband & Regularized Logistic Regression Helpers
-# ---------------------------------------------------------------------------
-
-
 def flat_top_deadband(fit_gate: np.ndarray, *, lo: float = 0.15, hi: float = 0.40) -> np.ndarray:
     """Smooth cubic flat-top deadband: exact 0.0 for <= lo, exact 1.0 for >= hi."""
     fg = np.asarray(fit_gate, dtype=np.float64)
@@ -720,12 +707,6 @@ class FitGateV2Model:
         ctrl_n_sim: int = 4000,
         seed: int = 20261205,
     ) -> FitGateV2Model:
-        # Strictly candidate-local, 0.0 ULP slate-independent spectral-fit sensors ONLY!
-        # Wires the 4 candidate-local base sensors plus any attached candidate-local forward
-        # log-likelihood (`*_ll_fwd`, strictly per-(spectrum, candidate) and 0.0 ULP independent
-        # of rivals and `cap120k` chunking). NEVER wires rival-coupled heads (`*_score`,
-        # `*_s_duel`, `*_r_cross`, `sdelta_*`) into FitGateV2Model (all remain active in
-        # `u_phys`, `u_full`, `u_nondb_sa`, and `sa_arbiter`).
         base_specs: list[tuple[str, float, float]] = [
             ("s1u_v5", 0.45, -3.0),
             ("e2e_v2", 0.35, -1.5),
@@ -761,8 +742,6 @@ class FitGateV2Model:
             floors.append(float(sfl))
             q50s.append(m50)
             scales.append(sc)
-            # Joint whole-row shifted-spectrum score (preserves 100% of cross-sensor
-            # correlations so duplicating/correlating sensors cannot artificially shrink variance!).
             fin_all = np.isfinite(arr)
             z_sh = np.where(fin_all, np.clip((arr - m50) / sc - float(ctrl_shift), float(sfl), 2.5), 0.0)
             num_shift += np.where(fin_all, float(sw) * z_sh, 0.0)
@@ -785,9 +764,6 @@ class FitGateV2Model:
         dec_pool = j_row_shift[dec_mask & np.isfinite(j_row_shift)]
 
         if len(dec_pool) >= 20 and ctrl_n_sim > 0:
-            # Adaptive W1-OOF deadband calibrated via joint whole-row resampling of non-truth
-            # W1 training-fold DB decoy rows: preserves cross-sensor correlations exactly while
-            # adapting automatically to stronger orthogonal physics sensor suites.
             db_sizes = [
                 int(feats.is_db[feats.q_order[b:e]].sum())
                 for b, e in zip(feats.q_beg[q_tr_mask], feats.q_end[q_tr_mask], strict=True)
@@ -814,8 +790,6 @@ class FitGateV2Model:
         if nq == 0 or n == 0 or not self.sensor_names:
             return np.zeros(nq, dtype=np.float64)
 
-        # Weighted average over finite zero-prior sensors on the SAME candidate
-        # (renormalized over finite sensors -> ZERO missingness penalty, ZERO ana_lib prior-leak!)
         num = np.zeros(n, dtype=np.float64)
         den = np.zeros(n, dtype=np.float64)
         for sname, sw, sfl, m50, sc in zip(
@@ -828,14 +802,8 @@ class FitGateV2Model:
             z = np.where(fin, np.clip((arr - m50) / sc, sfl, 2.5), 0.0)
             num += np.where(fin, sw * z, 0.0)
             den += np.where(fin, sw, 0.0)
-        # Require multi-sensor / primary-sensor coverage (`den >= 0.45`) so Pass-2 rows
-        # scored ONLY by `fwd6_expl` (missing `s1u_v5`/`e2e_v2`) cannot hijack `j_max`
-        # with 100% weight on a single sensor (zero `is_db` / catalogue-flag dependency!).
         j_row = np.where(den >= 0.45, num / np.maximum(den, 1e-8), -2.0)
 
-        # Evaluate spectral fit strictly over DB-anchored rows (`feats.is_db | feats.is_edit_sa`)
-        # so spectrum-conditioned de novo writers (`SA_wri` e.g. `sg_wri_perm`, and `Pass-2`)
-        # can NEVER hijack the DB prior/C1 fit gate!
         db_anchored = feats.is_db | (feats.is_edit_sa & (~feats.is_wri_sa))
         out = np.full(nq, -2.0, dtype=np.float64)
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
@@ -900,7 +868,6 @@ def fit_regularized_logistic(
         w = params[:d]
         b = params[d]
         z = xn @ w + b
-        # Numerically stable binary cross-entropy
         loss_vec = np.logaddexp(0.0, z) - yf * z
         loss = float(np.mean(wf * loss_vec)) + 0.5 * float(l2) * float(np.dot(w, w))
         p = _sigmoid(z)
@@ -923,47 +890,42 @@ def fit_regularized_logistic(
     )
 
 
-# ---------------------------------------------------------------------------
-# Extracted Feature Bundle (Flat Row-Aligned Arrays + Query Index)
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class CleanSlimFeatures:
     """Strictly leak-free flat feature bundle extracted from a canonical mixed slate."""
 
-    qids: np.ndarray  # (N_rows,) int64
-    unique_qids: np.ndarray  # (N_q,) int64
-    q_order: np.ndarray  # (N_rows,) int64
-    q_beg: np.ndarray  # (N_q,) int64
-    q_end: np.ndarray  # (N_q,) int64
-    x_phys: np.ndarray  # (N_rows, D_phys) float32 — STRICTLY D_full ONLY!
-    x_full: np.ndarray  # (N_rows, D_full_all) float32 — D_full + A1 + B + C + F
-    x_nondb_sa: np.ndarray  # (N_rows, D_nd) float32 — D_full + B + C + F (Stage-A non-DB)
-    q_fit_feats: np.ndarray  # (N_q, 15) float64 — scan-count-invariant absolute-fit sensors
-    is_db: np.ndarray  # (N_rows,) bool
-    is_stagea: np.ndarray  # (N_rows,) bool
-    is_wri_sa: np.ndarray  # (N_rows,) bool
-    is_edit_sa: np.ndarray  # (N_rows,) bool
-    is_pass2: np.ndarray  # (N_rows,) bool
-    is_gc: np.ndarray  # (N_rows,) bool
-    has_core_phys: np.ndarray  # (N_rows,) bool
-    c1_verified_hi: np.ndarray  # (N_rows,) bool
-    c1_verified_t2: np.ndarray  # (N_rows,) bool
-    c1_prob_raw: np.ndarray  # (N_rows,) float64
-    phys_consensus: np.ndarray  # (N_rows,) float64
-    raw_fwd6_lce: np.ndarray  # (N_rows,) float64
-    raw_fwd6_expl: np.ndarray  # (N_rows,) float64
-    raw_e2e10: np.ndarray  # (N_rows,) float64
-    raw_e2e2: np.ndarray  # (N_rows,) float64
-    raw_s1u: np.ndarray  # (N_rows,) float64
-    raw_c2_q: np.ndarray  # (N_rows,) float64
-    raw_c2_pmi: np.ndarray  # (N_rows,) float64
-    raw_ana_lib: np.ndarray  # (N_rows,) float64
-    fit_sensor_raws: dict[str, np.ndarray]  # row-aligned zero-prior spectral sensors for FitGateV2Model
-    fh_logp_rel: np.ndarray  # (N_rows,) float64
-    clean_prior_alg: np.ndarray  # (N_rows,) float64
-    p2_route_bonus: np.ndarray  # (N_rows,) float64
+    qids: np.ndarray
+    unique_qids: np.ndarray
+    q_order: np.ndarray
+    q_beg: np.ndarray
+    q_end: np.ndarray
+    x_phys: np.ndarray
+    x_full: np.ndarray
+    x_nondb_sa: np.ndarray
+    q_fit_feats: np.ndarray
+    is_db: np.ndarray
+    is_stagea: np.ndarray
+    is_wri_sa: np.ndarray
+    is_edit_sa: np.ndarray
+    is_pass2: np.ndarray
+    is_gc: np.ndarray
+    has_core_phys: np.ndarray
+    c1_verified_hi: np.ndarray
+    c1_verified_t2: np.ndarray
+    c1_prob_raw: np.ndarray
+    phys_consensus: np.ndarray
+    raw_fwd6_lce: np.ndarray
+    raw_fwd6_expl: np.ndarray
+    raw_e2e10: np.ndarray
+    raw_e2e2: np.ndarray
+    raw_s1u: np.ndarray
+    raw_c2_q: np.ndarray
+    raw_c2_pmi: np.ndarray
+    raw_ana_lib: np.ndarray
+    fit_sensor_raws: dict[str, np.ndarray]
+    fh_logp_rel: np.ndarray
+    clean_prior_alg: np.ndarray
+    p2_route_bonus: np.ndarray
     metric_keys: list[str]
     smiles: list[str]
     phys_feat_names: tuple[str, ...]
@@ -971,17 +933,17 @@ class CleanSlimFeatures:
     nondb_feat_names: tuple[str, ...]
     fit_feat_names: tuple[str, ...]
     extra_physics_cols: tuple[str, ...] = ()
-    c1_n_matched: np.ndarray | None = None  # (N_rows,) float64
-    c1_marg_logit: np.ndarray | None = None  # (N_rows,) float64 (NaN if absent)
-    c1_max_pair_logit: np.ndarray | None = None  # (N_rows,) float64 (NaN if absent)
-    c1_match_frac: np.ndarray | None = None  # (N_rows,) float64
-    c1_compat_pol: np.ndarray | None = None  # (N_rows,) float64
-    c1_compat_add: np.ndarray | None = None  # (N_rows,) float64
-    c1_compat_ce: np.ndarray | None = None  # (N_rows,) float64
-    n_scans: np.ndarray | None = None  # (N_rows,) float64
-    isodiff_delta: np.ndarray | None = None  # (N_rows,) float64 (NaN when gate <= 0 or absent)
-    isodiff_gate: np.ndarray | None = None  # (N_rows,) float64 (0.0 when absent/unscored)
-    isodiff_score: np.ndarray | None = None  # (N_rows,) float64 (NaN when gate <= 0 or absent)
+    c1_n_matched: np.ndarray | None = None
+    c1_marg_logit: np.ndarray | None = None
+    c1_max_pair_logit: np.ndarray | None = None
+    c1_match_frac: np.ndarray | None = None
+    c1_compat_pol: np.ndarray | None = None
+    c1_compat_add: np.ndarray | None = None
+    c1_compat_ce: np.ndarray | None = None
+    n_scans: np.ndarray | None = None
+    isodiff_delta: np.ndarray | None = None
+    isodiff_gate: np.ndarray | None = None
+    isodiff_score: np.ndarray | None = None
 
 
 ISODIFF_FINALIST_COLS: tuple[str, ...] = ("isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score")
@@ -1080,8 +1042,6 @@ def attach_isodiff_parquets(
             jkey = "ik14"
         else:
             continue
-        # Only aggregate finite scored rows (`isodiff_v3_gate > 0`) when gate is present so
-        # unscored 0.0 rows never shadow a scored duplicate of the same `(qid, jkey)`.
         work = idf.select(
             [pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)] + [pl.col(c).cast(pl.Float64) for c in present]
         )
@@ -1125,8 +1085,6 @@ def attach_isodiff_parquets(
             matched_qids = matched_rows.select("qid").unique().height
             overlap = float(matched_n) / float(scored_in_q.height)
             qid_cov = float(matched_qids) / float(max(df_qids.height, 1))
-            # Mixed Stage-A slates must match >= min_roster_overlap (default 90%) on BOTH row overlap
-            # and target-query coverage; DB-only subsets (e.g. `sg_r_db`) naturally omit non-DB rows.
             has_nondb_rows = (
                 bool((~roster_src["is_db"].cast(pl.Boolean).fill_null(True)).any())
                 if "is_db" in roster_src.columns
@@ -1177,8 +1135,6 @@ def extract_clean_slim_features(
         + C (c2 + s1u_v5) + F (route)`.
       - Strictly asserts ZERO `pc_sids`, ZERO `in_library`, ZERO legacy `s2`, ZERO scrapped engines.
     """
-    # Ignore inline optional plug-in columns (`su30_norag`, `su30_fwd`) unless explicitly enabled
-    # in `extra_physics_cols` so untrained inline columns have exact 0.0 ULP effect!
     extra_set = set(extra_physics_cols)
     drop_inline_opt = [c for c in ("su30_norag", "su30_fwd") if c in df.columns and c not in extra_set]
     if drop_inline_opt:
@@ -1214,10 +1170,6 @@ def extract_clean_slim_features(
         else list(mkeys)
     )
 
-    # -----------------------------------------------------------------------
-    # 1. Pure-Physics Feature Matrix `x_phys` (`D_full` + shift-invariant `s1u_v5` ONLY!)
-    #    Uses ONLY continuous relative transforms over unique canonical keys (0.0 ULP invariant
-    #    to catalogue/route flags, priors, duplicate rows, and legacy ranks; NO missingness masks `__m`).
     engines: list[tuple[str, str, str | None, str | None, float]] = list(SLIM_STAGEB_ENGINES)
     if not slim_engines:
         engines.extend(FULL_STAGEB_EXTRA_ENGINES)
@@ -1235,11 +1187,6 @@ def extract_clean_slim_features(
                 engines.append((f"plug_{col}", col, None, None, 0.25))
             seen_eng_cols.add(col)
 
-    # Deduplicate canonical `metric_key`s BEFORE computing query-relative feature transforms so
-    # exact duplicates or tautomer copies (winning OR non-winning) have 0.0 ULP effect on mean/std/pct!
-    # Tie-break structurally over EVERY active pure-physics input column (including all engine base/TTA/stock
-    # columns like `e2e_tta_score`, `s1u_v5`, FormulaHead, and all `extra_physics_cols`) + SMILES
-    # (zero catalogue/prior dependency -> x_phys stays 0.0 ULP prior-invariant).
     _rk_seen: set[str] = set()
     _rk_col_names: list[str] = []
     for _, base_c, tta_c, stock_c, _ in engines:
@@ -1253,10 +1200,6 @@ def extract_clean_slim_features(
             _rk_col_names.append(cname)
     _rk_cols = [np.nan_to_num(_safe_f64(df, c, -1e9), nan=-1e9) for c in _rk_col_names]
     _rk_formulas = df["formula"].cast(pl.String).fill_null("").to_list() if "formula" in df.columns else [""] * n
-    # Remaining aux/prior/C1/C2/route columns + any other clean columns in `df` (used ONLY for
-    # `anchor_db`/`anchor_nd_sa` tie-breaking AFTER `(all_physics_cols..., formula, smiles)` so
-    # `anchor_all`/`x_phys` remains 0.0 ULP invariant to catalogue/prior columns while
-    # `anchor_db`/`anchor_nd_sa` is mathematically complete over every clean column in `df`!).
     _aux_tie_names = (
         "ana_lib_max",
         "ana_lib_cos_tan",
@@ -1342,9 +1285,6 @@ def extract_clean_slim_features(
                 rep[ri] = True
         return rep
 
-    # Anchor pure-physics `x_phys` strictly over unique canonical keys across ALL rows in each query
-    # (0.0 ULP invariant to catalogue flags, priors, and duplicate rows!).
-    # Anchor DB-specific aux/prior features (`x_full`) on unique canonical Stage-A DB rows.
     anchor_all = _canonical_rep_mask(None, include_aux=False)
     anchor_fit = _canonical_rep_mask(is_db | (is_edit_sa & (~is_wri_sa)), include_aux=False)
     anchor_db = _canonical_rep_mask(is_db & is_stagea, include_aux=True)
@@ -1361,7 +1301,6 @@ def extract_clean_slim_features(
     raw_by_eng: dict[str, np.ndarray] = {}
     raw_fit_by_eng: dict[str, np.ndarray] = {}
 
-    # Raw-unit query/formula gaps (matches d2_s2_dissection `7_ALL_CLEAN` exact recipe!)
     raw_gap_cols: list[np.ndarray] = []
     raw_gap_names: list[str] = []
 
@@ -1405,7 +1344,6 @@ def extract_clean_slim_features(
         )
         rel = _compute_rel_transforms(raw, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_all)
         _add_raw_gaps(eng_name, raw)
-        # Keep fwd6_expl & missingness masks out of u_phys (strict SwapGuard hygiene), in x_full
         if eng_name in ("fwd6_expl", "fwd5_expl"):
             for tk in ("z", "m", "pct", "gap", "fgap", "fpct", "fmean", "fmax_gap"):
                 phys_aux_cols.append(rel[tk])
@@ -1480,7 +1418,6 @@ def extract_clean_slim_features(
     phys_aux_cols.extend([n_fin_frac, has_core_phys.astype(np.float64)])
     phys_aux_names.extend(["n_fin_phys_frac", "has_core_phys"])
 
-    # Pure spectrum-conditioned FormulaHead (strictly spectrum-dependent for SwapGuard hygiene!)
     fh_lp_raw = _safe_f64(df, "fh_logp", np.nan)
     fh_gap_col = _safe_f64(df, "fh_gap", np.nan)
     fh_prob = np.clip(_safe_f64(df, "fh_prob", 0.0), 0.0, 1.0)
@@ -1499,7 +1436,6 @@ def extract_clean_slim_features(
         elif np.isfinite(fh_gap_col[idx]).any():
             fh_logp_rel[idx] = np.where(np.isfinite(fh_gap_col[idx]), np.clip(fh_gap_col[idx], -8.0, 0.0), -2.0)
 
-    # DB-anchored slate geometry counts (computed strictly over DB rows so non-DB writers never pollute DB features!)
     formula_isomers_log = np.zeros(n, dtype=np.float64)
     formula_share = np.zeros(n, dtype=np.float64)
     n_formulas_log = np.zeros(n, dtype=np.float64)
@@ -1516,7 +1452,6 @@ def extract_clean_slim_features(
         formula_isomers_log[idx] = math.log1p(cnt_f)
         formula_share[idx] = np.clip(cnt_f / np.maximum(q_len_arr[idx], 1.0), 0.0, 1.0)
 
-    # Raw absolute-fit sensors (used ONLY in `q_fit_feats` for `fit_gate`, NOT in `x_phys`/`x_full` to avoid H1 magnitude shift!)
     raw_f6_expl = _safe_f64(df, "fwd6_explained", np.nan)
     raw_f6_lce = raw_by_eng["fwd6_lce"]
     raw_e2e10 = raw_by_eng["e2e_v10"]
@@ -1525,14 +1460,10 @@ def extract_clean_slim_features(
     phys_cols.extend([fh_logp_rel, fh_prob, fh_rank_inv])
     phys_names.extend(["fh_logp_rel", "fh_prob", "fh_rank_inv"])
 
-    # -----------------------------------------------------------------------
-    # 2. Spectrum-Conditioned Aux (`B [SE3 + C1v4] + s1u_v5 + F [route]`)
-    # -----------------------------------------------------------------------
     ana_lib_max = np.clip(_safe_f64(df, "ana_lib_max", 0.0), 0.0, 1.0)
     ana_lib_cw = np.clip(_safe_f64(df, "ana_lib_cos_tan", 0.0), 0.0, 1.0)
     ana_uni_max = np.clip(_safe_f64(df, "ana_uni_max", 0.0), 0.0, 1.0)
 
-    # Atomic verified C1BagGraphMatcher v4/v5 + physics-consistency interaction
     c1_prob_raw = np.clip(_safe_f64(df, "c1_prob", 0.0), 0.0, 1.0)
     c1_nm = _safe_f64(df, "c1_max_n_matched", 0.0)
     if "c1_verified" in df.columns:
@@ -1555,8 +1486,6 @@ def extract_clean_slim_features(
     c1_compat_add_arr = np.clip(_safe_f64(df, "c1_compat_add_match_frac", 0.0), 0.0, 1.0)
     c1_compat_ce_arr = np.clip(_safe_f64(df, "c1_compat_ce_match_frac", 0.0), 0.0, 1.0)
     n_scans_arr = np.clip(_safe_f64(df, "n_scans", 1.0), 1.0, 100.0)
-    # Top-K IsoDiff-v3 finalist sidecar arrays (strictly excluded from 96-row base LGBM x_phys/x_full/x_nondb_sa!).
-    # Only rows with finite `isodiff_v3_gate > 0` and finite `isodiff_v3_delta` are treated as scored.
     iso_gate_raw = _safe_f64(df, "isodiff_v3_gate", 0.0)
     iso_delta_raw = _safe_f64(df, "isodiff_v3_delta", np.nan)
     iso_score_raw = _safe_f64(df, "isodiff_v3_score", np.nan)
@@ -1571,8 +1500,6 @@ def extract_clean_slim_features(
     abs_s1u = np.where(np.isfinite(raw_s1u), np.clip((raw_s1u - 14.0) / 3.0, -4.0, 4.0), 0.0)
     s1u_rel = _compute_rel_transforms(raw_s1u, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_all, sd_floor=0.50)
 
-    # Add shift-invariant s1u_v5 relative transforms (NO raw magnitude, NO missingness mask) into x_phys
-    # so pure-spectrum u_phys_v2 captures inverse-model physics (lifts H1 & NP500 while staying SwapGuard-clean!)
     for tk in ("z", "pct", "gap", "fgap", "fpct", "fmean", "fmax_gap"):
         phys_cols.append(s1u_rel[tk])
         phys_names.append(f"s1u_v5__{tk}")
@@ -1606,16 +1533,12 @@ def extract_clean_slim_features(
         for tk in ("z", "pct", "gap", "fgap"):
             spec_aux_cols.append(r[tk])
             spec_aux_names.append(f"{cname}__{tk}")
-    # When exact-key-masked `sdelta_score` is present, expose a gated-C1-discounted interaction
-    # strictly in `x_full` ONLY (NEVER in `x_phys`, NEVER in `x_nondb_sa`).
     full_only_cols: list[np.ndarray] = []
     full_only_names: list[str] = []
     if c1_in_u_full and "plug_sdelta_score__z" in phys_names:
         sd_z = phys_cols[phys_names.index("plug_sdelta_score__z")]
         full_only_cols.append(sd_z * (1.0 - c1_prob_gated))
         full_only_names.append("sdelta_x_no_c1")
-    # Note: s1u_v5 relative transforms (z/pct/gap/fgap/fpct/fmean/fmax_gap) are already in phys_cols;
-    # keep s1u_v5__m in spec_aux_cols ONLY (never in x_phys).
     spec_aux_cols.append(s1u_rel["m"])
     spec_aux_names.append("s1u_v5__m")
 
@@ -1656,9 +1579,6 @@ def extract_clean_slim_features(
         ]
     )
 
-    # -----------------------------------------------------------------------
-    # 3. Clean Non-pc_sids, Non-in_library Prior & c2 (`A1 + C`)
-    # -----------------------------------------------------------------------
     log_pc_lit = np.log1p(np.clip(_safe_f64(df, "pc_literature", 0.0), 0.0, 1e7))
     log_pc_syn = np.log1p(np.clip(_safe_f64(df, "pc_synonyms", 0.0), 0.0, 1e7))
     log_pc_pat = np.log1p(np.clip(_safe_f64(df, "pc_patents", 0.0), 0.0, 1e7))
@@ -1762,7 +1682,6 @@ def extract_clean_slim_features(
             c2_cols.append(r[tk])
             c2_names.append(f"{cname}__{tk}")
 
-    # Stage-A Non-DB anchored relative transforms (for dedicated Stage-A Non-DB ranker)
     nd_rel_cols: list[np.ndarray] = []
     nd_rel_names: list[str] = []
     for cname, arr, sdf in (
@@ -1781,11 +1700,6 @@ def extract_clean_slim_features(
             nd_rel_cols.append(r[tk])
             nd_rel_names.append(f"{cname}__{tk}")
 
-    # -----------------------------------------------------------------------
-    # 4. Assemble Matrices & Enforce Zero-Leak Guards
-    # -----------------------------------------------------------------------
-    # Expose prior-free raw-unit gaps vs DB (physics engines + s1u_v5 + c2, ZERO A1 priors!)
-    # to `x_nondb_sa` so `u_nondb_sa` sees exact raw-unit head-to-head margins on both SA_edit and SA_wri.
     _prior_rg_prefixes = ("clean_prior_alg__", "log_pc_")
     rg_nondb_idx = [i for i, nm in enumerate(raw_gap_names) if not nm.startswith(_prior_rg_prefixes)]
     rg_nondb_names = [raw_gap_names[i] for i in rg_nondb_idx]
@@ -1816,10 +1730,6 @@ def extract_clean_slim_features(
         x_full = np.zeros((0, len(full_names)), dtype=np.float32)
         x_nondb_sa = np.zeros((0, len(nondb_names)), dtype=np.float32)
 
-    # -----------------------------------------------------------------------
-    # 5. Query-Level Absolute Spectral-Fit Sensors + Candidate-Level Fit Sensor Map
-    #    (automatically wires `--extra-physics-dir` columns into `fit_gate`!)
-    # -----------------------------------------------------------------------
     raw_f6_expl_fit = raw_fit_by_eng.get("fwd6_expl", raw_f6_expl)
     raw_f6_lce_fit = raw_fit_by_eng.get("fwd6_lce", raw_f6_lce)
     raw_e2e10_fit = raw_fit_by_eng.get("e2e_v10", raw_e2e10)
@@ -1877,7 +1787,6 @@ def extract_clean_slim_features(
                 q_fit_feats[qi, 5 + si] = float(np.mean(vals_s))
                 q_fit_feats[qi, 10 + si] = 1.0
 
-    # Pass-2 clean route consensus bonus (when multiple independent writers propose same key)
     in_3way = _safe_bool(df, "in_3way", False).astype(np.float64)
     in_gc_v3 = _safe_bool(df, "in_gc_v3", False).astype(np.float64)
     in_gc_v2 = _safe_bool(df, "in_gc_v2", False).astype(np.float64)
@@ -1936,10 +1845,6 @@ def extract_clean_slim_features(
         isodiff_score=isodiff_score_arr,
     )
 
-
-# ---------------------------------------------------------------------------
-# Query-Level Feature Builders for Stage-A Arbiter & DB-Only Absence Gate
-# ---------------------------------------------------------------------------
 
 DB_ABSENT_FEATURE_NAMES: tuple[str, ...] = (
     "db_u_full_margin",
@@ -2190,11 +2095,6 @@ def build_query_arbiter_features(
     return x_db_abs, x_sa_arb
 
 
-# ---------------------------------------------------------------------------
-# Configuration & Fold Bundle
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class CleanSlimIssuerConfig:
     slim_engines: bool = True
@@ -2202,7 +2102,6 @@ class CleanSlimIssuerConfig:
     substitute_fwd6v2: bool = False
     e2e_eq_mode: str = "none"
     c1_in_u_full: bool = True
-    # Flat-top deadband for fit_gate (v2.1 W1-OOF shifted-spectrum control calibration)
     fg_lo: float = 0.15
     fg_hi: float = 0.40
     fg_q_lo: float = 0.022
@@ -2211,7 +2110,6 @@ class CleanSlimIssuerConfig:
     fg_ctrl_q_hi: float = 0.99
     fg_ctrl_shift: float = 1.35
     fg_ctrl_min_width: float = 0.25
-    # Atomic physics-verified C1BagGraphMatcher v4/v5
     c1_hi_thr: float = 0.85
     c1_t2_thr: float = 0.65
     c1_min_peaks: int = 2
@@ -2220,7 +2118,6 @@ class CleanSlimIssuerConfig:
     c1_veto_revert_gap: float = 2.25
     c1_phys_confirm_thr: float = 0.65
     c1_phys_confirm_gap: float = 0.30
-    # Stage-A DB vs Non-DB open-support calibration (v2.3 Pure-Physics Arbiter, nested inner fold)
     sa_temp_db: float = 0.70
     sa_temp_nd: float = 0.75
     sa_logit_shift: float = -0.80
@@ -2232,7 +2129,6 @@ class CleanSlimIssuerConfig:
     sa_r1_jdiff_boost: float = 0.35
     sa_r2_protect_jdiff: float = 0.85
     sa_low_ch_cap: int = 4
-    # Pass-2 open-support calibration (hard p2_eligible mask + Rank-1 protection)
     p2_open_thr: float = 0.22
     p2_phys_margin_thr: float = -0.25
     p2_temp: float = 0.50
@@ -2261,7 +2157,7 @@ class CleanSlimFoldModel:
     u_phys_booster: lgb.Booster
     u_full_booster: lgb.Booster
     u_nondb_sa_booster: lgb.Booster
-    fit_gate_model: Any  # lgb.Booster or RegularizedLogisticModel with predict_proba / predict
+    fit_gate_model: Any
     db_absent_model: Any
     sa_arbiter_model: Any
     sa_logit_shift: float
@@ -2270,11 +2166,6 @@ class CleanSlimFoldModel:
     phys_feat_names: tuple[str, ...]
     full_feat_names: tuple[str, ...]
     nondb_feat_names: tuple[str, ...]
-
-
-# ---------------------------------------------------------------------------
-# Training Helpers (100% CPU, Strict Family-Grouped OOF + Nested `(f+1)%5`)
-# ---------------------------------------------------------------------------
 
 
 def _build_lgb_rank_dataset(
@@ -2384,11 +2275,11 @@ def _train_fit_gate_on_w1(
     u = rng.random(n_neg)
 
     u_b = u**1.3
-    neg_raw[:, 0] = np.clip(src[:, 0] * (0.04 + 0.38 * (1.0 - u_b)), 0.0, 0.42)  # fwd6_expl
-    neg_raw[:, 1] = -1.10 - 2.3 * u_b  # fwd6_lce
-    neg_raw[:, 2] = -0.70 - 2.3 * u_b  # e2e_v10
-    neg_raw[:, 3] = -0.95 - 2.3 * u_b  # e2e_v2
-    neg_raw[:, 4] = -0.65 - 2.3 * u_b  # s1u_v5
+    neg_raw[:, 0] = np.clip(src[:, 0] * (0.04 + 0.38 * (1.0 - u_b)), 0.0, 0.42)
+    neg_raw[:, 1] = -1.10 - 2.3 * u_b
+    neg_raw[:, 2] = -0.70 - 2.3 * u_b
+    neg_raw[:, 3] = -0.95 - 2.3 * u_b
+    neg_raw[:, 4] = -0.65 - 2.3 * u_b
     neg_raw[:, 10:15] = src[:, 10:15]
     drop_e2e2 = rng.random(n_neg) < 0.70
     neg_raw[drop_e2e2, 3] = 0.0
@@ -2430,8 +2321,6 @@ def _compute_sg_phys_anchors(
             for i, nm in enumerate(pnames)
             if nm in trained_extra_z
         ]
-        # Exact-key-safe physics consensus (excludes leave-exact-key-out analog `sdelta_score`
-        # so C1 exact matches are never falsely vetoed by `c1_hi_phys_veto_gap`).
         extra_z_c1_safe = [
             feats.x_phys[:, i].astype(np.float64)
             for i, nm in enumerate(pnames)
@@ -2488,7 +2377,6 @@ def _calibrate_sa_interleave_inner(
             continue
         cls = q_to_cls.get(qid, "C2")
         pool = q_to_pool.get(qid, "lib")
-        # Emphasize EnvNP_DB & C1/C2 protection while scoring C3 accurately
         w_q = 3.0 if (pool == "np" and cls in ("C1", "C2")) else (1.8 if cls in ("C1", "C2") else 1.0)
         s_nd_q = u_nd_inner[nd_idx].astype(np.float64)
         jdiff_q = float(np.max(s_nd_q) - np.max(u_nd_inner[db_idx]))
@@ -2594,16 +2482,12 @@ def train_clean_slim_fold(
     row_w = np.array([2.5 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.qids], dtype=np.float64)
     row_is_db_q = np.array([q_to_cls.get(int(q)) in ("C1", "C2") for q in feats.qids], dtype=np.bool_)
 
-    # 1. Nested inner-fold training (3 folds train -> inner_fold early-stop & arbiter calibration)
     m_tr_in = (row_folds != val_fold) & (row_folds != inner_fold) & (row_folds >= 0)
     m_va_in = row_folds == inner_fold
     m_tr_all = (row_folds != val_fold) & (row_folds >= 0)
 
     db_tr_in = m_tr_in & feats.is_db & row_is_db_q
     db_va_in = m_va_in & feats.is_db & row_is_db_q
-    # Train `u_joint_sa` on ALL Stage-A rows (`DB + wri_sa + edit_sa`) across ALL W1 queries
-    # using prior-free `x_nondb_sa` (D_full + B + C + F, ZERO A1 prior!) -> gives BOTH strong
-    # non-DB ranking AND prior-free scale-matched cross-channel margin `joint_h1_minus_m1`!
     nd_tr_in = m_tr_in & feats.is_stagea
     nd_va_in = m_va_in & feats.is_stagea
 
@@ -2665,7 +2549,6 @@ def train_clean_slim_fold(
         seed=seed + val_fold * 10 + 3,
     )
 
-    # 1b. Build 2-way inner OOF arbiter features across ALL 4 training folds (4x data, zero in-sample overfit!)
     tr_folds = [f for f in range(5) if f != val_fold]
     half_a = set(tr_folds[:2])
     half_b = set(tr_folds[2:])
@@ -2735,12 +2618,6 @@ def train_clean_slim_fold(
         sample_weight=q_w[q_tr_m],
         l2=0.10,
     )
-    # Strictly nested OOF calibration: ZERO `inner_fold` rows or labels ever enter any base booster,
-    # early-stopping callback, or `sa_arbiter_cal`!
-    # 1) Populate 2-way OOF predictions strictly within the 3 inner-train folds (`tr_in_folds`) using fixed
-    #    boost rounds (NO early stopping on `inner_fold`) for fitting `sa_arbiter_cal`.
-    # 2) Score `inner_fold` (`m_va_in`) with fixed-round 3-fold boosters trained strictly on `m_tr_in` (NO `eval_set`).
-    # 3) If the small-sample guard triggers, fall back cleanly to neutral defaults `(0.0, 1.0, 1.0)` without touching `inner_fold`.
     tr_in_folds = [f for f in tr_folds if f != inner_fold]
     if int(q_tr_in_m.sum()) >= 5 and int(q_in_m.sum()) > 0 and len(tr_in_folds) >= 2:
         cal_it_phys, cal_it_full, cal_it_nd = 100, 270, 220
@@ -2791,7 +2668,6 @@ def train_clean_slim_fold(
         )
     else:
         sa_shift, t_db, t_nd = 0.0, 1.0, 1.0
-    # Refit production 15-feature Pure-Physics + jdiff Stage-A arbiter on all 4 non-outer folds
     sa_arbiter_model = fit_regularized_logistic(
         x_sa_arb_all[q_tr_m],
         q_is_c3[q_tr_m],
@@ -2800,7 +2676,6 @@ def train_clean_slim_fold(
         l2=0.10,
     )
 
-    # 2. Refit all 3 LightGBM rankers on all 4 training folds using nested `best_iter`
     db_tr_all = m_tr_all & feats.is_db & row_is_db_q
     nd_tr_all = m_tr_all & feats.is_stagea
 
@@ -2808,7 +2683,6 @@ def train_clean_slim_fold(
     bst_full = _fit_fixed(feats.x_full, db_tr_all, feats.full_feat_names, 15, 60, 0.65, it_full, seed + val_fold * 10 + 5, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
     bst_nd = _fit_fixed(feats.x_nondb_sa, nd_tr_all, feats.nondb_feat_names, 31, 35, 0.75, it_nd, seed + val_fold * 10 + 6)
 
-    # Fit regime- and adduct-invariant same-candidate `FitGateV2Model` strictly on W1 training folds
     fit_gate_model = FitGateV2Model.fit_on_w1(
         feats,
         m_tr_all & feats.is_db,
@@ -2850,11 +2724,6 @@ def train_clean_slim_fold(
     return fold_model, log
 
 
-# ---------------------------------------------------------------------------
-# Ensemble Issuer & Exact-Key Open-Support Issuance (`issue_top25`)
-# ---------------------------------------------------------------------------
-
-
 class CleanSlimStackIssuer:
     """Production Two-Head Clean Slim-Stack Open-Support Issuer (1..5 fold ensemble)."""
 
@@ -2888,8 +2757,6 @@ class CleanSlimStackIssuer:
         t_db_acc = 0.0
         t_nd_acc = 0.0
 
-        # Compute SwapGuard-clean pure-spectrum anchor strictly from e2e_v10, fwd6_lce, s1u_v5, e2e_v2
-        # (+ any plugged-in extra physics __z when present)
         sg_phys_cons, sg_phys_c1_safe, has_sg_anchor = _compute_sg_phys_anchors(feats, self.cfg.extra_physics_cols)
 
         q_fit_use = _add_max_sensor_col(feats.q_fit_feats) if nq > 0 else feats.q_fit_feats
@@ -2952,13 +2819,7 @@ class CleanSlimStackIssuer:
         else:
             fg_eff = flat_top_deadband(fg_raw, lo=self.cfg.fg_lo, hi=self.cfg.fg_hi)
 
-        # Broadcast query-level `fg_eff` and query-conditioned `prior_trust` to rows.
-        # On flat-prior / physics-contradicting OOD slates (where the physics winner has low
-        # prior rank and prior winner has poor physics), `prior_trust` smoothly shifts weight
-        # toward pure-spectrum `u_phys`; when `fg_eff == 0.0`, `score_db == u_phys` (0.0 ULP!).
         u_phys_anchored = (0.15 * u_phys + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys
-        # Strictly 0.0 ULP SpecDelta-free physics consensus (0% of any booster reading `sdelta_score`!)
-        # used ONLY for C1 confirmation/veto so leave-exact-key-out analog masking has 0.0 ULP effect.
         u_phys_c1_safe = sg_phys_c1_safe if has_sg_anchor else u_phys
         fg_row = np.zeros(n, dtype=np.float64)
         pt_q_arr = np.ones(nq, dtype=np.float64)
@@ -2967,8 +2828,6 @@ class CleanSlimStackIssuer:
             db_idx = idx[feats.is_db[idx]]
             pt_q = 1.0
             if len(db_idx) >= 4:
-                # Aggregate duplicate DB rows by canonical `metric_key` (`max` per key) so
-                # `prior_trust` is 100% row-order invariant even under tied duplicate keys!
                 by_key: dict[str, tuple[float, float, float]] = {}
                 for r in db_idx:
                     ri = int(r)
@@ -2988,13 +2847,10 @@ class CleanSlimStackIssuer:
                     pr_db = np.array([by_key[k][2] for k in db_keys], dtype=np.float64)
                     p_top_i = min(range(len(db_keys)), key=lambda j: (-float(p_db[j]), db_keys[j]))
                     f_top_i = min(range(len(db_keys)), key=lambda j: (-float(f_db[j]), db_keys[j]))
-                    # Only damp u_full toward u_phys when both heads actually disagree at Rank 1!
                     if db_keys[p_top_i] != db_keys[f_top_i]:
                         pw_pr_pct = float(np.mean(pr_db <= pr_db[p_top_i]))
                         pr_top_i = min(range(len(db_keys)), key=lambda j: (-float(pr_db[j]), db_keys[j]))
                         p_gap = float(p_db[pr_top_i] - p_db[p_top_i])
-                        # Strict conflict guard: fires ONLY when physics winner is in bottom 30% of prior
-                        # AND prior winner trails physics by > 0.95 sigma (lifts OOD H1 while preserving W1_EnvNP_DB & NP500!)
                         if pw_pr_pct < 0.30 and p_gap < -0.95:
                             conf_sev = float(np.clip((0.30 - pw_pr_pct) / 0.22, 0.0, 1.0) * np.clip((-0.95 - p_gap) / 1.25, 0.0, 1.0))
                             pt_q = 1.0 - 0.70 * conf_sev
@@ -3042,9 +2898,6 @@ class CleanSlimStackIssuer:
              Rank-1 protection (`0` R1 theft on H1, `<= 1` on NP500).
           5. Canonical `metric_key` dedupe BEFORE capping at Top-`k`.
         """
-        # Only attach/use the exact `extra_physics_cols` persisted in this trained bundle
-        # so untrained plug-in columns (even predeclared slots like `su30_norag`) can NEVER
-        # alter `u_phys`, `fit_gate`, or issued scores!
         need_e2e_eq = self.cfg.e2e_eq_mode != "none"
         if extra_physics_parquets and (self.cfg.extra_physics_cols or self.cfg.substitute_fwd6v2 or need_e2e_eq):
             df_use, _ = attach_extra_physics_parquets(
@@ -3201,10 +3054,6 @@ class CleanSlimStackIssuer:
                 else:
                     max_p2_m = float(np.max(p2_fwd6_margin[p2_elig]))
                     if has_nd_sa:
-                        # When Stage-A non-DB is already present on a DB query (`fge_q > 0`),
-                        # Pass-2 (weaker fwd6-only physics) enters below DB Rank-1 only when
-                        # BOTH DB absence and fwd6 lead are strongly elevated; otherwise it stays
-                        # cleanly in the tail below DB so it never displaces DB or Stage-A ranks.
                         if p_ab_q >= 0.72 and max_p2_m >= 0.60:
                             pi_p2 = float(
                                 np.clip(
@@ -3291,7 +3140,6 @@ class CleanSlimStackIssuer:
             has_nd_sa = bool(is_nd_sa_q.any())
             has_c1_hi = bool(c1_hi_q.any()) and (not physics_only) and (fge_q > 0.0)
 
-            # Pure-physics Pass-2 score (apples-to-apples fwd6_lce + fwd6_expl + fh_logp + ana_lib + route)
             p2_fwd6_margin = np.full(nv, -4.0, dtype=np.float64)
             s_p2_q = np.full(nv, -1e6, dtype=np.float64)
             if is_p2_q.any():
@@ -3301,7 +3149,6 @@ class CleanSlimStackIssuer:
                 p2_ana = feats.raw_ana_lib[idx]
                 p2_rb = feats.p2_route_bonus[idx]
 
-                # Bag-size-invariant lower-bounded standardization across Pass-2 rows
                 p2_fin = is_p2_q & np.isfinite(p2_lce)
                 if p2_fin.any():
                     mu_l = float(np.mean(p2_lce[p2_fin]))
@@ -3325,7 +3172,6 @@ class CleanSlimStackIssuer:
                     z_ana = np.zeros(nv, dtype=np.float64)
                 s_p2_q = z_lce + 0.55 * z_expl + 0.45 * p2_fh + 1.15 * z_ana + p2_rb
 
-                # Apples-to-apples fwd6_lce margin vs best DB row (deduped by canonical metric_key!)
                 if has_db:
                     db_rows_q = idx[is_db_q]
                     db_lce = feats.raw_fwd6_lce[db_rows_q]
@@ -3345,7 +3191,6 @@ class CleanSlimStackIssuer:
                 else:
                     p2_fwd6_margin = np.where(np.isfinite(p2_lce), 1.0, -4.0)
 
-            # Hard boolean `p2_eligible` mask
             if has_db:
                 p2_elig = (
                     is_p2_q
@@ -3354,20 +3199,15 @@ class CleanSlimStackIssuer:
                     & ((p_ab_q >= self.cfg.p2_open_thr) | (p2_fwd6_margin >= self.cfg.p2_phys_margin_thr))
                 )
             else:
-                # Empty-DB slate (e.g. z_np_Empty): all Pass-2 rows with core physics are eligible
                 p2_elig = is_p2_q & hcp_q
             if bool(p2_elig.any()):
                 p2_eligible_queries += 1
 
-            # Assemble final scores `lk` on this query's canonical mixed slate
             lk = np.full(nv, -1e6, dtype=np.float64)
             lk_pre_t2: np.ndarray | None = None
             db_tiebreak_q = u_phys[idx].astype(np.float64).copy()
 
             if physics_only or (has_db and fge_q == 0.0):
-                # Pure-physics / SwapGuard-killed path: strictly `u_phys` on DB (0.0 ULP algebraic
-                # reduction, ZERO priors, ZERO C1, ZERO missingness shortcuts!), and eligible Pass-2
-                # rows enter below Rank-1 unless huge fwd6 lead.
                 if has_db:
                     lk[is_db_q] = u_phys[idx[is_db_q]]
                     if (not physics_only) and p2_elig.any():
@@ -3375,23 +3215,16 @@ class CleanSlimStackIssuer:
                         p2_sc = db_p_max + p2_fwd6_margin[p2_elig]
                         lk[p2_elig] = np.where(p2_fwd6_margin[p2_elig] > 1.25, p2_sc, np.minimum(p2_sc, db_p_max - 1e-3))
                 else:
-                    # Empty-DB slate: score Stage-A non-DB candidates if present, plus eligible Pass-2
                     if has_nd_sa:
                         lk[is_nd_sa_q] = u_phys[idx[is_nd_sa_q]]
                     if p2_elig.any():
                         lk[p2_elig] = s_p2_q[p2_elig]
             else:
-                # Calibrated Open-Support Bayesian Interleaving (shared helper guarantees 100% identical
-                # Stage-A + Pass-2 dependence on `best_db_lp` for both post-boost and counterfactual arms)
                 s_db_q: np.ndarray | None = None
                 s_db_pre_t2: np.ndarray | None = None
                 t2_applied = False
                 if has_db:
                     s_db_q = score_db[idx[is_db_q]].astype(np.float64).copy()
-                    # Physics veto: when a verified C1 candidate is strongly contradicted by
-                    # SpecDelta-free `u_phys_c1_safe` (`phys_gap > c1_hi_phys_veto_gap`), revert
-                    # its DB score cleanly to `u_phys` so a vetoed candidate can never ride C1
-                    # features in `u_full` to Rank 1 while bypassing `perm_c1_fp`.
                     if c1_vetoed_q[is_db_q].any():
                         s_db_q = np.where(c1_vetoed_q[is_db_q], u_phys[idx[is_db_q]], s_db_q)
                     s_db_pre_t2 = s_db_q.copy()
@@ -3423,7 +3256,6 @@ class CleanSlimStackIssuer:
                 if (not has_c1_hi) and t2_applied and self.cfg.c1_t2_boost > 0.0 and s_db_pre_t2 is not None:
                     lk_pre_t2, _, _ = _score_query_slate(s_db_pre_t2, **slate_kw)
 
-            # Atomic physics-verified C1 promotion (`0` SwapGuard FP!)
             c1_r1_affected = False
             if has_c1_hi:
                 max_lk = float(np.max(lk))
@@ -3433,10 +3265,6 @@ class CleanSlimStackIssuer:
 
             row_scores[idx] = lk
 
-            # Canonical `metric_key` dedupe BEFORE capping at Top-`k`, with deterministic
-            # `(-score, metric_key)` ordering identical to `_eval_scores_mrr_at_25`, plus
-            # deterministic within-key tie-breaking by `(-pre_broadcast_score, -u_phys, smiles)`
-            # so weaker tautomers NEVER steal the emitted SMILES under row reversal!
             order = sorted(
                 range(nv),
                 key=lambda j: (
@@ -3450,8 +3278,6 @@ class CleanSlimStackIssuer:
                 ),
             )
             if (not c1_r1_affected) and (lk_pre_t2 is not None):
-                # Compare full-slate Rank-1 (DB + Stage-A non-DB + Pass-2) with vs without Tier-2 C1 boost
-                # using the exact `(-score, metric_key)` tie-breaker (catches direct AND indirect flips!).
                 pre_best_j = min(range(nv), key=lambda j: (-float(lk_pre_t2[j]), feats.metric_keys[int(idx[j])]))
                 if feats.metric_keys[int(idx[order[0]])] != feats.metric_keys[int(idx[pre_best_j])]:
                     c1_r1_affected = True
@@ -3522,9 +3348,6 @@ class CleanSlimStackIssuer:
         }
         return issued_df, qs_df, row_scores, audit
 
-    # -----------------------------------------------------------------------
-    # Serialization (Directory with JSON metadata + LightGBM text boosters)
-    # -----------------------------------------------------------------------
 
     def save(self, out_dir: Path | str) -> None:
         d = Path(out_dir)

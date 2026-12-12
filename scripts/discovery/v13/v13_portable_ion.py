@@ -20,7 +20,6 @@ class Prefix:
     smiles: list[str]
     positions: np.ndarray
     anchor: np.ndarray
-    # Every earlier literal of a selected metric key follows the same movement.
     rows: np.ndarray
     source: np.ndarray
 
@@ -76,7 +75,6 @@ def prefix(slots, scores, workers=1):
                 tie = True
         if not np.isfinite(values).all():
             raise ValueError("missing representative")
-        # Preserve every ordering at a tied prefix boundary.
         if tie or np.any(np.diff(values) >= 0):
             continue
         n = len(owners)

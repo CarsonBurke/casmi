@@ -26,7 +26,6 @@ def nominations():
     axis = near.plan.blind.load(near.plan.PLAN)
     require(np.array_equal(axis.sid[:, :2], x.ref), "wrong leader")
     chosen = x.sid[:, :, 1:, :DEPTH].copy()
-    # Rank 1 controls all views except when rank 1 itself is hidden.
     collisions = np.zeros((len(chosen), 16), bool)
     for k in range(1, 16):
         collisions[:, k] = (chosen[:, int(k == 1)] == axis.sid[:, k - 1, None, None]).any((1, 2))

@@ -20,7 +20,6 @@ def test_ragged_tree_jacobian_matches_literal_surviving_sets():
         np.array([6, 7, -1, 16, -1]),
         4,
     )
-    # First product has two opposite assignments with equal weight.
     desired = np.zeros((10, 4))
     desired[:4, 1] = 1
     desired[[6, 7, 9], 0] = 1

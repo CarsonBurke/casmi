@@ -54,7 +54,6 @@ def unit_bits(packed):
 
 
 def pooled(x, recipient, target):
-    # Match the BF16 input cells, promoting the sufficient statistics to FP32.
     quantized = np.empty(x.values.shape, dtype=np.float32)
     for lo in range(0, len(quantized), 1 << 20):
         sl = slice(lo, lo + (1 << 20))

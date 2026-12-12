@@ -48,9 +48,9 @@ from casmi.spectra import MAX_CE_VALUES
 from casmi.transformer import ReLU2, TransformerBlock
 
 N_ELEMENTS = len(ELEMENTS)
-SELF_PAIR = BOND_MASK + 1  # the pair input class of an atom with itself
+SELF_PAIR = BOND_MASK + 1
 PAIR_INPUTS = SELF_PAIR + 1
-CHARGES = 5  # net charge -2..+2 of the molecule, offset to 0..4
+CHARGES = 5
 EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
 
 
@@ -63,7 +63,6 @@ class TrunkConfig:
     tri_hidden: int = 64
     ffn_mult: int = 4
     walks: int = 8
-    # The evidence encoder (`Evidence`): the SMILES writer's, under the energies recipe.
     enc_layers: int = 6
     adducts: int = 32
     spectra: int = 9
@@ -103,9 +102,9 @@ class Condition:
 
 @dataclass
 class TrunkOut:
-    atoms: torch.Tensor  # (B, N, d)
-    pairs: torch.Tensor  # (B, N, N, d_pair), symmetric
-    molecule: torch.Tensor  # (B, d)
+    atoms: torch.Tensor
+    pairs: torch.Tensor
+    molecule: torch.Tensor
 
 
 class Evidence(nn.Module):
@@ -188,7 +187,7 @@ def walk_features(edge: torch.Tensor, real: torch.Tensor, steps: int) -> torch.T
         return torch.stack(walks, -1)
 
 
-BOND_ORDER = (0.0, 1.0, 2.0, 3.0, 1.5)  # a visible bond's contribution to its atoms' valence
+BOND_ORDER = (0.0, 1.0, 2.0, 3.0, 1.5)
 
 
 class TriangleUpdate(nn.Module):
@@ -240,7 +239,7 @@ class Block(nn.Module):
         B, L, d = x.shape
         z = z + self.tri(z, pair)
         z = z + self.pair_ffn(z) * pair[..., None]
-        bias = self.bias(z).permute(0, 3, 1, 2).float()  # (B, H, N, N)
+        bias = self.bias(z).permute(0, 3, 1, 2).float()
         bias = F.pad(bias, (1, 0, 1, 0)) + keys
         h = self.ln_self(x)
         q, k, v = self.qkv(h).chunk(3, -1)
@@ -308,7 +307,7 @@ class Trunk(nn.Module):
         order = self.order[g.edge.clamp(max=N_BOND - 1)] * visible
         hidden = ((g.edge == BOND_MASK) & pair).float()
         walks = walk_features(g.edge, real, self.config.walks)
-        diag = torch.diagonal(walks, dim1=1, dim2=2).transpose(1, 2)  # (B, N, walks): return probabilities
+        diag = torch.diagonal(walks, dim1=1, dim2=2).transpose(1, 2)
         atom_feat = torch.cat([order.sum(-1, keepdim=True) / 4, visible.float().sum(-1, keepdim=True) / 4,
                                hidden.sum(-1, keepdim=True) / 8, diag], -1)
         level = self._level(t)

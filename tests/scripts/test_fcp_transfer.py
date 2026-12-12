@@ -32,7 +32,6 @@ def test_export_places_split_acquisitions_and_omits_padding():
 
 
 def test_gate_free_density_removes_gate_not_noise_odds():
-    # Tensor calculation only: no ForwardModel construction or execution.
     class Measurement:
         offset_ppm = torch.zeros((1, 2))
         log_sigma_ppm = torch.tensor([np.log(4.)])
@@ -140,7 +139,6 @@ def test_single_outer_rank_port_matches_archived_original_and_cleared_worlds():
     archive = ROOT / 'data/organization/v13-20261011/omni/source'
     if not archive.exists():
         pytest.skip('archived W1 APIs not present')
-    # Separate process avoids mixing live and archived casmi package modules.
     code = '''
 import importlib.util
 import numpy as np
@@ -194,7 +192,6 @@ def test_export_progress_replay_assignments_do_not_double_count(tmp_path):
     ll[:] = np.nan
     progress = tmp_path / 'progress.json'
     EXPORT.checkpoint_progress(progress, [ll], set(), {'frozen': 'inputs'})
-    # A crash after data assignment but before progress publication repeats this part.
     positions, values = np.array([0, 1]), np.array([2., 3.])
     ll[positions] = values
     ll.flush()
@@ -262,7 +259,7 @@ def test_transfer_exact_random_ties_cross_cutoff_and_top1_probabilities():
              {'qid': 1, 'is_true': False, 'score': 3.}]
     metric = RANK.exact_query_metrics(pl.DataFrame(rows), 'score', 'default')
     assert metric['rr_default'][0] == pytest.approx(1 / 75)
-    assert metric['rank_default'][0] == 26  # reciprocal midrank would incorrectly return zero
+    assert metric['rank_default'][0] == 26
     assert metric['top1_default'][0] == 0
     assert metric['rr_default'][1] == pytest.approx((1 + 1 / 2 + 1 / 3) / 3)
     assert metric['top1_default'][1] == pytest.approx(1 / 3)
@@ -291,13 +288,12 @@ HISTORICAL_QUERY_RR = ROOT / 'data/tmp/fcp_transfer/w1_source/src/casmi/studies/
 ], ids=['maintained-calibration', 'historical-calibration'])
 def test_transfer_random_tie_rr_matches_calibration_per_query(source):
     import polars as pl
-    # Imports use current casmi only for constants; expected_rr/per_query are pure NumPy.
     calibration = module('fcp_calibration_query_rr', source)
     rng = np.random.default_rng(713)
     qids = np.repeat(np.arange(19), 11)
     truth = np.zeros(len(qids), bool)
     truth[np.arange(0, len(qids), 11)] = True
-    truth[::22] = False  # absent truths must retain the all-query zero denominator
+    truth[::22] = False
     scores = rng.integers(-2, 3, len(qids)).astype(float)
     scores[::13] = np.nan
     starts = np.arange(0, len(qids), 11)

@@ -93,7 +93,6 @@ def design(menu, tape):
         "incompatible Direct menu",
     )
     single = {**raw, **{k + "_token": v / np.maximum(1, tape["length"]) for k, v in raw.items()}}
-    # Index the supported entries before subtracting. An empty group has no origin.
     design_cols = {}
     for k, score in single.items():
         top = np.maximum.reduceat(np.where(valid, score, -np.inf), start)
@@ -235,7 +234,6 @@ def fit(d, truth, same, group, axis, active, historical):
         score = reconstruct(menu, axis, fits, k)
         result[k] = credit(menu, truth, same, score)
         np.testing.assert_allclose(result[k].rr[active], rr[k], rtol=0, atol=1e-12)
-    # Keep the original native coefficients, including the prices on Direct columns.
     frozen = {k: {"weights": {"repaired": v["weights"]["native"]}} for k, v in fits.items()}
     fixed = reconstruct(menu, axis, frozen, "repaired")
     result["frozen_repair"] = credit(menu, truth, same, fixed)
@@ -247,14 +245,12 @@ def fit(d, truth, same, group, axis, active, historical):
     return direct, result, fits
 
 
-POPULATION = "e9da17c57ad96fd5e098abe50353657575019383265ec86dd1242a79df7ce8a1"
+POPULATION = "e90c61bf4ceb2ef4b6488f1a078ff96e7771a7bd6cb609989c9987e8b4c5fb73"
 CHECKPOINT = "8bed6d3381a0c9372ab2792330ca34e14d4ce29db7ae7096719aef08c4cf108b"
 LENGTH_WITH_BOS = "301e7a5c5157b1760f2d65e9ea78e039ddbfa332cf4ff78aaff752e4943bbeea"
 
 
 def verify_token_axis(n):
-    # The independent 37707 projection includes BOS. One unpredicted BOS
-    # precedes each supported spelling, including its predicted EOS.
     require(
         n.shape == (34615,)
         and n.dtype == np.int64
@@ -302,8 +298,6 @@ def evaluate(d, truth, family, axes, active, cells, old, keys, order, same, sing
         for split, control in (("panel", "direct"), ("libraries", "transfer_direct")):
             name = f"{split}/direct"
             if label == "v13cond":
-                # The 36169 control includes an extra mixture. Reconstruct it solely
-                # from the registered exact-panel cells to check that control too.
                 current = 0.85 * paired["scores"]["v13_C1C2"][name] + 0.15 * paired["scores"]["v13_C3"][name]
             else:
                 current = paired["scores"][label][name]
@@ -345,7 +339,6 @@ def run(sha):
     )
     formula = prior["formula_id"]
     del prior
-    # No answer-dependent value goes into any of the menu designs.
     old, _ = anchor.controls()
     _, source_uid, order = grade.read_release(system_reach.POLICY)
     require(np.array_equal(ids, source_uid), "changed incumbent owner order")

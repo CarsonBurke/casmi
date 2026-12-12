@@ -115,8 +115,6 @@ def run():
     cells = {k: masks[k][exact] for k in VIEWS}
     full = replay(rows, search, writer, families, folds, library, cells, refs)
     validate(full, primary)
-    # The supplementary exclusion is inaccessible until original fits and
-    # scores have been reproduced. No indicator reaches the ranking path.
     drop = exclusion(ids, families)
     keep = ~drop
     clean = rows.filter(pl.Series(keep))

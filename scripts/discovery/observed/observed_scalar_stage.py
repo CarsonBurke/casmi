@@ -27,7 +27,7 @@ ROOT = reference.ROOT
 RELEASE = ROOT / "release"
 WITNESS = "7132e41cd1d945934b8be0f72638b2f8622ea7d509e1ba1e00d5e34add35eb16"
 GUARD = "217eb2418d029d9595fb4ffc796729b2973498c6231a348df8344ea960c3a050"
-MODEL = "b06061397b14d284f71753b5d2d89f04b563fa6d79e4e422210906f78f4fd62d"
+MODEL = "e52bc69cc68f1859b668b12becfa5ce2216a712ea06b2a824af0eb272edf6e35"
 DECISION = "07961dbf8a6d4945bfded4749fde733b272768b135e13fabe53bd62d563dab0c"
 PATH = "casmi/inverse/conditional_innovation.py"
 
@@ -127,7 +127,6 @@ def pack(stage):
     kernel = stage / "delivery/kernel"
     for directory in (base, dataset, kernel):
         directory.mkdir(parents=True)
-    # Only for the isolated mount rehearsal. No inverse bytes in either new deliverable.
     (stage / "inverse").symlink_to(mount.RELEASE / "inverse", target_is_directory=True)
     checks = response(base, previous)
     cfg = json.loads(

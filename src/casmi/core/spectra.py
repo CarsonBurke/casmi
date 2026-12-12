@@ -14,19 +14,12 @@ from casmi.data.domains import DOMAIN_INDEX
 
 ROOT = Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "data/corpus"
-# The serving reference library (`casmi.data.library`): the corpus's structures and spectra, at their corpus mol ids
-# and store rows, followed by admissible public spectra the corpus lacks.
 LIBRARY = ROOT / "data/library"
 
-# "unknown" holds spectra of a library models never trained on (casmi.inverse.model.SpectrumEncoder).
 LIBS = (
     "enveda-180", "enveda-np-examples", "pluskal_ms2", "riken", "gnps", "massbank",
     "mona", "spectraverse", "msdial", "drug_plus", "masaryk", "unknown",
 )
-# Libraries of the serving library beyond the training corpus share the embedding row of the library whose records
-# they extend (same source and conventions); a row of their own would be untrained.
-# HMDB's copies (`casmi.data.hmdb`) take the row of the release they were copied from; HMDB's own runs, of no trained
-# library, take "unknown". GNPS's libraries (`casmi.data.gnps`) take the corpus's GNPS row.
 LIB_ALIASES = {"massbank_ext": "massbank", "enveda-180_ext": "enveda-180", "hmdb-massbank_ext": "massbank",
                "hmdb-mona_ext": "mona", "hmdb-gnps_ext": "gnps", "hmdb_ext": "unknown", "gnps_ext": "gnps",
                "gnps-multiplex_ext": "gnps", "mona_ext": "mona", "massspecgym_ext": "unknown"}
@@ -41,7 +34,7 @@ class AdductVocab:
         self.names = list(names)
         self.index = {n: i for i, n in enumerate(self.names)}
         self.water = np.zeros(len(self.names), np.int8)
-        self.carrier_mass = np.full(len(self.names), np.nan)  # neutral delta of slot-1 carrier
+        self.carrier_mass = np.full(len(self.names), np.nan)
         self.charge = np.zeros(len(self.names), np.int8)
         for i, n in enumerate(self.names):
             ad = parse_adduct(n)
@@ -108,11 +101,8 @@ def build_spectrum_store(
 class SpectrumStore:
     def __init__(self, path: Path = CORPUS / "spectra_store"):
         self.path = Path(path)
-        # Plain views of the maps: `np.memmap` slicing costs microseconds a call (`casmi.molstore.MolStore`).
         self.mz = np.asarray(np.load(self.path / "mz.npy", mmap_mode="r"))
         self.intensity = np.asarray(np.load(self.path / "intensity.npy", mmap_mode="r"))
-        # peak_off and ce mapped too, so pool workers and concurrent jobs share their pages; meta's numeric columns
-        # only: its string columns (lib, domain, adduct, mode) load on first use of `meta`.
         self.peak_off = np.asarray(np.load(self.path / "peak_off.npy", mmap_mode="r"))
         self.ce = np.asarray(np.load(self.path / "ce.npy", mmap_mode="r"))
         self.adducts = AdductVocab((self.path / "adducts.txt").read_text().split("\n"))

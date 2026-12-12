@@ -66,7 +66,6 @@ def probabilities(g, score):
     best = np.maximum.reduceat(f, g.first)
     maxima = np.zeros(g.n)
     maxima[g.distinct] = best
-    # First maximum is the smaller formula id when masses are equal.
     wins = np.flatnonzero(f == maxima[g.owner])
     top[g.distinct] = wins[np.r_[True, g.owner[wins][1:] != g.owner[wins][:-1]]]
     return SimpleNamespace(
@@ -105,7 +104,6 @@ def moments(g, p, z):
     conditional = np.add.reduceat(z * p.local[:, None], g.lo, axis=0)
     avg = average(g, conditional, p.pf, formulas=True)
     require(np.allclose(avg, average(g, z, p.p), atol=2e-10), "incorrect weighted derivative")
-    # Centering separates conditional from between-formula score fluctuations.
     return SimpleNamespace(
         global_mean=avg,
         by_formula=conditional,
@@ -129,7 +127,6 @@ def visible(g, p0, p, a, primary, fields, peaks, vectors):
     rare = sum(atoms[:, chem.ELEMENT_INDEX[k]] for k in ("F", "Cl", "Br", "I", "P"))
     ce_count = peaks[:, :, 8].sum(1)
     mask = peaks[:, :, 2] > 0
-    # Reliability, peak count and scan count are acquisition constants on live slots.
     reliability = base_price(fields["reliability"])
     scans = base_price(fields["nscan"])
     tags = {
@@ -223,7 +220,6 @@ def confidence(family, names, delta, projected, triggers):
         v["projected." + k] = projected[:, names.index(k)]
     for k, mask in triggers.items():
         if mask.any() and (~mask).any():
-            # Binary-feature contribution after removing general pressure.
             v["excess." + k] = (mask - mask.mean())[:, None] * delta[:, names.index("primary")]
     x = np.stack(list(v.values()), axis=1)
     point, bands = round_grade.intervals(family, x.reshape(len(x), -1, 1), draws=8192)

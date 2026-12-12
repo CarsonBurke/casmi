@@ -13,7 +13,6 @@ from scripts.discovery import frozen_assembly_contract as contract
 
 
 def sample():
-    # Distinct source exclusions can induce identical coefficients.
     masks = np.ones((32, 4492), bool)
     masks[np.arange(32), np.arange(32)] = False
     eligible = masks.copy()
@@ -88,7 +87,6 @@ def test_projection_detects_changed_bindings(alter):
     elif alter == "owner":
         view["matched"][1, 900] ^= True
     elif alter == "eligible":
-        # A consistent but incorrect inclusion in every mask is still ineligible.
         view["eligible"][:, 99] = True
     elif alter == "weight":
         view["weights"][0, [0, 1]] = view["weights"][0, [1, 0]]
@@ -151,7 +149,6 @@ def test_adapter_ordinal_alias_centering_and_full_rank_cost():
     spec = mz, np.array([0.5]), np.array([0]), np.searchsorted(mz, np.arange(1500) / 20.0)
     beta = np.zeros(44)
     beta[1] = 1.0
-    # The spelling at slot three wins representation by a second vote on a separate ballot.
     names = sorted(["alias2", "b", "c"], key=lambda v: hashlib.blake2b(v.encode(), digest_size=8).digest())
     mass = {"alias2": 2.0, "b": 2.25, "c": 2.0}
     prior = np.log([mass[n] for n in names])

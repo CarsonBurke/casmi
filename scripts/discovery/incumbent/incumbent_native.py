@@ -34,7 +34,6 @@ def evidence(search, writer, generated, depth=K):
         and (np.isfinite(search) | (writer > 0)).all(),
         "malformed channel evidence",
     )
-    # Caller uses the v32 issuer's score-desc, canonical-key-asc order before this function.
     top = np.flatnonzero(np.isfinite(search))[:depth]
     require(len(top) > 0 and np.all(np.diff(search[top]) <= 0), "invalid search order")
     z = search[top]
@@ -42,7 +41,6 @@ def evidence(search, writer, generated, depth=K):
     h = generated[top]
     sign = np.where(h, 1.0, -1.0)
     match = writer[top]
-    # The mean is the exact expectation over permutations separately in each channel.
     permuted = match.copy()
     for mask in (h, ~h):
         if mask.any():

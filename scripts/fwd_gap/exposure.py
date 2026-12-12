@@ -54,7 +54,6 @@ def _conditions(frame, roster, inputs):
             raise ValueError(f"{panel}: signed acquisition address leaves its source store")
         meta = meta.filter(pl.col("ordinal").is_in(distinct)).collect()
         attrs = {row[0]: row[1:] for row in meta.iter_rows()}
-        # The raw source and model-visible packed CE should coincide on all selected scans.
         packed_path = Path(config["packed"]) / "ce.npy"
         packed = np.load(inputs.bind(packed_path), mmap_mode="r", allow_pickle=False)
         if not np.array_equal(ce[distinct], packed[distinct], equal_nan=True):

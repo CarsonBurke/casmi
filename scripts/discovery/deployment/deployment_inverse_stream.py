@@ -131,7 +131,6 @@ def upload(logical):
                 expected.append(view[k, [0, b - a - 1]].copy())
             ready = i - min(2, count - 1)
             if ready >= 0 and ready + count < len(work):
-                # The slot is read again only when its previous copy has completed.
                 j = ready % count
                 events[j].synchronize()
                 tasks[j] = read(ready + count)

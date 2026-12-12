@@ -51,8 +51,6 @@ def line(s, d, a, b, owner, weights, lo, hi):
     t = np.concatenate(times)
     if not len(t):
         return 0.0
-    # For coincident events evaluate the net change by grouping per
-    # (owner,t). This avoids transient negative tie counts.
     group = np.concatenate(groups)
     order = np.lexsort((t, group))
     t, g = t[order], group[order]
@@ -99,9 +97,6 @@ def seek(panel, d, seed):
             writer_rr=float(rr[panel["writer"]].mean()),
         )
 
-    # All registered slopes are feasible for a single global witness.
-    # Their mean is another admissible point. No outcome or feature is
-    # transported to any different axis.
     candidates = [*seed, np.mean(seed, axis=0)]
     values = np.array([weights @ value(v)[1] for v in candidates])
     beta = candidates[values.argmax()].copy()
@@ -113,8 +108,6 @@ def seek(panel, d, seed):
     require(
         np.all(beta >= lower) and np.all(beta < 100) and np.isfinite(s[active]).all(), "wrong price bounds"
     )
-    # Breakpoints are estimated from arithmetic on the stored rows. A
-    # directional maximum is sufficient for a lower bound, no optimality claim.
     for _ in range(3):
         prev = accepted
         for j in range(len(beta)):

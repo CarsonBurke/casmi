@@ -39,10 +39,6 @@ import torch
 
 from casmi.forward.serve_scorer import POST_ATTR_CHANNELS
 
-# Observed cells use the Forward scorer's exact channel order. The sparse
-# packed path fills only slots 2..4 for absent ions (lane flags and row cuts).
-# The joint path also fills absent slots 0, 1 and 5 with log(1-p)/log_range,
-# clipped -log(p) and edge entropy, and uses edge posteriors for slots 2..4.
 ATTRIB_CHANNEL_NAMES: tuple[str, ...] = POST_ATTR_CHANNELS
 ATTRIB_DIM: int = len(ATTRIB_CHANNEL_NAMES)
 PEAK_STATIC_DIM: int = 15
@@ -53,22 +49,21 @@ DEFAULT_MAX_ABSENT_PEAKS: int = 64
 DEFAULT_N_TEMPLATES: int = 8
 DEFAULT_MAX_TMPL_PEAKS: int = 32
 
-# Exact monoisotopic neutral-loss / edit offsets (Da) used to tag template peak shift classes.
 COMMON_TEMPLATE_EDIT_OFFSETS_DA: tuple[float, ...] = (
-    2.015650,    # H2 (unsaturation / ring)
-    14.015650,   # CH2 (methylation / homolog)
-    15.994915,   # O (hydroxylation / oxidation)
-    17.026549,   # NH3
-    18.010565,   # H2O
-    27.994915,   # CO
-    28.031300,   # C2H4
-    30.010565,   # CH2O (methoxy - H)
-    42.010565,   # C2H2O (acetylation)
-    43.989829,   # CO2
-    132.042259,  # Pentose
-    146.057909,  # Deoxyhexose
-    162.052824,  # Hexose
-    176.032088,  # Glucuronic acid
+    2.015650,
+    14.015650,
+    15.994915,
+    17.026549,
+    18.010565,
+    27.994915,
+    28.031300,
+    30.010565,
+    42.010565,
+    43.989829,
+    132.042259,
+    146.057909,
+    162.052824,
+    176.032088,
 )
 
 
@@ -78,7 +73,7 @@ class BilateralPackConfig:
 
     max_obs_peaks: int = DEFAULT_MAX_OBS_PEAKS
     max_absent_peaks: int = DEFAULT_MAX_ABSENT_PEAKS
-    absent_min_p_pred: float = 0.02  # zero admits every positive prediction
+    absent_min_p_pred: float = 0.02
     absent_bin_width_da: float = 0.01
     absent_tol_da: float = 0.015
     absent_ppm_tol: float = 20.0
@@ -88,7 +83,7 @@ class BilateralPackConfig:
     absent_precursor_margin_da: float = 1.0
     default_min_low_mz: float = 50.0
     low_mz_margin_da: float = 5.0
-    absent_rank_mode: str = "max_minus_median"  # "max_minus_median" | "std" | "two_sided_median"
+    absent_rank_mode: str = "max_minus_median"
     use_sf_disagreement: bool = True
     absent_std_tiebreak: float = 0.15
     separate_precursor_peak: bool = True
@@ -163,12 +158,10 @@ class ScanPeaks:
     scan_low_mz: float | None = None
     noise_floor: float = 0.0
     scan_id: int | None = None
-    # Pre-binned predicted pool (optional)
     pred_bin_mz: np.ndarray | None = None
     pred_p_pred: np.ndarray | None = None
     pred_attrib: np.ndarray | None = None
     pred_sketch: np.ndarray | None = None
-    # Ragged per-candidate predicted pool (optional)
     pred_ragged_mz: Sequence[np.ndarray] | None = None
     pred_ragged_p: Sequence[np.ndarray] | None = None
     pred_ragged_attrib: Sequence[np.ndarray] | None = None
@@ -179,12 +172,12 @@ class ScanPeaks:
 class TemplateSpectrum:
     """One query-retrieved clean-library reference template ``(S_m, G_m)``."""
 
-    mz: np.ndarray                     # (P_t,)
-    intensity: np.ndarray              # (P_t,)
+    mz: np.ndarray
+    intensity: np.ndarray
     precursor_mz: float
-    sim: float                         # query-template spectral similarity in [0, 1]
-    dpmz: float | None = None          # pmz_Q - pmz_m (inferred from query pmz if None)
-    sketch: np.ndarray | None = None   # (P_t, D_sketch) posterior-weighted fragment + complement sketch
+    sim: float
+    dpmz: float | None = None
+    sketch: np.ndarray | None = None
 
 
 def _normalize_scan_intensities(intensity: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -266,7 +259,6 @@ def _select_obs_peaks_per_scan_quota(
         i_rel_full[eligible] = i_rel_elig
         w_norm_full[eligible] = w_norm_elig
 
-        # Deterministic sort among eligible peaks: descending fragment intensity, then ascending m/z.
         local_ord = np.lexsort((mz[eligible], -i_rel_elig.astype(np.float64)))
         order = eligible[local_ord]
         counts[s_idx] = int(order.size)
@@ -287,7 +279,6 @@ def _select_obs_peaks_per_scan_quota(
                 sel.append((s, chosen))
         return sel, per_scan_surv, per_scan_w
 
-    # Water-filling quota allocation across non-empty scans.
     quotas = np.zeros(n_scans, dtype=np.int64)
     remaining = int(max_obs_peaks)
     while remaining > 0:
@@ -301,7 +292,6 @@ def _select_obs_peaks_per_scan_quota(
         quotas[active] += add
         remaining -= int(add.sum())
 
-    # Distribute final remainder (< n_active) by highest next-peak relative intensity (deterministic tie-break).
     if remaining > 0:
         active = np.flatnonzero(quotas < counts)
         next_scores: list[tuple[float, int]] = []
@@ -316,7 +306,6 @@ def _select_obs_peaks_per_scan_quota(
     for s_idx in range(n_scans):
         q = int(quotas[s_idx])
         if q > 0:
-            # Sort selected peaks within each scan by ascending m/z for clean locality.
             chosen = per_scan_order[s_idx][:q]
             mz_s = np.asarray(scans[s_idx].mz, dtype=np.float64)[chosen]
             chosen = chosen[np.argsort(mz_s, kind="mergesort")]
@@ -367,7 +356,6 @@ def _bin_scan_predicted_pool(
                 np.zeros((n_cands, 0, sketch_dim), dtype=np.float32),
             )
         bin_ids = np.round(raw_mz / bin_width_da).astype(np.int64)
-        # Canonicalize duplicate bin_ids deterministically if any exist.
         uniq_ids, inv = np.unique(bin_ids, return_inverse=True)
         B = int(uniq_ids.size)
         if B == int(raw_mz.size) and np.all(np.diff(bin_ids) > 0):
@@ -508,7 +496,6 @@ def _exact_perm_invariant_disagreement(
         return z, z, z
 
     def _group_stats(vals: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        # Sort along candidate axis 0 -> exact permutation invariance!
         s = np.sort(vals.astype(np.float64, copy=False), axis=0)
         n = s.shape[0]
         p_max = s[-1]
@@ -535,7 +522,6 @@ def _exact_perm_invariant_disagreement(
     if use_sf_disagreement and formula_ids is not None:
         fids = np.asarray(formula_ids)[valid_idx]
         uniq_f, inv_f, cnt_f = np.unique(fids, return_inverse=True, return_counts=True)
-        # Only compute within-formula disagreement on multi-isomer formula groups (>= 2).
         for gi in np.flatnonzero(cnt_f >= 2).tolist():
             g_members = valid_idx[inv_f == gi]
             g_sc, _, _ = _group_stats(p_pred[g_members])
@@ -611,7 +597,6 @@ def pack_templates(
     )
     edit_offsets = np.asarray(COMMON_TEMPLATE_EDIT_OFFSETS_DA, dtype=np.float64)
 
-    # Sort templates deterministically by descending sim (tie-break by precursor_mz, original index).
     ranked_templates = sorted(
         enumerate(templates),
         key=lambda it: (-float(np.clip(it[1].sim, 0.0, 1.0)), float(it[1].precursor_mz), it[0]),
@@ -622,7 +607,6 @@ def pack_templates(
             continue
         i_rel, _ = _normalize_scan_intensities(tmpl.intensity)
         order = np.lexsort((tmz, -i_rel.astype(np.float64)))[:Pt]
-        # Keep ascending m/z order among kept template peaks.
         order = order[np.argsort(tmz[order], kind="mergesort")]
         n_keep = int(order.size)
 
@@ -646,11 +630,9 @@ def pack_templates(
                 if abs(dpmz) >= 0.05
                 else np.zeros(n_keep, dtype=np.bool_)
             )
-        # Common edit / NL offset check: any query peak at mz_k +/- edit_offset.
         is_common_nl = np.zeros(n_keep, dtype=np.bool_)
         if q_mz_sorted.size > 0 and n_keep > 0:
-            # Broadcast (n_keep, 1) - (1, Q_obs) -> small (<=32 x <=128) exact check!
-            abs_diff = np.abs(q_mz_sorted[None, :] - mz_k[:, None])  # (n_keep, Q)
+            abs_diff = np.abs(q_mz_sorted[None, :] - mz_k[:, None])
             tol_k = np.maximum(float(tol_da), float(ppm_tol) * 1e-6 * np.abs(mz_k))[:, None]
             for off in edit_offsets:
                 hit_off = np.any(np.abs(abs_diff - off) <= tol_k, axis=1)
@@ -728,7 +710,6 @@ def build_bilateral_peak_grid(
     else:
         sf = np.eye(C, dtype=np.bool_) & cv[:, None]
 
-    # 1. Select P_obs using fair per-scan water-filling quota (separating precursor peak when enabled).
     selected_obs, per_scan_surv, per_scan_w_norm = _select_obs_peaks_per_scan_quota(
         scans,
         c_cfg.max_obs_peaks,
@@ -739,7 +720,6 @@ def build_bilateral_peak_grid(
     bag_precursor_survival = float(np.mean(per_scan_surv)) if per_scan_surv else 0.0
     n_scans = max(1, len(scans))
 
-    # Per-scan continuous physical detection context (min observed m/z, noise floor) for PeakDetectionHead.
     per_scan_min_obs_mz: list[float] = []
     per_scan_noise_floor: list[float] = []
     for sc in scans:
@@ -796,7 +776,7 @@ def build_bilateral_peak_grid(
         feat[:, 3] = np.log1p(ir_s * 20.0) / 3.0
         feat[:, 4] = ce_val
         feat[:, 5] = has_ce_f
-        feat[:, 6] = 0.0  # is_absent_col = 0
+        feat[:, 6] = 0.0
         feat[:, 7] = scan_frac
         feat[:, 8] = pmz / 1000.0
         feat[:, 9] = math.log(pmz / 300.0)
@@ -804,7 +784,7 @@ def build_bilateral_peak_grid(
         feat[:, 11] = (np.log1p(np.abs(mz_s - pmz) / max(pmz, 1.0) * 1e4) / 10.0).astype(np.float32)
         feat[:, 12] = np.clip((mz_s - per_scan_min_obs_mz[s_idx]) / pmz, -2.0, 2.0).astype(np.float32)
         feat[:, 13] = float(math.log1p(per_scan_noise_floor[s_idx] * 1e3) / 7.0)
-        feat[:, 14] = 0.0  # was_denoised_suppressed = 0 on observed peaks
+        feat[:, 14] = 0.0
 
         obs_mz_list.append(mz_s.astype(np.float32))
         obs_feat_list.append(feat)
@@ -839,7 +819,6 @@ def build_bilateral_peak_grid(
         else:
             obs_sk_list.append(np.zeros((C, n_sel, c_cfg.sketch_dim), dtype=np.float32))
 
-    # Renormalize w_safe across all selected observed peaks so sum == 1.
     P_obs = sum(int(a.shape[0]) for a in obs_mz_list)
     if P_obs > 0:
         obs_w_cat = np.concatenate(obs_w_list, axis=0)
@@ -849,7 +828,6 @@ def build_bilateral_peak_grid(
     else:
         obs_w_cat = np.zeros(0, dtype=np.float32)
 
-    # 2. Build per-scan/CE disagreement-ranked P_pred_absent (strictly symmetric & candidate-order invariant!).
     abs_candidates: list[dict[str, Any]] = []
     if c_cfg.max_absent_peaks > 0 and C > 0:
         for s_idx, sc in enumerate(scans):
@@ -860,7 +838,6 @@ def build_bilateral_peak_grid(
                 continue
 
             pmz = max(float(sc.precursor_mz), 50.0)
-            # Build raw/observed present peak set (strictly excluding peaks genuinely observed in raw/obs).
             present_parts: list[np.ndarray] = []
             if sc.raw_mz is not None and np.asarray(sc.raw_mz).size > 0:
                 rmz = np.asarray(sc.raw_mz, dtype=np.float64)
@@ -880,9 +857,6 @@ def build_bilateral_peak_grid(
             )
             was_suppressed = _has_match_within_tol(sup_sorted, bin_mz, c_cfg.absent_tol_da, c_cfg.absent_ppm_tol)
 
-            # Exclude only physically impossible m/z <= 0 or m/z > pmz + 0.5 by default so PeakDetectionHead
-            # learns the soft acquisition window! Optional hard_window_clip / exclude_suppressed_from_absent
-            # remain available for controlled ablations.
             in_window = (bin_mz > 0.0) & (bin_mz <= pmz + float(c_cfg.absent_max_above_pmz_da))
             if c_cfg.hard_window_clip:
                 low_mz = (
@@ -910,7 +884,6 @@ def build_bilateral_peak_grid(
             keep_idx = np.flatnonzero(keep)
             if keep_idx.size == 0:
                 continue
-            # At most K bins from any scan can survive the global top K.
             if keep_idx.size > c_cfg.max_absent_peaks:
                 order = np.lexsort(
                     (bin_ids[keep_idx], -p_max[keep_idx], -p_std[keep_idx], -score[keep_idx])
@@ -945,10 +918,8 @@ def build_bilateral_peak_grid(
                     }
                 )
 
-    # Deterministic, strictly candidate-permutation-invariant top-K selection by disagreement!
     abs_candidates.sort(key=lambda d: (-d["score"], -d["p_std"], -d["p_max"], d["s_idx"], d["bin_id"]))
     chosen_abs = abs_candidates[: c_cfg.max_absent_peaks]
-    # Canonical ordering among selected absent columns: (scan_idx, bin_id) for clean locality.
     chosen_abs.sort(key=lambda d: (d["s_idx"], d["bin_id"]))
     P_abs = len(chosen_abs)
 
@@ -1000,11 +971,11 @@ def build_bilateral_peak_grid(
         peak_mz[col] = np.float32(mz_v)
         peak_feat[col, 0] = np.float32(np.clip(mz_v / pmz_v, 0.0, 2.0))
         peak_feat[col, 1] = np.float32(np.clip((pmz_v - mz_v) / pmz_v, -1.0, 2.0))
-        peak_feat[col, 2] = 0.0  # I_obs == 0
+        peak_feat[col, 2] = 0.0
         peak_feat[col, 3] = 0.0
         peak_feat[col, 4] = np.float32(item["ce_val"])
         peak_feat[col, 5] = np.float32(item["has_ce_f"])
-        peak_feat[col, 6] = 1.0  # is_absent_col == 1
+        peak_feat[col, 6] = 1.0
         peak_feat[col, 7] = np.float32(item["scan_frac"])
         s_i = item["s_idx"]
         feat_surv = float(per_scan_surv[s_i]) if s_i < len(per_scan_surv) else 0.0
@@ -1027,7 +998,6 @@ def build_bilateral_peak_grid(
 
         pp_col = np.clip(item["p_pred"].astype(np.float32), 0.0, 1.0 - 1e-6)
         p_pred[:, col] = pp_col
-        # Censored Bernoulli non-observation log-likelihood: log(1 - p_pred)
         ll_abs = np.log1p(-pp_col).astype(np.float32)
         peak_ll[:, col] = ll_abs
         peak_explained[:, col] = 0.0
@@ -1036,7 +1006,6 @@ def build_bilateral_peak_grid(
         attrib[:, col, :] = item["attrib"]
         cand_sketch[:, col, :] = item["sketch"]
 
-    # Zero invalid candidate rows cleanly.
     if not np.all(cv):
         inv_c = ~cv
         peak_ll[inv_c] = 0.0
@@ -1047,7 +1016,6 @@ def build_bilateral_peak_grid(
         attrib[inv_c] = 0.0
         cand_sketch[inv_c] = 0.0
 
-    # 3. Pack query-retrieved clean-library reference templates.
     bag_pmz = float(scans[0].precursor_mz) if scans else 300.0
     obs_mz_for_tmpl = peak_mz[:P_obs] if P_obs > 0 else np.zeros(0, dtype=np.float32)
     obs_pmz_for_tmpl = peak_scan_pmz[:P_obs] if P_obs > 0 else np.zeros(0, dtype=np.float32)
@@ -1145,7 +1113,6 @@ def collate_v33_bags(
     C_raw = max(1, max(int(b["peak_ll"].shape[0]) for b in bags))
     C_max = max(C_raw, int(pad_c)) if pad_c is not None else C_raw
 
-    # Compute per-bag selected peak indices respecting separate obs/absent caps (never truncating all absent peaks!).
     bag_col_indices: list[torch.Tensor] = []
     P_raw = 1
     for b in bags:
@@ -1172,7 +1139,6 @@ def collate_v33_bags(
     else:
         P_max = P_cap
 
-    # Detect optional tensor widths across ALL bags (never just the first bag!).
     has_phys = cand_phys_dim is not None or any(b.get("cand_phys_feat") is not None for b in bags)
     D_phys = (
         int(cand_phys_dim)
@@ -1245,8 +1211,6 @@ def collate_v33_bags(
         cv_i = _as_tensor(b["cand_valid"], torch.bool)[:c_i].clone()
         if drop_gen_negatives and b.get("is_gen") is not None:
             is_gen_i = _as_tensor(b["is_gen"], torch.bool)[:c_i]
-            # Strictly mask ALL generated candidates (and drop supervision if target itself was generated)
-            # so `--no-gen-negatives` NEVER creates an `is_c3 == 1 => target` shortcut!
             cv_i = cv_i & (~is_gen_i)
             if 0 <= tgt_i < c_i and bool(is_gen_i[tgt_i]):
                 tgt_i = -1

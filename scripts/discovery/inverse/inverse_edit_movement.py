@@ -54,7 +54,6 @@ def supervised(lib):
     parent = order[np.searchsorted(truth[order], r[:, 1]).clip(max=len(order) - 1)]
     ok = truth[parent] == r[:, 1]
     r, parent = r[ok], parent[ok]
-    # Only scans authorized under both FIT and the historical library view.
     fit = training.fit_projection.fit_rows()
     fit = fit[np.isin(fit[:, 1], bank.owners[np.unique(np.r_[r[:, 0], parent])])]
     _, i, j = np.intersect1d(fit[:, 0], lib.row, return_indices=True)
@@ -172,7 +171,6 @@ def events(child, parent, delta):
     a = nearest(m, *child)
     b = nearest(m + delta, *child)
     keep = (a > 0) ^ (b > 0)
-    # Count each parent product once. A peak with both outcomes carries no directional label.
     return m[keep], b[keep] > 0, (w * np.maximum(a, b))[keep], min(float(w @ np.maximum(a, b)), 1.0)
 
 
@@ -183,7 +181,6 @@ def site_features(m, inventory, ion, moves):
     pos = (m[:, None] - shifts).ravel()
     eps = np.repeat(np.maximum(0.004, 20e-6 * m), len(shifts))
     a, b = np.searchsorted(mass, pos - eps), np.searchsorted(mass, pos + eps, "right")
-    # Expand only the actual sparse incidences.
     t = np.repeat(np.arange(len(a)), b - a)
     ix = np.arange(len(t)) + np.repeat(a - np.cumsum(b - a) + b - a, b - a)
     who = t // len(shifts)

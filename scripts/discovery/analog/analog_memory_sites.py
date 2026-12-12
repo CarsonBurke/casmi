@@ -165,7 +165,6 @@ def compute(role, search, library, archive, neighbors):
     active = rows >= 0
     require(np.array_equal(search.banned, observed_search.exclusions(role)), "changed catalogue mask")
     valid = active & ~np.isin(archive.rows[rows], search.banned)
-    # Excluded rows cannot re-enter generation even as an indirect parent.
     donor = archive.whole[rows]
     valid &= (donor[:, :, 0] == 0) & (donor[:, :, 6] == 128)
     formula = np.where(valid[:, :, None], donor[:, :, 8:24], 0).astype(np.int16)

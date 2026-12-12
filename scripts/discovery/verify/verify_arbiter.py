@@ -80,8 +80,6 @@ def inputs(ids):
     )
     writer = reference.read_writer(ids)
     keys, d = reference.design(ids, search, writer)
-    # Feed the issuer the original lists, before the reference's deduplication,
-    # candidate union, sorting, rank and query-confidence transformations.
     raw = search.group_by("uid").agg("mk", "score").sort("uid")
     require(raw["uid"].equals(ids), "wrong primary search lists")
     offers = dict(writer.sort("uid", "writer_rank").group_by("uid").agg("mk").iter_rows())

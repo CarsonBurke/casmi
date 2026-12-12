@@ -47,7 +47,6 @@ def guard_w1(data: Path, queries: pl.DataFrame, backbone: Path) -> tuple[pl.Data
     v2 = read_json(result)
     qid, key = V2_W1_COPY
     observed = queries.filter(pl.col("qid") == qid).select("qid", "truth_key").rows()
-    # The V2 containment record locates all three active copied scans at this exact signed query.
     if (observed != [(qid, key)] or qid not in closure["counts"]["w1_source_qids"]
             or v2["step"] != 9627 or closure["parent_fit"] != v2["fit_binding"]
             or closure["counts"]["v2"]["w1_scored"]

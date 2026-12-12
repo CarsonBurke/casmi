@@ -51,15 +51,11 @@ def test_signed_contrast_matches_direct_ion_differences():
 
 
 def test_same_peak_winners_different_joint_explanations():
-    # Target misses the same peaks with identical maximum, mean and total
-    # support for each ion. Only the first bag has a single rival with both.
     together = _bag([[0, 0], [1, 1], [0, 0]])
     disjoint = _bag([[0, 0], [1, 0], [0, 1]])
     a, b = ions.raw(together), ions.raw(disjoint)
     assert a[0, 0] < b[0, 0] and a[0, 1] < b[0, 1]
     assert a[0, 1] == pytest.approx(-0.96)
-    # Each drawing in the second contest loses half its mass to one rival,
-    # so all three tie after centering on the smallest worst-case loss.
     np.testing.assert_array_equal(b[:, 1], 0.0)
 
 
@@ -148,13 +144,11 @@ def test_coherence_null_only_reassigns_opponent_not_measurement():
     losses = np.array([[1.0, 2.0, 7.0], [0.0, 0.0, 7.0]])
     results = check.coherence(losses, np.random.default_rng(7), repeats=40)
     assert results[0] == 10 and set(results[1:]) == {9.0, 10.0}
-    # Every rival gives the same explanation on all ions.
     np.testing.assert_equal(check.coherence(losses[:, 2:], np.random.default_rng(8)), 7.0)
 
 
 def test_native_cap_recovered_by_ordinal_with_uneven_quotas_and_weight_ties():
     bag = _repeat(_bag(np.ones((2, 130))))
-    # With equal weights the native selection retains the first 128 in each scan.
     sp = SimpleNamespace(
         mz=bag.mz,
         w=bag.obs[0, :, 4],

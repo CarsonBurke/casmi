@@ -36,7 +36,7 @@ DRAWS = (160, 64, 32)
 BUDGETS = {"": 16, "128": 8}
 SLAB = 32
 OWNERS = 845
-ISSUER = "6ddab582d551bd22a9dcbaf88b56123e0dd838549914532720b6fa2cc33a40bc"
+ISSUER = "e3abe4ad33039aebf64fdff516aac5615ab6501e4f37e2bff50f12f14a4c3341"
 ROUTE = np.repeat(np.arange(3), DRAWS).tolist()
 LOCAL = [j for n in DRAWS for j in range(n)]
 PREFIX = [2 * j < DRAWS[i] for j, i in zip(LOCAL, ROUTE, strict=True)]
@@ -57,11 +57,11 @@ ROUTES = {
     "fallback_delta_da": pl.Float64,
 }
 PINS = {
-    issue_blind: "fc480f39d36dd9aa88b1ccf998a1a9970b68ce3b994463fed7f09d8c2abcd978",
-    ref: "111f52db81d3d4dcb7d303f0bd91fc4a92e9df7395cc8ab9649b9e4fa4dd5b69",
-    chem: "112470588092acdc2ceb14702c4d592e6ca6357ca6631c1e115a6a63962b7ba7",
-    cache: "2aefd4d083309456e0509d3916cdd96e1cc528a23ab881676a11f1f07413f878",
-    tokens: "e680295b03f244d274803932326f22f36149253b00786c245c6dc35f94cfedb7",
+    issue_blind: "f2d0afd15d04ca08a8ed72f13a8188f13a9d61e268024cbec6de0a4469c7385d",
+    ref: "141b3b7a78175341a60eeec8e61569884813e99e44e721b6ca57a8c92ac0ea6a",
+    chem: "e35b07900830614b3c4ea4ced120bc928d23af7799eb5f6fea83a1a5c4a417cc",
+    cache: "33a83bbdd23aa318b305960ea28067d12cbfa0ad746a4f9acce64763c1d2eee2",
+    tokens: "8bd0aab3906c45c46266481c7b6007b140d684c9fd26ee371dca37f12a199293",
 }
 
 

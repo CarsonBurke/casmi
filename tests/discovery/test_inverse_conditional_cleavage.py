@@ -22,7 +22,6 @@ def test_activation_is_centered_and_normalized_even_at_zero_rate():
         torch.autograd.grad((gain + change).sum(), (r, ratio), retain_graph=True),
         torch.autograd.grad(sum(target).sum(), (r, ratio)),
     )
-    # Two complementary hypotheses with equal background probability.
     a, b = model.activation(r, torch.zeros_like(ratio))
     x, y = model.activation(r, 2 * torch.ones_like(ratio))
     torch.testing.assert_close(a.exp() * b + x.exp() * y, torch.zeros_like(ratio))

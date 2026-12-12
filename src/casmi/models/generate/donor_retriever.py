@@ -33,10 +33,9 @@ from casmi.generate.modular_np import (
     _merge_query_scans,
 )
 
-# 7 reactive role bits from casmi.generate.modular_np (bits 0..6)
 N_ROLE_BITS = 7
 N_ELEMENTS = 16
-FP_N_BYTES = 256  # 2048 Morgan2 bits packed into 256 uint8 bytes
+FP_N_BYTES = 256
 
 
 @dataclass(frozen=True)
@@ -106,13 +105,11 @@ def pack_query_scans_for_retriever(
             "neutral_mass": np.float32(max(0.0, float(neutral_mass))),
         }
 
-    # Estimate neutral mass if not provided
     est_mass = float(neutral_mass)
     if est_mass <= 0.0:
         pol0, _, _, rpmz0 = pol_entries[0]
         est_mass = max(0.0, rpmz0 - (PROTON if pol0 > 0 else -PROTON))
 
-    # Allocate peak slots fairly across polarities (with spillover if one side has fewer peaks)
     if len(pol_entries) == 1:
         caps = [max_peaks]
     else:
@@ -224,12 +221,10 @@ class _MultiRolePMA(nn.Module):
         self.dropout = float(dropout)
 
     def forward(self, x: torch.Tensor, valid_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        # x: (B, T, D), valid_mask: (B, T) bool (True = keep)
         b, t, d = x.shape
         q = self.queries.expand(b, -1, -1).view(b, 3, self.n_heads, self.head_dim).transpose(1, 2)
         kv = self.kv(self.norm_kv(x)).view(b, t, 2, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4)
         k, v = kv[0], kv[1]
-        # attn_mask: (B, 1, 3, T) bool True = attend
         am = valid_mask[:, None, None, :].expand(b, 1, 3, t)
         dp = self.dropout if self.training else 0.0
         pooled = F.scaled_dot_product_attention(q, k, v, attn_mask=am, dropout_p=dp)
@@ -313,12 +308,11 @@ class ConjugateSpecEncoder(nn.Module):
             ],
             dim=-1,
         )
-        cls_tok = self.cls_proj(cls_feat).unsqueeze(1)  # (B, 1, D)
+        cls_tok = self.cls_proj(cls_feat).unsqueeze(1)
 
-        x = torch.cat([cls_tok, peak_tok], dim=1)  # (B, 1+P, D)
+        x = torch.cat([cls_tok, peak_tok], dim=1)
         cls_mask = torch.ones((b, 1), dtype=torch.bool, device=p_mask.device)
-        valid = torch.cat([cls_mask, p_mask], dim=1)  # (B, 1+P)
-        # Key-padding attention mask: (B, 1, 1, 1+P) broadcast over query tokens
+        valid = torch.cat([cls_mask, p_mask], dim=1)
         attn_mask = valid[:, None, None, :]
         for blk in self.blocks:
             x = blk(x, attn_mask)
@@ -361,7 +355,6 @@ class DonorMolEncoder(nn.Module):
         self.out_proj = nn.Linear(cfg.mol_hidden, cfg.d_model)
 
     def unpack_fp(self, fp_u8: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-        # fp_u8: (..., 256) uint8 -> (..., 2048) float/bf16
         bits = (fp_u8.unsqueeze(-1) >> self._bit_shifts) & 1
         return bits.reshape(*fp_u8.shape[:-1], -1).to(dtype)
 
@@ -441,17 +434,16 @@ def multi_positive_infonce(
     while all distinct valid structures (``pool_ids >= 0``) serve as negatives. Padded pool
     entries (``pool_ids < 0``) are masked out so static-shape ``torch.compile`` batches are exact.
     """
-    logits = (query_z.float() @ pool_m.float().T) * scale.float()  # (B, P)
-    valid_pool = pool_ids >= 0  # (P,)
+    logits = (query_z.float() @ pool_m.float().T) * scale.float()
+    valid_pool = pool_ids >= 0
     logits = logits.masked_fill(~valid_pool[None, :], -1e9)
-    pos_mask = (target_ids[:, None] == pool_ids[None, :]) & valid_pool[None, :]  # (B, P)
+    pos_mask = (target_ids[:, None] == pool_ids[None, :]) & valid_pool[None, :]
     has_pos = pos_mask.any(dim=-1)
     if valid_query_mask is not None:
         has_pos = has_pos & valid_query_mask
     if not bool(has_pos.any()):
         return query_z.sum() * 0.0
 
-    # log(sum_{j in pos} exp(s_ij)) - log(sum_{j in valid_pool} exp(s_ij))
     log_denom = torch.logsumexp(logits, dim=-1)
     pos_logits = logits.masked_fill(~pos_mask, -1e9)
     log_num = torch.logsumexp(pos_logits, dim=-1)
@@ -471,7 +463,6 @@ def load_donor_retriever(
     cfg = DonorRetrieverConfig.from_dict(state["config"])
     model = ConjugateDonorRetriever(cfg).to(dev).eval()
     weights = state.get("ema_model") if (use_ema and "ema_model" in state) else state["model"]
-    # Strip optional torch.compile `_orig_mod.` prefix
     cleaned = {k.removeprefix("_orig_mod."): v for k, v in weights.items()}
     model.load_state_dict(cleaned, strict=True)
     return model
@@ -499,7 +490,6 @@ class DonorEmbeddingBank:
         emb_arr = np.asarray(embeddings_fp16, dtype=np.float16)
         if emb_arr.shape[0] != n or masses_arr.shape[0] != n:
             raise ValueError("keys, masses, and embeddings must have identical row counts")
-        # Ensure mass-sorted order for O(log N) contiguous prefix slicing
         if n > 1 and np.any(masses_arr[1:] < masses_arr[:-1]):
             order = np.argsort(masses_arr, kind="mergesort")
             self.keys = [str(keys[i]) for i in order.tolist()]
@@ -643,7 +633,6 @@ class DonorEmbeddingBank:
             if role_any_mask and self.role_masks is not None:
                 ok_role = (self.role_masks[start:end] & role_any_mask) != 0
                 sc = np.where(ok_role, sc, -2.0)
-            # Filter excluded donors BEFORE bounded Top-K so excluded donors can NEVER crowd out eligible donors!
             if len(g_excl_slice) > 0:
                 c_lo = int(np.searchsorted(g_excl_slice, start, side="left"))
                 c_hi = int(np.searchsorted(g_excl_slice, end, side="left"))

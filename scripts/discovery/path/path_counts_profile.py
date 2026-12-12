@@ -36,7 +36,6 @@ def check(table):
     area.index_add_(0, b.candidate, unit)
     uncorrected = ctx.integral(x, y, a - 1)
     require(torch.equal(uncorrected, k.exposure.sum(1).float()), "unexpected zero-exponent census")
-    # Flat slicing independently of the per-boundary lookup and reduction.
     count = table.counts
     draw = index.flatten()
     start = count.offsets[draw]

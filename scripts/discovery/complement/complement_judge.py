@@ -112,7 +112,6 @@ def center(graph, left, right):
 
 @dataclass
 class Gap:
-    # Distances in heavy atoms. Direct neighbors count as zero. -1 is outside support.
     generated: bool = False
     measured: bool = False
     smallest: int = -1
@@ -284,7 +283,6 @@ def describe(index, entries, trials, old, votes):
         report["outside_both_" + kind] = minimum(
             [getattr(entries[i], kind) for i in np.flatnonzero(index & no_key)]
         )
-    # Exactly one reason for every original miss, including failures beyond connector scope.
     categories = {}
     for i in np.flatnonzero(index & ~old):
         entry = entries[i]

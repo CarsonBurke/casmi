@@ -78,7 +78,6 @@ def test_held_eligibility_and_reference_hashes(monkeypatch):
     assert r["cells"]["complement"]["matches"] == 1
     assert r["cells"]["very_close"]["paired"]["hard - contrast"]["near"]["bootstrap95"] == [0.0, 0.0]
     np.testing.assert_array_equal(out, raw.order)
-    # Reconstruct the archive proof for original controls plus the two new scores.
     lab.verify(c, raw, r)
     with pytest.raises(ValueError, match="orders"):
         lab.verify(c, raw, dict(r, counts="mismatched"))

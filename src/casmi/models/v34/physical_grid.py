@@ -62,7 +62,6 @@ def _offsets(off, n, size):
 def _key(ids, rows):
     if ids.shape != rows.shape:
         raise ValueError("Molecule and scan axes differ")
-    # Structured keys work even when either integer exceeds 32 bits.
     k = np.empty(len(ids), dtype=[("scan", "i8"), ("row", "i8")])
     k["scan"], k["row"] = ids, rows
     return k
@@ -190,7 +189,6 @@ class PhysicalGrid:
         )
         if not checks:
             raise ValueError("Nonfinite or inconsistent physical evidence")
-        # Prevent caller mutations of the indexing arrays from misdirecting a later vote.
         for name, array in (
             ("scan_ids", ids.copy()),
             ("rows", rows.copy()),

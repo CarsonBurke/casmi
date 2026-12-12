@@ -75,8 +75,6 @@ def _virtual(doc, virtual, role, policy):
         and virtual.values.dtype == values.dtype,
         "different physical acquisition order",
     )
-    # Carrier is the only per-candidate measurement column. Same-parent
-    # features use precursor mass and polarity, never an assigned carrier.
     require(
         np.array_equal(virtual.values[:, :, :6], values[ids, :, :6])
         and np.array_equal(virtual.values[:, :, 7:], values[ids, :, 7:]),

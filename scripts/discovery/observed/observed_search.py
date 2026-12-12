@@ -186,7 +186,6 @@ def read(path, vocab=None):
 
 
 def project(ids, observed, unsupported, batch, grid, banned):
-    # Preserve the original owner axis even when no supported carrier was measured.
     live = np.flatnonzero(observed)
     n = len(ids)
     values = np.zeros((n, 96, 16), np.float32)

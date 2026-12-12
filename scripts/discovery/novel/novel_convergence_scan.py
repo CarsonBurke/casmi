@@ -151,8 +151,6 @@ def run(profile, tmp):
     index = tmp / (name + ".npz")
     sizes, report = scan(path, rows, work)
     if profile is None:
-        # Preserve the compatibility controls for verification. The complete
-        # screen always reuses all old products, never the duplicate checks.
         ref = np.r_[0, width.cumsum()]
         part = np.r_[0, sizes.cumsum()]
         actual = np.memmap(path, mode="r", dtype="<u8").reshape(-1, 2)
@@ -185,8 +183,6 @@ def load(name, pin):
     doc = read_receipt(ROOT / (name + ".json"), pin)
     contract = binding()
     if name == "profile" and pin == "322a548c180e1cbe02e9b3c86c788522a68ab878b04a02addd5e9f1c06772d95":
-        # The first profile failed on any refused product. Its complete output
-        # has no such rows and is identical under the counted-exclusion rule.
         contract.update(
             operator="2af25eaa81a5911c13c618a6dadb64dfdad8fc99dc0ffe590f6027ce23631b58",
             products="10fb0e441c3d0f0b00a03d0e9bff78aae0706f4aff93e5fbe2422aee91c620f0",

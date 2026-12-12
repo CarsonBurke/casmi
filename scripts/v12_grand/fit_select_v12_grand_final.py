@@ -108,7 +108,6 @@ from scripts.v12_unify.fit_eval_regime_trust import (  # noqa: E402
 )
 
 
-# Exact live K=96 W1 plugins ONLY (Smoking Gun #2 fix: ZERO legacy lists_s3 fallback backfill!)
 def _exact_k96_w1_plugins(cache_dir: Path) -> list[EnginePlugin]:
     return [
         EnginePlugin(
@@ -242,7 +241,6 @@ def _compute_forensic_masks(
     cls = w1_owners["cls"].to_numpy()
     is_disj = w1_owners["is_disjoint"].fill_null(False).to_numpy().astype(bool)
 
-    # Top DB member per query by Stage-A `release`
     top_mem = (
         w1_slots.filter(~pl.col("written").fill_null(False))
         .select(pl.col("qid").cast(pl.Int64), pl.col("smiles").cast(pl.String), pl.col("release").cast(pl.Float64))
@@ -332,7 +330,6 @@ def main() -> None:
         w1_folds = make_family_folds(w1_base.owners["family"].to_numpy(), n_folds=5, seed=20261129)
         q_to_fold = dict(zip(w1_base.owners["qid"].to_list(), w1_folds.tolist(), strict=True))
 
-        # Deployed v8-release (0.526 LB)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_df = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         rr_w1_v8 = (
@@ -364,7 +361,6 @@ def main() -> None:
         del h1_v8_p, np_v8_p
         gc.collect()
 
-        # Acquisition + qmeta + SwapGuard base
         w1_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
         h1_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/kaggle_v8_composition_20261128/readers/h1/shelf/pack/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
         np_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
@@ -405,7 +401,6 @@ def main() -> None:
         sg_right_base = _attach_acq_features(sg_right_base.join(sg_f_r, on=["qid", "ik14"], how="left", maintain_order="left"), np_acq)
         sg_perm_base = _attach_acq_features(sg_perm_base.join(sg_f_p, on=["qid", "ik14"], how="left", maintain_order="left"), sgp_acq)
 
-        # EXACT live K=96 W1 plugins (Smoking Gun #2 fix: ZERO lists_s3 fallback!)
         w1_k96_plug, _ = apply_plugins(w1_base.slots, _exact_k96_w1_plugins(V11_CACHE))
         h1_plug, _ = apply_plugins(h1_base.slots, _v11_plugins(V11_CACHE, "h1"))
         np_plug, _ = apply_plugins(np_base.slots, _v11_plugins(V11_CACHE, "np500"))
@@ -413,7 +408,6 @@ def main() -> None:
         h1_plug = _attach_acq_features(h1_plug, h1_acq)
         np_plug = _attach_acq_features(np_plug, np_acq)
 
-        # Report exact K=96 W1 hyp/mem coverage ratio (verify Smoking Gun #2 fix!)
         is_w = w1_k96_plug["written"].fill_null(False) | w1_k96_plug["generated"].fill_null(False)
         n_mem_cov = int(w1_k96_plug.filter(~is_w)["fwd5_bilat"].is_finite().sum())
         n_hyp_cov = int(w1_k96_plug.filter(is_w)["fwd5_bilat"].is_finite().sum())
@@ -434,13 +428,10 @@ def main() -> None:
         sg_su_p = _load_swapguard_specuni_v12(V11_CACHE, V12_CACHE, "perm", include_v29=False)
 
         specs: list[FinalGrandSpec] = [
-            # NO-SpecUni (ZERO SpecUni, 100% RAG-free novelty, true wf Arm1, exact K=96, Fwd5-LCE)
             FinalGrandSpec("grand_nosu_lce_c3p20", "4-fix NO-SpecUni + Fwd5-LCE (c3p=0.20)", ENGINES_NOSU_3, WEIGHTS_NOSU_3, False, True, False, 0.20, 0.60),
-            # Low-SpecUni (w_su=0.12, 100% RAG-free novelty, true wf Arm1, exact K=96, Fwd5-LCE)
             FinalGrandSpec("grand_lowsu12_lce_c3p18", "4-fix LowSU(0.12) + Fwd5-LCE (c3p=0.18)", ENGINES_4, WEIGHTS_LOWSU_4, True, True, False, 0.18, 0.60),
             FinalGrandSpec("grand_lowsu12_lce_c3p20", "4-fix LowSU(0.12) + Fwd5-LCE (c3p=0.20)", ENGINES_4, WEIGHTS_LOWSU_4, True, True, False, 0.20, 0.60),
             FinalGrandSpec("grand_lowsu12_lce_reg_c3p20", "4-fix LowSU(0.12) + Fwd5-LCE + fix_bias RegTrust (c3p=0.20)", ENGINES_4, WEIGHTS_LOWSU_4, True, True, False, 0.20, 0.60, fit_phys=True, fix_bias=True, l2_regime=0.50, regime_features=REGIME_FULL_SEP),
-            # Full 5m_v28 (w_su=0.25, 100% RAG-free novelty, true wf Arm1, exact K=96, Fwd5-LCE)
             FinalGrandSpec("grand_5m_lce_c3p18", "4-fix 5m_v28(0.25) + Fwd5-LCE (c3p=0.18)", ENGINES_4, WEIGHTS_4, True, True, False, 0.18, 0.60),
             FinalGrandSpec("grand_5m_lce_c3p20", "4-fix 5m_v28(0.25) + Fwd5-LCE (c3p=0.20)", ENGINES_4, WEIGHTS_4, True, True, False, 0.20, 0.60),
             FinalGrandSpec("grand_5m_lce_reg_c3p18", "4-fix 5m_v28(0.25) + Fwd5-LCE + fix_bias RegTrust (c3p=0.18)", ENGINES_4, WEIGHTS_4, True, True, False, 0.18, 0.60, fit_phys=True, fix_bias=True, l2_regime=0.50, regime_features=REGIME_FULL_SEP),
@@ -482,7 +473,6 @@ def main() -> None:
                 panel_cache[pkey] = (w1_c, w1_truth, h1_c, np_c, sg_r, sg_p)
 
             w1_c, w1_truth, h1_c, np_c, sg_r, sg_p = panel_cache[pkey]
-            # For NO-SpecUni arms, also drop specuni_* novelty signals so ConformalNoveltyModel is 100% SpecUni-free!
             nov_sigs = (
                 tuple((c, s) for c, s in RAG_FREE_CONFORMAL_SIGNALS if "su_" not in c)
                 if not spec.use_specuni
@@ -607,7 +597,6 @@ def main() -> None:
                 flush=True,
             )
 
-        # --- Step 3: Overlay IsoDiff-v2 (ep1 & ep3, p55) on top 2 arms per engine group ---
         print("\n[3/5] Applying IsoDiff-v2 (ep1 & ep3, p55, strict 5-fold OOF alpha) on top arms...", flush=True)
         iso_targets: list[str] = []
         for grp_pred in (
@@ -662,7 +651,6 @@ def main() -> None:
                     flush=True,
                 )
 
-        # --- Step 4: Full v8-Dominance + All-3-Forensic-Slices Gate & Paired Bootstraps ---
         print("\n[4/5] Evaluating Strict v8-Dominance + Forensic Gate & 5,000-draw paired bootstraps...", flush=True)
         all_green: list[str] = []
         v8_dom_list: list[str] = []
@@ -732,7 +720,6 @@ def main() -> None:
             assert rt.to_dict() == bundles[winner].to_dict(), "Round-trip mismatch!"
             print(f"  [EXPORTED] {winner} -> {args.bundle_out} (round-trip PASS)", flush=True)
 
-        # --- Step 5: Save report ---
         rep = {
             "wall_s": round(time.monotonic() - t0, 2),
             "usage": scope.report(),

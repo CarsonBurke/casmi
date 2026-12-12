@@ -18,7 +18,7 @@ RAW_SHA = "5dc3249ff6d79ea3a84676e20cbc040b19e3ec06a0ed3c131ca6382b32d55d92"
 CHECKPOINT = Path("runs/forward_v8/v8_heavy3cut_clean/ema_best.pt")
 CKPT_SHA = "81ee7dda4f43fa6463ef3e4e8e7c22dd7bdeba3f9f83b7063e6808bc1b7da715"
 CONFIG_SHA = "ce633a5d90433d3307957547da60bc1869b6fc1995de569bf24f8737bcd7c170"
-SCORER_SHA = "330400cb232ed1aab1731e40309c615977102d510a57ca4e29a3c257406da197"
+SCORER_SHA = "9ac2070a195563f37cb4f5cc0ba140a0cce4e4d056b69feda3d3fcf4632bf6ad"
 SCHEMA = "casmi.v35.common-forward.v1"
 PEAKS = 256
 OBS = ("peak_matched", "peak_explained", "peak_llr", "peak_ll", "peak_w_safe")
@@ -108,7 +108,6 @@ def align(d, mapped, total, stats, is_mh):
     out["cand"] = np.column_stack([pp[k] for k in CAND]).astype(np.float32, copy=False)
     out["slots"] = np.column_stack([total, *(stats[k] for k in AGG[1:])])
     check(d | out, sp)
-    # Rebuild the four v31 aggregates in supplied slot order before float32 transport.
     ll = pp["inst_bilat"][order][d["slot_instance"]]
     mh = is_mh[d["scan_ids"][d["slot_instance"]]]
     start = d["slot_off"][:-1]

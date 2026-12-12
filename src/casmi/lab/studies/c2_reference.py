@@ -38,7 +38,6 @@ def main() -> None:
     ref = db.filter((pl.col("in_coconut") | pl.col("in_lotus")) & ~pl.col("ik14").is_in(spectra.implode()))
     print(f"reference: {ref.height} COCONUT/LOTUS structures without spectra; sampling {args.sample}")
     ref = ref.sample(args.sample, seed=args.seed).select("smiles", prior_score().alias("pop"))
-    # No reference structure has spectra, so every library structure is another structure.
     ref = ref.with_columns(pl.Series("nn_lib", library_coverage(ref["smiles"].to_list(), [None] * ref.height)))
 
     joint = (ref.group_by(coverage_bin(pl.col("nn_lib")).alias("cov"), popularity_bin(pl.col("pop")).alias("pop"))

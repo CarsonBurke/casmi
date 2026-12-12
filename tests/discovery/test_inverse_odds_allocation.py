@@ -76,7 +76,6 @@ def test_implicit_gradient_and_tie_scale(r):
 
 @pytest.mark.parametrize("r", [2, 4])
 def test_posterior_report_is_optimal(r):
-    # Exhaustive lattice of alternative reports. Check every posterior against all reports.
     p = torch.tensor([(i, j, 11 - i - j) for i in range(1, 10) for j in range(1, 11 - i)], dtype=torch.double)
     p /= p.sum(-1, keepdim=True)
     scores = torch.stack([oa.award(p.log(), torch.full((len(p),), i), r=r) for i in range(3)], 1)

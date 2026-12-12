@@ -160,7 +160,6 @@ class _LateEnsembleSwapGuardAdapter:
         extra_physics_parquets: Any = None,
         isodiff_parquets: Any = None,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, Any]]:
-        # Determine whether this is sg_right or sg_perm from the caller's extra_physics_parquets tag
         panel = "sg_right"
         if extra_physics_parquets:
             for p in extra_physics_parquets:
@@ -174,7 +173,6 @@ class _LateEnsembleSwapGuardAdapter:
         lps: list[np.ndarray] = []
         auds: list[dict[str, Any]] = []
         for m, sp in zip(self.models, self.specs, strict=True):
-            # Genuine SwapGuard counterfactual: NEVER reload C1 sidecars when caller zeroed C1!
             df_c1 = df if c1_zeroed_cf else _panel_df_with_c1(df, sp.c1_scores_dir, panel)
             plugs = _panel_plugs(sp, panel)
             _, _, sc, aud = m.issue_top25(df_c1, k=25, physics_only=physics_only, extra_physics_parquets=plugs)
@@ -407,7 +405,6 @@ def main() -> None:
     models = [UnifiedExactKeyIssuer.load(sp.model_dir) for sp in specs]
     print(f"[load] Loaded {len(specs)} saved 5-fold issuers (suite={args.suite}) in {time.monotonic() - t0:.1f}s", flush=True)
 
-    # Score each member strictly OOF on W1, and full 5-fold on H1 / NP500
     w1_lps, h1_lps, np_lps = [], [], []
     for sp, mdl in zip(specs, models, strict=True):
         t_m = time.monotonic()
@@ -428,14 +425,12 @@ def main() -> None:
             flush=True,
         )
 
-    # Use C1 v6+v7 sg_c1 parquets for perm_c1_fp accounting (strictest check)
     sg_c1_r = pl.read_parquet(spec_arm4.c1_scores_dir / "sg_c1_right.parquet")
     sg_c1_p = pl.read_parquet(spec_arm4.c1_scores_dir / "sg_c1_perm.parquet")
     panel_by_h = {sg_r_df.height: "sg_right", sg_p_df.height: "sg_perm"}
 
     if args.suite == "v18_champions":
         out_base = DATA / "tmp/issuer_v18_su36_fusion_20261207"
-        # Arm C2: 2-way 50/50 (v18 Arm A [SU36-Full + C1 v6] + v17 Arm 4 [SU35.1-Full + C1 v6+v7])
         w_2 = [0.5, 0.5]
         s_w1_c2 = _blend_log_posteriors([w1_lps[3], w1_lps[1]], w_2, w1_df, mode="linear_prob")
         s_h1_c2 = _blend_log_posteriors([h1_lps[3], h1_lps[1]], w_2, h1_df, mode="linear_prob")
@@ -451,7 +446,6 @@ def main() -> None:
             ad_c2, sg_r_df, sg_p_df, sg_queries, sg_c1_r, sg_c1_p, sg_p2_r, sg_p2_p, sg_wri_r, sg_wri_p,
         )
 
-        # Arm D: 3-way 1/3 (v16 [SU34+C1v6] + v17 Arm 4 [SU35.1+C1v6v7] + v18 Arm A [SU36+C1v6])
         w_3 = [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]
         s_w1_d = _blend_log_posteriors([w1_lps[0], w1_lps[1], w1_lps[3]], w_3, w1_df, mode="linear_prob")
         s_h1_d = _blend_log_posteriors([h1_lps[0], h1_lps[1], h1_lps[3]], w_3, h1_df, mode="linear_prob")
@@ -471,7 +465,6 @@ def main() -> None:
 
     if args.suite == "v18":
         out_base = DATA / "tmp/issuer_v18_su36_fusion_20261207"
-        # Arm C: 2-way 50/50 Late Linear Posterior Ensemble (v18 Arm B [SU36-Full + C1 v6+v7] + v17 Arm 4 [SU35.1-Full + C1 v6+v7])
         w_armc = [0.5, 0.5]
         s_w1_c = _blend_log_posteriors([w1_lps[2], w1_lps[1]], w_armc, w1_df, mode="linear_prob")
         s_h1_c = _blend_log_posteriors([h1_lps[2], h1_lps[1]], w_armc, h1_df, mode="linear_prob")
@@ -487,7 +480,6 @@ def main() -> None:
             ad_c, sg_r_df, sg_p_df, sg_queries, sg_c1_r, sg_c1_p, sg_p2_r, sg_p2_p, sg_wri_r, sg_wri_p,
         )
 
-        # Quick diagnostics: log-pool, Arm A+Arm 4, v16+Arm B, and 3-way (SU34+SU35.1+SU36)
         for lbl, idx_list, ws, md in [
             ("Diag ArmC-logpool (50/50 SU36+SU35.1)", [2, 1], [0.5, 0.5], "log_pool"),
             ("Diag 2-way (50/50 v18 ArmA + v17 Arm4)", [3, 1], [0.5, 0.5], "linear_prob"),
@@ -515,7 +507,6 @@ def main() -> None:
 
     out_base = DATA / "tmp/issuer_v17_fusion_20261207"
 
-    # Arm 9A: 2-way 50/50 Late Posterior Ensemble (v16 + v17 Arm 4)
     w_9a = [0.5, 0.5]
     s_w1_9a = _blend_log_posteriors([w1_lps[1], w1_lps[2]], w_9a, w1_df, mode="linear_prob")
     s_h1_9a = _blend_log_posteriors([h1_lps[1], h1_lps[2]], w_9a, h1_df, mode="linear_prob")
@@ -529,7 +520,6 @@ def main() -> None:
         ad_9a, sg_r_df, sg_p_df, sg_queries, sg_c1_r, sg_c1_p, sg_p2_r, sg_p2_p, sg_wri_r, sg_wri_p,
     )
 
-    # Arm 9B: 3-way 1/3 Late Posterior Ensemble (v15 + v16 + v17 Arm 4)
     w_9b = [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]
     s_w1_9b = _blend_log_posteriors(w1_lps, w_9b, w1_df, mode="linear_prob")
     s_h1_9b = _blend_log_posteriors(h1_lps, w_9b, h1_df, mode="linear_prob")
@@ -543,7 +533,6 @@ def main() -> None:
         ad_9b, sg_r_df, sg_p_df, sg_queries, sg_c1_r, sg_c1_p, sg_p2_r, sg_p2_p, sg_wri_r, sg_wri_p,
     )
 
-    # Quick diagnostic: log-opinion pool for 9A and 9B (no extra SwapGuard needed unless better)
     for lbl, idx_list, ws in [
         ("Diag 9A-logpool (50/50 v16+Arm4)", [1, 2], w_9a),
         ("Diag 9B-logpool (1/3 v15+v16+Arm4)", [0, 1, 2], w_9b),

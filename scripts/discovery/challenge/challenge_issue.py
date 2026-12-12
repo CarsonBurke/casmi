@@ -33,7 +33,7 @@ ROOT = Path("data/tmp/discovery_challenge_grade_20261212")
 ISSUE = ROOT / "issue"
 ROTATION_FIT = "00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc"
 ROTATION_ISSUE = "27bcc3dbd13ce646869c12d533415c137e311db876208ee74f0098f640ded3ee"
-ROTATION_CODE = "0a48d22d0ef97ebed7d4462d1ca44596076e05c1bed525f47062a19984e59d7d"
+ROTATION_CODE = "aec9e4acfb9849f7d8ad29fd0c99f786da9f90a9b4916cf19aed9851fa50d829"
 NAMES = ("risk", "exchange", "acquisition", "tower", "joint")
 open_bank = kernel.open_bank
 
@@ -135,7 +135,6 @@ def score(models, pairs, bank, layout, *, profile):
     require(tuple(models) == NAMES, "changed model registry")
     x = refit_spectra.load().for_fit(pairs)
     require(np.array_equal(x.owners, bank.owners) and len(x.scan) == 106004, "changed measurement order")
-    # Complementary views affect training only. Keep the same input for every encoder.
     q = kernel.queries(models, x, layout.order, adapter=lambda _, plain: plain)
     del x
     end = len(bank.bits)
@@ -150,7 +149,6 @@ def score(models, pairs, bank, layout, *, profile):
     expected = sum(
         np.maximum(0, np.minimum(layout.ends, b) - np.maximum(layout.starts, a)).sum() for a, b in windows
     )
-    # Keep one host synchronization across all five rows, no dense host copy.
     covered = torch.stack([row.isfinite().sum(dtype=torch.int32) for row in prices])
     require(
         (profile or expected == stream.COMPARISONS) and (covered == int(expected)).all().item(),

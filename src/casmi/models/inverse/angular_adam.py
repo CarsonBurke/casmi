@@ -16,7 +16,6 @@ from torch import Tensor, nn
 from casmi import optim
 from casmi.inverse import cleavage_dynamics as dynamics
 
-# Pin these modules along with this one when signing a training contract.
 DEPENDENCIES = (dynamics, optim)
 FACTOR = dynamics.GROUPS
 GEOMETRY = (*FACTOR, ("graph.label",), ("graph.pass_through",), ("directed",), ("arc",), ("segment",))

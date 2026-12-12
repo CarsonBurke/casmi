@@ -32,17 +32,17 @@ PARTITION = 42
 
 
 class Measured(NamedTuple):
-    group: np.ndarray  # physical mark -> component ordinal in this owner or -1
-    ordinal: np.ndarray  # physical mark -> within-component ordinal
-    ptr: np.ndarray  # physical mark -> other members of directly reciprocal pairs
+    group: np.ndarray
+    ordinal: np.ndarray
+    ptr: np.ndarray
     other: np.ndarray
-    observed: np.ndarray  # physical mark -> m/z, pmz, fractional current, direct and loss widths
+    observed: np.ndarray
 
 
 class Components(NamedTuple):
-    axis: np.ndarray  # owner -> global component
-    starts: np.ndarray  # global component -> mark
-    marks: np.ndarray  # mark -> physical address
+    axis: np.ndarray
+    starts: np.ndarray
+    marks: np.ndarray
     row: Measured
     omitted: int
     excluded: int
@@ -154,7 +154,6 @@ def _flush(x, records, count, events, cursor):
     if count < 2:
         return events, cursor
     x.heads.fill(-1)
-    # Every key has one first row and a linked list of possible measured partners.
     for i in range(count):
         key = records[i, 0]
         slot = (key ^ (key >> 10) ^ (key >> 20) ^ (key >> PARTITION)) & (HASH - 1)

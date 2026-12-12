@@ -92,7 +92,6 @@ def crossfit(menu, pairs, margins, truth, family, axis, fits):
         donor = valid & train[idx]
         nonzero = np.abs(z[donor & (z != 0)])
         scale = float(np.median(nonzero)) if len(nonzero) else 1.0
-        # Restrict every label lookup to the purged training owners.
         p = np.flatnonzero(donor)
         use = p[truth[a[p]] | truth[b[p]]]
         y = np.where(sign[use] > 0, truth[a[use]], truth[b[use]])

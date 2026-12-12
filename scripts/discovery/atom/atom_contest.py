@@ -140,7 +140,6 @@ class Fit(base.Fit):
         events = []
         sequence = range(len(rows))
         if limit:
-            # Include the true high-water batches in the profile.
             sequence = sorted(set(range(limit)) | {widths.index(L) for L in set(widths)})
         with torch.cuda.stream(stream):
             for j in sequence:

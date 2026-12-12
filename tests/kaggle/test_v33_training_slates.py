@@ -48,7 +48,6 @@ def _panel(bags, truths):
 
 def _split(tmp_path, monkeypatch, rival):
     path = tmp_path / "owners.parquet"
-    # No folds or files other than the numeric role and owner identities are available.
     pl.DataFrame(
         {
             "mol_id": [5, 6],
@@ -122,12 +121,10 @@ def test_canonical_label_is_independent_of_source_and_raw_keys(served):
     panel, _, _, bags, meta = served
     b, m, row = bags[0], meta[0], panel.row(0, named=True)
     truth = row["truth_key"]
-    # A source-key match with no canonical match is a miss.
     issued = ["R" * 14, "S" * 14, "T" * 14]
     assert truth in m["metric_keys"]
     got, info = train._label(b, dict(m, issued_keys=issued), row, set())
     assert got.target == -1 and not any(info["is_true"])
-    # Two canonical matches keep all slots, with deterministic first representative.
     issued = [truth, "R" * 14, truth]
     got, info = train._label(b, dict(m, issued_keys=issued), row, set())
     assert got.target == 0 and info["is_true"].tolist() == [True, False, False]
@@ -152,7 +149,6 @@ def test_any_masked_alias_via_db_blocks_entire_export(column, served):
     }
     with pytest.raises(ValueError, match="masked C3"):
         train._label(b, m, panel.row(0, named=True), blocked)
-    # Generation of that same key after global removal remains legitimate.
     train._label(b, dict(m, is_c3=np.ones(3, dtype=bool)), panel.row(0, named=True), blocked)
 
 
@@ -375,7 +371,6 @@ def test_shared_cache_preserves_semantics_and_pins_full_training_input(tmp_path,
     from scripts.v33.train_joint_v33 import load_joint_bags
 
     panel, split, fresh, bags, _ = served
-    # Production's existing full layout versus a fresh compute-on-read cache.
     _full_store(mol_cache().root, ["CCC"])
     cache = mol_cache()
     binding = train._binding()
@@ -390,7 +385,6 @@ def test_shared_cache_preserves_semantics_and_pins_full_training_input(tmp_path,
     serve.run_v33_serving(
         **_mixed_masked_inputs(), output_csv=root / "forbidden.csv", chunk_size=2, slate_capture=capture
     )
-    # Another process can append records after assembly without invalidating existing rows.
     cache.rows(pl.Series("smiles", ["CCCCCC"]), workers=1)
     assert binding == train._binding() and not (export / "molstore").exists()
     with pytest.raises(ValueError, match="cache binding"):

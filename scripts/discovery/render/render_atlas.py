@@ -159,7 +159,6 @@ def payload():
         equal(masked, a["c3"], model)
         equal(0.85 * a["v13_C1C2"] + 0.15 * masked, a["exact"], model)
 
-    # Several historical names denote the same set, e.g. Enveda-180 as a pool and as a library.
     labels, rows = {}, {}
     for key, (group, label) in LABELS.items():
         for suffix, tail in (("", ""), ("/v13_C1C2", " · members"), ("/c3", " · masked")):

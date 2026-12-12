@@ -86,7 +86,6 @@ class Slate:
         start = np.flatnonzero(np.r_[True, np.diff(owner) != 0])
         count = np.add.reduceat(truth.astype(int), start)
         require((count <= 1).all(), "multiple answers")
-        # Placeholder at each missing owner's own start cannot reach another slate.
         row = np.where(count, np.maximum.reduceat(np.where(truth, np.arange(n), 0), start), start)
         return cls(owner, key, truth, formula, route, origin, start, row, count.astype(bool))
 
@@ -197,7 +196,6 @@ def shapley(before, after):
     members = (partitions[:, None] & bits) != 0
     size = members.sum(axis=1)
     weights = np.array([1 / (g * comb(g - 1, k)) for k in range(g)])
-    # 32 coalitions × 839 owners. Avoid materializing 120 full permutations.
     counts = before.sum(axis=2, keepdims=True) + (after - before) @ members.T
     value = metric.expected_rr(*counts)
     credit = np.empty(before.shape[1:], dtype=float)
@@ -277,7 +275,6 @@ def head_conflicts(s, d, w):
         for match, formula in (("same", same), ("different", ~same)):
             for side, rel in (("same", equal), ("cross", ~equal)):
                 masks[f"{match}_{side}_{label}"] = changed & known & formula & rel
-        # Direction matters, particularly when the new head has writer-only provenance.
         for a in np.unique(source):
             for b in np.unique(source):
                 masks[f"{label}/{int(a)}_to_{int(b)}"] = changed & (source[old] == a) & (source[new] == b)

@@ -40,8 +40,6 @@ def touches(components, blocked):
 
 
 def relations(owners):
-    # Include all alias links between corpus and pretrain parents even where the
-    # parent's structure only appears in the external suffix of library_open_v2.
     require(sha(LIB) == custody.panel_allowlist.STRUCTURES_SHA, "changed library source")
     n = len(owners)
     pre = pl.read_parquet(custody.PRETRAIN, columns=["mol_id"])["mol_id"]
@@ -69,7 +67,6 @@ def relations(owners):
         processed = links(molecules[rows["scan"]], rows["root"])
     exact = links(molecules, roots[: len(molecules)])
     copy = closure(n, [aliased, processed, exact])
-    # No-scaffold drawings have distinct families unless connected otherwise.
     scaffold = owners["scaffold"]
     structured = scaffold.to_numpy() != ""
     codes = scaffold.cast(pl.Categorical).to_physical().to_numpy()
@@ -86,8 +83,6 @@ def family(owners, masks):
     resolved = (skeleton > 0) & (bits.any(1))
     require(resolved[masks["fit"]].all(), "unresolved FIT member")
     print("Preclosure", len(owners), int(resolved.sum()), usage.process(), flush=True)
-    # Unresolved roots never enter the reader. Retain their proven alias,
-    # recording and scaffold links even when a graph certificate is missing.
     unresolved = touches(initial, ~resolved)
     population, audit = cohort.connected(initial[resolved], skeleton[resolved], bits[resolved])
     combined = np.full(len(owners), -1, np.int64)

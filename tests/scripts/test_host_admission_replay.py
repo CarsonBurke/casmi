@@ -35,14 +35,11 @@ def test_a_requeued_job_runs_each_attempt_and_its_dependent_waits_for_the_last()
     jobs = {1: _job(1, durs=(30, 40)), 2: _job(2, parents=[1])}
     sim = _drive(jobs, _rows(20), ar.Policy(unlimited=True), (40 * G, 20 * G))
     assert sim.first[1] == 0 and sim.k[1] == 2
-    assert sim.start[1] == 30 and sim.end[1] == 70  # the second attempt, requeued when the first ended
-    assert sim.first[2] == 70  # not at 30, when the first attempt ended
+    assert sim.start[1] == 30 and sim.end[1] == 70
+    assert sim.first[2] == 70
 
 
 def test_a_protected_head_waits_for_room_and_only_what_it_leaves_is_backfilled():
-    # 10 GiB: job 1 (6) runs. Job 2 (8) waits for it, protected: once job 1 ends it needs 8 of the 10, so 2 are
-    # spare. Job 3 (3) fits in today's 4 but not in the 2, and no wall forecast ends it before job 1 does: it may
-    # not pass the head. Job 4 (1.5) fits in what the head leaves and starts at once (EASY backfill).
     jobs = {1: _job(1, mem=6, durs=(50,)), 2: _job(2, ready=5, mem=8), 3: _job(3, ready=6, mem=3),
             4: _job(4, ready=7, mem=1.5)}
     sim = _drive(jobs, _rows(20), ar.Policy(), (10 * G, 20 * G))
@@ -78,18 +75,17 @@ def test_memory_charge_is_the_forecast_in_the_ramp_then_the_margined_peak_at_mos
     assert j.mem_charge(10, ar.Policy()) == 8 * G
     assert j.mem_charge(60, ar.Policy()) == 5 * G
     assert _job(2, mem=4, res_peak=4 * G).mem_charge(60, ar.Policy()) == 4 * G
-    assert j.queued_mem(ar.Policy(measured=True)) == 3.75 * G  # measured: the anon peak with a quarter's margin
+    assert j.queued_mem(ar.Policy(measured=True)) == 3.75 * G
 
 
 def test_a_job_cancelled_while_queued_runs_only_until_its_cancel_and_not_at_all_if_resubmitted():
     jobs = {1: _job(1, durs=(100,), gone=40.0), 2: _job(2, durs=(100,), gone=40.0, replaced=True)}
     sim = _drive(jobs, _rows(20), ar.Policy(unlimited=True), (40 * G, 20 * G))
-    assert sim.first[1] == 0 and sim.end[1] == 40  # what the replay starts sooner is still cancelled when it was
+    assert sim.first[1] == 0 and sim.end[1] == 40
     assert 2 not in sim.first
 
 
 def test_a_child_is_ready_when_its_parent_finishes_in_the_replay_not_in_the_record():
-    # The record readied the child at 300, when its parent really finished; here the parent ends at 50.
     jobs = {1: _job(1, durs=(50,)), 2: _job(2, parents=[1], real_ready=300.0)}
     sim = _drive(jobs, _rows(10), ar.Policy(), (40 * G, 20 * G))
     assert sim.first[2] == 50 and sim.ready_at[2] == 50
@@ -104,5 +100,5 @@ def test_samples_without_headroom_take_the_nearest_earlier_one():
 
 def test_mlqds_own_tiny_and_late_peak_verdicts_win_over_the_replays():
     late = _job(1, mem=8, res_peak=2 * G, late_peak=True)
-    assert late.mem_charge(600, ar.Policy()) == 8 * G  # grew late once: charged its forecast throughout
+    assert late.mem_charge(600, ar.Policy()) == 8 * G
     assert _job(2, mem=0.5, tiny_fc=False).tiny is False and _job(3, mem=0.5).tiny is True

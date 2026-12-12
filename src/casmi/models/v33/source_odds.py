@@ -11,7 +11,6 @@ def _by_key(x: torch.Tensor, generated: torch.Tensor) -> torch.Tensor:
 
 
 def _partition(logits: torch.Tensor, masks: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
-    # An empty logsumexp of -inf has undefined derivatives, even behind a later mask.
     rows = logits[:, None].masked_fill(~masks, torch.finfo(logits.dtype).min)
     return rows.logsumexp(-1).masked_fill(~present, 0.0)
 
@@ -33,8 +32,6 @@ class SourceOdds(nn.Module):
 
     def __init__(self, hidden: int) -> None:
         super().__init__()
-        # Two spectral gaps, generated flag, three direct C1 observations,
-        # five proposal observations, four unexplained-peak stats and survival.
         self.support = nn.Sequential(nn.Linear(16, hidden), nn.SiLU(), nn.Linear(hidden, 1))
         nn.init.zeros_(self.support[-1].weight)
         nn.init.zeros_(self.support[-1].bias)
@@ -58,8 +55,6 @@ class SourceOdds(nn.Module):
             best = peak.amax(-1, keepdim=True).masked_fill(~present.any(-1, keepdim=True), 0.0)
             relative = e - _by_key(peak.masked_fill(~present, 0.0), generated)
             gaps = torch.stack((relative, e - best), dim=-1).asinh()
-            # No context normalization or pooling may mix in the catalogue
-            # priors (1:12), reference-library counts or precursor prior.
             proposals = context[..., 18:23].masked_fill(~generated[..., None], 0.0)
             features = torch.cat(
                 (gaps, generated[..., None].float(), context[..., 12:15], proposals, bag.detach()), dim=-1
@@ -76,8 +71,6 @@ def _cell_shift(
     relative: torch.Tensor, local: torch.Tensor, valid: torch.Tensor, cell: torch.Tensor
 ) -> torch.Tensor:
     """Per-key log Z(physical) minus log Z(physical + local), inside one source and formula."""
-    # Use two lanes for a shared stable segmented logsumexp. The centering
-    # constant is immaterial to the derivative and absent groups are inert.
     values = torch.stack((relative, relative + local), -1)
     index = cell[..., None].expand_as(values)
     masked = values.masked_fill(~valid[..., None], -torch.inf)
@@ -133,10 +126,9 @@ class CalibratedSource(nn.Module):
             reference = (posterior[..., None] * matches).sum(1)
             inputs = torch.cat((bag[:, 0].detach(), deficit, reference), dim=-1)
             offset, raw_scale = self.calibration(inputs).unbind(-1)
-            scale = nn.functional.softplus(raw_scale + 0.541324854612918)  # inverse softplus(1)
+            scale = nn.functional.softplus(raw_scale + 0.541324854612918)
             change = offset + (scale - 1.0) * (peak[:, 1] - peak[:, 0])
             change = change.masked_fill(~present.all(-1), 0.0)
-            # Symmetric shifts preserve the physical peak gauge at initialization.
             mass_shift = torch.stack((-0.5 * change, 0.5 * change), dim=1) - normalizer
             local = local + _cell_shift(relative, local, valid, cell)
             return (local + _by_key(mass_shift, generated)).masked_fill(~valid, 0.0)

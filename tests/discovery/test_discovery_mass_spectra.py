@@ -12,7 +12,6 @@ from scripts.discovery import mass_spectra_issue as issue
 
 @pytest.fixture
 def inputs(monkeypatch):
-    # Two scans of #1 and one of #2. One merged peak becomes two, two become one.
     batch = panel_spectra.TrainingBatch(
         scan=np.array([0, 2, 1], np.uint32),
         mol_id=np.array([1, 1, 2], np.uint32),

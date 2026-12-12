@@ -56,7 +56,6 @@ def account(start, truth, generated, formulas, scores, proposed, available):
     ix = np.maximum.reduceat(np.where(truth, np.arange(len(truth)), 0), start)
     above, tied = place(scores, scores[ix[owner]])
     valid = present[owner] & ~truth
-    # For absent truths, all penalties belong to reach, never the winning decoy.
     other = (formulas != formulas[ix[owner]]).astype(int) * 2 + (generated != generated[ix[owner]])
     counts = np.zeros((2, n, len(RIVALS)), int)
     for row, mask in zip(counts, (above, tied), strict=True):
@@ -94,7 +93,6 @@ def load(*, capture=None):
     ids = population["uid"]
     truth = population["truth_key"].to_numpy()
     cells = {k: v[keep] for k, v in masks.items()}
-    # Keep the historical C3-only views out of the exact denominator.
     extra = all_rows.filter(pl.Series(~keep))
     require(extra.height == 167 and len(ids) == 845, "wrong exact or extra cohort")
     a = pl.read_parquet(
@@ -293,7 +291,6 @@ def run():
     tests = [(a, b) for a in ("v32", "direct", "transfer_direct", "global") for b in refs]
     tests += [("direct", "v32"), ("direct", "global"), ("v13_oracle", "v13_raw_window")]
     uncertainty = paired(groups, ci_cells, grades, tests, draws=8192)
-    # The historical v13cond population includes extra views not available to the writer.
     for block in [uncertainty["scores"], *uncertainty["contrasts"].values()]:
         block.pop("v13cond")
     exact_13 = grades["v13_raw_window"]

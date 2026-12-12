@@ -111,7 +111,6 @@ def build():
     ROOT.mkdir(exist_ok=True)
     old = None
     if BANK.exists():
-        # 37109 stopped after the write on a zero-length Polars comparison in telemetry.
         require(
             sha(BANK) == "6b36200159f73d48fdda64f3ccc78fa6134ff967d6128ba3a33467bff65cba40",
             "unsigned projection",

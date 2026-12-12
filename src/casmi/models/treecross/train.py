@@ -77,7 +77,6 @@ class TreeCrossTrainConfig:
     spectra_part_dir: str = str(DEFAULT_SPECTRA_PART)
     s1p_excl_path: str = str(DEFAULT_S1P_EXCL)
 
-    # Batch & sampling (U=24 [18 MO + 6 SO], K=2, C=16 -> N_pair=768, P=96, A=80, S=6!)
     u_groups: int = 24
     u_single_owner: int = 6
     k_mem: int = 2
@@ -110,7 +109,6 @@ class TreeCrossTrainConfig:
     bridge_s_max: int = 3
     cv_groups: int = 0
 
-    # Model knobs
     d_spec: int = 384
     spec_layers: int = 6
     d_mol: int = 256
@@ -148,7 +146,6 @@ class TreeCrossTrainConfig:
     use_v4_copy_veto: bool = True
     dropout: float = 0.10
 
-    # Loss weights (v6: full-corpus MO+SO, mass-balanced, un-muted heavy scale, closest-pmz bi_perm, YieldHead+quartet)
     ce_cent_frac: float = 0.50
     ce_adj_formula_size_prior: bool = False
     qce_weight: float = 0.50
@@ -175,7 +172,6 @@ class TreeCrossTrainConfig:
     cv_kl_temp: float = 1.5
     max_log_tau: float = math.log(25.0)
 
-    # Optimization & budget
     steps: int = 28000
     warmup_steps: int = 1000
     lr: float = 5e-4
@@ -459,7 +455,6 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             flush=True,
         )
         static_mols = cfg.u_groups * cfg.cands
-        # Generous static caps for heavy-NP mass-balanced batches so torch.compile NEVER recompiles!
         static_rows = max(160, ((static_mols * 52) // 136 + 31) // 32 * 32)
         static_fp = max(131072, static_mols * 680)
         assembler = GpuFragmentAssembler(
@@ -644,7 +639,6 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 o.step()
             ema.update()
 
-            # Enqueue clean owners into FIFO ring buffer AFTER opt.step() once past early rapid drift
             if bi_queue is not None and step >= cfg.bi_queue_start_step:
                 t_slot = batch["truth_slot"].long()
                 pos_mol = batch["cand_mol"].long().gather(1, t_slot[:, None]).squeeze(1).clamp(0, n_mols_real - 1)

@@ -144,7 +144,6 @@ def source_metrics(d, contrasts):
         for key, p in (("fit", miss.mean()), ("stress", 0.15)):
             weight = np.where(miss, p / miss.sum(), (1 - p) / indexed.sum())
             offset = np.log(p) - np.log1p(-p)
-            # Stable log posterior of a reachable novelty at these source odds.
             lp = -np.logaddexp(0, -mixed - offset) - np.logaddexp(0, -covered)
             base = np.log(d["rate"][:, j] * p)
 

@@ -30,13 +30,10 @@ def _optimizer_pair(device: str):
     runs = []
     for model in models:
         params = list(model.parameters())
-        # Include distinct NorMuon rates, decay groups and a conditional AdamW parameter.
         hidden = [model[0].weight, model[1].weight] if device == "cuda" else []
         opts = make_optimizers(model, hidden or [model[0].weight], cfg,
                                lr_scale={id(model[1].weight): 0.5})
         if device == "cpu":
-            # The test also exercises Eager behavior with capturable AdamW in
-            # the CPU-only runner, where that flag's CUDA assertion is unused.
             from casmi.optim import _normuon_update
             opts[0]._normuon_step = _normuon_update
             for g in opts[1].param_groups:

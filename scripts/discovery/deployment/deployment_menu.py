@@ -66,8 +66,6 @@ def select(bank, layout, values, skeleton, *, depth=source.DEPTH, resolve=rank.w
     scores = np.zeros((n, depth), np.float32)
     blocked = {}
     pending = np.arange(len(layout.roster))
-    # The supplied composition selects the candidate axis only. Neither a truth key
-    # nor a query characteristic decides which negative structures are present.
     while len(pending):
         for j in pending:
             owner = int(layout.roster[j])

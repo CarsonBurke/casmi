@@ -16,10 +16,10 @@ from casmi.generate.delta import DIRECT, ZERO, H, counts, graph_counts, subtract
 from casmi.generate.edit_beam import Neighbour, neighbours
 from casmi.generate.switch import FP_WORDS, Graph, fingerprint, to_smiles
 
-_MAX_FOUNDERS = 20  # K8 from each DB lane and K4 spectral donors
+_MAX_FOUNDERS = 20
 _GUIDES = 8
 _CHILDREN = 6
-_CLOSED = 56  # original 48 terminal edits plus its bounded drawing refill
+_CLOSED = 56
 _BRIDGES = 14
 _OPEN = 4
 _MAX_SCANS = 9
@@ -61,9 +61,9 @@ class Nominee:
 @dataclass(frozen=True, slots=True)
 class BeamResult:
     triggered: bool
-    keep: int  # number of incumbent rows to retain before appending nominees
+    keep: int
     nominees: tuple[Nominee, ...] = ()
-    raw: tuple[Nominee, ...] = ()  # exact-key prefix before incumbent deduplication
+    raw: tuple[Nominee, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +80,7 @@ class BeamRequest:
     observations: Sequence[tuple[str, np.ndarray]]
     founders: Sequence[Parent]
     incumbent_keys: Sequence[str]
-    site_evidence: Mapping[str, np.ndarray] | None = None  # one value per atom in the packed founder graph
+    site_evidence: Mapping[str, np.ndarray] | None = None
 
 
 @dataclass(slots=True)
@@ -120,7 +120,6 @@ def _draw(items: Iterable[Neighbour], seen: set[str], limit: int) -> list[_Drawi
 
 
 def _rank(closed: Sequence[_Drawing], bridges: Sequence[_Drawing]) -> list[_Drawing]:
-    # Match the first-round issue order and leave the other lane's slots available.
     ranked = [(i + i // 3, item) for i, item in enumerate(closed)]
     ranked.extend((4 * i + 3, item) for i, item in enumerate(bridges))
     return [item for _, item in sorted(ranked, key=lambda row: (row[0], row[1].smiles))]
@@ -229,8 +228,6 @@ def _complete(draft: _Draft, *, label: bool = False) -> list[_Drawing]:
     assert draft.continuation is not None
     opened, closed, refs, target, seen = draft.continuation
     no_sites = np.empty(0)
-    # Reaching the target formula still leaves neutral edits. Reuse the existing
-    # hop budget, preserving search and issue priority for off-formula legs.
     open_legs = list(islice(_round_robin(opened), _OPEN))
     intermediates = chain(open_legs, islice(_round_robin(closed), _OPEN - len(open_legs)))
     legs = [tuple(neighbours(item.graph, target, 1, refs, no_sites, _CHILDREN))
@@ -253,7 +250,6 @@ def nominate_batch(requests: Sequence[BeamRequest], *, policy: BeamPolicy) -> li
     extend = [(i, d) for i, d in enumerate(drafts)
               if d.continuation is not None and (policy.open_reserve or len(prefixes[i]) < policy.limit)]
     if policy.open_reserve:
-        # Keep the first-stage order and displace its tail only for usable new keys.
         continuations = _key([(_complete(d, label=True), d.keys | d.incumbent,
                                max(policy.open_reserve, policy.limit - len(prefixes[i])))
                               for i, d in extend])

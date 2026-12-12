@@ -76,8 +76,6 @@ class Observations:
                 self.edit[row, :, :20].astype(float),
                 self.q[row][:, CONTEXT].astype(float),
             )
-            # q[:,4] is log of the normalized square-root weight divided by four.
-            # Its unknown query-specific denominator vanishes after centering.
             height = self.q[row, 4].astype(float) * 8
             yield lo, ids, owner, row, mid, gap, height
 
@@ -124,7 +122,6 @@ def fit(data, fit_pairs, valid, ratio):
         raise ValueError("Nonfinite or unmasked intensity target")
     midpoint = Moments(WIDTH + len(CONTEXT))
     contrast = Moments(WIDTH)
-    # Both acquisitions of a pair receive the same sham reversal.
     flip = np.random.default_rng(936).choice([-1, 1], len(fit_pairs))
     counts = dict(ions=0, scans=0)
     for _, ids, owner, row, mid, gap, height in data.batches(np.flatnonzero(np.repeat(fit_pairs, 2)), valid):

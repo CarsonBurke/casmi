@@ -44,10 +44,9 @@ def sample_windows(mono: np.ndarray, formula: np.ndarray, mass: np.ndarray, own:
         n = hi[i] - lo[i]
         if n == 0:
             continue
-        # Oversample, then drop same-formula rows: most windows are dominated by other formulas.
         pick = lo[i] + rng.choice(n, min(n, 4 * k), replace=False)
         pick = pick[formula[pick] != own[i]][:k]
-        if len(pick) < k and n > 4 * k:  # a window crowded by the query's own formula: scan it all
+        if len(pick) < k and n > 4 * k:
             every = np.arange(lo[i], hi[i])
             every = every[formula[every] != own[i]]
             pick = rng.choice(every, min(k, len(every)), replace=False)
@@ -66,7 +65,6 @@ def main() -> None:
     db = pl.scan_parquet(db_path).select("mono", "formula").with_row_index("row").collect()
     db = db.with_columns(pl.col("formula").cast(pl.Categorical)).sort("mono")
     corpus = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "formula", "mass"])
-    # Corpus formulas as the database's codes (a formula absent from the database differs from all of them).
     codes = dict(zip(db["formula"].cat.get_categories().to_list(), range(db["formula"].cat.get_categories().len()),
                      strict=True))
     own = np.array([codes.get(f, -1) for f in corpus["formula"].to_list()])

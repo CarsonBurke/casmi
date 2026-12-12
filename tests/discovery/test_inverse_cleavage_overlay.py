@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-import torch.utils._triton  # Shared CUDA availability cache.
+import torch.utils._triton
 
 from casmi.inverse import cleavage_overlay as s
 from scripts.discovery import cleavage_overlay_issue as issue

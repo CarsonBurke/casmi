@@ -44,7 +44,7 @@ DEFAULT_GUARD_KEYS = ROOT / "data/tmp/c3_search_20261124/inputs/guard_keys.parqu
 DEFAULT_OUT = ROOT / "data/tmp/writer_analog_20261124/synth_analog_v4_clean"
 
 K_NB = 8
-BIN_DA = 0.05  # 50 mDa bins for fast Stage-1 spectral cosine over v4-mle ions & clean_lib
+BIN_DA = 0.05
 TOP_Q_PEAKS = 24
 MAX_GROUP = 128
 V4_FORMAT = "writer-synth-analog-v5-v4-v1"
@@ -99,7 +99,6 @@ def _exact_modcos_pair(mz_q, w_q, mz_l, w_l, dm, tol_ppm=15.0, tol_abs=0.003):
     denom = np.sqrt(norm_q * norm_l)
     if denom <= 0.0:
         return 0.0, 0.0
-    # Direct fragment dot
     i = 0
     j = 0
     dot_d = 0.0
@@ -115,7 +114,6 @@ def _exact_modcos_pair(mz_q, w_q, mz_l, w_l, dm, tol_ppm=15.0, tol_abs=0.003):
             dot_d += w_q[i] * w_l[j]
             i += 1
             j += 1
-    # Shifted (neutral-loss) dot: mz_q - dm == mz_l
     i = 0
     j = 0
     dot_s = 0.0
@@ -171,7 +169,6 @@ def _different_isomer(a, b, keys, normalized, skeletons, strict):
         return False
     if normalized[a] and normalized[b]:
         return normalized[a] != normalized[b]
-    # Distinct heavy skeletons certify separation even without the metric key.
     return (not strict) or (skeletons[a] and skeletons[b] and skeletons[a] != skeletons[b])
 
 
@@ -182,7 +179,6 @@ def _build_iso_group(members, keys, normalized, skeletons, strict, slot_cc, mz_m
     if m < 2:
         return
     C = slot_cc.shape[1]
-    # Extract sorted top-32 ions per (member, cond)
     mzs = []
     ws = []
     for idx in range(m):
@@ -207,7 +203,6 @@ def _build_iso_group(members, keys, normalized, skeletons, strict, slot_cc, mz_m
             pj = members[j]
             if not _different_isomer(pi, pj, keys, normalized, skeletons, strict):
                 continue
-            # Strictly compare only same-carrier condition pairs (never mix [M+H]+ with [M-H]- or [M+Na]+!)
             s = -1.0
             for ci in range(C):
                 cci = slot_cc[i, ci]
@@ -307,7 +302,6 @@ def _query_inv_index(
                     c_sc[ins] = sc
                     c_mols[ins] = m
 
-            # Stage-2 exact (sim_frag, sim_loss) strictly inside carrier `cc`
             for c_idx in range(top_cands):
                 m = c_mols[c_idx]
                 if m < 0:
@@ -319,7 +313,6 @@ def _query_inv_index(
                 dm = q_mass - m_masses[m]
                 sf, sl = _exact_modcos_pair(mz_q, w_q, cc_mz[lo:hi], cc_w[lo:hi], dm)
                 comb = 0.5 * sf + 0.5 * sl - 0.0005 * min(abs(dm), 200.0)
-                # Deduplicate if `m` was already inserted from an earlier condition (keep higher comb)
                 dup = -1
                 for r in range(K_NB):
                     if best_nb[r] == m:
@@ -328,7 +321,6 @@ def _query_inv_index(
                 if dup >= 0:
                     if comb <= best_comb[dup]:
                         continue
-                    # Remove old entry at dup so we can re-insert in sorted order
                     for r in range(dup, K_NB - 1):
                         best_comb[r] = best_comb[r + 1]
                         best_nb[r] = best_nb[r + 1]
@@ -525,7 +517,6 @@ def build(args, *, v4_roles: dict | None = None) -> None:
         iso_nb = np.full((n_synth, K_NB), -1, dtype=np.int32)
         iso_sim = np.zeros((n_synth, K_NB), dtype=np.float32)
 
-        # 1. Build same-formula isomer index across ALL present synth_v4_clean rows
         t1 = time.monotonic()
         active_pos = np.flatnonzero(present)
         if args.selftest:
@@ -551,7 +542,6 @@ def build(args, *, v4_roles: dict | None = None) -> None:
         iso_has = (iso_nb[:, 0] >= 0)
         print(f"[iso] {int(iso_has.sum()):,}/{len(active_pos):,} rows matched same-carrier isomers across {n_groups:,} formula groups ({time.monotonic()-t1:.1f}s), mean top1_cos={iso_sim[iso_has, 0].mean():.3f}", flush=True)
 
-        # Audit iso_nb strictly: 0 self-key, 0 prior_held, 0 guard_keys
         valid_iso = iso_nb >= 0
         if valid_iso.any():
             src_i = np.broadcast_to(np.arange(n_synth)[:, None], iso_nb.shape)[valid_iso]
@@ -565,7 +555,6 @@ def build(args, *, v4_roles: dict | None = None) -> None:
                                      (skeletons[src_i] == 0) | (skeletons[dst_i] == 0))
                 assert not (alias | ambiguous).any(), "LEAK: synthetic self-alias in iso_nb!"
 
-        # 2. Build 4-carrier clean_lib ModiFinder spectral analog index for all unheld synth NPs + non-NP sample
         t2 = time.monotonic()
         n_bins_per_cc, inv_off, inv_mol, inv_w = _build_inverted_lib_index(args.analog)
         print(f"[lib] built 4-carrier inverted clean_lib index ({len(inv_mol):,} entries) in {time.monotonic()-t2:.1f}s", flush=True)
@@ -615,8 +604,6 @@ def build(args, *, v4_roles: dict | None = None) -> None:
                 lib_sim[p_ch] = sim_ch
         else:
             if strict_self:
-                # The Numba reranker releases the GIL. Keep one immutable map and
-                # one imported runtime shared by every chunk.
                 _init_lib_worker(init_args)
                 pool = ThreadPoolExecutor(args.workers)
             else:
@@ -632,7 +619,6 @@ def build(args, *, v4_roles: dict | None = None) -> None:
         lib_has = lib_nb[:, 0] >= 0
         print(f"[lib] {int(lib_has.sum()):,}/{len(target_lib_pos):,} rows matched clean_lib analogs ({time.monotonic()-t3:.1f}s), mean top1=(frag={lib_sim[lib_has, 0, 0].mean():.3f}, loss={lib_sim[lib_has, 0, 1].mean():.3f})", flush=True)
 
-        # Strict zero-leak audit on lib_nb
         valid_lib = lib_nb >= 0
         if valid_lib.any():
             src_i = np.broadcast_to(np.arange(n_synth)[:, None], lib_nb.shape)[valid_lib]

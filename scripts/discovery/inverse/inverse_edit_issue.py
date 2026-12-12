@@ -68,7 +68,6 @@ def spectrum(models, route, base, begin, end, files):
             len(ptr) == 1 + base[b] - base[a] and ptr[-1] == len(words) and np.all(np.diff(ptr) > 0),
             "broken CSR",
         )
-        # Pad at the dedicated sink address used by the original dense gather.
         words = torch.as_tensor(words.view(np.int32), device="cuda")
         stops = torch.as_tensor(ptr, device="cuda")
         column = torch.arange(info["max_tokens"], device="cuda")
@@ -200,7 +199,6 @@ def issue(prefix):
     else:
         compact = np.unique(x["draw"][prior])
         packed = torch.as_tensor(bits[compact], device="cuda")
-        # Route tables stay on original logical IDs, remap gathers in profile only.
         mapping = np.full(len(bits), -1, np.int32)
         mapping[compact] = np.arange(len(compact))
     ready = perf_counter()

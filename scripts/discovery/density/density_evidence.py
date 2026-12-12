@@ -27,7 +27,7 @@ from casmi.spectra import SpectrumStore
 
 if __package__:
     from ..issue import issue_blind as blind
-else:  # run as a file: issue_blind is in another group, beside this one's (`casmi.lab.layout`)
+else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "issue"))
     import issue_blind as blind
 
@@ -67,7 +67,6 @@ def _manifest(*, only_model=False):
 
 
 def _model(manifest):
-    # Load only after checking the independent immutable checkpoint pin.
     state = torch.load(ROOT / "fit/best.pt", map_location="cpu", mmap=True, weights_only=True)
     vocab = Vocab(tuple(json.loads((ROOT / "context/vocab.json").read_bytes())["tokens"]))
     cfg = config_of(state["config"])
@@ -264,8 +263,6 @@ def load() -> Evidence:
 
 
 def _probes():
-    # Synthetic formula counts only. Check repeated owners with a changed
-    # formula, repeated formulas across different owners, and partial batches.
     owners = np.r_[np.arange(845), 0, 0, 844]
     f = np.zeros((len(owners), 16), np.int16)
     f[:, 0] = 14 + np.arange(len(f)) % 10

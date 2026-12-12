@@ -5,8 +5,6 @@ from casmi.inverse import analog_memory_wide as wide
 
 
 def fixture():
-    # Child A reached from donors 0,1,2. Child B from 0,1. Child C only 2.
-    # Distinct operation classes: terminal addition, removal, insertion.
     rules = np.array([0, 1, 4])
     req = np.array([2, 1, 0, 1, 0, 2])
     return dict(

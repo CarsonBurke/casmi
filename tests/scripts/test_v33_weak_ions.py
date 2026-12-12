@@ -40,7 +40,6 @@ def _out(probs, mz, spec, z):
 
 
 def test_lane_floor_hides_a_bin_above_the_bin_floor():
-    # Eleven weak channels in two rows sum to p=.022, above the usual .02.
     probs = np.full((2, 6), 0.002)
     probs[1, 5] = 0.039
     masses = np.full((2, 6), 41.001)
@@ -99,7 +98,7 @@ def test_matches_exhaustive_disagreement_across_tiles_formula_groups_and_permuta
     rng.shuffle(spec)
     mass_bins = rng.integers(10, 480, (n * nrows, lanes))
     vals = rng.exponential(0.0003, mass_bins.shape)
-    vals[:, :6] = 0.00001  # exact ties
+    vals[:, :6] = 0.00001
     inp = _out(vals, mass_bins * 0.01, spec, np.linspace(-6, 6, n))
     valid = rng.random(size=mass_bins.shape) > 0.21
     inp["row_item_valid"] = torch.from_numpy(valid)
@@ -185,7 +184,6 @@ def test_two_scan_union_keeps_weak_ions_suppresses_raw_matches_and_combines_chun
         ce=np.array([[20.0], [35.0]]),
         domain_id=np.zeros(2),
     )
-    # 55 is present in scan zero. m/z 71 is out of range only in scan zero.
     p = np.array([[0.001, 0.001, 0.001], [0.0004, 0.0002, 0.001], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
     masses = np.array([[55.0, 60.0, 71.0], [55.0, 42.0, 71.0], [55.0, 60.0, 71.0], [55.0, 42.0, 71.0]])
     cand_to_scan = np.arange(4).reshape(2, 2)
@@ -282,7 +280,7 @@ def test_learned_sparse_range_matches_dense_occupancy_no_weight_or_rng_updates(t
     n, width = 13, 59
     ids = np.sort(rng.choice(np.arange(2_000, 40_000), size=width, replace=False)).astype(np.int32)
     grid = rng.uniform(0.0, 0.02, size=(n, width)).astype(np.float32)
-    grid[1:5, :5] = grid[0, :5]  # completely shared peaks must not introduce a spurious zero
+    grid[1:5, :5] = grid[0, :5]
     grid[:, 10:][rng.random(size=(n, width - 10)) < 0.64] = 0.0
     grid[0, 10:] = 0.003
     grid[:, :4] = 0.11
@@ -327,7 +325,6 @@ class _NonMonotoneHead(torch.nn.Module):
     def forward_with_logits(self, features, instrument, p, mask):
         self.calls.append((torch.is_grad_enabled(), p.shape, features.clone(), instrument.clone()))
         ll = -self.weight * torch.exp(-(((p - 0.001) / 0.0002) ** 2))
-        # A consistently detected ion across every rival is uninformative.
         ll = ll.where(features[:, None, :, 14] == 0, torch.zeros_like(ll))
         return None, None, None, ll
 
@@ -348,8 +345,6 @@ def test_learned_selector_rescues_nonmonotone_weak_witness_and_uses_only_eligibl
     base = joint.JointForwardPairformerConfig(absent_min_p_pred=0.0, max_absent_peaks=1)
     learned = replace(base, absent_rank_mode="occupancy_range")
     ctx = weak.AbsenceContext(100.0, 0.3, 1.0, 2, 0.4, 0.3, 7.0)
-    # 7 is common, 22 and 52 present, 35 suppressed, 44 only on an invalid candidate,
-    # 102 beyond the acquisition. The predictive p=.001 at 31 survives an interior contrast.
     raw = np.array([22.0, 52.0])
     suppressed = np.array([35.0])
     head = _NonMonotoneHead()

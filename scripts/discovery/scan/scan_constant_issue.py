@@ -74,7 +74,6 @@ class Anchors:
         require(len(self.scales) == 2, "wrong foreground baselines")
 
     def scale(self, name, erased, peaks):
-        # Empty rows have no physical contribution. They remain in slot zero.
         length = peaks[:, 0, 9]
         band = sum((length > n).int() for n in (0, *constants.LIMITS))
         ratios = self.scales[name]

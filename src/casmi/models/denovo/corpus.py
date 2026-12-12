@@ -80,8 +80,6 @@ def holdouts(
 
 
 def heavy_formula(formula: str) -> str:
-    # These tables use RDKit's Hill ordering. InChIKey14 also ignores protonation;
-    # screening on the full formula would miss equivalent charged/neutral answers.
     return re.sub(r"H(?![a-z])\d*", "", re.sub(r"[+-]\d*$", "", formula))
 
 
@@ -109,7 +107,6 @@ def exclude_unsupported(rows: pl.DataFrame, fps: np.ndarray | None = None) -> pl
     """Exclude global-only inverse embeddings and unusable targets without disturbing alignment."""
     from casmi.molgraph import MAX_ATOMS
 
-    # Formula counts are constant for each formula, and far cheaper than reparsing 8M graphs.
     formulas = rows["formula"].unique().to_list()
     usable = {}
     for formula in formulas:
@@ -122,7 +119,6 @@ def exclude_unsupported(rows: pl.DataFrame, fps: np.ndarray | None = None) -> pl
     if fps is not None:
         if fps.shape[0] != rows.height:
             raise ValueError("fingerprint rows do not align with the corpus")
-        # Avoid expanding the mmap into a second full-size array.
         for start in range(0, rows.height, 65536):
             end = min(start + 65536, rows.height)
             supported[start:end] &= np.any(fps[start:end] != 0, axis=1)
@@ -288,7 +284,6 @@ def main() -> None:
         np.concatenate([np.flatnonzero(db["np"].to_numpy()), rng.choice(pub, args.pubchem, replace=False)])
     )
     db = db[keep]
-    # SMILES and formulas of the kept rows only (the full table's strings take tens of GB).
     strings = (
         pl.scan_parquet(MINED / "db.parquet")
         .select("smiles", "formula")
@@ -340,7 +335,6 @@ def main() -> None:
     print(f"dropped: {int((~valid).sum())}; vocabulary {len(vocab.tokens)}", flush=True)
     out.write_parquet(args.out / "corpus.parquet")
     np.save(args.out / "fps.npy", fps)
-    # The rows' SMILES for `python -m casmi.data.mined embed --work <out>/embed`: g(M), row-aligned (`emb.f16.npy`).
     (args.out / "embed").mkdir(exist_ok=True)
     out.select("smiles").with_columns(pl.col("smiles").fill_null("C")).write_parquet(
         args.out / "embed/db.parquet"

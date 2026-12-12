@@ -104,7 +104,6 @@ def decompose(atoms, ends, feat):
         key = _write(rooted, ends, feat, part, -1)
         closed = _write(capped, ends, feat, part, -1)
         cells.append((key, closed))
-    # Maximal ring-edge components exclude exocyclic multiple bonds.
     cyclic = ends[ring]
     orders = np.ones((len(cyclic), 1), np.int8)
     abstract = np.zeros(n, np.int64)

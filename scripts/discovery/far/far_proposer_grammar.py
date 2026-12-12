@@ -26,7 +26,6 @@ OWNER_SHA = "662dcfa751061f3bbe64f4f47ed46f999bcb988f32759f81ac22a3f883ccf215"
 SCAN_SHA = "71227d6769e465fd458be36e83fd7bfa596ec770642c310da97d728b0e9618fd"
 SITE = 1 << 16
 PAIR = ("parts.parquet", "index.json")
-# One bit per ELEMENTS entry. Omit explicit hydrogen atoms, Na and K.
 UNSUPPORTED = {ELEMENTS.index(sym) for sym in ("H", "Na", "K")}
 
 

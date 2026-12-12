@@ -39,7 +39,6 @@ def check(root, pin, work):
     ctx, response = program.observed_search_deploy.prepare(bank.search, grid)
     coefficients = program.observed_search_deploy.weights(root / "products.npy")
     print("product", perf_counter() - t0, ctx.shape, response.shape, coefficients.shape, flush=True)
-    # Profile only occupied physical intervals with a compact caller-owned term buffer.
     coeff = program.weight(root, pins, "transfer")["joint"]["coeff"].numpy()
     tile = stream.TILE
     subset = np.unique(bank.sid[np.linspace(0, len(bank.sid) - 1, 64, dtype=int)] // tile).tolist()

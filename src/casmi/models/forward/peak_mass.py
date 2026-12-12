@@ -12,10 +12,10 @@ from casmi.kernels.item_presence import item_presence
 
 
 class PeakMass(NamedTuple):
-    observed: torch.Tensor  # Per retained bin, raw relative observed intensity, duplicate slots zeroed.
-    predicted: torch.Tensor  # Per retained bin, predicted mass from eligible ions, duplicate slots zeroed.
-    missing: torch.Tensor  # Per instance, detected model mass outside the retained matching support.
-    divergence: torch.Tensor  # Per instance, JSD against linear intensity, including the missing-mass bin.
+    observed: torch.Tensor
+    predicted: torch.Tensor
+    missing: torch.Tensor
+    divergence: torch.Tensor
 
 
 def allocation(item: torch.Tensor, dmz: torch.Tensor, live: torch.Tensor) -> torch.Tensor:
@@ -23,8 +23,6 @@ def allocation(item: torch.Tensor, dmz: torch.Tensor, live: torch.Tensor) -> tor
     if item.numel() == 0:
         return dmz
     with torch.no_grad():
-        # Native item IDs distinguish isotope, column, formula row and acquisition. Padded item IDs can alias
-        # real IDs. Sort them last so every real group receives only its own geometry.
         ids, order = torch.where(live, item.long(), torch.iinfo(torch.int64).max).sort(stable=True)
         is_first = (ids != ids.roll(1)) | (torch.arange(len(ids), device=ids.device) == 0)
         group = is_first.cumsum(0) - 1
@@ -54,7 +52,6 @@ def retained_peak_mass(item: torch.Tensor, peak: torch.Tensor, log_share: torch.
     live &= present[safe_peak]
     split = allocation(item, dmz, live)
     mass = torch.where(live, log_share.float(), 0.0).exp() * split
-    # Presorted by observed peak on the native tape. Original padding entries already occur last.
     by_peak = segment_pool(mass[:, None], peak, peaks, presorted=True)[:, 0]
     weights = torch.where(present, peak_w.detach().float(), 0.0).square()
     ids = torch.arange(peaks, device=peak.device)

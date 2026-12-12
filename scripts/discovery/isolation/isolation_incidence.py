@@ -71,7 +71,6 @@ def inventory():
         .drop("n")
     )
     permitted = permitted.join(scaffold, on="key", validate="1:1")
-    # No held-year event becomes part of an issuer's forecast.
     dates = frame.filter(C("lotus") & C("year").is_between(1990, 2017))
     return dates, permitted, mask, digest(path)
 
@@ -80,7 +79,6 @@ def risk(events, permitted, cut):
     history = events.filter(C("year") <= cut)
     table = earlier.issue.posterior(history, cut) if cut == 2003 else earlier.release(cut)[0]
     shelf = table.drop_nulls("formula").join(permitted, on="key", validate="1:1").sort("key")
-    # Keep the earliest alphabetical physical key per canonical identity.
     shelf = shelf.unique("metric", keep="first", maintain_order=True).with_columns(
         fold=(C("formula").hash(seed=1987) % FOLDS).cast(pl.Int8)
     )

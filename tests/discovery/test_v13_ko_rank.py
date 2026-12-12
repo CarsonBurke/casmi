@@ -40,7 +40,6 @@ def test_ko_rejects_combined_family_and_drops_all_f5_aliases():
 def test_scalar_requires_one_joint_interval_including_possible_ties():
     b = np.array([0.0, 2.0, -1.0])
     r = np.array([0.0, -1.0, 1.0])
-    # Rival one needs w >= 2 but rival two needs w <= 1.
     assert not possible_scalar(b, r)
     b[2] = -2.0
     assert possible_scalar(b, r)

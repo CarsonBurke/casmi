@@ -90,8 +90,6 @@ def scheduling(m, owner, pos, cost, profile, depth, *, pilot):
     ):
         use = np.flatnonzero((pos >= lower) & (pos < upper) & (pos < depth[owner]))
         nrow = int(np.sum((depth == 0) & (lower == 0)))
-        # Split in owner position order. Each raw row is split again by its
-        # carrier, preserving one empty row where the original API has one.
         block = (pos[use] - lower) // width
         row = owner[use]
         channel = profile[use]

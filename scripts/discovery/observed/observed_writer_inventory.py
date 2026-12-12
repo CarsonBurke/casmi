@@ -19,7 +19,6 @@ FORMAT = "casmi.generated.contact.v1"
 
 @njit(cache=True, nogil=True)
 def _hits(inventory, keys, offset, order):
-    # Keep every short-key collision. A single row can nominate several hypotheses.
     cap = max(256, len(keys) // 16)
     sid = np.empty(cap, np.int32)
     index = np.empty(cap, np.int32)

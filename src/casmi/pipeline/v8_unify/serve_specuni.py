@@ -58,17 +58,12 @@ def _split_heavy_bags_by_frags(
 
     normal_df = mat_cands.filter(~pl.col(id_col).is_in(sorted(heavy_ids)))
     heavy_df = work.filter(pl.col(id_col).is_in(sorted(heavy_ids)))
-    # Group chunks by per-bag chunk index (c_idx = 0, 1, ...) so each returned DataFrame has
-    # unique id_col values across bags. This cuts score_specuni_panel calls from O(n_heavy_bags * C)
-    # (~200+ store-reopens) down to O(max_C) (~8-10 calls) while keeping every bag strictly
-    # <= max_frags_per_unit when scored at batch_queries=1!
     by_slot: list[list[pl.DataFrame]] = []
     for _bid, g in heavy_df.group_by(id_col, maintain_order=True):
         n = g.height
         frags = g["__nfrags"].to_numpy()
         anc_n = min(anchor_k, max(0, n - 1))
         anc_frags = int(frags[:anc_n].sum())
-        # Cap anchor if even anchor_k candidates exceed 40% of budget
         while anc_n > 1 and anc_frags > int(0.4 * max_frags_per_unit):
             anc_n -= 1
             anc_frags = int(frags[:anc_n].sum())
@@ -393,7 +388,6 @@ def score_specuni_live(
             pa_arr = np.full(n_rows, np.nan, dtype=np.float64)
         else:
             agg_df = pl.concat(agg_parts, how="vertical_relaxed") if len(agg_parts) > 1 else agg_parts[0]
-            # Fail fast if any SCORED row produced NaN or +/-inf (independent of unscored rows / stereoisomers)
             for cname, col_name in (("score", "__score"), ("norag", "__norag"), ("fwd", "__fwd"), ("p_absent", "__pabs")):
                 vals = agg_df[col_name].to_numpy().astype(np.float64, copy=False)
                 if np.isinf(vals).any():
@@ -417,7 +411,6 @@ def score_specuni_live(
     if len(paths) == 1:
         out_score, out_norag, out_fwd, out_pabs = per_score[0], per_norag[0], per_fwd[0], per_pabs[0]
     else:
-        # Scale-free per-query z-averaging for logits/scores, probability averaging for p_absent
         out_score = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_score, strict=True))
         out_norag = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_norag, strict=True))
         out_fwd = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_fwd, strict=True))

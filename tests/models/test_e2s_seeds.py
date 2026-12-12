@@ -11,7 +11,6 @@ from casmi.data.domains import DOMAINS
 from casmi.e2s import seeds
 from casmi.spectra import LIBS, SpectrumStore, build_spectrum_store
 
-# Library structures: 0 and 2 are analogs of the queries (phenylpropanoid esters), 1 is unrelated.
 SMILES = {0: "COC(=O)/C=C/c1ccc(O)cc1", 1: "CCCCCCCCCCCCCCCC(=O)O", 2: "CCOC(=O)/C=C/c1ccc(O)cc1"}
 FRAGMENTS = [91.054, 119.049, 147.044]
 
@@ -39,9 +38,9 @@ def built(tmp_path_factory):
     structures = pl.DataFrame({"mol_id": list(SMILES), "smiles": list(SMILES.values())})
     seeds.build(library, structures, root / "index", workers=2)
     test = spectrum_store(root / "test", [
-        (-1, 207.101, FRAGMENTS, [20.0, 70.0, 100.0]),  # the second library spectrum's intensities: structure 2 first
+        (-1, 207.101, FRAGMENTS, [20.0, 70.0, 100.0]),
         (-1, 301.200, [57.07, 71.086, 239.237], [100.0, 80.0, 20.0]),
-        (-1, 150.000, [40.0, 41.5], [100.0, 50.0])])  # no ion of the library's: no analog
+        (-1, 150.000, [40.0, 41.5], [100.0, 50.0])])
     return root, test
 
 

@@ -124,8 +124,6 @@ def table(path, columns, limit):
 
 
 def synonyms(conn, source):
-    # Do not retain or model any text. Only word shape, validated registry
-    # numbers and explicit standardized name markers leave the SQL scope.
     return conn.sql(f"""
         WITH raw AS (
           SELECT idx, syn,

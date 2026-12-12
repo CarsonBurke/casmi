@@ -252,7 +252,6 @@ def load_kmine2_splits(
     g_all = Groups.load(base_held, groups_dir, excl)
     key_all, vocab = odata.list_keys(groups_dir, g_all)
 
-    # Identify eligible k >= 2 groups that appear in the chosen lists parquet
     lp = lists_path if lists_path is not None else (groups_dir / "lists_r0.parquet")
     r0 = pl.read_parquet(lp)
     r0_grps = set(r0["group"].unique().to_list())
@@ -266,8 +265,6 @@ def load_kmine2_splits(
     val_grps = np.sort(perm[:n_val_groups])
     is_val_member = np.isin(g_all.group, val_grps)
 
-    # Disjoint formula groups cannot share same-formula rivals, so cloning `g_all` with updated `held` mask
-    # is exact and avoids re-reading parquets 3x (~3x faster startup!).
     g_train = replace(g_all, held=g_all.held | is_val_member)
     g_val = replace(g_all, held=g_all.held | ~is_val_member)
     val_list = val_grps.tolist()
@@ -389,7 +386,6 @@ def fit_unit_batches(us: odata.UnitStream, lists: odata.Lists, ct: CostTables, *
                      cands: int, members: int, n_buckets: int = 3, require_geometry: bool = False
                      ) -> tuple[odata.UnitStream, tuple[OmniShape, ...], np.ndarray]:
     """Fit the shared physical batch buffers to a preselected unit stream."""
-    # Pack units greedily into batches of at most `max_units` units while staying within `rank_pairs`
     i_mol, i_spec, item_off, _, _ = odata.unit_instances(us, lists)
     pairs_per_inst = ct.frags[i_mol].astype(np.int64)
     unit_pairs = np.add.reduceat(pairs_per_inst, item_off[:-1]) if len(us) else np.zeros(0, np.int64)
@@ -409,7 +405,6 @@ def fit_unit_batches(us: odata.UnitStream, lists: odata.Lists, ct: CostTables, *
         ends.append(len(us))
     us.ends = np.asarray(ends, np.int64)
 
-    # Vectorised per-batch cap calculation across all `n_batches` packed batches!
     n_batches = len(ends)
     row_len, chunk_len = 256, 256
     starts = np.r_[0, us.ends[:-1]]
@@ -469,13 +464,11 @@ def fit_unit_batches(us: odata.UnitStream, lists: odata.Lists, ct: CostTables, *
     b_rows = np.ceil(_col_sum(m_atoms + 1) / (row_len * 0.65)).astype(np.int64) + 8
     b_chunks = _col_sum((m_frags + chunk_len - 1) // chunk_len) + 4
 
-    # Bucket batches by `b_chunks` (quantiles: p60, p92, max) so typical batches run ~4x leaner!
     nb = min(n_buckets, max(1, n_batches // 8))
     if nb == 1:
         bucket = np.zeros(n_batches, dtype=np.int64)
     else:
         qs = np.linspace(0.0, 1.0, nb + 1)[1:-1]
-        # Bias splits toward capturing the bulk of small/medium batches tightly
         if nb == 3:
             qs = np.array([0.60, 0.92])
         cuts = np.unique(np.quantile(b_chunks, qs).astype(np.int64))
@@ -829,7 +822,6 @@ def build_peak_bag(
     npk = v["s_peaks"].long()
 
     if pre is not None:
-        # Fast 100% async GPU path (zero GPU->CPU syncs!)
         bag_up_t = pre.bag_up
         bag_valid_t = pre.bag_valid
         bag_scan_idx_t = pre.bag_scan_idx
@@ -849,11 +841,10 @@ def build_peak_bag(
         cand_ann_idx_t = pre.cand_ann_idx
     else:
         max_atoms_hint = None
-        # Fallback synchronous path (unit tests or direct callers without DataLoader precompute)
-        u_valid = bb.u_valid  # (Su,)
-        s_query = v["s_query"].long()  # (Su,)
-        q_query = u.query.reshape(B_q)  # (B_q,)
-        q_active = u.member.reshape(B_q)  # (B_q,)
+        u_valid = bb.u_valid
+        s_query = v["s_query"].long()
+        q_query = u.query.reshape(B_q)
+        q_active = u.member.reshape(B_q)
 
         u_valid_cpu = u_valid.cpu().numpy()
         s_query_cpu = s_query.cpu().numpy()
@@ -996,7 +987,6 @@ def build_peak_bag(
         ann_table_t = None
         cand_ann_idx_t = None
 
-    # Map (cell, spectrum_slot) -> instance index (and instance peak start) on GPU
     cells = shape.cells
     cell_slot_inst = pre.cell_slot_inst if pre is not None else None
     if cell_slot_inst is None:
@@ -1008,13 +998,13 @@ def build_peak_bag(
         cell_slot_inst[i_cell[live_inst], i_spec[live_inst]] = inst_ids[live_inst]
 
     inst_npk = torch.where(torch.arange(shape.spectra, device=dev) < n_inst, npk[bb.inst_spec], 0)
-    inst_pstart = torch.cumsum(inst_npk, 0) - inst_npk  # (S,)
+    inst_pstart = torch.cumsum(inst_npk, 0) - inst_npk
 
     cell_grid = torch.arange(B_q * C, device=dev).view(B_q, C)
-    bag_slot_per_peak = scan_slot_t.gather(1, bag_scan_idx_t)  # (B_q, P_bag)
+    bag_slot_per_peak = scan_slot_t.gather(1, bag_scan_idx_t)
     inst_for_peak = cell_slot_inst[
         cell_grid[:, :, None], bag_slot_per_peak[:, None, :].expand(B_q, C, P_bag)
-    ]  # (B_q, C, P_bag)
+    ]
     has_inst = (inst_for_peak >= 0) & bag_valid_t[:, None, :]
     inst_peak = torch.where(
         has_inst, inst_pstart[inst_for_peak.clamp(min=0)] + bag_local_pos_t[:, None, :], -1
@@ -1022,28 +1012,28 @@ def build_peak_bag(
 
     inst_for_all = cell_slot_inst[
         cell_grid[:, :, None], all_slot_t[:, None, :].expand(B_q, C, S_all)
-    ]  # (B_q, C, S_all)
+    ]
     has_all_inst = (inst_for_all >= 0) & all_valid_t[:, None, :]
     all_scan_ll = torch.where(has_all_inst, bb.spec_ll[inst_for_all.clamp(min=0)], 0.0)
 
     cand_mol = u.mol[:, None, :].expand(U, K_mem, C).reshape(B_q, C)
     cand_valid = u.live.reshape(B_q, C)
 
-    ll_mean_q = all_scan_ll.sum(dim=-1) / n_scans_t.clamp(min=1.0)[:, None]  # (B_q, C)
+    ll_mean_q = all_scan_ll.sum(dim=-1) / n_scans_t.clamp(min=1.0)[:, None]
     ll_unit = ll_mean_q.view(U, K_mem, C)
-    mem_mask = u.member[:, :, None] & u.live  # (U, K_mem, C)
-    h_unit = torch.where(mem_mask, ll_unit, torch.full_like(ll_unit, -1e9)).amax(dim=1)  # (U, C)
-    cols_live = u.live.any(dim=1)  # (U, C)
+    mem_mask = u.member[:, :, None] & u.live
+    h_unit = torch.where(mem_mask, ll_unit, torch.full_like(ll_unit, -1e9)).amax(dim=1)
+    cols_live = u.live.any(dim=1)
     h_unit = torch.where(cols_live, h_unit, torch.full_like(h_unit, -1e9))
     k_eff = min(ctx_k, C)
-    top_idx = torch.topk(h_unit, k=k_eff, dim=-1).indices  # (U, k_eff)
+    top_idx = torch.topk(h_unit, k=k_eff, dim=-1).indices
     ctx_u = torch.zeros((U, C), dtype=torch.bool, device=dev)
     ctx_u.scatter_(1, top_idx, True)
     ctx_u = ctx_u & cols_live
     ctx_mask = ctx_u[:, None, :].expand(U, K_mem, C).reshape(B_q, C)
 
     hk_eff = min(hard_k, C)
-    hard_idx = torch.topk(h_unit, k=hk_eff, dim=-1).indices  # (U, hk_eff)
+    hard_idx = torch.topk(h_unit, k=hk_eff, dim=-1).indices
     hard_u = torch.zeros((U, C), dtype=torch.bool, device=dev)
     hard_u.scatter_(1, hard_idx, True)
     hard_u = hard_u & cols_live
@@ -1120,8 +1110,6 @@ def build_peak_bag(
     peak_slot_t = bag_slot_per_peak
     all_scan_bb_log_rho = bb.log_rho[all_slot_t] * all_valid_t.float()
 
-    # Vectorised spectrum-inferred effective collision energy per unique scan slot (formula-free, always available
-    # even when reported CE is NaN on 100% of H1 and 64% of NP500): [f_prec, mean_rel_mz, std_rel_mz, w_entropy].
     with torch.autocast(dev.type, enabled=False):
         up_v = bb.up_valid
         up_s_clamped = bb.up_spec.clamp(0, Su - 1)

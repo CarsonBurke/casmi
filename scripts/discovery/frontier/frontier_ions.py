@@ -118,7 +118,6 @@ def profile(col, row):
         col["frag_cut_bonds"][f],
         col["frag_formula"][f],
     )
-    # molstore need not assign formula IDs in the same order for equal supports.
     order = np.argsort(formulas.view(f"V{formulas.strides[0]}").ravel())
     return formulas[order], paths[order], int(col["status"][row])
 

@@ -29,7 +29,7 @@ import numpy as np
 
 from casmi.e2s.kread import mean_se, paired_sel, verdict
 
-POWER = 2.80  # z(.975) + z(.8): a true effect of POWER SE is found at two-sided .05 four times in five
+POWER = 2.80
 RANKED = ("own", "pmi", "prior", "board", "seq")
 
 
@@ -86,7 +86,7 @@ LOWER_IS_BETTER = ("nll", "nll_formula")
 
 def compare(x: np.ndarray, y: np.ndarray, e180: np.ndarray, draws: int = 0, lower_is_better: bool = False) -> dict[str, dict]:
     """A minus B of one per-query read, by part; the verdict ("gain", "loss", "unresolved" under 2 SE) is A's."""
-    d = x - y  # NaN where either did not read the query
+    d = x - y
     both = np.isfinite(d)
     out = {}
     for part, mask in (("e180", e180), ("other", ~e180)):

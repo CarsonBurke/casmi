@@ -33,9 +33,6 @@ def alternatives(width, raw):
     require(len(scores) > 0, "no eligible scans")
     width = width[width >= 4].astype(np.int64)
     start = np.r_[0, width.cumsum()]
-    # A uniquely clear winner has a gap strictly over one nat to every other draw.
-    # In decreasing order these draws are always from the tail, including when
-    # we have excluded the maximum. Outcomes do not depend on identity or order.
     ordered = scores[np.lexsort((-scores, scan[take]))]
     keep, uniform = difficulty.ambiguity_at_four(start, ordered)
     row = np.repeat(np.arange(len(width)), width)

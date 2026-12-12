@@ -14,8 +14,6 @@ from scripts.discovery.refit_model_data import digest, require, sha
 
 
 def independent(menu, y, rows, view):
-    # Stable lexicographic oracle sorts original live IDs, separately
-    # checking the price cutoff prior to forcing in the positive.
     width = menu.valid.shape[1]
     forced = np.zeros(len(rows), bool)
     ranks = np.zeros(len(rows), np.int32)
@@ -86,7 +84,6 @@ def replay(pool):
     )
     n = ao[ids + 1] - ao[ids]
     require(np.array_equal(trees.lengths(torch.from_numpy(live)).numpy(), n), "length drift")
-    # Every cyclic variant must be a different tree except sole triangles.
     typed, select = np.unique(offset, return_index=True)
     hist, triangles = verify.diversity(typed, size[select], trees.words.numpy(), ids[select], bo, bonds)
     require(
@@ -94,8 +91,6 @@ def replay(pool):
         "unexpected spanning diversity",
     )
     print("oracles", len(graph_ids), hist.tolist(), triangles, usage.process(), flush=True)
-    # Width buckets avoid reading padding beyond each local tile. Reorder
-    # physical positions to expose any implicit reliance on sorted lookups.
     order = np.argsort(n, kind="stable")
     maximum = np.zeros((4, 2), np.int32)
     start = perf_counter()

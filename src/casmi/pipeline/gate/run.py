@@ -32,13 +32,11 @@ from casmi.bench.__main__ import paired_intervals, projected_rr
 from casmi.gate import model
 from casmi.gate.data import FOLDS, GROUPS, WRITE_FEATURES, Items, load
 
-# (variant, splits) tasks: every variant cross-fitted by formula; the transfer read leaves a whole panel out.
 VARIANTS: dict[str, tuple[str, ...]] = {
     "const": (),
     "full": tuple(c for g in GROUPS.values() for c in g),
     "nomem": tuple(c for name, g in GROUPS.items() if name != "membership" for c in g),
     "member": GROUPS["membership"],
-    # Within-query contrasts only: no absolute score level, size or acquisition count, which move with the lab.
     "relative": ("c_gap12", "c_gap15", "c_mass25", "c_formulas25", "c_formula_gap", "w_gap_best", "w_cat_top_vs_best",
                  "w_sampled12", "w_log_distinct", "w_top_listed", "w_listed10", "w_pmi_best"),
 }
@@ -51,7 +49,7 @@ CONTRASTS = (("full", "release"), ("nomem", "release"), ("relative", "release"),
              ("full_lopo", "nomem_lopo"), ("relative_lopo", "nomem_lopo"), ("oracle_shift", "release"))
 L2_GRID = (1e-4, 1e-3, 1e-2, 1e-1)
 DRAWS = 2000
-WORKERS, WORKER_THREADS = 4, 2  # the 8-worker budget
+WORKERS, WORKER_THREADS = 4, 2
 PREVALENCE = (0.02, 0.05, 0.10, 0.20, 0.30, 0.50)
 
 
@@ -79,7 +77,7 @@ def choose_l2(lists: model.Lists, folds: np.ndarray, train: np.ndarray) -> tuple
     return min(inner, key=inner.get), inner
 
 
-Split = tuple[str, np.ndarray, np.ndarray]  # name, held-out queries, training queries
+Split = tuple[str, np.ndarray, np.ndarray]
 
 
 def formula_splits(items: Items) -> list[Split]:
@@ -346,7 +344,7 @@ def permutation_read(items, reader, total, absent, cells, fits) -> dict:
         held = lists.subset(test)
         h = held.h.copy()
         idx = [columns.index(c) for c in member]
-        h[:, idx] = h[rng.permutation(len(h))][:, idx]  # rows shuffled jointly: the membership profile stays whole
+        h[:, idx] = h[rng.permutation(len(h))][:, idx]
         held = model.Lists(held.cat_x, held.cat_q, held.cat_y, held.w_x, held.w_q, held.w_y, h)
         lp = model.log_probs(p, held)
         lp_cat[test[items.cat_q]], lp_w[test[items.w_q]] = lp.cat, lp.w

@@ -27,7 +27,6 @@ def make():
 
 
 def run(profile):
-    # The regular launcher imports this module by its canonical name for issuance.
     from scripts.discovery import atom_grounded as recipe
 
     spec = atom_lab.binding(recipe, None)

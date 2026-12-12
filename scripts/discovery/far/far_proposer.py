@@ -19,14 +19,13 @@ from casmi.structure.certify import certificate, csr_of
 if __package__:
     from .far_proposer_grammar import OWNER_SHA, SCAN_SHA, SITE, load_index, require, sha
 else:
-    # Invoked by absolute filename under python -I. Import the same audited grammar as tests.
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
     from scripts.discovery.far_proposer_grammar import OWNER_SHA, SCAN_SHA, SITE, load_index, require, sha
 
 INDEX_SHA = "0164c5a046444a46438fd1707ab071ce7d86248e1060a22c0ee4c56243790f80"
 HYDROGEN = MONOISOTOPIC["H"]
 SIGNAL = ("measured.npz", "measured.json")
-N_BIN = 250_000  # 0.02 Da bins, split by polarity and direct vs neutral loss
+N_BIN = 250_000
 
 
 def centroids(scans):
@@ -173,7 +172,6 @@ def _score(ranges, size, mass, centres, atom, allowed, side, donor):
             error = 1e20
             for centre in centres:
                 error = min(error, abs(total - centre) / max(0.005, centre * 15e-6))
-            # A side carries more of the donor's spectral information when it is large.
             analog = np.sqrt(mass[i] / total) * donor[i] + np.sqrt(mass[j] / total) * donor[j]
             observed = ((allowed[i] >> atom[j]) & 1) + ((allowed[j] >> atom[i]) & 1)
             bridge = 1.0 * observed - 2.0 * (atom[i] != 0 and atom[j] != 0)

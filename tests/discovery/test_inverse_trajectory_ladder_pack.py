@@ -9,7 +9,6 @@ from scripts.discovery import trajectory_ladder_plan as plan
 
 
 def fixture():
-    # Three drawings, one empty, twice under a different observation.
     return dict(
         signature=np.arange(3 * 56, dtype=np.uint8).reshape(3, 56),
         mass=np.array([0, 1, 0], np.int32),
@@ -61,8 +60,6 @@ def test_one_machine_word_holds_both_endpoint_fields():
 
 
 def test_packed_kernel_offline_typecheck():
-    # Explicit architecture, no device access. Reject constexpr collisions,
-    # pointer-width mismatches and unrepresentable packed reductions.
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource

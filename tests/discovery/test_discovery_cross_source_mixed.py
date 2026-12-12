@@ -49,8 +49,6 @@ def test_exact_role_and_novelty_restriction():
         np.zeros(2, bool),
     )
     scores, paths = affinity(*args)
-    # Site 0 is already known with that complementary synthetic partner.
-    # Site 1 accepts the new synthetic base. Site 2 is a new oxygen site.
     assert paths.tolist() == [3, 4]
     assert np.allclose(scores, [0.0, -0.55])
 

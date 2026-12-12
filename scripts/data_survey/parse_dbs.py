@@ -118,11 +118,9 @@ def _chem(smiles: list[str | None]) -> list[tuple]:
             ik = Chem.MolToInchiKey(mol)[:14] or None
         except Exception:
             ik = None
-        # ExactMolWt already accounts for the electron mass of a formal charge.
         formula, mono, charge = CalcMolFormula(mol), ExactMolWt(mol), Chem.GetFormalCharge(mol)
         ok = (MIN_MASS <= mono <= MAX_MASS and formula.startswith("C") and ALLOWED.sub("", formula) == ""
               and "." not in s and not ISOTOPE.search(s))
-        # The tautomer-canonical metric key is costly; only admissible structures can be candidates.
         out.append((ik, metric_key(s) if ok else None, formula, mono, charge))
     return out
 

@@ -91,7 +91,6 @@ def _drawings(names):
                 off = np.r_[0, np.cumsum(lengths["off"])]
                 for j, i in enumerate(need[valid]):
                     records[i] = graph._molgraph_record(values["idx"], off, j)
-    # Serving-only cold misses are deduplicated before entering this routine.
     for i, record in enumerate(records):
         if record is None:
             records[i] = graph.drawn_graph(Chem.MolFromSmiles(names[int(i)]))
@@ -197,7 +196,6 @@ def build(smiles, positions, *, device="cuda"):
     def put(d):
         return {k: torch.tensor(v, device=device) for k, v in d.items()}
 
-    # A zero physical axis still needs one safe masked gather element.
     native = (*native[:2], *(v if len(v) else np.zeros(1, np.int32) for v in native[2:]))
     table = GraphTable(*(torch.tensor(v, device=device) for v in (index, *native)))
     k1 = BridgeTable(**put(a))

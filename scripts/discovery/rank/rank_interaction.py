@@ -52,8 +52,6 @@ def _contests(values, seen, formula):
     signed = np.tanh(values[:, None, :] - values[None, :, :]) * eligible
     strength = np.abs(signed)
     others = np.maximum(eligible.sum(axis=2, keepdims=True) - 1, 1)
-    # The second feature shrinks a vote if the other experts cannot
-    # distinguish this particular opponent. Keep orientation antisymmetric.
     confirmation = signed * (strength.sum(axis=2, keepdims=True) - strength) / others
     mean = signed.sum(axis=2, keepdims=True)
     counter = ((mean - signed) / others) * strength

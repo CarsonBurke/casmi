@@ -30,8 +30,6 @@ from casmi.e2s.kpack import (
 from casmi.forward.data import Collator, MoleculeSource
 from casmi.molstore import MAX_K, MolStore, build_store, process_smiles
 
-# Two molecules of more than 64 atoms: a chain (fragments to 3 cuts) and a glycoside whose enumeration overflows at
-# 3 cuts (status 1: fragments to 2), each with high words.
 WIDE = ["C" * 66 + "O",
         "OCC1OC(OC2C(O)C(O)C(CO)OC2OC2C(O)C(O)C(CO)OC2OC2C(O)C(O)C(CO)OC2OC2C(O)C(O)C(CO)OC2OC2C(O)C(O)C(CO)OC2O)"
         "C(O)C(O)C1O"]
@@ -46,7 +44,6 @@ def dense(rng: np.random.Generator, m: int = 40, k: int = MAX_K) -> tuple[dict, 
     f = int(f_off[-1])
     owner = np.repeat(np.arange(m), n)
     lo = rng.integers(0, 2**63, f, dtype=np.uint64)
-    # High words over the whole 64 bits (atoms 64-127: a float round trip would lose the low bits of those past 2^53).
     hi = np.where(atoms[owner] > 64, rng.integers(0, 2**64 - 1, f, dtype=np.uint64, endpoint=True), 0).astype(np.uint64)
     cuts = rng.integers(1, k + 1, f).astype(np.int8)
     bonds = np.full((f, k), -1, np.int16)
@@ -77,7 +74,7 @@ def gather_all(part: fragpart.Part, rows: np.ndarray, max_cuts=None) -> tuple[di
            "formula": np.full(total + 2, 7, d["frag_formula"])}
     n = part.gather(rows, lo=out["lo"], hi=out["hi"], cuts=out["cuts"], cut_bonds=out["cut_bonds"],
                     frag_formula=out["formula"], max_cuts=max_cuts)
-    assert (out["lo"][total:] == 7).all()  # nothing past the fragments is touched
+    assert (out["lo"][total:] == 7).all()
     return {k: v[:total] for k, v in out.items()}, n
 
 
@@ -180,12 +177,9 @@ def test_fewer_cuts_are_a_fresh_enumeration_to_that_many_in_its_order(tmp_path, 
         lo, hi = np.empty(n, np.uint64), np.empty(n, np.uint64)
         bonds, cuts = np.empty((n, MAX_K), np.int16), np.empty(n, np.uint8)
         part.gather(np.array([0]), lo=lo, hi=hi, cut_bonds=bonds, cuts=cuts, max_cuts=k)
-        assert n == len(fresh.frag_lo) <= len(full.frag_lo)  # a chain's third cut makes no new fragment
+        assert n == len(fresh.frag_lo) <= len(full.frag_lo)
         assert np.array_equal(lo, fresh.frag_lo) and np.array_equal(hi, fresh.frag_hi)
         assert np.array_equal(cuts, fresh.frag_cuts) and np.array_equal(bonds, fresh.frag_cut_bonds)
-
-
-# ---------------------------------------------------------------------------------------------- compact store
 
 
 @pytest.fixture(scope="module")
@@ -197,7 +191,7 @@ def stores(tmp_path_factory):
     assert (np.diff(mol.atom_off) > fragpart.WIDE_ATOMS).sum() == 2
     order = [3, 0, 4, 1, 2, 4, 0, 3, 2, 1]
     pack_store([(mol, i) for i in order], root / "full")
-    info = compact_store(root / "full", root / "compact", PRODUCER, chunk=3)  # chunks with and without wide ones
+    info = compact_store(root / "full", root / "compact", PRODUCER, chunk=3)
     assert info["bytes_after"] < info["bytes_before"] and info["wide_molecules"] == 4
     full, compact = PackedStore(root / "full"), PackedStore(root / "compact")
     return full, compact, ToySpectra(full, np.random.default_rng(0)), root
@@ -242,7 +236,7 @@ def test_a_compact_store_has_no_full_columns(stores):
         with pytest.raises(AttributeError, match="compact store"):
             getattr(compact, name)
     full = stores[0]
-    for name in ("frag_lo", "formula_mass"):  # the columns it holds as they are
+    for name in ("frag_lo", "formula_mass"):
         assert getattr(compact, name).dtype == getattr(full, name).dtype
         assert np.array_equal(getattr(compact, name), getattr(full, name))
     with pytest.raises(AttributeError):
@@ -263,7 +257,7 @@ def test_a_compact_stores_records_are_the_full_stores(stores):
     assert compact.formula_counts().dtype == np.uint8 and full.formula_counts().dtype == np.int16
     for name in ("atom_off", "frag_off", "formula_off", "status", "code", "code_off"):
         assert np.array_equal(getattr(full, name), getattr(compact, name)), name
-    compact.read_ahead(np.arange(len(compact)))  # every column, the high words too
+    compact.read_ahead(np.arange(len(compact)))
 
 
 def item_sets(store, spectra):
@@ -286,12 +280,10 @@ def test_compact_batches_are_the_full_stores_byte_for_byte(stores):
         items = sorted(items, key=lambda it: -int(full.atom_off[it[0] + 1] - full.atom_off[it[0]]))
         bs = _shape(full, spectra, items, slack=3, row_len=128)
         rs = ragged(full, ps, items, bs)
-        # Into buffers of stale bytes (a reused ring's): a region the compact copies skipped would show.
         a = RaggedCollator(full, ps, rs)(*instances(items), out=np.full(rs.layout()[1], 0xA5, np.uint8))["buf"]
         b = RaggedCollator(compact, ps, rs)(*instances(items), out=np.full(rs.layout()[1], 0xA5, np.uint8))["buf"]
         assert torch.equal(a, b)
         wide = any(full.atom_off[m + 1] - full.atom_off[m] > fragpart.WIDE_ATOMS for m, _ in items)
-        # A wide molecule's high words are in its batch (padding rows are left as found, so into zeros here).
         z = RaggedCollator(compact, ps, rs)(*instances(items), out=np.zeros(rs.layout()[1], np.uint8))["buf"]
         assert bool(rs.views(z)["frag_hi"].any()) == wide
         cs = CountShape(rs)
@@ -323,7 +315,7 @@ def test_a_reflinked_source_written_in_place_leaves_the_compact_store(tmp_path, 
     pack_store([(full, i) for i in range(len(full))], tmp_path / "src")
     compact_store(tmp_path / "src", tmp_path / "compact", PRODUCER)
     before = PackedStore(tmp_path / "compact").fragments(1)
-    pack_store([(full, i) for i in reversed(range(len(full)))], tmp_path / "src")  # in place, over its own files
+    pack_store([(full, i) for i in reversed(range(len(full)))], tmp_path / "src")
     after = PackedStore(tmp_path / "compact").fragments(1)
     assert all(np.array_equal(x, y) for x, y in zip(before, after, strict=True))
 
@@ -343,7 +335,7 @@ def test_gather_refuses_outputs_it_would_overrun(tmp_path):
         part.gather(rows, lo=np.empty((f, 1), np.uint64))
     with pytest.raises(IndexError):
         part.gather(np.array([len(atoms)]), lo=lo)
-    signed = np.empty(f, np.int64)  # a signed 64-bit mask holds the same bits
+    signed = np.empty(f, np.int64)
     part.gather(rows, lo=lo, hi=signed)
     assert np.array_equal(signed.view(np.uint64), cols["frag_hi"])
 

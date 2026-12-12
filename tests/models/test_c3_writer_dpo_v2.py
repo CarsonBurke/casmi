@@ -56,7 +56,6 @@ def _encode_mols(smiles_list: list[str], vocab: writer.Vocab, max_len: int) -> t
 
 def test_grammar_valid_masks_and_target_probs_zero_on_invalid() -> None:
     vocab = writer.Vocab(VOCAB_TOKENS)
-    # Include acyclic, branched, aromatic ring, and zwitterion (net charge 0)
     smiles_list = ["CCO", "CC(=O)O", "c1ccccc1", "C[N+](=O)[O-]"]
     tokens, formula = _encode_mols(smiles_list, vocab, max_len=24)
 
@@ -69,26 +68,21 @@ def test_grammar_valid_masks_and_target_probs_zero_on_invalid() -> None:
     assert probs.shape == valid_mask.shape
 
     non_pad = targets != vocab.pad
-    # 1. Every invalid token MUST receive strictly 0.0 target probability.
     invalid = ~valid_mask
     assert torch.all(probs[invalid] == 0.0)
 
-    # 2. Every non-pad position sums to 1.0; every pad position sums to 0.0.
     sums = probs.sum(dim=-1)
     assert torch.allclose(sums[non_pad], torch.ones_like(sums[non_pad]), atol=1e-6)
     assert torch.all(sums[~non_pad] == 0.0)
 
-    # 3. Special tokens (<pad>, <bos>) and absent elements (e.g. 'N' in CCO) must never get smoothing mass.
     assert torch.all(probs[:, :, vocab.pad] == 0.0)
     assert torch.all(probs[:, :, vocab.bos] == 0.0)
     n_id = vocab.index["N"]
-    assert torch.all(probs[0, :, n_id] == 0.0)  # CCO has 0 N
-    # At step 0 (after BOS), closing branch ')' and ring digits '1'/'2' and EOS are strictly invalid.
+    assert torch.all(probs[0, :, n_id] == 0.0)
     assert torch.all(probs[:, 0, vocab.index[")"]] == 0.0)
     assert torch.all(probs[:, 0, vocab.index["1"]] == 0.0)
     assert torch.all(probs[:, 0, vocab.eos] == 0.0)
 
-    # 4. At the EOS step (when all heavy atoms are placed and formula is complete), ONLY EOS is valid -> prob == 1.0.
     eos_pos = (targets == vocab.eos).nonzero(as_tuple=False)
     for b_i, t_i in eos_pos.tolist():
         assert float(probs[b_i, t_i, vocab.eos].item()) == pytest.approx(1.0, abs=1e-6)
@@ -103,21 +97,18 @@ def test_grammar_smoothed_nll_loss_matches_hard_nll_at_eps_zero_and_pushes_inval
     torch.manual_seed(0)
     logits = torch.randn((2, 15, len(VOCAB_TOKENS)), requires_grad=True)
 
-    # At eps=0, grammar_smoothed_nll_loss must match standard cross_entropy exactly.
     loss_eps0 = grammar_smoothed_nll_loss(logits, targets, valid_mask, pad_id=vocab.pad, eps=0.0)
     ce_ref = torch.nn.functional.cross_entropy(
         logits.reshape(-1, len(VOCAB_TOKENS)), targets.long().reshape(-1), ignore_index=vocab.pad
     )
     assert torch.allclose(loss_eps0, ce_ref, atol=1e-6)
 
-    # At eps=0.02, gradients on invalid tokens at non-pad positions must be strictly > 0 (pushing invalid logits down).
     loss_sm = grammar_smoothed_nll_loss(logits, targets, valid_mask, pad_id=vocab.pad, eps=0.02)
     loss_sm.backward()
     assert logits.grad is not None
     non_pad = targets != vocab.pad
     inv_active = non_pad.unsqueeze(-1) & (~valid_mask)
     assert torch.all(logits.grad[inv_active] > 0.0)
-    # Pad positions must have strictly zero gradient.
     assert torch.all(logits.grad[~non_pad] == 0.0)
 
 
@@ -134,7 +125,6 @@ def test_grammar_smoothed_target_probs_with_ref_logits_prior() -> None:
         targets, valid_mask, pad_id=vocab.pad, eps=0.25, ref_logits=ref_logits, ref_temp=1.5
     )
 
-    # Invalid tokens MUST still receive strictly 0.0 probability even with huge ref_logits.
     assert torch.all(probs[~valid_mask] == 0.0)
     sums = probs.sum(dim=-1)
     assert torch.allclose(sums[non_pad], torch.ones_like(sums[non_pad]), atol=1e-6)

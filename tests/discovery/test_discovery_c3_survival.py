@@ -7,7 +7,6 @@ from scripts.discovery import c3_survival as ledger
 
 def test_missing_and_score_ties_across_head_and_cutoff():
     scores = np.r_[1, 1.000001, np.arange(30, 6, -1), 6, 6, 0, 0, 0]
-    # Group 1 has a tolerance tie at rank one. Group 2 ties for seats 25 and 26.
     truth = np.zeros(len(scores), bool)
     truth[[0, 26]] = True
     actual = ledger.ranks(np.array([0, 2, 28]), scores, truth)
@@ -22,7 +21,6 @@ def test_duplicate_target_is_not_another_chance():
 
 
 def test_exclusive_rank_deduplicates_and_keeps_boundary_ties():
-    # A low-ranked writer key and a shared leader cannot consume the exclusive budget.
     keys = [f"t{i}" for i in range(29)]
     search = pl.DataFrame(
         {"uid": ["x"] * 30, "mk": keys + ["t25"], "score": list(range(27, 2, -1)) + [1, 1, 0, -1, -2]}

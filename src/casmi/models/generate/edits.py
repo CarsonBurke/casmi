@@ -22,9 +22,9 @@ class Group:
     """A substituent attached through its first atom by a single bond, replacing an H on the host."""
 
     name: str
-    smiles: str  # attachment atom first
-    hosts: frozenset[str]  # host element symbols allowed
-    delta: str  # formula delta of attaching it (group minus the replaced H)
+    smiles: str
+    hosts: frozenset[str]
+    delta: str
 
     @property
     def mass(self) -> float:
@@ -50,7 +50,6 @@ GROUPS = (
 
 _PATTERNS = {g.name: Chem.MolFromSmiles(g.smiles) for g in GROUPS}
 
-# Redox edits on bonds: (name, formula delta).
 REDOX = (("reduce_CC", "H2"), ("oxidise_CC", "-H2"), ("alcohol_to_ketone", "-H2"), ("ketone_to_alcohol", "H2"))
 
 
@@ -68,7 +67,6 @@ def _hosts(mol: Chem.Mol, group: Group) -> list[int]:
     for a in mol.GetAtoms():
         if a.GetSymbol() not in group.hosts or a.GetTotalNumHs() == 0 or a.GetFormalCharge() != 0:
             continue
-        # Heteroatom-heteroatom links (O-O, N-O, O-S on non-sulfate) are rare in natural products.
         if a.GetSymbol() != "C" and group.smiles[0] != "C" and group.name != "sulfate":
             continue
         out.append(a.GetIdx())
@@ -98,7 +96,7 @@ def _terminal_group_atoms(mol: Chem.Mol, root: int, anchor: int) -> list[int] | 
         for nb in mol.GetAtomWithIdx(a).GetNeighbors():
             j = nb.GetIdx()
             if j == anchor and a != root:
-                return None  # the bond is in a ring
+                return None
             if j == anchor or j in seen:
                 continue
             seen.add(j)
@@ -158,7 +156,6 @@ def redox(mol: Chem.Mol, kind: str) -> Iterator[str]:
             if kind == "alcohol_to_ketone" and bond.GetBondType() == Chem.BondType.SINGLE and c.GetTotalNumHs() > 0:
                 rb.SetBondType(Chem.BondType.DOUBLE)
             elif kind == "ketone_to_alcohol" and bond.GetBondType() == Chem.BondType.DOUBLE:
-                # Carboxylic acids / esters / amides are not ketones.
                 if any(n.GetSymbol() in ("O", "N") and n.GetIdx() != o.GetIdx() for n in c.GetNeighbors()):
                     continue
                 rb.SetBondType(Chem.BondType.SINGLE)
@@ -184,9 +181,9 @@ def _signed(delta: str) -> dict[str, int]:
 
 @dataclass(frozen=True)
 class Edit:
-    kind: str  # attach | detach | move | redox
-    target: str  # group name or redox kind
-    delta: str  # signed formula delta applied to the seed ('' for none)
+    kind: str
+    target: str
+    delta: str
 
     @property
     def name(self) -> str:

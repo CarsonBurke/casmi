@@ -7,7 +7,6 @@ from casmi.inverse import selection_budget as budget
 
 
 def test_rank_credit_integral_bounds_known_gaussian():
-    # Rank 1 incumbent at unit weight, rank 2..25 tied at .4.
     pilot = np.log(np.r_[1.0, np.full(24, 0.4)])
     knot = np.unique(np.r_[np.linspace(np.log(0.4), 5, 151), 0.0, np.inf])
     mean = np.log([0.7, 0.55, 0.4])

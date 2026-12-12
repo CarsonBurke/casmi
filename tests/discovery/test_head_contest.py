@@ -50,7 +50,6 @@ def test_head_exchange_does_not_shift_intermediate_candidates():
 def test_two_ends_chain_and_ring_arcs():
     from scripts.discovery.head_contest_two import boundaries
 
-    # Chain 10-20-30 in DFS order, followed by a three-membered ring.
     graph = SimpleNamespace(atom_off=np.array([0, 0, 3, 6]), atom=np.arange(1, 7))
     b = SimpleNamespace(
         offsets=np.array([0, 0, 2, 2]),

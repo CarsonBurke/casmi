@@ -53,8 +53,6 @@ def _check_inventory(rows, codes, dictionary):
 
 @njit(cache=True, nogil=True)
 def _events(raw, offsets):
-    # All dictionary addresses below start belong to prior owners. Never
-    # compare repeated spectra, even when the actual ticks are identical.
     ranks = np.full(1 << 17, -1, np.int32)
     dictionary = np.empty(len(raw), np.int64)
     codes = np.empty(len(raw), np.uint32)
@@ -138,7 +136,6 @@ def _block(raw, offsets):
 def _groups(raw, offsets):
     workers = min(grant(), 4)
     jobs = deque()
-    # Bound outstanding data by bytes, including extreme owner lengths.
     with ThreadPoolExecutor(workers) as pool:
         i = 0
         while i < len(offsets) - 1:

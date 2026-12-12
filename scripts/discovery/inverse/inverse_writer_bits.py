@@ -72,7 +72,6 @@ def stitch(x, y):
 @njit(cache=True, nogil=True)
 def certificates(keys, length, first, last, skeleton=False):
     """One canonical row per decomposition. Skeleton mode runs only after exact dedup."""
-    # n ≤ 14, at most 2n heavy bonds with C4. Last row unit reserves code length.
     out = np.zeros((len(first), 44), np.int32)
     for i in range(len(first)):
         a, b = first[i], last[i]

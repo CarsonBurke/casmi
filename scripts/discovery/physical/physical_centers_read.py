@@ -85,8 +85,6 @@ def _audit(slots, index, values, code, params, carriers, inventory, first, secon
                 lost = (np.float64(obs[1]) - (parent - product)) * 1e5
                 precursor = (np.float64(obs[2]) - parent) * 1e5
                 a, b = abs(direct - d), abs(lost - loss)
-                # Integer quantization ±.5 tick. On isotope reassignment
-                # the projected scalar is rounded once back to float32.
                 bound_d = 0.5001 + (2.0**-24 * abs(obs[0] - held * step) * 1e5 if held else 0.0)
                 bound_l = 0.5001 + (
                     2.0**-24 * abs(obs[1] - (heavy - held) * step) * 1e5 if held < heavy else 0.0

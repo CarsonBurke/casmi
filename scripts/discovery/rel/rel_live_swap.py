@@ -76,7 +76,6 @@ def assignment(history):
         names = z["ids"]
     strata, masses = [], []
     for name, x in zip(names, history.values, strict=True):
-        # The issuer kept the strongest ion in every scan before adding weaker ones.
         instruments = raw[(inputs.source.base.opaque(name),)]["instrument_type"].to_list()
         head = x[: len(instruments)]
         require(

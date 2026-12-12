@@ -12,7 +12,6 @@ from scripts.discovery.assembly_rank_graph import projected
 
 
 def molecule():
-    # A branched amide has both easy bonds and a genuine three-cut component.
     atoms = np.zeros((5, 9), dtype=np.int64)
     atoms[:, 0] = [0, 0, 3, 2, 0]
     atoms[:, 2] = [3, 0, 0, 1, 3]
@@ -52,7 +51,6 @@ def test_same_graph_as_measured_and_generated_has_identical_physical_input(statu
 def test_positive_first_cannot_improve_flat_physical_scores():
     from scripts.discovery.assembly_rank_fit import optimize
 
-    # Two arbitrary chemistry profiles, each tied with all alternatives on its own question.
     first = np.arange(N_FEATURES, dtype=float)
     second = np.arange(N_FEATURES, dtype=float) * 2
     counts = np.array([2, 7])
@@ -69,12 +67,9 @@ OTHER = "N" * 14
 def test_aliases_ignore_their_scores_and_never_become_negatives():
     x = np.zeros(N_FEATURES)
     candidates = np.repeat(np.arange(1.0, 7.0)[:, None], N_FEATURES, axis=1)
-    # The input already follows the training order.
-    # None denotes a distinct graph that the upstream veto proved disjoint.
     keys = [TRUTH, OTHER, TRUTH, None, OTHER, None]
     expected = np.vstack((x, candidates[[1, 3, 5]]))
     np.testing.assert_array_equal(competition.training_choices(x, TRUTH, candidates, keys), expected)
-    # Alter every excluded row, including the alternative drawing of another key.
     candidates[[0, 2, 4]] *= 1e4
     np.testing.assert_array_equal(competition.training_choices(x, TRUTH, candidates, keys), expected)
     np.testing.assert_array_equal(competition.training_choices(x, TRUTH, candidates[:1], [TRUTH]), x[None, :])
@@ -98,8 +93,6 @@ def test_forbid_unbound_keys_and_implicit_bytes_text_mismatch(truth, keys):
 
 
 def test_graph_alias_consistency_uses_full_word_multiset():
-    # Symmetric propane has two equivalent methyl paths. A set comparison misses
-    # a dropped duplicate and changes the structural complexity features.
     atoms = np.zeros((3, 9), dtype=np.int64)
     atoms[:, 2] = [3, 2, 3]
     bonds = np.array([[0, 1], [1, 2]], dtype=np.int64)
@@ -121,8 +114,6 @@ def test_graph_alias_consistency_uses_full_word_multiset():
 def test_favored_spelling_cannot_select_a_different_training_tautomer():
     from scripts.discovery.generated_competition_fit import training_menu
 
-    # The enol's spelling digest lies between the two spellings of acetone. Choosing
-    # an alias by ballot mass before digest ordering would flip the active negative.
     first, second, enol = "CC(C)=O", "O=C(C)C", "CC(O)=C"
     atoms = np.zeros((4, 9), dtype=np.int64)
     atoms[:, 0] = [0, 0, 0, 3]

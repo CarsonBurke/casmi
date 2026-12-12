@@ -8,7 +8,6 @@ from scripts.v35 import hold_judge as judge
 
 
 def test_relabeling_changes_only_the_relative_training_target():
-    # A complete four-way cell and a binary cell, including a global-only scan.
     width = np.array([4, 4, 4, 4, 2, 2])
     owner = np.repeat(np.arange(6), width)
     candidate = np.r_[np.tile(np.arange(4), 4), 4, 5, 4, 5]
@@ -40,7 +39,7 @@ def test_relabeling_changes_only_the_relative_training_target():
 
 
 def test_anonymous_held_ions_restore_with_empty_scans_and_float64_scores(monkeypatch):
-    width = np.tile([2, 4, 6], 2454)  # 29,448 slots
+    width = np.tile([2, 4, 6], 2454)
     start = np.r_[0, width.cumsum()]
     count = np.repeat(width // 2 - 1, width)
     off = np.r_[0, count.cumsum()]
@@ -65,7 +64,6 @@ def test_anonymous_held_ions_restore_with_empty_scans_and_float64_scores(monkeyp
 
 
 def test_paired_components_keep_scan_weights_and_declared_partner_after_slot_shuffle():
-    # Two binary rescues, four multiway harms. Each component travels as a unit.
     start = np.array([0, 2, 4, 8, 12, 16, 20])
     truth = np.array([1, 2, 6, 9, 15, 16])
     partner = np.array([0, 3, 4, 11, 12, 19])
@@ -110,6 +108,5 @@ def test_raw_winners_preserve_exact_ties_and_truth_relative_nll():
     np.testing.assert_array_equal(metrics["top_tie"], [0, 1])
     np.testing.assert_array_equal(metrics["partner_wins"], [0, 0.5])
     np.testing.assert_array_equal(metrics["other_wins"], [1, 0.5])
-    # Both shifted triples have two logits at 5 and one at 0 in binary64.
     expected = 5 + np.log(2 + np.exp(-5.0))
     np.testing.assert_array_equal(metrics["nll"], [expected, expected])

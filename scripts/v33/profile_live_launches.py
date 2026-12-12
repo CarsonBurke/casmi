@@ -130,8 +130,6 @@ def _score(case, arm, engine, ms, device, *, count):
             with torch.no_grad():
                 metrics["l_l2sp"] = anchor.loss().item()
         if count:
-            # Both are identities at the exact reference point. No fitting or
-            # optimizer step. Test nonzero updates separately on fixtures.
             counter.phase = "ema"
             ema.update(model)
             counter.phase = "decay"

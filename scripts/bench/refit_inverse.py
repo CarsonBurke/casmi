@@ -83,13 +83,9 @@ def protected_population(data: Path) -> tuple[pl.Series, set, set, np.ndarray, n
     registered = pl.concat([held.keys, zenodo["key"]]).unique()
     protected = archived.filter(pl.col("mol_id").is_in(pl.Series(held.mols).implode())
                                 | pl.col("key").is_in(registered.implode()))
-    # The registered keys include non-corpus measured owners. Include their aliases when the
-    # previously audited canonical spelling of a corpus owner differs from its stored key.
     keys = pl.concat([registered, protected["metric_key"].drop_nulls()]).unique().alias("key")
     formulas = pl.read_parquet(data / "library/structures.parquet", columns=["key", "formula"])
     measured = formulas.filter(pl.col("key").is_in(keys.implode()))["formula"]
-    # Whole-source formula strings narrow the search for matching keys and do
-    # not exclude other structures carrying those formulas.
     known_formulas = pl.concat([measured, protected["formula"], zenodo["formula"], held.identity_formulas]).unique()
     heavy = {heavy_composition(f) for f in known_formulas}
     same_external_formula = [f for f in owners["formula"].unique() if normalized_formula(f) in external_signatures]
@@ -115,8 +111,6 @@ def scaffold_veto(con, work: Path, guard, workers: int) -> dict:
     con.execute("""CREATE TEMP TABLE scaffold_veto AS
         SELECT smiles FROM measured_scaffolds m SEMI JOIN held_scaffolds h USING (scaffold)""")
     con.execute("CREATE TEMP TABLE reachable_drawings AS " + all_sources)
-    # Every signed core has at least two independent cycles. Each ring closure in
-    # a valid SMILES appears twice outside bracket atoms, including %nn and %(nnn).
     con.execute(r"""CREATE TEMP TABLE scaffold_work AS
         SELECT s.smiles FROM reachable_drawings s
         LEFT JOIN measured_scaffolds m USING (smiles)
@@ -208,7 +202,6 @@ def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.
                                   " ORDER BY smiles").fetchnumpy()["smiles"].tolist()
             print(f"{len(missing):,} distinct candidate labels absent from the shared metric-key cache", flush=True)
             if missing:
-                # The legacy parts are read as registered; keys they lack come from the shared key store beside them.
                 fresh = metric_keys(missing, workers, store=cache.parent / MetricKeys.NAME)
                 if len(fresh) != len(missing):
                     raise RuntimeError("metric key audit did not resolve every requested drawing")
@@ -385,7 +378,7 @@ def cpu_probe(prepared: Path, out: Path, published: Path, resume_workers: int | 
     ds = native.ContrastiveBatches(groups, mols, small, small.seed)
     slots = small.batch_mols * (small.decoys + 1)
     ds.shape = native.make_shape(small, slots * native.FP_DIM, small.batch_mols, slots)
-    collator = HostCollator(ds.shape, spectra, mols)  # the GPU fit collates the same batches on the device
+    collator = HostCollator(ds.shape, spectra, mols)
     item = ds.plan(0)
     training = ds.shape.views(ds.build(collator, *item))
     for row in val:
@@ -401,7 +394,6 @@ def cpu_probe(prepared: Path, out: Path, published: Path, resume_workers: int | 
     model = native.InverseModel(small.model)
     model.spec.set_seen_libs(spectra.lib_id[train])
     opts = native.make_inverse_optimizers(model, small)
-    # Use the native optimizer equations eagerly in this isolated CPU fixture.
     optim._normuon_step = optim._normuon_step.__wrapped__
     for group in opts[1].param_groups:
         group.update(fused=False, capturable=False, lr=float(group["lr"]))

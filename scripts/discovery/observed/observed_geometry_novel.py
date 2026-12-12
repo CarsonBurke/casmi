@@ -56,8 +56,6 @@ def prepare(columns, index, values):
     index = np.ascontiguousarray(index)
     layout = geometry.Geometry(n + 1)
     if n:
-        # Match the sealed native signature (read-only C-contiguous views) without
-        # changing caller-owned flags or recompiling mutable variants in production.
         columns = {key: np.ascontiguousarray(columns[key]).view() for key in ("status", *physical.codec.ARGS)}
         for x in columns.values():
             x.setflags(write=False)
@@ -103,7 +101,6 @@ def infer(inputs, network, mode, scan, *, native_bf16=None, pool=None):
     v, second, graph = inputs
     if not v.source.index.any():
         return np.zeros_like(v.source.index, dtype=np.float32)
-    # A CUDA word reinterpretation of NumPy's zero-strided empty allocations is invalid.
     if not len(v.hits):
         v = replace(v, hits=np.empty((1, 8), np.uint8)[:0])
     directed = geometry.transitions(v, pool=pool)

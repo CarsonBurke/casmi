@@ -19,7 +19,7 @@ ROOT = Path("data/tmp/discovery_catalogue_replay_20261211")
 RECEIPT_SHA = "33268276a66df33b98e283f19b29999506d3af3554f9ca21d461ed12c0fdf1b4"
 PRODUCER = "bd49254fe34a76bd80595f68179b421662cd569a6f9b9c9925e3a0866077e316"
 CONSUMER = "f96816eac965443b37078b539a6173e562078739d560380d90e7ae9102eced90"
-STREAM = "930f34bbbbb9f9eff4dac55659096a9e4e7833838e434b1172481abe51b89b4f"
+STREAM = "3c0ecc9e83012b35d19ee8bf282931671e39648e1c7ac2f1cb4a0373c4de385d"
 CONTROL = "7bfbe387fa3e9ddbecec24baf5aced6ffded44faa4043138974da9f5acd15651"
 
 
@@ -85,7 +85,6 @@ def answers(bank: Catalogue):
     for k in original.SHAPES:
         axis, current = getattr(certified, k), getattr(bank, k)
         require(axis.dtype == current.dtype and np.array_equal(axis, current), "different answer axis")
-    # The original witness signs the slot coordinates independently of the feature payload.
     doc = json.loads(original._small(original.ROOT, "answers.json", ANSWER_SHA))
     stats = doc["stats"]
     require(

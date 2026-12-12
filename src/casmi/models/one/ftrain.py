@@ -67,9 +67,9 @@ ROOT = Path(__file__).resolve().parents[4]
 GROUPS = ROOT / "data/e2s/kgroups"
 SEL = ROOT / "data/e2s/ksel"
 BASE = ROOT / "runs/e2s/ktrain/base"
-BASELINES = ROOT / "runs/one/forward/baselines.npz"  # fwd-v2 and writer c per S1 query (built by agents/forward/baselines.py)
-HOLDOUT_V3 = "0dd228c5a627d31e4a41eba951837e7188504938d6cd03b67b58c9f9d3d1f0c6"  # novel_z v3 (2026-11-18 20:08)
-FRAC_SEED = 20261118  # the member-fraction draw: fixed, so fractions nest
+BASELINES = ROOT / "runs/one/forward/baselines.npz"
+HOLDOUT_V3 = "0dd228c5a627d31e4a41eba951837e7188504938d6cd03b67b58c9f9d3d1f0c6"
+FRAC_SEED = 20261118
 GRAPH_FIELDS = ("element", "node", "edge", "formula", "charge")
 
 
@@ -87,26 +87,22 @@ class Recipe:
     decay: int = 4000
     seed: int = 0
     ema_steps: int = 1000
-    read_every: int = 2500  # an own read (S1 under its own spectra)
-    full_every: int = 10_000  # a full read at the end of the first invocation past each multiple (0: none), and at the end
+    read_every: int = 2500
+    full_every: int = 10_000
     log_every: int = 50
     workers: int = 4
     read_workers: int = 4
     spectra_per_mol: int = 4
-    # Each training spectrum's library is relabelled "unknown" with this probability (`lib_drops`), which trains the
-    # row every library without training spectra reads (`casmi.one.forward.Acquisition`; the competition test's
-    # among them). 1.0 conditions on no library at all: one shared row.
     lib_dropout: float = 0.1
     member_frac: float = 1.0
-    rows_scale: list = field(default_factory=lambda: [1.0, 1.0, 1.0, 1.0])  # per bucket: x `fdata.SHAPES`' rows, spectra, edges
-    compile_mode: str = "default"  # torch.compile's mode for the training step ("reduce-overhead": CUDA graphs)
-    holdout: str = "data/aligned/holdouts/novel_z.parquet"  # every key in it trains in no role
-    holdout_sha256: str = HOLDOUT_V3  # the table's content, checked at every start (`check_holdout`)
-    model: dict = field(default_factory=dict)  # TrunkConfig overrides
-    forward: dict = field(default_factory=dict)  # ForwardConfig overrides
+    rows_scale: list = field(default_factory=lambda: [1.0, 1.0, 1.0, 1.0])
+    compile_mode: str = "default"
+    holdout: str = "data/aligned/holdouts/novel_z.parquet"
+    holdout_sha256: str = HOLDOUT_V3
+    model: dict = field(default_factory=dict)
+    forward: dict = field(default_factory=dict)
 
 
-# Recipe fields a checkpoint's saved recipe can lack, at the value its run trained under.
 PREDATES = {"lib_dropout": 0.0}
 
 
@@ -142,9 +138,6 @@ class FModel(nn.Module):
 def to_device(v: dict[str, np.ndarray], device) -> dict[str, torch.Tensor]:
     """A batch on the device, a wire batch made whole there (`fdata.on_device`)."""
     return fdata.on_device({k: torch.as_tensor(x).to(device, non_blocking=True) for k, x in v.items()})
-
-
-# ---------------------------------------------------------------------------------------------------------- data
 
 
 def supported(store, rows: np.ndarray) -> np.ndarray:
@@ -236,8 +229,6 @@ class TrainStream(torch.utils.data.IterableDataset):
         b = buckets_of(self.store, g.row[pool])
         self.shapes = fdata.scaled(self.recipe.rows_scale)
         self.by_bucket = [pool[b == k] for k in range(len(self.shapes))]
-        # A bucket's share of the steps is its share of the members: a member of bucket k is then drawn rows_k / n_k
-        # x p_k ~ rows_k times a step and weighs 1 / spectra_k ~ 1 / rows_k in its step's mean, the same for all.
         w = np.array([len(p) for p in self.by_bucket], np.float64)
         self.bucket_p = w / w.sum()
         self._ready = True
@@ -289,9 +280,6 @@ class TrainStream(torch.utils.data.IterableDataset):
             n += workers
 
 
-# --------------------------------------------------------------------------------------------------------- reads
-
-
 @dataclass
 class ReadSet:
     """One store's read instances: unique (row, spectrum) pairs sorted by row (`rows`, `specs`), and the chunks
@@ -301,8 +289,8 @@ class ReadSet:
     store_dir: Path
     rows: np.ndarray
     specs: np.ndarray
-    chunks: list[tuple[int, np.ndarray]]  # (bucket, instance indices)
-    lib: int = -1  # every spectrum read under this library (-1: its own)
+    chunks: list[tuple[int, np.ndarray]]
+    lib: int = -1
 
     def index(self, rows: np.ndarray, specs: np.ndarray) -> np.ndarray:
         key = (self.rows.astype(np.int64) << 32) | self.specs
@@ -400,20 +388,18 @@ class Reads:
             d = pl.read_parquet(SEL / f"{name}.parquet").sort("mol_id")
             self.group_terms[name] = group_terms(g, np.array([mid[m] for m in d["mol_id"].to_list()], np.int64),
                                                  d["spectra"].to_list())
-            self.group_held[name] = held_out(d["mol_id"].to_numpy(), holdout)  # per member (kread's m)
+            self.group_held[name] = held_out(d["mol_id"].to_numpy(), holdout)
         kg = pl.concat([self.group_terms[n].select("row", "spectrum") for n in ("s2", "memo")])
         st = self.s1_terms
         self.sets = {"s1": read_set("s1", SEL / "packed", st["own"]["row"].to_numpy(), st["own"]["spectrum"].to_numpy()),
                      "s1_donor": read_set("s1_donor", SEL / "packed", st["donor"]["row"].to_numpy(), st["donor"]["spectrum"].to_numpy()),
                      "kg": read_set("kg", GROUPS / "packed", kg["row"].to_numpy(), kg["spectrum"].to_numpy())}
-        # S1's own reads under the competition test's library label: the condition every hidden spectrum is read in.
         from dataclasses import replace
 
         from casmi.data.test_set import PROXY_LIB
         from casmi.spectra import LIB_INDEX
 
         self.sets["s1_test_lib"] = replace(self.sets["s1"], name="s1_test_lib", lib=LIB_INDEX[PROXY_LIB])
-        # The base read's index must describe these very cells.
         base = np.load(BASE / "index.npz")
         for name, terms in self.group_terms.items():
             cells = terms.unique("cell", keep="first").sort("cell")
@@ -424,7 +410,6 @@ class Reads:
     def _instances(self, model: FModel, compiled, device, names: list[str]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
         """Per read set: (log-likelihood, noise gate) of each instance. Results stay on the device until the end."""
         sets = [self.sets[n] for n in names]
-        # One spare slot past the end takes the padding instances, so the scatter needs no mask (and no host sync).
         out = {n: (torch.full((len(rs.rows) + 1,), torch.nan, device=device), torch.full((len(rs.rows) + 1,), torch.nan, device=device))
                for n, rs in zip(names, sets, strict=True)}
         loader = torch.utils.data.DataLoader(ReadStream(sets), batch_size=None, num_workers=self.workers,
@@ -502,14 +487,14 @@ def summarise(reads: Reads, raw: dict, base: dict, baselines: dict) -> dict:
         a, r = s.own(rivals), b.own(rivals)
         out[f"s1_{rivals}"] = split(a["rr"], s.e180) | {"top1": split(a["top1"], s.e180)["sel"],
                                                          "vs_fwd": paired_sel(a["rr"], r["rr"], s.e180)}
-    out["s1_slice"]["vs_c"] = paired_sel(s.own("slice")["rr"], baselines["c_rr"], s.e180)  # c was read on the slice rows
+    out["s1_slice"]["vs_c"] = paired_sel(s.own("slice")["rr"], baselines["c_rr"], s.e180)
     truth = index["s1_true"]
     n_spec = np.bincount(raw["s1_term_cell"], minlength=len(truth))
     out["s1_truth_nll"] = float(-raw["s1_u"][truth, 0].sum() / n_spec[truth].sum())
-    out["s1_truth_nll_base"] = float(base["nll"].mean())  # fwd-v2 on the same spectra (the guard's: S1 truths' own)
+    out["s1_truth_nll_base"] = float(base["nll"].mean())
     if "s2_u" not in raw:
         return out
-    if "s1_test_lib_u" in raw:  # a read that predates it lacks it
+    if "s1_test_lib_u" in raw:
         t = S1(index, raw | {"s1_u": raw["s1_test_lib_u"][:, None]}).own("all")["rr"]
         out["s1_test_lib"] = {"rr": split(t, s.e180)["sel"], "vs_own": paired_sel(t, s.own("all")["rr"], s.e180)}
     sw, swb = s.swap("all"), b.swap("all")
@@ -517,7 +502,7 @@ def summarise(reads: Reads, raw: dict, base: dict, baselines: dict) -> dict:
                       "vs_fwd": paired_sel(sw["rr"], swb["rr"], s.e180),
                       "dep": split(s.own("all")["rr"] - sw["rr"], s.e180)["sel"],
                       "base_dep": split(b.own("all")["rr"] - swb["rr"], s.e180)["sel"]}
-    keep = ~reads.group_held["s2"]  # S2's members in the hold-out leave every S2 number (per member, kread's order)
+    keep = ~reads.group_held["s2"]
     s2, s2b = ({k: v[keep] for k, v in s2_reads(index, r).items()} for r in (raw, base))
     out["s2"] = {"own_rr": float(np.mean(s2["own_rr"])), "base_own_rr_in_sample": float(np.mean(s2b["own_rr"])),
                  "vs_fwd_in_sample": paired(s2["own_rr"], s2b["own_rr"]), "swap_rr": float(np.nanmean(s2["swap_rr"])),
@@ -531,9 +516,6 @@ def summarise(reads: Reads, raw: dict, base: dict, baselines: dict) -> dict:
     m_s2, m_memo = kept_margins("s2"), kept_margins("memo")
     out["memo"] = {"margin_memo": float(m_memo.mean()), "margin_s2": float(m_s2.mean()), "gap": float(m_memo.mean() - m_s2.mean())}
     return out
-
-
-# ------------------------------------------------------------------------------------------------------- train
 
 
 def step_fn(model: FModel, b: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -555,7 +537,7 @@ def warm_up(model: FModel, recipe: Recipe, train_step, device, board) -> None:
     stream = TrainStream(recipe)
     stream._prepare()
     seen: dict[int, dict] = {}
-    for n in range(1_000_000, 1_000_000 + 10_000):  # batch numbers the run never draws
+    for n in range(1_000_000, 1_000_000 + 10_000):
         k = stream.plan(n)[0]
         if k in seen:
             continue
@@ -613,7 +595,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     step, best, last_full = 0, -float("inf"), 0
     if saved:
         model.load_state_dict(saved["model"])
-        require_saved_order(model, params, saved["model"])  # EMA and optimiser state are positional
+        require_saved_order(model, params, saved["model"])
         for o, s in zip(opts, saved["opts"], strict=True):
             o.load_state_dict(s)
         from casmi.training import device_lrs
@@ -627,7 +609,6 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     stream = TrainStream(recipe, start=step)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
                                          prefetch_factor=4, multiprocessing_context="forkserver")
-    # Over the recipe's buckets, declared at Dynamo's default limit (8), past which a shape is an error.
     train_step = compile_fn(step_fn, variants=8, mode=recipe.compile_mode)
     read_step = compile_fn(read_fn, variants=8)
     reads = Reads(recipe.read_workers, ROOT / recipe.holdout)
@@ -688,9 +669,9 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
         board.flush()
         return
     model.train()
-    it = iter(loader)  # the workers start (and collate ahead) while the warm-up compiles
+    it = iter(loader)
     t_warm = time.monotonic()
-    warm_up(model, recipe, train_step, device, board)  # every invocation: a resumed slice compiles here, not in its steps
+    warm_up(model, recipe, train_step, device, board)
     t_warm = time.monotonic() - t_warm
     print(f"warm-up {t_warm:.1f} s (start to warm {time.monotonic() - start:.1f} s)", flush=True)
     board.add_scalar("warmup/seconds", t_warm, step)

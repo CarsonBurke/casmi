@@ -27,7 +27,6 @@ def test_distinct_charged_carrier_mechanisms(name, mechanism):
     mass = formula_mass(atoms)
     mz = parse_adduct(name).ion_mz(mass)
     assert mechanism in compatibility(mz, "[M+H]+", atoms, mass)
-    # The separation between differently signed radicals is only twice the electron mass.
     assert (mechanism in compatibility(mz, "[M-H]-", atoms, mass)) == (mechanism == "radical")
 
 
@@ -53,7 +52,6 @@ def test_transfer_trigger_keeps_units_and_recorded_mode():
     assert proposals["grid"] == lookup(center, 0.005)
     assert proposals["HCl"] == lookup(center - HCL)
     assert proposals["mirror_HCl"] == lookup(center + HCL)
-    # Production window spans always have positive length.
     accepted = variants(ad.name, mz, "positive", 0, [491.119, 491.16], lambda x, guard=0: ((x, x + 1e-7),))
     assert not accepted["mode"] and len(accepted["observed"]) == 1
 

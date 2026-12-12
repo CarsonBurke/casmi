@@ -221,7 +221,6 @@ def _order(frame, scores, posterior, arm):
 
 
 def _reserve(ranks: pl.DataFrame, q: pl.DataFrame) -> pl.DataFrame:
-    # This is a separate issuance order. The probabilities remain those of the fitted spectral model.
     arms = {"fitted": "reserved", "fitted_matched": "reserved_matched", "fitted_perm": "reserved_perm"}
     return (ranks.filter(pl.col("arm").is_in(list(arms)))
             .join(q.select(*GROUP, "issued_formula"), on=GROUP, validate="m:1")

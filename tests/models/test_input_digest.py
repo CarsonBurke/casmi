@@ -41,7 +41,7 @@ def test_the_same_inputs_give_the_same_record_and_the_digest_restarts_after_each
     a = _epoch(_buffers(), _keys())
     assert a == _epoch(_buffers(), _keys())
     d = InputDigest("cpu")
-    for _ in range(2):  # two epochs of the same batches through one instance: the second starts afresh
+    for _ in range(2):
         for buf, key in zip(_buffers(), _keys(), strict=True):
             d.observe(buf)
             d.index(key)
@@ -64,18 +64,17 @@ def test_a_changed_byte_word_order_batch_order_or_plan_changes_its_digest():
     assert not torch.equal(swapped[2], buffers[2])
     assert _epoch(swapped, keys)["content_fold"] != base["content_fold"]
 
-    reordered = _epoch(buffers[::-1], keys)  # the same batches in another order, under the same plans
+    reordered = _epoch(buffers[::-1], keys)
     assert reordered["content_fold"] != base["content_fold"]
     assert _epoch(buffers[::-1], keys[::-1])["index_blake2b"] != base["index_blake2b"]
-    assert _epoch(buffers[:2], keys[:2])["content_fold"] != base["content_fold"]  # a skipped batch
-    zeros = [torch.zeros(64, dtype=torch.uint8)] * 2  # all-zero batches still move the chain, one per batch
+    assert _epoch(buffers[:2], keys[:2])["content_fold"] != base["content_fold"]
+    zeros = [torch.zeros(64, dtype=torch.uint8)] * 2
     assert _epoch(zeros[:1], keys[:1])["content_fold"] != _epoch(zeros, keys[:2])["content_fold"]
 
     plans = list(keys)
-    plans[1] = plan_key(0, 1, (np.arange(8) + 1, np.array([1, 3])))  # one sampled row differs
+    plans[1] = plan_key(0, 1, (np.arange(8) + 1, np.array([1, 3])))
     replanned = _epoch(buffers, plans)
     assert replanned["index_blake2b"] != base["index_blake2b"] and replanned["content_fold"] == base["content_fold"]
-    # The key binds the epoch, the index, every array's dtype and shape, and absent arrays.
     arrays = (np.arange(8), None)
     assert len({plan_key(0, 0, arrays), plan_key(1, 0, arrays), plan_key(0, 1, arrays),
                 plan_key(0, 0, (np.arange(8, dtype=np.int32), None)), plan_key(0, 0, (np.arange(8).reshape(2, 4), None)),
@@ -92,11 +91,9 @@ def test_no_single_word_change_leaves_a_batch_checksum_unchanged():
             v[i] = int((int(v[i]) + delta + 2**31) % 2**32 - 2**31)
             if not torch.equal(v, w):
                 assert int(checksum(v)) != base, (i, delta)
-    # The fold is Horner's rule over the batches mod 2**64.
     acc = torch.zeros((), dtype=torch.int64)
     acc = fold(fold(acc, w), w)
     assert int(acc) % 2**64 == (base * FOLD + base) % 2**64
-    # A buffer whose length is no multiple of 4 is read byte by byte.
     odd = torch.arange(7, dtype=torch.uint8)
     assert words(odd).tolist() == list(range(7))
 
@@ -108,7 +105,7 @@ def test_a_resumed_epoch_continues_its_checkpointed_digest():
     for buf, key in zip(buffers[:2], keys[:2], strict=True):
         first.observe(buf)
         first.index(key)
-    state = json.loads(json.dumps(first.state()))  # as a checkpoint holds it
+    state = json.loads(json.dumps(first.state()))
     resumed = InputDigest("cpu")
     resumed.load(state, in_epoch=2)
     for buf, key in zip(buffers[2:], keys[2:], strict=True):
@@ -116,7 +113,7 @@ def test_a_resumed_epoch_continues_its_checkpointed_digest():
         resumed.index(key)
     assert resumed.close(0, 5) == whole
     older = InputDigest("cpu")
-    older.load(None, in_epoch=2)  # a checkpoint from before the digest, or one that disagrees with the cursor
+    older.load(None, in_epoch=2)
     assert older.first == 2
     older.load(state, in_epoch=3)
     assert older.first == 3 and older.batches == 0
@@ -131,7 +128,7 @@ def _runs(tmp_path, name: str, records: list[dict]):
 
 def test_a_replay_check_names_the_epochs_whose_inputs_differ(tmp_path, capsys):
     e0, e1 = _epoch(_buffers(), _keys(), 0), _epoch(_buffers(seed=1), _keys(), 1)
-    reference = _runs(tmp_path, "ref", [e0, e1, e1])  # epoch 1 written twice by a resumed session: agreeing
+    reference = _runs(tmp_path, "ref", [e0, e1, e1])
     same = _runs(tmp_path, "same", [e0, e1])
     other = _runs(tmp_path, "other", [e0, e1 | {"content_fold": "0" * 16}])
     assert compare(reference, same) == []
@@ -142,7 +139,6 @@ def test_a_replay_check_names_the_epochs_whose_inputs_differ(tmp_path, capsys):
         main([str(reference), str(other)])
     partial = _runs(tmp_path, "partial", [e0 | {"first_index": 2}])
     assert compare(reference, partial) == ["epoch 0: a partial record (resumed without its digest state) proves nothing"]
-    # A whole and a partial record of one epoch (a run extended past a mid-epoch end): the whole one stands.
     extended = _runs(tmp_path, "extended", [e0 | {"first_index": 2, "content_fold": "1" * 16}, e0, e1])
     assert read_records(extended)[0] == e0 and compare(reference, extended) == []
     assert compare(reference, _runs(tmp_path, "later", [e0 | {"last_step": 99}])) == ["epoch 0: differs in last_step"]
@@ -195,7 +191,7 @@ def test_the_trainers_keyed_batches_give_the_same_digests_for_the_same_seed(stor
 
     first = records(0)
     assert first == records(0)
-    assert first[0]["index_blake2b"] != first[1]["index_blake2b"]  # each epoch has its own order
+    assert first[0]["index_blake2b"] != first[1]["index_blake2b"]
     other = records(1)
     assert all(a["index_blake2b"] != b["index_blake2b"] and a["content_fold"] != b["content_fold"]
                for a, b in zip(first, other, strict=True))
@@ -235,7 +231,7 @@ def test_the_device_fold_matches_the_host_fold_and_queues_no_sync():
     for buf in host:
         cpu.observe(buf)
     device = [b.cuda() for b in host]
-    gpu.observe(device[0])  # compiles
+    gpu.observe(device[0])
     torch.cuda.synchronize()
     torch.cuda.set_sync_debug_mode("error")
     try:

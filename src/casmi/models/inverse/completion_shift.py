@@ -49,8 +49,6 @@ def _score(degree, nbr, bond, atom, tmp, work, buf, seen, bits, incl, regions, l
                     seen[addr] = True
                     bits[count] = addr
                     count += 1
-    # Each radius-two atom environment is the union of its neighbours'
-    # incident bonds. Keep the first code per bond set as in folded Morgan.
     used = 0
     for i in range(n):
         if degree[i] < 2:
@@ -92,8 +90,6 @@ def _score(degree, nbr, bond, atom, tmp, work, buf, seen, bits, incl, regions, l
         dest[j] = s / total
     for p in range(count):
         seen[bits[p]] = False
-    # Refine four more times with a commutative neighbourhood update.
-    # This is an index only, never the molecular equality predicate.
     for level in range(4):
         src = work if level % 2 == 0 else tmp
         out = tmp if level % 2 == 0 else work

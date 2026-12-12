@@ -94,7 +94,6 @@ def prefix(row, depth, banned=()):
         return np.empty(0, np.int64)
     order = rel_issue.top(row, take)
     price = row[order]
-    # Independent verification takes linear time even for the heaviest owner.
     last = order[-1]
     before = np.count_nonzero(row > price[-1]) + np.count_nonzero(row[:last] == price[-1])
     require(
@@ -116,8 +115,6 @@ def witnesses(rows):
     if unknown.any():
         exact, _, cold = catalogue._keys(rows[unknown])
         if cold:
-            # A charged form may share a certificate across different formulas.
-            # Only genuinely missing certificates use the persistent key store.
             from casmi.compile_cache import grant
             from casmi.e2s.isomers import IsomerStore
 
@@ -137,7 +134,6 @@ def repeats(sid, skeleton, resolve=witnesses):
     physical, ix = np.unique(rows, return_inverse=True)
     keys = resolve(physical)[ix]
     require(np.all(keys != b""), "missing certificate")
-    # The certificate pass returned skeleton order. Recover the issuing rank.
     rank = (sid[owner] == rows[:, None]).argmax(1)
     ordered = np.lexsort((rank, keys, owner))
     a, b = ordered[:-1], ordered[1:]
@@ -174,7 +170,6 @@ def order(bank, layout, z, skeleton, *, depth=DEPTH, resolve=witnesses):
                 excluded = banned.setdefault((j, i), set())
                 p = prefix(values[j], depth, excluded)
                 pos = a + p
-                # Map only the prefix back to the physical bank, never a full owner x bank matrix.
                 local = np.searchsorted(stops, pos, side="right")
                 g = layout.route_off[i] + local
                 slots = layout.starts[g] + pos - layout.slot[g]

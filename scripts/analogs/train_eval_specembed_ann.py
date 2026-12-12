@@ -129,7 +129,6 @@ def _tokenize_csr_denoise_abc(
         if n <= 0 or not np.isfinite(pmz) or pmz <= 0.0:
             continue
 
-        # SpecDenoise ABC filter pass
         keep = np.empty(n, dtype=np.bool_)
         n_keep = 0
         w_keep_sum = 0.0
@@ -138,14 +137,11 @@ def _tokenize_csr_denoise_abc(
             m = float(mz_all[lo + j])
             w = float(w_all[lo + j])
             ok = True
-            # Filter A: precursor ringing
             d = abs(m - pmz)
             if d > RINGING_MIN_DA and d < RINGING_MAX_DA:
                 ok = False
-            # Filter B: above precursor
             if ok and m > pmz + ABOVE_PMZ_DA:
                 ok = False
-            # Filter C: mass defect for |charge| == 1
             if ok and abs_chg == 1:
                 frac = m - math.floor(m)
                 max_pos = DEFECT_POS_SLOPE * m + DEFECT_POS_INTERCEPT
@@ -157,11 +153,9 @@ def _tokenize_csr_denoise_abc(
                 n_keep += 1
                 w_keep_sum += w
 
-        # Safety guard: fallback to unfiltered if < min(2, n) kept
         min_req = 2 if n >= 2 else n
         use_filter = (n_keep >= min_req) and (w_keep_sum > 0.0)
 
-        # Collect kept peaks
         m_cnt = n_keep if use_filter else n
         buf_m = np.empty(m_cnt, dtype=np.float32)
         buf_w = np.empty(m_cnt, dtype=np.float32)
@@ -172,7 +166,6 @@ def _tokenize_csr_denoise_abc(
             if (not use_filter) or keep[j]:
                 w = float(w_all[lo + j])
                 if do_aug and m_cnt > 4:
-                    # Fast xorshift64* for light intensity jitter + 10% dropout
                     rng_state ^= rng_state >> np.uint64(12)
                     rng_state ^= rng_state << np.uint64(25)
                     rng_state ^= rng_state >> np.uint64(27)
@@ -180,20 +173,17 @@ def _tokenize_csr_denoise_abc(
                     if u < 0.10:
                         w = 0.0
                     else:
-                        # jitter in [0.75, 1.30]
                         w *= 0.75 + 0.55 * u
                 buf_m[idx] = np.float32(mz_all[lo + j])
                 buf_w[idx] = np.float32(w)
                 idx += 1
 
-        # Select top-max_peaks by intensity
         order = np.argsort(-buf_w)
         k = m_cnt if m_cnt < max_peaks else max_peaks
         w_sum = 0.0
         for t in range(k):
             w_sum += float(buf_w[order[t]])
         if w_sum <= 0.0:
-            # Fallback if augmentation zeroed everything
             w_sum = 1.0
         for t in range(k):
             oj = order[t]
@@ -252,7 +242,6 @@ class _V4TrainData:
         self.spectra = PackedSpectra.load(root / "data/e2s/kmine2/spectra")
         status = np.load(packed_dir / "status.npy", mmap_mode="r")
 
-        # Adduct LUT from corpus spectra_store/adducts.txt
         adduct_txt = (root / "data/corpus/spectra_store/adducts.txt").read_text().splitlines()
         self.add_off_lut, self.add_pol_lut = adduct_neutral_offset_lut(adduct_txt)
 
@@ -340,7 +329,6 @@ class _V4TrainData:
             did = int(dom_ids[clean_ss[0]])
             dom_name = DOMAINS[did] if 0 <= did < len(DOMAINS) else "other"
             wi = float(w_map.get(dom_name, 1.0))
-            # Mildly upweight cross-polarity & cross-adduct owners so the model sees plenty of cross-ion pairs
             if 1 in pols_set and 2 in pols_set:
                 wi *= 2.0
             elif len(adds_set) >= 2:
@@ -358,11 +346,9 @@ class _V4TrainData:
         self.sample_probs = w_arr / w_arr.sum()
         self.n_owners = len(self.owner_row)
 
-        # Load Morgan2-2048 fingerprints (ZERO RDKit)
         self.owner_fp, self.owner_pop = _lookup_morgan_packed(o_smis, root)
         del o_smis
 
-        # Load 36 MiB same-formula Tanimoto hard cache and map hard_rows -> owner_idx
         hard_dir = root / "data/cache/specuni_tanimoto_hard_v4_k24"
         h_owner_row = np.load(hard_dir / "owner_row.npy")
         h_rows = np.load(hard_dir / "hard_rows.npy")
@@ -400,7 +386,6 @@ class _V4TrainData:
         t0 = time.monotonic()
         n = self.n_owners
         bit_masks = (torch.ones(64, device=device, dtype=torch.int64) << torch.arange(64, device=device, dtype=torch.int64))
-        # Unpack all 235k fingerprints on GPU in FP16 (235k x 2048 x 2B = 963 MB VRAM)
         fp_all = torch.empty((n, 2048), device=device, dtype=torch.float16)
         for c0 in range(0, n, 16384):
             c1 = min(c0 + 16384, n)
@@ -414,10 +399,9 @@ class _V4TrainData:
         chunk = 2048
         for c0 in range(0, n, chunk):
             c1 = min(c0 + chunk, n)
-            inter = torch.matmul(fp_all[c0:c1], fp_all_t).float()  # (chunk, N)
+            inter = torch.matmul(fp_all[c0:c1], fp_all_t).float()
             denom = (pop_all[c0:c1].unsqueeze(1) + pop_all.unsqueeze(0) - inter).clamp_min(1.0)
             tan = inter / denom
-            # Mask self
             ar = torch.arange(c1 - c0, device=device)
             tan[ar, ar + c0] = -1.0
             vals, idxs = torch.topk(tan, k=k, dim=-1, largest=True, sorted=True)
@@ -482,7 +466,6 @@ class _V4TrainData:
                     best_p = lo + off_p + (1 if (lo + off_p) >= q_pos else 0)
                 scans_p[i] = self.scans[best_p]
 
-        # Sample ANY-MASS structural analogs (different mass, high Tanimoto >= 0.50!) + same-formula hard rivals (same mass, lower Tanimoto!)
         extra_owners: list[int] = []
         extra_scans: list[int] = []
         n_ana_target = b_hard
@@ -560,9 +543,8 @@ def _gpu_tanimoto_matrix(
     bit_masks: torch.Tensor,
 ) -> torch.Tensor:
     """Exact pairwise Morgan2-2048 Tanimoto matrix on GPU in <0.05ms (`(N, N)` float32)."""
-    # fp_u64: (N, 32) int64 (view of uint64), bit_masks: (64,) int64
     bits = ((fp_u64.unsqueeze(-1) & bit_masks) != 0).reshape(fp_u64.shape[0], 2048).to(torch.float32)
-    inter = bits @ bits.T  # (N, N)
+    inter = bits @ bits.T
     p = pop.to(torch.float32)
     denom = (p.unsqueeze(1) + p.unsqueeze(0) - inter).clamp_min(1.0)
     tan = (inter / denom).clamp(0.0, 1.0)
@@ -580,16 +562,14 @@ def _compute_loss(
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Tanimoto-Supervised InfoNCE + Tail-Weighted Cosine Regression + Listwise Tanimoto-KL."""
     n = z.shape[0]
-    sim = z @ z.T  # (N, N) in [-1, 1]
+    sim = z @ z.T
 
-    # 1. Symmetrized cross-view InfoNCE between View A (0..B) and View B (B..2B)
     z_q = z[:b_anchor]
     z_p = z[b_anchor : 2 * b_anchor]
     logits_qp = (z_q @ z_p.T) * logit_scale
     labels = torch.arange(b_anchor, device=z.device)
     l_nce = 0.5 * (F.cross_entropy(logits_qp, labels) + F.cross_entropy(logits_qp.T, labels))
 
-    # 2. Tail-weighted SmoothL1 cosine regression to exact Morgan2-2048 Tanimoto
     eye = torch.eye(n, device=z.device, dtype=torch.bool)
     off = ~eye
     s_off = sim[off]
@@ -597,7 +577,6 @@ def _compute_loss(
     w_off = 1.0 + 4.0 * (t_off >= 0.40).float() + 8.0 * (t_off >= 0.70).float()
     l_reg = (w_off * F.smooth_l1_loss(s_off, t_off, beta=0.05, reduction="none")).mean()
 
-    # 3. Listwise Tanimoto-KL ranking loss over all j != i
     s_masked = sim.masked_fill(eye, -1e4)
     t_masked = tan.masked_fill(eye, -1e4)
     p_tgt = F.softmax(t_masked / 0.12, dim=-1)
@@ -719,7 +698,6 @@ def _build_library_index(
         meta = meta.filter(~pl.col("lib_row").is_in(pl.Series(exclude_rows, dtype=pl.Int64).implode()))
     meta = meta.join(struct_clean, on="mol_id", how="inner")
 
-    # Cap to at most `max_scans_per_key` diverse scans per key (preferring diverse mode/adduct, highest n_peaks)
     meta_sel = (
         meta.sort(["key", "mode", "adduct", "n_peaks"], descending=[False, False, False, True])
         .with_columns(pl.int_range(0, pl.len()).over("key").alias("_rk"))
@@ -757,7 +735,7 @@ def _build_library_index(
         flush=True,
     )
     return {
-        "z": z_key,  # (L, 256) float16 on GPU
+        "z": z_key,
         "keys": keys_arr,
         "key_to_idx": {k: i for i, k in enumerate(keys_arr)},
         "fp": fp_key,
@@ -810,10 +788,8 @@ def _eval_panel_retrieval(
     spectra_lists = bags["spectra"].to_list()
 
     if swapguard:
-        # Permute spectra across queries by shift +137
         spectra_lists = [spectra_lists[(i + 137) % n_q] for i in range(n_q)]
 
-    # Flatten query scans & track per-query slice flags (has [M+Na]+, negative-only)
     q_rows_flat: list[int] = []
     q_bidx_flat: list[int] = []
     q_has_na = np.zeros(n_q, dtype=np.bool_)
@@ -856,7 +832,6 @@ def _eval_panel_retrieval(
         n_bags=n_q,
     ).to(torch.float16)
 
-    # Retrieve top-64 from SpecEmbed-ANN so after excluding same-lib/own-mol if needed we still have >=32
     se_idx, se_sims = search_specembed_ann(z_q, lib_idx["z"], top_k=64)
 
     q_fp, q_pop = _lookup_morgan_packed(truth_smis, ROOT)
@@ -865,7 +840,6 @@ def _eval_panel_retrieval(
     lib_fp = lib_idx["fp"]
     lib_pop = lib_idx["pop"]
 
-    # Build filtered SpecEmbed top-32 and Union top-25 per query
     se_keys_list: list[list[str]] = []
     se_sims_list: list[list[float]] = []
     fl_keys_list: list[list[str]] = []
@@ -899,7 +873,6 @@ def _eval_panel_retrieval(
         se_keys_list, se_sims_list, fl_keys_list, fl_sims_list, se_top=32, fl_top=16, out_top=25
     )
 
-    # Identify cross-polarity-only C1 queries (query is neg-only, library key has pos-only, or vice versa)
     q_xpol_slice = np.zeros(n_q, dtype=np.bool_)
     for i in range(n_q):
         if q_is_neg[i]:
@@ -1023,7 +996,6 @@ def _score_test_c1_peakformer_gpu(device: torch.device) -> list[dict]:
         q_neu = q_v["q_neu"].to_numpy()
         q_mode = q_v["q_mode"].to_numpy()
 
-        # Tight 0.005 Da (~10 ppm) neutral-mass window for fast exact C1PeakFormer audit on 400q test
         tol = 0.005
         los = np.searchsorted(r_neu, q_neu - tol, side="left")
         his = np.searchsorted(r_neu, q_neu + tol, side="right")
@@ -1109,12 +1081,10 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     print(f"[specembed_ann_v1] device={device} threads={n_threads} steps={args.steps}", flush=True)
 
-    # 1. Load V4-clean training data + mine ANY-MASS structural analogs on GPU (~3s)
     train_data = _V4TrainData(ROOT)
     if device.type == "cuda":
         train_data.mine_anymass_analogs_gpu(device, k=16, min_tan=0.50)
 
-    # 2. Build model & compile
     cfg = SpecEmbedConfig()
     model = SpecEmbedEncoder(cfg).to(device)
     n_params = sum(p.numel() for p in model.parameters())
@@ -1129,7 +1099,6 @@ def main() -> None:
     warmup = min(300, args.steps // 10)
     bit_masks = (torch.ones(64, device=device, dtype=torch.int64) << torch.arange(64, device=device, dtype=torch.int64))
 
-    # 3. Train loop
     t_tr = time.monotonic()
     log_every = max(500, args.steps // 16)
     acc = {"loss": 0.0, "nce": 0.0, "reg": 0.0, "kl": 0.0}
@@ -1167,7 +1136,6 @@ def main() -> None:
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
 
-        # EMA update
         ema_decay = 0.995 if step > warmup else 0.98
         with torch.no_grad():
             for ep, mp in zip(ema.parameters(), model.parameters(), strict=True):
@@ -1202,16 +1170,12 @@ def main() -> None:
     )
     print(f"[train] done in {train_s:.1f}s | peak_vram={train_peak_gib:.2f} GiB | saved {ckpt_path}", flush=True)
 
-    # Free training state before library encoding + eval
     del train_data, opt, compiled, model
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
     eval_model = torch.compile(ema) if device.type == "cuda" else ema
 
-    # 4. Encode FULL corpus (268k) and library_gnps (404k), excluding ONLY W1's exact 6,759 query spectra
-    # (training was strictly V4-embargoed against all 77k blocked keys & 477k copy scans; at eval time the reference
-    # library must retain all legal non-self library structures just like FlashEntropySearch!)
     w1_all_bags = pl.read_parquet(DATA / "tmp/iso_unified_20261124/eval/w1/bags.parquet", columns=["spectra"])
     w1_own_rows = np.unique(w1_all_bags["spectra"].explode().drop_nulls().to_numpy().astype(np.int64))
     print(f"[eval_lib] excluding {len(w1_own_rows):,} exact W1 query scan rows from reference indexes", flush=True)
@@ -1224,7 +1188,6 @@ def main() -> None:
     gnps_struct = pl.read_parquet(DATA / "library_gnps/structures.parquet", columns=["mol_id", "key", "smiles"])
     lib_gnps = _build_library_index(eval_model, gnps_store, gnps_struct, device, max_peaks=cfg.max_peaks, exclude_rows=w1_own_rows)
 
-    # 5. Measure GPU retrieval latency: 400 competition test queries vs 404k library embeddings
     test_q = pl.read_parquet(DATA / "test/queries.parquet")
     test_store = SpectrumStore(DATA / "test/spectra_store")
     t_add = (test_store.path / "adducts.txt").read_text().splitlines()
@@ -1242,7 +1205,6 @@ def main() -> None:
         n_bags=test_q.height,
     ).to(torch.float16)
 
-    # Warmup + 50 timed GPU retrievals (400q vs 404k)
     z_lib_t = lib_gnps["z"].T.contiguous()
     for _ in range(5):
         _ = torch.topk(torch.matmul(z_test, z_lib_t), k=32, dim=-1)
@@ -1257,7 +1219,6 @@ def main() -> None:
     lat_p95_ms = float(np.percentile(times_ms, 95))
     print(f"[latency] 400q vs {lib_gnps['z'].shape[0]:,} library_gnps embeddings: median={lat_med_ms:.2f} ms, p95={lat_p95_ms:.2f} ms", flush=True)
 
-    # 6. Load precomputed V4-clean FlashEntropySearch donors for H1, NP500, W1
     def _load_donors_by_bag(path: Path) -> dict[int, tuple[list[str], list[float]]]:
         df = pl.read_parquet(path, columns=["bag_id", "key", "sim", "rank"]).sort(["bag_id", "rank"])
         out: dict[int, tuple[list[str], list[float]]] = {}
@@ -1278,12 +1239,10 @@ def main() -> None:
     w1_pack = load_w1_pack(DATA, include_v3=False)
     strict_bids = w1_pack.queries.filter("guarded").select("bag_id")
     w1_bags = pl.read_parquet(DATA / "tmp/iso_unified_20261124/eval/w1/bags.parquet").join(strict_bids, on="bag_id", how="semi")
-    # Attach truth_smiles (and mass if absent) to w1_bags from splits/queries.parquet
     w1_q_cols = ["key", "smiles"] + ([] if "mass" in w1_bags.columns else ["mass"])
     w1_q_smi = pl.read_parquet(DATA / "splits/queries.parquet", columns=w1_q_cols).unique("key")
     w1_bags = w1_bags.join(w1_q_smi.rename({"key": "truth_key", "smiles": "truth_smiles"}), on="truth_key", how="left")
 
-    # W1 FlashEntropySearch donors from data/eval/analogs.parquet mapped to bag_id & key
     m2k = dict(zip(corp_struct["mol_id"].to_list(), corp_struct["key"].to_list(), strict=True))
     w1_qid_to_bid = dict(zip(w1_bags["qid"].to_list(), w1_bags["bag_id"].to_list(), strict=True))
     w1_ana = pl.read_parquet(DATA / "eval/analogs.parquet").sort(["qid", "sim"], descending=[False, True])
@@ -1318,7 +1277,6 @@ def main() -> None:
                 flush=True,
             )
 
-    # Also evaluate SpecEmbed-ANN on 404k library_gnps!
     for pname, pbags, pqstore, pflash in [
         ("H1_154q_gnps404k", h1_bags, h1_qstore, h1_flash),
         ("NP500_500q_gnps404k", np_bags, np_qstore, np_flash),
@@ -1334,7 +1292,6 @@ def main() -> None:
             flush=True,
         )
 
-    # 7. SwapGuard permuted-spectrum control on W1 (2,736q)
     sg = _eval_panel_retrieval("W1_SwapGuard", w1_bags, corp_store, eval_model, lib_corp, w1_flash, device, max_peaks=cfg.max_peaks, swapguard=True)
     bench["W1_SwapGuard"] = sg
     print(
@@ -1343,7 +1300,6 @@ def main() -> None:
         flush=True,
     )
 
-    # 8. Part 1 competition/test C1PeakFormer hit count on GPU
     print("\n=== Part 1 GPU C1PeakFormer hits on competition/test.parquet (400q) ===", flush=True)
     test_pf = _score_test_c1_peakformer_gpu(device)
 

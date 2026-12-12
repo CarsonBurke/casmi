@@ -57,20 +57,17 @@ from casmi.kernels.match_lik import (
     precomputed_match_edges,
 )
 
-ANCHORED_CE_GRID: tuple[float, ...] = CE_GRID_COMPACT  # (15.0, 30.0, 45.0, 65.0)
-N_LCE_HYPS: int = 1 + len(ANCHORED_CE_GRID)  # 5: [native, 15, 30, 45, 65]
-# Zero-CE-safe scan feature dimension:
-#   ce_eff_post, ce_nat_mean, q_ge (5), q_ent, has_ce_raw, ce_span_eff, is_stepped,
-#   spec_charge, prec_mz, scan_min_w, scan_conc, breakdown_phys (6) = 21 -> + q_nat_minus_grid = 22
+ANCHORED_CE_GRID: tuple[float, ...] = CE_GRID_COMPACT
+N_LCE_HYPS: int = 1 + len(ANCHORED_CE_GRID)
 N_SCAN_FEAT_V3: int = 22
 
 
 @torch.no_grad()
 def compute_anchored_latent_ce_gpu(
-    bilat_5: torch.Tensor,          # (G, K, 5) float32/float64
-    group_valid: torch.Tensor,      # (G, K) bool
-    has_ce_raw: torch.Tensor,       # (G,) bool
-    ce_nat_mean: torch.Tensor,      # (G,) float32
+    bilat_5: torch.Tensor,
+    group_valid: torch.Tensor,
+    has_ce_raw: torch.Tensor,
+    ce_nat_mean: torch.Tensor,
     *,
     ce_grid: tuple[float, ...] = ANCHORED_CE_GRID,
     p_native_ce: float = DEFAULT_ANCHORED_LATENT_CE_CONFIG.p_native_ce,
@@ -96,17 +93,17 @@ def compute_anchored_latent_ce_gpu(
     log_prior = torch.cat(
         (p_nat.log()[:, None], p_grid.log()[:, None].expand(G, G_grid)),
         dim=-1,
-    )  # (G, E)
+    )
 
     gv = group_valid.bool()
-    n_k = gv.sum(dim=1, keepdim=True).clamp_min(1).double()  # (G, 1)
-    log_pi_c = -torch.log(n_k)[:, :, None]  # (G, 1, 1)
+    n_k = gv.sum(dim=1, keepdim=True).clamp_min(1).double()
+    log_pi_c = -torch.log(n_k)[:, :, None]
 
-    scaled = float(beta) * L + log_pi_c  # (G, K, E)
+    scaled = float(beta) * L + log_pi_c
     valid_l = gv[:, :, None] & torch.isfinite(scaled)
-    has_any = valid_l.any(dim=1)  # (G, E)
+    has_any = valid_l.any(dim=1)
     s_mask = torch.where(valid_l, scaled, torch.full_like(scaled, -torch.inf))
-    mx = s_mask.amax(dim=1)  # (G, E)
+    mx = s_mask.amax(dim=1)
     mx_safe = torch.where(has_any, mx, torch.zeros_like(mx))
     diff = torch.where(valid_l, scaled - mx_safe[:, None, :], torch.zeros_like(scaled))
     ex_sum = torch.where(valid_l, torch.exp(diff), torch.zeros_like(scaled)).sum(dim=1)
@@ -114,16 +111,16 @@ def compute_anchored_latent_ce_gpu(
 
     log_q = log_prior + log_ev
     log_q = log_q - torch.logsumexp(log_q, dim=-1, keepdim=True)
-    q_ge = torch.exp(log_q)  # (G, E) float64
+    q_ge = torch.exp(log_q)
 
     L_clean = torch.where(gv[:, :, None] & torch.isfinite(L), L, torch.zeros_like(L))
-    lce_bilat = (L_clean * q_ge[:, None, :]).sum(dim=-1)  # (G, K)
+    lce_bilat = (L_clean * q_ge[:, None, :]).sum(dim=-1)
     lce_resid = lce_bilat - L_clean[:, :, 0]
 
     q_f = q_ge.float()
     q_ent = (-(q_f * q_f.clamp_min(1e-12).log()).sum(dim=-1) / math.log(float(E))).clamp(0.0, 1.0)
-    grid_t = torch.tensor(ce_grid, dtype=torch.float32, device=dev)  # (G_grid,)
-    nodes = torch.cat((ce_nat_mean.float().clamp(2.0, 180.0)[:, None], grid_t[None, :].expand(G, G_grid)), dim=-1)  # (G, E)
+    grid_t = torch.tensor(ce_grid, dtype=torch.float32, device=dev)
+    nodes = torch.cat((ce_nat_mean.float().clamp(2.0, 180.0)[:, None], grid_t[None, :].expand(G, G_grid)), dim=-1)
     ce_eff_post = (q_f * nodes).sum(dim=-1)
     ce_std_post = (q_f * (nodes - ce_eff_post[:, None]).square()).sum(dim=-1).clamp_min(0.0).sqrt()
 
@@ -139,24 +136,24 @@ def compute_anchored_latent_ce_gpu(
 
 def build_v3_scan_features(
     *,
-    ce_eff_post: torch.Tensor,   # (G,) float32
-    ce_nat_mean: torch.Tensor,   # (G,) float32
-    q_ge: torch.Tensor,          # (G, 5) float32
-    q_ent: torch.Tensor,         # (G,) float32
-    ce_std_post: torch.Tensor,   # (G,) float32
-    has_ce_raw: torch.Tensor,    # (G,) bool
-    ce_span_raw: torch.Tensor,   # (G,) float32 (already /100)
-    is_stepped: torch.Tensor,    # (G,) float32
-    spec_charge: torch.Tensor,   # (G,) float32 (+1 / -1)
-    prec_mz: torch.Tensor,       # (G,) float32
-    scan_min_w: torch.Tensor,    # (G,) float32
-    scan_conc: torch.Tensor,     # (G,) float32
-    breakdown_6: torch.Tensor,   # (G, 6) float32
+    ce_eff_post: torch.Tensor,
+    ce_nat_mean: torch.Tensor,
+    q_ge: torch.Tensor,
+    q_ent: torch.Tensor,
+    ce_std_post: torch.Tensor,
+    has_ce_raw: torch.Tensor,
+    ce_span_raw: torch.Tensor,
+    is_stepped: torch.Tensor,
+    spec_charge: torch.Tensor,
+    prec_mz: torch.Tensor,
+    scan_min_w: torch.Tensor,
+    scan_conc: torch.Tensor,
+    breakdown_6: torch.Tensor,
 ) -> torch.Tensor:
     """Build 22-dim Zero-CE-safe physical scan feature vector `(G, 22)`."""
     has_f = has_ce_raw.float()
     ce_span_eff = torch.where(has_ce_raw, ce_span_raw, ce_std_post / 100.0)
-    q_shift = q_ge[:, 0] - q_ge[:, 1:].amax(dim=-1)  # positive => native matches, negative => shifted single-CE wins
+    q_shift = q_ge[:, 0] - q_ge[:, 1:].amax(dim=-1)
     return torch.cat(
         (
             (ce_eff_post / 100.0)[:, None],
@@ -228,7 +225,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
         """Run frozen Forward-v5 trunk ONCE + native path + 4-grid Anchored Latent-CE readouts."""
         batch, physical = expand(raw, shape)
         if ce_drop_inst is not None:
-            # Bag-level CE-dropout: mask raw CE to NaN BEFORE Forward-v5 & Forward-v4.5!
             ce_in = batch["ce"].masked_fill(ce_drop_inst[:, None], float("nan"))
             batch = dict(batch)
             batch["ce"] = ce_in
@@ -268,7 +264,7 @@ class DualBackboneLatentCEExtractor(nn.Module):
                     full["spec_pmz"],
                     full["spec_charge"],
                     presorted=True,
-                )  # (S, 9); first 6 are pure candidate-blind breakdown physics
+                )
                 breakdown_6 = breakdown_all[:, :6]
 
                 ce_eff, live, log_pi, has_ce = model.obs.calibrate_ce(
@@ -289,12 +285,10 @@ class DualBackboneLatentCEExtractor(nn.Module):
                     ce_true=None,
                     presorted=True,
                 )
-                # Expected effective CE of native path (ALWAYS populated even when has_ce == 0!)
                 pi_raw = torch.where(live, torch.exp(log_pi.clamp(-40.0, 0.0)), torch.zeros_like(log_pi))
                 pi_norm = pi_raw / pi_raw.sum(dim=-1, keepdim=True).clamp_min(1e-8)
                 ce_nat_mean = (pi_norm * ce_eff).sum(dim=-1).clamp(2.0, 180.0)
 
-            # Single MoleculeEncoder + Hybrid DAG pass
             captured: list[torch.Tensor] = []
             hook = None
             if capture_atoms:
@@ -327,7 +321,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
             h_pair = pair_x * (1.0 + torch.tanh(gamma_base[pair_spec])) + beta_base[pair_spec]
             h_in = h_pair if model.cfg.energy_before_hidden else model.item_hidden_pre(h_pair)
 
-            # Native path energy evaluation
             K_e = ce_eff.shape[1]
             per_k = [model._energy_capped(h_in, gamma_e[:, k], beta_e[:, k], pair_spec) for k in range(K_e)]
             with torch.autocast(dev.type, enabled=False):
@@ -345,7 +338,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
             ).contiguous()
 
             with torch.autocast(dev.type, enabled=False):
-                # Compute exact FP64 geometry match ONCE (reused by native, 4-grid LCE, AND Forward-v4.5!)
                 if not torch.is_grad_enabled():
                     pre_match, eff_edges, eff_hits, _ = compact_match_exact(
                         full, edges=int(shape.edges), hits=int(hits)
@@ -403,7 +395,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
                     "IsoDiff-v3 Forward-v5 fragment matching overflow",
                 )
 
-                # Compute item_presence ONCE for native + all 4 grid hypotheses!
                 ei_use = measured["e_item"]
                 if denoise_on:
                     q_max = peak_keep.shape[0] - 1
@@ -430,20 +421,17 @@ class DualBackboneLatentCEExtractor(nn.Module):
                 smooth_log_m, unmatched_mass = _fast_absence(log_p_det)
                 bilateral_ll = measured["spec_ll"] + model.cfg.absence_weight * smooth_log_m
 
-                # Trunk-once 4-grid Anchored Latent-CE hypotheses: {15, 30, 45, 65} eV (has_ce = 1.0)
                 G_len = len(self.ce_grid)
                 ce_grid_vec = torch.tensor(self.ce_grid, dtype=torch.float32, device=dev).view(G_len, 1)
                 has_g = torch.ones((G_len,), dtype=torch.float32, device=dev)
-                ge_all, be_all = model.energy_cond(ce_grid_vec, has_g)  # (G_len, 1, d_pair)
+                ge_all, be_all = model.energy_cond(ce_grid_vec, has_g)
                 live_1 = torch.ones((S, 1), dtype=torch.bool, device=dev)
                 log_pi_0 = torch.zeros((S, 1), dtype=torch.float32, device=dev)
                 has_1 = torch.ones((S,), dtype=torch.float32, device=dev)
 
-            # Run the 4 grid energy heads & PeakNoise under outer autocast (BF16/FP16 Tensor Cores!)
-            # and keep only segment_lse_2d / observe / match_likelihood / absence in FP32 (matching serve_engines.py).
             bilat_hyps = [bilateral_ll]
             for g_i, g_val in enumerate(self.ce_grid):
-                g_e = ge_all[g_i : g_i + 1, 0]  # (1, d_pair)
+                g_e = ge_all[g_i : g_i + 1, 0]
                 b_e = be_all[g_i : g_i + 1, 0]
                 h_g = h_in * (1.0 + torch.tanh(g_e.to(h_in.dtype))) + b_e.to(h_in.dtype)
                 if model.cfg.energy_before_hidden:
@@ -490,7 +478,7 @@ class DualBackboneLatentCEExtractor(nn.Module):
                     )
                     sm_g, _ = _fast_absence(lp_g)
                     bilat_hyps.append(m_g["spec_ll"] + model.cfg.absence_weight * sm_g)
-            bilat_5 = torch.stack(bilat_hyps, dim=-1)  # (S, 5)
+            bilat_5 = torch.stack(bilat_hyps, dim=-1)
 
         return {
             "batch": batch,
@@ -587,7 +575,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
                     precomputed_match=v5["pre_match"],
                 )
 
-                # Fast smooth bilateral absence score for Forward-v4.5 using pre_match's item_valid & e_item
                 iv_bits = v5["iv_bits"]
                 j_col = torch.arange(ITEMS, device=dev)
                 item_ok = (((iv_bits[:, None] >> j_col[None, :]) & 1) != 0) & (
@@ -629,7 +616,7 @@ class DualBackboneLatentCEExtractor(nn.Module):
         raw: dict[str, torch.Tensor],
         shape,
         hits: int,
-        row_pair_wl: torch.Tensor | None = None,  # (R, K, 12) or None
+        row_pair_wl: torch.Tensor | None = None,
         *,
         ce_drop_inst: torch.Tensor | None = None,
         with_embeddings: bool = True,
@@ -730,7 +717,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
             )
             dmz_ppm = torch.zeros((Q,), dtype=torch.float32, device=dev)
 
-        # Top-T predicted-but-ABSENT ions per instance (exact Forward-v5 log_p_det)
         row_spec = indexed["row_spec"]
         item_ok = item_valid & (spec_valid[row_spec] & (row_spec < S - 1))[:, None]
         item_obs = torch.zeros(R * ITEMS, dtype=torch.bool, device=dev)
@@ -783,7 +769,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
         else:
             top_u_pair = None
 
-        # Raw CE summary (post bag-level CE-dropout) + scan floor/concentration
         ce = batch["ce"]
         ce_known = ce.isfinite() & (ce > 0.0)
         ce_clean = ce.masked_fill(~ce_known, 0.0).float()

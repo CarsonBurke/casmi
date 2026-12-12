@@ -5,7 +5,6 @@ from scripts.discovery import atom_literal_grade as grade
 
 
 def test_source_mass_and_schedule():
-    # Repeated formula on interleaved owners. Only rows 0 and 3 can swap.
     slots = pl.DataFrame(
         dict(
             qid=[1, 2, 1, 1, 1],

@@ -213,8 +213,6 @@ def run(projection, plan):
     start = perf_counter()
     cfg, sources, _ = layout(projection)
     require(isomer_fit.contract_digest(cfg) == plan, "different authenticated plan")
-    # Overlap only independent physical verification. The worker sees a single
-    # direct donor at a time and returns a model through that producer's stream.
     with (
         ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as gpu,
         ThreadPoolExecutor(max_workers=2) as publishers,

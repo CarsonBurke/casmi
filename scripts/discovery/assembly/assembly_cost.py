@@ -28,8 +28,6 @@ def _graph(cols, row):
 
 
 def _project_shard(names, rows, cols, cache):
-    # Map after this shard's lookup. Concurrent appends may be beyond the
-    # previous shard's mappings, even though old row numbers remain valid.
     existing = dict(cache.found(names).select("smiles", "row").iter_rows())
     store = chemistry.MolStore(cache) if existing else None
     codes, paths = [], []

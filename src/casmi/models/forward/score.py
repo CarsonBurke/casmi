@@ -59,7 +59,7 @@ class PackedItems(IterableDataset):
             if info is None or b % info.num_workers == info.id:
                 owner = np.concatenate([np.broadcast_to(np.asarray(i, np.int64), len(specs)) for i, _, specs in units])
                 parts = collate_fitting(self.collator, [(MoleculeSource(self.store, m), specs) for _, m, specs in units])
-                for _, batch in parts:  # consecutive spectra
+                for _, batch in parts:
                     n = batch["n_spectra"]
                     batch["owner"] = torch.from_numpy(owner[:n])
                     owner = owner[n:]
@@ -75,15 +75,14 @@ def load_model(ckpt: Path, device: torch.device, *, pair_lse_backend: str = "sca
     if backend != "scatter":
         if torch.device(device).type != "cuda":
             raise RuntimeError("experimental segments require CUDA; no CPU model fallback")
-        require_strict_numerics()  # check before checkpoint tensors can initialize CUDA
+        require_strict_numerics()
     if torch.device(device).type == "cuda" and (backend != "scatter" or strict_numerics_admitted()):
-        require_strict_numerics()  # capability queries can initialize CUDA
+        require_strict_numerics()
         require_native_bf16()
     state = torch.load(ckpt, map_location=device, weights_only=False)
     config = state["config"]
     train_cfg = TrainConfig()
-    apply_overrides(train_cfg, config, ignore_unknown=True)  # older runs had other batching options
-    # Model recipes are strict: an unknown architecture field fails rather than being dropped.
+    apply_overrides(train_cfg, config, ignore_unknown=True)
     train_cfg.model = ForwardConfig(**config["model"])
     if "local" in config:
         train_cfg.local = LocalConfig(**config["local"])
@@ -113,7 +112,6 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
         require_native_bf16()
     precision = torch.bfloat16 if strict_precision else amp_dtype()
     n_peaks = np.diff(spectra.peak_off)
-    # Items with more spectra than training batches held per molecule are scored in chunks.
     R = train_cfg.spectra_per_mol
     if per_spectrum:
         first = np.cumsum([0, *(len(specs) for _, specs in items)])
@@ -139,8 +137,6 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
     expl = torch.zeros(n_out, device=device, dtype=torch.float64)
     for batch in loader:
         if backend != "scatter":
-            # Revalidate the actual worker-produced buffer before the single transfer/capture.
-            # No trusted GPU stamp or unsafe validation by copying a model input back to CPU.
             validate_segment_fields(shape.views(batch["buf"]))
         owner = batch["owner"].to(device, non_blocking=True)
         out = forward(batch["buf"])

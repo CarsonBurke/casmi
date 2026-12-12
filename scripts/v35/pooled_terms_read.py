@@ -16,7 +16,6 @@ PRIMARY = "strict/all/combined_domains/pool"
 
 
 def read():
-    # Authenticate the original 37110 menu before reading the answer roster.
     record = json.loads(authenticated(slate_judge.ROOT / "domains.json", DOMAINS))
     meta, axes = tapes.projection(tapes.PROJECTION)
     vectors, pins = tapes.read_all(tapes.registered("domains"), meta["slots"], axes)

@@ -23,8 +23,6 @@ def test_lottery_matches_public_formula_schedule(n):
 
 
 def roster():
-    # Lexicographic order reverses physical order. The middle group
-    # occurs only in the held role, and must never nominate a negative.
     bank = SimpleNamespace(
         off=np.array([0, 75, 80, 83]),
         formula=np.array([[3, 1], [2, 1], [1, 1]]),

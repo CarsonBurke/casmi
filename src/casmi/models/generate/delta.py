@@ -70,9 +70,6 @@ for _move in MOVES:
 DIRECT = {d: tuple(moves) for d, moves in _BY_DELTA.items()}
 del _BY_DELTA, _move
 
-# For two nonzero changes, factor the net formula into two elementary tailoring deltas. Zero-delta
-# switches or relocations can precede or follow a direct edit. Exact exchanges also include the
-# many additional substituents available to the separate catalogue-vocabulary generator.
 _BASE_DELTAS = tuple(dict.fromkeys(move.delta for move in _BASE))
 _FIRST: dict[Delta, set[Delta]] = defaultdict(set)
 for _a in _BASE_DELTAS:

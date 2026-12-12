@@ -108,7 +108,6 @@ RDLogger.DisableLog("rdApp.*")
 DEFAULT_DISTILL_SE3_CACHE = Path("data/cache/specembed_ann_v3_distill_coconut_lotus_v4h2clean")
 DEFAULT_DISTILL_SE3_POL_DIR = Path("data/tmp/specworld_gc_v3_20261205/distill_se3_pol")
 
-# Atom-count decoding buckets: (max_atoms, max_total_draws_per_gpu_step)
 DECODE_BUCKETS: tuple[tuple[int, int], ...] = (
     (24, 384),
     (38, 320),
@@ -403,7 +402,6 @@ def _prune_cross_formula_donor_v3(
             return True
         return False
 
-    # 1. Tight homologous keep + medium pLDDT-pruned keep
     for frac in (1.0, 0.86, 0.72, 0.56):
         k = max(3, min(n_target_heavy - 1, int(round(len(keep_ordered) * frac))))
         if k < 3:
@@ -412,14 +410,12 @@ def _prune_cross_formula_donor_v3(
         if len(out) >= max_subs:
             return out
 
-    # 2. Single peripheral-ring deletion (fixes DBE overshoot or swapped outer ring!)
     rings = [set(r) for r in mol.GetRingInfo().AtomRings() if 3 <= len(r) <= 8]
     for rset in rings[:3]:
         rem = [i for i in keep_ordered if i not in rset]
         if _try_push(_extract_connected_subgraph(elems, kek, charges, rem)) and len(out) >= max_subs:
             return out
 
-    # 3. Murcko scaffold core (strictly filtered to `keep_set`)
     if len(out) < max_subs:
         scaf = MurckoScaffold.GetScaffoldForMol(mol)
         if scaf is not None and 3 <= scaf.GetNumAtoms() < n_target_heavy:
@@ -482,14 +478,11 @@ def build_partial_donors_v3(
             return True
         return False
 
-    # Filter cross-formula analogs strictly by calibrated cosine gate (`>= 0.70`, or `>= 0.65` only if 0 seeds!)
     gated_cross: list[tuple[str, float, str]] = []
     if cross_formula_donors:
         eff_gate = cos_gate if seed_smiles else min(cos_gate, 0.65)
         gated_cross = [x for x in cross_formula_donors if float(x[1]) >= eff_gate]
 
-    # Dynamic proportional slot split (works cleanly for both fh[0] max_donors=8..12 AND fh[1] max_donors=3..5!):
-    # NEVER reserve cross-formula slots unless strong gated analogs exist!
     if not gated_cross:
         n_cross_reserve = 0
     elif not seed_smiles:
@@ -506,7 +499,6 @@ def build_partial_donors_v3(
         n_cross_reserve = max(2 if max_donors >= 3 else 1, min(max_donors - 1, int(round(max_donors * cross_frac))))
     same_cap = max(0, max_donors - n_cross_reserve) if seed_smiles else 0
 
-    # A-D. Same-formula `Atom-pLDDT`, single-ring deletion, acyclic linker cuts, peripheral leaf/Murcko
     for smi in seed_smiles[:4]:
         if len(donors) >= same_cap:
             break
@@ -617,9 +609,6 @@ def build_partial_donors_v3(
                     base_draws, same_cap, "donor_partial_same", smi, "same_seed",
                 )
 
-    # E. Breadth-first (round-robin!) multi-donor allocation over cosine-gated cross-formula `SpecEmbed-v3` analogs!
-    # Pass 0 takes the tightest homologous core from EACH top-K analog so Donor #1 never starves Donor #2/#3/#4,
-    # followed by Passes 1..2 adding multi-scale pruned / ring-del / Murcko cores for top analogs!
     cross_pools: list[tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], int, str, str]] = []
     for rank_i, (smi, sim_v, src_tag) in enumerate(gated_cross[:6]):
         arr = _mol_kekule_arrays(smi)
@@ -685,7 +674,6 @@ def retrieve_unified_specembed_v3_donors(
     del se_model
     torch.cuda.empty_cache()
 
-    # Determine query polarity (from the SAME permuted spectrum on foreign controls!)
     q_modes = sp_store.meta["mode"].to_list()
     pos_only = np.zeros(n_q, dtype=np.bool_)
     neg_only = np.zeros(n_q, dtype=np.bool_)
@@ -719,7 +707,6 @@ def retrieve_unified_specembed_v3_donors(
             del eb, sims
         return bv.cpu().numpy(), bi.cpu().numpy()
 
-    # 1. Real `library_open_v2` bank
     emb_lib = np.load(lib_cache / "embeddings.npy", mmap_mode="r")
     keys_df = pl.read_parquet(lib_cache / "keys.parquet", columns=["key", "mol_id"])
     lib_keys = [str(k)[:14] for k in keys_df["key"].to_list()]
@@ -743,7 +730,6 @@ def retrieve_unified_specembed_v3_donors(
 
     lv, li = _chunked_topk(emb_lib, lib_blk, top_n=48)
 
-    # 2. Optional `404.6k V4+H2-clean DistillStore COCONUT+LOTUS` bank (polarity-matched!)
     dv_a = di_a = dv_p = di_p = dv_n = di_n = None
     dist_keys: list[str] = []
     dist_smis: list[str] = []
@@ -754,7 +740,6 @@ def retrieve_unified_specembed_v3_donors(
         pol_dir = DATA_ROOT / DEFAULT_DISTILL_SE3_POL_DIR
         pos_p = dist_cache / "embeddings_pos.npy" if (dist_cache / "embeddings_pos.npy").is_file() else (pol_dir / "embeddings_pos.npy")
         neg_p = dist_cache / "embeddings_neg.npy" if (dist_cache / "embeddings_neg.npy").is_file() else (pol_dir / "embeddings_neg.npy")
-        # Fail closed unless ordered keys + all6/pos/neg polarity arrays match a single verified manifest SHA-256!
         verify_distill_polarity_manifest(dist_cache, pos_path=pos_p, neg_path=neg_p, require_polarity=True)
         emb_d_all = np.load(dist_cache / "embeddings.npy", mmap_mode="r")
         d_df = pl.read_parquet(dist_cache / "keys.parquet", columns=["key", "smiles", "n_heavy"])
@@ -909,7 +894,6 @@ def generate_panel_graphs_gpu(
         for i in range(n_q)
     ]
 
-    # 1. Build flat list of `(qi, fi, quota, formula, donor_sub, n_draws)` jobs + unique `(qi, fi)` spectrum keys
     spec_items: list[tuple[int, str]] = []
     spec_key_to_idx: dict[tuple[int, str], int] = {}
     q_top0_sidx: list[int] = []
@@ -931,7 +915,6 @@ def generate_panel_graphs_gpu(
             q_top0_sidx.append(-1)
             continue
 
-        # Register top-0 formula for Morgan2 prediction
         k0 = (qi, f_menu[0][0])
         if k0 not in spec_key_to_idx:
             spec_key_to_idx[k0] = len(spec_items)
@@ -982,13 +965,12 @@ def generate_panel_graphs_gpu(
             if mode == "empty" or mode == "hybrid" or n_added_donors == 0:
                 jobs_meta.append((qi, fi, quota, s_idx, form, None, n_emp_q))
 
-    # 2. Encode ALL unique `(query, formula)` scan bags ONCE in large GPU batches (`bs=128`) + predict Morgan2 probs!
     n_spec = len(spec_items)
     fp_bits = int(model.cfg.fp_bits)
     pred_fp_by_q = np.zeros((n_q, fp_bits), dtype=np.float16)
     unique_payloads: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str]] = []
     sig_to_uid: dict[bytes, int] = {}
-    q_refs: list[list[tuple[int, int, int, float]]] = [[] for _ in range(n_q)]  # (fi, quota, uid, score)
+    q_refs: list[list[tuple[int, int, int, float]]] = [[] for _ in range(n_q)]
     total_draws = 0
     total_completed = 0
 
@@ -1035,7 +1017,6 @@ def generate_panel_graphs_gpu(
             if sidx >= 0:
                 pred_fp_by_q[qi] = fp_all[sidx].astype(np.float16)
 
-        # 3. Split oversized jobs `<= max_dr_batch` BEFORE allocation and execute bounded GPU batches!
         planned_batches = plan_bucket_decode_batches(jobs_meta, buckets=DECODE_BUCKETS)
         batch_seq_by_bucket: dict[int, int] = defaultdict(int)
         for bi, max_dr_batch, cur_jobs in planned_batches:
@@ -1192,7 +1173,6 @@ def run_phase_gpu_gen(args: argparse.Namespace) -> None:
             v4_clean_forbid=v4_h2_forbid, use_distill_bank=use_distill, shuffle_spec=True,
         )
 
-        # Batched Atom-pLDDT donor scoring
         scan_ids_z = sorted({int(s) for r in znp_records for s in r["raw_spectra"]})
         spectra_znp = PackedSpectra.build(sp_store, ids=np.asarray(scan_ids_z, dtype=np.int64), max_peaks=128)
         spectra_w1 = PackedSpectra.load(check_unsealed(DATA_ROOT / "data/tmp/iso_unified_20261124/w1-packed/spectra"))
@@ -1268,7 +1248,6 @@ def run_phase_gpu_gen(args: argparse.Namespace) -> None:
             cross_donors_by_q=w1_se_real, atom_scores_by_q=w1_atom_sc, **common,
         )
 
-        # Pure FP16 heavy-NP GPU timing check (16 resolved heavy z_np x 16 draws, ZERO RDKit inside GPU timer!)
         heavy_resolved: list[tuple[dict[str, Any], str]] = []
         for r in znp_records:
             if not r["is_heavy_500"]:
@@ -1355,7 +1334,6 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
         w1_c3_records = [r for r in npex_records if r["cls"] == "C3"]
         n_workers = args.workers if args.workers > 0 else max(1, min(6, compile_cache.grant()))
 
-        # 1. Global deduplication of all graph payloads across ALL arms -> render EACH unique graph ONCE!
         global_payloads: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str]] = []
         sig_to_gid: dict[bytes, int] = {}
         arm_uid_to_gid: dict[str, list[int]] = {}
@@ -1385,7 +1363,6 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
                 for gid, smi, ik14, mk, fp_b in res_c:
                     rendered[gid] = (smi, ik14, mk, np.frombuffer(fp_b, dtype=np.uint8).copy())
 
-        # Resolve seed SMILES metric_keys for exact seed exclusion
         mk_store: MetricKeys | None = None
         try:
             mk_store = MetricKeys()
@@ -1396,10 +1373,8 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
         all_seed_smis = [s for r in (*znp_records, *w1_c3_records) for s in r.get("seed_smiles", [])]
         _resolve_mkeys_and_fps(all_seed_smis, seed_mk_cache, seed_fp_cache, mk_store, workers=n_workers)
 
-        # Render FP16 heavy16 graphs too (explicitly counting failed `None` and non-finite draws!)
         fp16_summary = summarize_fp16_graph_draws(bundle["fp16_heavy16_graphs"])
 
-        # 2. Deduplicate per query BEFORE capping & compute native `@8/@16/@32` + pre-cap stats + prepare Phase C bags
         arms_rendered: dict[str, Any] = {}
         for aname, adata in bundle["arms"].items():
             recs = znp_records if aname.startswith("z_np") else w1_c3_records
@@ -1647,7 +1622,6 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
                 flush=True,
             )
 
-        # Portfolio unions
         mod_reg = "v4clean" if bdata["meta"]["regime"] == "v4clean" else "masked"
         report["union_vs_portfolio_fh_top2_native"] = compute_portfolio_union(
             znp_records, w1_c3_records, report["z_np_fh_top2_hybrid"], report["w1_c3np_blind_hybrid"],
@@ -1666,7 +1640,6 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
             modular_regime=mod_reg,
         )
 
-        # Full-chain W1 C3/np MRR + SwapGuard (matched permuted-spectrum MRR check!)
         if not args.skip_mrr:
             w1_in = check_unsealed(DATA_ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input")
             w1_pk = check_unsealed(DATA_ROOT / "data/tmp/iso_unified_20261124/w1-packed")
@@ -1764,7 +1737,6 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
             report["w1_c3np_mrr_reranked32"] = _score_mrr(w1_rr_props, "rr")
             report["w1_c3np_swapguard_perm_mrr"] = _score_mrr(w1_rr_props, "swapguard", swap_spec=True)
 
-        # Forensic zero-truth-copy audit on hit queries!
         z_hit_set = set(report["z_np_fh_top2_hybrid"]["specuni_rerank"]["hit_qids_32"])
         z_copy_leaks = 0
         z_distill_donor_hits = 0

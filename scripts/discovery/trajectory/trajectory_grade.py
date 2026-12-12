@@ -47,7 +47,7 @@ def release(pin, fit):
         and lab.data.digest(challenge_grade.__file__) == adaptive_grade.GRADER
         and lab.data.digest(adaptive_grade.__file__) == join_grade.GRADER
         and lab.data.digest(join_grade.__file__)
-        == "b18862665ded42672c8d7ac5c607506b84997312953ce7f72bde44e7c81deca4"
+        == "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
         and lab.data.digest(rel_reader_grade.__file__)
         == "4cee1ab7a6e2d27c8ffcf45e6e6a42ca77e06629647ce9a2378e522e44398735"
         and lab.data.digest(verify_pair_decisions.__file__) == join_grade.VERIFIER,
@@ -168,7 +168,6 @@ def run(pin, fit):
         rotation_reader=lab.data.digest(rel_reader_grade.__file__),
         allow_promotion=False,
     )
-    # join_grade uses its own slot labels in this one repeated objective read.
     for item in results["objective"].values():
         item["scores"] = dict(zip(SLOTS, item["scores"].values(), strict=True))
         item["matched"] = dict(

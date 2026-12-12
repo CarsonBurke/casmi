@@ -49,8 +49,6 @@ def covariance(scans, model):
 
 
 def dense_logp(scores, scans, model):
-    # Drop the redundant final candidate coordinate. Evaluate all Gaussian
-    # quadratic forms directly, independent of the hierarchical precision code.
     k = scores.shape[-1]
     p = np.eye(k) - 1 / k
     cov = np.kron(covariance(scans, model), p[:-1, :-1])
@@ -70,14 +68,12 @@ def test_exact_joint_likelihood_including_singular_aliases(layout):
     reference, information = TRUE.likelihood(design, x)
     np.testing.assert_allclose(reference, dense_logp(x, scans, TRUE), atol=1e-12)
     assert information == pytest.approx(TRUE.signal**2 * expected.sum())
-    # New scan ID, same physical bytes, and a repeated acquisition ID.
     copies = [replace(scans[0], identity="extra"), *scans, scans[0]]
     y = np.vstack((x[0], x, x[0]))
     pooled, info = TRUE.likelihood(pool.Design(copies), y)
     np.testing.assert_array_equal(pooled, reference)
     assert info == information
     np.testing.assert_allclose(pooled, dense_logp(y, copies, TRUE), atol=1e-12)
-    # Candidate and scan permutations, plus arbitrary per-scan additive gauges.
     z = x[::-1, ::-1] + np.arange(len(x))[:, None]
     permuted = TRUE.likelihood(pool.Design(reversed(scans)), z)[0]
     np.testing.assert_allclose(permuted, reference[::-1], atol=1e-12)
@@ -138,7 +134,6 @@ def test_live_scan_major_block_with_aliases_empty_owner_and_interleaved_slots():
     _, blocks = serving.plan(Store(), SimpleNamespace(kept=np.ones(7, bool)), groups, owner, rows)
     (block,) = blocks
     r, s = np.unique(np.stack([block.rows, block.ids]), axis=1)
-    # Scans 2 and 6 are literal copies despite distinct sparse IDs.
     mass = np.where(s == 6, 2, s)
     g = np.column_stack((r * (mass - 1.0), r, mass, r + mass)).astype(np.float32)
     evidence = SimpleNamespace(

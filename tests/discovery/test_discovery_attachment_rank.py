@@ -24,7 +24,7 @@ def test_site_positions_invariant_under_original_root():
     assert len(np.unique(prior, axis=0)) == 2
     shift = graph.formula(np.array([(16 << 8) | (3 << 4)]), True)
     masses, masks, equal = graph.options(labels, ends, kind, roots, shift)
-    assert equal and len(masses) == len(masks)  # Pentane isomers both admit C1..C4.
+    assert equal and len(masses) == len(masks)
     oxygen = graph.formula(np.array([(16 << 8) | (1 << 4) | 3]), True)
     assert not graph.options(labels, ends, kind, roots, oxygen)[2]
 

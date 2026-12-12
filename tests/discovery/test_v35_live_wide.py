@@ -53,8 +53,6 @@ def test_ordinary_widths_identical_to_locked_reader(bound):
 
 @torch.no_grad()
 def _reference(models, groups, owner, rows):
-    # One rectangular unpadded scan at a time, no grid.project, wide_plan,
-    # block permutation or live reader averaging in the oracle.
     result = {arm: np.full(len(owner), np.nan) for arm in ARMS}
     for i, scans in enumerate(groups):
         if not len(scans):
@@ -112,8 +110,6 @@ def test_two_wide_cutoff_ties_one_forward_exact_positions_and_unsupported_owner(
     for actual_col, oracle in zip(actual.ranking, (post, order, starts), strict=True):
         np.testing.assert_array_equal(actual_col, oracle)
         assert not actual_col.flags.writeable
-    # Search-cutoff member with the lowest incumbent logit wins both scans.
-    # Equal physical votes at 24 and 25 inherit the incumbent order at cutoff.
     assert rows[order[0]] == rows[order[50]] == 0
     assert rows[order[24]] == 25 and 24 not in rows[order[:25]]
     assert rows[order[25]] == 47 and np.isnan(actual.scores["full"][owner == 1]).all()
@@ -135,7 +131,6 @@ def test_raw_and_packed_entrypoints_share_scan_order_and_exact_direct_tie_order(
     _same(raw, packed)
     assert base.raw.calls[:2] == base.raw.calls[2:]
     np.testing.assert_array_equal(raw.scores["n_scans"], [1, 1, 0] + [2] * 43)
-    # Every incumbent score ties. Emission must use the challenger's order.
     np.testing.assert_array_equal(np.array(rows)[raw.ranking.order[:25]], np.arange(25))
     with pytest.raises(ValueError, match="aliases"):
         bridge.score(observations, Store(), ids[:-1] + [" multi "], rows, **options)
@@ -148,7 +143,6 @@ def test_extra_graph_charge_is_per_scan_and_distinct_row_and_checked_before_any_
     owner = [0] * 44 + [1] * 44 + [2] * 48
     rows = list(range(44)) + list(range(43)) + [0] + list(range(48))
     args = Store(), SimpleNamespace(kept=np.ones(3)), groups, owner, rows
-    # (43+42) edges on the first scan, 42 each on the other two.
     with pytest.raises(ValueError, match="169 extra physical edges"):
         WideLiveReader(base.raw, *payload, max_extra_edges=168).score_packed(*args)
     assert not base.raw.calls

@@ -83,7 +83,6 @@ def test_sign_censor_and_duplicate_equivalence():
     measured = weighted(params)
     null = 0.5 + 0.5 * lr[[0, 1, 5]].mean()
     torch.testing.assert_close(measured[[0, 1, 4, 5]], lr[[0, 1, 4, 5]] / null)
-    # Only two observations have nonzero derivatives in this check.
     base = params.detach().double()
     active = torch.tensor([0, 1, 96, 97])
     assert torch.autograd.gradcheck(

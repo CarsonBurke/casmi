@@ -90,7 +90,6 @@ def parity(projector, role, projection, grid, logical, archive):
     local = addr - grid.off[group]
     require(np.all((local >= 0) & (local < grid.reps[group])), "invalid signed nomination")
     row = logical[group] + local
-    # Choose by volume alone. Each witness is an admitted row and reads one compressed tile.
     block = np.bincount(row // observed_bank.TILE).argmax()
     pos = np.flatnonzero(row // observed_bank.TILE == block)
     offset = int(block) * observed_bank.TILE

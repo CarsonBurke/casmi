@@ -115,7 +115,6 @@ def test_specuni_memory_adapter_zero_init_parity_and_grad() -> None:
     assert torch.all(out_a == 0.0)
     assert torch.all(out_b == 0.0)
 
-    # Verify SpecGenWriter gives bit-exact identical logits for qp_a vs qp_b at init
     cfg = _tiny_config(context=4)
     model = SpecGenWriter(cfg, TINY_VOCAB, d_specuni=32)
     model.eval()
@@ -132,7 +131,6 @@ def test_specuni_memory_adapter_zero_init_parity_and_grad() -> None:
         logits_b = model.forward_with_specuni(tokens[:, :-1], formula, ev, specuni_qp=qp_b, specuni_mask=mask)
     assert torch.allclose(logits_a, logits_b, atol=0.0, rtol=0.0)
 
-    # Verify gradient flows into adapter.gate on step 1 when decoder cross_out is non-zero (as after Stage 1)
     for blk in model.decoder:
         torch.nn.init.normal_(blk.cross_out.weight, std=0.02)
     model.train()
@@ -152,7 +150,6 @@ def test_analog_dropout_masking() -> None:
     ev_drop = apply_analog_dropout(ev, 1.0, TINY_VOCAB.pad)
     assert torch.all(ev_drop["c_tok"] == TINY_VOCAB.pad)
     assert torch.all(ev_drop["p_analog"] == 0.0)
-    # Original dict must not be mutated
     assert int((ev["c_tok"] != TINY_VOCAB.pad).sum()) > 0
 
     g = torch.Generator().manual_seed(42)
@@ -166,7 +163,6 @@ def test_prior_grammar_smoothed_loss_and_constrained_decode_finiteness() -> None
     cfg = _tiny_config(context=0)
     model = SpecGenWriter(cfg, TINY_VOCAB, d_specuni=32)
 
-    # Two valid SMILES in TINY_VOCAB: "CCO" (C2H6O) and "CC=O" (C2H4O)
     seq1 = TINY_VOCAB.encode("CCO")
     seq2 = TINY_VOCAB.encode("CC=O")
     assert seq1 is not None and seq2 is not None
@@ -189,7 +185,6 @@ def test_prior_grammar_smoothed_loss_and_constrained_decode_finiteness() -> None
     assert torch.isfinite(loss)
     loss.backward()
 
-    # Step-by-step FormulaConstrainedGrammar finiteness check
     model.eval()
     with torch.no_grad():
         bsz = 2
@@ -209,7 +204,6 @@ def test_prior_grammar_smoothed_loss_and_constrained_decode_finiteness() -> None
             heavy_complete = (rem == 0).all(-1)
             allowed = grammar.mask(heavy_allowed, heavy_complete, rem, pos=pos)
             masked = step_logits.masked_fill(~allowed, -torch.inf)
-            # Every non-done row with an allowed transition must have finite masked logits
             active = (~done) & allowed.any(dim=-1)
             if bool(active.any()):
                 assert bool(torch.isfinite(masked[active]).any(dim=-1).all())

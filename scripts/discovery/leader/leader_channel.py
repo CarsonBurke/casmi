@@ -46,8 +46,6 @@ def before(keys, generated, search, search_rank, writer_rank, inverse):
     inv_rank = np.empty(n)
     inv_rank[inv_order] = np.arange(1, n + 1)
     methods = (search_rank, writer_rank, inv_rank)
-    # The full-slate rank survives the retained support cut. Missingness is
-    # represented separately from a low score through the unavailable leader.
     support = [
         np.log(np.where(np.isfinite(r), r, cap)) for r, cap in zip(methods, (50.0, 17.0, n + 1), strict=True)
     ]
@@ -81,7 +79,6 @@ def before(keys, generated, search, search_rank, writer_rank, inverse):
     advantage = np.clip(
         np.log(search_rank[m] if m >= 0 else 50) - np.log(search_rank[g] if g >= 0 else 50), -3.0, 3.0
     )
-    # Literal historical rank terms, held fixed before this comparison.
     release = 0.33596653562888035 + 1.0437150522053862 * ranks[0] + 0.539728851761548 * advantage
     return Evidence(
         True, np.array(ranks), np.array(diff), tuple(leaders), float(release), float(np.mean(liquid))

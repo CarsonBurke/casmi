@@ -23,8 +23,6 @@ def package(n=5):
 
 
 def requests():
-    # A has the highest score via a generated alias and catalogue evidence
-    # via a different drawing. B occurs in both search and V5.
     search = [
         issuer.SearchHit(A, 1.0, False),
         issuer.SearchHit(B, 2.0, True),
@@ -188,7 +186,6 @@ def test_one_shot_iterators_create_reusable_shortlist_with_alias_precedence():
     assert menu.generated.tolist() == [False, True, True]
     assert not menu.generated.flags.writeable
     assert menu.mixed and menu.both_sources
-    # Reuse the full physical projection even when only retrieval is needed.
     for variant in ("global", "direct"):
         model = issuer.LeaderIssuer(package(), variant=variant)
         expected = model.issue(search, writer, data[variant])
@@ -276,7 +273,6 @@ def test_shared_projections_with_absent_sources_and_single_channel_abstention():
     packet = package()
     for variant in ("global", "direct"):
         model = issuer.LeaderIssuer(packet, variant=variant)
-        # The score still needs the mixed channel price when V5 is empty.
         menu = issuer.Menu(search, [])
         full = {k: data["direct"][k] for k in menu.slate.keys}
         slim = {k: data["global"][k] for k in menu.slate.keys}

@@ -18,9 +18,8 @@ def release(cut):
     doc = json.loads(checked(ROOT / "issue.json", PIN).read_bytes())
     require(
         doc["events"] == issue.EVENTS
-        # 42078 and the equivalent positional-before-keyword spelling (identical AST).
         and doc["program"] == "29031c794fe368a3052b797e8607ef2965255435afdc3a7ebf5257af94259237"
-        and digest(issue.__file__) == "ffad0402e6b1bff8d550f81df0086edd6661ac5486e5c10a97a74d4271624caf"
+        and digest(issue.__file__) == "d26a2a4dae8e81dde24f3af702860164d8f705235b53fe21d35154deee0f3db7"
         and not doc["promotion"]
         and tuple(doc["arms"]) == ARMS,
         "changed future rate release",

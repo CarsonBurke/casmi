@@ -50,8 +50,6 @@ def test_malformed_pairing_or_nontraining_fold_rejected():
 def test_per_scan_least_squares_and_order_invariance():
     from scripts.v34.slate_balance import readout
 
-    # Only antisymmetric margins are needed. Coordinates two and three have
-    # cyclic discrepancies, so a pairwise win count gives a different answer.
     edges = np.array([[8, -2, -3], [1, 8, 4], [4, 4, -8]], dtype=float)
     left, right = np.triu_indices(3, k=1)
     incidence = np.eye(3)[left] - np.eye(3)[right]
@@ -83,7 +81,6 @@ def test_two_candidates_recover_original_margin_and_multi_scan_mean():
         np.array([2, 0, 1, 3, 4]),
         3.0,
     )
-    # Two scans give +5 and -6. A singleton carries zero centered evidence.
     np.testing.assert_allclose(values, [np.nan, -0.75, 0.75, 0.0, np.nan])
     assert values[1] - values[2] == 3 * (5 - 6) / 2
 

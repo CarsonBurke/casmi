@@ -17,8 +17,6 @@ from casmi.specworld.model import _gather_candidates_molbatch
 
 
 def _native_record():
-    # Fragments 2 and 6 share a formula and atom mask. The high-word atom
-    # distinguishes them from the other small fragments and survives lookup.
     n_atoms = 66
     members = (
         set(range(n_atoms)),

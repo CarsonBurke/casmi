@@ -27,19 +27,17 @@ from casmi.ionize.model import (
     SLICE_PRESENCE,
 )
 
-# GNPS normalized sentinel BPIs that must be discarded as fake intensities
 GNPS_BPI_SENTINELS = frozenset((1.0, 100.0, 999.0, 1000.0, 10000.0))
 
-# Preferred adduct pairs for same-polarity & cross-adduct BPI ratios
 SAME_POL_ADDUCT_PAIRS = (
-    (2, 0),  # [M+Na]+ / [M+H]+
-    (3, 0),  # [M+NH4]+ / [M+H]+
-    (4, 1),  # [M+CH2O2-H]- / [M-H]-
-    (5, 1),  # [M+Cl]- / [M-H]-
+    (2, 0),
+    (3, 0),
+    (4, 1),
+    (5, 1),
 )
 
 PREC_LOGIT_EPS = 1e-4
-PREC_BPI_EPS_FRAC = 1e-3  # relative floor for BPI-weighted precursor survival ratio
+PREC_BPI_EPS_FRAC = 1e-3
 
 
 @dataclass(frozen=True)
@@ -47,22 +45,22 @@ class ScanInput:
     """Minimal per-scan metadata needed for within-molecule ionization & BPI-ratio extraction."""
 
     adduct: str
-    mode: str  # "positive" or "negative"
-    bpi: float  # NaN or <= 0 if absent/invalid
-    ce: tuple[float, ...]  # empty if missing; len==1 single CE; len>=2 stepped CE
-    prec_tic: float = float("nan")  # I_precursor / sum(I), in [0, 1] or NaN
+    mode: str
+    bpi: float
+    ce: tuple[float, ...]
+    prec_tic: float = float("nan")
     is_gnps: bool = False
 
 
 @dataclass(frozen=True)
 class PolRatioObs:
     add_pos: int
-    ce_pos: float  # single CE in eV, or NaN if stepped
+    ce_pos: float
     step_pos: bool
     add_neg: int
     ce_neg: float
     step_neg: bool
-    y_pol: float  # log(BPI_pos / BPI_neg)
+    y_pol: float
 
 
 @dataclass(frozen=True)
@@ -73,37 +71,37 @@ class AdductRatioObs:
     add_b: int
     ce_b: float
     step_b: bool
-    y_ratio: float  # log(BPI_a / BPI_b)
+    y_ratio: float
 
 
 @dataclass(frozen=True)
 class CeDecayObs:
-    pol: int  # 0=pos, 1=neg
+    pol: int
     ce_lo: float
     ce_hi: float
-    y_ce: float  # log(BPI(ce_hi) / BPI(ce_lo))
+    y_ce: float
 
 
 @dataclass(frozen=True)
 class StepDecayObs:
-    pol: int  # 0=pos, 1=neg
+    pol: int
     ce_sgl: float
-    y_step: float  # log(BPI_step / BPI_sgl)
+    y_step: float
 
 
 @dataclass(frozen=True)
 class PrecLogitObs:
-    pol: int  # 0=pos, 1=neg
+    pol: int
     ce: float
-    y_logit: float  # logit(clip(I_prec/TIC, 1e-4, 1-1e-4))
+    y_logit: float
 
 
 @dataclass(frozen=True)
 class PrecBpiObs:
-    pol: int  # 0=pos, 1=neg
+    pol: int
     ce_lo: float
     ce_hi: float
-    y_pbpi: float  # log((I_prec_hi*BPI_hi + eps) / (I_prec_lo*BPI_lo + eps))
+    y_pbpi: float
 
 
 @dataclass(frozen=True)
@@ -185,7 +183,6 @@ def _pick_matched_pair(
       2. Both stepped CE (max BPI each)
       3. Max-BPI scan from each list (CE difference handled explicitly by `g_pol(CE; M)`).
     """
-    # Map rounded single CE -> max BPI scan
     sgl_a: dict[int, tuple[float, float, bool]] = {}
     for bpi, ce, st in scans_a:
         if not st and math.isfinite(ce):
@@ -223,11 +220,8 @@ def extract_bag_observation(scans: list[ScanInput]) -> BagObservation:
     has_form = 0
     has_cl = 0
 
-    # Group valid-BPI scans by adduct_idx -> list of (bpi, ce_single_or_nan, is_step, prec_tic)
     bpi_by_adduct: dict[int, list[tuple[float, float, bool, float]]] = {}
-    # Also track any valid-BPI scan per polarity (fallback if only non-canonical adduct exists)
     bpi_by_pol: dict[int, list[tuple[int, float, float, bool]]] = {0: [], 1: []}
-    # Single-CE precursor-survival observations per (pol, rounded_ce)
     prec_by_pol_ce: dict[tuple[int, int], list[tuple[float, float]]] = {}
 
     for s in scans:
@@ -263,14 +257,12 @@ def extract_bag_observation(scans: list[ScanInput]) -> BagObservation:
                 eff_a = aidx if aidx >= 0 else (0 if pol == 0 else 1)
                 bpi_by_pol[pol].append((eff_a, bval, ce_sgl, is_step))
 
-    # 1. Dual-polarity BPI ratio (prefer [M+H]+ vs [M-H]- if available, else dominant adduct per polarity)
     pol_obs = None
     if bpi_by_pol[0] and bpi_by_pol[1]:
         if 0 in bpi_by_adduct:
             pos_a = 0
             pos_list = [(b, c, st) for b, c, st, _ in bpi_by_adduct[0]]
         else:
-            # Pick adduct with highest BPI in positive mode
             best_p = max(bpi_by_pol[0], key=lambda x: x[1])
             pos_a = best_p[0]
             pos_list = [(b, c, st) for a, b, c, st in bpi_by_pol[0] if a == pos_a]
@@ -292,7 +284,6 @@ def extract_bag_observation(scans: list[ScanInput]) -> BagObservation:
             y_pol=math.log(bp / bn),
         )
 
-    # 2. Same-polarity adduct BPI ratios
     adduct_obs_list: list[AdductRatioObs] = []
     for a1, a2 in SAME_POL_ADDUCT_PAIRS:
         if a1 in bpi_by_adduct and a2 in bpi_by_adduct:
@@ -307,15 +298,13 @@ def extract_bag_observation(scans: list[ScanInput]) -> BagObservation:
                 )
             )
 
-    # 3. Within-adduct single-CE BPI decay, stepped-vs-single BPI decay, and BPI-weighted precursor decay
     ce_bpi_list: list[CeDecayObs] = []
     step_bpi_list: list[StepDecayObs] = []
     prec_bpi_list: list[PrecBpiObs] = []
 
     for aidx, items in bpi_by_adduct.items():
         pol = 0 if ADDUCT_POLARITY[aidx] > 0 else 1
-        # Deduplicate single CEs (keep max BPI per rounded CE bin of 2 eV)
-        by_ce: dict[int, tuple[float, float, float]] = {}  # bin -> (bpi, ce, prec_tic)
+        by_ce: dict[int, tuple[float, float, float]] = {}
         best_step_bpi = -1.0
         for bval, ce_sgl, is_step, pt in items:
             if is_step:
@@ -328,7 +317,6 @@ def extract_bag_observation(scans: list[ScanInput]) -> BagObservation:
 
         ce_pts = sorted(by_ce.values(), key=lambda x: x[1])
         if len(ce_pts) >= 2:
-            # Consecutive pairs + (lowest, highest) if >=3 CEs
             pairs_idx = [(i, i + 1) for i in range(len(ce_pts) - 1)]
             if len(ce_pts) >= 3:
                 pairs_idx.append((0, len(ce_pts) - 1))
@@ -338,7 +326,6 @@ def extract_bag_observation(scans: list[ScanInput]) -> BagObservation:
                 if c1 - c0 >= 10.0:
                     ce_bpi_list.append(CeDecayObs(pol=pol, ce_lo=c0, ce_hi=c1, y_ce=math.log(b1 / b0)))
                     if math.isfinite(p0) and math.isfinite(p1):
-                        # Strictly invariant to BPI -> c * BPI because eps scales with b0!
                         eps = PREC_BPI_EPS_FRAC * b0
                         num = p1 * b1 + eps
                         den = p0 * b0 + eps
@@ -347,11 +334,9 @@ def extract_bag_observation(scans: list[ScanInput]) -> BagObservation:
                         )
 
         if best_step_bpi > 0.0 and len(ce_pts) >= 1:
-            # Pick single CE closest to 40 eV for stepped-vs-single contrast
             ref_b, ref_c, _ = min(ce_pts, key=lambda x: abs(x[1] - 40.0))
             step_bpi_list.append(StepDecayObs(pol=pol, ce_sgl=ref_c, y_step=math.log(best_step_bpi / ref_b)))
 
-    # 4. Normalized precursor-survival logit observations (BPI-free!)
     prec_obs_list: list[PrecLogitObs] = []
     for (pol, _), pts in sorted(prec_by_pol_ce.items()):
         ce_m = float(np.mean([x[0] for x in pts]))
@@ -470,7 +455,6 @@ def score_bag(
     def _center(v: np.ndarray) -> np.ndarray:
         return v - float(np.mean(v)) if len(v) > 0 else v
 
-    # 1. Dual-polarity BPI log-ratio
     if obs.pol_obs is not None:
         po = obs.pol_obs
         t_pos = _adduct_ce_term_np(alpha_full, ce_p, po.add_pos, po.ce_pos, po.step_pos)
@@ -480,7 +464,6 @@ def score_bag(
     else:
         ll_pol = zeros.copy()
 
-    # 2. Same-polarity adduct BPI log-ratios (averaged across pairs so multi-adduct stays calibrated)
     if obs.adduct_obs:
         acc = np.zeros(k, dtype=np.float64)
         for ao in obs.adduct_obs:
@@ -491,7 +474,6 @@ def score_bag(
     else:
         ll_adduct = zeros.copy()
 
-    # 3. Within-adduct single-CE BPI decay (averaged across pairs)
     if obs.ce_bpi_obs:
         acc = np.zeros(k, dtype=np.float64)
         for co in obs.ce_bpi_obs:
@@ -503,7 +485,6 @@ def score_bag(
     else:
         ll_ce_bpi = zeros.copy()
 
-    # 4. Stepped-vs-single CE BPI ratio
     if obs.step_bpi_obs:
         acc = np.zeros(k, dtype=np.float64)
         for so in obs.step_bpi_obs:
@@ -518,7 +499,6 @@ def score_bag(
 
     ll_bpi_only = ll_pol + ll_adduct + ll_ce_bpi + 0.5 * ll_step_bpi
 
-    # 5. Precursor survival logit (BPI-free!) & BPI-weighted precursor survival decay
     if obs.prec_obs:
         acc = np.zeros(k, dtype=np.float64)
         for po in obs.prec_obs:
@@ -545,16 +525,12 @@ def score_bag(
 
     ll_prec_surv = ll_prec_logit + ll_prec_bpi
 
-    # 6. Systematic polarity & adduct presence likelihoods
-    # log_sigmoid(z) = -log1p(exp(-z)); log(1 - sigmoid(z)) = -log1p(exp(z))
     log_p = -np.logaddexp(0.0, -pr_l)
     log_1mp = -np.logaddexp(0.0, pr_l)
-    bits = np.asarray(obs.presence_bits, dtype=np.float64)  # (6,)
+    bits = np.asarray(obs.presence_bits, dtype=np.float64)
     if bits.sum() > 0:
         ll_pres_full = _center((bits[None, :] * log_p + (1.0 - bits[None, :]) * log_1mp).sum(axis=1))
-        # Observed-events-only Bayes factor (safe for non-systematic libraries like H1 / NP500!)
         ll_pres_obs = _center((bits[None, :] * log_p).sum(axis=1))
-        # Non-default events only (neg, Na, NH4, Form, Cl — fires 0.0 on plain [M+H]+-only bags!)
         minor_bits = bits.copy()
         minor_bits[0] = 0.0
         if minor_bits.sum() > 0:

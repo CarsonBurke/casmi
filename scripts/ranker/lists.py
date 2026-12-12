@@ -155,7 +155,6 @@ def anb(t: pl.DataFrame, hits: Path) -> pl.DataFrame:
         gap = float(np.abs(a[both] - b[both]).max()) if both.any() else 0.0
         print(f"reproduce {f}: null agree {agree:.6f}, max |diff| {gap:.2e}", flush=True)
         assert agree > 0.999 and gap < 1e-4, f"the analog hits do not reproduce the shortlist's {f}"
-    # withheld by standard ik14, as dev's anb.parquet was (`R.NEIGHBOUR_ANALOGS`), so the two sources' anb_* agree
     own = analog_features(cands.with_columns(key=pl.col("ik14")), analogs, mols, workers=lab.THREADS,
                           withhold_own=True)
     return own.select(pl.col(f).alias(f.replace("ana_", "anb_")) for f in FEATURES)
@@ -176,7 +175,6 @@ def assemble(src: Source) -> None:
     t = pl.concat(parts).sort("qid", maintain_order=True)
     assert t.select(rank.KEYS).is_unique().all()
     t = pl.concat([t, anb(t, src.hits)], how="horizontal")
-    # is_true: the row's metric key against the query's answer (`casmi.omni.evaluate.panel_rows`)
     q = roles(src)
     t = (t.drop("is_true")
          .join(metric_keys(t["smiles"].unique().to_list(), lab.THREADS), on="smiles", how="left", validate="m:1",
@@ -186,7 +184,6 @@ def assemble(src: Source) -> None:
     t = t.with_columns(is_true=(pl.col("key") == pl.col("truth")).fill_null(False)).drop("truth")
     served = q.filter(pl.col("qid").is_in(t["qid"].unique().implode()))
     assert (served["role"] == src.role).all(), f"a shard holds queries outside role {src.role}"
-    # The lab's column set and dtypes (dev's `R.candidates`), with the source's own qid and metric key beside it.
     dev = pl.read_parquet_schema(R.assemble(src.net)) | pl.read_parquet_schema(R.NEIGHBOUR_ANALOGS)
     want = [c for c in dev if c in lab_columns()]
     absent = [c for c in want if c not in t.columns]
@@ -215,7 +212,7 @@ def assemble(src: Source) -> None:
     print(json.dumps({k: v for k, v in rec.items() if k != "shards"}, default=str), flush=True)
 
 
-UNREAD = ("c2_", "lm_", "ana_self")  # dev candidate columns no lab feature reads (c2, libmatch, the self-match excess)
+UNREAD = ("c2_", "lm_", "ana_self")
 
 
 def lab_columns() -> set[str]:
@@ -306,7 +303,6 @@ def prep(src: Source) -> None:
                      ).write_parquet(out / "rows_full.parquet")
         pl.DataFrame({"full_row": np.flatnonzero(~h), "aug": member}).write_parquet(out / "rows_train.parquet")
         qs = pl.read_parquet(out / "queries.parquet")
-        # the truth's structure from its own row (a list without a listed truth never trains)
         qs = qs.join(t.filter("is_true").unique("qid", keep="first").select("qid", "smiles"), on="qid", how="left",
                      validate="1:1", maintain_order="left")
         members = set(rank.member_truth_queries(train).tolist())

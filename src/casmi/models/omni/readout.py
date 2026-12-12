@@ -85,14 +85,14 @@ from casmi.kernels.gather import _BLOCK as _SEGMENT_BLOCK
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.contracts import EdgeTable, EmissionOut, OmniShape, QueryOut, StructureOut, Units
 
-ISO_ORDERS = 3  # the edge table's isotope orders (0 the monoisotope, 1, 2)
-EDGE_SCALARS = 6  # log share, dmz, dmz^2, ppm, gate, lambda (log share - dmz^2 / 2)
-PEAK_SCALARS = 7  # explained, L_p, log1p(edges), gate, logsigmoid(+-gate), log weight
-LOG_SHARE_MIN = -60.0  # log shares below (a detection floor's exp underflow, -inf) read as this
-DMZ_MAX = 10.0  # |dmz| in the features (the responsibilities read it unclipped)
-LIST_Q = 8  # R_list's projection of q_p
-LIST_PEAK = 4 + LIST_Q  # a peak's own terms in R_list: gate, logsigmoid(+-gate), log weight; the q_p projection
-LIST_IN = 5 + LIST_PEAK  # explained, L_p, reach, rel, rank; the peak's own terms
+ISO_ORDERS = 3
+EDGE_SCALARS = 6
+PEAK_SCALARS = 7
+LOG_SHARE_MIN = -60.0
+DMZ_MAX = 10.0
+LIST_Q = 8
+LIST_PEAK = 4 + LIST_Q
+LIST_IN = 5 + LIST_PEAK
 LIST_HIDDEN = 32
 _READOUT_EDGE_TILE = 1 << 18
 
@@ -111,16 +111,15 @@ def _amax(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
 class Responsibilities(NamedTuple):
     """Per edge and per instance peak, what the emission's posterior says (`responsibilities`)."""
 
-    real: torch.Tensor  # (E,) bool: a real edge
-    peak: torch.Tensor  # (E,) int64 its instance peak (0 on padding)
-    dead: torch.Tensor  # (E,) int64 its peak, the instance peak capacity P on padding (segment ops drop it):
-    # nondecreasing (`EdgeTable`'s real edges first, by peak)
-    lam: torch.Tensor  # (E,) float32 log share - dmz^2 / 2 (0 on padding)
-    pi: torch.Tensor  # (E,) float32 the edge's share of its peak's explanation (0 on padding)
-    w: torch.Tensor  # (E,) float32 exp(lambda - the peak's max): pi before its normaliser
-    den: torch.Tensor  # (P,) float32 sum of w per peak
-    n_edges: torch.Tensor  # (P,) float32 edges per peak
-    log_mass: torch.Tensor  # (P,) float32 L_p, 0 on peaks without edges
+    real: torch.Tensor
+    peak: torch.Tensor
+    dead: torch.Tensor
+    lam: torch.Tensor
+    pi: torch.Tensor
+    w: torch.Tensor
+    den: torch.Tensor
+    n_edges: torch.Tensor
+    log_mass: torch.Tensor
 
 
 def responsibilities(t: EdgeTable, P: int, T: int) -> Responsibilities:
@@ -160,7 +159,6 @@ def pool_edge_messages(rp: Responsibilities, peaks: int, width: int, messages, *
         rows = slice(start, stop)
         x = rp.pi[rows, None] * messages(rows)
         idx = rp.dead[rows] - peak_start
-        # Align to the original reduction blocks so a tile keeps the same accumulation order.
         prefix = start % _SEGMENT_BLOCK
         if prefix:
             x = F.pad(x, (0, 0, prefix, 0))
@@ -173,14 +171,14 @@ class ListInputs(NamedTuple):
     """R_list's inputs per instance peak (P,), what `list_term` reads and a read hands its reader (module docstring,
     the list term). Dead entries (NLL and padding instance peaks) have cell = cells, key = keys and w = 0."""
 
-    cell: torch.Tensor  # int64 the cell (`i_cell`'s grid index)
-    key: torch.Tensor  # int64 the list peak: the distinct peak (`peak_u`)
-    inst: torch.Tensor  # int64 the instance (a read's key: its query, its spectrum and `pos`)
-    pos: torch.Tensor  # int64 the peak's position in its spectrum
-    log_mass: torch.Tensor  # float32 L_p (0 where unexplained)
-    explained: torch.Tensor  # bool
-    own: torch.Tensor  # (P, LIST_PEAK) float32 the peak's own terms
-    w: torch.Tensor  # float32 the peak's weight
+    cell: torch.Tensor
+    key: torch.Tensor
+    inst: torch.Tensor
+    pos: torch.Tensor
+    log_mass: torch.Tensor
+    explained: torch.Tensor
+    own: torch.Tensor
+    w: torch.Tensor
 
 
 @torch.no_grad()
@@ -294,10 +292,10 @@ class ListReads:
 
     def __init__(self, head: ListHead, seed: int = 0):
         self.head = head
-        self.buf: list[tuple[int, dict[str, torch.Tensor]]] = []  # (first query, its inputs) per part
+        self.buf: list[tuple[int, dict[str, torch.Tensor]]] = []
         self.ids: list[torch.Tensor] = []
         self.r: list[torch.Tensor] = []
-        self.diag: list[torch.Tensor] = []  # (query, cells, sd, sd shuffled) per query
+        self.diag: list[torch.Tensor] = []
         self.gen: torch.Generator | None = None
         self.seed = seed
 
@@ -334,7 +332,6 @@ class ListReads:
         peak, key = torch.unique(torch.stack([x["query"], x["spectrum"], x["pos"]], -1), dim=0, return_inverse=True)
         args = (x["own"], x["w"])
         ids, r = list_post(self.head, x["cell"], key, x["log_mass"], x["explained"], *args)
-        # The shuffle per distinct (cell, list peak), so a repeated spectrum's copies stay one (`list_post`).
         uniq, inv = torch.unique(x["cell"] * len(peak) + key, return_inverse=True)
         one = torch.full((len(uniq),), len(inv), dtype=torch.int64, device=inv.device).scatter_reduce(
             0, inv, torch.arange(len(inv), device=inv.device), "amin")
@@ -344,7 +341,6 @@ class ListReads:
         assert torch.equal(ids, ids_s)
         self.ids.append(ids)
         self.r.append(r)
-        # Each cell's query (a cell is one query's), then per query the spread of R_list over its cells.
         cq = torch.zeros(len(ids), dtype=torch.int64, device=ids.device)
         cq[torch.searchsorted(ids, x["cell"])] = x["query"]
         qs, qi = torch.unique(cq, return_inverse=True)
@@ -384,18 +380,15 @@ class Readout(nn.Module):
         self.peak_q = nn.Linear(d_q, d)
         self.peak_in = nn.Linear(PEAK_SCALARS, d, bias=False)
         self.peak_ln = nn.LayerNorm(d)
-        # No bias: a per-head constant cancels in each cell's softmax, so its gradient is 0 (omni-m1's AdamW
-        # second moment for it sat at eps, ABLATIONS 2026-11-21). A checkpoint's inert bias is dropped on load.
         self.attn = nn.Linear(d, heads, bias=False)
         self._register_load_state_dict_pre_hook(self._drop_attn_bias)
-        self.attn_w = nn.Parameter(torch.zeros(heads))  # per head, the attention's slope in the peak's log weight
+        self.attn_w = nn.Parameter(torch.zeros(heads))
         self.value = nn.Linear(d, d)
         self.hidden = nn.Linear(d, d)
         self.out = nn.Linear(d, 1)
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)
         self.lists = _list_head(lists, d_q)
-        # The zero-initialised logit projections (R starts at 0).
         self.output_layers: tuple[nn.Linear, ...] = (self.out,) + (() if self.lists is None else (self.lists.h[-1],))
 
     @staticmethod
@@ -438,8 +431,8 @@ class Readout(nn.Module):
                              "emission with its table, S with row states and Q with d_q > 0")
         t = e.table
         peak_w = batch["peak_w"]
-        P = peak_w.shape[0]  # instance peaks
-        T = s.row_state.shape[0]  # structure table rows
+        P = peak_w.shape[0]
+        T = s.row_state.shape[0]
         S = v["i_cell"].shape[0]
         H, d = self.heads, self.d
         pu, p_inst = batch["peak_u"], batch["peak_spec"]
@@ -461,18 +454,15 @@ class Readout(nn.Module):
             t = EdgeTable(*(field[:edge_limit] for field in t[:-1]), t.n)
         pu, p_inst = pu.long(), p_inst.long()
 
-        # Edges: their responsibilities within their peaks and their hidden states.
         rp = responsibilities(t, P, T)
-        a_row = self.edge_row(s.row_state)  # once per table row, then gathered
-        a_q = self.edge_q(q.state)  # once per distinct peak
+        a_row = self.edge_row(s.row_state)
+        a_q = self.edge_q(q.state)
         m = pool_edge_messages(
             rp, P, d, lambda rows: self._edge_messages(t, rp, pu, a_row, a_q, rows), serve=read,
         )
 
-        # Instance peaks: the responsibility-weighted message, the peak's scalars, its state.
         has = rp.n_edges > 0
         gate = gather(q.gate.float()[:, None], pu)[:, 0]
-        # Padding instance peaks read the dummy instance S - 1.
         p_live = p_inst < v["n"][1] if cell_limits is None else None
         live_w = torch.where(p_live, peak_w.float(), 1.0) if p_live is not None else peak_w.float()
         log_w = torch.log(live_w.clamp(min=1e-8))
@@ -484,11 +474,10 @@ class Readout(nn.Module):
         y = F.gelu(self.peak_ln(z))
         val = self.value(y).float().view(P, H, d // H)
 
-        # Cells: a softmax over each cell's instance peaks per head, and the logit, in fp32.
         i_cell = v["i_cell"].long()
         cell = i_cell[p_inst.clamp(max=S - 1)]
         if p_live is not None:
-            cell = torch.where(p_live, cell, cells)  # NLL and padding: the dropped `cells`
+            cell = torch.where(p_live, cell, cells)
         live = (cell < cells)[:, None]
         with torch.autocast(dev.type, enabled=False):
             a = torch.where(live, self.attn(y.float()) + self.attn_w * log_w[:, None], 0.0)
@@ -500,9 +489,8 @@ class Readout(nn.Module):
         if self.lists is None or cell_limits is not None:
             return torch.where(alive, r, 0.0), None
 
-        # The list term: the inputs per instance peak, then (a step) R_list in place, or (a read) the inputs out.
         dead = ~live[:, 0]
-        keys = q.state.shape[0]  # distinct peaks: a list peak's key
+        keys = q.state.shape[0]
         slot = batch["inst_spec"][p_inst.clamp(max=S - 1)]
         npk = v["s_peaks"].long()
         own = torch.cat([torch.stack([gate / NOISE_GATE_BOUND, F.logsigmoid(gate) / NOISE_GATE_BOUND,

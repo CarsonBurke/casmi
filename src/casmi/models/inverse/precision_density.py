@@ -18,7 +18,6 @@ from casmi.inverse import residual_density as fixed
 
 
 class Support(NamedTuple):
-    # One address per attempted path. Inactive paths encode the sentinel -1.
     signature: Tensor
     rows: int
     width: int

@@ -7,7 +7,6 @@ from scripts.discovery import trajectory_ladder as ladder
 
 
 def _ethanol():
-    # Two identical CH3-CH2-OH drawings in native order and a third ether.
     atom = np.zeros((9, 9), np.int8)
     atom[:, :3] = [(0, 1, 3), (0, 2, 2), (3, 1, 1)] * 2 + [(0, 1, 3), (3, 2, 0), (0, 1, 3)]
     columns = dict(
@@ -71,8 +70,6 @@ def test_same_scan_dehydration_and_direction():
     *_, group = _ethanol()
     x = _peaks()
     p = ladder.ladder(group.signature, x)
-    # Last ethanol bridge has u = OH, v = CH3CH2. Losing water
-    # requires h=-1 transfer to v. The retained atom set is side 1.
     key = group.code[-1]
     hits = p.data[p.start[key] : p.start[key + 1]]
     assert len(hits) == 1

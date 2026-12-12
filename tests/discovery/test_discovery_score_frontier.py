@@ -27,7 +27,6 @@ def test_reach_and_ordering_interact():
 
 
 def test_bounds_against_discrete_credit_allocations():
-    # Equal weights and tenth increments put every linear breakpoint on the grid.
     grid = [F(i, 10) for i in range(11)]
     for baseline, target, cap in [(3, 5, 3), (7, 10, 4), (1, 9, 2), (8, 8, 0)]:
         f = Frontier(grid[baseline], grid[target], F(1, 2))

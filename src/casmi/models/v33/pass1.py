@@ -69,7 +69,6 @@ class Pass1Instances:
     def build(cls, candidates: Sequence[np.ndarray], scans: Sequence[np.ndarray]) -> Pass1Instances:
         offsets = np.zeros(len(candidates) + 1, np.int64)
         offsets[1:] = np.cumsum([len(rows) for rows in candidates], dtype=np.int64)
-        # Start empty so zero bags and entirely empty batches need no special path.
         rows, sids, slots = ([np.empty(0, np.int64)] for _ in range(3))
         for i, (mc, sid) in enumerate(zip(candidates, scans, strict=True)):
             if not mc.size or not sid.size:
@@ -141,8 +140,6 @@ def score_pass1_forward_v10(
             raise ValueError("Pass-1 likelihood count differs from the packed instances")
         if not np.isfinite(ll).all():
             raise FloatingPointError("Non-finite Pass-1 Forward-v10 scores under low-precision AMP")
-        # Unbuffered updates preserve repeated slots, including a candidate split
-        # between chunks. Each float32 likelihood adds to a float64 running sum.
         np.add.at(scores, plan.slots[lo:hi], ll)
 
     def failed(i: int) -> None:

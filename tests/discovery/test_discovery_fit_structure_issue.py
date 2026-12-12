@@ -116,7 +116,6 @@ def test_bounded_credit_matches_original_judge_with_outside_and_ties():
 
 
 def test_descriptive_contrasts_require_within_composition_overlap():
-    # The last formula has only sampled answers so has zero weight.
     group = np.array([0, 0, 1, 1, 2, 2, 3])
     indexed = np.array([1, 1, 1, 1, 1, 1, 0], bool)
     touched = np.array([1, 0, 0, 1, 1, 1, 0], bool)

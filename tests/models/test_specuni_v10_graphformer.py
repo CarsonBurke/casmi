@@ -25,7 +25,6 @@ def _make_chain_and_ring_adj(a_max: int = 10) -> tuple[torch.Tensor, torch.Tenso
     valid = torch.zeros((5, a_max), dtype=torch.bool)
     hetero = torch.zeros((5, a_max), dtype=torch.bool)
 
-    # Mol 0: 6-atom chain
     valid[0, :6] = True
     for i in range(6):
         adj[0, i, i] = 5
@@ -35,7 +34,6 @@ def _make_chain_and_ring_adj(a_max: int = 10) -> tuple[torch.Tensor, torch.Tenso
     hetero[0, 0] = True
     hetero[0, 5] = True
 
-    # Mol 1: 6-atom aromatic ring
     valid[1, :6] = True
     for i in range(6):
         adj[1, i, i] = 5
@@ -44,7 +42,6 @@ def _make_chain_and_ring_adj(a_max: int = 10) -> tuple[torch.Tensor, torch.Tenso
         adj[1, j, i] = 4
     hetero[1, 0] = True
 
-    # Mol 2: 8-atom chain
     valid[2, :8] = True
     for i in range(8):
         adj[2, i, i] = 5
@@ -52,14 +49,12 @@ def _make_chain_and_ring_adj(a_max: int = 10) -> tuple[torch.Tensor, torch.Tenso
         adj[2, i, i + 1] = 1
         adj[2, i + 1, i] = 1
 
-    # Mol 3: disconnected 0-1 and 2-3
     valid[3, :4] = True
     for i in range(4):
         adj[3, i, i] = 5
     adj[3, 0, 1] = adj[3, 1, 0] = 2
     adj[3, 2, 3] = adj[3, 3, 2] = 1
 
-    # Mol 4: completely padded (0 valid atoms)
     return adj, valid, hetero
 
 
@@ -67,7 +62,6 @@ def _make_tiny_mol_batch(cfg: SpecUniConfig, n_mols: int = 3, seed: int = 7):
     """Build a minimal packed mol_batch for `SpecUni.encode_molecules_once`."""
     g = torch.Generator().manual_seed(seed)
     atoms_per_mol = [6, 5, 4][:n_mols]
-    # Pack each molecule as [glob, atom_0, ..., atom_{n-1}] in 1 row of length L
     L = 32
     tok_kind = torch.zeros((1, L), dtype=torch.long)
     tok_feat = torch.zeros((1, L, 9), dtype=torch.long)
@@ -85,16 +79,15 @@ def _make_tiny_mol_batch(cfg: SpecUniConfig, n_mols: int = 3, seed: int = 7):
     pos = 0
     for m, na in enumerate(atoms_per_mol):
         mol_tok[m] = pos
-        tok_kind[0, pos] = 1  # global
+        tok_kind[0, pos] = 1
         tok_mol[pos] = m
         pos += 1
         for a in range(na):
-            tok_kind[0, pos + a] = 2  # heavy atom
+            tok_kind[0, pos + a] = 2
             tok_mol[pos + a] = m
-            tok_feat[0, pos + a, 0] = 0 if a > 0 else 1  # atom 0 hetero
+            tok_feat[0, pos + a, 0] = 0 if a > 0 else 1
             mol_is_hetero[m, a] = a == 0
             mol_bond_adj[m, a, a] = 5
-        # Chain bonds + ring closure on mol 0
         edges = [(i, i + 1, 4 if m == 0 else 1) for i in range(na - 1)]
         if m == 0:
             edges.append((na - 1, 0, 4))
@@ -141,7 +134,6 @@ def _make_tiny_mol_batch(cfg: SpecUniConfig, n_mols: int = 3, seed: int = 7):
         "bond_tok": torch.tensor(bond_tok_list, dtype=torch.long),
         "bond_u": torch.tensor(bond_u_list, dtype=torch.long),
         "bond_feat": torch.tensor(bond_feat_list, dtype=torch.long),
-        # Fragment context fields
         "frag_row_mol": torch.arange(n_mols, dtype=torch.long),
         "frag_slot": torch.arange(n_frags, dtype=torch.long),
         "frag_valid": torch.ones((n_mols, 2), dtype=torch.bool),
@@ -154,7 +146,6 @@ def test_spd_and_arom_exact_correctness() -> None:
     adj, valid, _ = _make_chain_and_ring_adj(a_max=10)
     spd, same_arom = compute_mol_spd_and_arom(adj, valid)
 
-    # Mol 0: 6-atom chain -> spd[i, j] == |i - j| for i, j < 6, 7 for padding
     for i in range(6):
         for j in range(6):
             assert int(spd[0, i, j]) == abs(i - j), f"chain ({i},{j}) got {spd[0, i, j]}"
@@ -162,7 +153,6 @@ def test_spd_and_arom_exact_correctness() -> None:
     assert (spd[0, :, 6:] == 7).all()
     assert not same_arom[0].any()
 
-    # Mol 1: 6-atom aromatic ring -> spd[i, j] == min(|i-j|, 6-|i-j|)
     for i in range(6):
         for j in range(6):
             exp = min(abs(i - j), 6 - abs(i - j))
@@ -173,18 +163,15 @@ def test_spd_and_arom_exact_correctness() -> None:
                 assert bool(same_arom[1, i, j]) is False
     assert not same_arom[1, 6:, :].any()
 
-    # Mol 2: 8-atom chain -> dist(0, 6) == 6, dist(0, 7) == 7 (clamped)
     assert int(spd[2, 0, 6]) == 6
     assert int(spd[2, 0, 7]) == 7
     assert int(spd[2, 7, 0]) == 7
 
-    # Mol 3: disconnected 0-1 and 2-3 -> unreachable pairs have spd == 7
     assert int(spd[3, 0, 1]) == 1
     assert int(spd[3, 2, 3]) == 1
     assert int(spd[3, 0, 2]) == 7
     assert int(spd[3, 1, 3]) == 7
 
-    # Mol 4: completely padded -> all 7, no aromatic
     assert (spd[4] == 7).all()
     assert not same_arom[4].any()
 
@@ -244,7 +231,6 @@ def test_gradient_flow_all_graphormer_params() -> None:
     m = SpecUni(cfg).train()
     mol_batch, physchem, mol_bond_adj, mol_is_hetero = _make_tiny_mol_batch(cfg, n_mols=3)
 
-    # Step 0: output projections receive immediate non-zero grads
     out0 = m.encode_molecules_once(mol_batch, physchem, mol_bond_adj=mol_bond_adj, mol_is_hetero=mol_is_hetero)
     loss0 = out0.atom_states.pow(2).mean() + out0.projected.pow(2).mean()
     loss0.backward()
@@ -252,7 +238,6 @@ def test_gradient_flow_all_graphormer_params() -> None:
         assert lay.out_proj.weight.grad is not None and lay.out_proj.weight.grad.abs().sum() > 0, f"layer {i} out_proj"
         assert lay.w3.weight.grad is not None and lay.w3.weight.grad.abs().sum() > 0, f"layer {i} w3"
 
-    # Simulate 1 optimizer step so out_proj/w3 become non-zero -> EVERY param gets finite non-zero grad
     with torch.no_grad():
         for p in m.mol_graphormer.parameters():
             if p.grad is not None:
@@ -273,7 +258,6 @@ def test_permutation_equivariance_and_fp16_finiteness() -> None:
     torch.manual_seed(99)
     adj, valid, hetero = _make_chain_and_ring_adj(a_max=10)
     gf = MolGraphormer(d_model=32, n_layers=2, n_heads=4, ffn_mult=2, dropout=0.0).eval()
-    # Non-zero init on output projections so layers actually transform representations
     with torch.no_grad():
         for lay in gf.layers:
             lay.out_proj.weight.normal_(std=0.05)
@@ -283,14 +267,12 @@ def test_permutation_equivariance_and_fp16_finiteness() -> None:
     with torch.no_grad():
         y = gf(x, valid, adj, hetero)
         assert torch.isfinite(y).all()
-        assert float(y[4].abs().max()) == 0.0  # completely padded molecule remains exact zero
+        assert float(y[4].abs().max()) == 0.0
 
-        # Molecule permutation equivariance
         perm = torch.tensor([3, 0, 4, 1, 2])
         y_perm = gf(x[perm], valid[perm], adj[perm], hetero[perm])
         assert float((y_perm - y[perm]).abs().max()) < 1e-5
 
-    # Candidate permutation equivariance through full SpecUni.forward_unified with Graphormer-enriched atoms
     cfg = _tiny_cfg(
         a_max=10,
         use_real_frag_atoms=True,
@@ -321,7 +303,6 @@ def test_permutation_equivariance_and_fp16_finiteness() -> None:
         out_b = m.forward_unified(**kw_p)
     assert float((out_b.score - out_a.score[:, p_c]).abs().max()) < 1e-4
 
-    # FP16 & BF16 finiteness (CPU bfloat16 + optional CUDA float16)
     with torch.no_grad():
         with torch.autocast("cpu", dtype=torch.bfloat16):
             y_bf16 = gf(x, valid, adj, hetero)

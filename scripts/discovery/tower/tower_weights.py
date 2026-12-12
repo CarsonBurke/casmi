@@ -21,7 +21,6 @@ def energy(gram, *, keep=256):
     """Squared singular value participation and best rank-keep approximation error."""
     values = torch.linalg.eigvalsh(gram.double()).flip(0)
     require(torch.isfinite(values).all() and values[0] > 0 and values[-1] >= -1e-5 * values[0], "bad Gram")
-    # A roundoff-scale negative eigenvalue of a squared map carries no energy.
     values = values[values > 0]
     p = values / values.sum()
     return dict(
@@ -33,7 +32,6 @@ def energy(gram, *, keep=256):
 
 def product(left, right, *, keep=256):
     """Given AᵀA and BBᵀ, summarize AB in the common inner dimension."""
-    # AᵀA = C Cᵀ. Then Bᵀ Aᵀ A B and Cᵀ B Bᵀ C have equal nonzero spectra.
     root = torch.linalg.cholesky(left.double())
     return energy(root.T @ right.double() @ root, keep=keep)
 
@@ -111,7 +109,7 @@ def main():
     parser.add_argument("--fit", required=True)
     pin = parser.parse_args().fit
     require(
-        data.digest(tower.__file__) == "b136133552abef69e8ee0ddf4ca2e43526d607d8dcbed4c83ec2272b4e378849",
+        data.digest(tower.__file__) == "451a30bf0619723c1528c7fc204c84be9ccca4a4c0bd0f993aa5e4c09be789c6",
         "changed spectral model",
     )
     torch.set_num_threads(grant())

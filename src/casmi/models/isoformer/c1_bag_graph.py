@@ -75,31 +75,26 @@ DEFAULT_S_R_MAX = 8
 DEFAULT_S_R_MAX_V6 = 12
 
 IDF_N_BINS = 40000
-IDF_BIN_DA = 0.05  # covers 0 .. 2000 Da at 0.05 Da resolution (160 KB buffer)
+IDF_BIN_DA = 0.05
 
 SCAN_PEAK_DIM = 10
-SCAN_PEAK_DIM_V6 = 14  # 10 base + 4 base-peak-swap-invariant intensity features
+SCAN_PEAK_DIM_V6 = 14
 SCAN_CTX_DIM = 12
 PAIR_BIAS_DIM_V4 = 18
-PAIR_CTX_DIM_V4 = PAIR_CTX_DIM + 6  # 34
-PAIR_CTX_DIM_V6 = PAIR_CTX_DIM + 14  # 42 (+8 sub-ppm coherence, int-corr, matched/unmatched IDF, sqrt-cos, log-nm)
-COMP_PEAK_DIM = 19  # 10 base + 4 cross-scan repro + 5 candidate graph-frag support
-COMP_PEAK_DIM_V6 = 23  # 14 v6 scan_peak + 4 cross-scan repro + 5 candidate graph-frag support
+PAIR_CTX_DIM_V4 = PAIR_CTX_DIM + 6
+PAIR_CTX_DIM_V6 = PAIR_CTX_DIM + 14
+COMP_PEAK_DIM = 19
+COMP_PEAK_DIM_V6 = 23
 COMP_BIAS_DIM = 16
-MOL_FEAT_DIM = 24  # 17 formula + 7 MolStore graph topology
+MOL_FEAT_DIM = 24
 GRAPH_VERIF_DIM = 14
 GRID_STAT_DIM = 12
-GRID_STAT_DIM_V6 = 18  # 12 base + 6 info-content/coherence/contradiction stats
+GRID_STAT_DIM_V6 = 18
 COMP_REL_DIM = 6
-COMP_REL_DIM_V6 = 10  # 6 base + 4 Bayes LSE / IDF-cos margin / unm-Q margin / log-nm
+COMP_REL_DIM_V6 = 10
 
 _ADDUCT_KIND_IDX = {name: i for i, name in enumerate(ADDUCT_KINDS)}
 _ELEM_TEN = ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I")
-
-
-# ---------------------------------------------------------------------------
-# 1. Zero-RDKit Formula & MolStore/PackedStore Graph-Fragment Tables
-# ---------------------------------------------------------------------------
 
 
 def parse_formula_features_batch(
@@ -237,7 +232,7 @@ def _extract_molstore_topology_and_counts_kernel(
         topo[i, 3] = float(n_sp3) / float(na)
         topo[i, 4] = math.log1p(float(n_1cut)) / 5.0
         topo[i, 5] = math.log1p(float(n_2cut)) / 7.0
-        topo[i, 6] = 1.0  # has_graph_frags
+        topo[i, 6] = 1.0
         u_counts[i] = nu
 
     return topo, u_counts
@@ -316,12 +311,12 @@ def _fill_sorted_frags_csr_kernel(
 class MolGraphFragTable:
     """Compact resident per-candidate molecular descriptor + sorted fragment-mass CSR table."""
 
-    mol_feat: np.ndarray      # (N_m, 24) float32
-    exact_mass: np.ndarray    # (N_m,) float64
-    frag_off: np.ndarray      # (N_m + 1,) int64
-    frag_mass: np.ndarray     # (Total_U,) float64 (sorted ascending within each molecule)
-    frag_cuts: np.ndarray     # (Total_U,) int8 (minimum bond cuts 0..3; 4 = unreachable)
-    has_graph: np.ndarray     # (N_m,) bool
+    mol_feat: np.ndarray
+    exact_mass: np.ndarray
+    frag_off: np.ndarray
+    frag_mass: np.ndarray
+    frag_cuts: np.ndarray
+    has_graph: np.ndarray
 
 
 def build_mol_graph_frag_table(
@@ -388,8 +383,6 @@ def build_mol_graph_frag_table(
             has_graph=has_graph,
         )
 
-    # Compact `PackedStore` (`part is not None`) or computed `MolStore` (`computed=True`):
-    # read through the store's public `atoms`, `bond_arrays`, `fragments`, `formula_table` APIs.
     status_arr = np.asarray(mol_store.status, dtype=np.int8)
     n_store = len(status_arr)
     topo = np.zeros((n, 7), dtype=np.float32)
@@ -453,11 +446,6 @@ def build_mol_graph_frag_table(
         frag_cuts=frag_cuts,
         has_graph=has_graph,
     )
-
-
-# ---------------------------------------------------------------------------
-# 2. Empirical Peak & Neutral-Loss IDF Computation (V4+H2-Clean Train Only)
-# ---------------------------------------------------------------------------
 
 
 @njit(cache=True)
@@ -553,11 +541,6 @@ def compute_empirical_peak_idf(
     return mz_idf.astype(np.float32), nl_idf.astype(np.float32)
 
 
-# ---------------------------------------------------------------------------
-# 3. Scan-Level Peak + Context + IDF Extractor (SpecDenoise ABC Top-64)
-# ---------------------------------------------------------------------------
-
-
 def build_adduct_kind_table(adduct_names: list[str] | np.ndarray) -> np.ndarray:
     out = np.full(len(adduct_names), _ADDUCT_KIND_IDX["unknown"], dtype=np.int8)
     for i, name in enumerate(adduct_names):
@@ -616,8 +599,6 @@ def _extract_one_scan_v4(
     scan_pol[s_idx] = np.int8(pol)
     scan_car[s_idx] = np.float32(car if np.isfinite(car) else (PROTON if pol >= 0 else -PROTON))
 
-    # Populate metadata part of scan_ctx (12 dims):
-    # [0]=pol, [1..6]=adduct_kind_onehot(6), [7]=ce_norm, [8]=ce_known, [9]=prec_surv, [10]=mean_nl_frac, [11]=entropy
     scan_ctx[s_idx, 0] = np.float32(float(pol))
     if 0 <= ak < 6:
         scan_ctx[s_idx, 1 + ak] = np.float32(1.0)
@@ -746,7 +727,6 @@ def _extract_one_scan_v4(
                 neg_fv[k] = -(v / base_v)
                 k += 1
 
-        # Stable lexicographical sort: descending intensity, tie-broken ascending by m/z (0.0 ULP peak-order invariant!)
         ord_m = np.argsort(fm)
         ord_f = ord_m[np.argsort(neg_fv[ord_m], kind="mergesort")]
         sum_rel = 0.0
@@ -894,11 +874,6 @@ def extract_scans_v4(
     )
 
 
-# ---------------------------------------------------------------------------
-# 4. Stratified Multi-Scan Selection (Preserves Polarity, Adduct, CE Ladder)
-# ---------------------------------------------------------------------------
-
-
 def select_stratified_scans(
     scan_ids: np.ndarray,
     pols: np.ndarray,
@@ -912,12 +887,10 @@ def select_stratified_scans(
     """
     if len(scan_ids) <= max_scans:
         return np.sort(scan_ids)
-    # Group indices by (pol, akind), sort each bucket by (eff_ce, scan_id)
     buckets: dict[tuple[int, int], list[tuple[float, int]]] = {}
     for sid, p, ak, ec in zip(scan_ids.tolist(), pols.tolist(), akinds.tolist(), eff_ces.tolist(), strict=True):
         buckets.setdefault((int(p), int(ak)), []).append((float(ec), int(sid)))
     ordered_keys = sorted(buckets.keys())
-    # For each bucket, order by quantile spread (lowest CE, highest CE, median, quartiles, ...)
     spread_lists: list[list[int]] = []
     for k in ordered_keys:
         arr = sorted(buckets[k], key=lambda t: (t[0], t[1]))
@@ -925,7 +898,6 @@ def select_stratified_scans(
         if n <= 2:
             spread_lists.append([t[1] for t in arr])
         else:
-            # Spread indices: 0, n-1, n//2, n//4, 3n//4, ...
             picked_idx: list[int] = []
             used = set()
             queue = [(0, n - 1)]
@@ -986,7 +958,6 @@ def select_matched_stratified_scans(
     n = len(scan_ids)
     if n <= max_scans:
         return np.sort(scan_ids)
-    # Canonicalize by scan_id first for deterministic tie-breaking
     ord_id = np.argsort(scan_ids)
     sids = scan_ids[ord_id]
     p_s = pols[ord_id]
@@ -997,7 +968,6 @@ def select_matched_stratified_scans(
 
     k_top = min(max(0, int(k_best)), max_scans)
     if k_top > 0:
-        # Rank descending by (match_score, match_count), ascending by scan_id
         rank_ord = np.lexsort((sids, -mc_s, -sc_s))
         top_idx = rank_ord[:k_top]
         keep_mask = np.zeros(n, dtype=np.bool_)
@@ -1012,11 +982,6 @@ def select_matched_stratified_scans(
             return np.sort(np.concatenate([top_sids, rem_sids]))
         return np.sort(top_sids)
     return select_stratified_scans(sids, p_s, ak_s, ec_s, max_scans)
-
-
-# ---------------------------------------------------------------------------
-# 5. Bag-Composite Reproducible Peak Builder + Zero-RDKit Graph Verification
-# ---------------------------------------------------------------------------
 
 
 @njit(cache=True)
@@ -1043,10 +1008,6 @@ def _query_graph_frag_hit(
     best_err = 1e9
     best_abs_h = 3
 
-    # Build up to 3 candidate neutral fragment mass hypotheses:
-    # 0: protonated/deprotonated ion (mz - pol*PROTON)
-    # 1: carrier-retaining ion (mz - carrier) if carrier != ±PROTON
-    # 2: complementary neutral loss (parent_mass - nl) if parent_mass > nl > 1.0
     hyps = np.empty(3, dtype=np.float64)
     n_hyp = 0
     prot_shift = PROTON if pol >= 0 else -PROTON
@@ -1065,7 +1026,6 @@ def _query_graph_frag_hit(
             target = base_m - float(h_shift) * H_MASS
             if target <= 1.0:
                 continue
-            # Lower bound binary search in f_masses[f0:f1]
             lo = f0
             hi_b = f1
             t_lo = target - tol
@@ -1138,7 +1098,6 @@ def _build_one_bag_composite(
     raw_ce = np.empty(max_raw, dtype=np.float64)
     n_raw = 0
 
-    # Canonicalize scan traversal order by scan content (strictly invariant to `scan_locs` permutation).
     s_ord = np.empty(n_scans, dtype=np.int32)
     s_key = np.empty(n_scans, dtype=np.float64)
     for si in range(n_scans):
@@ -1153,7 +1112,6 @@ def _build_one_bag_composite(
             + p0_mz * 1e-3
             + p0_nl * 1e-6
         )
-    # Insertion sort for n_scans <= 8
     for i in range(1, n_scans):
         kv = s_key[i]
         ov = s_ord[i]
@@ -1190,7 +1148,6 @@ def _build_one_bag_composite(
     if n_raw == 0:
         return 0.0, 0.0, 0.0
 
-    # Greedy intensity-first peak clustering (strictly permutation-invariant via content-canonical order + mergesort)
     sort_key = np.empty(n_raw, dtype=np.float64)
     for i in range(n_raw):
         sort_key[i] = -raw_rel[i] + 1e-9 * raw_mz_eq[i] + 1e-13 * raw_nl[i] + 1e-15 * raw_ce[i]
@@ -1219,7 +1176,6 @@ def _build_one_bag_composite(
         s0 = raw_scan[idx]
         tol_m = max(0.015, 15.0 * 1e-6 * max(m0, 100.0))
 
-        # Track which distinct other scans match by mz or nl
         mz_scans = np.zeros(n_scans, dtype=np.uint8)
         nl_scans = np.zeros(n_scans, dtype=np.uint8)
         mz_scans[s0] = 1
@@ -1267,7 +1223,6 @@ def _build_one_bag_composite(
         cl_ce_span[n_cl] = np.float32(min(ce_max - ce_min, 1.5))
         n_cl += 1
 
-    # Populate output arrays and compute candidate graph-fragment verification
     w_tot = 0.0
     w_g1 = 0.0
     w_g2 = 0.0
@@ -1328,11 +1283,11 @@ def _build_one_bag_composite(
 
 @njit(parallel=True, cache=True)
 def build_cand_bag_composites_and_verif_kernel(
-    cand_q_locs: np.ndarray,     # (N_c, S_q) int32
-    cand_q_cnt: np.ndarray,      # (N_c,) int32
-    cand_r_locs: np.ndarray,     # (N_c, S_r) int32
-    cand_r_cnt: np.ndarray,      # (N_c,) int32
-    cand_mol_idx: np.ndarray,    # (N_c,) int32
+    cand_q_locs: np.ndarray,
+    cand_q_cnt: np.ndarray,
+    cand_r_locs: np.ndarray,
+    cand_r_cnt: np.ndarray,
+    cand_mol_idx: np.ndarray,
     q_s_feat: np.ndarray,
     q_s_mz: np.ndarray,
     q_s_nl: np.ndarray,
@@ -1432,7 +1387,6 @@ def build_cand_bag_composites_and_verif_kernel(
             r_cmask[ci],
         )
 
-        # Compute matched / unmatched IDF + graph-verified diagnostic summary between Q_comp and R_comp
         q_norm2 = 0.0
         r_norm2 = 0.0
         dot_idf = 0.0
@@ -1751,9 +1705,7 @@ def _compute_pair_v6_extra_kernel(
         out[t, 1] = np.float32(min(d_nl / denom, 1.0))
         out[t, 2] = np.float32(min(d_mod / denom, 1.0))
 
-        # Systematic drift-corrected sub-ppm coherence + log-intensity correlation
         if n_m >= 1:
-            # Insertion sort ppm_buf[:n_m] (n_m <= 64) for exact median & MAD
             for a_i in range(1, n_m):
                 kv = ppm_buf[a_i]
                 b_i = a_i - 1
@@ -1805,11 +1757,6 @@ def _compute_pair_v6_extra_kernel(
         out[t, 12] = np.float32(min(d_sqrt_mod / denom_s, 1.0))
         out[t, 13] = np.float32(math.log1p(float(n_m)) / 4.0)
     return out
-
-
-# ---------------------------------------------------------------------------
-# 6. Neural Architecture: C1BagGraphMatcher (~4.3M params, < 1.0 GiB FP16)
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -1920,7 +1867,6 @@ def _compute_pairwise_mass_features_v4(
         hc = has_carrier.float().view(-1, 1, 1)
         abs_car = (diff_mz - dc).abs()
 
-        # ±1H radical/H-transfer shifts (key for cross-polarity & odd-electron matching)
         abs_h_mz = (abs_mz - H_MASS).abs()
         abs_h_nl = (abs_nl - H_MASS).abs()
 
@@ -2005,7 +1951,6 @@ def _compute_composite_pair_bias_features(
 
         any_match = torch.maximum(torch.maximum(f_mz_25, f_me_25), f_nl_25)
 
-        # Graph-fragment & IDF & cross-scan reproducibility joint evidence on matched pairs
         d_cf = q_cfeat.shape[-1]
         g_off = d_cf - 5
         rep_off = d_cf - 9
@@ -2075,7 +2020,6 @@ class _AxialGridLayer(nn.Module):
         qkv_proj: nn.Linear,
         o_proj: nn.Linear,
     ) -> torch.Tensor:
-        # x: (N_lines, L, d), valid: (N_lines, L) bool
         nl, seq_len, _ = x.shape
         has_any = valid.any(dim=-1, keepdim=True)
         safe = valid.clone()
@@ -2096,15 +2040,12 @@ class _AxialGridLayer(nn.Module):
         return self.drop(o_proj(out)) * valid.unsqueeze(-1).to(x.dtype)
 
     def forward(self, g: torch.Tensor, g_mask: torch.Tensor) -> torch.Tensor:
-        # g: (B, Sq, Sr, d), g_mask: (B, Sq, Sr) bool
         b, sq, sr, d = g.shape
-        # Row attention (along Sr for each query scan)
         row_delta = self._axis_attn(
             g.reshape(b * sq, sr, d), g_mask.reshape(b * sq, sr), self.ln_row, self.row_qkv, self.row_o
         ).reshape(b, sq, sr, d)
         g = g + row_delta
 
-        # Col attention (along Sq for each reference scan)
         g_t = g.transpose(1, 2).contiguous()
         m_t = g_mask.transpose(1, 2).contiguous()
         col_delta = self._axis_attn(
@@ -2124,7 +2065,6 @@ class C1BagGraphMatcher(nn.Module):
         self.cfg = cfg or C1BagGraphConfig()
         d = self.cfg.d_model
 
-        # Stage 0: Unique Scan Encoder (peaks + IDF + scan_ctx, 2-layer SDPA self-attention)
         self.peak_proj = nn.Sequential(
             nn.Linear(self.cfg.scan_peak_dim, d),
             nn.LayerNorm(d),
@@ -2145,7 +2085,6 @@ class C1BagGraphMatcher(nn.Module):
         )
         self.scan_pma = _PMA(d, self.cfg.n_heads, n_seeds=1, dropout=self.cfg.dropout)
 
-        # Stage 1A: Deduplicated Scan-Pair Bi-Directional Peak-Set Cross-Attention
         self.bias_mlp = nn.Sequential(
             nn.Linear(self.cfg.pair_bias_dim, 48),
             nn.GELU(),
@@ -2178,7 +2117,6 @@ class C1BagGraphMatcher(nn.Module):
             nn.Linear(d // 2, 1),
         )
 
-        # Stage 1B: Bag-Composite Peak + Zero-RDKit Graph-Fragment Cross-Attention
         self.comp_peak_proj = nn.Sequential(
             nn.Linear(self.cfg.comp_peak_dim, d),
             nn.LayerNorm(d),
@@ -2217,7 +2155,6 @@ class C1BagGraphMatcher(nn.Module):
             nn.Linear(d // 2, 1),
         )
 
-        # Stage 2: 2D Axial (S_q x S_r) Scan-Pair Grid Transformer + Bag-Graph Fusion
         self.grid_scan_fuse = nn.Linear(3 * d + 2, d)
         self.grid_layers = nn.ModuleList(
             [
@@ -2243,7 +2180,6 @@ class C1BagGraphMatcher(nn.Module):
         self.pair_logit_scale = nn.Parameter(torch.tensor(0.4))
         self.comp_bag_scale = nn.Parameter(torch.tensor(0.3))
 
-        # Stage 3: Within-Bag Competitive Set Self-Attention (2 layers, suppress_only=True)
         self.comp_in_proj = nn.Linear(self.cfg.comp_rel_dim, d)
         self.comp_blocks = nn.ModuleList(
             [
@@ -2259,7 +2195,6 @@ class C1BagGraphMatcher(nn.Module):
         )
         self.null_logit = nn.Parameter(torch.tensor(0.0))
 
-        # Self-contained calibration & V4+H2-clean empirical IDF buffers
         self.register_buffer("cal_temp", torch.tensor(1.0, dtype=torch.float32))
         self.register_buffer("cal_bias", torch.tensor(0.0, dtype=torch.float32))
         self.register_buffer("mz_idf", torch.full((self.cfg.idf_n_bins,), 0.5, dtype=torch.float32))
@@ -2400,21 +2335,21 @@ class C1BagGraphMatcher(nn.Module):
 
     def pool_scan_grid(
         self,
-        grid_emb: torch.Tensor,           # (B_c, Sq, Sr, d)
-        grid_logit: torch.Tensor,         # (B_c, Sq, Sr)
-        grid_mask: torch.Tensor,          # (B_c, Sq, Sr) bool
-        q_scan_emb: torch.Tensor,         # (B_c, Sq, d)
-        r_scan_emb: torch.Tensor,         # (B_c, Sr, d)
-        same_pol_grid: torch.Tensor,      # (B_c, Sq, Sr) bool
-        same_add_grid: torch.Tensor,      # (B_c, Sq, Sr) bool
-        comp_bag_emb: torch.Tensor,       # (B_c, d)
-        comp_bag_logit: torch.Tensor,     # (B_c,)
-        g_emb: torch.Tensor,              # (B_c, d)
-        compat_pol_mf: torch.Tensor,      # (B_c,)
-        compat_add_mf: torch.Tensor,      # (B_c,)
-        compat_ce_mf: torch.Tensor,       # (B_c,)
-        has_any_peak_match: torch.Tensor, # (B_c,) bool
-        extra_grid_stats: torch.Tensor | None = None,  # (B_c, 6) for v6
+        grid_emb: torch.Tensor,
+        grid_logit: torch.Tensor,
+        grid_mask: torch.Tensor,
+        q_scan_emb: torch.Tensor,
+        r_scan_emb: torch.Tensor,
+        same_pol_grid: torch.Tensor,
+        same_add_grid: torch.Tensor,
+        comp_bag_emb: torch.Tensor,
+        comp_bag_logit: torch.Tensor,
+        g_emb: torch.Tensor,
+        compat_pol_mf: torch.Tensor,
+        compat_add_mf: torch.Tensor,
+        compat_ce_mf: torch.Tensor,
+        has_any_peak_match: torch.Tensor,
+        extra_grid_stats: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """2D Axial Scan-Grid Transformer + Bag-Composite Graph Fusion -> `(cand_emb, marg_logit, max_pair_logit)`."""
         b, sq, sr, d = grid_emb.shape
@@ -2438,7 +2373,6 @@ class C1BagGraphMatcher(nn.Module):
 
         pooled, weights = self.grid_pma(flat_g, flat_m)
 
-        # Compatible & multi-mode grid statistics (strictly permutation-invariant and count-invariant!)
         cm = flat_m & flat_sp
         has_sp = cm.any(dim=-1, keepdim=True)
         compat_m = torch.where(has_sp, cm, flat_m)
@@ -2458,15 +2392,13 @@ class C1BagGraphMatcher(nn.Module):
         neg_fill = torch.full_like(flat_l, ZERO_MATCH_FLOOR)
         max_logit = torch.where(flat_m, flat_l, neg_fill).max(dim=-1).values
 
-        # Cross-adduct & cross-polarity best evidence + multi-mode agreement indicator
         xadd_m = flat_m & flat_sp & (~flat_sa)
         xpol_m = flat_m & (~flat_sp)
         has_xadd = xadd_m.any(dim=-1)
         has_xpol = xpol_m.any(dim=-1)
         xadd_max = torch.where(has_xadd, torch.where(xadd_m, flat_l, neg_fill).max(dim=-1).values, compat_mean)
         xpol_max = torch.where(has_xpol, torch.where(xpol_m, flat_l, neg_fill).max(dim=-1).values, compat_mean)
-        # Multi-scan query coverage: fraction of active query scans that have at least one matching ref scan (logit > 0)
-        q_active = grid_mask.any(dim=-1)  # (B, Sq)
+        q_active = grid_mask.any(dim=-1)
         q_row_max = torch.where(grid_mask, grid_logit, torch.full_like(grid_logit, ZERO_MATCH_FLOOR)).max(dim=-1).values
         q_row_prob = torch.sigmoid(q_row_max.float().clamp(-20.0, 20.0)) * q_active.float()
         q_cov_prob = (q_row_prob.sum(dim=-1) / q_active.float().sum(dim=-1).clamp_min(1.0)).to(flat_l.dtype)
@@ -2520,7 +2452,7 @@ class C1BagGraphMatcher(nn.Module):
         q_1cut_frac: torch.Tensor,
         cand_mask: torch.Tensor,
         has_any_peak_match: torch.Tensor | None = None,
-        extra_comp_feats: torch.Tensor | None = None,  # (B_q, C, 3): [best_idf_cos, min_unm_q_idf, log1p_max_nm]
+        extra_comp_feats: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """2-layer permutation-equivariant competitive suppression over `(B_q, C, d)` candidates."""
         bq, c_max, _ = cand_emb.shape
@@ -2557,7 +2489,6 @@ class C1BagGraphMatcher(nn.Module):
             is_sole,
         ]
         if self.cfg.comp_rel_dim > 6:
-            # Exact Bayes log-sum-exp of OTHER active candidates' marginal logits
             eye_c = torch.eye(c_max, device=cand_emb.device, dtype=torch.bool).unsqueeze(0)
             other_act = active.unsqueeze(1) & (~eye_c)
             other_l = marg_logit.float().unsqueeze(1).expand(bq, c_max, c_max)
@@ -2583,7 +2514,6 @@ class C1BagGraphMatcher(nn.Module):
                 other_idf = torch.where(i_top1, i2_val[:, 1:2], i2_val[:, 0:1])
                 idf_margin = torch.where(n_active > 1, idf_c - other_idf, torch.zeros_like(idf_c))
 
-                # Lower unm_q is better; compute best rival's unm_q minus self unm_q
                 pos_inf = torch.full_like(unm_q, 1e4)
                 act_unm = torch.where(active, unm_q, pos_inf)
                 u2_val, u2_idx = torch.topk(-act_unm, k=2, dim=-1)
@@ -2623,11 +2553,6 @@ class C1BagGraphMatcher(nn.Module):
 
         floor = torch.full_like(comp_logit, ZERO_MATCH_FLOOR)
         return torch.where(active, comp_logit, floor)
-
-
-# ---------------------------------------------------------------------------
-# 7. Drop-In T4-Safe FP16 Live Scorer (`score_candidate_pairs_bag_graph`)
-# ---------------------------------------------------------------------------
 
 
 def _resolve_candidate_mol_table(
@@ -2783,7 +2708,6 @@ def score_candidate_pairs_bag_graph(
     mz_idf_np = model.mz_idf.detach().float().cpu().numpy()
     nl_idf_np = model.nl_idf.detach().float().cpu().numpy()
 
-    # 1. Deduplicate scan pairs & compute cheap Numba pair_ctx + n_matched BEFORE any GPU work
     uniq = pairs.select("query_row", "lib_row").unique().sort("query_row", "lib_row").with_row_index("_pid")
     qa = uniq["query_row"].to_numpy().astype(np.int64)
     rb = uniq["lib_row"].to_numpy().astype(np.int64)
@@ -2874,7 +2798,6 @@ def score_candidate_pairs_bag_graph(
         pair_r_all = grouped["_pair_r"].to_list()
         keys_all = grouped["key"].to_list()
 
-        # Precompute cheap scan stratification metadata for qstore & rstore
         _, q_pol_tbl = build_adduct_carrier_table(qstore.adducts.names)
         _, r_pol_tbl = build_adduct_carrier_table(rstore.adducts.names)
         q_ak_tbl = build_adduct_kind_table(qstore.adducts.names)
@@ -2939,11 +2862,10 @@ def score_candidate_pairs_bag_graph(
             extra = _stratify(unmatched, ad_arr, pol_t, ak_t, ce_arr, k_cap - len(matched_rows))
             return np.sort(np.concatenate([np.asarray(matched_rows, dtype=np.int64), extra]))
 
-        # Stratified S_q <= 8 and S_r <= 8/12 scan selection per active candidate (v6: similarity-guided!)
         all_cos_mod = pair_ctx_28[:, 2]
         act_q_scans: list[np.ndarray] = []
         act_r_scans: list[np.ndarray] = []
-        act_grid_pids: list[np.ndarray] = []  # (Sq, Sr) int64 (-1 where pair absent)
+        act_grid_pids: list[np.ndarray] = []
         grid_has_pk = np.zeros(n_act, dtype=np.bool_)
         used_pid_parts: list[np.ndarray] = []
 
@@ -2976,8 +2898,6 @@ def score_candidate_pairs_bag_graph(
                         if nm_v > r_bnm.get(rvi, -1):
                             r_bnm[rvi] = nm_v
             if is_v6:
-                # v6 exact train/calib/serve parity: pure deterministic stratified selection over ALL scans
-                # (no match-conditioned cherry-picking bias!).
                 qs = _stratify(qrows_all[ci], q_ad_store, q_pol_tbl, q_ak_tbl, q_ce_store, sq_max)
                 rs = _stratify(rrows_all[ci], r_ad_store, r_pol_tbl, r_ak_tbl, r_ce_store, sr_max)
             else:
@@ -3004,7 +2924,6 @@ def score_candidate_pairs_bag_graph(
                 used_pid_parts.append(valid_p)
                 grid_has_pk[ai] = bool((n_matched[valid_p] > 0).any())
                 if is_v6:
-                    # Exact train/calib/serve parity: compute compat match fracs on the selected grid pairs
                     nm_vp = n_matched[valid_p] >= 2
                     sp_vp = all_same_pol[valid_p]
                     sa_vp = all_same_add[valid_p]
@@ -3037,7 +2956,6 @@ def score_candidate_pairs_bag_graph(
         rb_act = rb[active_pids]
         delta_car_act, has_car_act = compute_pair_carrier_deltas(qa_act, rb_act, qstore, rstore)
 
-        # Deduplicate & encode unique surviving scans (Stage 0)
         emb_np_dtype = np.float16 if amp else np.float32
         same_store = qstore is rstore
         if same_store:
@@ -3103,7 +3021,6 @@ def score_candidate_pairs_bag_graph(
         qa_loc = np.searchsorted(uq_scans, qa_act).astype(np.int32)
         rb_loc = np.searchsorted(ur_scans, rb_act).astype(np.int32)
 
-        # 34-dim (v4/v5) or 42-dim (v6) pair_ctx
         if is_v6:
             extra_p = _compute_pair_v6_extra_kernel(
                 qa_loc, rb_loc, delta_car_act, has_car_act,
@@ -3118,7 +3035,6 @@ def score_candidate_pairs_bag_graph(
             )
         pair_ctx_act = np.concatenate([pair_ctx_28[active_pids], extra_p], axis=1)
 
-        # Stage 1A: Encode deduplicated scan pairs
         n_act_pairs = len(qa_act)
         act_emb = np.empty((n_act_pairs, d), dtype=np.float32)
         act_logit = np.empty(n_act_pairs, dtype=np.float32)
@@ -3143,7 +3059,6 @@ def score_candidate_pairs_bag_graph(
             act_emb[i0:i1] = emb_t.float().cpu().numpy()
             act_logit[i0:i1] = log_t.float().cpu().numpy()
 
-        # Build zero-RDKit candidate MolGraphFragTable + Bag-Composite peaks (Stage 1B + Stage 2)
         act_keys = [keys_all[i] for i in active_cand_idx.tolist()]
         mol_tbl, act_mol_idx = _resolve_candidate_mol_table(
             act_keys,
@@ -3225,12 +3140,12 @@ def score_candidate_pairs_bag_graph(
                     g_sa_b[i, :kq, :kr] = sub_sa
                     if is_v6 and ex_gstat_b is not None:
                         ep_sub = extra_p[loc]
-                        ex_gstat_b[i, 0] = float(ep_sub[:, 13].max())  # log1p(max_nm)/4
-                        ex_gstat_b[i, 1] = float(ep_sub[:, 2].max())   # best_idf_cos
-                        ex_gstat_b[i, 2] = float(ep_sub[:, 7].max())   # best_ppm_coherence
-                        ex_gstat_b[i, 3] = float(ep_sub[:, 8].max())   # best_int_corr
-                        ex_gstat_b[i, 4] = float(ep_sub[:, 10].min())  # min_unm_q_idf
-                        ex_gstat_b[i, 5] = float(ep_sub[:, 11].min())  # min_unm_r_idf
+                        ex_gstat_b[i, 0] = float(ep_sub[:, 13].max())
+                        ex_gstat_b[i, 1] = float(ep_sub[:, 2].max())
+                        ex_gstat_b[i, 2] = float(ep_sub[:, 7].max())
+                        ex_gstat_b[i, 3] = float(ep_sub[:, 8].max())
+                        ex_gstat_b[i, 4] = float(ep_sub[:, 10].min())
+                        ex_gstat_b[i, 5] = float(ep_sub[:, 11].min())
 
             with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
                 cb_e, cb_l, gm_e = model.encode_bag_composite(
@@ -3274,11 +3189,10 @@ def score_candidate_pairs_bag_graph(
             comp_bag_logits[c_idx] = cb_l.float().cpu().numpy()
             q_1cut_fracs[c_idx] = verif_b[:, 0]
             if is_v6 and ex_gstat_b is not None:
-                extra_comp_all[c_idx, 0] = ex_gstat_b[:, 1]  # best_idf_cos
-                extra_comp_all[c_idx, 1] = ex_gstat_b[:, 4]  # min_unm_q_idf
-                extra_comp_all[c_idx, 2] = ex_gstat_b[:, 0]  # log1p(max_nm)/4
+                extra_comp_all[c_idx, 0] = ex_gstat_b[:, 1]
+                extra_comp_all[c_idx, 1] = ex_gstat_b[:, 4]
+                extra_comp_all[c_idx, 2] = ex_gstat_b[:, 0]
 
-        # Stage 3: Within-bag competitive set self-attention (strictly gated by post-stratification `grid_has_pk`)
         bag_ids = grouped["bag_id"].to_numpy()
         change = np.ones(n_cands, dtype=bool)
         change[1:] = bag_ids[1:] != bag_ids[:-1]

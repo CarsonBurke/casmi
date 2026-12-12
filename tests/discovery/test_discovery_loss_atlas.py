@@ -48,7 +48,7 @@ def test_missing_owners_keep_all_their_loss_at_first_blocking_stage():
 def test_price_transition_sweep_matches_explicit_ties_in_every_interval():
     start = np.arange(0, 240, 40)
     owner = np.repeat(np.arange(6), 40)
-    truth = np.isin(np.arange(240), [0, 44, 84, 142, 169])  # last query has no target
+    truth = np.isin(np.arange(240), [0, 44, 84, 142, 169])
     rng = np.random.default_rng(43)
     scores = rng.integers(-4, 5, len(owner)).astype(float)
     gen = rng.integers(0, 2, len(owner)).astype(bool)

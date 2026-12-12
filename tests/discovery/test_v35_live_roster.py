@@ -128,7 +128,7 @@ def test_one_encoding_per_interleaved_owner_and_exact_binding_before_reader(tmp_
     assert slots["direct"].to_list() == [1.0 + 2.0**-40, 1.0] * 2 + [1.0]
     np.testing.assert_array_equal(joined.result.scores["n_scans"], [2, 2, 2, 2, 1])
     np.testing.assert_array_equal(joined.result.ranking.order, [1, 0, 3, 2, 4])
-    slots[0, "smiles"] = "CCO"  # identical key but different physical row
+    slots[0, "smiles"] = "CCO"
     assert joined.slots[0, "smiles"] == "OCC"
     with pytest.raises(ValueError, match="outside"):
         joined.write_submission(tmp_path / "bad.csv", joined.owner_ids, fallback_ids=joined.owner_ids)

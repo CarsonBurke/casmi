@@ -253,7 +253,6 @@ def skeleton_filter(pairs, stats, limit):
     store = chem.Skeletons()
     held = dict(store.held(pl.Series("smiles", names)).iter_rows())
     cold = sorted(set(names) - held.keys())
-    # Admit the reference signatures first. Overflow is retained as unresolved.
     references = {y.ref for y, _ in pairs}
     cold.sort(key=lambda s: s not in references)
     selected = cold[:limit]
@@ -284,8 +283,6 @@ def describe(pairs, known, held, store):
             if drawn and s not in held:
                 new[s] = key
             elif formula and not drawn and s not in held:
-                # The resolver skips metric identity if the actual formula
-                # cannot earn a slot. Raw pre-cleanup identity is unknown here.
                 uncertain.add(s)
             key = held.get(s, key)
             known[s] = Record(key, drawn, resolve.signature(formula))
@@ -304,7 +301,6 @@ def audit(trials, known, limit=CAP):
     }
     require(all(held.get(s) == value.key for s, value in known.items()), "origin key missing or changed")
     stats = dict(literals=len(literals), cached=len(held), origins=len(known))
-    # The signed literal, formula and key already certify this physical record.
     for t in trials:
         y = t.target
         r = known.setdefault(y.ref, Record(y.key, y.canonical, y.formula))
@@ -335,7 +331,6 @@ def audit(trials, known, limit=CAP):
     stats.update(
         new_keys=n, formula_skipped=len(uncertain), deferred_pairs=len(unknown), h_only_pairs=len(other)
     )
-    # A cold H-only route was never accepted for a new key computation.
     source = {(y, s) for y, s in other if s not in known or s in uncertain}
     return held, stats, unknown | source, uncertain
 
@@ -361,7 +356,6 @@ def outcome(t, known, held, unknown, uncertain):
         if held.get(d.literal) == y.key or (d.literal in known and known[d.literal].key == y.key)
     ]
     before = bool(answer)
-    # Formula-skipped chemistry could still possess the right raw key.
     raw_upper = before or upper or any(d.literal in uncertain for d in t.draws)
     literal = any(d.literal == y.ref for d in t.draws)
     canonical = any(d.literal == y.canonical for d in t.draws)

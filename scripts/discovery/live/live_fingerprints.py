@@ -43,7 +43,6 @@ def _indexed(db, pairs):
         raise ValueError("Missing or misaligned isomer fingerprints")
     names, rows = zip(*pairs, strict=True)
     ids = np.asarray(rows, dtype=np.int64)
-    # Deletions compact the fingerprint table and leave the heap untouched.
     source = db._deletion.source(ids) if db._deletion is not None else ids
     off, heap = db.smiles_off, memoryview(db.smiles_heap)
     if off.ndim != 1 or off.dtype.kind not in "iu" or np.any(source + 1 >= len(off)):
@@ -85,8 +84,6 @@ class LiveFingerprints:
             return stack.__exit__(*exc)
 
     def _append(self, missing, result):
-        # pack_fp2048 shares the generator's process-local drawing_morgan
-        # memo. Keep results across eviction via the native sparse store.
         bits, _ = pack_fp2048(missing)
         _set(result, missing, bits)
         indices, lengths = unpack_morgan(bits)
@@ -123,8 +120,6 @@ class LiveFingerprints:
                         raise ValueError("Invalid isomer row ordinal")
                     pairs[s, int(row)] = None
 
-            # An injected spelling can also have appeared in a previous
-            # retrieval. Resolve all indexed rows before considering misses.
             result, persisted = {}, []
             for s in unique:
                 if s in self._catalogue:

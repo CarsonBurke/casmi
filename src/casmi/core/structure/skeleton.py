@@ -35,7 +35,7 @@ from casmi.structure.certify import digest, skeleton_certificate
 from casmi.structure.inchi import METAL
 
 SKELETON = "certificate-v2"
-SAME_AS = frozenset({SKELETON, "certificate-v1"})  # definitions whose stores read as this one's (module docstring)
+SAME_AS = frozenset({SKELETON, "certificate-v1"})
 
 
 def elementgraph_hash(mol: Chem.Mol) -> int:
@@ -43,7 +43,7 @@ def elementgraph_hash(mol: Chem.Mol) -> int:
     hydrogens, bond orders, charges, stereo or isotope labels: what the metric key's first block ignores too, so
     structures of one key share it), by RDKit's ElementGraph hash. Strips the molecule's stereo. `skeleton_of`'s
     fallback only: the certificate is the skeleton everywhere else."""
-    Chem.RemoveStereochemistry(mol)  # the ElementGraph hash keeps stereo; the metric key does not
+    Chem.RemoveStereochemistry(mol)
     metal = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()
              if METAL[b.GetBeginAtom().GetAtomicNum()] or METAL[b.GetEndAtom().GetAtomicNum()]]
     if metal:
@@ -51,11 +51,11 @@ def elementgraph_hash(mol: Chem.Mol) -> int:
         for i, j in metal:
             mol.RemoveBond(i, j)
         mol = mol.GetMol()
-    if any(a.GetIsotope() for a in mol.GetAtoms()):  # a labelled structure is its unlabelled one under the metric
+    if any(a.GetIsotope() for a in mol.GetAtoms()):
         mol = Chem.RWMol(mol)
         for a in mol.GetAtoms():
             a.SetIsotope(0)
-        mol = Chem.RemoveHs(mol, sanitize=False)  # [2H] was an atom of the graph
+        mol = Chem.RemoveHs(mol, sanitize=False)
     graph = rdMolHash.MolHash(mol, rdMolHash.HashFunction.ElementGraph)
     return int.from_bytes(hashlib.blake2b(graph.encode(), digest_size=8).digest(), "little")
 
@@ -81,7 +81,7 @@ def skeleton_of(mol: Chem.Mol) -> int:
     return elementgraph_hash(plain.GetMol())
 
 
-_DRAWN_H = re.compile(r"\[\d*H(?![a-z])")  # a hydrogen atom of its own in a SMILES ([H], [2H]; not [Hg])
+_DRAWN_H = re.compile(r"\[\d*H(?![a-z])")
 
 
 def skeleton_digest(smiles: str) -> int:

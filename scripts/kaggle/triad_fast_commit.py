@@ -38,7 +38,6 @@ def render():
         for x in plugin.body
         if isinstance(x, ast.Assign) and x.targets[0].id == "MODULES"
     )
-    # An optional reranker must not discard an otherwise valid v13 issue.
     provider = next(
         ast.literal_eval(x.value)
         for x in plugin.body

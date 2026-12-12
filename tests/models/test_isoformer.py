@@ -39,7 +39,7 @@ def _toy_inputs(
 ) -> tuple[BackboneOut, PeakBag]:
     g = torch.Generator().manual_seed(seed)
     L = max(32, max_atoms + 4)
-    rows = M  # 1 molecule per token row for clean toy layout
+    rows = M
     T = rows * L
     tok_h = torch.randn(T, d_mol, generator=g)
     mol_tok = torch.arange(M, dtype=torch.int64) * L
@@ -88,7 +88,6 @@ def _toy_inputs(
     w = torch.rand(B_q, P, generator=g).clamp(min=0.01)
     w = w / w.sum(dim=-1, keepdim=True)
     scan_idx = torch.randint(0, S_bag, (B_q, P), generator=g)
-    # Include deliberate NaNs in CE to verify NaN-safe handling
     ce = torch.full((B_q, P, 4), float("nan"))
     ce[:, :, 0] = 20.0
     ce[0, 0, 0] = float("nan")
@@ -100,7 +99,7 @@ def _toy_inputs(
 
     cand_mol = torch.randint(0, M, (B_q, K), generator=g)
     cand_valid = torch.ones(B_q, K, dtype=torch.bool)
-    cand_valid[:, -1] = False  # test masked trailing candidate
+    cand_valid[:, -1] = False
     ctx_mask = torch.zeros(B_q, K, dtype=torch.bool)
     ctx_mask[:, : min(4, K - 1)] = True
 
@@ -188,8 +187,6 @@ def test_library_fusion_preserves_old_checkpoint_and_compacts_evidence():
     torch.testing.assert_close(initial.r_iso, base.r_iso, atol=0, rtol=0)
 
     _randomize_zero_inits(model)
-    # No reference aligns for the first active query. Its candidates and the
-    # inactive middle query must be identical to the ablated read.
     valid[0] = False
     peak[0] = torch.nan
     reference = model(bb, bag)
@@ -224,13 +221,11 @@ def test_library_donor_readout_stage2_warmstart_parity_and_effect():
     same_key = torch.zeros((2, 4, 2), dtype=torch.bool)
     evidence = LibraryEvidence(peak, valid, valid, donor, pair, same_key)
 
-    # Zero-init step-0 parity with Stage 2
     base = s2(bb, bag)
     step0 = s3(bb, bag, library_features=evidence)
     torch.testing.assert_close(step0.score, base.score, atol=0, rtol=0)
     torch.testing.assert_close(step0.z_absent, base.z_absent, atol=0, rtol=0)
 
-    # Non-zero library_donor weights strictly affect pure-analog score and z_absent even with peak library zeroed
     _randomize_zero_inits(s3)
     s3.library.out.weight.zero_()
     ablated = s3(bb, bag)
@@ -269,7 +264,6 @@ def test_axial_peak_atom_refresh_zero_init_equivariance_and_warmstart():
     torch.testing.assert_close(step0.score, base.score, atol=0.0, rtol=0.0)
     torch.testing.assert_close(step0.z_absent, base.z_absent, atol=0.0, rtol=0.0)
 
-    # Non-zero atom_cross weights preserve exact K-equivariance, tail-decoy immunity, and finite grads
     _randomize_zero_inits(s3)
     out1 = s3(bb, bag)
     assert torch.isfinite(out1.score).all()
@@ -312,7 +306,7 @@ def test_zero_init_identity_and_nan_safety(comparative: bool):
     assert torch.isfinite(out.score).all()
     assert torch.allclose(out.r_iso, torch.zeros_like(out.r_iso), atol=1e-6)
     assert torch.allclose(out.w_ll, torch.ones_like(out.w_ll), atol=1e-6)
-    assert (out.score[:, -1] == 0.0).all()  # invalid candidate masked to 0
+    assert (out.score[:, -1] == 0.0).all()
 
 
 @pytest.mark.parametrize("comparative", [False, True])
@@ -341,7 +335,6 @@ def test_arm1b_tail_decoy_immunity():
     model = IsoFormer(_tiny_cfg(comparative=True)).eval()
     _randomize_zero_inits(model)
 
-    # First 4 candidates are ctx_mask=True; candidates 4..7 are extra valid; 8..11 are tail decoys
     bag_small = bag._replace(
         inst_peak=bag.inst_peak[:, :8, :],
         all_scan_ll=bag.all_scan_ll[:, :8, :],
@@ -389,14 +382,12 @@ def test_loss_gauge_and_prior_cancellation():
     )
     base = isoformer_loss(ll, w_eff, r, u, gauge_weight=0.0)
 
-    # Add arbitrary candidate-only prior b(c) to r AND per-spectrum bias w_eff * f_spec(c) to ll
     b_c = torch.randn(U, 1, C, generator=g) * 5.0
     f_c = torch.randn(U, 1, C, generator=g) * 3.0
     shifted = isoformer_loss(ll + w_eff * f_c, w_eff, r + b_c, u, gauge_weight=0.0)
     assert math.isclose(base.ce.item(), shifted.ce.item(), rel_tol=1e-5, abs_tol=1e-5)
     assert math.isclose(base.qce.item(), shifted.qce.item(), rel_tol=1e-5, abs_tol=1e-5)
 
-    # Off-diagonal gauge must be 0 when all non-matching cells are 0 even if matching truth cells are +10!
     r_ideal = torch.zeros(U, K, C)
     r_ideal[0, 0, 0] = 10.0
     r_ideal[0, 1, 1] = 10.0
@@ -408,8 +399,6 @@ def test_loss_gauge_and_prior_cancellation():
     assert og["gauge_spread"].item() == 0.0
     assert og["truth_gauge"].item() == 0.0
 
-    # Sparse prior on truth columns (c in {0, 1} on a 64-col unit): truth_gauge must NOT be diluted by 62 decoys,
-    # while preserving exact zero gradient on matching diagonal (i, truth[i]) cells!
     C_wide = 64
     u_wide = Units(
         k=torch.tensor([2], dtype=torch.long),
@@ -424,21 +413,17 @@ def test_loss_gauge_and_prior_cancellation():
     )
     r_sparse = torch.zeros(1, 2, C_wide, requires_grad=True)
     with torch.no_grad():
-        # Sparse NP-like prior +3.0 on truth columns 0 and 1 across both donors
         r_sparse[:, :, 0] = 3.0
         r_sparse[:, :, 1] = 3.0
     og_w = offdiag_gauge(r_sparse, u_wide)
     assert math.isclose(og_w["truth_gauge"].item(), 2.0 * 9.0, rel_tol=1e-5)
-    # Diluted gauge is ~63x smaller than truth_gauge on a 64-col unit
     assert og_w["truth_gauge"].item() > 50.0 * og_w["gauge"].item()
     og_w["truth_gauge"].backward()
-    # Zero gradient on diagonal truth cells (0, 0) and (1, 1); non-zero on off-diagonal truth cells (0, 1) and (1, 0)!
     assert r_sparse.grad[0, 0, 0].item() == 0.0
     assert r_sparse.grad[0, 1, 1].item() == 0.0
     assert r_sparse.grad[0, 0, 1].item() > 1.0
     assert r_sparse.grad[0, 1, 0].item() > 1.0
 
-    # isoformer_loss with truth_gauge_weight=0.0 matches default; >0 strictly adds truth_gauge / denom
     ll_w = torch.zeros(1, 2, C_wide)
     we_w = torch.ones(1, 2, C_wide)
     r_d = r_sparse.detach()
@@ -448,7 +433,6 @@ def test_loss_gauge_and_prior_cancellation():
     assert math.isclose(l_base.total.item(), l_zero.total.item(), rel_tol=1e-7)
     assert math.isclose(l_tg.total.item() - l_base.total.item(), 0.25 * 9.0, rel_tol=1e-5)
 
-    # Stage3TrainConfig defaults keep single-query s3_r_only_weight=0.0 separate from donor-centred S2 r_only_weight
     from casmi.isoformer.train_s3 import Stage3TrainConfig
 
     s3_cfg = Stage3TrainConfig(r_only_weight=0.5, truth_gauge_weight=0.25)
@@ -464,7 +448,6 @@ def test_active_query_compaction_exact():
     _randomize_zero_inits(model)
     out_full = model(bb, bag)
 
-    # Mark query 1 completely dead (padded)
     cv = bag.cand_valid.clone()
     cv[1] = False
     bag_pad = bag._replace(cand_valid=cv)
@@ -522,7 +505,6 @@ def test_bf16_autocast_with_active_compaction(comparative: bool):
     torch.manual_seed(11)
     U, K_m, C, P = 2, 3, 6, 8
     bb, bag = _toy_inputs(B_q=U * K_m, K=C, P=P)
-    # Mark query 2 (unit 0 member 2) and query 5 (unit 1 member 2) as dead padding so compaction runs
     cv = bag.cand_valid.clone()
     vl = bag.valid.clone()
     cv[[2, 5]] = False
@@ -537,7 +519,7 @@ def test_bf16_autocast_with_active_compaction(comparative: bool):
         assert t is not None
         assert t.dtype == torch.float32
         assert torch.isfinite(t).all()
-        _ = t.detach().cpu().numpy()  # verifies eval.py numpy export safety
+        _ = t.detach().cpu().numpy()
 
     u = Units(
         k=torch.tensor([2, 2]),
@@ -564,7 +546,6 @@ def test_full_ctx_selection_exact_coverage():
 
     from casmi.isoformer.eval import _build_full_ctx_selection
 
-    # Query 0: 100 ok rows + 2 not-ok rows; Query 1: 20 ok rows (<=64 single chunk)
     q0 = pl.DataFrame({
         "orig_idx": np.arange(102, dtype=np.uint32),
         "qid": np.zeros(102, dtype=np.uint32),
@@ -581,14 +562,11 @@ def test_full_ctx_selection_exact_coverage():
     })
     sel = _build_full_ctx_selection(pl.concat([q0, q1]), ctx_k=32, cands=64)
     pri = sel.filter(pl.col("is_primary"))
-    # Every ok row (100 + 20 = 120) appears exactly once as primary
     assert pri.height == 120
     assert pri["orig_idx"].n_unique() == 120
-    # Query 0 has 3 chunks: [0..31 + 32..63], [0..31 + 64..95], [0..31 + 96..99] -> all <= 64
     q0_chunks = sel.filter(pl.col("qid") == 0).group_by("unit_q").len()
     assert q0_chunks.height == 3
     assert q0_chunks["len"].max() <= 64
-    # Every chunk of query 0 starts with the exact top-32 anchors (orig_idx 0..31)
     for uq in q0_chunks["unit_q"].to_list():
         sub = sel.filter(pl.col("unit_q") == uq)
         assert (sub["orig_idx"].to_numpy()[:32] == np.arange(32)).all()
@@ -614,17 +592,17 @@ def _toy_stage2_inputs(
     rows, L, _ = bb.pair_code.shape
     T = rows * L
     F_rows = bb.row_state.shape[0]
-    SL = M * 4  # 4 fragment slots per molecule (1 chunk per molecule)
+    SL = M * 4
 
     tok_mol = torch.arange(M, dtype=torch.int64).repeat_interleave(L)
     tok_kind = torch.zeros(T, dtype=torch.int64)
     for m in range(M):
         base = m * L
-        tok_kind[base] = 1  # glob
-        tok_kind[base + 1 : base + 1 + int(bb.mol_atoms[m].item())] = 2  # atoms
+        tok_kind[base] = 1
+        tok_kind[base + 1 : base + 1 + int(bb.mol_atoms[m].item())] = 2
 
     frag_mol = torch.arange(M, dtype=torch.int64).repeat_interleave(4)
-    frag_base = frag_mol * 0 + 1  # atom tokens start at offset 1 within each molecule row
+    frag_base = frag_mol * 0 + 1
     frag_lo = torch.randint(1, 31, (SL,), generator=g, dtype=torch.int64)
     frag_hi = torch.zeros(SL, dtype=torch.int64)
     chunk_row = torch.arange(M, dtype=torch.int64)
@@ -649,12 +627,12 @@ def _toy_stage2_inputs(
     N_ann = 32
     ann_table = torch.zeros((N_ann, N_ANN + 2), dtype=torch.int16)
     ann_table[1:, : 2 * N_ELEMENTS] = torch.randint(0, 8, (N_ann - 1, 2 * N_ELEMENTS), generator=g, dtype=torch.int16)
-    ann_table[1:, N_ANN - 4] = 1  # matched
-    ann_table[1:, N_ANN - 3] = 2  # ambiguity
-    ann_table[1:, N_ANN - 2] = 0  # kind
-    ann_table[1:, N_ANN - 1] = 15  # 1.5 ppm
-    ann_table[1:, N_ANN] = 1  # prec matched
-    ann_table[1:, N_ANN + 1] = -10  # -1.0 ppm
+    ann_table[1:, N_ANN - 4] = 1
+    ann_table[1:, N_ANN - 3] = 2
+    ann_table[1:, N_ANN - 2] = 0
+    ann_table[1:, N_ANN - 1] = 15
+    ann_table[1:, N_ANN] = 1
+    ann_table[1:, N_ANN + 1] = -10
 
     cand_ann_idx = torch.randint(0, N_ann, (B_q, K, P), generator=g, dtype=torch.int64)
     bb_log_rho = torch.randn(B_q, S_all, generator=g) * 0.5
@@ -699,7 +677,6 @@ def test_stage2_zero_init_bf16_and_active_compaction():
     """All Stage 2 modules active: step-0 identity, bf16 autocast with dead queries (ann_table preserved), finite grads."""
     U, K_m, C, P = 2, 3, 8, 10
     bb, bag = _toy_stage2_inputs(B_q=U * K_m, K=C, P=P)
-    # Mark dead queries so active-query compaction runs AND verify shared ann_table is NOT sliced!
     cv = bag.cand_valid.clone()
     vl = bag.valid.clone()
     cv[[2, 5]] = False
@@ -712,7 +689,6 @@ def test_stage2_zero_init_bf16_and_active_compaction():
     assert torch.allclose(out0.w_ll, torch.ones_like(out0.w_ll), atol=1e-6)
     assert (out0.score[[2, 5]] == 0.0).all()
 
-    # Perturb zero-inits & verify bf16 autocast forward + backward + hard_aux_weight
     _randomize_zero_inits(model)
     model.train()
     with torch.autocast("cpu", dtype=torch.bfloat16):
@@ -738,7 +714,6 @@ def test_stage2_zero_init_bf16_and_active_compaction():
     )
     assert loss.hard_ce is not None and torch.isfinite(loss.total)
     loss.total.backward()
-    # Every Stage 2 submodule must receive finite non-empty gradients
     for mod in (model.frag_row_binder, model.row_context, model.ann_proj, model.cand_struct_proj):
         assert mod is not None
         grads = [p.grad for p in mod.parameters() if p.grad is not None]
@@ -751,7 +726,6 @@ def test_stage2_equivariance_and_tail_decoy_immunity():
     model = IsoFormer(_tiny_stage2_cfg()).eval()
     _randomize_zero_inits(model)
 
-    # 1. Candidate permutation equivariance
     out1 = model(bb, bag)
     perm = torch.tensor([4, 0, 7, 1, 9, 2, 6, 3, 8, 5], dtype=torch.int64)
     bag_p = bag._replace(
@@ -766,7 +740,6 @@ def test_stage2_equivariance_and_tail_decoy_immunity():
     assert torch.allclose(out1.r_iso[:, perm], out2.r_iso, atol=1e-5)
     assert torch.allclose(out1.score[:, perm], out2.score, atol=1e-5)
 
-    # 2. Exact tail-decoy immunity when K_ctx hard-context candidates are unchanged
     bag_small = bag._replace(
         inst_peak=bag.inst_peak[:, :6, :],
         all_scan_ll=bag.all_scan_ll[:, :6, :],
@@ -796,12 +769,11 @@ def test_graph_adapter_bias_parity_and_l2sp():
         ga.bond_bias.weight.normal_(generator=g)
         ga.virtual_bias.normal_(generator=g)
     rows, L = 2, 12
-    spd = torch.randint(0, N_SPD_CODES + 1, (rows, L, L), generator=g)  # includes SPD_MASKED = N_SPD_CODES
+    spd = torch.randint(0, N_SPD_CODES + 1, (rows, L, L), generator=g)
     bond = torch.randint(0, N_BOND_CODES, (rows, L, L), generator=g)
     pair_code = (spd * N_BOND_CODES + bond).to(torch.uint8)
 
     fast = ga._attention_bias(pair_code, torch.float32)
-    # Reference one-hot implementation
     zero = ga.virtual_bias.new_zeros(1, ga.heads)
     table = torch.cat([ga.spd_bias.weight, ga.virtual_bias, zero, ga.bond_bias.weight, zero])
     codes = torch.arange(N_SPD_CODES + N_BOND_CODES)[:, None, None]
@@ -813,7 +785,6 @@ def test_graph_adapter_bias_parity_and_l2sp():
     fin = torch.isfinite(ref)
     assert torch.allclose(fast[fin], ref[fin], atol=1e-6)
 
-    # Verify load_from_omni + l2_sp_loss
     src = GraphAdapter(d_mol=32, heads=4, layers=3, ffn_mult=4, dropout=0.0)
     fake_bb = SimpleNamespace(structure=SimpleNamespace(encoder=SimpleNamespace(mol=src)))
     ga.load_from_omni(fake_bb)
@@ -864,10 +835,10 @@ def test_adduct_carrier_array_is_1d_scalar_mass():
     fake_bb = SimpleNamespace(cfg=SimpleNamespace(adducts=("[M+H]+", "[M+Na]+", "[M-H]-", "[M+NH4]+")))
     arr = adduct_carrier_array(fake_bb)
     assert arr.ndim == 1 and arr.shape == (4,) and arr.dtype == np.float64
-    assert np.isnan(arr[0])  # [M+H]+ has no non-proton carrier
-    assert abs(float(arr[1]) - 22.98977) < 1e-3  # Na mass
-    assert np.isnan(arr[2])  # [M-H]- has no carrier
-    assert abs(float(arr[3]) - 18.03437) < 1e-3  # NH4 mass
+    assert np.isnan(arr[0])
+    assert abs(float(arr[1]) - 22.98977) < 1e-3
+    assert np.isnan(arr[2])
+    assert abs(float(arr[3]) - 18.03437) < 1e-3
     deltas = ion_deltas(1, float(arr[1]))
     assert deltas.shape == (2,) and np.isfinite(deltas).all()
 
@@ -882,7 +853,6 @@ def test_stage2_fp16_no_overflow_and_sm75_fallback():
     assert not _can_flex(torch.zeros(1))
 
     bb, bag = _toy_stage2_inputs(B_q=3, K=8, P=10)
-    # Include a dead query and padded molecules to catch any all-masked softmax NaN under fp16
     cv = bag.cand_valid.clone()
     vl = bag.valid.clone()
     cv[2] = False
@@ -934,7 +904,6 @@ def test_stage3_warmstart_parity_invariances_and_loss():
     m3.load_stage2_weights(m2.state_dict(), anchor_trunk=True)
     assert m3.trunk_l2_sp_loss().item() == 0.0
 
-    # 1. Exact step-0 warm-start parity with Stage 2!
     with torch.no_grad():
         o2 = m2(bb, bag)
         o3 = m3(bb, bag3)
@@ -942,7 +911,6 @@ def test_stage3_warmstart_parity_invariances_and_loss():
     assert torch.allclose(o2.r_iso, o3.r_iso, atol=1e-6)
     assert o3.z_absent is not None and torch.isfinite(o3.z_absent).all()
 
-    # 2. Perturb new Stage 3 heads & verify K-equivariance, z_absent K-invariance, and exact tail-decoy immunity!
     _randomize_zero_inits(m3)
     with torch.no_grad():
         o_a = m3(bb, bag3)
@@ -962,7 +930,6 @@ def test_stage3_warmstart_parity_invariances_and_loss():
         assert torch.allclose(o_a.score[:, perm], o_b.score, atol=1e-5)
         assert torch.allclose(o_a.z_absent, o_b.z_absent, atol=1e-5)
 
-        # Tail-decoy immunity: adding non-ctx tail candidates must NOT alter top-ctx scores or z_absent!
         bag_s = bag3._replace(
             inst_peak=bag3.inst_peak[:, :6, :],
             all_scan_ll=bag3.all_scan_ll[:, :6, :],
@@ -983,7 +950,6 @@ def test_stage3_warmstart_parity_invariances_and_loss():
         assert torch.allclose(os_.score, ol_.score[:, :6], atol=1e-5)
         assert torch.allclose(os_.z_absent, ol_.z_absent, atol=1e-5)
 
-    # 3. Stage 3 loss + backward + fp16 finite check
     m3.train()
     with torch.autocast("cpu", dtype=torch.float16):
         o_tr = m3(bb, bag3)
@@ -1040,7 +1006,6 @@ def test_row_context_ignores_zero_padded_formula_mol():
 
     live_fmol = torch.arange(F_live) % M
     live_h = torch.randn(F_live, d)
-    # Exact gpumatch._rows layout: padding rows have formula_mol == 0 and non-zero/constant row_state!
     pad_fmol = torch.zeros(F_pad, dtype=torch.int64)
     pad_h = torch.randn(F_pad, d) * 2.0 + 1.5
 
@@ -1051,12 +1016,9 @@ def test_row_context_ignores_zero_padded_formula_mol():
     with torch.no_grad():
         out_live = rc(live_h, live_fmol, M, formula_valid=torch.ones(F_live, dtype=torch.bool))
         out_padded = rc(row_h_full, fmol_full, M, formula_valid=fvalid_full)
-        # Molecule 0 rows must be bit-identical regardless of 200 padding rows with formula_mol == 0!
         assert torch.allclose(out_live, out_padded[:F_live], atol=1e-6)
-        # Padding rows must remain untouched (masked residual = 0).
         assert torch.allclose(out_padded[F_live:], pad_h, atol=1e-6)
 
-        # Also test full IsoFormer fallback (when bb.formula_valid is None, derived from bb.formula_vec > 0):
         bb, bag = _toy_stage2_inputs(B_q=2, K=6, P=8)
         F_extra = 64
         pad_rs = torch.randn(F_extra, bb.row_state.shape[1]) * 3.0 + 2.0
@@ -1123,10 +1085,9 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
     from casmi.e2s.gpumatch import _rows as gpumatch_rows
 
     torch.manual_seed(7)
-    U, S, R, Q = 64, 4, 32, 16  # 64 formula slots vs only 7 live formulas -> 57 padded rows with formula_mol==0!
+    U, S, R, Q = 64, 4, 32, 16
     shape = SimpleNamespace(spectra=S, item_rows=R, peaks=Q, upeaks=Q, formulas=U)
     E_el = 16
-    # Two distinct molecules: mol A has 3 formulas, mol B has 4 formulas
     f_a = torch.tensor([[6, 12, 0, 1] + [0] * 12, [5, 10, 0, 1] + [0] * 12, [4, 8, 0, 0] + [0] * 12], dtype=torch.int16)
     f_b = torch.tensor([[7, 14, 1, 2] + [0] * 12, [6, 10, 1, 1] + [0] * 12, [5, 8, 0, 1] + [0] * 12, [3, 6, 0, 1] + [0] * 12], dtype=torch.int16)
     fm_a = torch.tensor([100.1, 86.1, 56.1], dtype=torch.float32)
@@ -1134,7 +1095,7 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
     d_row = 32
     rs_a = torch.randn(3, d_row)
     rs_b = torch.randn(4, d_row)
-    rs_pad = torch.randn(U - 7, d_row) * 4.0 + 3.0  # hostile non-zero padding row_state!
+    rs_pad = torch.randn(U - 7, d_row) * 4.0 + 3.0
 
     def _run_pair(swapped: bool):
         if not swapped:
@@ -1170,7 +1131,6 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
 
     b0, x0, rs0 = _run_pair(False)
     b1, x1, rs1 = _run_pair(True)
-    # Confirm gpumatch._rows actually wrote sentinel 0 on the 57 padded rows AND exposed formula_valid!
     assert int(x0["formula_valid"].sum().item()) == 7
     assert (x0["formula_mol"][7:] == 0).all()
 
@@ -1181,7 +1141,6 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
     with torch.no_grad():
         y0 = rc(rs0, x0["formula_mol"].long(), 2, formula_valid=x0["formula_valid"].bool())
         y1 = rc(rs1, x1["formula_mol"].long(), 2, formula_valid=x1["formula_valid"].bool())
-    # Mol A rows are [0:3] in y0 and [4:7] in y1; Mol B rows are [3:7] in y0 and [0:4] in y1
     assert torch.allclose(y0[:3], y1[4:7], atol=1e-5)
     assert torch.allclose(y0[3:7], y1[:4], atol=1e-5)
 
@@ -1193,7 +1152,6 @@ def test_shuffle_unit_stream_candidates_preserves_truth():
     from casmi.isoformer.train import shuffle_unit_stream_candidates
     from casmi.omni.data import UnitStream
 
-    # 8 units, each with 2 members and 16 candidates, truths initially pinned at cols 0 and 1
     n_u, K_m, C = 8, 2, 16
     group = np.arange(n_u, dtype=np.int64)
     m_off = np.arange(0, (n_u + 1) * K_m, K_m, dtype=np.int64)
@@ -1207,12 +1165,10 @@ def test_shuffle_unit_stream_candidates_preserves_truth():
     us = UnitStream(group, m_off, member, truth, deleted, spec_off, spec, c_off, col, np.arange(1, n_u + 1))
 
     shuf = shuffle_unit_stream_candidates(us, np.random.default_rng(42))
-    # Every member's truth column ID must be preserved verbatim!
     for u in range(n_u):
         c0 = int(us.c_off[u])
         for m in range(int(us.m_off[u]), int(us.m_off[u + 1])):
             assert int(us.col[c0 + us.truth[m]]) == int(shuf.col[c0 + shuf.truth[m]])
-    # Truths must no longer be pinned at [0, 1]
     assert not np.array_equal(shuf.truth, us.truth)
     assert len(set(shuf.truth.tolist())) > 4
 
@@ -1256,7 +1212,6 @@ def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
     U, K, C = 2, 3, 6
     g = torch.Generator().manual_seed(13)
     w_eff = torch.tensor([[[1.5], [2.5], [3.0]], [[1.0], [4.0], [2.0]]]).expand(U, K, C)
-    # Saturated in-sample backbone: truth column gets +50.0 logit margin over all rivals
     ll = torch.zeros(U, K, C)
     truth = torch.tensor([[0, 1, 2], [0, 1, 0]])
     for ui in range(U):
@@ -1274,7 +1229,6 @@ def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
         query=None,
     )
 
-    # 1. Exact candidate-prior invariance with r_only_weight > 0
     r0 = torch.randn(U, K, C, generator=g) * 0.1
     b_c = torch.randn(U, 1, C, generator=g) * 7.0
     f_c = torch.randn(U, 1, C, generator=g) * 3.0
@@ -1284,7 +1238,6 @@ def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
     assert math.isclose(base.r_only_ce.item(), shifted.r_only_ce.item(), rel_tol=1e-5, abs_tol=1e-5)
     assert math.isclose(base.total.item(), shifted.total.item(), rel_tol=1e-5, abs_tol=1e-5)
 
-    # 2. Non-vanishing gradient under saturated ll_weighted
     r_starved = torch.zeros(U, K, C, requires_grad=True)
     isoformer_loss(ll, w_eff, r_starved, u, gauge_weight=0.0, r_only_weight=0.0).total.backward()
     assert float(r_starved.grad.abs().max().item()) < 1e-10
@@ -1294,7 +1247,6 @@ def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
     assert torch.isfinite(r_fed.grad).all()
     assert float(r_fed.grad.abs().max().item()) > 0.1
 
-    # 3. Stage 3 bag loss: r_only_weight feeds present-bag r_iso gradient despite saturated ll_weighted
     cand_valid = torch.ones(2, 6, dtype=torch.bool)
     truth_idx = torch.tensor([2, -1], dtype=torch.int64)
     has_truth = torch.tensor([True, False])

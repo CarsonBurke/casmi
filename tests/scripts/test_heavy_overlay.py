@@ -59,7 +59,7 @@ def test_reuse_after_eviction_and_reopen(tmp_path, computed):
         with patch.object(fresh._overlay, "_read", side_effect=AssertionError):
             for key in ("frag_off", "formula_off"):
                 np.testing.assert_array_equal(fresh.group_sizes(key, rows), lengths[key])
-        assert not fresh._upgraded  # sizing read headers only
+        assert not fresh._upgraded
         got = fresh.record(1)
         assert ms.record_digest(got) == ms.record_digest(expected[0])
         assert np.shares_memory(got.atom_feat, fresh.atom_feat)
@@ -112,7 +112,7 @@ def test_generation_and_recipe_binding(tmp_path):
     store = _open(base)
     digest = ms.record_digest(store.record(1))
     base.add(["CC"], *ms._columns([ms.process_smiles("CC")]))
-    assert ms.record_digest(_open(base).record(1)) == digest  # append doesn't renumber
+    assert ms.record_digest(_open(base).record(1)) == digest
     for changed in (dict(max_fragments=513), dict(raw_cap=594)):
         with pytest.raises(ValueError, match="recipe"):
             _open(base, **changed)
@@ -127,7 +127,7 @@ def test_generation_and_recipe_binding(tmp_path):
     with pytest.raises(ValueError, match="generation"):
         pickle.loads(state)
     with pytest.raises(ValueError, match="generation"):
-        store.record(1)  # even RAM hits
+        store.record(1)
     with pytest.raises(ValueError, match="generation"):
         store.group_sizes("frag_off", np.array([1]))
     with pytest.raises(ValueError, match="generation"):

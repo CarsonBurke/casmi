@@ -92,26 +92,26 @@ def _group_atoms(atoms, bonds, types):
     for a in range(len(atoms)):
         el, h = atoms[a, 0], atoms[a, 2]
         if h > 0 and el == I_O:
-            groups.append((0, a, a, a))  # hydroxyl
+            groups.append((0, a, a, a))
         if h > 0 and el == I_N:
-            groups.append((1, a, a, a))  # NHx
+            groups.append((1, a, a, a))
     for i, (s, t) in enumerate(bonds):
         for a, b in ((int(s), int(t)), (int(t), int(s))):
             if atoms[a, 0] != I_C:
                 continue
             el = atoms[b, 0]
             if types[i, 0] == 1 and atoms[a, 2] == 3 and el in (I_O, I_N):
-                groups.append((4, a, b, b))  # heteroatom-bound methyl
+                groups.append((4, a, b, b))
                 if el == I_O:
-                    groups.append((5, a, b, b))  # methoxy
+                    groups.append((5, a, b, b))
             if types[i, 0] != 2 or el != I_O:
                 continue
-            groups.append((2, a, b, b))  # carbonyl
+            groups.append((2, a, b, b))
             for j, (u, v) in enumerate(bonds):
                 if types[j, 0] == 1 and (u == a or v == a):
                     c = int(v if u == a else u)
                     if atoms[c, 0] == I_O:
-                        groups.append((3, a, b, c))  # O=C-O
+                        groups.append((3, a, b, c))
     return groups
 
 

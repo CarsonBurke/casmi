@@ -316,7 +316,6 @@ def compare(families, cells, choices, aliases, v32, *, draws=DRAWS):
                 rec["headline95"] = [float(delta[k] + sign * headline * se[k]) for sign in (-1, 1)]
             cell[ref] = rec
     critical = float(np.quantile(joint, 0.95))
-    # Finite-draw sensitivity of the joint cutoff at the estimated standard errors.
     lo, hi = binom.interval(0.95, draws, 0.95)
     bracket = np.sort(joint)[[max(int(lo) - 1, 0), min(int(hi), draws - 1)]]
     positives = {}
@@ -351,7 +350,6 @@ def _summary(board):
     trials = [name for name in board if name != CONTROL]
 
     def envelope(keys, comparisons, ci="joint95"):
-        # Simultaneous coordinate coverage implies coverage of each minimum and maximum.
         floors = {}
         for name in trials:
             records = [board[name][m][k][ref] for m, ref in comparisons for k in keys]

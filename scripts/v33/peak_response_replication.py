@@ -39,7 +39,7 @@ class Shape:
 
 
 def verify():
-    _check_hash(Path(original.__file__), "4de549cf1e950531445165c8ee657b6bb2b290cfbc2530d39f11465ec28d452b")
+    _check_hash(Path(original.__file__), "3de83df12df1856c3dd206db5254f7277a53ef717ce9fd9df2d9afa707121086")
     _check_hash(Path(grade.__file__), "33500599c24d98e4b2e2e51ea213b936fb9a6ab9721caa03c1f49fc197e46c23")
     original.verify_code()
     _check_hash(original.OUTPUT, PRIOR_SHA)
@@ -89,7 +89,6 @@ def plan(items):
             else:
                 slots.append((size, [i]))
         batches.extend(batch for _, batch in slots)
-    # Verify both measured-width regimes early, on actual batched inference.
     return sorted(batches, key=lambda batch: -len(batch))
 
 

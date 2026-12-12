@@ -38,13 +38,13 @@ def _read(row):
 def test_added_scans_exclude_spectral_copies_adduct_relabels_and_step_redundancy():
     base = [_r(0), _r(1, ce=(40.0,))]
     candidates = [
-        _r(2, ce=(20.0, 40.0)),  # stepped spectrum repeated by the two singles
+        _r(2, ce=(20.0, 40.0)),
         _r(3, ce=(10.0,), domain="orbitrap"),
-        _r(4, ce=(20.0,)),  # independent peaks but same known condition
-        _r(5, 105.0, ce=(55.0,)),  # same ion species at incompatible mass
+        _r(4, ce=(20.0,)),
+        _r(5, 105.0, ce=(55.0,)),
         _r(6, ce=(60.0,)),
-        _r(7, ce=(90.0,)),  # same peaks as 0 under a new CE
-        _r(8, 121.98194, "[M+Na]+"),  # same acquired peaks under an alternate carrier
+        _r(7, ce=(90.0,)),
+        _r(8, 121.98194, "[M+Na]+"),
         _r(9, 97.985, "[M-H]-"),
     ]
     counts = Counter()
@@ -166,7 +166,6 @@ def test_mixed_shard_quarantine_preserves_binding_and_hash(tmp_path, served):
     assert [m["owner_id"] for m in kept["bag_meta"]] == ["100"] and kept["bags"][0].target == 2
     assert manifest["shards"] == {path.name: train._sha(path)} and set(manifest["truth_keys"]) == {"100"}
     assert reach["in_fit"].to_list() == [True, False, False, False] and counts["n_train_hit"] == 1
-    # Even an excluded and discarded bag must agree with the full accounting roster.
     ledger[2, "truth_key"] = "Y" * 14
     with pytest.raises(ValueError, match="incomplete training annotations"):
         writer.finish(ledger, {})
@@ -181,7 +180,6 @@ def test_quarantine_rejects_bad_issued_rows_and_empty_fit(tmp_path, served, monk
     reason = "all training slates quarantined"
     if fault == "blocked-row":
         blocked.remove("102")
-        # Corrupt only a slot on the excluded owner, leaving the eligible rows intact.
         path = tmp_path / "export/issued_keys.parquet"
         rows = pl.read_parquet(path)
         rows[0, "mk"] = "Y" * 14
@@ -210,8 +208,6 @@ def test_training_exposure_guard_unions_actual_and_potential_reasons(tmp_path, m
     def s14(names):
         return np.asarray([name * 14 for name in names], dtype="S14")
 
-    # The retriever does not train on A, B or C as primary real inputs.
-    # X's spelling A, distilled key B and possible GeMS alternative C still matter.
     src = pl.DataFrame({"owner_id": [1, 2, 3, 4, 5, 6], "key": [k * 14 for k in "ABCDEF"]}).with_columns(
         pl.col("key").alias("truth_ik14"),
         pl.Series("train_ik14s", [[], [], [], [], ["Z" * 14], []], dtype=pl.List(pl.String)),

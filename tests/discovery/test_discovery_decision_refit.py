@@ -56,7 +56,6 @@ def test_heads_resolve_canonical_aliases_without_labels_and_keep_all_questions()
     assert features["f0"] == features["f0_available"] == features["written"] == 1
     assert features["pmi"] == pytest.approx(0.9)
     assert heads.offset[1] == pytest.approx(-np.log(2))
-    # The equal-mass tie is resolved by release, and one-sided offers are never changed.
     np.testing.assert_array_equal(heads.issue(-heads.offset), top)
     np.testing.assert_array_equal(heads.issue(np.ones(3) * 100)[[0, 2]], top[[0, 2]])
     perturbed, _ = build_heads(np.array([2, 1, 3]), source.reverse().with_columns(is_true=True, final=-42))

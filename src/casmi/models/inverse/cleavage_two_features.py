@@ -51,7 +51,6 @@ def sides_reference(k1, b):
     core = torch.where(
         mode == 1, full - first - last, torch.where(mode == 3, full - first + last, first - last)
     )
-    # Check the reconstructed set before unsigned conversion.
     active = core[b.hit_live]
     loss = full[b.hit_live] - active
     for inv in (active, loss):
@@ -68,8 +67,6 @@ def sides_reference(k1, b):
 
 @torch.no_grad()
 def marks_reference(b, peaks, width):
-    # K1 oracle interprets byte three as its transfer field. Override only
-    # those four features after recovering the full signed two-cut shift.
     if not len(b.hit):
         return peaks.new_zeros((0, 32))
     hit = b.hit.clone()
@@ -169,8 +166,6 @@ def _sides(K1, RING, WHOLE, LINK, CAND, HIT, MASK, OUT, C, R, N, BLOCK: tl.const
     pos = tl.load(CAND + row, live, 0)
     mode = (tl.load(HIT + row, live, 0).to(tl.int32) >> 13) & 7
     ring = mode >= 2
-    # A malformed pair sets batch.overflow. Don't let it index a tensor
-    # even if a caller defers its guard until after a CUDA graph replay.
     lo = tl.where(ring, C, 0)
     hi = tl.where(ring, C + R, C)
     live = live & (a >= lo) & (b >= lo) & (a < hi) & (b < hi)

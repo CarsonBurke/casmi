@@ -26,8 +26,6 @@ class Competition(nn.Module):
 
     def forward(self, field, probe, influence, score, live, controls=False):
         b, k, p, c = field.shape
-        # The same ion is compared across candidate structures. The global
-        # competition and the posterior over likely molecules need not agree.
         uniform = live.float() / live.sum(1, keepdim=True).clamp_min(1)
         posterior = (score * 0.5).masked_fill(~live, -1e6).softmax(1) * live
         weights = torch.stack((uniform, posterior), 1)
@@ -79,7 +77,6 @@ class Reader(prior.Reader):
         updated = logits(sites + self.update(sites, messages))
         part = atom_partition.Partition.apply
         value = part(updated, z.valid, d**-0.5)
-        # Physical multiplicity without the chemical similarity scores.
         count = part(segment.paired.Bias.apply(torch.zeros_like(original), support, d**0.5), z.valid, d**-0.5)
         pooled = (value * s.influence[:, None]).sum(2)
         initial = ion + self.core.response(pooled).squeeze(-1).float() * 8

@@ -79,8 +79,6 @@ def epoch_pairs(data: Path, cfg, store, spectra) -> tuple[np.ndarray, list[dict]
     synth_ceiling = fit.get("synth_draw_ceiling", .25)
     if not .25 <= synth_ceiling <= .75:
         raise ValueError("the signed source draw ceiling is outside the admitted range")
-    # The native schedule fits its own two short NLL streams to set warmup and the EMA horizon.
-    # Those draws use database forms and may not occur in the mixed training epochs.
     schedule = odata.nll_epoch_parts(cfg, members)
     union = np.unique(np.concatenate([ktrain.keys_of(row, scan) for row, scan, _, _ in schedule]))
     audit = []
@@ -154,14 +152,12 @@ def count_receipt(base: Path, packed: Path) -> tuple[list[dict], int | None]:
     meta = json.loads(manifest.read_text())
     inputs = [receipt.file_digest(manifest)]
     keys = None
-    if "store" not in meta:  # inherited Stage 2 counts
+    if "store" not in meta:
         parent = Path(meta["base"]).with_suffix(".json")
         inputs.append(receipt.file_digest(parent))
         meta = json.loads(parent.read_text())
     elif (base.resolve() == packed.resolve().with_name("edges_m2.npz") and "output" not in meta
           and meta["emission"] == "kinetics" and meta["count"]["instances"] == meta["missing"]):
-        # The native kmine2 top-up predates signed payloads. Pin its inherited count and row layout here,
-        # and bind the full current payload in the new projected-geometry manifest.
         parent = Path(meta["base"]).with_suffix(".json")
         previous = json.loads(parent.read_text())
         if previous["emission"] != "kinetics" or previous["base_counted"] + previous["missing"] != meta["base_counted"]:
@@ -296,8 +292,6 @@ def merge(spec: Path, root: Path, data: Path = Path("data")) -> None:
                 raise ValueError("counted pair identities differ from the staged geometry")
             keys, edges = np.r_[keys, missing], np.r_[edges, z["edges"]]
             widest = max(widest, int(z["widest"]))
-    # V2's first staged manifest predates the coverage digest. Prove the
-    # policy produces exactly the counted keys and epoch exposures before use.
     coverage = train.coverage_binding(cfg, meta["fit"])
     donors = train.donor_binding(cfg, meta["fit"])
     if donors != meta.get("donors"):

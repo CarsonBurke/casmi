@@ -111,16 +111,12 @@ class Stage1Data(FitData):
     def _owner_scans(self, sid):
         owner = self.scan_member[sid]
         start, count = int(self.scan_starts[owner]), int(self.scan_counts[owner])
-        # The matched primary belongs first. Remaining scans are from that
-        # same signed owner, so the swap never imports another identity.
         others = self.scans[start:start + count]
         return [sid, *others[others != sid][:self.max_scans - 1].tolist()]
 
     def _collate(self, rows, scans, rank_valid, wrong_valid):
         graph_rows, inverse = np.unique(rows, return_inverse=True)
         atoms, bond, atom_mask = collate_graphs([self.graphs.graph(row) for row in graph_rows], align=16)
-        # The catalogue's shared graph store carries direct bond arrays. Read the
-        # same column of the signed packed roles so train and serve agree exactly.
         bond %= N_BOND_CODES
         wrong_bag = np.flatnonzero(wrong_valid.sum(-1) >= 2)
         active_wrong = np.concatenate((scans[:, 0], scans[wrong_bag, 1]))

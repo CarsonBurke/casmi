@@ -38,7 +38,6 @@ def restore(root, pin, mode):
 
 @njit(cache=True, nogil=True)
 def select(centers, mass, rank, degree, heavy, used, side_mass, size, prior, keep):
-    # Separate heap per measured owner. Take only the best precursor likelihood per pair.
     h = [(0.0, 0, 0)]
     h.clear()
     for b in range(len(size)):

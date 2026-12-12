@@ -112,7 +112,6 @@ def test_k16_excludes_native_and_orders_correct_draws_across_blocks():
     ids = np.stack([vocab.encode(s) for s in literals])
     good = np.ones(len(ids), bool)
     formula = _formula("C36H74")
-    # First occurrence fails its formula check. A later occurrence wins.
     bad = np.zeros(len(ids), bool)
     second = np.full(len(ids), -np.inf)
     second[-1], second[-2] = -1, np.nan

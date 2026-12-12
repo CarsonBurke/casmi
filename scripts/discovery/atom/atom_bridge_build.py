@@ -126,7 +126,6 @@ def _mass(row):
 
 @njit(cache=True, nogil=True)
 def project(lo, hi, ao, bo, atoms, bonds, whole, cuts, off, lookup, keep, offset, u, v, mass, total):
-    # The traversal is needed for side masses only on graphs lacking an inventory.
     adj = np.empty((128, 8), np.int32)
     degree = np.empty(128, np.int32)
     parent = np.empty(128, np.int32)
@@ -189,8 +188,6 @@ def project(lo, hi, ao, bo, atoms, bonds, whole, cuts, off, lookup, keep, offset
                 continue
             x, y = w & 255, (w >> 8) & 255
             if old >= 0:
-                # K1 stores the component excluding native vertex zero first.
-                # Return the original endpoint order in every graph table.
                 if cuts[j, 4] != (1 + (((w >> 16) - 1) & 3)):
                     raise ValueError("unmatched native order")
                 s = _mass(cuts[j])
@@ -312,7 +309,6 @@ def build(pool, role, profile):
     if profile:
         print("profile", role, len(lookup), len(result["u"]), loaded - t, perf_counter() - loaded, flush=True)
         if role == "fit":
-            # Check independent tree side sums against the retained element inventories.
             reference = generate(pool, graph, empty(), np.full_like(lookup, -1))
             for k in result:
                 require(np.array_equal(result[k], reference[k]), "different tree column " + k)

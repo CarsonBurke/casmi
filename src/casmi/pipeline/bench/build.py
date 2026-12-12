@@ -178,7 +178,6 @@ def train_rows(data: Path, queries: pl.DataFrame, dev: pl.DataFrame, limit: int,
         .collect(engine="streaming")
     )
     rows = rows.with_columns(metric_key=pl.Series(prior_keys[rows["frozen_row"].to_numpy()]).cast(pl.String))
-    # Rank once per distinct formula; the same issuer then gives identical lists to all its bags.
     _, nominated = issue(query_formulas.with_columns(bag_id=pl.col("formula")), rows,
                          pl.DataFrame({"metric_key": keys}), limit=limit)
     store = graph_cache(data / "cache")

@@ -43,7 +43,6 @@ def frequency(a):
         ids = a[source][:, which].ravel()
         both = np.unique(row * counts.shape[1] + ids)
         j = both % counts.shape[1]
-        # A one-port block is already a one-edge terminal. Count it exactly once.
         _, k = np.unique(j, return_index=True)
         if source == "block":
             j0 = j[k]
@@ -75,7 +74,6 @@ def describe(off, data, ids):
 def project(a):
     counts = frequency(a)
     ids = np.flatnonzero(counts.sum(0)).astype(np.int32)
-    # Identifiers are for provenance only. Sort by the actual native graph.
     ids = np.array(sorted(ids, key=lambda j: va.key(a, j).tobytes()), np.int32)
     counts = counts[:, ids]
     vectors, arity = describe(a["off"], a["data"], ids)

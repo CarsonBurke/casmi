@@ -404,7 +404,7 @@ def test_missing_requested_models_and_shifted_row_counts_are_fatal(tmp_path):
 def test_joint_gates_belong_to_the_exact_checkpoint():
     last, _ = _checkpoint()
     final = last["history"][-1]
-    assert checkpoint_gate_failures(last) == []  # Earlier failure does not condemn a later pass.
+    assert checkpoint_gate_failures(last) == []
     assert checkpoint_gate_failures(last | {"step": 21})
     assert checkpoint_gate_failures(last | {"epoch": 3})
     assert checkpoint_gate_failures(last | {"gates_passed": False})
@@ -413,10 +413,10 @@ def test_joint_gates_belong_to_the_exact_checkpoint():
     assert checkpoint_gate_failures(last | {"history": [], "training_args": args})
     assert checkpoint_gate_failures({"epoch": 0, "step": 0, "init_from_forward_ckpt": "seed.pt"}) is None
     assert checkpoint_gate_failures({"epoch": 4, "step": 10, "history": [{"loss": 2.0}]}) is None
-    assert checkpoint_gate_failures(final) == []  # best.pt has its own top-level report.
+    assert checkpoint_gate_failures(final) == []
     assert checkpoint_gate_failures(final | {"failed_gates": ["swap"]})
     final["val"]["joint_sf_swap"]["ll_total"]["passed"] = False
-    assert checkpoint_gate_failures(final)  # A stale pass cannot overrule the underlying report.
+    assert checkpoint_gate_failures(final)
 
 
 def _trainer_checkpoint():
@@ -543,7 +543,6 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
     elif format_name in ("last", "failed"):
         metadata["history"] = saved["history"]
         if format_name == "failed":
-            # A trainer configured with a permissive limit can legitimately record a pass.
             swap = final["val"]["joint_sf_swap"]
             saved["training_args"]["swap_max_auroc"] = swap["max_auroc_threshold"] = 0.8
             swap["ll_total"]["same_formula_auroc"] = 0.623
@@ -614,7 +613,6 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
     monkeypatch.setattr(stage.sys, "argv", argv)
     diagnostic = format_name == "failed"
     if diagnostic:
-        # A renamed last.pt must fail before touching any previous release assets.
         assets.mkdir()
         prior = assets / "joint_v33.pt"
         prior.write_bytes(b"previous release")

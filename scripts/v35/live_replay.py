@@ -33,14 +33,14 @@ from scripts.v35 import issue, lineage, live_model, live_reader, provenance, sla
 
 REPORT = Path("data/tmp/v35_live_replay_20261211/report.json")
 PINS = {
-    live_reader: "a82fabc39d99655ab047037243563b5ca2d364b1f54f0f4abd2e6abc691ce5c4",
-    live_model: "fa0ab412e0c170b09cb39b123031737c8ec8a8801de5c0a5354144162b71ea82",
-    grid: "5608f4b22e6e3c8b9272f9c611544d07b497fcd25f7f78e214aa30b4c025974b",
-    ranking: "44eca0531558230e17580c454667dc52fce1c9256b1a13d04350fcfb4a7ca838",
-    serving: "b949a61c998f2d989c06c74231804f302010ad07d6c5037bd78892eaff46a77a",
-    physical_grid: "3bce61c2d94917aff37328fdae785dc4a605e1ff0960d414388e3c59c5fbedd5",
-    system_incumbent: "6c7711bf34deef1c9b35de0ecdbcdb638370b3e79eb89549af399cf72969b79c",
-    lineage: "2b878ef1cdf30e001dc2eafd9acdf92eff8bcb4e5268b54939f499c6296a81be",
+    live_reader: "6a3c52eeafa6e70d5fd5ff6d970f1fbd0bf297f6c176babf09819499b501c75f",
+    live_model: "eb8f36a842737c76097549fd7e8253931966fb3144e98915582e9fa0c88092c0",
+    grid: "a043a4093ac6cc20f0b416a3851b53c484cc3a15519e255d4da8e896efc992c7",
+    ranking: "3e873d677730720ff6a1c50a9e3570e1172d2437ed66b9274d7d5d8aef1f41a2",
+    serving: "7f1a9cc59cf7fac1a2499fe31777301f7e4866e410175b956ddde30f5425051e",
+    physical_grid: "c2d3897d22e45d9775647827da5797a2bdb9c4ef2444a8493cfdcb77b9fc6da0",
+    system_incumbent: "3550af19e15cef5c7df86ae7ccf4d1dcfb8cf4acd121c335a2168c6563a5e7e5",
+    lineage: "8e5d8b6eb166f8a11bd969aadf1d920f111874f0a5aa5a3aa304231f559db319",
     provenance: "0bed6f5f077bc12b91664f45fb9dad832da0ef14a15a11d222700e8e2ccbde0a",
     slates: "5c8c192a5ccd815bda77f09b68b8bb43eb6584667bbea2006ba6619172fd681b",
     issue: "7b2159344ecbd4a5e8b7da24af4ffa9fca171d9373366835a1c3d23a64d3ed60",
@@ -247,8 +247,6 @@ def compare(reference, actual, start, keys, direct, live_rank=None):
     for arm, x in reference.items():
         y = actual[arm]
         diag = lineage.compare(x, y, start)
-        # Every Direct slot here is supported. Independent oracle breaks ties
-        # by the supplied Direct score and then key within each owner.
         target = np.lexsort((keys, -direct, -x, owner))[kept]
         ranked = live_rank if live_rank is not None and arm == "full" else prepared.apply(y, valid)
         require(

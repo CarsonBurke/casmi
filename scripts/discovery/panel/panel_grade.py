@@ -84,15 +84,11 @@ def target_digest(rows: Targets, custody: Custody) -> str:
 
 
 def _align(issue, private, custody, target_sha):
-    # The validated issuer has recomputed grouping from every ordered scan
-    # tuple. Comparing both independent pins rejects a freshly signed swap.
     lineage = json.loads(issue.lineage)
     if custody != Custody(lineage["acquisitions"], lineage["grouping"]):
         raise ValueError("Acquisition or ordered scan grouping commitment mismatch")
     if type(target_sha) is not str or target_digest(private, custody) != target_sha:
         raise ValueError("Private commitment mismatch")
-    # Both rosters must contain exactly the same opaque IDs. Comparing counts
-    # after the permutation catches transfers of scans between two owners.
     dst, src = np.argsort(issue.owner), np.argsort(private.owner)
     if not np.array_equal(issue.owner[dst], private.owner[src]):
         raise ValueError("Issued and private rosters differ")
@@ -209,7 +205,6 @@ def grade(issue: Issue, private: Targets, *, custody: Custody, issue_sha: str, t
 
     if type(issue_sha) is not str or not re.fullmatch("[0-9a-f]{64}", issue_sha):
         raise ValueError("Independent issue commitment required")
-    # get_bounds first validates the complete signed issue against this pin.
     bounds = panel_opportunity.get_bounds(issue, issue_sha=issue_sha)
     rows = _align(issue, private, custody, target_sha)
     rr, offered = _outcomes(issue, rows.target)

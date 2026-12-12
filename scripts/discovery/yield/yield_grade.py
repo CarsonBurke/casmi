@@ -94,8 +94,6 @@ def conditions(offers):
         col = offers.slots[keep] % offers.width
         active = np.unique(row)
         for field, change in offers.delta.items():
-            # Median of (answer minus competitor) is the signed difference
-            # from the median competitor, also for even-size menus.
             matrix = np.full((offers.n, offers.width), np.nan)
             matrix[row, col] = change[keep]
             sign = np.sign(np.nanmedian(matrix[active], axis=1))
@@ -173,7 +171,6 @@ def pair_stats(rows, margin, n):
 def rival_stats(tape, p, offers):
     flat = tape.logits.reshape(len(tape.arms), -1)
     eligible = p.target[offers.rows] < offers.width
-    # Exclude outside outcomes before comparing candidate logits.
     prices = np.zeros((len(offers.rows), len(flat)), float)
     prices[eligible] = (flat[:, offers.truth[eligible]].astype(float) - flat[:, offers.slots[eligible]]).T
     require(np.isfinite(prices).all(), "unpriced comparisons")
@@ -231,7 +228,6 @@ def input_scores(role, pin, ref):
         logits=np.stack([x[0] for x in arrays]),
         miss=np.stack([x[1] for x in arrays]),
     )
-    # Always compare to the original issued arrays even if a reissue differs.
     return combined, (keys, joint), (new_doc, old_doc), diff
 
 

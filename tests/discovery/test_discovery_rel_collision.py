@@ -86,7 +86,6 @@ def test_blocker_oracle_keeps_tied_and_missing_outcomes():
     z = np.array([[2, 3, 2], [2, 1, 0], [3, 2, 1]], np.float32)
     target = np.array([0, 3, 1])
     a, b = near.blockers(z, target)
-    # Include a rival from a different ordering, behind the answer in this one.
     union = a | b
     union[2, 2] = True
     i, j = np.nonzero(union)

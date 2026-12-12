@@ -192,7 +192,6 @@ def historical(p: pl.DataFrame) -> pl.DataFrame:
     ):
         src = root / split / "assembled_candidates.parquet"
         rows = pl.read_parquet(src, columns=["query_id", *cols[1:]]).rename({"query_id": "uid"})
-        # Reuse issued canonical keys. Materialise only previously unseen proposal identities.
         new = rows.select("smiles").unique().join(known, on="smiles", how="anti")
         if new.height:
             keys = keys_sharing(new["smiles"], p["smiles"], workers=grant())

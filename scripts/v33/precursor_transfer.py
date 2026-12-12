@@ -52,9 +52,6 @@ def source():
     dev = population(Path("data"))
     aliases = {k.decode() for k in alias_keys(dev)}
     families = set(skeletons(dev["smiles"].to_list(), workers=grant(), extend=False).tolist())
-    # The signed split already binds indexed skeleton digests. The few
-    # fallback families use the one-off read-only skeleton path. Extending
-    # through arbitrary global graph IDs would digest unrelated rows.
     wanted = np.array(
         [int(f[5:]) if f.startswith("skel:") else 0 for f in panel["family_id"]], dtype=np.uint64
     )

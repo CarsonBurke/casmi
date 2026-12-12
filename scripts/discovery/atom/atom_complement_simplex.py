@@ -23,7 +23,6 @@ def intersections(events):
     """Traverse each separating line and the boundary, perturbing each segment to both open sides."""
     axes = np.vstack([np.eye(3), events])
     axes = axes / np.abs(axes).max(1, keepdims=True)
-    # Each Cartesian point is homogeneous in the three barycentric coefficients.
     yield np.eye(3)
     for k, line in enumerate(axes):
         meet = np.cross(line, axes)
@@ -55,7 +54,6 @@ def intersections(events):
                 step[(step <= 1.0e-14) | (np.abs(delta) < 1.0e-14)] = np.inf
                 step[:, k] = np.inf
                 distance = step.min(1)
-                # Only inward perturbations of a boundary segment can be inside.
                 distance = np.where(np.isfinite(distance), distance, 1.0)
                 points = x + sign * 0.5 * distance[:, None] * normal
                 inside = (points > 0).all(1)

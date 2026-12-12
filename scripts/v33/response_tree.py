@@ -111,8 +111,6 @@ def fit():
     require(not path.exists() and not (OUT / "fit.json").exists(), "fit already exists")
     bound = sources()
     data, scans, _ = inputs(False)
-    # The first member is the acquiring structure only on s. No ordering
-    # information is passed to features, including after training augmentation.
     x, y = augment(data, scans % 2 == 0)
     print("training design", x.shape, process(), flush=True)
     params = dict(PARAMS, num_threads=grant())

@@ -14,8 +14,6 @@ from casmi.denovo.model import count_features
 
 
 def _packed(pair):
-    # The value tensor is a view of both linear outputs. Packing frees the raw
-    # pre-normalization keys, retaining normalized keys at their original dtype.
     return tuple(t.contiguous() for t in pair)
 
 
@@ -39,7 +37,6 @@ def projected_reads(
     if not blocks:
         return []
     if memory.shape[1] == 1 and not context:
-        # Formula-only memory has no long axis over which to amortize the gathers.
         return [model.read(tokens, owners, formula, *encoded) for tokens, owners in blocks]
 
     if context:

@@ -121,7 +121,6 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
     fvalid = batch["formula_valid"].bool()
     n_mols, n_elements = out.s.glob.size(0), fvec.size(1)
     valid = fvalid & (fmol >= 0) & (fmol < n_mols)
-    # Mask padding values before reducing, avoiding dynamic indexing and host sync.
     mol_fvec = torch.zeros((n_mols, n_elements), dtype=torch.int16, device=fvec.device)
     mol_fvec.scatter_reduce_(0, fmol.clamp(0, n_mols - 1)[:, None].expand_as(fvec),
                              torch.where(valid[:, None], fvec, 0).to(torch.int16), reduce="amax")
@@ -193,7 +192,6 @@ def load_guarded_evidence(directory: Path, manifest_sha: str, table: Path, slate
 
 
 def candidate_metadata(rows: pl.DataFrame, evidence: pl.DataFrame | None, n_channels: int) -> CandidateMeta:
-    # IDs only enter the model through valid same-formula equality, as in score-bags.
     fids = torch.from_numpy(rows.select(
         pl.col("formula").rank("dense").cast(pl.Int64).sub(1).fill_null(-1)
     ).to_series().to_numpy().copy())
@@ -340,8 +338,6 @@ def _omni_batch(out: OmniOut, net: OmniModel, v: dict[str, torch.Tensor], shape:
     if out.readout_list is not None:
         inp = out.readout_list
         if unique_scans:
-            # There is one instance per (candidate, scan), and a peak slot
-            # already identifies its unit, scan and position.
             stats = list_stats(inp.key, inp.log_mass, inp.explained, shape.upeaks)
             r_list = net.readout.lists(inp.cell, inp.log_mass, inp.explained, inp.own, inp.w, stats, shape.cells)
         else:
@@ -475,8 +471,6 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     if denoise_mode != "raw":
         spectra, orig_local_idx, raw, _dn_stats = denoise_packed_spectra_with_raw_peaks(spectra, raw, denoise_mode)
     if cands > DEFAULT_MAX_CANDIDATES:
-        # build_peak_bag caps serving context at cfg.ctx_k over this entire unit.
-        # The wider eval APIs can instead supply arbitrary pinned context masks.
         for layer in model.ax_layers:
             if layer.cand is not None:
                 layer.cand.context_size = cfg.ctx_k
@@ -526,8 +520,6 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     rs = odata.QueryReadSet(table.name, store, spectra, cells, cands=cands)
     edge_counts = ct.instance_edges(rs.i_mol, rs.i_spec)
     assert edge_counts is not None
-    # Eager serving avoids Inductor/CUDA-graph overhead per bucket, while capping non-wide slates at 6
-    # buckets keeps cold Triton `tl.constexpr` JIT compilations low on Kaggle T4 (vs 16 for wide slates).
     if compile_iso or graph_backbone:
         bucket_count = 3
     elif cands > DEFAULT_MAX_CANDIDATES:
@@ -591,8 +583,6 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     last_in_bucket = {int(bucket): i for i, bucket in enumerate(buckets)}
     loader_wait_s = parity_wall_s = 0.0
     copy_stream = torch.cuda.Stream(device=dev)
-    # Asynchronous enqueue can otherwise make the allocator retain every batch
-    # until its recorded consumer stream catches up.
     completion = [torch.cuda.Event() for _ in range(3)]
     queue_wait_s = 0.0
     workers = compile_cache.pool_size(workers)

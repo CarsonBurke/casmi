@@ -58,7 +58,6 @@ def unrelated(x, y, b, slope):
     """Exact off-diagonal mean, excluding matched x,y pairs even from the centroid."""
     n = len(x)
     require(n == len(y) and n > 1, "need at least two independent observations")
-    # Sum over n² pairs by a dot product of marginal sums. Remove the diagonal.
     offset = y.sum(0, dtype=float) - n * expit(b.astype(float))
     return float((x.sum(0, dtype=float) @ offset - slope.sum()) / (n * (n - 1)))
 

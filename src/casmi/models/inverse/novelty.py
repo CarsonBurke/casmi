@@ -25,8 +25,6 @@ from numba import njit, prange
 from casmi.chem import morgan_fingerprints
 
 ROOT = Path(__file__).resolve().parents[4]
-# Novelty bins of a structure's training proximity: (0, .4], (.4, .6], (.6, .8], (.8, 1]; a held-out truth is
-# "novel" at most .6 (casmi.eval truth novelty).
 BIN_EDGES = (0.4, 0.6, 0.8)
 
 

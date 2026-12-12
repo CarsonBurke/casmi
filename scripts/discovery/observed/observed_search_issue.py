@@ -51,7 +51,6 @@ def _fit(block, grid):
     batch, truth = block
     owner, group = training.declared(batch, grid)
     scores, counters = features.project(batch, grid, owner, group)
-    # The primary likelihood is conditional on this same declared candidate set.
     evidence, _, _ = lattice.search.evidence(
         grid, owner, group, *lattice.search.measurements(batch), batch._vocab
     )

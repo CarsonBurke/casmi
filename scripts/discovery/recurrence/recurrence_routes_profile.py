@@ -58,8 +58,6 @@ def compare(rows, a, b):
         extract = [x[1][x[0][pos] : x[0][pos + 1]] for x in (a, b)]
         raise ValueError("different event count", rows[pos // 128], pos % 128, len(live), str(extract)[:600])
     nontrivial = np.flatnonzero(np.diff(a[0]) > 0)
-    # Canonicalize molecule-local order only. Exact byte identity includes
-    # the best supporting acquisition and its residuals.
     for pos in nontrivial:
         start, end = a[0][pos : pos + 2]
         x = a[1][start:end]
@@ -113,7 +111,6 @@ def fit():
     rows = np.arange(len(take), dtype=np.int32)
     start = perf_counter()
     table = match.chemistry()
-    # One compiled type for the production call. Separate its first rows.
     first = min(20, len(rows))
     results = [match.project(rows[:first], v.index, source, data, archive.geometry, table)]
     middle = perf_counter()

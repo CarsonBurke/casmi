@@ -25,8 +25,6 @@ def test_same_formula_rival_gradients_exclude_self_even_at_ties():
     formula = torch.tensor([[1, 1, 2, 2, 2, 2, 3]])
     same = formula[:, None, :] == formula[:, :, None]
     actual, has = _loo_same_formula_max(x, valid, same)
-    # With two equal candidates the leave-one-out maximum is just the other
-    # value. It has derivative zero to self even when the values coincide.
     pair = torch.autograd.grad(actual[0, 0, 0], x, retain_graph=True)[0]
     assert pair[0, :2, 0].tolist() == [0.0, 1.0]
 
@@ -48,13 +46,11 @@ def test_weights_follow_per_bag_support_and_default_selection():
         score, valid, k_grad=3, k_top_frac=2 / 3, generator=torch.Generator().manual_seed(12),
     )
     assert torch.equal(mask, baseline) and torch.equal(mask, weight > 0)
-    assert weight[0, 1] == weight[0, 3] == 1  # stable top-2 even at ties
+    assert weight[0, 1] == weight[0, 3] == 1
     assert weight[0].max() == 4 and weight[0, 6] == 0
     assert torch.equal(weight[1], valid[1].float())
     assert torch.equal(weight.sum(-1), valid.sum(-1).float())
 
-    # A two-candidate parity probe may override k_grad to one. Even then
-    # every candidate must have positive inclusion probability.
     _, single = _sample_k_grad_rows(
         score, valid, k_grad=1, k_top_frac=1, generator=torch.Generator().manual_seed(12), importance=True,
     )
@@ -87,8 +83,6 @@ def _grad(module):
 
 def test_expected_gradient_and_control_variance(toy_world):
     ms, spectra = toy_world["ms"], toy_world["packed"]
-    # Enumerate three equiprobable tails for each estimator. Preserve the
-    # six-candidate mixed-formula slate and its auxiliary missed-truth pass.
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=4).train()
     model.joint_cfg = replace(model.joint_cfg, k_top_frac=3 / 4)
     bag = toy_world["bags"][0]
@@ -114,7 +108,6 @@ def test_expected_gradient_and_control_variance(toy_world):
         for item in values:
             assert torch.equal(item[0], full[0])
             torch.testing.assert_close(item[1], full[1])
-            # The judge and bridge train on every row with unit weight.
             assert torch.equal(item[3], full[3])
             assert torch.equal(item[4], full[4])
         grads = torch.stack([item[2] for item in values])

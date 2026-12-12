@@ -74,7 +74,6 @@ class Reader(nn.Module):
         if mode == "no_charge":
             fwd = rev = torch.zeros_like(fwd)
             local = leaving = torch.zeros_like(local)
-        # A difference in the immediate chemical environment changes the effect of retention.
         direction = self.environment(latent / degree)
         if mode == "no_environment":
             direction = torch.zeros_like(direction)

@@ -5,7 +5,6 @@ from scripts.discovery.leader_channel_writer import population, read_sequences, 
 
 
 def test_normalized_predictive_law_with_and_without_spectral_neighbors():
-    # At the first symbol only EOS or the two known atom tokens can occur.
     bank = np.array([1, 3, 2, 1, 4, 2], np.uint8)
     off = np.array([0, 3, 6], np.int64)
     prior = population.py_func(bank, off, 5)

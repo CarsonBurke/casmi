@@ -59,8 +59,8 @@ from casmi.distill.isomer_pairs import DistillPairsStore, RealPairsStore
 from casmi.distill.store import PROTON_MASS, DistillStore
 from casmi.writer.specgen_v4 import SpecGenWriterV4
 
-ADDUCT_ID_POS = 6  # [M+H]+ in SpectrumStore / WriterPack
-ADDUCT_ID_NEG = 19  # [M-H]- in SpectrumStore / WriterPack
+ADDUCT_ID_POS = 6
+ADDUCT_ID_NEG = 19
 
 
 @dataclass(frozen=True)
@@ -137,8 +137,8 @@ class AtomErrorAdapter(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute `(ctx_tok_delta (B, K, L_a, d_ctx), ctx_hdr_delta (B, K, d_ctx))`."""
         c_tok_l = c_tok.long()
-        is_atom = self.token_is_atom[c_tok_l]  # (B, K, L_a)
-        valid_k = c_err_valid.bool()  # (B, K)
+        is_atom = self.token_is_atom[c_tok_l]
+        valid_k = c_err_valid.bool()
         valid_tok = valid_k[..., None] & is_atom
 
         pw = c_tok_err.float().clamp(0.0, 1.0)
@@ -397,7 +397,6 @@ def apply_isorefine_perturbations(
             else (c_tok != pad_id)
         )
         if calibrate_mcs_noise:
-            # Per-seed signal strength mu ~ U(mu_lo, mu_hi), standard normal noise + calibration shift
             mu_lo, mu_hi = mu_range
             mu = mu_lo + (mu_hi - mu_lo) * torch.rand((B, K, 1), device=dev, generator=generator)
             b_shift = (
@@ -418,8 +417,6 @@ def apply_isorefine_perturbations(
         out["c_tok_err"] = err.to(out["c_tok_err"].dtype)
         out["c_err_valid"] = ev.to(out["c_err_valid"].dtype)
 
-        # Populate c_feat[..., 0:2] strictly from NOISY heavy-atom error map (or neutral 0.5 when absent):
-        # ZERO oracle Tanimoto / oracle frac_wrong leakage into ctx_gate!
         if "c_feat" in out:
             c_feat = out["c_feat"].clone()
             atom_mask = is_atom if token_is_atom is not None else ((c_tok != pad_id) & (err > 0.0))
@@ -543,13 +540,11 @@ def _fill_distill_row_lossless(
         s_ce[row_i, slot, 0] = ce_grid[ch]
         s_pmz[row_i, slot] = pmz
 
-        # Filter valid peaks, apply realistic timsTOF dynamic-range threshold + mass/intensity noise
         K_pk = mz_ch.shape[1]
         base_p = 0.0
         for j in range(K_pk):
             if float(mz_ch[slot, j]) > 1.0 and float(pr_ch[slot, j]) > base_p:
                 base_p = float(pr_ch[slot, j])
-        # Match real library_open_v2 timsTOF sparsity (~12-40 peaks >= 0.5-2.5% of base peak)
         rel_floor = base_p * (0.004 + 0.022 * float(drop_u[slot, 0]))
         tmp_mz = np.empty(K_pk, dtype=np.float64)
         tmp_pr = np.empty(K_pk, dtype=np.float32)
@@ -570,7 +565,6 @@ def _fill_distill_row_lossless(
                 tmp_pr[cnt] = p_noisy
                 cnt += 1
         if cnt == 0:
-            # Fallback: keep the single base peak un-dropped
             for j in range(K_pk):
                 m = float(mz_ch[slot, j])
                 p = float(pr_ch[slot, j])
@@ -582,7 +576,6 @@ def _fill_distill_row_lossless(
         if cnt == 0:
             continue
 
-        # Keep up to `quota` heaviest peaks, sorted by ascending m/z, weighted as sqrt(I / base_peak)
         if cnt > quota:
             ord_w = np.argsort(-tmp_pr[:cnt])[:quota]
             sel_mz = np.empty(quota, dtype=np.float64)
@@ -605,7 +598,6 @@ def _fill_distill_row_lossless(
             use_mz[j] = sel_mz[idx]
             use_w[j] = np.sqrt(max(float(sel_pr[idx]) * inv_top, 0.0))
 
-        # Exact subformula annotation matching WriterPack!
         alt = np.zeros((cnt, ALTS, N_ELEMENTS), dtype=np.uint8)
         err = np.zeros((cnt, ALTS), dtype=np.int16)
         kind = np.zeros((cnt, ALTS), dtype=np.uint8)
@@ -703,7 +695,6 @@ class DistilledIsomerBatches:
         pairs = self._pairs
         distill = self._distill
 
-        # 35% draw from exact-MCS pool (for AtomErrorAdapter), 65% uniform across all 365k COCONUT+LOTUS NPs!
         n_rows = bucket.rows
         mols = np.empty(n_rows, dtype=np.int32)
         if len(pool_mcs) > 0:
@@ -714,27 +705,25 @@ class DistilledIsomerBatches:
         else:
             mols[:] = pool_all[rng.integers(0, len(pool_all), size=n_rows)]
 
-        v["source"][:] = 1  # Flag as simulated/distilled spectra!
+        v["source"][:] = 1
 
         for i in range(n_rows):
             m = int(mols[i])
-            # Target tokens + exact formula
             a0, a1 = int(pairs.tok_off[m]), int(pairs.tok_off[m + 1])
             ln = min(a1 - a0, bucket.length)
             v["tokens"][i, :ln] = pairs.tok_flat[a0 : a0 + ln]
             f_vec = np.asarray(pairs.formula_vec[m], dtype=np.int16)
             v["formula"][i] = f_vec
 
-            # Sample acquisition subset from 6 dual-pol x {20, 40, 60} eV channels
             u_acq = rng.random()
             if u_acq < 0.45:
-                chs = np.array([0, 1, 2], dtype=np.int64)  # [M+H]+ 20/40/60 eV
+                chs = np.array([0, 1, 2], dtype=np.int64)
             elif u_acq < 0.65:
-                chs = np.array([3, 4, 5], dtype=np.int64)  # [M-H]- 20/40/60 eV
+                chs = np.array([3, 4, 5], dtype=np.int64)
             elif u_acq < 0.90:
-                chs = np.array([0, 1, 2, 3, 4, 5], dtype=np.int64)  # dual-pol 6-CE
+                chs = np.array([0, 1, 2, 3, 4, 5], dtype=np.int64)
             else:
-                chs = np.array([int(rng.integers(0, 6))], dtype=np.int64)  # single scan
+                chs = np.array([int(rng.integers(0, 6))], dtype=np.int64)
 
             mz_ch = np.asarray(distill.top_mz[m, chs], dtype=np.float32)
             pr_ch = np.asarray(distill.top_prob[m, chs], dtype=np.float32)
@@ -767,10 +756,8 @@ class DistilledIsomerBatches:
                 v["p_sw"],
             )
 
-            # Populate K same-formula isomer seed slots (slot_kind = 1.0)
             seeds: list[tuple[int, float, np.ndarray | None, float]] = []
             seen_s: set[int] = {m}
-            # First add any precomputed exact FindMCS seeds for `m`
             mo0, mo1 = int(pairs.mcs_off[m]), int(pairs.mcs_off[m + 1])
             for mi in range(mo0, mo1):
                 sm = int(pairs.mcs_seed[mi])
@@ -781,7 +768,6 @@ class DistilledIsomerBatches:
                 pw = np.asarray(pairs.mcs_pw[mi, :na_s], dtype=np.float32)
                 fw = float(pairs.mcs_fw[mi])
                 seeds.append((sm, float(pairs.mcs_tan[mi]), pw, 1.0 - fw))
-            # Fill remaining up to K from Top-8 same-formula neighbors
             nb_row = pairs.nb_mol[m]
             nt_row = pairs.nb_tan[m]
             for j in range(len(nb_row)):
@@ -794,10 +780,8 @@ class DistilledIsomerBatches:
                 t_val = float(nt_row[j])
                 seeds.append((sm, t_val, None, max(0.25, t_val)))
 
-            # Randomly skip top-1 20% of the time so the refiner also practices medium-Tanimoto seeds
             if len(seeds) > 1 and rng.random() < 0.20:
                 seeds = seeds[1:]
-            # Randomly keep 1..len(seeds) (weighted toward full K) and shuffle 50% of time
             if len(seeds) > 1:
                 k_draw = len(seeds) if rng.random() < 0.70 else int(rng.integers(1, len(seeds) + 1))
                 seeds = seeds[:k_draw]
@@ -810,10 +794,10 @@ class DistilledIsomerBatches:
                 sln = min(sa1 - sa0, la)
                 s_tok = np.asarray(pairs.tok_flat[sa0 : sa0 + sln], dtype=np.uint8)
                 v["c_tok"][i, r, :sln] = s_tok
-                v["c_formula"][i, r] = f_vec  # EXACT same formula! delta_F = 0, delta_M = 0!
-                v["c_feat"][i, r, 0] = 0.5  # Updated on-GPU from noisy error map (zero oracle leakage!)
+                v["c_formula"][i, r] = f_vec
+                v["c_feat"][i, r, 0] = 0.5
                 v["c_feat"][i, r, 1] = 0.5
-                v["c_feat"][i, r, 5] = 1.0  # slot_kind = 1 (same-formula DB isomer seed)
+                v["c_feat"][i, r, 5] = 1.0
                 if pw_atoms is not None:
                     tok_err, ok_map = map_atom_errors_to_tokens(s_tok, self.is_atom_vocab, pw_atoms, la)
                     if ok_map:
@@ -872,7 +856,6 @@ class RealIsomerBatches:
         clean_off = np.asarray(filt["off"], dtype=np.int64)
         clean_rows = np.asarray(filt["rows"], dtype=np.int64)
 
-        # Build fast lookup wpack_mol -> position in clean_mols_idx (whose clean scans are clean_rows[off[p]:off[p+1]])
         n_m = len(pack.m_formula)
         wmol_to_cpos = np.full(n_m, -1, dtype=np.int32)
         wmol_to_cpos[clean_mols_idx] = np.arange(len(clean_mols_idx), dtype=np.int32)
@@ -880,12 +863,10 @@ class RealIsomerBatches:
         self._scan_off = clean_off
         self._scan_rows = clean_rows
 
-        # Canonical token length per wpack mol
         sp0 = np.asarray(pack.m_sp[:-1], dtype=np.int64)
         can_len = (np.asarray(pack.sp_off[sp0 + 1]) - np.asarray(pack.sp_off[sp0])).astype(np.int32)
         e180 = pack.molecules["e180"].to_numpy().astype(np.bool_)
 
-        # Eligible owners: V4-clean, >=1 clean scan, has same-formula isomer in real_pairs
         owners = np.asarray(pairs.owner_wpack_mol, dtype=np.int32)
         seed_off = np.asarray(pairs.seed_off, dtype=np.int64)
         seed_mcs = np.asarray(pairs.seed_mcs_idx, dtype=np.int32)
@@ -907,7 +888,6 @@ class RealIsomerBatches:
                 if s1 <= s0:
                     continue
                 has_mcs = bool((seed_mcs[s0:s1] >= 0).any())
-                # Upweight Enveda-180 (timsTOF NPs!) and exact-MCS owners cleanly
                 wt = (2.5 if e180[wm] else 1.0) * (2.0 if has_mcs else 1.0)
                 pool_o.append(oi)
                 w_o.append(wt)
@@ -941,7 +921,7 @@ class RealIsomerBatches:
         K = self.config.context
         la = v["c_tok"].shape[2]
         n_spec_cap = self.config.spectra
-        v["source"][:] = 0  # Flag as real measured MS/MS spectra!
+        v["source"][:] = 0
 
         for i in range(bucket.rows):
             oi = int(chosen_oi[i])
@@ -949,7 +929,6 @@ class RealIsomerBatches:
             f_vec = np.asarray(pack.m_formula[wm], dtype=np.int16)
             v["formula"][i] = f_vec
 
-            # Target spelling: 75% canonical (index 0), 25% random spelling (if available & fits bucket)
             sp_lo, sp_hi = int(pack.m_sp[wm]), int(pack.m_sp[wm + 1])
             sp_pick = sp_lo
             if (sp_hi - sp_lo) > 1 and rng.random() < 0.25:
@@ -960,7 +939,6 @@ class RealIsomerBatches:
             ln = min(tb - ta, bucket.length)
             v["tokens"][i, :ln] = pack.sp_tok[ta : ta + ln]
 
-            # Sample 1..min(n_spec_cap, n_avail) measured scans
             cpos = int(self._wmol_to_cpos[wm])
             sc0, sc1 = int(self._scan_off[cpos]), int(self._scan_off[cpos + 1])
             avail = self._scan_rows[sc0:sc1]
@@ -968,7 +946,6 @@ class RealIsomerBatches:
             if n_av == 1:
                 pick_sc = avail
             else:
-                # Favor 2..6 multi-scan bags matching real evaluation panels
                 n_draw = min(n_av, n_spec_cap, int(rng.integers(1, min(n_av, 6) + 1)))
                 pick_sc = np.sort(rng.choice(avail, size=n_draw, replace=False))
             quota = self.config.peaks // max(1, len(pick_sc))
@@ -998,26 +975,21 @@ class RealIsomerBatches:
                 v["p_kind"],
             )
             if self.config.lossless:
-                # Populate p_sw for kept peaks
                 slots = v["p_slot"][i]
                 valid_p = slots != ABSENT
                 if valid_p.any():
                     p_idx = np.flatnonzero(valid_p)
                     v["p_sw"][i, p_idx, slots[p_idx]] = v["p_w"][i, p_idx]
 
-            # Populate K same-formula DB isomer seed slots (slot_kind = 1.0)
             s0, s1 = int(pairs.seed_off[oi]), int(pairs.seed_off[oi + 1])
             cand_s = [si for si in range(s0, s1) if int(pairs.seed_tok_len[si]) <= la]
             if not cand_s:
                 continue
-            # Ensure MCS-labeled seeds are prioritized, then sample 1..K & shuffle 50% of time
             cand_s.sort(key=lambda si: (0 if int(pairs.seed_mcs_idx[si]) >= 0 else 1, -float(pairs.seed_tan[si])))
             if len(cand_s) > K:
-                # Keep top-2 + random from rest for diversity
                 rest = cand_s[2:]
                 extra = rng.choice(rest, size=min(K - 2, len(rest)), replace=False).tolist()
                 cand_s = cand_s[:2] + extra
-            # Randomly skip top-1 20% of the time so the refiner also practices medium-Tanimoto seeds
             if len(cand_s) > 1 and rng.random() < 0.20:
                 cand_s = cand_s[1:]
             if len(cand_s) > 1:
@@ -1034,9 +1006,9 @@ class RealIsomerBatches:
                 v["c_tok"][i, r, :sln] = s_tok
                 v["c_formula"][i, r] = f_vec
                 mi = int(pairs.seed_mcs_idx[si])
-                v["c_feat"][i, r, 0] = 0.5  # Updated on-GPU from noisy error map (zero oracle leakage!)
+                v["c_feat"][i, r, 0] = 0.5
                 v["c_feat"][i, r, 1] = 0.5
-                v["c_feat"][i, r, 5] = 1.0  # slot_kind = 1 (same-formula DB isomer seed)
+                v["c_feat"][i, r, 5] = 1.0
                 if mi >= 0:
                     na_s = int(pairs.seed_na[si])
                     pw_atoms = np.asarray(pairs.mcs_pw[mi, :na_s], dtype=np.float32)
@@ -1048,7 +1020,7 @@ class RealIsomerBatches:
         return b_idx, torch.from_numpy(buf)
 
 
-MIXED_DISTILL_ROWS: tuple[int, ...] = (72, 50, 29)  # b0: 72/24, b1: 50/14, b2: 29/3 -> ~78.5% distill / ~21.5% real
+MIXED_DISTILL_ROWS: tuple[int, ...] = (72, 50, 29)
 
 
 class MixedIsomerBatches:
@@ -1138,7 +1110,6 @@ class MixedIsomerBatches:
         self._deltas_pos = np.asarray(pack.adduct_deltas[ADDUCT_ID_POS], dtype=np.float64)
         self._deltas_neg = np.asarray(pack.adduct_deltas[ADDUCT_ID_NEG], dtype=np.float64)
 
-        # 1. Distilled bucket pools (excluding val_distill_mols!)
         mol_ok = np.asarray(dpairs.mol_ok, dtype=np.bool_)
         tlen = np.asarray(dpairs.tok_len, dtype=np.int32)
         has_nb = np.asarray(dpairs.nb_mol[:, 0], dtype=np.int32) >= 0
@@ -1158,7 +1129,6 @@ class MixedIsomerBatches:
             self._d_mcs_pools.append(np.flatnonzero(in_b & has_mcs).astype(np.int32))
             prev_hi = b.length
 
-        # 2. Real V4-clean bucket pools (excluding val_real_wmols!)
         filt = np.load(self.v4_clean_filter_npz)
         clean_mols_idx = np.asarray(filt["mols"], dtype=np.int64)
         clean_off = np.asarray(filt["off"], dtype=np.int64)
@@ -1199,7 +1169,6 @@ class MixedIsomerBatches:
                 if s1 <= s0:
                     continue
                 has_m = bool((seed_mcs[s0:s1] >= 0).any())
-                # Upweight genuine real COCONUT+LOTUS NPs (NOT synthetic e180 screening drugs!)
                 wt = (self.real_np_weight if is_real_np[wm] else 1.0) * (2.0 if has_m else 1.0)
                 pool_o.append(oi)
                 w_o.append(wt)
@@ -1278,7 +1247,6 @@ class MixedIsomerBatches:
             v["p_sw"],
         )
 
-        # Build candidate seed list across MCS + all NB_K=8 neighbors for balanced easy/hard repairs
         seeds: list[tuple[int, float, np.ndarray | None]] = []
         seen_s: set[int] = {m}
         mo0, mo1 = int(dpairs.mcs_off[m]), int(dpairs.mcs_off[m + 1])
@@ -1302,10 +1270,8 @@ class MixedIsomerBatches:
 
         if not seeds:
             return
-        # Mix medium/harder same-formula isomers on hard_seed_mix_prob of rows (prevents seed over-copying!)
         if len(seeds) > 1 and rng.random() < self.hard_seed_mix_prob:
             if len(seeds) > K:
-                # Keep at most 1 MCS/top seed, fill rest randomly from deeper neighbors
                 has_top_mcs = seeds[0][2] is not None
                 if has_top_mcs and rng.random() < 0.65:
                     rest_idx = rng.choice(len(seeds) - 1, size=K - 1, replace=False) + 1
@@ -1553,7 +1519,7 @@ def fill_isorefine_context_chunk(
                 comp = 0.5
             ctx["c_feat"][i, r, 0] = comp
             ctx["c_feat"][i, r, 1] = comp
-            ctx["c_feat"][i, r, 5] = 1.0  # slot_kind = 1 (same-formula DB isomer seed)
+            ctx["c_feat"][i, r, 5] = 1.0
             if use_error_maps and pw is not None:
                 tok_err, ok_map = map_atom_errors_to_tokens(s_tok, is_atom_vocab, pw, la)
                 if ok_map:

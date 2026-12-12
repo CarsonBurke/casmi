@@ -21,7 +21,6 @@ OUTPUT = "834d4d63f0b76ab0f2da8f3ef2705b71235da2032e0a43c87a45de34962f8891"
 
 
 def check(root, pin, work):
-    # Simulate an empty local working disk. All imported competition code must be in the ZIP.
     os.chdir(work)
     launch = runpy.run_path(str(root / "run.py"))
     pins = launch["install"](root, pin, work)

@@ -35,7 +35,6 @@ def assignments(who, labels, n, *, distinct=False):
     key = np.ascontiguousarray(labels)
     item = key.view(np.dtype((np.void, key.dtype.itemsize * key.shape[1]))).ravel()
     code = np.unique(item, return_inverse=True)[1]
-    # Set x and y presence must cancel separately per owner and event.
     z = code.astype(np.int64) * n + (who >> 1)
     if distinct:
         z = np.unique(2 * z + (who & 1))
@@ -79,7 +78,6 @@ def atoms(code, src):
     basic = nitrogen & ~amide & ((ring == 0) | (h == 0))
     donor = (oxygen | (e == 5)) & (h > 0)
     around = adjacent(polar)
-    # All integer, additive and positive. No energies, carrier or measured abundances.
     preferences = np.column_stack(
         (
             np.ones(n, np.int32),
@@ -134,8 +132,6 @@ def geometry(index, whole, words, records):
         "invalid integrated vertices",
     )
     before = np.arange(len(i))
-    # For every nonroot vertex its DFS parent must be exactly the destination
-    # of the child arc, earlier in preorder by one level and still open.
     inverse = np.empty(len(order), np.int32)
     inverse[order] = before
     parent = inverse[src[edge[~root] ^ 1]]
@@ -153,7 +149,6 @@ def geometry(index, whole, words, records):
         np.array_equal(total[:, :19], inventory(whole)) and np.array_equal(counts, before[root]),
         "changed original drawing inventory",
     )
-    # Use uncentered integer subtree sums for bit-exact verification.
     flux = np.zeros((len(src), sites.shape[1]), np.int32)
     flux[edge[~root]] = rawsum[~root]
     flux[edge[~root] ^ 1] = -rawsum[~root]

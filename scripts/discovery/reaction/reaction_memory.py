@@ -54,7 +54,6 @@ def unique_split(mass, i):
     if low < MIN_SIDE:
         return False
     width = 2 * max(0.003, 1.0e-5 * (mass[i, 0] + mass[i, 1] + PROTON))
-    # Any two hydrogen shifts may differ by as many as six hydrogen masses.
     for j in range(len(mass)):
         for side in range(2):
             if j == i and mass[i, side] == low and mass[i, 1 - side] != low:
@@ -201,7 +200,6 @@ def data(pool):
     index = build.read(graph_root, doc, "index", "<i4", (doc["counts"]["index"],)).reshape(menu.valid.shape)
     graph_id = np.column_stack([index[rows, target], np.where(have, index[rows, rival], 0)])
     require((graph_id[:, 0] > 0).all() and (graph_id[have, 0] != graph_id[have, 1]).all(), "duplicate rival")
-    # Reuse the unique drawing coordinates for all graph appearances.
     uid, mapping = np.unique(np.r_[0, graph_id.ravel()], return_inverse=True)
     mapping = mapping[1:].reshape(graph_id.shape)
     require(uid[0] == 0 and len(np.unique(mapping[:, 0])) == len(rows), "non-unique donor drawing")

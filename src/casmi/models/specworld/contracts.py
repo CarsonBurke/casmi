@@ -382,10 +382,10 @@ class EditProposal:
     """
 
     smiles: list[list[str]]
-    seed_indices: torch.Tensor  # (B, K_gen) int64 index of analog/DB seed, -1 without a seed
-    log_probs: torch.Tensor     # (B, K_gen) finite score on valid proposals, 0 when probability is unavailable
-    valid: torch.Tensor         # (B, K_gen) bool formula-valid unique candidate mask
-    formula_id: torch.Tensor | None = None  # (B, K_gen) explicit formula-menu index, -1 for pad
+    seed_indices: torch.Tensor
+    log_probs: torch.Tensor
+    valid: torch.Tensor
+    formula_id: torch.Tensor | None = None
 
 
 @dataclass(frozen=True)

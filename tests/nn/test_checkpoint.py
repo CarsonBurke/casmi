@@ -19,7 +19,7 @@ def test_writes_snapshot_the_state_at_the_call_in_order(tmp_path):
         w.fill_(step)
         ckpt.maybe_save(force=True)
         ckpt.save({"model": {"w": w}, "step": step}, tmp_path / f"best{step}.pt")
-        w.fill_(-1)  # changed while the write may still be in flight
+        w.fill_(-1)
     ckpt.close()
     last = torch.load(tmp_path / "last.pt", weights_only=False)
     assert last["step"] == 2 and (last["w"] == 2).all()
@@ -37,7 +37,7 @@ def test_saves_when_due_or_forced(tmp_path, monkeypatch):
     clock[0], step[0] = 301.0, 7
     assert ckpt.maybe_save()
     step[0] = 8
-    assert not ckpt.maybe_save()  # not due again yet
+    assert not ckpt.maybe_save()
     ckpt.close()
     assert torch.load(tmp_path / "last.pt")["step"] == 7
     ckpt = Checkpointer(tmp_path / "last.pt", lambda: {"step": step[0]}, minutes=5)
@@ -62,7 +62,7 @@ def test_then_runs_only_after_its_write_is_in_place(tmp_path, monkeypatch):
     ckpt = Checkpointer(tmp_path / "last.pt", lambda: {"step": 3}, minutes=60)
     assert not ckpt.maybe_save(then=lambda: seen.append("not due"))
     assert ckpt.maybe_save(force=True, then=lambda: seen.append(torch.load(tmp_path / "last.pt")["step"]))
-    assert seen == [] and not (tmp_path / "last.pt").exists()  # the write is held back; so is what follows it
+    assert seen == [] and not (tmp_path / "last.pt").exists()
     release.set()
     ckpt.close()
     assert seen == [3]
@@ -104,7 +104,7 @@ def test_a_new_write_waits_for_the_previous(tmp_path, monkeypatch):
     second = threading.Thread(target=ckpt.save, args=({"step": 1}, tmp_path / "b.pt"))
     second.start()
     second.join(0.2)
-    assert second.is_alive() and len(ckpt._pending) == 1  # blocked on the first write, nothing new queued
+    assert second.is_alive() and len(ckpt._pending) == 1
     release.set()
     second.join(10)
     ckpt.close()
@@ -124,7 +124,7 @@ def test_to_cpu_keeps_container_types_and_state_dict_metadata():
     snap = to_cpu(sd)
     assert type(snap) is type(sd) and snap._metadata == sd._metadata
     sd["weight"].add_(1)
-    assert not torch.equal(snap["weight"], sd["weight"])  # a copy, not a view
+    assert not torch.equal(snap["weight"], sd["weight"])
     pair = collections.namedtuple("Pair", "a b")(torch.ones(1), [torch.zeros(1), (torch.ones(1),)])
     out = to_cpu(pair)
     assert type(out) is type(pair) and type(out.b) is list and type(out.b[1]) is tuple

@@ -30,12 +30,10 @@ def test_bind_uses_raw_ledger_but_scores_canonical_keys_and_counts_misses(slate)
     scores = rows.select("uid", "metric_key").with_columns(
         first=pl.Series([0, 1, 3, 2, 1, 9]),
         second=pl.Series([5, 1, 3, 2, 1, 9]),
-        # A prediction file cannot replace the judge's canonical keys or labels.
         mk=pl.lit("U"),
         is_true=pl.lit(True),
     )
     rr = judge.bind(scores, ["first", "second"])
-    # One distinct rival above the best T drawing, then a tie for ranks 2 and 3.
     np.testing.assert_allclose(rr["first"], [(1 / 2 + 1 / 3) / 2, 0])
     np.testing.assert_allclose(rr["second"], [1, 0])
 
@@ -87,7 +85,6 @@ def test_reject_invalid_score_even_for_absent_truth(slate, bad):
 
 
 def test_bootstrap_repeats_whole_families_and_renormalizes_each_cell_before_mixing():
-    # Each family contributes to both regimes, with unequal numbers of queries.
     families = np.array([0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4])
     regime = np.array(["m", "m", "c", "u", "m", "c", "c", "m", "c", "u", "m", "c", "m", "c"])
     cells = {"v13_C1C2": regime == "m", "c3": regime == "c", "v13_C3": regime != "m"}
@@ -102,7 +99,6 @@ def test_bootstrap_repeats_whole_families_and_renormalizes_each_cell_before_mixi
     assert actual["n_families"] == 5
     assert actual["counts"] == {"v13_C1C2": 6, "c3": 6, "v13_C3": 8}
 
-    # Brute-force oracle expands each draw to query rows before scoring either arm.
     counts = np.random.default_rng(20261211).multinomial(5, [0.2] * 5, size=draws)
     full = np.arange(len(families))
     samples = [np.repeat(full, n[families]) for n in counts]
@@ -143,8 +139,6 @@ def test_held_predictions_do_not_depend_on_any_outcome_in_the_held_family(width)
 
 
 def test_decision_calibration_excludes_both_endpoints_together():
-    # Older releases have positive slope. Either frontier endpoint on its own
-    # reverses the fit, making two separately held predictions look perfect.
     systems = History(
         ("old1", "old2", "writer1", "modern1"),
         np.array(["old", "old", "writer", "modern"]),
@@ -157,7 +151,6 @@ def test_decision_calibration_excludes_both_endpoints_together():
     decisions = report["decisions"]["frontier"]
     for cutoff in ("0.0", "0.01", "0.025"):
         assert decisions[cutoff] == pytest.approx({"n": 1, "correct": 0, "regret": 0.8})
-    # The no-change baseline assigns half credit and half the observed gap.
     constant = backtest(replace(systems, x=np.empty((4, 0))))
     assert constant["decisions"]["frontier"]["0.0"] == pytest.approx({"n": 1, "correct": 0.5, "regret": 0.4})
 

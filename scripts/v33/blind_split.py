@@ -264,7 +264,6 @@ def partition(
         formulas = {owners[i].formula for i in component}
         role = "dev"
         if not (formulas & train_formulas):
-            # One deterministic quarter of the remaining connected formula groups.
             token = ("v33/arm-a/1/" + "/".join(sorted(formulas))).encode("ascii")
             if not (formulas & forward_formulas):
                 role = "confirm:novel_formula"

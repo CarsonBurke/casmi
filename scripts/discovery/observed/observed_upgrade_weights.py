@@ -67,8 +67,6 @@ def export(arm, scope):
     states = torch.load(io.BytesIO(payload), weights_only=True, map_location="cpu")
     require(tuple(states) == stage.ARMS and arm in states, "wrong checkpoint")
     state = states[arm]
-    # Clone the selected tensors to avoid serializing an underlying storage
-    # that another optimization arm might also reference.
     values = {k: v.detach().clone() for k, v in state.items()}
     require(all(v.isfinite().all().item() for v in values.values()), "invalid reader")
     dest = ROOT / "state" / arm

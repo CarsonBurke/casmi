@@ -36,7 +36,6 @@ def load(trial, pin, names):
 
 def weights(net):
     w = net.delay.weight.double().reshape(16, net.hops, 16)
-    # Exact derivative wrt a shell level held independent of its neighbors.
     closed = torch.zeros_like(w[:, :1])
     levels = torch.cat((closed, w), 1) - torch.cat((w, closed), 1)
     layers = {}

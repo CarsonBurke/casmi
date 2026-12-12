@@ -96,8 +96,6 @@ def measure(bag, keep, counts):
         return
     w2 = np.where(live, w**2, 0.0)
     w2 /= w2.sum()
-    # Same list leader and same candidate-specific deficit in both reductions.
-    # The pointwise comparator is free to change the alleged rival at every ion.
     losses = w2 * (1.0 - p[i]) * np.delete(p, i, axis=0)
     union = float(losses.max(axis=0).sum())
     single = float(losses.sum(axis=1).max())

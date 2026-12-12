@@ -61,8 +61,6 @@ def _counts(atom, order, valid, via=None):
     polar = (element >= 3) & (element <= 6)
     p, s = element == 5, element == 6
     if via is not None:
-        # A second-shell heteroatom off a planar/aromatic center is distinct
-        # from a heteroatom reached through a saturated carbon.
         pi_center = ((via[..., 2] & 8) != 0) | ((via[..., 3] >> 4) == 2) | ((via[..., 3] >> 4) == 1)
         p, s = p | s, polar & pi_center.repeat_interleave(4, dim=-1)
     vals = (
@@ -117,8 +115,6 @@ def _pi(word):
 
 @triton.jit
 def _pack(a, b, c, d):
-    # At most 16 paths contribute to any sum. H <= 7, rings <= 3,
-    # branch <= 5 and all other counts <= 2 per path. No byte can carry.
     return a.to(tl.int32) | (b.to(tl.int32) << 8) | (c.to(tl.int32) << 16) | (d.to(tl.int32) << 24)
 
 

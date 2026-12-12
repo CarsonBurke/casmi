@@ -42,13 +42,9 @@ _HALOGENS = tuple(ELEMENT_INDEX[s] for s in ("F", "Cl", "Br", "I"))
 _OTHER = tuple(
     i for i, e in enumerate(ELEMENTS) if e not in {"C", "H", "N", "O", "P", "S"} and i not in _HALOGENS
 )
-# Same twice-RDBE coefficients as generate.formula_score, without importing
-# the forward network. P and S can take higher valences in increments of two.
 _WEIGHT = (RDBE_WEIGHT * 2).astype(np.int32)
 _WEIGHT[ELEMENT_INDEX["P"]] = 3
 _WEIGHT[ELEMENT_INDEX["S"]] = 4
-# The shared adduct parser accepts some malformed expressions (e.g. mixed
-# charge signs or a bare coefficient). Keep such declarations undecided.
 _FORM = re.compile(
     r"\[(?:[1-9]\d*)?M(?:[+-](?:[1-9]\d*)?(?:[A-Z][a-z]?(?:[1-9]\d*)?)+)*\](?:[1-9]\d*[+-]|\++|-+)"
 )
@@ -105,8 +101,6 @@ class Constraints:
             if ad is None:
                 self.unknown = True
                 continue
-            # n*x + delta >= 0, coordinatewise. Positive carrier atoms can
-            # offset losses. Require the resulting ion to contain an atom.
             for e, d in ad.delta:
                 if d < 0:
                     i = ELEMENT_INDEX[e]
@@ -129,7 +123,7 @@ class Constraints:
             ):
                 raise ValueError("expected V5 single-heavy-atom token table")
             self.missing = tuple(ELEMENT_INDEX[HEAVY[i]] for i in np.flatnonzero(~atoms.any(axis=0)))
-            self.max_heavy = _positive(max_len, "max_len") - 2  # BOS and EOS
+            self.max_heavy = _positive(max_len, "max_len") - 2
             if self.max_heavy < 0:
                 raise ValueError("decoder must have room for BOS and EOS")
 
@@ -142,8 +136,6 @@ class Constraints:
         flags = np.full(len(x), int(Reason.UNKNOWN_CARRIER) if self.unknown else 0, np.uint8)
         other = x[:, _OTHER].any(axis=1)
         flags[other] |= int(Reason.OTHER_ELEMENT)
-        # A connected graph with N atoms requires at least N-1 bonds,
-        # and each bond contributes twice its order to the total valence.
         excess = 2 + x @ _WEIGHT
         flags[~other & ((excess & 1) != 0)] |= int(Reason.ODD)
         flags[~other & (excess < 0)] |= int(Reason.CONNECTIVITY)
@@ -225,8 +217,6 @@ class _Winners:
         ids = ids[upper[ids] >= self.floor]
         ids = ids[np.argsort(-upper[ids], kind="stable")]
         for start in range(0, len(ids), batch):
-            # Conditional log probabilities can only reduce the prefix score.
-            # Preserve equality for deterministic lexicographic tie resolution.
             idx = ids[start : start + batch]
             idx = idx[upper[idx] >= self.floor]
             if not len(idx):

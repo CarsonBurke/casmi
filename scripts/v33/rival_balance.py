@@ -17,7 +17,6 @@ import numpy as np
 
 from casmi.usage import process
 
-# Packed fields, including several suppressed from the physical branch.
 PROBES = (
     "catalogue",
     "coconut",
@@ -148,7 +147,6 @@ def _design(b, m, idx, neg, score):
     gen = ctx[:, 0].astype(bool)
     if not np.array_equal(gen, np.asarray(m["is_c3"])[idx]) or not np.array_equal(gen, ctx[:, 0]):
         raise ValueError("Mismatched generated flags")
-    # Keep all stored routes, including overlapping proposals on a single key.
     flags = m["c3_routes"]
     if flags.keys() - set(ROUTES):
         raise ValueError("Unexpected proposal route")
@@ -193,7 +191,6 @@ def _summary(names, counts, formulas, changes, raw):
         return {"owners": 0, "formulas": 0, "results": None}
     values = np.column_stack((changes, changes - raw * eligible[:, None]))
     n_groups, ci = _bootstrap(formulas, values, eligible)
-    # Restriction = the original two-population statistic in the remaining bags.
     restricted = raw[eligible].mean(0)
     mean = changes.sum(0) / n
     return {
@@ -268,7 +265,6 @@ def analyze(bags, metas, forward, joint, negatives: Mapping[str, int], scores: S
             rival_keys[int(seen[j])][k] += 1
         pooled[0] += x[~seen].sum(0)
         pooled[1] += x[seen].sum(0)
-        # Common raw coefficient, then nested exact controls, then role restrictions.
         weights = [_mean_difference(seen, ~seen)]
         weights.extend(contrast_weights(seen, strata[:, :w]) for w in widths)
         weights.extend(

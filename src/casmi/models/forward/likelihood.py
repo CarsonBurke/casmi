@@ -58,25 +58,24 @@ def mixture_likelihood(batch: dict[str, torch.Tensor], row_logits: torch.Tensor,
     spec_lse = scatter_lse(torch.logsumexp(row_logits, -1), row_spec, S)
     if log_extra is not None:
         dummy = torch.arange(S, device=spec_lse.device) == S - 1
-        has = torch.isfinite(log_extra) & ~dummy  # logaddexp(-inf, -inf)'s gradient is NaN: only where it adds mass
+        has = torch.isfinite(log_extra) & ~dummy
         spec_lse = torch.where(has, torch.logaddexp(spec_lse, torch.where(has, log_extra, 0.0)), spec_lse)
     cut_valid = torch.isfinite(spec_lse)
-    spec_lse = torch.where(cut_valid, spec_lse, torch.zeros_like(spec_lse))  # spectra without items
+    spec_lse = torch.where(cut_valid, spec_lse, torch.zeros_like(spec_lse))
     log_item = row_logits - spec_lse[row_spec, None]
     if residual is not None:
         from casmi.forward.rearrangement import mix
 
         log_item, residual_item = mix(log_item, row_spec, residual[0], batch["res_valid"], residual[1], cut_valid)
     if per_peak:
-        log_noise = F.logsigmoid(t)  # (Q,)
+        log_noise = F.logsigmoid(t)
     else:
         log_cut_gate = F.logsigmoid(-t)
         log_item = log_item + log_cut_gate[row_spec, None]
         if residual is not None:
             residual_item = residual_item + log_cut_gate[:, None]
-        log_noise = F.logsigmoid(t)  # (S,)
+        log_noise = F.logsigmoid(t)
 
-    # Peak likelihoods under the measurement model.
     peak_spec = batch["peak_spec"]
     Q = peak_spec.shape[0]
     e_peak = batch["e_peak"]

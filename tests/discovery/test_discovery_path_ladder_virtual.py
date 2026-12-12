@@ -8,8 +8,6 @@ from scripts.discovery import trajectory_ladder_marks as marks
 
 
 def _inputs():
-    # A physically repeated first molecule, an asymmetric bond, another with
-    # higher order, one altered parent and a distinct high-word inventory.
     whole = np.zeros((6, 24), np.uint8)
     whole[1:, 8:10] = [5, 10]
     whole[4, 9] = 11
@@ -52,7 +50,6 @@ def test_old_signatures_reused_at_exact_direction_order_parent_and_owner():
     count, row, additional = project._part(a, b, np.arange(2), False)
     assert count[1:4].tolist() == [7, 5, 5]
     assert row.tolist() == [-1, -2, 0, 0, -3, 0, 0, -4, -5, 1]
-    # Each virtual profile is projected directly as an independent oracle.
     labels = [q for q in range(2) for _ in range(b.start[q], b.start[q + 1])]
     expected = []
     for i, q in enumerate(labels):

@@ -85,11 +85,6 @@ NP500_PERM_QUERIES = DATA / "tmp/kaggle_v8_20261128/v7fix-slotfill-append/np500-
 NP500_PERM_STORE = DATA / "tmp/kaggle_v8_20261128/v7fix-slotfill-append/np500-blind/perm/spectra_store"
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def _top_db_seeds_from_slate(
     df: pl.DataFrame,
     *,
@@ -293,7 +288,6 @@ def _acquisition_matched_derangement(
             n_excluded += n
             continue
         items.sort(key=lambda x: (x[1], x[0]))
-        # Partition into disjoint local 2-swaps (and one trailing 3-cycle if odd) — 100% 1-to-1, no wraparound!
         i = 0
         while i < n:
             if n - i == 3:
@@ -320,15 +314,9 @@ def _acquisition_matched_derangement(
     return wrong_map, n_excluded
 
 
-# ---------------------------------------------------------------------------
-# Phase 1: CPU Local Moves Generation + Pre-Cap Reach & Embargo Audit
-# ---------------------------------------------------------------------------
-
-
 def run_prep_local(out_dir: Path, workers: int) -> None:
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Focused 1-step budget: 160 moves/q on W1 C3/np (recovers top regioisomer shifts fast!)
     cfg = GCV5SearchConfig(
         max_seeds_per_query=4,
         max_raw_moves_per_seed=96,
@@ -354,7 +342,6 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
             if k:
                 all_znp_truth_keys.add(k)
 
-    # Load enriched slates for DB seeds & DB-present OOF training queries
     w1_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "w1_enriched.parquet"))
     c3np_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "c3np_enriched.parquet"))
     znp_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "znp_enriched.parquet"))
@@ -362,26 +349,23 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
     np500_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "np500_enriched.parquet"))
     w1_owners = pl.read_parquet(check_unsealed(CLEAN_SLATES_DIR / "w1_owners.parquet"))
 
-    # Select W1 DB-present training queries (ALL EnvNP_DB + all W1 queries that received Pass-2 challengers + 250 C2 sample)
     envnp_db_qids = set(
         w1_owners.filter((pl.col("pool") == "np") & (pl.col("cls").is_in(["C1", "C2"])))["qid"].to_list()
     )
     p2_w1_qids = set(w1_df.filter(pl.col("is_pass2_c3").fill_null(False))["qid"].unique().to_list())
     c2_all = sorted(w1_owners.filter(pl.col("cls") == "C2")["qid"].to_list())
-    c2_sample = set(c2_all[::4])  # Deterministic ~355 C2 queries across all 5 folds
+    c2_sample = set(c2_all[::4])
     w1_db_train_qids = sorted(envnp_db_qids | p2_w1_qids | c2_sample)
 
     all_dfs: list[pl.DataFrame] = []
     precap_audit: dict[str, Any] = {}
 
-    # 1. W1 C3/np (97q): BOTH v4clean and masked
     c3_seeds_slate, c3_db_mks = _top_db_seeds_from_slate(c3np_df, max_seeds=cfg.max_seeds_per_query)
     for regime in ("v4clean", "masked"):
         q_seeds: dict[int, list[str]] = {}
         q_ex: dict[int, set[str]] = {}
         for r in w1_c3_records:
             q = int(r["qid"])
-            # Combine top DB seeds from slate + record's seed_smiles
             s_list = list(c3_seeds_slate.get(q, []))
             for sm in r.get("seed_smiles", [])[:4]:
                 if sm and sm not in s_list:
@@ -389,12 +373,9 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
             q_seeds[q] = s_list[: cfg.max_seeds_per_query]
             ex = set(c3_db_mks.get(q, set()))
             if regime == "v4clean":
-                # Strict v4clean embargo: exclude v4_forbid from SEEDS (filter_gc_excluded_smiles)
-                # Note: truth itself must NOT be excluded from generated OUTPUTS — only from input seeds!
                 pass
             q_ex[q] = ex
 
-        # Embargo input seeds strictly BEFORE generating local moves!
         seed_embargo_global = v4_forbid if regime == "v4clean" else None
         seed_embargo_by_q: dict[int, set[str]] = {}
         for r in w1_c3_records:
@@ -403,7 +384,6 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
             s_ex.discard("")
             seed_embargo_by_q[q] = s_ex
 
-        # Filter seeds first with strict seed embargo, then generate moves excluding existing DB members only
         from casmi.specworld.gc_serve import filter_gc_excluded_smiles
 
         clean_q_seeds: dict[int, list[str]] = {}
@@ -422,7 +402,6 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
         df_p = _proposals_to_df(props, "w1_c3np", regime)
         all_dfs.append(df_p)
 
-        # Pre-cap reach check
         hit_qids = []
         for r in w1_c3_records:
             q = int(r["qid"])
@@ -441,7 +420,6 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
             flush=True,
         )
 
-    # 2. z_np (204q): BOTH v4clean and masked
     z_seeds_slate, z_db_mks = _top_db_seeds_from_slate(znp_df, max_seeds=cfg.max_seeds_per_query)
     for regime in ("v4clean", "masked"):
         from casmi.specworld.gc_serve import filter_gc_excluded_smiles
@@ -454,7 +432,6 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
             for sm in r.get("seed_smiles", [])[:4]:
                 if sm and sm not in s_list:
                     s_list.append(str(sm))
-            # P1 #4: forbid ALL z_np truth keys (preventing foreign z_np truth seeds in masked!)
             ex_s = set(all_znp_truth_keys)
             if regime == "v4clean":
                 ex_s |= v4_forbid
@@ -486,9 +463,6 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
             flush=True,
         )
 
-    # 3. DB-Present Protection & OOF Training Panels: W1_DB, H1 (154q), NP500 (500q)
-    # Use a leaner per-query local budget on DB-present panels (top-2 seeds, max 64 raw moves/q)
-    # matching the exact gated-query compute envelope.
     db_cfg = GCV5SearchConfig(
         max_seeds_per_query=2,
         max_raw_moves_per_seed=32,
@@ -522,11 +496,6 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
     print(f"[prep_local] Done in {time.monotonic() - t0:.1f}s -> {full_local_df.height} total proposals", flush=True)
 
 
-# ---------------------------------------------------------------------------
-# Phase 2: GPU Candidate-Local Forward-v6b LCE Scoring (+ 2-Step Beam & Wrong-Spectrum Control)
-# ---------------------------------------------------------------------------
-
-
 def run_score_fwd6b(out_dir: Path, workers: int) -> None:
     import gc
 
@@ -537,11 +506,9 @@ def run_score_fwd6b(out_dir: Path, workers: int) -> None:
     slice_dir = out_dir / "scored_slices"
     slice_dir.mkdir(parents=True, exist_ok=True)
 
-    # Load Forward-v6b checkpoint ONCE on CPU so every panel reuses preloaded_state (0 redundant disk reads!)
     fwd6_ckpt_path = check_unsealed(DATA_ROOT / DEFAULT_FWD6B_CKPT)
     fwd6_state = torch.load(fwd6_ckpt_path, map_location="cpu", weights_only=False)
 
-    # Build lightweight q_to_spectra maps (open each SpectrumStore lazily & free after use to keep anon < 4.5G!)
     w1_q_df = pl.read_parquet(check_unsealed(DATA / "splits/queries.parquet"), columns=["spectra"])
     w1_q2sp = {int(i): list(sp) for i, sp in enumerate(w1_q_df["spectra"].to_list())}
     del w1_q_df
@@ -561,7 +528,6 @@ def run_score_fwd6b(out_dir: Path, workers: int) -> None:
     np5_p_q2sp = {int(q): [int(s) for s in sp] for q, sp in np5_p_df.select("qid", "spectra").iter_rows()}
     del np5_p_df
 
-    # Genuine acquisition-matched wrong-spectrum derangements (same polarity + adduct + CE/scan + nearest observed precursor_mz!)
     w1_c3_wrong_q2sp, w1_c3_excl = _acquisition_matched_derangement(w1_c3_records, w1_q2sp, W1_SPECTRA_STORE, seed=20261205)
     znp_wrong_q2sp, znp_excl = _acquisition_matched_derangement(znp_records, znp_q2sp, W1_SPECTRA_STORE, seed=20261205)
     print(
@@ -623,7 +589,6 @@ def run_score_fwd6b(out_dir: Path, workers: int) -> None:
             torch.cuda.empty_cache()
         return out_p
 
-    # Score Step-1 right spectra across all panels
     panel_specs = [
         ("w1_c3np", "v4clean", w1_q2sp, W1_SPECTRA_STORE),
         ("w1_c3np", "masked", w1_q2sp, W1_SPECTRA_STORE),
@@ -637,7 +602,6 @@ def run_score_fwd6b(out_dir: Path, workers: int) -> None:
         sub = local_df.filter((pl.col("panel") == pnl) & (pl.col("regime") == reg))
         _score_slice(sub, q2sp, st_p, f"{pnl}_{reg}_right", "right")
 
-    # Score Wrong-Spectrum Control on W1 C3/np (v4clean & masked), z_np (masked), and SwapGuard (NP500 perm)
     for reg in ("v4clean", "masked"):
         sub = local_df.filter(
             (pl.col("panel") == "w1_c3np")
@@ -672,11 +636,6 @@ def run_score_fwd6b(out_dir: Path, workers: int) -> None:
     print(f"[score_fwd6b] Done in {time.monotonic() - t0:.1f}s -> {final_df.height} scored rows", flush=True)
 
 
-# ---------------------------------------------------------------------------
-# Phase 3: Full Matched 2x2 Evaluation + 5-Fold OOF Verifier + Paired Bootstraps
-# ---------------------------------------------------------------------------
-
-
 def _build_unified_gcv5_pool(
     base_slate: pl.DataFrame,
     local_scored: pl.DataFrame,
@@ -687,7 +646,6 @@ def _build_unified_gcv5_pool(
 ) -> pl.DataFrame:
     """Merge existing GC v4/v3 rows in `base_slate` + `local_scored` under ONE canonical @24/@32 cap."""
     cols = set(base_slate.columns)
-    # Extract GC rows from base_slate (source == 'gc_v2' or in_gc_v3 == True)
     gc_mask = pl.lit(False)
     if "source" in cols:
         gc_mask = gc_mask | (pl.col("source").cast(pl.String) == "gc_v2")
@@ -695,7 +653,6 @@ def _build_unified_gcv5_pool(
         gc_mask = gc_mask | pl.col("in_gc_v3").fill_null(False)
     gc_df = base_slate.filter(gc_mask)
 
-    # DB metric_keys per query (to strictly exclude existing DB incumbents from novel proposals)
     db_mks_by_q: dict[int, set[str]] = defaultdict(set)
     if has_db_incumbents and not base_slate.is_empty():
         if "is_db" in cols:
@@ -708,7 +665,6 @@ def _build_unified_gcv5_pool(
             if mk:
                 db_mks_by_q[int(q)].add(str(mk))
 
-    # Precomputed canonical metric_key map from Phase 1 & clean_r2 slates (zero redundant RDKit InChI!)
     canon_kmap: dict[str, str] = {}
     gc_by_q: dict[int, list[dict[str, Any]]] = defaultdict(list)
     if not gc_df.is_empty():
@@ -800,7 +756,6 @@ def _extract_legacy_4way_pool(base_slate: pl.DataFrame, *, has_db_incumbents: bo
         return _build_unified_gcv5_pool(base_slate.head(0), base_slate.head(0), has_db_incumbents=has_db_incumbents, cfg=cfg)
 
     cap = cfg.k_per_query if has_db_incumbents else cfg.k_empty_db
-    # Dedupe by (qid, metric_key) keeping best fwd6_lce_bilat, then cap at matched @24/@32
     f6_col = "fwd6_lce_bilat" if "fwd6_lce_bilat" in cols else "p2_phys_score"
     expl_expr = (
         pl.col("fwd6_explained").cast(pl.Float64).fill_nan(0.0).fill_null(0.0)
@@ -844,21 +799,18 @@ def _baseline_v14_issue(
     k: int = 25,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
     """Conservative v14-style baseline issuer (3-tier prefix-protected fixed thresholds on Fwd6b z-margin)."""
-    # Exact v14 conservative behavior: Rank 1 requires d_z >= 1.20 & expl >= 0.35; Ranks 2..8 locked below d_z >= 0.65;
-    # tail slots 9..25 for d_z >= -0.50, C1 locked >= 0.80.
     x = build_challenger_feature_matrix(cand_df, incumbent_ctx)
-    # Map d_fwd6_lce_vs_m1_z smoothly into [0, 1] as a fixed baseline probability
     d_z = x[:, 0] if len(x) else np.empty(0)
     probs = 1.0 / (1.0 + np.exp(-np.clip(d_z, -10.0, 10.0)))
     base_cfg = ChallengerVerifierConfig(
         c1_lock_thresh=0.80,
-        r1_prob_thresh=0.77,  # sigmoid(1.20)
+        r1_prob_thresh=0.77,
         r1_min_d_fwd6_z=1.20,
         r1_min_abs_expl=0.35,
-        r2_prob_thresh=0.66,  # sigmoid(0.65)
+        r2_prob_thresh=0.66,
         r2_min_d_fwd6_z=0.65,
         r2_min_abs_expl=0.25,
-        tail_prob_thresh=0.38,  # sigmoid(-0.50)
+        tail_prob_thresh=0.38,
         tail_min_d_fwd6_z=-0.50,
         max_r2_slots=2,
         max_total_slots_db_present=10,
@@ -877,7 +829,6 @@ def _standalone_reach_and_mrr(
 ) -> dict[str, Any]:
     if cand_df.is_empty():
         return {"reach": 0, "heavy": 0, "mrr25": 0.0, "t1": 0, "t5": 0, "hit_qids": []}
-    # P1 #5: strictly filter finite scores BEFORE ranking so NaN can NEVER sort to Rank 1!
     finite_df = cand_df.filter(
         pl.col("fwd6_lce_bilat").cast(pl.Float64).is_finite()
         & (pl.col("metric_key").cast(pl.String).fill_null("") != "")
@@ -916,10 +867,8 @@ def run_eval_2x2(out_dir: Path) -> None:
     d4_rep = json.loads(check_unsealed(D4_AUDIT_JSON).read_text())
     gcv4_masked_rep = json.loads(check_unsealed(GCV4_LIVE_DIR / "eval_gc_v4_livefp16_masked.json").read_text())
     gcv4_v4clean_rep = json.loads(check_unsealed(GCV4_LIVE_DIR / "eval_gc_v4_livefp16_v4clean.json").read_text())
-    # P1 #3: strict non-None canonical H2-only embargo set passed into ALL cached-GC merges!
     h2_forbid = _load_h2_only_embargo_keys()
 
-    # Load all canonical enriched slates & owners
     w1_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "w1_enriched.parquet"))
     c3np_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "c3np_enriched.parquet"))
     znp_db_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "znp_enriched.parquet"))
@@ -939,7 +888,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     c2_owners = w1_owners.filter(pl.col("cls") == "C2")
     znp_heavy_qids = set(znp_owners.filter(pl.col("is_heavy_500"))["qid"].to_list())
 
-    # DB-only frames for clean incumbent context & issuance
     def _db_only(df: pl.DataFrame) -> pl.DataFrame:
         cols = set(df.columns)
         if "is_db" in cols:
@@ -954,7 +902,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     h1_db_only = _db_only(h1_df)
     np500_db_only = _db_only(np500_df)
 
-    # Incumbent contexts (using ONLY clean slim signals: Fwd6b + E2Ev10.2 + E2Ev2 + SpecEmbed-v3 + C1)
     ctx_w1 = compute_incumbent_context(w1_db_only)
     ctx_c3np = compute_incumbent_context(c3np_db_only)
     ctx_znp = compute_incumbent_context(znp_db_only)
@@ -963,7 +910,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     ctx_sg_r = compute_incumbent_context(sg_r_df, rank_col="fwd6_lce_bilat")
     ctx_sg_p = compute_incumbent_context(sg_p_df, rank_col="fwd6_lce_bilat")
 
-    # 5-fold family-grouped split on W1
     w1_fams = [str(f) for f in w1_owners["family"].to_list()]
     w1_qids_all = [int(q) for q in w1_owners["qid"].to_list()]
     fold_arr = make_family_folds(np.asarray(w1_fams), n_folds=5)
@@ -971,7 +917,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     w1_truth_by_q = {int(q): str(k) for q, k in w1_owners.select("qid", "truth_key").iter_rows()}
     w1_db_present_qids = set(w1_owners.filter(pl.col("cls").is_in(["C1", "C2"]))["qid"].to_list())
 
-    # --- Reach & IsoRefine Local-Shift Retention Analysis (v4clean & masked) ---
     reach_report: dict[str, Any] = {}
     for regime, gc_rep in (("v4clean", gcv4_v4clean_rep), ("masked", gcv4_masked_rep)):
         loc_c3_r = local_scored.filter(
@@ -984,11 +929,9 @@ def run_eval_2x2(out_dir: Path) -> None:
             (pl.col("panel") == "z_np") & (pl.col("regime") == regime) & (pl.col("spec_mode") == "right")
         )
 
-        # Capped unified GC v5 pools (enforcing canonical H2/V4 embargo on BOTH cached GC and local moves!)
         gcv5_c3_cap = _build_unified_gcv5_pool(
             c3np_df, loc_c3_r, has_db_incumbents=True, cfg=cfg, global_exclude_keys=h2_forbid
         )
-        # P1 #3: strictly matched candidate support for right vs acquisition-matched wrong comparison!
         matched_qids = sorted(int(q) for q in loc_c3_w["qid"].unique().to_list())
         matched_c3_owners = c3np_owners.filter(pl.col("qid").cast(pl.Int64).is_in(matched_qids))
         gcv5_local_r_matched = _build_unified_gcv5_pool(
@@ -1009,7 +952,6 @@ def run_eval_2x2(out_dir: Path) -> None:
             znp_emp_df, loc_z_r, has_db_incumbents=False, cfg=cfg, global_exclude_keys=h2_forbid
         )
 
-        # P1 #5: headline reach is computed DIRECTLY on the actual unified @24 / @32 capped output!
         st_c3_unified = _standalone_reach_and_mrr(gcv5_c3_cap, c3np_owners, cap=cfg.k_per_query)
         st_c3_loc_r = _standalone_reach_and_mrr(gcv5_local_r_matched, matched_c3_owners, cap=cfg.k_per_query)
         st_c3_loc_w = _standalone_reach_and_mrr(gcv5_local_w_matched, matched_c3_owners, cap=cfg.k_per_query)
@@ -1055,7 +997,6 @@ def run_eval_2x2(out_dir: Path) -> None:
             flush=True,
         )
 
-    # Check foreign z_np hits under wrong spectrum
     loc_z_w = local_scored.filter(
         (pl.col("panel") == "z_np") & (pl.col("regime") == "masked") & (pl.col("spec_mode") == "wrong")
     )
@@ -1063,8 +1004,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     st_z_w = _standalone_reach_and_mrr(gcv5_z_wrong_cap, znp_owners, heavy_qids=znp_heavy_qids)
     reach_report["z_np_masked_wrong_spec_hits"] = st_z_w["reach"]
 
-    # --- Build the 2 Generator Rows at Matched @24/@32 Cap across ALL Evaluation Panels ---
-    # Row 1: Legacy 4-Way Union
     leg_c3np = _extract_legacy_4way_pool(c3np_df, has_db_incumbents=True, cfg=cfg)
     leg_w1 = _extract_legacy_4way_pool(w1_df, has_db_incumbents=True, cfg=cfg)
     leg_znp_db = _extract_legacy_4way_pool(znp_db_df, has_db_incumbents=True, cfg=cfg)
@@ -1072,7 +1011,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     leg_h1 = _extract_legacy_4way_pool(h1_df, has_db_incumbents=True, cfg=cfg)
     leg_np500 = _extract_legacy_4way_pool(np500_df, has_db_incumbents=True, cfg=cfg)
 
-    # Row 2: Unified GC v5 (enforcing canonical H2/V4 embargo on all pools!)
     v5_c3np = _build_unified_gcv5_pool(
         c3np_df,
         local_scored.filter((pl.col("panel") == "w1_c3np") & (pl.col("regime") == "v4clean") & (pl.col("spec_mode") == "right")),
@@ -1115,7 +1053,6 @@ def run_eval_2x2(out_dir: Path) -> None:
         cfg=cfg,
         global_exclude_keys=h2_forbid,
     )
-    # P1 #2: strictly matched candidate support on NP500 SwapGuard right vs perm (local-only on both arms!)
     v5_np500_sg_r = _build_unified_gcv5_pool(
         np500_df.head(0),
         local_scored.filter((pl.col("panel") == "np500") & (pl.col("spec_mode") == "right")),
@@ -1131,7 +1068,6 @@ def run_eval_2x2(out_dir: Path) -> None:
         global_exclude_keys=h2_forbid,
     )
 
-    # DB-only baseline ranks (for exact Rank-1 theft & net delta tracking!)
     base_db_envnp, _ = _baseline_v14_issue(w1_db_only, w1_db_only.head(0), ctx_w1)
     base_rr_envnp, base_rk_envnp = _eval_issued_mrr(base_db_envnp, envnp_db_owners)
     base_rr_c2, base_rk_c2 = _eval_issued_mrr(base_db_envnp, c2_owners)
@@ -1142,7 +1078,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     base_db_np500, _ = _baseline_v14_issue(np500_db_only, np500_db_only.head(0), ctx_np500)
     base_rr_np500, base_rk_np500 = _eval_issued_mrr(base_db_np500, np500_owners)
 
-    # --- Execute the Exact 2x2 Matrix ---
     matrix_2x2: dict[str, Any] = {}
     rr_store: dict[str, dict[str, np.ndarray]] = {}
 
@@ -1170,8 +1105,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     }
 
     for row_name, pools in gen_rows.items():
-        # Combine W1 DB-present hard negatives + W1 C3/np challengers for OOF verifier training
-        # (Strictly deduped per qid; C3/np qids use c3np DB-only context!)
         w1_train_cands = pl.concat(
             [
                 pools["c3np"].select("qid", "metric_key", "smiles", "fwd6_lce_bilat", "fwd6_explained", "fh_gap", "in_local_move"),
@@ -1193,7 +1126,6 @@ def run_eval_2x2(out_dir: Path) -> None:
             n_folds=5,
         )
 
-        # Split OOF probs back to c3np and w1_db (P1 #2: NO shared med_cfg on W1 — strictly per-outer-fold!)
         n_c3_rows = pools["c3np"].height
         oof_c3_probs = oof_probs_w1[:n_c3_rows]
         oof_w1db_cands = w1_train_cands.slice(n_c3_rows)
@@ -1211,14 +1143,12 @@ def run_eval_2x2(out_dir: Path) -> None:
                 iss_sgr, _ = _baseline_v14_issue(sg_r_df, pools["np500_sg_r"], ctx_sg_r)
                 iss_sgp, _ = _baseline_v14_issue(sg_p_df, pools["np500_p"], ctx_sg_p)
             else:
-                # P1 #2: STRICT per-outer-fold OOF issuance on W1 (zero cross-fold threshold leakage!)
                 iss_c3, tel_c3 = issue_top25_oof_by_fold(
                     c3np_db_only, pools["c3np"], oof_c3_probs, ctx_c3np, fold_models, qid_to_fold
                 )
                 iss_w1db, tel_w1db = issue_top25_oof_by_fold(
                     w1_db_only, oof_w1db_cands, oof_w1db_probs, ctx_w1, fold_models, qid_to_fold
                 )
-                # Zero-shot ensemble on z_np, H1, NP500, SwapGuard!
                 p_zdb, ens_cfg = predict_ensemble_challenger_proba(
                     fold_models, build_challenger_feature_matrix(pools["znp_db"], ctx_znp)
                 )
@@ -1272,7 +1202,6 @@ def run_eval_2x2(out_dir: Path) -> None:
             rr_h1, rk_h1 = _eval_issued_mrr(iss_h1, h1_owners)
             rr_np5, rk_np5 = _eval_issued_mrr(iss_np5, np500_owners)
 
-            # SwapGuard right / perm MRR & median Spearman rho
             rr_sgr, _ = _eval_issued_mrr(iss_sgr, np500_owners)
             rr_sgp, _ = _eval_issued_mrr(iss_sgp, np500_owners)
             sg_rho = _terminal_med_rho(iss_sgr, iss_sgp)
@@ -1339,7 +1268,6 @@ def run_eval_2x2(out_dir: Path) -> None:
                 flush=True,
             )
 
-    # Paired 5,000-draw family bootstraps across BOTH novel AND DB-present + combined panels!
     c3_fams = c3np_owners["family"].to_numpy()
     z_fams = znp_owners["family"].to_numpy()
     env_fams = envnp_db_owners["family"].to_numpy()
@@ -1347,7 +1275,6 @@ def run_eval_2x2(out_dir: Path) -> None:
     h1_fams = h1_owners["family"].to_numpy()
     np5_fams = np500_owners["family"].to_numpy()
 
-    # Combined W1_EnvNP (DB-present 153q + C3/np DB-only 97q = 250q) net issued RR@25 vs DB-only baseline!
     comb_envnp_fams = np.concatenate([env_fams, c3_fams])
     base_comb_envnp_rr = np.concatenate([base_rr_envnp, np.zeros_like(rr_store["row2_unified_gcv5__col2_oof_verifier"]["c3np"])])
     v5_ver_comb_envnp_rr = np.concatenate(
@@ -1388,7 +1315,6 @@ def run_eval_2x2(out_dir: Path) -> None:
             z_fams,
             draws=5000,
         ),
-        # DB-present paired net issued RR@25 vs DB-only incumbent baseline (with 5,000-draw family CI!)
         "gcv5_ver_vs_dbonly_w1_envnp_db": paired_family_bootstrap(
             rr_store["row2_unified_gcv5__col2_oof_verifier"]["envnp_db"],
             base_rr_envnp,
@@ -1413,7 +1339,6 @@ def run_eval_2x2(out_dir: Path) -> None:
             np5_fams,
             draws=5000,
         ),
-        # Combined W1_EnvNP (250q = 153 DB + 97 C3/np) net issued RR@25: proves novel gains vastly outweigh DB displacement!
         "gcv5_ver_vs_dbonly_w1_envnp_combined250": paired_family_bootstrap(
             v5_ver_comb_envnp_rr,
             base_comb_envnp_rr,
@@ -1428,11 +1353,8 @@ def run_eval_2x2(out_dir: Path) -> None:
         ),
     }
 
-    # Exact 2xT4 Runtime & VRAM Comparison (grounded in d4 audit + measured Forward-v6b & local-move timings)
-    legacy_gpu_400q = 1.8 + 1.1 + 1.1 + 0.2  # GCv4 + IsoRefine + SpecGen + ModularNP = 4.2m
-    legacy_cpu_400q = 0.9 + 0.4 + 0.3 + 4.8  # 6.4m
-    # GC v5 retires IsoRefine (1.1m GPU, 0.4m CPU, 1.5G), SpecGen (1.1m GPU, 0.3m CPU, 3.4G), ModularNP (0.2m GPU, 4.8m CPU, 1.0G)
-    # Adds pure-Numba local moves (~0.25m CPU/400q gated) + Forward-v6b LCE (~0.4m GPU/400q gated, 1.36 GiB VRAM)
+    legacy_gpu_400q = 1.8 + 1.1 + 1.1 + 0.2
+    legacy_cpu_400q = 0.9 + 0.4 + 0.3 + 4.8
     gcv5_gpu_400q = 1.8 + 0.4
     gcv5_cpu_400q = 0.9 + 0.25
     runtime_2xt4 = {

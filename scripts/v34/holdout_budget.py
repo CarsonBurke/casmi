@@ -19,7 +19,6 @@ def _array(values, dtype=None):
 
 
 def _families(values):
-    # Avoid silently stringifying missing values alongside string IDs.
     values = _array(values, dtype=object)
     require(values.ndim == 1 and values.size > 0, "missing family map")
     if all(isinstance(v, (int, np.integer)) and not isinstance(v, bool) for v in values):

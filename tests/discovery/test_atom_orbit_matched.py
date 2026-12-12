@@ -7,8 +7,6 @@ from scripts.discovery import atom_orbit_matched as matched
 
 
 def test_match():
-    # Owners 0..2 share 20 eV. Duplicate 30 eV scans on owner 1 cannot attract
-    # owner 0 away from the larger distinct-owner group. 3 and 4 differ in polarity.
     x = SimpleNamespace(
         owner_offsets=np.array([0, 2, 6, 7, 8, 9]),
         charge=np.array([1] * 8 + [-1]),

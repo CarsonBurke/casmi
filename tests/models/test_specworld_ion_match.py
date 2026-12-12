@@ -94,8 +94,6 @@ def _evaluate(inputs, match=aggregate_ions):
 
 def test_isotope_scan_matching_and_density():
     peak, item, density, grads = _evaluate(_example("cpu"))
-    # The midpoint ion goes to the lower centroid (peak 0) despite both eligible
-    # windows, and duplicate centroids keep stable original index precedence.
     expected_peak = torch.tensor([[[.85, .315, 0, .45, .59, 0, 0, 0]]])
     torch.testing.assert_close(peak, expected_peak)
     torch.testing.assert_close(item.sum((-1, -2, -3)), peak.sum(-1))
@@ -190,8 +188,6 @@ def _native_comparison(device, aggregate=aggregate_ions):
     rows = tensor([80., 120., 0.], torch.float64)
     mz = tensor([80. + PROTON - .0002, 80. + PROTON + .0024, 120. + PROTON + .0008, 150., 0.],
                 torch.float64)
-    # Both matchers see an identical two-ion, unit-charge emission. V4's
-    # remaining item columns have zero intensity, including their isotopes.
     probs = tensor([.4, .6])
     logits = torch.full((3, ITEMS), -torch.inf, device=device)
     logits[:2, 18] = probs.log()
@@ -248,8 +244,6 @@ def _compare_grouped_fragments(device, compile_grouped=False):
 
     inputs = _example(device)
     mass, probability, isotope, *observations = inputs
-    # The representative has a zero probability for one variant while its
-    # duplicate emits there. An unused formula slot is also present.
     duplicate = probability.detach().flip(-1) * .3
     probability = torch.cat((probability.detach(), duplicate, probability.detach()[..., :1, :] * 0), -2)
     probability.requires_grad_()

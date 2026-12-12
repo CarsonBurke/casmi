@@ -213,7 +213,6 @@ def test_dynamic_workers_claim_each_chunk_once():
     jobs = list(range(9))
     cursor = get_context("forkserver").Value("q", 0)
     workers = [assigned_jobs(jobs, cursor, i, 2) for i in range(2)]
-    # The second worker is free to pick up the next job while the first is busy.
     assert next(workers[0]) == 0
     assert list(workers[1]) == jobs[1:]
     assert list(workers[0]) == []

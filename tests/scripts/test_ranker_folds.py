@@ -18,8 +18,7 @@ lab = pytest.importorskip("lab")
 
 def synthetic(seed: int = 0, n: int = 3000):
     rng = np.random.default_rng(seed)
-    fam = rng.zipf(1.6, n) % 900  # heavy-tailed family sizes, as chemistry's series
-    # a minority stratum concentrated in its own families (as e180 is), a few families mixed
+    fam = rng.zipf(1.6, n) % 900
     strata = np.where(fam % 7 == 0, 2, rng.integers(0, 2, n))
     trained = rng.random(n) < 0.8
     return fam, trained, strata
@@ -52,16 +51,16 @@ def test_order_rule():
     ref, a, b, c = "e-inc@600+2q", "A+2q", "B+2q", "C+2q"
     base = {ref: .50, a: .53, b: .52, c: .60}
     units = {u: {"rr": dict(base)} for u in lab.NP_PUB}
-    units["np·non"]["rr"][b] = .495  # B: better elsewhere, within one SD worse here: still not dominated by ref
-    units["pub·non"]["rr"][a] = .48  # A: worse than ref by more than one SD on pub·non: nobody dominates it here
+    units["np·non"]["rr"][b] = .495
+    units["pub·non"]["rr"][a] = .48
     res = {"ref": "e-inc@600", "units": units,
            "guard": {a: {"kind": "gate", "pass": True}, b: {"kind": "gate", "pass": True},
                      c: {"kind": "gate", "pass": False}},
            "mixes": {"boardw": {ref: .5, a: .7, b: .6, c: .9}}}
     sd = {u: .01 for u in lab.NP_PUB}
     got = lab.order(res, sd)
-    assert [r["arm"] for r in got if not r["dominated_by"]] == [a, b]  # C fails the guard; A and B undominated
-    assert {r["arm"]: r["dominated_by"] for r in got}[ref] == [b]  # B beats ref everywhere within SD and clearly
+    assert [r["arm"] for r in got if not r["dominated_by"]] == [a, b]
+    assert {r["arm"]: r["dominated_by"] for r in got}[ref] == [b]
 
 
 def test_constraints_sets():
@@ -98,14 +97,14 @@ def test_constraints_reach_lightgbm():
 
 def test_cuda_twins_and_devices():
     twins = {k for k in lab.ARMS if k.startswith("g-")}
-    assert {"g-inc", "g-m1", "g-fam"} <= twins and not {"g-m1-addprior", "g-m1-addroutes"} & twins  # monotone: CPU only
+    assert {"g-inc", "g-m1", "g-fam"} <= twins and not {"g-m1-addprior", "g-m1-addroutes"} & twins
     for k in twins - {f"g-inc-s{s}" for s in range(3, 8)}:
         assert lab.ARMS[k] == lab.replace(lab.ARMS["e" + k[1:]], device="cuda")
     assert lab.gate_of("g-inc@600") == "cuda" and lab.gate_of("e-inc@600") == "cpu"
     assert lab.gate_of("g-inc&g-inc-s1@600") == "cuda"
     with pytest.raises(ValueError):
         lab.gate_of("e-inc&g-inc@600")
-    assert lab.gate_of("n-m1@40") == "cpu"  # the set ranker is gated by the CPU incumbent, e-inc
+    assert lab.gate_of("n-m1@40") == "cpu"
     with pytest.raises(ValueError):
         lab.gate_of("n-m1&g-inc@40")
     assert lab.predicted_wall(lab.replace(lab.ARMS["g-inc"], rounds=1200)) > lab.predicted_wall(lab.ARMS["g-inc"])

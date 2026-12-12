@@ -113,7 +113,6 @@ def inputs(data: Path):
     public = raw(OFFICIAL)
     visible = summarize(public)
     source = summarize(raw(SOURCE))
-    # Roster indices follow test scan order. Verify this before deduplicating.
     copies = pl.read_parquet(paths[COPIES]).sort("scan")
     owners = pl.read_parquet(paths[TEST_BAGS]).explode("spectra", empty_as_null=True).sort("spectra")
     test = pl.read_parquet(paths[TEST_META], columns=["adduct", "precursor_mz", "n_peaks"])
@@ -134,7 +133,6 @@ def inputs(data: Path):
         clean=clean_peaks,
     )
     changed = int((visible_clean["raw"] != visible_clean["clean"]).sum())
-    # Match the cleaned source representation for the peak sensitivity only.
     counts = visible_clean.group_by("molecule_id").agg(pl.col("clean").median()).sort("molecule_id")
     require(counts["molecule_id"].equals(visible["molecule_id"]), "bad peak alignment")
     visible = visible.with_columns(log_peaks=counts["clean"].log1p())
@@ -155,7 +153,6 @@ def inputs(data: Path):
     source = pl.DataFrame({"molecule_id": ids[keep]}).join(
         source, on="molecule_id", validate="1:1", maintain_order="left"
     )
-    # Resolve both family maps before selecting the 845 or dropping relatives.
     q = pl.read_parquet(paths[domains.Q], columns=["mol_id", "spectra"]).with_row_index("qid")
     frame = pl.read_parquet(paths[domains.FRAME], columns=["qid", "family"]).sort("qid")
     require(frame["qid"].equals(q["qid"]) and q["mol_id"].n_unique() == 2750, "changed W1 map")
@@ -173,7 +170,6 @@ def inputs(data: Path):
     rows = pl.read_parquet(paths[domains.S], columns=["mol_id", "lib", "domain", "mode", "precursor_mz"])
     ordered = q[exact].drop("qid").with_row_index("qid")
     axes = domains.acquisition_axes(ordered, rows)
-    # The archived domain grouping calls mixed-instrument bags "other".
     instrument = source["instrument"].replace_strict(
         {k: k for k in ("timstof", "qtof", "orbitrap")}, default="other"
     )
@@ -392,8 +388,6 @@ def estimate(source, visible, family, library, drop):
     for k, src in library_masks.items():
         ratio("visible_from_" + k, src & ~drop, visible, visible_owners)
 
-    # Keep enough grouping information for conditional sensitivity only. No
-    # score, truth or library fields are needed to apply these frozen vectors.
     weights = source.select("molecule_id", *CELL).with_columns(
         family=pl.Series(family),
         **{k: pl.Series(w) for k, w in scores.items()},

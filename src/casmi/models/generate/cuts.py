@@ -19,7 +19,7 @@ from rdkit import Chem
 
 from casmi.chem import _TAUTOMER, hill, parse_formula
 
-HYDROGEN = "[H]*"  # the substituent of a cut at a hydrogen
+HYDROGEN = "[H]*"
 
 
 def standardise(smiles: str) -> tuple[str, str] | None:
@@ -52,8 +52,8 @@ class Cut:
     with `*` on the attachment; formulas count the atoms without the marks."""
 
     core: str
-    subs: tuple[str, ...]  # in the order of the marks in `core`; marks a symmetry exchanges are in either order
-    n_core: int  # heavy atoms
+    subs: tuple[str, ...]
+    n_core: int
     n_subs: tuple[int, ...]
     core_formula: str
     sub_formulas: tuple[str, ...]
@@ -100,7 +100,7 @@ def cut_pieces(mol: Chem.Mol, bonds: Sequence[int] = (), hydrogens: Sequence[int
     """`cut`'s cuts, each with the atoms of `mol` its core holds."""
     parts, number = _marked(mol, bonds, hydrogens)
     frags = Chem.GetMolFrags(parts)
-    pieces = []  # (SMILES, heavy atoms, formula, the cuts of its marks in SMILES order)
+    pieces = []
     for atoms in frags:
         smiles = Chem.MolFragmentToSmiles(parts, atomsToUse=list(atoms))
         marks = [number[i] for i in parts.GetPropsAsDict(True, True)["_smilesAtomOutputOrder"] if i in number]
@@ -149,7 +149,7 @@ def couple(core: str, subs: Sequence[str]) -> str | None:
     try:
         out = Chem.RemoveHs(Chem.molzip(mol))
         Chem.SanitizeMol(out)
-    except Exception:  # RDKit raises several types for a product it cannot sanitise
+    except Exception:
         return None
     return Chem.MolToSmiles(out)
 
@@ -161,7 +161,7 @@ def single_cuts(mol: Chem.Mol) -> list[Cut]:
     return list(dict.fromkeys(cuts))
 
 
-@lru_cache(maxsize=1 << 16)  # bounded: a table builder asks for millions of pairs
+@lru_cache(maxsize=1 << 16)
 def complement(formula: str, part: str) -> str | None:
     """The formula left of `formula` once `part` is taken out, or None if `part` does not fit in it."""
     left = Counter(parse_formula(formula))

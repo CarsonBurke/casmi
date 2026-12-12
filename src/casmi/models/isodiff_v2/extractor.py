@@ -115,7 +115,7 @@ def _seg_softmax(logits: torch.Tensor, seg: torch.Tensor, n_seg: int, valid: tor
 @torch.no_grad()
 def compute_bag_pairwise_wl(
     stores: list[PackedStore],
-    mol_refs: list[tuple[int, int]],  # (store_idx, mol_row) for k = 0..K-1
+    mol_refs: list[tuple[int, int]],
     device: torch.device,
     *,
     atom_cap: int = 96,
@@ -175,7 +175,7 @@ def compute_bag_pairwise_wl(
         torch.ones(len(b_t), dtype=torch.bool, device=device),
         astart_t,
         bm_t,
-    )  # (a_off, 4)
+    )
 
     A_use = min(max(max(n_atoms_list), 1), atom_cap)
     bag_h = torch.zeros((1, K, A_use, WL_RADII), dtype=torch.int64, device=device)
@@ -186,10 +186,9 @@ def compute_bag_pairwise_wl(
         bag_av[0, k, :use] = True
     pair_diff = compute_pairwise_wl_diff(
         bag_h, bag_av, torch.ones((1, K), dtype=torch.bool, device=device)
-    )[0]  # (K, K, A_use, 4)
-    tot_diff = pair_diff.sum(dim=2)  # (K, K, 4)
+    )[0]
+    tot_diff = pair_diff.sum(dim=2)
 
-    # Project pair_diff[k] onto candidate k's fragments -> average per formula row.
     per_cand_form_wl: list[torch.Tensor] = []
     for k, (si, mr) in enumerate(mol_refs):
         st = stores[si]
@@ -218,9 +217,9 @@ def compute_bag_pairwise_wl(
             torch.from_numpy(cv).to(device),
             torch.from_numpy(cok).to(device),
             A_use,
-        )  # (F_k, A_use)
-        pd_k = pair_diff[k]  # (K, A_use, 4)
-        sum_in = torch.einsum("fa,jar->fjr", m_in, pd_k)  # (F_k, K, 4)
+        )
+        pd_k = pair_diff[k]
+        sum_in = torch.einsum("fa,jar->fjr", m_in, pd_k)
         u_in = sum_in / n_in.clamp_min(1.0)[:, None, None]
         n_out = (float(min(n_atoms_list[k], A_use)) - n_in).clamp_min(0.0)
         u_out = torch.where(
@@ -228,8 +227,8 @@ def compute_bag_pairwise_wl(
             (tot_diff[k][None, :, :] - sum_in).clamp_min(0.0) / n_out.clamp_min(1.0)[:, None, None],
             torch.zeros_like(sum_in),
         )
-        u_cut = torch.einsum("fa,jar->fjr", m_cut, pd_k)  # (F_k, K, 4)
-        frag_wl = torch.cat((u_in, u_out, u_cut), dim=-1)  # (F_k, K, 12)
+        u_cut = torch.einsum("fa,jar->fjr", m_cut, pd_k)
+        frag_wl = torch.cat((u_in, u_out, u_cut), dim=-1)
 
         ff_t = torch.from_numpy(fform).to(device)
         u_sum = torch.zeros((nform, K, N_PAIR_WL_FEATURES), dtype=torch.float32, device=device)
@@ -238,7 +237,6 @@ def compute_bag_pairwise_wl(
         u_cnt.index_add_(0, ff_t, torch.ones(len(flo), dtype=torch.float32, device=device))
         per_cand_form_wl.append(u_sum / u_cnt.clamp_min(1.0)[:, None, None])
 
-    # Pad pair_diff to atom_cap if A_use < atom_cap? No, keep A_use (or pad if needed by caller).
     return pair_diff, per_cand_form_wl, torch.tensor(n_atoms_list, dtype=torch.int64, device=device)
 
 
@@ -246,11 +244,11 @@ def compute_bag_pairwise_wl(
 def compute_batch_pairwise_wl(
     raw: dict[str, torch.Tensor],
     shape,
-    bag_mols: torch.Tensor,    # (B, K) int64 unique-mol idx in batch (-1 invalid)
-    bag_valid: torch.Tensor,   # (B, K) bool
-    inst_owner: torch.Tensor,  # (S,) int64 in [0, B)
-    inst_cand: torch.Tensor,   # (S,) int64 in [0, K)
-    inst_valid: torch.Tensor,  # (S,) bool
+    bag_mols: torch.Tensor,
+    bag_valid: torch.Tensor,
+    inst_owner: torch.Tensor,
+    inst_cand: torch.Tensor,
+    inst_valid: torch.Tensor,
     *,
     atom_cap: int = 96,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -275,21 +273,19 @@ def compute_batch_pairwise_wl(
         bv,
         astart,
         bm,
-    )  # (shape.atoms, 4)
+    )
 
     safe_m = bag_mols.clamp(min=0, max=M - 1)
-    slot_na = torch.where(bag_valid, na[safe_m], torch.zeros_like(safe_m))  # (B_o, K)
+    slot_na = torch.where(bag_valid, na[safe_m], torch.zeros_like(safe_m))
     A_use = min(max(int(slot_na.max().item()), 1), atom_cap)
     a_ar = torch.arange(A_use, device=dev)[None, None, :]
     slot_a_valid = bag_valid[:, :, None] & (a_ar < slot_na[:, :, None])
     slot_a_idx = (astart[safe_m][:, :, None] + a_ar).clamp(max=shape.atoms - 1)
-    slot_hashes = atom_hashes[slot_a_idx]  # (B_o, K, A_use, 4)
+    slot_hashes = atom_hashes[slot_a_idx]
 
-    pair_diff = compute_pairwise_wl_diff(slot_hashes, slot_a_valid, bag_valid)  # (B_o, K, K, A_use, 4)
-    tot_diff = pair_diff.sum(dim=3)  # (B_o, K, K, 4)
+    pair_diff = compute_pairwise_wl_diff(slot_hashes, slot_a_valid, bag_valid)
+    tot_diff = pair_diff.sum(dim=3)
 
-    # Project onto every unique molecule's fragments for each (owner, cand) slot that uses it.
-    # For each slot s_id = b * K + k, gather its molecule's fragments and project pair_diff[b, k].
     nf = raw["m_frags"].long()
     nu = raw["m_formulas"].long()
     f_start = torch.cumsum(nf, dim=0) - nf
@@ -300,8 +296,8 @@ def compute_batch_pairwise_wl(
     raw_fform = raw["frag_formula"].long()
     raw_bonds = raw["bonds"].long()
 
-    slot_m = safe_m.reshape(-1)  # (N_slots,)
-    slot_v = bag_valid.reshape(-1)  # (N_slots,)
+    slot_m = safe_m.reshape(-1)
+    slot_v = bag_valid.reshape(-1)
     slot_nf = torch.where(slot_v, nf[slot_m], torch.zeros_like(slot_m))
     slot_nu = torch.where(slot_v, nu[slot_m], torch.zeros_like(slot_m))
     slot_u_off = torch.cumsum(slot_nu, dim=0) - slot_nu
@@ -334,7 +330,6 @@ def compute_batch_pairwise_wl(
     td_flat = tot_diff.view(N_slots, K, WL_RADII)
     na_flat = slot_na.reshape(N_slots).clamp(max=A_use).to(torch.float32)
 
-    # Chunk projection over fragments so temporary (chunk, A_use) stays < 32 MB.
     chunk = 16384
     u_sum = torch.zeros((tot_u, K, N_PAIR_WL_FEATURES), dtype=torch.float32, device=dev)
     u_cnt = torch.zeros((tot_u,), dtype=torch.float32, device=dev)
@@ -346,8 +341,8 @@ def compute_batch_pairwise_wl(
         m_in, n_in, m_cut = build_fragment_atom_masks(
             flo[f0:f1], fhi[f0:f1], cu[f0:f1], cv[f0:f1], cok[f0:f1], A_use
         )
-        pd_c = pd_flat[sl]  # (fc, K, A_use, 4)
-        sum_in = torch.einsum("fa,fjar->fjr", m_in, pd_c)  # (fc, K, 4)
+        pd_c = pd_flat[sl]
+        sum_in = torch.einsum("fa,fjar->fjr", m_in, pd_c)
         u_in = sum_in / n_in.clamp_min(1.0)[:, None, None]
         n_out = (na_flat[sl] - n_in).clamp_min(0.0)
         u_out = torch.where(
@@ -355,15 +350,14 @@ def compute_batch_pairwise_wl(
             (td_flat[sl] - sum_in).clamp_min(0.0) / n_out.clamp_min(1.0)[:, None, None],
             torch.zeros_like(sum_in),
         )
-        u_cut = torch.einsum("fa,fjar->fjr", m_cut, pd_c)  # (fc, K, 4)
-        fwl = torch.cat((u_in, u_out, u_cut), dim=-1)  # (fc, K, 12)
+        u_cut = torch.einsum("fa,fjar->fjr", m_cut, pd_c)
+        fwl = torch.cat((u_in, u_out, u_cut), dim=-1)
         gf = g_form[f0:f1]
         u_sum.index_add_(0, gf, fwl)
         u_cnt.index_add_(0, gf, torch.ones(f1 - f0, dtype=torch.float32, device=dev))
 
-    form_wl = u_sum / u_cnt.clamp_min(1.0)[:, None, None]  # (tot_u, K, 12)
+    form_wl = u_sum / u_cnt.clamp_min(1.0)[:, None, None]
 
-    # Map each instance's formula rows to its (owner, cand) slot's formula table.
     inst_mol = (raw["i_mol"] if "i_mol" in raw else raw["inst_mol"]).long()
     inst_u_cnt = torch.where(inst_valid, nu[inst_mol.clamp(max=M - 1)], torch.zeros_like(inst_mol))
     inst_r_start = torch.cumsum(inst_u_cnt, dim=0) - inst_u_cnt
@@ -464,7 +458,6 @@ class ForwardV5EvidenceExtractor(nn.Module):
                     presorted=True,
                 )
 
-            # Single MoleculeEncoder pass via fragment_states; capture atom_h_tok via hook when requested.
             captured: list[torch.Tensor] = []
             hook = None
             if capture_atoms:
@@ -607,7 +600,7 @@ class ForwardV5EvidenceExtractor(nn.Module):
         raw: dict[str, torch.Tensor],
         shape,
         hits: int,
-        row_pair_wl: torch.Tensor | None = None,  # (R, K, 12) or None
+        row_pair_wl: torch.Tensor | None = None,
         *,
         with_embeddings: bool = True,
     ) -> dict[str, torch.Tensor]:
@@ -630,8 +623,6 @@ class ForwardV5EvidenceExtractor(nn.Module):
         U = shape.formulas
         dev = indexed["row_spec"].device
 
-        # Pool trainable fragment embeddings per unique (mol, formula) once (real slots only -> U),
-        # NEVER materializing padded (R, d_frag_emb) tensors!
         row_formula = physical["row_formula"]
         if with_embeddings:
             slot_form = physical["slot_formula"]
@@ -639,14 +630,13 @@ class ForwardV5EvidenceExtractor(nn.Module):
             real_sl = torch.nonzero(slot_real, as_tuple=False).squeeze(-1)
             form_cnt = _seg_sum(slot_real.float(), slot_form.clamp(max=U - 1), U).clamp_min(1.0)
             if real_sl.numel() > 0:
-                frag_emb_real = self.frag_proj(projected[real_sl])  # (SL_real, d_frag_emb)
+                frag_emb_real = self.frag_proj(projected[real_sl])
                 form_emb = _seg_sum(frag_emb_real, slot_form[real_sl], U) / form_cnt[:, None].to(frag_emb_real.dtype)
             else:
                 form_emb = torch.zeros((U, self.d_frag_emb), dtype=projected.dtype, device=dev)
         else:
             form_emb = torch.zeros((U, 1), dtype=torch.float32, device=dev)
 
-        # Observed peak differential signals (strictly masked by SpecDenoise peak_keep & spec_valid!).
         peak_spec = indexed["peak_spec"]
         peak_u = physical["peak_u"]
         peak_mz = physical["peak_mz"].float()
@@ -658,7 +648,6 @@ class ForwardV5EvidenceExtractor(nn.Module):
         gain = torch.where(supported, F.softplus(log_ratio - noise), torch.zeros_like(signal))
         resp = torch.where(supported, torch.sigmoid(log_ratio - noise), torch.zeros_like(signal))
 
-        # Slice to ONLY real match edges [:E_eff] (eliminates ~95% padded edge work & VRAM with 0.0 math diff!)
         n_edges_i = int(measured["edges"].item())
         e_peak_full = measured["e_peak"].long()
         e_item_full = measured["e_item"].long()
@@ -705,7 +694,6 @@ class ForwardV5EvidenceExtractor(nn.Module):
             )
             dmz_ppm = torch.zeros((Q,), dtype=torch.float32, device=dev)
 
-        # Top-T predicted-but-ABSENT ions per instance using exact normalized log_p_det!
         row_spec = indexed["row_spec"]
         item_ok = item_valid & (spec_valid[row_spec] & (row_spec < S - 1))[:, None]
         item_obs = torch.zeros(R * ITEMS, dtype=torch.bool, device=dev)
@@ -740,7 +728,7 @@ class ForwardV5EvidenceExtractor(nn.Module):
         t_ar = torch.arange(T_ion, device=dev)[None, :]
         in_seg = (t_ar < row_counts[:, None]) & spec_valid[:, None]
         pos = (row_starts[:, None] + t_ar).clamp(max=R - 1)
-        top_row = order[pos]  # (S, T_ion)
+        top_row = order[pos]
         top_valid = in_seg & row_has_abs[top_row]
         top_logp = torch.where(top_valid, best_abs_logp[top_row], torch.full((S, T_ion), -31.0, device=dev))
         top_p = torch.where(top_valid, torch.exp(top_logp.clamp(max=0.0)), torch.zeros_like(top_logp))
@@ -758,7 +746,6 @@ class ForwardV5EvidenceExtractor(nn.Module):
         else:
             top_u_pair = None
 
-        # Scan condition features (polarity, stepped-CE, detection floor, grass concentration; ZERO library/domain!).
         ce = batch["ce"]
         ce_known = ce.isfinite() & (ce > 0.0)
         ce_clean = ce.masked_fill(~ce_known, 0.0).float()
@@ -773,7 +760,7 @@ class ForwardV5EvidenceExtractor(nn.Module):
         scan_min_w = v5["f_obs"].float().clamp(0.0, 1.0)
         pw_sq = torch.where(peak_valid, w_safe.square(), torch.zeros_like(w_safe))
         scan_conc = _seg_sum(pw_sq, peak_spec, S).clamp(0.0, 1.0)
-        spec_charge = physical["spec_charge"].float()  # +1 / -1
+        spec_charge = physical["spec_charge"].float()
 
         scan_feat = torch.cat(
             (
@@ -791,7 +778,6 @@ class ForwardV5EvidenceExtractor(nn.Module):
             dim=-1,
         )
 
-        # Compact per-atom MoleculeEncoder embeddings indexed by (mol, local_atom) -> project on demand
         atom_h_proj = self.atom_proj(v5["atom_h_tok"]) if with_embeddings else None
 
         return {

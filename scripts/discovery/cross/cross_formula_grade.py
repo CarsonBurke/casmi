@@ -197,8 +197,6 @@ def decomposition(p, history, tape, ref):
         b.sha256 == ref["physical"]["bridge"] and np.array_equal(b.index != 0, valid),
         "changed historical inventory",
     )
-    # Complete element-count vectors on the original drawing, including
-    # attached H. No adduct inference or assumed charge neutralization.
     atoms = np.ascontiguousarray(b.whole[:, 8:24]).view("V16").ravel()
     _, codes = np.unique(atoms, return_inverse=True)
     physical = codes[b.index]

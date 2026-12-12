@@ -144,7 +144,6 @@ def extract_frozen_specuni_features(
     p_max_eff = int(model.cfg.p_max if p_max is None else p_max)
     s_max_eff = int(meta["bag_s_valid"].shape[1] if s_max is None else s_max)
 
-    # 1. Expand packed batch & compute peak features
     batch, physical = expand(raw, shape)
     if "peak_feat" not in batch:
         s_peaks = raw["s_peaks"].long()
@@ -167,7 +166,6 @@ def extract_frozen_specuni_features(
     inst_valid = meta["inst_valid"].bool()
     B_tot, C = cand_mol.shape
 
-    # 2. Build graph aux + dense spectrum bag + grid_peak_idx (exact parity with SpecUni data.py)
     mol_bond_adj, mol_is_hetero, _ = build_gpu_mol_graph_aux(raw, shape, a_max=a_max)
     if "sb_mz" in meta and "peak_scan_local" in meta:
         spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
@@ -177,7 +175,6 @@ def extract_frozen_specuni_features(
             raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=p_max_eff, s_max=s_max_eff
         )
 
-    # Compute exact grid_peak_idx (B_tot, C, P) into Head-1 flat peak array (Q,)
     Q = int(shape.peaks)
     S = int(shape.spectra)
     G = int(meta["group_bag"].shape[0])
@@ -200,7 +197,7 @@ def extract_frozen_specuni_features(
     b_ar = torch.arange(B_tot, device=dev)[:, None]
     p_gid = torch.where(p_has, bs_to_g[b_ar, p_spos.clamp(0, max(0, s_cap - 1))], -1)
     p_gid_ok = p_gid >= 0
-    p_inst = group_inst[p_gid.clamp(0, max(0, G - 1))]  # (B_tot, P, C)
+    p_inst = group_inst[p_gid.clamp(0, max(0, G - 1))]
     p_flat = (inst_pstart[p_inst] + p_loc[:, :, None].clamp(min=0)).clamp(0, max(0, Q - 1))
     P_cur = int(spec_batch["mz"].shape[1])
     grid_peak_idx = torch.where(
@@ -209,7 +206,6 @@ def extract_frozen_specuni_features(
         torch.full((B_tot, C, P_cur), -1, dtype=torch.long, device=dev),
     )
 
-    # 3. Frozen MoleculeEncoder + FragmentCascade ONCE (`O(N_mol)`)
     mol_out = model.encode_molecules_once(
         batch,
         meta["physchem"],
@@ -217,7 +213,6 @@ def extract_frozen_specuni_features(
         mol_is_hetero=mol_is_hetero,
     )
 
-    # 4. Frozen Head-1 Forward-v5 emission + matching + top-32 absent ions
     _, row_wl_u = compute_wl_for_unified_batch(
         raw, shape, cand_mol, cand_valid, inst_to_bag, inst_to_cand, inst_valid, a_max=a_max
     )
@@ -230,22 +225,19 @@ def extract_frozen_specuni_features(
         row_wl_u=row_wl_u,
     )
 
-    # 5. Frozen MultiScanBagEncoder ONCE (`O(B_tot)`)
     qp, _z_spec, w_spec, pv_spec, _sv, _se = model.encode_spectrum_once(
         spec_batch, bag_ion_feat=meta.get("bag_ion_feat")
     )
 
-    # 6. Multi-scale Per-Atom Fragment-Explanation & Absence Features + Atom-Peak Bias
     form_atoms, frag_size, mol_size = _compute_formula_atom_fractions_and_sizes(raw, physical, a_max=a_max)
     U = int(form_atoms.shape[0])
     row_form = physical["row_formula"].long().clamp(0, U - 1)
     R = int(row_form.shape[0])
-    frag_frac = (frag_size / mol_size).clamp(0.0, 1.0)  # (U,)
-    inv_sqrt_size = torch.rsqrt(frag_size.clamp_min(1.0))  # (U,)
-    is_small_half = (frag_frac < 0.50).float()  # (U,)
-    not_intact_u = (frag_size < (mol_size - 0.5)).float()  # (U,)
+    frag_frac = (frag_size / mol_size).clamp(0.0, 1.0)
+    inv_sqrt_size = torch.rsqrt(frag_size.clamp_min(1.0))
+    is_small_half = (frag_frac < 0.50).float()
+    not_intact_u = (frag_size < (mol_size - 0.5)).float()
 
-    # 6a. Observed-peak matched edges -> per-instance (S, a_max) & per-peak atom match (Q, a_max)
     e_peak = fwd_ev["e_peak"].long()
     e_row = fwd_ev["e_row"].long().clamp(0, max(0, R - 1))
     ew = fwd_ev["ew"].float()
@@ -292,7 +284,7 @@ def extract_frozen_specuni_features(
         eu_c = e_u[e0:e1]
         es_c = e_spec[e0:e1]
         ep_c = ep_safe[e0:e1]
-        fa_c = form_atoms[eu_c]  # (chunk, a_max)
+        fa_c = form_atoms[eu_c]
         ws_c = w_soft[e0:e1, None]
         wh_c = w_hard[e0:e1, None]
         wc_c = w_cnt[e0:e1, None]
@@ -310,21 +302,18 @@ def extract_frozen_specuni_features(
         inst_supp_lpd.index_add_(0, es_c, (ws_c * e_lpd[e0:e1, None]) * fa_c)
         inst_supp_npk.index_add_(0, es_c, wc_c * fa_c)
 
-        # Max brightest supported peak containing atom a
         inst_supp_max.scatter_reduce_(
             0, es_c[:, None].expand(-1, a_max), ws_c * fa_c, reduce="amax", include_self=True
         )
-        # Physical peak-to-atom match probability (for Atom-Peak Cross-Attention bias!)
         peak_atom_prob.index_add_(0, ep_c, (e_ok[e0:e1] * ew[e0:e1])[:, None] * fa_c)
 
-    # 6b. Predicted-but-ABSENT bright ions -> per-instance (S, a_max)
-    top_p = fwd_ev["top_p"].float()  # (S, T)
-    top_valid = fwd_ev["top_valid"].bool()  # (S, T)
-    top_row = fwd_ev["top_row"].long().clamp(0, max(0, R - 1))  # (S, T)
-    top_u = row_form[top_row]  # (S, T)
-    top_mask = form_atoms[top_u]  # (S, T, a_max)
+    top_p = fwd_ev["top_p"].float()
+    top_valid = fwd_ev["top_valid"].bool()
+    top_row = fwd_ev["top_row"].long().clamp(0, max(0, R - 1))
+    top_u = row_form[top_row]
+    top_mask = form_atoms[top_u]
     top_ni = not_intact_u[top_u] > 0.5
-    w_abs = torch.where(top_valid & top_ni, top_p, torch.zeros_like(top_p))  # (S, T)
+    w_abs = torch.where(top_valid & top_ni, top_p, torch.zeros_like(top_p))
     w_abs_small = w_abs * inv_sqrt_size[top_u]
     w_abs_half = w_abs * is_small_half[top_u]
 
@@ -334,7 +323,6 @@ def extract_frozen_specuni_features(
     inst_abs_max = (w_abs[:, :, None] * top_mask).amax(dim=1)
     inst_abs_comp = (w_abs[:, :, None] * (1.0 - top_mask)).sum(dim=1)
 
-    # 6c. Aggregate per-instance stats across scans for each (bag, cand)
     bc_idx = (inst_to_bag.clamp(0, B_tot - 1) * C + inst_to_cand.clamp(0, C - 1)).long()
     iv_f = inst_valid.float()
     cnt_bc = torch.zeros((B_tot * C,), dtype=torch.float32, device=dev).scatter_add_(0, bc_idx, iv_f).clamp_min(1.0)
@@ -368,12 +356,10 @@ def extract_frozen_specuni_features(
 
     log_ratio_small = torch.log((s_small + 1e-3) / (a_small + 1e-3)).clamp(-6.0, 6.0) / 6.0
 
-    # Global spectrum-fit context (strictly spectrum-dependent!)
     ll_fwd = _agg_scalar(fwd_ev["bilateral_ll"])
     expl_bc = _agg_scalar(fwd_ev["explained"])
     unm_bc = _agg_scalar(fwd_ev["unmatched_mass"])
 
-    # Within-molecule z-normalized contrast of (s_small - a_small) (helps localize sharp peaks)
     na = raw["m_atoms"].long()
     cm_safe = cand_mol.clamp(0, max(0, int(na.shape[0]) - 1))
     a_ar = torch.arange(a_max, device=dev)[None, None, :]
@@ -384,7 +370,6 @@ def extract_frozen_specuni_features(
     diff_mean = (raw_diff * av_f).sum(dim=-1, keepdim=True) / n_va
     diff_centered = (raw_diff - diff_mean) * av_f
 
-    # Stack 20-channel per-atom evidence tensor (all strictly spectrum-dependent!)
     ll_exp = (ll_fwd.clamp(-12.0, 2.0) / 6.0)[:, :, None].expand(B_tot, C, a_max)
     expl_exp = expl_bc.clamp(0.0, 1.0)[:, :, None].expand(B_tot, C, a_max)
     unm_exp = unm_bc.clamp(0.0, 1.0)[:, :, None].expand(B_tot, C, a_max)
@@ -416,25 +401,21 @@ def extract_frozen_specuni_features(
     )
     atom_ev = torch.where(atom_valid[..., None], atom_ev, torch.zeros_like(atom_ev))
 
-    # 6d. Per-peak candidate explanation features (B_tot, C, P, 4) & atom-peak match bias (B_tot, C, A, P)
     gp_ok = (grid_peak_idx >= 0) & cand_valid[:, :, None]
     gp_safe = grid_peak_idx.clamp(0, max(0, Q - 1))
     pk_resp = torch.where(gp_ok, resp[gp_safe], torch.zeros_like(gp_safe, dtype=torch.float32))
     pk_supp = torch.where(gp_ok, supported[gp_safe], torch.zeros_like(gp_safe, dtype=torch.float32))
     pk_gain = torch.where(gp_ok, gain[gp_safe] / 5.0, torch.zeros_like(gp_safe, dtype=torch.float32))
     pk_unexpl_w = torch.where(gp_ok, w_spec[:, None, :] * (1.0 - pk_resp).clamp(0.0, 1.0), torch.zeros_like(pk_resp))
-    peak_cand_feat = torch.stack([pk_resp, pk_supp, pk_gain, pk_unexpl_w], dim=-1)  # (B_tot, C, P, 4)
+    peak_cand_feat = torch.stack([pk_resp, pk_supp, pk_gain, pk_unexpl_w], dim=-1)
 
-    # Physical atom-peak match matrix: (B_tot, C, A_max, P_cur) in [0, 1]
-    gp_atom_prob = peak_atom_prob[gp_safe] * gp_ok[..., None].float()  # (B_tot, C, P, A_max)
-    atom_peak_bias = gp_atom_prob.transpose(-1, -2).contiguous()  # (B_tot, C, A_max, P)
+    gp_atom_prob = peak_atom_prob[gp_safe] * gp_ok[..., None].float()
+    atom_peak_bias = gp_atom_prob.transpose(-1, -2).contiguous()
     atom_peak_bias = torch.where(atom_valid[..., None], atom_peak_bias, torch.zeros_like(atom_peak_bias))
 
-    # Gather per-candidate atom_states & bond_adj
     atom_states_bc = mol_out.atom_states[cm_safe] * atom_valid[..., None].to(mol_out.atom_states.dtype)
-    bond_adj_bc = mol_bond_adj[cm_safe]  # (B_tot, C, A_max, A_max)
+    bond_adj_bc = mol_bond_adj[cm_safe]
 
-    # Also return untrained error-map-v1 channels (e_abs, e_supp) for exact baseline comparison!
     return {
         "atom_states": torch.nan_to_num(atom_states_bc.detach(), nan=0.0, posinf=0.0, neginf=0.0),
         "atom_valid": atom_valid,
@@ -478,33 +459,31 @@ class AtomPeakCrossAttention(nn.Module):
         self.out_proj = nn.Linear(d_head, d_head)
         self.norm_q = nn.LayerNorm(d_head)
         self.norm_kv = nn.LayerNorm(d_head)
-        # Per-head learned bias on physical atom-peak match strength (positive heads attend explained, negative unexplained!)
         self.match_scale = nn.Parameter(torch.linspace(2.0, -1.0, n_heads))
         self.drop = nn.Dropout(dropout)
 
     def forward(
         self,
-        q_in: torch.Tensor,  # (N, A, d)
-        kv_in: torch.Tensor,  # (N, P, d)
-        peak_valid: torch.Tensor,  # (N, P) bool
-        atom_peak_bias: torch.Tensor,  # (N, A, P) float
+        q_in: torch.Tensor,
+        kv_in: torch.Tensor,
+        peak_valid: torch.Tensor,
+        atom_peak_bias: torch.Tensor,
     ) -> torch.Tensor:
         N, A, D = q_in.shape
         P = kv_in.shape[1]
         H, hd = self.n_heads, self.head_dim
 
-        q = self.q_proj(self.norm_q(q_in)).view(N, A, H, hd).transpose(1, 2)  # (N, H, A, hd)
+        q = self.q_proj(self.norm_q(q_in)).view(N, A, H, hd).transpose(1, 2)
         kv_n = self.norm_kv(kv_in)
-        k = self.k_proj(kv_n).view(N, P, H, hd).transpose(1, 2)  # (N, H, P, hd)
-        v = self.v_proj(kv_n).view(N, P, H, hd).transpose(1, 2)  # (N, H, P, hd)
+        k = self.k_proj(kv_n).view(N, P, H, hd).transpose(1, 2)
+        v = self.v_proj(kv_n).view(N, P, H, hd).transpose(1, 2)
 
         scale = 1.0 / math.sqrt(float(hd))
-        attn_logits = torch.matmul(q, k.transpose(-1, -2)) * scale  # (N, H, A, P)
+        attn_logits = torch.matmul(q, k.transpose(-1, -2)) * scale
         attn_logits = attn_logits + self.match_scale.view(1, H, 1, 1) * atom_peak_bias[:, None, :, :].to(attn_logits.dtype)
 
-        # Safe masking when a spectrum has 0 valid peaks
-        has_pk = peak_valid.any(dim=-1)  # (N,)
-        pk_mask = peak_valid[:, None, None, :]  # (N, 1, 1, P)
+        has_pk = peak_valid.any(dim=-1)
+        pk_mask = peak_valid[:, None, None, :]
         attn_logits = attn_logits.masked_fill(~pk_mask, -1e4)
         attn_w = torch.softmax(attn_logits.float(), dim=-1).to(v.dtype)
         attn_w = attn_w * has_pk[:, None, None, None].to(v.dtype)
@@ -539,9 +518,9 @@ class BondContextBlock(nn.Module):
 
     def forward(
         self,
-        x: torch.Tensor,  # (N, A, d)
-        atom_valid: torch.Tensor,  # (N, A) bool
-        dist_cls: torch.Tensor,  # (N, A, A) long in {0,1,2,3}
+        x: torch.Tensor,
+        atom_valid: torch.Tensor,
+        dist_cls: torch.Tensor,
     ) -> torch.Tensor:
         N, A, D = x.shape
         H, hd = self.n_heads, self.head_dim
@@ -551,9 +530,8 @@ class BondContextBlock(nn.Module):
         k = k.view(N, A, H, hd).transpose(1, 2)
         v = v.view(N, A, H, hd).transpose(1, 2)
 
-        bias = self.dist_bias(dist_cls).permute(0, 3, 1, 2)  # (N, H, A, A)
+        bias = self.dist_bias(dist_cls).permute(0, 3, 1, 2)
         logits = torch.matmul(q, k.transpose(-1, -2)) * (1.0 / math.sqrt(float(hd))) + bias.to(q.dtype)
-        # Allow valid keys; prevent NaN on padded query positions via diagonal fallback
         key_ok = atom_valid[:, None, None, :] | torch.eye(A, device=x.device, dtype=torch.bool)[None, None, :, :]
         logits = logits.masked_fill(~key_ok, -1e4)
         w = self.drop(torch.softmax(logits.float(), dim=-1).to(v.dtype))
@@ -593,7 +571,6 @@ class AtomPLDDTHead(nn.Module):
         )
 
         self.cross_attn = AtomPeakCrossAttention(d, self.cfg.n_heads, dropout=self.cfg.dropout)
-        # Spectrum-evidence gate controlling how much atom chemical context enters post-cross-attn fusion
         self.spec_gate = nn.Sequential(
             nn.Linear(2 * d, d),
             nn.Sigmoid(),
@@ -613,14 +590,14 @@ class AtomPLDDTHead(nn.Module):
 
     def forward(
         self,
-        atom_states: torch.Tensor,  # (B, C, A, d_mol)
-        atom_valid: torch.Tensor,  # (B, C, A) bool
-        atom_ev: torch.Tensor,  # (B, C, A, 20)
-        qp: torch.Tensor,  # (B, P, d_spec)
-        peak_valid: torch.Tensor,  # (B, P) bool
-        peak_cand_feat: torch.Tensor,  # (B, C, P, 4)
-        atom_peak_bias: torch.Tensor,  # (B, C, A, P)
-        bond_adj: torch.Tensor,  # (B, C, A, A)
+        atom_states: torch.Tensor,
+        atom_valid: torch.Tensor,
+        atom_ev: torch.Tensor,
+        qp: torch.Tensor,
+        peak_valid: torch.Tensor,
+        peak_cand_feat: torch.Tensor,
+        atom_peak_bias: torch.Tensor,
+        bond_adj: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
         B, C, A, _ = atom_states.shape
         P = qp.shape[1]
@@ -630,21 +607,17 @@ class AtomPLDDTHead(nn.Module):
         a_st = self.atom_ln(atom_states.reshape(N, A, -1).float())
         h_ev = self.ev_proj(self.ev_norm(atom_ev.reshape(N, A, -1).float()))
 
-        # Broadcast qp and peak_valid across C candidates
         qp_exp = self.qp_ln(qp.float())[:, None, :, :].expand(B, C, P, -1).reshape(N, P, -1)
         pv_exp = peak_valid[:, None, :].expand(B, C, P).reshape(N, P)
         kv_in = self.peak_kv_proj(torch.cat([qp_exp, peak_cand_feat.reshape(N, P, -1).float()], dim=-1))
 
-        # Physics-biased Atom-Peak Cross-Attention
         q_in = self.atom_q_proj(a_st) + h_ev
         h_cross = self.cross_attn(q_in, kv_in, pv_exp, atom_peak_bias.reshape(N, A, P).float())
 
-        # Spectrum-gated fusion (zero ungated topology shortcut!)
         g = self.spec_gate(torch.cat([h_ev, h_cross], dim=-1))
         h = self.fuse_ln(h_ev + h_cross + g * self.atom_ctx_proj(a_st))
         h = h * av[..., None].to(h.dtype)
 
-        # Graph-contextual propagation along covalent bonds
         dist_cls = _bond_distance_classes(bond_adj.reshape(N, A, A))
         for blk in self.graph_blocks:
             h = blk(h, av, dist_cls)
@@ -652,7 +625,6 @@ class AtomPLDDTHead(nn.Module):
         atom_logit = self.out_head(h).squeeze(-1).view(B, C, A)
         atom_logit = torch.where(atom_valid, atom_logit, torch.zeros_like(atom_logit))
 
-        # Molecule-level graded confidence readouts (all finite, strictly over valid atoms)
         p_atom = torch.sigmoid(atom_logit)
         log_p = F.logsigmoid(atom_logit)
         av_f = atom_valid.float()
@@ -661,14 +633,11 @@ class AtomPLDDTHead(nn.Module):
         mol_mean_logp = (log_p * av_f).sum(dim=-1) / n_va
         mol_mean_p = (p_atom * av_f).sum(dim=-1) / n_va
 
-        # Soft-min (tau=0.25) over valid atoms' log p_atom to catch localized wrong functional groups smoothly
         tau = 0.25
         neg_lp_masked = torch.where(atom_valid, -log_p / tau, torch.full_like(log_p, -1e4))
         has_any = atom_valid.any(dim=-1)
         softmin_lp = -tau * torch.logsumexp(neg_lp_masked, dim=-1)
-        # Subtract tau * log(n_va) baseline? No: softmin <= min <= mean, and adding tau*log(n_va) cancels size bias!
         mol_softmin_logp = torch.where(has_any, softmin_lp + tau * torch.log(n_va), torch.zeros_like(mol_mean_logp))
-        # Also exact hard min log_p (useful diagnostic for Gate 3)
         hard_min_lp = torch.where(atom_valid, log_p, torch.zeros_like(log_p)).amin(dim=-1)
         mol_min_logp = torch.where(has_any, hard_min_lp, torch.zeros_like(mol_mean_logp))
 

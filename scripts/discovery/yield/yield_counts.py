@@ -72,8 +72,6 @@ def roster(target, valid, same, tape, *, all_slots=False):
 
 @njit(cache=True, inline="always")
 def difference(a, b):
-    # A valid fragment is a subset of its parent in every element. Therefore
-    # packed subtraction cannot borrow across the byte boundaries.
     return (a[0] - b[0], a[1] - b[1])
 
 
@@ -92,8 +90,6 @@ def inventories(draw, parent, start, stop, cuts, mask, begin, end, ring, group, 
         primary.add(difference(parent, a))
         for j in range(start, i):
             b = formula(cuts, j)
-            # The signed K1 masks never contain atom zero. Two such sets
-            # are nested exactly when they intersect.
             overlap = (mask[i, 0] & mask[j, 0]) | (mask[i, 1] & mask[j, 1])
             if overlap:
                 products.add(difference(a, b) if a > b else difference(b, a))
@@ -126,8 +122,6 @@ def _counts(slots, draws, heavy, whole, co, cuts, mask, ho, one, ro, ring, group
     primary = np.zeros(96, np.int64)
     marked = np.zeros(96, np.int64)
     previous = -1
-    # Allocate one set of distinct formulae per drawing, even if reused by
-    # several acquisitions. Physical indices here are in increasing order.
     for pos in range(len(draws)):
         s, d = slots[pos], draws[pos]
         if d <= 0 or d < previous:

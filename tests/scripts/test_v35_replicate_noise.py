@@ -6,7 +6,6 @@ from scripts.v35 import replicate_noise as r
 
 
 def observations():
-    # Three peaks, two scans, one duplicated shape at a different scale.
     a = np.zeros((6, 2, 16), np.float32)
     a[:, :, 0] = 1
     a[:, :, 1] = 0.8
@@ -149,7 +148,6 @@ def test_directional_slope_fit_and_irrelevant_rows():
     from scripts.v35 import replicate_noise_slope as slope
 
     d = np.tile([1.0, 2.0, 0.0], 4)
-    # Symmetric series-level deviations with within-series residual variation.
     signed = np.array([[1.5, 3.2, 0.0], [1.5, 2.8, 0.0], [-0.5, -0.8, 0.0], [-0.5, -1.2, 0.0]]).ravel()
     bounds = np.arange(0, 13, 3)
     result = slope.estimate(d, signed, bounds)
@@ -171,7 +169,6 @@ def test_directional_scale_retained_at_zero_evidence():
     from scripts.v35 import replicate_noise_slope as slope
 
     a, off = observations()
-    # Symmetric log predictions around observed weights.
     a[:, :, 7] = 1
     a[:, :, 5] = np.array([[-1, 1], [0, 0], [1, -1]] * 2)
     a[:, :, 4] = np.exp(a[:, :, 5])

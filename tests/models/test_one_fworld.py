@@ -15,9 +15,9 @@ from casmi.one import fworld
 def _items(n_items=40, seed=0):
     rng = np.random.default_rng(seed)
     mz = np.sort(rng.uniform(60, 400, n_items))
-    mz[5] = mz[4] + 1e-8  # one ion formula reached by two items
+    mz[5] = mz[4] + 1e-8
     logp = np.log(rng.dirichlet(np.ones(n_items)))
-    logp[7] = -np.inf  # an invalid item
+    logp[7] = -np.inf
     return logp, mz
 
 
@@ -25,7 +25,7 @@ def test_expected_spectrum_is_pi_merged_by_m_z():
     logp, mz = _items()
     m, w = fworld.draw(np.random.default_rng(0), logp, mz, 0, 0.2, 500.0, lambda x: 0 * x)
     p = np.exp(logp)
-    assert len(m) == len(mz) - 2  # the invalid item dropped, two items of one m/z merged
+    assert len(m) == len(mz) - 2
     assert math.isclose(w.sum(), 1.0, rel_tol=1e-9) and (np.diff(m) > 0).all()
     at = int(np.argmin(np.abs(m - mz[4])))
     assert math.isclose(w[at], (p[4] + p[5]) / (p.sum() - p[7]), rel_tol=1e-9)
@@ -39,7 +39,7 @@ def test_drawn_spectrum_counts_ions_and_noise():
     counts = w * n
     assert np.allclose(counts, np.round(counts), atol=1e-6) and math.isclose(counts.sum(), n, rel_tol=1e-9)
     near = np.min(np.abs(m[:, None] - mz[None, np.isfinite(logp)]), 1) < 1e-3
-    assert (~near).sum() > 0 and (counts[~near] == 1).all()  # noise ions are single peaks off every item
+    assert (~near).sum() > 0 and (counts[~near] == 1).all()
     assert ((m > 0) & (m < 500)).all()
 
 

@@ -19,9 +19,9 @@ from scripts.discovery import rank_objective_grade as objective
 
 ROOT = Path("data/tmp/discovery_rank_interaction_oracle_20261211")
 OLD = "3f87f92a4f910c348e08416008a3c356849d40b04c5747d4a1fe9e60f6ae84f8"
-JUDGE = "9183a671f677ebf6fa74dbcfc4f62f23e0014610e2c09b7c3c57865054967830"
-MODEL = "3e0e3497e7a97775733434b40e16a23d91ffcb8c9cd193f74c4fce1745c2f64e"
-IONS = "05ca35da8e56dbdb11f1639d92b58d52182d04a9e4c3b4d4bdda529ddb9c896f"
+JUDGE = "dde380bab6b0c3735d06e31e3c3a2eec7a360f51a3057677e2fe084de54470df"
+MODEL = "52072b10071528a2d69ece713cfc1b199716659dfbdf0906fd92fcb0cdbde8aa"
+IONS = "0a674d1a763bd156a84782d935e44c6fcb0fe6f2fae94e78c30f2d9ab62f08ab"
 GROUPS = {
     "A": ("full", "unranked"),
     "B": ("conditional", "full", "without_origin"),
@@ -106,7 +106,6 @@ def privileged(rr, names, views, hit):
     owner = measure(best)
     levels = [p["exact"] for p in (single, binary, four, owner)] + [ceiling]
     require((np.diff(levels) >= -1.0e-12).all(), "invalid oracle nesting")
-    # Only strict winners can cost credit when one policy is removed from the envelope.
     second = np.partition(matrix, -2, axis=1)[:, -2]
     winner = matrix.argmax(axis=1)
     unique = {}

@@ -186,7 +186,6 @@ def transfer(role, table, bank, archive, shape, beta):
     require(
         len(pairs) > 0 and np.array_equal(records[which, 0] + 1, index.ravel()[at]), "wrong dictionary join"
     )
-    # Order-invariant per-drawing chemistry. Use only the all-term fit slopes.
     size = table["data"][table["off"][pairs]]
     counts = archive[-2][pairs]
     rep = np.sort(np.log(counts), axis=1)

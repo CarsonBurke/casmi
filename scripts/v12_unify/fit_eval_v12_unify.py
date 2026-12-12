@@ -76,7 +76,6 @@ from scripts.v11_unify.fit_eval_v11_unify import (  # noqa: E402
 E2E_ENGINES: tuple[str, ...] = ("specuni_eff", "e2e_score", "tc_v3_rag_eff", "fwd_v11_family")
 E2E_WEIGHTS: tuple[float, ...] = (0.25, 0.25, 0.10, 0.40)
 
-# Verified Zero-Shift & Gated Arm2 feature sets
 ARM2_V11_HYB_CF: tuple[str, ...] = (
     "inc_rank_adv",
     "s2_hm_gap",
@@ -150,8 +149,8 @@ ARM2_V12_PURE_POS: tuple[str, ...] = (
 class V12ArmSpec:
     name: str
     desc: str
-    specuni_tag: str  # "5m_v28" or "7m"
-    arm1_mode: str  # "v11_cf", "cf_v12", "blend_wf11_cf12", "blend_wf12_cf12"
+    specuni_tag: str
+    arm1_mode: str
     arm2_feature_names: tuple[str, ...]
     c3_absence_damping: float = 0.85
     cf_blend_base: float = 0.35
@@ -443,7 +442,6 @@ def _evaluate_v12_arm(
     w1_rr, _, key_map = eval_issued_rr(w1_issued, w1_owners, key_map, workers=workers)
     c3_diag = _c3_hyp_diagnostics(w1_slots, oof_scores, w1_owners, oof_pi)
 
-    # Full-W1 Arm2 fit for zero-shot H1, NP500 & production bundle
     m_full, sc_full, hm_full = a1_cache.full_tr_applied
     full_a2 = Arm2CrossChannelInterleave.fit(
         m_full,
@@ -618,13 +616,11 @@ def main() -> None:
             sg_p = sg_perm_base.join(su_cache[tag]["sg_p"], on=["qid", "ik14"], how="left", maintain_order="left")
             sg_res_by_tag[tag] = _eval_swapguard(phys_ref, sg_r, sg_p)
 
-        # Attach 5m_v28 first and measure exact v11-Unify reference (both 5-fold W1 OOF AND exact committed bundle on H1/NP500)
         print("[3/5] Establishing exact v11-Unify incumbent baseline (5-fold W1 OOF + configs/v11_unify_bundle.json)...", flush=True)
         w1_base.slots = _attach_fh_and_specuni(w1_base.slots, args.cache_dir / "fh_w1.parquet", su_cache["5m_v28"]["w1"])
         h1_v11.slots = _attach_fh_and_specuni(h1_v11.slots, args.cache_dir / "fh_h1.parquet", su_cache["5m_v28"]["h1"])
         np_v11.slots = _attach_fh_and_specuni(np_v11.slots, args.cache_dir / "fh_np500.parquet", su_cache["5m_v28"]["np500"])
 
-        # Exact committed v11-Unify bundle parity check on H1 & NP500
         h1_sc_v11_b, _ = score_bundle(h1_v11.slots.drop("e2e_p_absent"), v11_bundle, sf_weights, arm="arm2")
         h1_iss_v11_b, key_map = issue_top25_from_scores(h1_v11.slots, h1_sc_v11_b, key_map, workers=args.workers)
         h1_rr_v11_b, _, key_map = eval_issued_rr(h1_iss_v11_b, h1_v11.owners, key_map, workers=args.workers)
@@ -633,7 +629,6 @@ def main() -> None:
         np_iss_v11_b, key_map = issue_top25_from_scores(np_v11.slots, np_sc_v11_b, key_map, workers=args.workers)
         np_rr_v11_b, _, key_map = eval_issued_rr(np_iss_v11_b, np_v11.owners, key_map, workers=args.workers)
 
-        # Fit v11_ref identically on 5-fold W1 OOF so paired W1 bootstrap vs v11 is exact
         v11_ref_spec = V12ArmSpec(
             name="v11_unify_ref",
             desc="Incumbent v11-Unify (cf_e2ev2_v28_hyb_d90) refit parity reference",
@@ -645,7 +640,6 @@ def main() -> None:
         a1_v11_cache = _build_arm1_cache(
             "v11_cf", w1_base, w1_truth, w1_folds, h1_v11, np_v11, sf_weights, cf_blend_base=0.0, cf_blend_ood=0.0
         )
-        # Temporary placeholder for v11 in baselines while computing v11_ref itself
         baselines: dict[str, dict[str, np.ndarray]] = {
             "w1": {"v7": w1_rr_v7, "v8": w1_rr_v8, "v11": w1_rr_v8},
             "h1": {"v7": h1_rr_v7, "v8": h1_rr_v8, "v11": h1_rr_v11_b},
@@ -681,7 +675,6 @@ def main() -> None:
         gc.collect()
 
         arms: list[V12ArmSpec] = [
-            # --- GROUP A: OOD-Adaptive WF+CF Blend (wf_v11 + cf_v12; 0.35+0.50*(1-g)) + Clean 1-Copy Arm2 ---
             V12ArmSpec(
                 name="v12_blend_incg1c_d90",
                 desc="v12 OOD Blend(wf_v11, cf_v12; 0.35/0.50) + Gated-Inc 1c Arm2, d=0.90",
@@ -746,7 +739,6 @@ def main() -> None:
                 arm2_feature_names=ARM2_V12_PURE_1C,
                 c3_absence_damping=0.80,
             ),
-            # --- GROUP B: Higher-CF OOD Blends (wf_v11 + cf_v12; 0.50/0.45, 0.65/0.35, 0.75/0.25) ---
             V12ArmSpec(
                 name="v12_blend50_incg1c_d90",
                 desc="v12 OOD Blend(wf_v11, cf_v12; 0.50/0.45) + Gated-Inc 1c Arm2, d=0.90",
@@ -807,7 +799,6 @@ def main() -> None:
                 cf_blend_base=0.75,
                 cf_blend_ood=0.25,
             ),
-            # --- GROUP C: Standalone cf_v12 (Max W1/C2/H1 Pareto Anchors) ---
             V12ArmSpec(
                 name="v12_cf_incg1c_d85",
                 desc="v12 Standalone cf_v12 + Gated-Inc 1c Arm2, d=0.85",

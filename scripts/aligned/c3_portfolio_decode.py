@@ -149,7 +149,6 @@ def _ik14_graph_rows(iks: list[str]) -> np.ndarray:
     return np.where(db_row.is_null().to_numpy(), -1, to_row[db_row.fill_null(0).to_numpy().astype(np.int64)]).astype(np.int64)
 
 
-
 def seed_inputs(keys: list[str], by_key: dict[str, np.ndarray], store: Candidates) -> tuple:
     rows = store.rows(pl.Series("ik14", keys, dtype=pl.String))
     formula = (store.formula[rows] if store.formula is not None
@@ -181,7 +180,6 @@ def _simulate_db_seed_bank(
     ce_stepped = np.full((1, MAX_CE_VALUES), np.nan, dtype=np.float32)
     ce_stepped[0, :3] = (20.0, 40.0, 60.0)
 
-    # Simulate 2 conditions ([M+H]+, [M-H]-) per ok seed molecule
     m_ok = len(ok_idx)
     mz_out = np.zeros((n, 2, top_k), dtype=np.float32)
     w_out = np.zeros((n, 2, top_k), dtype=np.float32)
@@ -219,8 +217,6 @@ def _simulate_db_seed_bank(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    # Pack into flat carrier-class CSR `(cc_off, cc_mz, cc_w)` with N_CARRIERS slots per molecule:
-    # 0=pos_H ([M+H]+ -> ci=0), 3=neg_H ([M-H]- -> ci=1); leave 1=pos_Na and 2=pos_K empty so charge carriers never mix.
     off_list = [0]
     mz_parts, w_parts = [], []
     cur = 0
@@ -296,20 +292,17 @@ def _fill_hybrid_context_chunk(
         db_ids = db_seed_ids_chunk[i]
 
         if slice_kind == "lib":
-            # Pure clean_lib top-4 (slot_kind = 0.0)
             fill_analog_slots(v, i, i, q_mass, lib_m[:K], lib_s[:K], ref_m_sp, ref_sp_off, ref_sp_tok, ref_m_f, an_store)
             continue
 
-        # Hybrid or pure-DB slice: assign which slots get DB seeds vs clean_lib measured analogs
         if slice_kind in ("db1", "db2", "db3", "db4"):
             rank_idx = int(slice_kind[2:]) - 1
             db_slots = [db_ids[rank_idx]] if rank_idx < len(db_ids) else []
             lib_take = K - len(db_slots)
-        else:  # slice_kind == "db_all4": pure DB seeds [DB1..DB4]
+        else:
             db_slots = db_ids[:K]
             lib_take = 0
 
-        # Place clean_lib measured analogs first into trailing slots [len(db_slots) : K] (slot_kind = 0.0)
         if lib_take > 0 and len(lib_m) > 0:
             sel_m = np.full(K, -1, dtype=np.int64)
             sel_s = np.zeros((K, 2), dtype=np.float32)
@@ -319,7 +312,6 @@ def _fill_hybrid_context_chunk(
             fill_analog_slots(v, i, i, q_mass, sel_m, sel_s, ref_m_sp, ref_sp_off, ref_sp_tok, ref_m_f, an_store,
                               preserve_slots=True, slot_kind=0.0)
 
-        # Fill DB seed slots [0 : len(db_slots)] with canonical tokens + v4-mle carrier peak alignment (slot_kind = 1.0)
         if db_slots:
             a_mols = np.full(K, -1, dtype=np.int64)
             a_masses = np.zeros(K, dtype=np.float64)
@@ -363,7 +355,6 @@ def _fill_hybrid_context_chunk(
                         v["p_analog"][i, :, slot_r, :] = tmp_pa[0, :, slot_r, :]
                         fd = float(out_frac[0, slot_r, 0])
                         if is_v2:
-                            # Exact carrier cosine matching Phase 2B `fill_synth_iso_slot` training distribution!
                             sim_cos = float(calc_carrier_cos(
                                 i, q_peaks, v["p_slot"], v["p_mz"], v["p_w"], v["s_adduct"],
                                 an_store.adduct_carrier, sid, db_bank["cc_off"], db_bank["cc_mz"], db_bank["cc_w"],
@@ -441,14 +432,12 @@ def decode_portfolio(
     done_out = np.empty((n, total_draws), dtype=bool)
     slice_ids_arr = np.repeat(np.arange(first, stop, dtype=np.uint8), draws_per_slice)
 
-    # Precompute base query evidence rows once across all 8 slices
     t0 = time.monotonic()
     base_chunks = []
     for a in range(0, n, ENCODE):
         z = min(a + ENCODE, n)
         base_chunks.append((a, z, hypothesis_rows(source_pack, model.config, spectra[a:z], formula[a:z])))
 
-    # Group slices by temperature so we capture at most 1-2 CUDA graphs total!
     temp_groups: dict[float, list[int]] = {}
     for sid in range(first, stop):
         temp_groups.setdefault(slice_temps[sid], []).append(sid)
@@ -548,7 +537,6 @@ def decode_portfolio(
         "complete_share": float(done_out.mean()),
         "seconds": time.monotonic() - t0,
     }
-
 
 
 def graph_signature(rows: np.ndarray) -> str:
@@ -684,7 +672,6 @@ def main() -> None:
         ik_to_id = {ik: i for i, ik in enumerate(uniq_iks)}
         ik_to_formula = {ik: formula[qi] for qi, iks in enumerate(per_q_iks) for ik in iks}
         db_seed_ids = [[ik_to_id[ik] for ik in iks] for iks in per_q_iks]
-        # Save exact seed ik14 table so CPU eval can audit verbatim DB-seed re-emission rate!
         seed_df = pl.DataFrame({"qid": qids.tolist(), "seed_ik14": per_q_iks})
         seed_df.write_parquet(args.out / f"{args.panel}_seeds.parquet")
         meta.write_parquet(args.out / f"{args.panel}_meta.parquet")

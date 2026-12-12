@@ -70,8 +70,6 @@ class Inverse(nn.Module):
             x.scatter_(1, indices, weights)
             return x[:, :width] @ self.mass
         if kernel == "bag":
-            # Remap the zero-weight pad to a valid address. It contributes
-            # neither a value nor a gradient to the first mass channel.
             return F.embedding_bag(
                 indices.masked_fill(indices == width, 0),
                 self.mass.to(weights.dtype),

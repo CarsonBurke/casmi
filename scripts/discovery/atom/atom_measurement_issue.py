@@ -62,8 +62,6 @@ def observed(role):
         require(record["binding"]["ids"] == owners, "different v13 roster")
         sources["w1"] = W1
     b = raw.batch
-    # Preserve actual parquet row ordinal, accounting for unsupported carriers
-    # and any interleaved acquisition order. Batch.scan is compact here.
     frame = pl.read_parquet(raw.raw, columns=["molecule_id", "adduct", "precursor_mz"]).with_row_index("scan")
     good = frame.filter(
         pl.col("adduct").is_in(b._vocab) & pl.col("precursor_mz").is_finite() & (pl.col("precursor_mz") > 0)

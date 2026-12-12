@@ -51,7 +51,6 @@ PINNED_H2_EMBARGO_MASK_SHA256: str = (
 )
 INDEX_FORMAT_VERSION: str = "casmi_brics_synthon_index_v1"
 
-# Ordered element tuple for exact, hashable, additive formula arithmetic
 SYNTHON_ELEMENTS: tuple[str, ...] = (
     "C",
     "H",
@@ -69,35 +68,34 @@ SYNTHON_ELEMENTS: tuple[str, ...] = (
 )
 _ELEM_TO_IDX: dict[str, int] = {e: i for i, e in enumerate(SYNTHON_ELEMENTS)}
 _Z_TO_IDX: dict[int, int] = {
-    6: 0,   # C
-    1: 1,   # H
-    7: 2,   # N
-    8: 3,   # O
-    15: 4,  # P
-    16: 5,  # S
-    9: 6,   # F
-    17: 7,  # Cl
-    35: 8,  # Br
-    53: 9,  # I
-    14: 10, # Si
-    5: 11,  # B
-    34: 12, # Se
+    6: 0,
+    1: 1,
+    7: 2,
+    8: 3,
+    15: 4,
+    16: 5,
+    9: 6,
+    17: 7,
+    35: 8,
+    53: 9,
+    14: 10,
+    5: 11,
+    34: 12,
 }
-# Monoisotopic atomic masses aligned with SYNTHON_ELEMENTS
 _ELEM_MASS: tuple[float, ...] = (
-    12.0000000,   # C
-    1.007825032,  # H
-    14.003074005, # N
-    15.994914620, # O
-    30.973761998, # P
-    31.972071174, # S
-    18.998403163, # F
-    34.968852682, # Cl
-    78.9183376,   # Br
-    126.9044719,  # I
-    27.976926535, # Si
-    11.00930536,  # B
-    79.9165218,   # Se
+    12.0000000,
+    1.007825032,
+    14.003074005,
+    15.994914620,
+    30.973761998,
+    31.972071174,
+    18.998403163,
+    34.968852682,
+    78.9183376,
+    126.9044719,
+    27.976926535,
+    11.00930536,
+    79.9165218,
 )
 _N_ELEMS: int = len(SYNTHON_ELEMENTS)
 _FORMULA_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
@@ -277,8 +275,6 @@ def decompose_mol_brics_synthons(
         if n_dum == 1:
             if nh > max_heavy_mono:
                 return
-            # Stereo already stripped via Chem.RemoveStereochemistry(mol);
-            # isomericSmiles=True is required to preserve BRICS [n*] dummy isotopes!
             smi = Chem.MolToSmiles(frag, isomericSmiles=True)
             mono_seen[(ft, d_types[0], smi)] = 1
         elif n_dum == 2:
@@ -301,15 +297,8 @@ def decompose_mol_brics_synthons(
     return mono_seen, linker_seen
 
 
-# ---------------------------------------------------------------------------
-# Compact Formula-Partitioned Synthon Index
-# ---------------------------------------------------------------------------
-
-# Entry tuple: (synthon_smiles, frequency, exact_mass)
 MonoEntry = tuple[str, int, float]
-# Linker entry tuple: (formula_tuple, other_brics_type, linker_smiles, frequency, exact_mass)
 LinkerByTypeEntry = tuple[FormulaTuple, int, str, int, float]
-# Top cap entry tuple: (formula_tuple, cap_smiles, frequency, exact_mass)
 CapByTypeEntry = tuple[FormulaTuple, str, int, float]
 
 
@@ -317,13 +306,8 @@ CapByTypeEntry = tuple[FormulaTuple, str, int, float]
 class BRICSSynthonIndex:
     """Compact formula-partitioned O(1) BRICS synthon index."""
 
-    # (formula_tuple, brics_type) -> sorted list of (smiles, freq, exact_mass)
     mono_by_fb: dict[tuple[FormulaTuple, int], list[MonoEntry]]
-    # t_attach -> top frequent 2-attachment linkers sorted by freq desc:
-    #   (formula_tuple, t_other, smiles, freq, exact_mass)
     linkers_by_type: dict[int, list[LinkerByTypeEntry]]
-    # t_attach -> top frequent 1-attachment NP caps sorted by freq desc:
-    #   (formula_tuple, smiles, freq, exact_mass)
     top_caps_by_type: dict[int, list[CapByTypeEntry]]
     meta: dict[str, Any] = field(default_factory=dict)
 
@@ -420,11 +404,6 @@ class BRICSSynthonIndex:
         )
 
 
-# ---------------------------------------------------------------------------
-# Fast Direct RDKit Synthon Joining (replaces slow BRICSBuild)
-# ---------------------------------------------------------------------------
-
-
 def _attach_pair_mol(
     mol_a: Chem.Mol,
     mol_b: Chem.Mol,
@@ -467,7 +446,6 @@ def _attach_pair_mol(
     combo = Chem.CombineMols(mol_a, mol_b)
     rw = Chem.RWMol(combo)
     rw.AddBond(nbr_a, n_a + nbr_b, bond_type)
-    # Remove higher index first to keep lower index valid
     idx1, idx2 = n_a + dum_b, dum_a
     if idx1 > idx2:
         rw.RemoveAtom(idx1)
@@ -537,11 +515,6 @@ def join_2attach_core_caps(
     return _attach_pair_mol(inter, cap2_mol, core_t2, cap2_type, b2)
 
 
-# ---------------------------------------------------------------------------
-# Spectrum Peak & Neutral-Loss Matcher (O(log N) lookup)
-# ---------------------------------------------------------------------------
-
-
 class SpectrumMassMatcher:
     """Fast O(log N) MS/MS peak and neutral-loss support scorer for synthon masses."""
 
@@ -579,7 +552,6 @@ class SpectrumMassMatcher:
                 self.nl_masses = arr[order, 0].tolist()
                 self.nl_ints = (arr[order, 1] / max_i).tolist()
         elif precursor_mass is not None and precursor_mass > 0.0 and self.peak_mzs:
-            # Derive neutral losses from (precursor_mass + H+ - peak_mz) and (precursor_mass - H- - peak_mz)
             nls: list[tuple[float, float]] = []
             pmz_pos = precursor_mass + PROTON_MASS
             for mz, inten in zip(self.peak_mzs, self.peak_ints):
@@ -607,14 +579,12 @@ class SpectrumMassMatcher:
         if not self.peak_mzs and not self.nl_masses:
             return 0.0
         tol = self.tol_da
-        # 1. Neutral loss matching complement mass (M_comp, M_comp +/- H, M_comp - H2O)
         nl_hit = max(
             self._max_int_near(self.nl_masses, self.nl_ints, comp_mass, tol),
             self._max_int_near(self.nl_masses, self.nl_ints, comp_mass + 1.007825, tol),
             self._max_int_near(self.nl_masses, self.nl_ints, comp_mass - 1.007825, tol),
             0.7 * self._max_int_near(self.nl_masses, self.nl_ints, comp_mass - H2O_MASS, tol),
         )
-        # 2. Diagnostic fragment ion matching core or complement ([M+H]+, [M-H]-, [M]+)
         ion_core = max(
             self._max_int_near(self.peak_mzs, self.peak_ints, core_mass + PROTON_MASS, tol),
             self._max_int_near(self.peak_mzs, self.peak_ints, core_mass - PROTON_MASS, tol),
@@ -625,13 +595,7 @@ class SpectrumMassMatcher:
             self._max_int_near(self.peak_mzs, self.peak_ints, comp_mass - PROTON_MASS, tol),
             self._max_int_near(self.peak_mzs, self.peak_ints, comp_mass + 2.01510, tol),
         )
-        # Concave intensity transform (sqrt) so medium diagnostic peaks matter alongside base peak
         return 1.2 * math.sqrt(nl_hit) + 0.8 * math.sqrt(ion_core) + 0.8 * math.sqrt(ion_comp)
-
-
-# ---------------------------------------------------------------------------
-# Query-Time Core Extraction & Formula-Partitioned Assembly
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -640,7 +604,7 @@ class AnalogSeed:
 
     smiles: str
     weight: float = 1.0
-    source: str = "analog"  # "analog" | "pass1"
+    source: str = "analog"
 
 
 @dataclass(frozen=True)
@@ -651,7 +615,7 @@ class AssembledProposal:
     metric_key: str
     formula: str
     score: float
-    mode: str  # "2syn" | "3syn_chain" | "3syn_2att"
+    mode: str
     core_smiles: str
     comp_smiles: str
     spec_support: float
@@ -763,8 +727,6 @@ def extract_query_cores(
         if rem is None or formula_heavy_count(rem) < (1 if n_dum == 1 else 2):
             return
 
-        # Stereo already stripped via Chem.RemoveStereochemistry(mol);
-        # isomericSmiles=True preserves BRICS [n*] dummy isotopes!
         smi = Chem.MolToSmiles(frag, isomericSmiles=True)
         sig = (smi, d_types)
         if sig in seen_in_seed:
@@ -826,13 +788,11 @@ def extract_query_cores(
             continue
 
         seen_in_seed: set[tuple[str, tuple[int, ...]]] = set()
-        # 1-cuts
         for b in bonds:
             br = BRICS.BreakBRICSBonds(mol, bonds=[b])
             for frag in Chem.GetMolFrags(br, asMols=True, sanitizeFrags=False):
                 _add_frag(frag, seed, seen_in_seed)
 
-        # 2-cuts on top seeds (simultaneous 2-site replacement & deeper sub-cores)
         if enable_2cut and seed_idx < max_2cut_seeds and len(bonds) >= 2:
             n_b = len(bonds)
             pairs: list[tuple[int, int]] = []
@@ -840,7 +800,6 @@ def extract_query_cores(
                 for j in range(i + 1, n_b):
                     pairs.append((i, j))
             if len(pairs) > max_2cut_pairs_per_seed:
-                # Deterministic stride sampling across bond pairs for bounded latency
                 step = len(pairs) / float(max_2cut_pairs_per_seed)
                 pairs = [pairs[int(k * step)] for k in range(max_2cut_pairs_per_seed)]
             for i, j in pairs:
@@ -912,7 +871,6 @@ def assemble_brics_synthons(
     if not mono_cores and not di_cores:
         return []
 
-    # Cache spectrum support by rounded (core_mass, comp_mass) to avoid redundant bisect
     spec_cache: dict[tuple[int, int], float] = {}
 
     def _spec_score(cm: float, rm: float) -> float:
@@ -923,25 +881,18 @@ def assemble_brics_synthons(
             spec_cache[key] = val
         return val
 
-    # Recipes: (score, mode, core_idx, payload)
-    # mode "2syn": payload = (core, comp_smi, comp_type, comp_freq, spec_sup)
-    # mode "3syn_chain": payload = (core, lnk_smi, lnk_t_core, lnk_t_cap, cap_smi, cap_t, min_freq, spec_sup)
-    # mode "3syn_2att": payload = (di_core, cap1_smi, cap1_t, cap2_smi, cap2_t, min_freq, spec_sup)
     recipes: list[tuple[float, str, str, Any]] = []
 
     mono_by_fb = index.mono_by_fb
     linkers_by_type = index.linkers_by_type
     top_caps_by_type = index.top_caps_by_type
 
-    # 0. Seed-to-Seed BRICS Crossover (O(1) hash over extracted seed fragments;
-    #    recovers rare or >40-heavy moieties directly from another analog/Pass-1 seed!)
     seed_frags_by_fb: dict[tuple[FormulaTuple, int], list[_CoreAccum]] = defaultdict(list)
     for core in mono_cores:
         seed_frags_by_fb[(core.formula, core.dummy_types[0])].append(core)
 
     seen_2syn_pairs: set[tuple[str, str]] = set()
 
-    # 1. 2-Synthon Assembly: core + comp (O(1) formula-partitioned lookup across ALL cores!)
     for core_idx, core in enumerate(mono_cores):
         f_rem = formula_sub(f_target, core.formula)
         if f_rem is None:
@@ -963,8 +914,6 @@ def assemble_brics_synthons(
         core_hits: list[tuple[float, str, int, int]] = []
         seen_comp_for_core: set[str] = set()
 
-        # 1a. 705k corpus formula-partitioned O(1) lookup with within-bucket relative frequency
-        #     so real large moieties (freq=5..500, #1 in bucket) aren't crushed by 2-atom -OMe (freq=166k)!
         for t_comp, _btype in compat_types:
             bucket = mono_by_fb.get((f_rem, t_comp))
             if not bucket:
@@ -991,7 +940,6 @@ def assemble_brics_synthons(
                 )
                 core_hits.append((sc, comp_smi, t_comp, comp_freq))
 
-        # 1b. Pure seed-to-seed crossover for complements NOT in 705k corpus (e.g. >40 heavy or rare)
         for t_comp, _btype in compat_types:
             s_peers = seed_frags_by_fb.get((f_rem, t_comp))
             if not s_peers:
@@ -1018,8 +966,6 @@ def assemble_brics_synthons(
 
         if core_hits:
             core_hits.sort(key=lambda x: -x[0])
-            # Within-core rank-decay (-0.85 * r) ensures every matched core's #1 complement
-            # is explored before any single core consumes multiple slots!
             for r_i, (sc, comp_smi, t_comp, comp_freq) in enumerate(
                 core_hits[:max_comp_per_core_2syn]
             ):
@@ -1032,7 +978,6 @@ def assemble_brics_synthons(
                     )
                 )
 
-        # 2. 3-Synthon Chain Assembly: core + linker + cap (bounded to top-24 cores, calibrated penalty)
         if enable_3synthon and core_idx < 24 and formula_heavy_count(f_rem) >= 2:
             rem_c, rem_h, rem_o = f_rem[0], f_rem[1], f_rem[3]
             chain_hits: list[tuple[float, str, int, int, str, int, int, float]] = []
@@ -1077,7 +1022,6 @@ def assemble_brics_synthons(
                 for r_i, item in enumerate(chain_hits[:max_3syn_per_core]):
                     recipes.append((item[0] - 0.85 * r_i, "3syn_chain", core.smiles, (core, *item[1:])))
 
-    # 3. 3-Synthon 2-Attachment Core Assembly: 2-attach-core + cap1 + cap2 (bounded to top-16 di-cores)
     if enable_3synthon and di_cores:
         for dcore in di_cores[:16]:
             f_rem = formula_sub(f_target, dcore.formula)
@@ -1138,10 +1082,8 @@ def assemble_brics_synthons(
     if not recipes:
         return []
 
-    # Sort recipes globally by score descending
     recipes.sort(key=lambda x: -x[0])
 
-    # Assemble in score order with per-core diversity cap & mol parse cache
     mol_cache: dict[str, Chem.Mol | None] = {}
 
     def _get_mol(smi: str) -> Chem.Mol | None:
@@ -1192,7 +1134,7 @@ def assemble_brics_synthons(
             comp_desc = f"{lnk_smi}+{cap_smi}"
             n_cons = core.n_seeds
             core_ret = float(core.n_heavy) / max(1.0, float(target_heavy))
-        else:  # "3syn_2att"
+        else:
             dcore, c1_smi, tc1, c2_smi, tc2, freq, spec_sup = payload
             m1 = _get_mol(c1_smi)
             m2 = _get_mol(c2_smi)
@@ -1207,7 +1149,6 @@ def assemble_brics_synthons(
         if prod is None:
             continue
 
-        # Fail-closed exact target-formula conservation check (no stray dummies, exact atoms+H)
         if any(a.GetAtomicNum() == 0 for a in prod.GetAtoms()):
             continue
         if mol_synthon_formula_tuple(prod) != f_target:

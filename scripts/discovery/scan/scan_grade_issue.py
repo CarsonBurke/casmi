@@ -26,7 +26,7 @@ ROOT = Path("data/tmp/discovery_scan_grade_20261211")
 ISSUE = ROOT / "issue"
 ARMS = ("paired", "diagonal")
 WIDTH = 2048
-PAIR_KERNEL = "2c4ed0042929a91a8d6b5385faef300eb044fe0dc06ae0383720cd3b1788e415"
+PAIR_KERNEL = "845b69b6eb9b1c3db6e75330ca5a5e27b62aea207bd430cdae94ecdc876c4751"
 FIT = "21e57120f2f7f62168377e6868dde86ccb18b5d7c4ae55700fc6c074e8bf423e"
 RECEIVER = "4a049a3116da025c279a278ad14e18997f9010db784140baebe2701b4e327021"
 READER = "8afb7d1cb7077648508cc9e7786aa1153469b91637ecb5eda0439f7556979ca7"
@@ -198,7 +198,6 @@ def queries(models, table, rows, order, counts):
         block = slice(lo, lo + data.BATCH)
         batch = ids[block]
         index, value = table.observations(batch)
-        # Exact per-block sizes avoid an accelerator synchronization for every transfer.
         capacity = int(ordered[block].sum())
         for j, name in enumerate(ARMS):
             aux = rows.batch(batch, capacity, arm=name)

@@ -49,8 +49,6 @@ def update(rr, truth, keys, pos):
     rank = base + len(offers)
     if truth in offers:
         rank = min(rank, pos + offers.index(truth))
-    # Every distinct wrong insertion consumes a slot, even if a prior alias
-    # would mean it was already paid above the previous correct answer.
     return 1 / rank if rank <= 25 else 0.0
 
 

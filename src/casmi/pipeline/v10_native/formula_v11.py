@@ -133,7 +133,6 @@ def _select_balanced_rescue_rows(
     """Interleave rescued DB rows across rescued formulas per query up to per-query budget."""
     if resc_df.is_empty():
         return resc_df
-    # Rank within each (qid, formula) by score DESC, then interleave across fh_rank ASC
     ranked = (
         resc_df.sort(
             ["qid", "fh_rank", "__resc_score", "ik14"],
@@ -268,7 +267,6 @@ def build_rescued_slate_from_fh(
         tel["db_rescue_skipped"] = "db_structures_absent"
         return attach_formula_head_scores(work_slate, fh_df), km, tel
 
-    # Identify (qid, formula) targets absent from Stage-A's existing DB member pool
     if "formula" in slots_df.columns:
         if "member" in slots_df.columns:
             existing_src = slots_df.filter(pl.col("member").fill_null(False))
@@ -300,7 +298,6 @@ def build_rescued_slate_from_fh(
     if resc_qf.is_empty():
         return attach_formula_head_scores(work_slate, fh_df), km, tel
 
-    # Fetch ONLY DB structures matching rescued formulas (strictly ZERO pc_sids!)
     uniq_f = sorted(resc_qf["formula"].unique().to_list())
     db_lf = pl.scan_parquet(check_unsealed(db_structures_path))
     db_names = set(db_lf.collect_schema().names())
@@ -333,7 +330,6 @@ def build_rescued_slate_from_fh(
     if resc_pool.is_empty():
         return attach_formula_head_scores(work_slate, fh_df), km, tel
 
-    # Rank rescued candidates with Stage-A inverse.pt (inv_v3_frag) when available, else deterministic NP/formula fallback
     if (
         inverse_ckpt is not None
         and Path(inverse_ckpt).is_file()
@@ -345,8 +341,6 @@ def build_rescued_slate_from_fh(
 
         t_inv = time.monotonic()
         inv_dev = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        # Filter queries strictly to rescued qids with >= 1 readable known-adduct scan so 0-scan / unreadable
-        # hidden-set queries NEVER explode to null/NaN inside `casmi.inverse.score.joint_inputs`!
         resc_qids_set = {int(q) for q in resc_pool["qid"].unique().to_list()}
         n_store_scans = len(query_store.adduct_id)
         adduct_ok = np.asarray(query_store.adduct_id) >= 0
@@ -404,7 +398,6 @@ def build_rescued_slate_from_fh(
                 precision.amp_dtype = orig_amp
                 precision.inference_autocast_dtype = orig_inf
                 inv_score_mod.amp_dtype = orig_inv_amp
-            # Prefer full fragment cross-attention `joint_max` (emitted by `score_joint`), falling back cleanly
             score_col = next(
                 (c for c in ("joint_max", "inv_joint_max", "joint_mean", "inv_max") if c in inv_df.columns),
                 [c for c in inv_df.columns if c not in ("qid", "ik14")][0],
@@ -433,7 +426,6 @@ def build_rescued_slate_from_fh(
             ).alias("__resc_score")
         )
 
-    # Pre-buffer top per_formula_buffer rows per (qid, formula) before RDKit metric_key resolution
     buf_n = max(int(cfg.per_formula_buffer), int(cfg.max_rescue_per_query) + 8)
     resc_buf = (
         resc_pool.sort(["qid", "formula", "__resc_score", "ik14"], descending=[False, False, True, False], nulls_last=True)
@@ -442,9 +434,6 @@ def build_rescued_slate_from_fh(
     )
     work_slate = _upgrade_colliding_tilde_keys(work_slate, resc_buf, km, qid_dt=qid_dt, workers=workers)
 
-    # Never treat certified-singleton "~" surrogate keys in `km` (from other queries!) as resolved
-    # when resolving `resc_buf` SMILES, otherwise cross-query SMILES S (~) vs tautomer S_taut (14-char)
-    # would fail to deduplicate on the rescued query.
     km_real = {k: v for k, v in km.items() if isinstance(v, str) and not v.startswith("~")}
     resc_uniq_sm = resc_buf["smiles"].unique().to_list()
     km_real = resolve_metric_keys(resc_uniq_sm, km_real, workers=workers)
@@ -487,8 +476,6 @@ def build_rescued_slate_from_fh(
     if resc_chosen.is_empty():
         return attach_formula_head_scores(work_slate, fh_df), km, tel
 
-    # Construct rescued member rows matching work_slate's schema (q/pmi/f0/s2/release/a are NULL ->
-    # allocate_v10_native_slots applies conservative z_q_null=-1.5, f0_gap=0.0, z_s2=0.0, full fh_gap!)
     n_add = resc_chosen.height
     row_dict: dict[str, pl.Series] = {}
     base_schema = work_slate.schema
@@ -632,7 +619,6 @@ def run_v11_formula_head_and_rescue(
             else:
                 cap = PEAKS_LOSSLESS if w_cfg.lossless else PEAKS
                 acquired = Acquired.of(qstore, q_rows, vocab, peaks=cap)
-                # Universal CE sentinel hygiene: CE <= 0.0 means unknown / absent CE -> NaN
                 s_ce_clean = np.where(acquired.s_ce > 0.0, acquired.s_ce, np.nan).astype(np.float32)
                 acquired = replace(acquired, s_ce=s_ce_clean)
                 valid_sp = [own_map[q] for q in valid_qids]

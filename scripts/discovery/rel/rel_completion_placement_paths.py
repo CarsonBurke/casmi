@@ -157,8 +157,6 @@ def overlap(d, address, select, k=None):
     for i in np.flatnonzero(np.diff(ptr) >= 2):
         ix = index[ptr[i] : ptr[i + 1]]
         require((d["answer"][ix] == d["answer"][ix[0]]).all(), "inconsistent product identity")
-        # Some element changes have several valid operators on one parent.
-        # Merge such rosters before computing a distinct-parent incidence.
         sets = {}
         for row in ix:
             start = d["start"][row]

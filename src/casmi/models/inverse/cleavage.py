@@ -73,8 +73,6 @@ class Reader(nn.Module):
     ) -> Tensor:
         """Return one integrated conditional log-likelihood increment per drawing."""
         positions = len(exposure) * width
-        # Learn a directed event rate for every physical cut, even when
-        # neither endpoint explains any measured peak.
         left, right = self.root(sides).chunk(2, dim=-1)
         state = F.silu(left + right.flip(1)).flatten(0, 1)
         log_rate = self.rate(state).squeeze(1).float()
@@ -97,8 +95,6 @@ class Reader(nn.Module):
         count = positions * peaks
         total = pool(peak, mass, count)
         if self.paired:
-            # The extra unit is the background intensity. A highly
-            # degenerate peak therefore sends less evidence to each bond.
             belief = mass / (1.0 + total[peak])
             message = self.send(hidden).float() * belief[:, None]
             same, opposite = neighbours(side, message, len(rate))
@@ -106,8 +102,6 @@ class Reader(nn.Module):
             mass = strength(F.silu(path + torch.tanh(feedback)))
             total = pool(peak, mass, count)
 
-        # Intensity ratio against the common background. Repeated scans
-        # are correlated, so temper their joint score by sqrt(exposure).
         evidence = total.view(-1, width, peaks).log1p().sum(2)
         count = exposure.float().clamp_min(1).view(-1, 1)
         return (evidence - integral * count) * count.rsqrt()

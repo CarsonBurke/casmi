@@ -71,7 +71,6 @@ def _head_values(heads: pl.DataFrame, config: dict) -> pl.DataFrame:
     if config.get("explained") == "constant zero for schema compatibility":
         if heads.filter(pl.col("explained").is_not_null() & (pl.col("explained") != 0)).height:
             raise ValueError("the neighbor verifier declares a constant placeholder head")
-        # An unsupported spectral row cannot be rescued by a schema placeholder.
         return heads.with_columns(explained=pl.when(pl.col("spectral").is_finite()).then(pl.col("explained")))
     return heads
 
@@ -226,7 +225,6 @@ def audit(data: Path, slate: Path, ledger: Path, out: Path, scores: Path | None 
     with usage.Scope() as scope:
         queries, members, arms, w1_binding, files = _stage(data, slate, ledger, scores, first)
         oracle, files["distance"] = _oracle(distance or slate.parent / "read", slate, queries)
-        # Every nomination and score file is sealed before opening evaluation truth keys.
         queries, files["clean_truths"] = _late_truth(data, queries, w1_binding)
         per_query = _rank(queries, members, arms, oracle, scores is not None)
         summary = _summary(per_query, arms, scores is not None)

@@ -34,7 +34,6 @@ def exclusion_sets(folds, outer, inner=None):
 def listwise_loss(scores, truth, valid, weights):
     present = truth.logical_and(valid).any(-1) & (weights > 0)
     scores = scores.float().masked_fill(~valid, -torch.inf)
-    # Mask BEFORE logsumexp: its backward is undefined on an all-infinite row.
     positive = torch.logsumexp(torch.where(present[:, None], scores.masked_fill(~truth, -torch.inf), 0), -1)
     normalizer = torch.logsumexp(torch.where(present[:, None], scores, 0), -1)
     used = torch.where(present, weights.float(), torch.zeros_like(weights.float()))
@@ -50,7 +49,6 @@ class StaticReadout(nn.Module):
         self.a = nn.Parameter(torch.ones(()))
 
     def forward(self, density, descriptors, peak_weight, ll, valid, peak_valid):
-        # Shapes B,C,P and B,P,4. Invalid candidates cannot affect query contrasts.
         supported = torch.isfinite(density) & valid[:, :, None] & peak_valid[:, None, :]
         d = density.float().masked_fill(~supported, -torch.inf)
         best = d.amax(1, keepdim=True)
@@ -76,7 +74,7 @@ class StaticTable(nn.Module):
         self.qids = np.asarray(qids)
         C = max(len(frame) for frame in grouped.values())
         P = max(row['n_peaks'] for row in qmap.values())
-        Q = len(qids) + 1  # final query is padding
+        Q = len(qids) + 1
         off = np.zeros((Q, C), np.int64)
         ll = np.zeros((Q, C), np.float32)
         valid = np.zeros((Q, C), bool)
@@ -84,7 +82,7 @@ class StaticTable(nn.Module):
         qo, npk = np.zeros(Q, np.int64), np.zeros(Q, np.int64)
         for i, q in enumerate(qids):
             if q not in grouped or q not in qmap:
-                continue  # all-query evaluation later retains these absent-list failures
+                continue
             rows = grouped[q]
             n = len(rows)
             off[i, :n] = rows['peak_off'].fill_null(0).to_numpy()
@@ -128,7 +126,6 @@ def fit(args):
     mapping = pl.read_parquet(args.folds).sort('qid')
     qids, fold = mapping['qid'].to_numpy(), mapping['fold'].to_numpy()
     table = StaticTable(args.peaks, scores, qids, 'cuda')
-    # Full queries and all peaks, fixed batch selected from peak-cell memory budget.
     batch_queries = max(1, min(32, 2 ** int(np.floor(np.log2(max(1, 4194304 // (table.C * table.P)))))))
     context = {'folds_sha256': file_hash(args.folds),
                'scores_sha256': file_hash(args.scores),
@@ -141,8 +138,6 @@ def fit(args):
     weight = torch.tensor([weights.get(int(q), 0.) for q in qids] + [0.], device='cuda', dtype=torch.float32)
     eligible = (table.label & table.valid).any(1).cpu().numpy()[:-1] & (weight[:-1].cpu().numpy() > 0)
     args.out.mkdir(parents=True, exist_ok=True)
-    # Stable parameter storage lets every exclusion fit reuse compiled kernels.
-    # Reset tensor values, optimizer and schedule; never carry training across fits.
     torch.manual_seed(0)
     shared_model = StaticReadout().cuda()
     initial = {name: value.detach().clone() for name, value in shared_model.state_dict().items()}
@@ -207,7 +202,7 @@ def fit(args):
                         'rng': rng.bit_generator.state, 'epoch': epoch, 'cursor': cursor, 'order': order,
                         'context': context, 'excluded': excluded}, temporary)
                     temporary.replace(resume)
-                    raise SystemExit(75)  # coordinator queues another exact continuation session
+                    raise SystemExit(75)
             epoch, cursor, order = epoch + 1, 0, None
         temporary = path.with_suffix('.partial')
         torch.save({'model': model.state_dict(), 'excluded': excluded, 'epochs': 20, 'context': context}, temporary)
@@ -215,7 +210,6 @@ def fit(args):
         resume.unlink(missing_ok=True)
     if args.exclude:
         return
-    # Every outer table's train rows exclude its own fold and the recipient's fold.
     for outer in range(5):
         outputs = []
         for recipient in range(5):

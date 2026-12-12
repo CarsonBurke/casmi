@@ -65,7 +65,6 @@ def task(drawings, cuts, observed):
         if data is None:
             continue
         keys, x, z, equal = data
-        # Only the external judge resolves which site was observed.
         target = keys.index(drawings[a])
         digest = hashlib.sha256(cap).digest()[:16]
         result.append((int(i), len(keys), target, digest, equal, x, z))
@@ -82,7 +81,6 @@ def build():
     require(gnps.sum() == 1004, "wrong GNPS projection")
     ids, idx = owner_index(scans)
     require(ids.equals(owners["molecule_id"]) and (np.diff(idx) >= 0).all(), "scan alignment")
-    # Keep the intensity-positive support identical in every view.
     control = release.negative(scans)
     drawings = table["drawing"].to_list()
     offsets = np.r_[0, np.bincount(idx, minlength=len(owners)).cumsum()]
@@ -94,7 +92,6 @@ def build():
         obs = ions.observed(scans[rows], control[rows])
         return task(drawings, cuts[tasks[i] : tasks[i + 1]], obs)
 
-    # Compile kernels on the first real question before concurrent dispatch.
     output = []
     used = 0
     while not output:

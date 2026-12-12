@@ -59,7 +59,6 @@ class Contest:
         freq = np.add.reduceat(answer.astype(int), start)
         require(np.all(freq <= 1), "multiple target slots")
         has = freq == 1
-        # The dummy target on absences is never charged as an observed contest.
         target = start.copy()
         target[has] = np.flatnonzero(answer)
         order = np.lexsort((keys, -score, owner))
@@ -110,8 +109,6 @@ def evidence_state(data, weight):
         and not data["fallback"][~fallback].any(),
         "structurally missing input contributes a term",
     )
-    # Search E is asinh((E - best observed E)/5). Zero is the measured
-    # maximum only on a measured, non-fallback slot with an active weight.
     active = selected & ~fallback & (weight[:, 10] != 0)
     return dict(
         fallback=fallback,
@@ -137,7 +134,6 @@ def check_packets(meta, data, ids):
     origin = data["origin"].copy()
     origin[state["fallback"]] = 0.0
     np.testing.assert_allclose(origin * weight[:, :6], data["terms"][:, :6], atol=1e-13, rtol=0)
-    # Check all raw inverse columns independently of the logged weighted terms.
     with np.load(checked(source.choice_observations.TARGET, prior.OBSERVATIONS), allow_pickle=False) as tape:
         require(tape["slots"].item() == meta["slots"], "wrong inverse support")
         raw = tape["direct"][:, :4].astype(float)
@@ -176,7 +172,6 @@ def upstream(search, parts, data, group):
     bank = split.corners(search, parts)[:, k].copy()
     np.testing.assert_allclose(bank[8], data["direct_clear"], atol=1e-11, rtol=0)
     residual = float(np.abs(bank[-1] - data["direct"]).max())
-    # Addition order can break raw rank ties. Keep actual published full values.
     bank[-1] = data["direct"]
     other = group["intercept"] + group["native_rank"] + group["inverse"] + group["physics"]
     allocated = split_search(bank, other)

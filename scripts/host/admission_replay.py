@@ -59,17 +59,16 @@ DB = Path.home() / ".local/state/mlqueue/mlqueue.db"
 LOG = Path.home() / ".local/state/casmi/gpu.jsonl"
 IDLE_W = 120.0
 GAP_S = 60.0
-# ~/.config/mlqueue/config.toml and mlqd's defaults
 RESERVE = 7 * GIB
 CPU_BUDGET = 22000
 GRANT_CAP = 48000
-VRAM_TOTAL = 31.84 * GIB  # the 5090 as nvidia-smi reports it
+VRAM_TOTAL = 31.84 * GIB
 VRAM_RESERVE = 3 * GIB
-VRAM_FOREIGN_MIN = 0.5 * GIB  # the display's at least
-VRAM_FOREIGN = 2.2 * GIB  # foreign use before the log's first exact reading
+VRAM_FOREIGN_MIN = 0.5 * GIB
+VRAM_FOREIGN = 2.2 * GIB
 MEM_TOTAL = 60.5 * GIB
 RAMP_S = 30.0
-GRACE_S = 35.0  # cancel grace plus slack: mlqd's bounded wall
+GRACE_S = 35.0
 MEASURED_MARGIN = 1.25
 DEFAULT_MEM = 2 * GIB
 TINY_MEM, TINY_CPU = GIB, 1000
@@ -85,26 +84,26 @@ class Job:
     created: float
     ready: float
     seq: int
-    prio: list  # [(t, priority)] ascending
+    prio: list
     held: list = field(default_factory=list)
     parents: list = field(default_factory=list)
-    gone: float | None = None  # left the queue unstarted (cancelled, skipped) at this time
-    replaced: bool = False  # cancelled while queued and resubmitted: the resubmit is the job, this one never runs
-    real_ready: float = 0.0  # when it really became ready (a child: when its parents really finished)
-    tiny_fc: bool | None = None  # mlqd's own verdict (the forecast's `tiny`), where an attempt recorded one
-    late_peak: bool = False  # a run of it grew well past its ramp: mlqd charges it its forecast throughout
-    mem: float = DEFAULT_MEM  # charge while queued and in ramp: the forecast mlqd used
+    gone: float | None = None
+    replaced: bool = False
+    real_ready: float = 0.0
+    tiny_fc: bool | None = None
+    late_peak: bool = False
+    mem: float = DEFAULT_MEM
     vram: float = 0.0
     cpu: float = 4000
     floor: float = 0.0
     decl_vram: float = 0.0
-    wall_fc: float | None = None  # forecast or time-limit-bounded wall, s
+    wall_fc: float | None = None
     bounded: bool = False
-    start: float | None = None  # real
+    start: float | None = None
     end: float | None = None
     dur: float | None = None
-    runs: list = field(default_factory=list)  # real attempts: [(running, finished or None)]
-    durs: list = field(default_factory=list)  # each attempt's run time; the last one censored at --until
+    runs: list = field(default_factory=list)
+    durs: list = field(default_factory=list)
     res_peak: float = 0.0
     ramp_peak: float = 0.0
     anon_peak: float = 0.0
@@ -145,7 +144,7 @@ class Job:
     def vram_charge(self, policy) -> float:
         if policy.measured and self.vram_peak:
             return min(self.vram, self.vram_peak * MEASURED_MARGIN) if self.vram else self.vram_peak * MEASURED_MARGIN
-        return self.vram  # mlqd charges the forecast (a holder above it is charged what it holds, which is rare)
+        return self.vram
 
     def cpu_charge(self, since: float) -> float:
         if since < RAMP_S or not self.cpu_rate:
@@ -156,13 +155,13 @@ class Job:
 @dataclass(frozen=True)
 class Policy:
     name: str = "mlqd"
-    reservation: str = "mlqd"  # mlqd | off | bounded
-    bound_s: float = 0.0  # bounded: a job is protected for at most this long in all
-    gpu_first: bool = False  # CPU-only jobs rank below every GPU job (and so backfill only in what a GPU head leaves)
-    jobs_gate: float = JOBS_GATE  # the jobs-memory-full gate's threshold, %
-    measured: bool = False  # queued jobs charged their measured peak x 1.25 instead of the forecast (declaration)
-    vram_reserve: float = VRAM_RESERVE  # mlqd's vram_reserve (config.toml)
-    unlimited: bool = False  # the ceiling: every job starts when it is ready (no resources, gates or window)
+    reservation: str = "mlqd"
+    bound_s: float = 0.0
+    gpu_first: bool = False
+    jobs_gate: float = JOBS_GATE
+    measured: bool = False
+    vram_reserve: float = VRAM_RESERVE
+    unlimited: bool = False
 
 
 def load(since: float, until: float):
@@ -207,8 +206,6 @@ def load(since: float, until: float):
     for parent, child in pick("select parent_id, child_id from dependencies where child_id in ({})"):
         jobs[child].parents.append(parent)
     for j in jobs.values():
-        # A child's job_ready is when its parents really finished; in the replay its parents' replayed finish is the
-        # gate, so a policy that finishes a parent sooner readies the child sooner. Holds still apply.
         j.real_ready = j.ready
         if j.parents:
             j.ready = j.created
@@ -242,11 +239,9 @@ def load(since: float, until: float):
                     j.cpu_rate = max(j.cpu_rate, u.get("cpuUsageUsec", 0) / u["wallMs"])
         elif j._finished:
             j.gone = j._finished
-        if j.dur is None:  # never started in the record: its bounded wall, else a typical half hour
+        if j.dur is None:
             j.dur = min(j.wall_fc or 1800, 1800)
             j.durs = [j.dur]
-    # A job cancelled while queued and then resubmitted (a later job of the same name created before the cancel
-    # or within RESUBMIT_S of it) never runs: the resubmit stands for it, and running both is phantom load.
     by_name = defaultdict(list)
     for j in jobs.values():
         by_name[j.name].append(j)
@@ -305,10 +300,8 @@ def gate_closed(gate: str | None, policy: Policy) -> bool:
 class Sim:
     def __init__(self, jobs, rows, policy: Policy, t0: float, busy):
         self.jobs, self.rows, self.p, self.busy = jobs, rows, policy, busy
-        # Per job: its current (or last) attempt's start and end, attempts begun, when it is eligible again after
-        # one ended, and when its last attempt ends (its dependents' readiness).
         self.start, self.end, self.k, self.again, self.final, self.first = {}, {}, defaultdict(int), {}, {}, {}
-        for j in jobs.values():  # what began before the window stays as it was
+        for j in jobs.values():
             for r, f in j.runs:
                 if r >= t0:
                     break
@@ -320,8 +313,8 @@ class Sim:
                     self.final[j.id] = self.end[j.id]
                 else:
                     self.again[j.id] = self.end[j.id]
-        self.ready_at = {}  # when each job was first eligible
-        self.res = None  # {job, cutoff, consumed, blockers, since}
+        self.ready_at = {}
+        self.res = None
         self.protected_for = defaultdict(float)
         self.window, self.episode, self.calm, self.ramp_hit = MAX_WINDOW, False, None, {}
 
@@ -332,7 +325,7 @@ class Sim:
         n = self.k[j.id]
         self.first.setdefault(j.id, t)
         end = t + j.durs[min(n, len(j.durs) - 1)]
-        if j.start is None and j.gone is not None:  # never started in the record: its cancel ends it
+        if j.start is None and j.gone is not None:
             end = min(end, max(j.gone, t))
         self.start[j.id], self.end[j.id] = t, end
         self.k[j.id] = n + 1
@@ -355,7 +348,7 @@ class Sim:
             if any(p in self.jobs and (p not in self.final or self.final[p] > t) for p in j.parents):
                 continue
             if j.parents and j.start is None and j.gone is not None:
-                continue  # skipped in the record: a parent failed
+                continue
             out.append(j)
             self.ready_at.setdefault(j.id, t)
         key = lambda j: (-(j.priority(t) + (0.5 if self.p.gpu_first and j.gpu else 0)), j.seq)
@@ -423,7 +416,7 @@ class Sim:
                 res = self.res = None
         if res and not any(c.id == res["job"] for c in elig):
             res = self.res = None
-        if res:  # the window freezes once its initial blockers stop
+        if res:
             if res["cutoff"] is None and not any(b in run for b in res["blockers"]):
                 res["cutoff"] = max(j.seq for j in self.jobs.values() if j.ready <= t)
             prot = next(c for c in elig if c.id == res["job"])
@@ -577,7 +570,7 @@ def base_memory(jobs, r, policy0, foreign):
         return None
     mem = r["headroom_gib"] * GIB
     for i in r["running"]:
-        if str(i) in r.get("charges", {}):  # what mlqd charged it (gpulog since 2026-11-23 18:40), not the model's
+        if str(i) in r.get("charges", {}):
             mem += r["charges"][str(i)][0] * GIB
         elif i in jobs and jobs[i].start is not None:
             mem += jobs[i].mem_charge(r["t"] - attempt_start(jobs[i], r["t"]), policy0)
@@ -600,8 +593,6 @@ def all_bases(jobs, rows, foreign="carry"):
     """base_memory per sample; foreign VRAM a constant (GiB) or "carry" (foreign_vram)."""
     fv = foreign_vram(jobs, rows, VRAM_FOREIGN) if foreign == "carry" else [float(foreign) * GIB] * len(rows)
     bases = [base_memory(jobs, r, Policy(), f) for r, f in zip(rows, fv)]
-    # a sample without the controller's headroom (none before 2026-11-23 13:27, or a missed snapshot) takes the
-    # nearest earlier one, else the first: no pass is skipped for it
     known = next((b for b in bases if b is not None), None)
     for k, b in enumerate(bases):
         bases[k] = known = b if b is not None else known
@@ -640,8 +631,6 @@ def measured(rows, jobs, busy, lo, hi):
     """The share from power (gpulog's rule), and from the power model on the real running set."""
     q = idle_w = idle_m = 0.0
     for r in rows:
-        # GPU work queued as the replay counts it: a queued job declaring VRAM that is ready (gpulog's queued_gpu
-        # also counts children whose parents still run)
         if not (lo <= r["t"] < hi) or r["dt"] > GAP_S or not any(
                 i not in jobs or jobs[i].real_ready <= r["t"] for i in r.get("queued_gpu") or []):
             continue
@@ -696,14 +685,10 @@ def main() -> int:
                bound_s=600, jobs_gate=30.0),
     ]
     real_busy = sum(r["dt"] for r in rows if r["dt"] <= GAP_S and r["w"] >= IDLE_W) / 3600
-    # GPU jobs that really started in the window, each wait from when it could first start (ready, parents done,
-    # not held) in its own world: the record's, and the replay's (Sim.ready_at)
     real = [j for j in jobs.values() if j.gpu and j.start and a.since <= j.start < a.until]
     real_wait = [j.start - max(real_eligible(j), a.since) for j in real]
     med = lambda xs: sorted(xs)[len(xs) // 2] / 60 if xs else float("nan")
     print(f"real: card busy {real_busy:.2f} h, GPU jobs started {len(real)}, median wait {med(real_wait):.0f} min")
-    # Foreign VRAM is not in the log; each policy runs under every assumption, which also shows how path-dependent
-    # (chaotic) one run is: a difference smaller than a policy's own spread is not resolved.
     modes = a.foreign_vram.split(",")
     rng = lambda xs, f: f"{f(sum(xs) / len(xs))} [{f(min(xs))}-{f(max(xs))}]"
     for pol in policies:
@@ -711,8 +696,6 @@ def main() -> int:
         for mode in modes:
             sim, out = run(jobs, rows, pol, a.since, busy, all_bases(jobs, rows, mode))
             first = sim.first
-            # waits over the jobs that really started, so they compare with the real waits (a job cancelled while
-            # queued in the record has no real wait); one the replay never started waits to the window's end
             gpu_wait = [first.get(j.id, a.until) - max(sim.ready_at.get(j.id, a.until), a.since) for j in real]
             err = [first.get(j.id, math.inf) - j.start for j in real]
             recs.append({"foreign_vram": mode, "windows": [dict(zip(("share", "queued_h", "idle_h"), share(out, lo, hi)))

@@ -33,9 +33,6 @@ def innovation(posterior, h, sign):
     q = posterior.diagonal(dim1=1, dim2=2)[..., None]
     shifted = q * ratio / normalizer
     movement = shifted - q
-    # Jeffreys divergence between each cell's old and changed distributions.
-    # Recover exact group sum via weighted expectations, including tails
-    # whose probability under the original posterior is very small.
     divergence = sign * (torch.bmm(posterior, ratio * h) / normalizer - torch.bmm(posterior, h))
     return d, movement, divergence.clamp_min(0)
 
@@ -58,8 +55,6 @@ def basis(d, movement, divergence):
 
 
 def spectrum(peaks, context):
-    # Virtual carrier assignments can differ across formulas. Use only
-    # fields shared by all virtual rows, including the original scan context.
     mz, loss, parent, fraction, _, _, _, polarity, nce, scans = peaks[..., :10].float().unbind(-1)
     level = torch.stack(
         (mz / 500, loss / 500, parent / 500, fraction, fraction.sqrt(), polarity, nce / 3, scans.log1p()), -1
@@ -91,8 +86,6 @@ class Reader(list_calibration.Reader):
 
     def rank_all(self, prior, native, parts, groups, packed, environment, public, peaks, context):
         scalar = self.price(prior, native, parts[0] + parts[1], groups)
-        # Each head sees only the current pre-update scores. Neither optimizer
-        # state nor gradients from these heads can change the scalar trajectory.
         frozen = scalar.detach()
         with torch.no_grad():
             z = frozen.masked_fill(groups < 0, 0)

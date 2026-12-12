@@ -42,7 +42,7 @@ DRAWS = 8192
 class Edge:
     owners: tuple[int, int]
     formula: bytes
-    sides: tuple[np.ndarray, np.ndarray]  # directed row addresses by origin
+    sides: tuple[np.ndarray, np.ndarray]
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ class Panel:
     slot: np.ndarray
     live: np.ndarray
     edges: list[Edge]
-    score: np.ndarray  # [directed row, arm, own or peer]
+    score: np.ndarray
 
 
 def prepare(owner, keys, tape):
@@ -79,8 +79,6 @@ def prepare(owner, keys, tape):
         and length.dtype == np.int64,
         "invalid reciprocal axes",
     )
-    # The issuer enumerates hypotheses by opaque addresses. Rebuild instead
-    # from original Direct owners, including peers with no matched traversal.
     grouped = defaultdict(lambda: defaultdict(list))
     for k in np.flatnonzero(f.any(1)):
         grouped[f[k].tobytes()][int(owner[k])].append(k)
@@ -139,7 +137,7 @@ def formula_ids(formulas):
 @dataclass(frozen=True)
 class Match:
     edge: Edge
-    answers: tuple[int, int]  # positions on the directed score table
+    answers: tuple[int, int]
 
 
 def qualify(panel, truth, formulas, active):
@@ -449,8 +447,8 @@ def run(sha):
         reciprocal as issuer,
     )
 
-    checked(Path(free_grade.__file__), "e080c9a72e8ecfb480f60eb2ae6eff06794fabcafea207698f3f884bef317051")
-    checked(Path(contact.__file__), "7041bc6bee5dd4e4c3ceaee632184f0b27b2e2057918731fe8d8d7707a248502")
+    checked(Path(free_grade.__file__), "4f62703f3d15183f1694ecfa618ec9660c4128982bc725698d6678a815df7921")
+    checked(Path(contact.__file__), "93b917a96d13b4b176d45bb4c7962c9df4e82aa91e5e6b31abe378d70a60eb32")
     uid, panel = load_panel(sha)
     truth, formulas, family, cells = free_grade.ledger(uid)
     excluded = contact.exclusion(uid, family)

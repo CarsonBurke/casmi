@@ -156,7 +156,6 @@ def _most_shared(segments, budget):
 
 def transport(old, new, old_hits, new_hits, natural_hits, axes, *, associated_gnps):
     """Conditional mean transport. Outer bounds allow fractional target means per library."""
-    # 37395 source table. The released grade merges MassBank with MS-DIAL as 'other'.
     labels = {27: "pluskal_ms2", 0: "gnps", 18: "mona", 29: "riken", 31: "spectraverse"}
 
     def library(name):
@@ -175,7 +174,6 @@ def transport(old, new, old_hits, new_hits, natural_hits, axes, *, associated_gn
     other_low, other_high = library("other")["hit_bounds"]
     if other_low != other_high or any(bounds[i][1] for i in labels if i != 0):
         raise ValueError("changed returning source constraints")
-    # Joint complement of the named returning families. MS-DIAL shares the 'other' count.
     gnps_low, gnps_high = bounds[0]
     enveda_min = new_hits - other_high - gnps_high
     enveda_max = new_hits - other_low - gnps_low
@@ -187,14 +185,10 @@ def transport(old, new, old_hits, new_hits, natural_hits, axes, *, associated_gn
     parts = [(r, old[i]) for i, r in ratio.items()]
     shared_min = _extreme(parts, max(0, old_hits - omitted))
     shared_max = _extreme(parts, min(sum(old.values()) - omitted, old_hits), maximize=True)
-    # GNPS overlap is known only through 36548. At most 384 minus the GNPS-only
-    # recipients can carry GNPS on a vanished deployment.
     mixed_gnps = associated_gnps - old[0]
     if not (0 <= mixed_gnps <= omitted and natural_hits <= mixed_gnps):
         raise ValueError("additional fixed GNPS lower bound needed")
     max_returning = _most_shared(parts, new_hits - unseen_min)
-    # Every other reused mask has zero target hits. Spend the two remaining
-    # per-library allowances. Verify that this upper bound admits a witness.
     gnps = min(old[0], gnps_high // ratio[0])
     massbank = min(old[9], other_high // ratio[9])
     absent = old_hits - gnps - massbank

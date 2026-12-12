@@ -74,7 +74,6 @@ def _bits(atoms, edges, feats, hs):
             nxt[i] = code
             codes[length] = (code << U32) | np.uint64(i)
             length += 1
-        # Tiny environments. With one machine word this scans at most 2*n integers.
         for code in np.sort(codes[:length]):
             i = np.int64(code & M32)
             for j in range(nseen):
@@ -286,7 +285,6 @@ def score(
             )
     ids = np.array(list(sources), dtype=np.int64)
     support = np.array([sum(sources[i].values()) for i in ids], dtype=np.int32)
-    # Exact lexicographic ordering as in the previous chemistry control, now on one-end moves.
     local = support * 512 + np.array([best[i][0] * 256 + best[i][1] for i in ids])
     fp = menu.fingerprints
     common = (fp[ids] @ fp[parents].T).toarray()
@@ -296,7 +294,6 @@ def score(
     if diagnostics is not None:
         cos, evidence = diagnostics
         raw = evidence[ids, 0]
-        # Twice the rank is integral. The fractional term only breaks ties within one rank.
         scores.update(
             cos=cos[ids, 0],
             direct=raw,

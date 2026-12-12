@@ -31,7 +31,6 @@ def test_domain_blind_r_and_zero_library_leakage():
     assert ocfg.model.library is False
     net = OmniModel(ocfg).eval()
 
-    # 1. Acquisition r(x) is 100% invariant to domain_id
     acq = net.emission.acquisition
     assert acq.r_domain.shape == (1, R_DIM)
     adduct = torch.tensor([0, 1, 2, 0])
@@ -42,12 +41,10 @@ def test_domain_blind_r_and_zero_library_leakage():
     r_b = acq.embedding(dom_b, adduct, drop)
     torch.testing.assert_close(r_a, r_b, atol=0.0, rtol=0.0)
 
-    # 2. Query.domain_out has only 4 physical calibration scalars (zero dr leakage)
     assert isinstance(net.query, Query)
     assert net.query.domain_out.weight.shape == (len(DOMAINS), 4)
     with torch.no_grad():
         net.query.domain_out.weight.normal_(0.0, 0.5)
-    # Physical measurement parameters DO differ across domains
     with torch.no_grad():
         net.emission.offset_ppm[0, 0] = 2.0
         net.emission.offset_ppm[1, 0] = -1.5
@@ -71,7 +68,6 @@ def test_ce_nan_3pt_quadrature_and_stepped_weights():
     assert torch.all(ce_quad[:, 2] - ce_quad[:, 1] >= 5.0 - 1e-5)
     torch.testing.assert_close(log_pi_quad.exp().sum(-1), torch.ones(len(DOMAINS)), atol=1e-5, rtol=0.0)
 
-    # Row 0: CE=NaN, Row 1: single CE [30], Row 2: stepped [20, 40, 60], Row 3: stepped [60, 20, 40]
     nan = float("nan")
     ce = torch.tensor([
         [nan, nan, nan, nan],
@@ -85,18 +81,14 @@ def test_ce_nan_3pt_quadrature_and_stepped_weights():
 
     u1, u2, log_pi = acq.energies(ce, pmz, dom, cls)
     assert u1.shape == (4, N_ENERGIES) and u2.shape == (4, N_ENERGIES) and log_pi.shape == (4, N_ENERGIES)
-    # Row 0 (CE=NaN): 3 quadrature slots active, slot 3 inactive, probabilities sum to 1
     assert torch.all(log_pi[0, :3] > INVALID + 1.0)
     assert float(log_pi[0, 3]) == INVALID
     torch.testing.assert_close(log_pi[0, :3].exp().sum(), torch.tensor(1.0), atol=1e-5, rtol=0.0)
-    # Row 1 (single CE): exact log_pi == 0.0 on slot 0
     torch.testing.assert_close(log_pi[1, 0], torch.tensor(0.0), atol=1e-6, rtol=0.0)
     assert torch.all(log_pi[1, 1:] == INVALID)
-    # Row 2 vs Row 3 (permuted stepped CE): bit-identical u1, u2, log_pi, and probabilities sum to 1
     torch.testing.assert_close(u1[2], u1[3], atol=1e-6, rtol=0.0)
     torch.testing.assert_close(log_pi[2], log_pi[3], atol=1e-6, rtol=0.0)
     torch.testing.assert_close(log_pi[2, :3].exp().sum(), torch.tensor(1.0), atol=1e-5, rtol=0.0)
-    # Learned stepped weights are non-uniform when step_pi_w != 0
     assert not torch.allclose(log_pi[2, :3], torch.full((3,), -math.log(3.0)), atol=1e-3)
 
 
@@ -112,7 +104,6 @@ def test_s3_r_iso_perm_loss_bounded_grads_when_p_sd_vanishes():
     bag_has_truth = torch.ones(B, dtype=torch.bool)
     active = torch.ones(B, dtype=torch.bool)
 
-    # 1. Vanishing std(r_p) = 1e-6: gradients must stay small and strictly finite (no 1/p_sd^2 spike)
     r_tiny = (torch.randn(B, K) * 1e-6).requires_grad_(True)
     loss_tiny = s3_r_iso_perm_loss(
         r_right, r_tiny, perm_cols, cand_mol, cand_valid, truth_idx, bag_has_truth, active,
@@ -122,7 +113,6 @@ def test_s3_r_iso_perm_loss_bounded_grads_when_p_sd_vanishes():
     assert torch.isfinite(loss_tiny) and torch.isfinite(r_tiny.grad).all()
     assert float(r_tiny.grad.norm()) < 1e-3
 
-    # 2. Extreme outlier truth spike (+50.0): z_clip=3.0 keeps gradient bounded
     r_out = torch.randn(B, K) * 0.2
     r_out[:, 0] = 50.0
     r_out.requires_grad_(True)
@@ -134,7 +124,6 @@ def test_s3_r_iso_perm_loss_bounded_grads_when_p_sd_vanishes():
     assert torch.isfinite(loss_out) and torch.isfinite(r_out.grad).all()
     assert float(r_out.grad.norm()) < 50.0
 
-    # 3. Normal scale (std ~ 0.45) with positive truth bias: gradient pushes truth DOWN
     r_norm = torch.randn(B, K) * 0.45
     r_norm[:, 0] = r_norm[:, 1:].mean(dim=1) + 0.5
     r_norm.requires_grad_(True)
@@ -143,14 +132,12 @@ def test_s3_r_iso_perm_loss_bounded_grads_when_p_sd_vanishes():
         var_weight=0.5, truth_contrast_weight=1.5, cov_weight=0.6, p_sd_floor=0.15, z_clip=3.0,
     )
     loss_norm.backward()
-    assert float(r_norm.grad[:, 0].mean()) > 0.0  # positive grad => descent pushes truth score down
+    assert float(r_norm.grad[:, 0].mean()) > 0.0
 
 
 def test_dead_scan_safe_smin_is_perm_invariant_and_blocks_ringing_scan():
     """Verify dead-scan veto masks ringing scans (<10% explained), falls back safely, and is K-perm-invariant."""
     B, K, P, S_bag, D = 2, 5, 6, 3, 8
-    # Bag 0: scan 0 (peaks 0,1) explained 100%, scan 1 (peaks 2,3) DEAD (0% explained), scan 2 (peaks 4,5) 50%
-    # Bag 1: all scans dead (0% explained) -> must fall back to s_has
     scan_idx = torch.tensor([[0, 0, 1, 1, 2, 2], [0, 0, 1, 1, 2, 2]])
     w_bag = torch.full((B, P), 0.5)
     cand_valid = torch.ones(B, K, dtype=torch.bool)
@@ -159,25 +146,21 @@ def test_dead_scan_safe_smin_is_perm_invariant_and_blocks_ringing_scan():
     s_has = (s_onehot.sum(dim=2) > 0) & cand_valid[:, :, None]
 
     has_grid = torch.zeros(B, K, P, dtype=torch.bool)
-    has_grid[0, 0, 0:2] = True  # cand 0 explains scan 0 (100%)
-    has_grid[0, 2, 4] = True  # cand 2 explains 50% of scan 2
-    # scan 1 has 0% explained across ALL candidates!
+    has_grid[0, 0, 0:2] = True
+    has_grid[0, 2, 4] = True
 
     mask = _dead_scan_veto_mask(s_has, s_onehot, has_grid, w_bag)
     assert bool(mask[0, :, 0].all())
-    assert not bool(mask[0, :, 1].any())  # dead scan vetoed for every candidate!
+    assert not bool(mask[0, :, 1].any())
     assert bool(mask[0, :, 2].all())
-    # Bag 1 fallback: all scans remain active when all are dead
     assert torch.equal(mask[1], s_has[1])
 
-    # Candidate permutation invariance
     perm = torch.tensor([3, 1, 4, 0, 2])
     mask_perm = _dead_scan_veto_mask(
         s_has[:, perm], s_onehot[:, perm], has_grid[:, perm], w_bag
     )
     assert torch.equal(mask_perm, mask[:, perm])
 
-    # Poisoning dead scan's embedding changes scan_smin by 0.0!
     s_mean_emb = torch.randn(B, K, S_bag, D)
     s_mean_poison = s_mean_emb.clone()
     s_mean_poison[0, :, 1, :] = -999.0
@@ -189,7 +172,6 @@ def test_dead_scan_safe_smin_is_perm_invariant_and_blocks_ringing_scan():
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_soft_grass_and_fp16_bf16_parity(dtype):
     """Verify soft grass reweighting attenuates <1% grass and stays finite in FP16/BF16."""
-    # Base peak w=0.9 (rel=1.0), 1% peak w=0.09 (rel=0.01), 0.04% grass peak w=0.018 (rel=0.0004)
     w = torch.tensor([[0.9, 0.09, 0.018, 0.0]], dtype=dtype)
     scan_idx = torch.tensor([[0, 0, 0, 0]])
     valid = torch.tensor([[True, True, True, False]])
@@ -197,9 +179,7 @@ def test_soft_grass_and_fp16_bf16_parity(dtype):
     assert w_safe.dtype == dtype
     assert torch.isfinite(w_safe).all()
     assert float(w_safe[0, 3]) == 0.0
-    # Normalized sum ~ 1.0
     torch.testing.assert_close(w_safe[0, :3].float().sum(), torch.tensor(1.0), atol=5e-3, rtol=0.0)
-    # Grass peak (<0.05% intensity) attenuated relative to base peak
     ratio_before = float(w[0, 2].float() / w[0, 0].float())
     ratio_after = float(w_safe[0, 2].float() / w_safe[0, 0].float())
     assert ratio_after < 0.55 * ratio_before

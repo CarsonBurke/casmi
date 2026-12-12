@@ -31,8 +31,6 @@ ARMS = ("flat", "chemistry")
 def coefficients(logits: Tensor):
     """Four fitted t2 weights plus diffuse probability and a clutter fraction."""
     x = logits.float().reshape(-1, 6)
-    # At least 1% diffuse response outside any resolved precision mode,
-    # preserving support and a finite denominator at every accepted mass.
     p = 0.99 * x[:, :5].softmax(1)[:, :4]
     q = x[:, 5:].sigmoid()
     return torch.cat((p, p * q), 1)

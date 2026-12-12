@@ -72,7 +72,6 @@ class Update(amplitude.Update):
         super().__init__("duplex", table, extra)
         self.prior = extra
         self.totals = torch.zeros(6, device="cuda")
-        # Identical initial decoder in both arms, discarded in the independent arm at export.
         bank = self.net.mass[:FINE, 1024:]
         self.free = None
         if arm == "free":

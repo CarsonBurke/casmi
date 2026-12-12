@@ -44,9 +44,9 @@ def test_fragment_affine_tiling_keeps_every_fp32_sum_bit(chunk):
     assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
 SMILES = [
-    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",  # quercetin
-    "COC(=O)C1C(OC(=O)c2cc(OC)c(OC)c(OC)c2)CC2CN3CCc4c([nH]c5cc(OC)ccc45)C3CC2C1OC",  # reserpine
-    "CC(=O)Oc1ccccc1C(=O)O",  # aspirin
+    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+    "COC(=O)C1C(OC(=O)c2cc(OC)c(OC)c(OC)c2)CC2CN3CCc4c([nH]c5cc(OC)ccc45)C3CC2C1OC",
+    "CC(=O)Oc1ccccc1C(=O)O",
 ]
 
 
@@ -104,8 +104,7 @@ def test_match_peaks_equals_brute_force(setup):
         base = np.asarray(fm, np.float64)
         for charge, carrier in ((1, np.nan), (1, 22.989218), (-1, np.nan)):
             mz, valid = item_table(base, fv[:, 1].astype(np.int64), fv[:, 3].astype(np.int64), charge, carrier, 0, 2)
-            valid &= mz <= base.max()  # a precursor cap, as in collation
-            # Peaks on items (some within, some at the edge of the window) and random ones.
+            valid &= mz <= base.max()
             on = rng.choice(mz[valid], 40)
             peaks = np.sort(np.concatenate([on, on * (1 + 29.9e-6), on + 0.0031, rng.uniform(50, mz.max(), 40)]))
             pk, item, d = match_peaks(mz, valid, base, np.argsort(base, kind="stable"), peaks, 30.0, 0.003)
@@ -129,10 +128,10 @@ def test_shortest_paths_chain():
 
 def test_item_table_protonated_precursor():
     mz, valid = item_table(np.array([100.0]), np.array([4]), np.array([1]), 1, np.nan, 0, 2)
-    j = (3 * 3 + 0) * 2 + 0  # h=0, no loss, protonation
+    j = (3 * 3 + 0) * 2 + 0
     assert valid[0, j] and mz[0, j] == pytest.approx(100.0 + PROTON)
-    assert not valid[0, j + 1]  # no adduct carrier
-    assert not valid[0, (3 * 3 + 2) * 2]  # two waters need two oxygens
+    assert not valid[0, j + 1]
+    assert not valid[0, (3 * 3 + 2) * 2]
     assert ELECTRON > 0
 
 
@@ -140,7 +139,7 @@ def _shape(store, spectra, items, slack: int = 0, **kw) -> BatchShape:
     """A shape that fits `items` in one batch, every dimension `slack` larger than needed."""
     costs = item_costs(store, np.diff(spectra.peak_off), items, 64)
     shape = BatchShape.fit(costs, int(costs[:, COSTS.index("pairs")].sum()), 1.0, kw.get("row_len", 64), kw.get("chunk_len", 16), 64.0)
-    fixed = ("row_len", "chunk_len", "peak_feats")  # layout parameters, not capacities
+    fixed = ("row_len", "chunk_len", "peak_feats")
     return BatchShape(**{k: v + slack if k not in fixed else v for k, v in vars(shape).items()})
 
 
@@ -202,7 +201,6 @@ def test_forward_normalised_and_trainable(setup):
     model = ForwardModel(cfg)
     out = model(batch)
     assert torch.isfinite(out["spec_ll"]).all() and (out["spec_ll"][n:] == 0).all()
-    # Mixed precision (as trained): bf16 autocast with the float32 islands must run and agree.
     with torch.autocast("cpu", dtype=torch.bfloat16):
         mixed = model(batch)
     mixed["spec_ll"].sum().backward()
@@ -265,7 +263,7 @@ def test_overflow_splits(setup):
 
     store, spectra = setup
     items = [(i, [3 * i, 3 * i + 1, 3 * i + 2]) for i in range(len(store))]
-    small = _shape(store, spectra, [(1, [3, 4])])  # fits reserpine with two spectra, not everything
+    small = _shape(store, spectra, [(1, [3, 4])])
     coll = Collator(spectra, small, max_peaks=64)
     sources = [(MoleculeSource(store, m), specs) for m, specs in items]
     with pytest.raises(BatchOverflow):
@@ -285,7 +283,7 @@ def test_pack_greedy_respects_limits():
     assert ends[-1] == 500
     for a, b in zip(starts, ends, strict=True):
         assert (costs[a:b].sum(0) <= limits).all()
-        if b < 500:  # closed because the next item did not fit
+        if b < 500:
             assert ((costs[a : b + 1].sum(0)) > limits).any()
 
 
@@ -306,7 +304,7 @@ def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
     opts = make_optimizers(model, hidden_matrices(model), cfg)
     set_lr_scale(opts, 1.0)
     owned = [id(p) for opt in opts for g in opt.param_groups for p in g["params"]]
-    assert sorted(owned) == sorted(id(p) for p in model.parameters())  # every parameter exactly once
+    assert sorted(owned) == sorted(id(p) for p in model.parameters())
     hidden = hidden_matrices(model)
     assert all(p.ndim == 2 for p in hidden) and all(p is not model.item_out.weight for p in hidden)
     ema = EMA(list(model.parameters()), 0.9)
@@ -345,7 +343,7 @@ def test_captured_step_matches_eager_steps(setup, deterministic):
     cfg = TrainConfig(model=ForwardConfig(d_model=32, n_layers=2, n_heads=4, d_pair=16, n_adducts=len(spectra.adducts)),
                       optimizer="normuon")
     results = []
-    for warmup in (1, 100):  # graph from the second step on; never
+    for warmup in (1, 100):
         torch.manual_seed(0)
         model = ForwardModel(cfg.model).cuda()
         opts = make_optimizers(model, hidden_matrices(model), cfg)
@@ -389,7 +387,6 @@ def test_lib_row_fit_trains_only_its_row(setup, monkeypatch):
     assert [type(opt) for opt in opts] == [torch.optim.AdamW]
     ema = EMA(trained, 0.9)
     batch = StaticBatch(shape, torch.device("cuda"))
-    # Compiled, as the trainer runs it: Inductor's graph differs when the encoder needs no gradient.
     step = TrainStep(model, compile_static(model), opts, ema, batch, 3.0 * len(store), warmup=1)
     set_lr_scale(opts, 1.0)
     nll = []
@@ -420,7 +417,7 @@ def test_attention_bias_is_the_pair_code_lookup(dtype):
     spd = torch.randint(0, SPD_MASKED + 1, (3, 16, 16))
     bond = torch.randint(0, N_BOND_CODES, (3, 16, 16))
     bias = enc.attention_bias(spd * N_BOND_CODES + bond, dtype)
-    spd_rows = torch.cat([enc.spd_bias.weight, enc.virtual_bias, torch.zeros(1, 4)])  # codes 0..SPD_SELF
+    spd_rows = torch.cat([enc.spd_bias.weight, enc.virtual_bias, torch.zeros(1, 4)])
     bond_rows = torch.cat([enc.bond_bias.weight, torch.zeros(1, 4)])
     masked = spd == SPD_MASKED
     ref = (spd_rows.to(dtype)[torch.where(masked, MAX_SPD + 4, spd)].float() + bond_rows.to(dtype)[bond].float()).to(dtype)
@@ -439,7 +436,7 @@ def test_initialise_requires_same_recipe(setup, tmp_path):
     source = ForwardModel(recipe)
     ckpt = tmp_path / "best.pt"
     torch.save({"model": source.state_dict(), "config": {"model": vars(recipe), "splits": cfg.splits}}, ckpt)
-    binding = {"negatives": None, "selected_on": None}  # a checkpoint without a binding is checked on its split path
+    binding = {"negatives": None, "selected_on": None}
     torch.manual_seed(1)
     model = ForwardModel(recipe)
     initialise(model, ckpt, cfg, binding)

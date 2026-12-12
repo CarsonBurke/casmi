@@ -135,8 +135,6 @@ def family_oof(
 
 
 def _position(group: pl.DataFrame) -> tuple[int, ...]:
-    # A single deterministic drawing per competition identity keeps aliases out
-    # of pair counts. Both sides must map to the same measured analog.
     columns = ["ref_ordinal", "ref_tani", "formula", "edit_descriptor", "edit_signature", "localization", "is_true"]
     values = group.unique(subset=["key"], maintain_order=True).select(columns).rows()
     positives = [row[:-1] for row in values if row[-1]]
@@ -403,8 +401,6 @@ def permutation(right_panel, right_rows: pl.DataFrame, perm_panel, perm_rows: pl
         on=IDENTITY, validate="1:1",
     )
     raw, neutral = (_spearman(common, name) for name in cols)
-    # A constant raw vector carries no rank information, so an undefined rho
-    # stays missing even when the neutral-fill diagnostic happens to be finite.
     rho = raw["median_rho"]
     rank = RankLayout.of(perm_rows, queries)
     mrr = float(rank.rr(finite_values(perm_rows, "localization")).mean())

@@ -51,8 +51,6 @@ def _evidence(ids, rows):
 
 @pytest.fixture
 def reader(weights):
-    # The caller normally loads a sealed raw package. Supply its same methods
-    # with an in-memory Forward double and synthetic projection coefficients.
     raw = RawReader.__new__(RawReader)
     raw.model = object()
     raw.device = "cpu"
@@ -78,8 +76,6 @@ def reader(weights):
 
 
 def test_complete_multiblock_replay_and_permutation(reader, monkeypatch):
-    # Exercise a real scheduler with a small work budget. Zero scans and zero
-    # ions are different states. The first owner also has a repeated drawing.
     original = serving.blocks
     monkeypatch.setattr(serving, "blocks", lambda *args: original(*args, limit=6))
     groups = [[4, 1], [], [0], [3, 2]]

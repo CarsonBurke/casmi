@@ -58,8 +58,6 @@ def _links(table: pl.DataFrame):
             skel < 2**64 and oof_fold_for_skel_or_ik14(truth, skel, 4) == fold,
             "source skeleton fold mismatch",
         )
-        # v33 ion_pairs assigned local fold zero to the held role. Passing
-        # this check alone cannot certify membership in the signed fit roster.
         require(
             _text(component) and re.fullmatch("[0-9a-f]{16}", component) and int(component, 16) % 5 != 0,
             "unresolved or held historical component",
@@ -107,7 +105,6 @@ def family_components(questions: pl.DataFrame) -> np.ndarray:
                 parent[b] = a
                 size[a] += size[b]
 
-    # Canonicalize each set by its smallest owner, independent of union order.
     labels = {}
     for i, owner in enumerate(questions["owner_id"]):
         j = root(i)
@@ -123,7 +120,6 @@ def family_split(questions: pl.DataFrame, n_folds=5) -> tuple[np.ndarray, np.nda
     components = family_components(questions)
     sizes = np.bincount(components)
     require(type(n_folds) is int and 2 <= n_folds <= len(sizes), f"only {len(sizes)} training components")
-    # Hash the dense component index to disperse ties in catalogue owner order.
     order = sorted(
         range(len(sizes)), key=lambda j: (-sizes[j], hashlib.sha256(j.to_bytes(8, "little")).digest())
     )

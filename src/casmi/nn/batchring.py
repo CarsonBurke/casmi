@@ -34,14 +34,9 @@ from collections.abc import Callable, Iterator
 import numpy as np
 import torch
 
-ALIGN = 4096  # each slot starts on a page
-ERROR_CHARS = 8192  # of a failed worker's traceback: well within a pipe's buffer
-# A batch's timeline (`BatchRing.timeline`): the filling worker's pid; perf_counter seconds (one clock across the
-# processes) at its claim, at its slot's turn, when filled and when the consumer had it; its fill's CPU seconds.
+ALIGN = 4096
+ERROR_CHARS = 8192
 TIMELINE = ("pid", "claimed", "slot", "filled", "taken", "fill_cpu")
-# Rings started on several threads at once (the kaggle overlay scores one pool part per GPU on a thread each) fork
-# one at a time: filelock (>= 4) refuses an os.fork while another thread's fork is in progress, and gc.freeze and
-# gc.unfreeze are process-wide, so one thread's unfreeze would let another's children copy the parent's pages.
 FORKING = threading.Lock()
 
 
@@ -69,7 +64,7 @@ class BatchRing:
         if self.slots < 2:
             raise ValueError(f"a batch ring needs at least two slots (the one held and the next), not {self.slots}")
         self.stride = -(-int(self.sizes.max(initial=1)) // ALIGN) * ALIGN
-        self.waited = 0.0  # seconds the consumer has waited for items: the workers' shortfall
+        self.waited = 0.0
         self._timeline = np.zeros((0, len(TIMELINE)))
 
     def timeline(self) -> dict[str, np.ndarray]:
@@ -111,7 +106,6 @@ class BatchRing:
                 times[j, 3], times[j, 5] = time.perf_counter(), time.process_time() - cpu
                 ready[s].release()
         except BaseException:
-            # The tail of the traceback, so the message never outgrows the pipe the consumer drains it from.
             errors.put(f"worker {w}: {traceback.format_exc()[-ERROR_CHARS:]}")
             raise SystemExit(1) from None
 
@@ -142,15 +136,15 @@ class BatchRing:
                 items.close()
             return
         copy = torch.cuda.Stream(self.device)
-        items = primed(self._run(copy))  # a slot is free once its copy has run
+        items = primed(self._run(copy))
         try:
             dev = [torch.empty(self.stride, dtype=torch.uint8, device=self.device) for _ in range(2)]
-            copy.wait_stream(torch.cuda.current_stream(self.device))  # the buffers' allocation
+            copy.wait_stream(torch.cuda.current_stream(self.device))
             freed: list[torch.cuda.Event | None] = [None, None]
             yield None
             last = None
             for j, buf in items:
-                if last is not None:  # the consumer has queued item `last`'s work: its buffer is free after it
+                if last is not None:
                     freed[last % 2] = record(self.device)
                 k = j % 2
                 if freed[k] is not None:
@@ -172,21 +166,20 @@ class BatchRing:
             yield None
             return
         ctx = mp.get_context("fork")
-        region = mmap.mmap(-1, self.slots * self.stride)  # anonymous and shared: the forked workers write into it
+        region = mmap.mmap(-1, self.slots * self.stride)
         pool = np.frombuffer(region, np.uint8).reshape(self.slots, self.stride)
-        # Slot s's turn: the generation (j // slots) of the item that may fill it next, advanced by its release.
         turn = ctx.RawArray("q", self.slots)
         cond = ctx.Condition()
         ready = [ctx.Semaphore(0) for _ in range(self.slots)]
         counter = ctx.Value("q", 0)
-        stamps = mmap.mmap(-1, max(n * len(TIMELINE) * 8, 1))  # shared, as the slots: the workers stamp their items
+        stamps = mmap.mmap(-1, max(n * len(TIMELINE) * 8, 1))
         times = self._timeline = np.frombuffer(stamps, np.float64, n * len(TIMELINE)).reshape(n, len(TIMELINE))
         errors = ctx.SimpleQueue()
         procs = [ctx.Process(target=self._work, args=(w, pool, turn, cond, ready, counter, times, errors),
                              daemon=True) for w in range(min(self.workers, n))]
 
         def failed() -> None:
-            if not errors.empty():  # read while the worker may still be writing it
+            if not errors.empty():
                 raise RuntimeError(f"a batch ring worker failed: {errors.get()}")
             if dead := [p for p in procs if p.exitcode not in (None, 0)]:
                 raise RuntimeError(f"a batch ring worker failed: exit code {dead[0].exitcode}")
@@ -206,24 +199,22 @@ class BatchRing:
 
         cuda, pinned = self.device.type == "cuda", False
         tensor = torch.from_numpy(pool)
-        pending: list[tuple[int, torch.cuda.Event | None]] = []  # yielded items not yet released, oldest first
+        pending: list[tuple[int, torch.cuda.Event | None]] = []
         try:
             with FORKING:
-                gc.freeze()  # the children's collector then never writes to (so copies) the parent's object pages
+                gc.freeze()
                 try:
                     for p in procs:
                         p.start()
                 finally:
                     gc.unfreeze()
-            if cuda:  # after the fork: CUDA marks page-locked ranges not to be inherited by a child
+            if cuda:
                 with torch.cuda.device(self.device):
                     check(torch.cuda.cudart().cudaHostRegister(pool.ctypes.data, pool.nbytes, 0), "cudaHostRegister")
                 pinned = True
-            yield None  # started
+            yield None
             for j in range(n):
-                # Before waiting: the item before last goes back (its device work done), so while the consumer
-                # waits it holds one slot, and two suffice for progress.
-                if pending:  # the previous item's device work is queued by now
+                if pending:
                     pending[-1] = (pending[-1][0], record(self.device, stream) if cuda else None)
                 while len(pending) > 1:
                     release(*pending.pop(0))
@@ -249,16 +240,15 @@ class BatchRing:
                     p.join()
             if pinned:
                 try:
-                    torch.cuda.synchronize(self.device)  # no copy still reads a slot being unlocked
-                finally:  # even past a sticky device error, which then propagates in place of nothing
+                    torch.cuda.synchronize(self.device)
+                finally:
                     with torch.cuda.device(self.device):
                         torch.cuda.cudart().cudaHostUnregister(pool.ctypes.data)
-            # The map itself goes with its last view (a caller may still hold a yielded buffer).
 
 
 def primed(gen):
     """A generator run to its first yield (its setup done), which it marks with None."""
-    if next(gen) is not None:  # not an assert: under -O the generator would not start
+    if next(gen) is not None:
         raise RuntimeError("a primed generator yields None first")
     return gen
 

@@ -67,7 +67,6 @@ def test_sampling_boundaries_skip_zero_probability_tokens():
     ws = object.__new__(_AcquisitionWorkspace)
     ws.cond_cache = SimpleNamespace(position=torch.tensor(1))
     ws._draws = torch.tensor([[0.5] * 4, [0.0, 0.2499, 0.25, 0.99999994]])
-    # A small normalization perturbation is valid, e.g. from the softmax reduction.
     p = torch.tensor([[0, 0.25, 0, 0.75, 0]], dtype=torch.float32).repeat(4, 1) * 0.999
     assert ws._sample_tokens(p).tolist() == [1, 1, 3, 3]
 
@@ -116,7 +115,6 @@ def _sample(rows, graph_chunk=2):
         for _ in range(graph_chunk):
             ws._body()
 
-    # The production CUDA graph holds these exact steps. Replay them eagerly in the CPU fixture.
     ws.graph = SimpleNamespace(replay=replay)
     formulas = [f for f, _ in rows]
     heavy = torch.stack([torch.as_tensor(heavy_counts(f), dtype=torch.float32) for f in formulas])

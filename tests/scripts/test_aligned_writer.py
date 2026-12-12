@@ -117,14 +117,13 @@ def test_annotation_is_the_nearest_subformulas_in_order():
             assert tuple(alt[q, a]) == counts and kind[q, a] == k
             assert abs(abs(err[q, a]) * ERR_UNIT * m - e_abs) < ERR_UNIT * m
         assert not alt[q, len(want):].any()
-    assert n[2] == 0  # no ion of this formula weighs 20
+    assert n[2] == 0
 
 
 def test_inverse_and_writer_share_the_formula_annotation_window():
     formula = formula_counts(["C10H22"])[0].astype(np.int64)
     low, high = formula_counts(["C3H6", "C10H20"]) @ ELEMENT_MASSES + PROTON[0]
     mz = np.array([low + 0.0015, low + 0.0025, high + 0.0025])
-    # The low ion uses the 2 mDa floor. At the higher ion, 20 ppm exceeds 2.5 mDa.
     matched = [True, False, True]
     inverse = np.zeros((len(mz), N_ANN), np.int16)
     annotate_inverse(formula, mz, PROTON, inverse)
@@ -149,7 +148,7 @@ def test_top_peaks_keeps_the_heaviest_in_mass_order():
     off = np.array([0, 5, 7])
     out_mz, out_w = np.zeros(5), np.zeros(5, np.float32)
     top_peaks(mz, inten, off, np.array([0, 1]), 3, out_mz, out_w, np.array([0, 3, 5]))
-    assert out_mz.tolist() == [20, 30, 50, 60, 70]  # the tie at intensity 4 keeps the lower mass
+    assert out_mz.tolist() == [20, 30, 50, 60, 70]
     np.testing.assert_allclose(out_w, [0.75, 0.5, 1, 0, 1])
 
 
@@ -163,7 +162,6 @@ def test_held_out_rows_finds_tautomers_the_plain_key_misses():
     assert held_out_rows(structures, held, 2).tolist() == [True, False, False, True]
 
 
-# A pack on disk: 5 molecules (0-2 train, 3 an S1 query, 4 an evaluation query), spectra with 1-6 peaks.
 VOCAB = Vocab.build({"C", "O", "N", "(", ")", "=", "c", "1"})
 SMALL = (Bucket(8, 3, 4), Bucket(16, 2, 3))
 
@@ -256,18 +254,15 @@ def test_synthesised_peaks_take_the_templates_weights_errors_and_unannotated_pea
     t_err = np.array([100, -200, 7, 7], np.int16)
     mz, w = np.empty(8), np.empty(8, np.float32)
     n = synth_peaks(ion_mz, ion_logp, np.zeros(4), t_mz, t_w, t_n, t_err, 350.0, mz, w)
-    # Two annotated template peaks: the two likeliest ions, the likelier with the heavier weight and its error; the
-    # absent ion is never drawn; of the unannotated peaks the one below the precursor is kept.
     np.testing.assert_allclose(mz[:n], [100.0 * (1 - 200 * ERR_UNIT), 200.0 * (1 + 100 * ERR_UNIT), 70.0])
-    t_far = np.array([100, -900, 7, 7], np.int16)  # a 90 ppm error is clipped to the 20 ppm tolerance
+    t_far = np.array([100, -900, 7, 7], np.int16)
     assert synth_peaks(ion_mz, ion_logp, np.zeros(4), t_mz, t_w, t_n, t_far, 350.0, mz, w) == 3 and mz[0] == 100.0 * (1 - 200 * ERR_UNIT)
     np.testing.assert_array_equal(w[:n], np.array([1.0, 0.3, 0.5], np.float32))
-    # The draw follows the Gumbel order, and stops at the ions there are.
     n = synth_peaks(ion_mz, ion_logp, np.array([0.0, 5.0, 0.0, 9.0]), t_mz, t_w, np.array([1, 1, 1, 1], np.uint8), t_err, 350.0, mz, w)
     np.testing.assert_allclose(mz[:n], [200.0 * (1 - 200 * ERR_UNIT), 100.0 * (1 + 7 * ERR_UNIT), 300.0 * (1 + 100 * ERR_UNIT)])
 
 
-LINES = np.array([[PROTON[0], 1.0]] * 4)  # every adduct of the fixture: a protonated ion
+LINES = np.array([[PROTON[0], 1.0]] * 4)
 
 
 def write_synth(path, pack: WriterPack, ions: int = 5) -> None:
@@ -303,7 +298,7 @@ def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path)
     buckets = (Bucket(8, 3, 2, 3), Bucket(16, 2, 2, 2))
     templates = Templates(pack, LINES)
     assert sorted(templates.all[0].tolist()) == [0, 1, 2] and (np.diff(templates.all[1]) >= 0).all()
-    exact = np.asarray(pack.m_formula, np.float64)[0] @ np.asarray(ELEMENT_MASSES) + PROTON[0]  # the templates' molecule
+    exact = np.asarray(pack.m_formula, np.float64)[0] @ np.asarray(ELEMENT_MASSES) + PROTON[0]
     np.testing.assert_allclose(templates.ppm[:3], (np.asarray(pack.s_pmz)[:3] / exact - 1) * 1e6)
     assert np.isnan(templates.ppm[3:]).all()
     assert {templates.draw(2, 30.0, m, np.random.default_rng(i)) for i in range(40) for m in (0.0, 1e4)} == {0, 1, 2}
@@ -322,17 +317,15 @@ def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path)
             np.testing.assert_array_equal(v["formula"][i], pack.prior_formula[r])
             k = int((v["s_adduct"][i] >= 0).sum())
             assert 1 <= k <= (1 if r == 3 else 2) and (v["s_adduct"][i, :k] == 2).all() and (v["s_ce"][i, :k] == 30).all()
-            # A precursor is the structure's exact ion with one template's measured error, never exact.
             ion = float(np.asarray(pack.prior_formula[r], np.float64) @ np.asarray(ELEMENT_MASSES)) + PROTON[0]
             for pmz in v["s_pmz"][i, :k]:
                 assert np.isclose((pmz / ion - 1) * 1e6, templates.ppm[:3], rtol=1e-6).any()
             slots = v["p_slot"][i]
             peak = slots != ABSENT
             assert (np.bincount(slots[peak], minlength=k)[:k] <= c.peaks // k).all() and (np.diff(slots[peak]) >= 0).all()
-            for slot in range(k):  # a spectrum's peaks ascend in m/z and its heaviest weighs 1, as a measured one's
+            for slot in range(k):
                 mine = slots == slot
                 assert (np.diff(v["p_mz"][i][mine]) >= 0).all() and v["p_w"][i][mine].max() == 1
-            # A peak the simulator emitted is a fragment of the structure's formula, and is annotated as one.
             assert (v["p_n"][i][peak] > 0).any()
             fits = v["p_alt"][i][peak][v["p_n"][i][peak] > 0][:, 0]
             assert (fits <= pack.prior_formula[r]).all()
@@ -380,7 +373,6 @@ def test_blind_formula_evidence_can_read_unannotated_acquisitions(pack):
 def test_every_energy_of_a_stepped_spectrum_reaches_the_encoder(pack):
     pack = stepped_pack(pack)
     first, every = small_config(), small_config(energies=6)
-    # The control reads a spectrum's first energy alone; `energies` 6 reads all of them, in every evidence path.
     rows = evidence_rows(pack, first, [np.array([1, 0])])
     assert rows["s_ce"].shape == (1, 2, 1) and rows["s_ce"][0, :, 0].tolist() == [20.0, 20.0]
     rows = evidence_rows(pack, every, [np.array([1, 0])])
@@ -389,7 +381,6 @@ def test_every_energy_of_a_stepped_spectrum_reaches_the_encoder(pack):
     np.testing.assert_array_equal(Shape(SMALL[b], every).views(buf.numpy())["s_ce"][0, 0, :3], [10.0, 20.0, 30.0])
     hypothesis = hypothesis_rows(pack, every, [np.array([1, 0])], np.asarray(pack.m_formula)[:1])
     np.testing.assert_array_equal(hypothesis["s_ce"], rows["s_ce"])
-    # The encoder sees each energy: the set, not its order or its first member, decides the spectrum's memory.
     torch.manual_seed(0)
     model = Writer(every, VOCAB).eval()
     base = memory_of(model, rows)
@@ -398,7 +389,6 @@ def test_every_energy_of_a_stepped_spectrum_reaches_the_encoder(pack):
         other = {k: x.copy() for k, x in rows.items()}
         other["s_ce"][0, 0] = change
         assert torch.allclose(memory_of(model, other), base, atol=1e-5) == same, change
-    # The control's features are the first energy's, as before the set was read: its log and whether it is known.
     control = Writer(first, VOCAB)
     feats = control._energies(torch.tensor([[[20.0], [np.nan]]]))
     np.testing.assert_allclose(feats[0].numpy(), [[np.log1p(20.0) / 5, 1.0], [0.0, 0.0]], rtol=1e-6)
@@ -415,7 +405,6 @@ def test_synthesised_rows_take_their_conditions_energies_and_templates_of_that_s
     np.save(tmp_path / "synth" / "cond_energies.npy", energies)
     np.save(tmp_path / "synth" / "cond_ce.npy", energies[..., 0])
     monkeypatch.setattr(wdata, "TEMPLATE_WINDOW", 1)
-    # A template shares the acquisition's energies: all of them under `energies` 6, the first alone under 1.
     every, first = Templates(pack, LINES, 6), Templates(pack, LINES)
     assert {k: sorted(x[0].tolist()) for k, x in every.strata.items()} == {
         (2, 20.0, 40.0, 60.0, -1.0, -1.0, -1.0): [1], (2, 20.0, -1.0, -1.0, -1.0, -1.0, -1.0): [0, 2]}
@@ -436,7 +425,7 @@ def test_synthesised_rows_take_their_conditions_energies_and_templates_of_that_s
                     got = v["s_ce"][i, slot]
                     assert any(np.array_equal(got, e[:width], equal_nan=True) for e in energies[0]), got
                     seen.add(tuple(np.nan_to_num(got).tolist()))
-        assert len(seen) == (1 if width == 1 else 2)  # both conditions begin at 20 eV
+        assert len(seen) == (1 if width == 1 else 2)
 
 
 def test_quota_keeps_a_spectrums_heaviest_peaks(pack):
@@ -460,7 +449,7 @@ def test_read_batches_pair_each_query_with_its_formula_only_row(pack):
     batches = query_batches(pack, c, [np.asarray(x) for x in q["spectra"].to_list()] + [np.zeros(0, np.int64)],
                             np.array([3, 4, 0]), SMALL)
     covered = np.concatenate([w for _, _, w in batches])
-    assert sorted(covered.tolist()) == [0, 1]  # the query without spectra is left out
+    assert sorted(covered.tolist()) == [0, 1]
     for b, buf, which in batches:
         v = Shape(SMALL[b], c).views(buf.numpy())
         n, queries = len(which), SMALL[b].queries
@@ -503,7 +492,6 @@ def test_writer_is_causal_ignores_padding_and_steps_as_it_teaches(pack):
         later[:, 3:] = VOCAB.index["C"]
         torch.testing.assert_close(model(later, v["formula"], evidence)[:, :3], logits[:, :3])
 
-        # Padding peaks and absent spectra carry no information.
         noisy = {k: x.clone() for k, x in evidence.items()}
         pad = noisy["p_slot"] == ABSENT
         assert pad.any()
@@ -511,11 +499,9 @@ def test_writer_is_causal_ignores_padding_and_steps_as_it_teaches(pack):
         noisy["s_pmz"][noisy["s_adduct"] < 0] = 500.0
         torch.testing.assert_close(model(tokens, v["formula"], noisy), logits, atol=1e-5, rtol=1e-4)
 
-        # A formula-only row does not depend on its batch.
         alone = model(tokens[bucket.queries:], v["formula"][bucket.queries:], {k: x[:0] for k, x in evidence.items()})
         torch.testing.assert_close(alone, logits[bucket.queries:], atol=1e-5, rtol=1e-4)
 
-        # The evidence matters to a query row.
         other = {k: x.roll(1, 0) for k, x in evidence.items()}
         assert not torch.allclose(model(tokens, v["formula"], other)[:bucket.queries], logits[:bucket.queries], atol=1e-4)
 
@@ -602,7 +588,7 @@ def test_nearest_neighbour_scan_is_exact_despite_its_pruning():
 
     rng = np.random.default_rng(3)
     rows = rng.integers(0, 1 << 63, (400, 4), dtype=np.uint64) & rng.integers(0, 1 << 63, (400, 4), dtype=np.uint64)
-    rows[::7] |= rng.integers(0, 1 << 63, (len(rows[::7]), 4), dtype=np.uint64)  # a spread of bit counts
+    rows[::7] |= rng.integers(0, 1 << 63, (len(rows[::7]), 4), dtype=np.uint64)
     queries = rows[:20] ^ (np.uint64(1) << rng.integers(0, 63, (20, 4)).astype(np.uint64))
     usable = rng.random(400) < 0.7
     want = (tanimoto(queries, rows) * usable).max(1)
@@ -618,7 +604,7 @@ def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
     for k, x in rows.items():
         v[k][:2] = x
     v["formula"][:2] = pack.m_formula[[0, 2]]
-    spellings = np.array([0, 3, 0, 3])  # CCO and c1ccccc1CCCCO, of queries 0, 1, 1, 0
+    spellings = np.array([0, 3, 0, 3])
     for i, slot in enumerate((0, 1, 1, 0)):
         fill_tokens(v["tokens"], v["owner"], i, slot, pack.sp_tok, np.asarray(pack.sp_off), spellings[i:i + 1])
     t = {k: torch.from_numpy(x) for k, x in v.items()}
@@ -633,9 +619,9 @@ def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
     torch.testing.assert_close(out[:4, 0], want[:4, 0], rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(out[:4, 1], want[4:, 0], rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(out[:4, 2], want[:4, 1])
-    assert out[4].tolist() == [0, 0, 0]  # an empty row
-    assert not torch.isclose(out[0, 0], out[2, 0], atol=1e-3)  # one spelling under two queries' memories
-    assert not torch.isclose(out[0, 0], out[0, 1], atol=1e-3)  # and with against without its spectra
+    assert out[4].tolist() == [0, 0, 0]
+    assert not torch.isclose(out[0, 0], out[2, 0], atol=1e-3)
+    assert not torch.isclose(out[0, 0], out[0, 1], atol=1e-3)
 
 
 def test_token_scorer_splits_the_scorers_sums_over_the_targets(pack):
@@ -657,7 +643,7 @@ def test_token_scorer_splits_the_scorers_sums_over_the_targets(pack):
     assert per.shape == (shape.bucket.rows, 15, 2)
     torch.testing.assert_close(per.sum(1), sums[:, :2], rtol=1e-4, atol=1e-4)
     targets = t["tokens"][:, 1:]
-    assert (per[targets == VOCAB.pad] == 0).all()  # padding carries nothing
+    assert (per[targets == VOCAB.pad] == 0).all()
     assert (per >= 0).all()
 
 
@@ -725,7 +711,7 @@ def test_the_mz_only_arm_reads_no_annotation(pack):
 
 def test_training_draws_the_canonical_spelling_about_half_the_time(pack):
     c = small_config()
-    first = bytes(pack.sp_tok[pack.sp_off[1]:pack.sp_off[2]])  # molecule 1: canonical, then one other spelling
+    first = bytes(pack.sp_tok[pack.sp_off[1]:pack.sp_off[2]])
     second = bytes(pack.sp_tok[pack.sp_off[2]:pack.sp_off[3]])
     seen = {first: 0, second: 0}
     stream = iter(Batches(pack.path, c, SMALL))
@@ -736,7 +722,7 @@ def test_training_draws_the_canonical_spelling_about_half_the_time(pack):
             key = bytes(tok[: int((tok != VOCAB.pad).sum())])
             if key in seen:
                 seen[key] += 1
-    share = seen[first] / (seen[first] + seen[second])  # canonical: half outright plus half of the uniform draws
+    share = seen[first] / (seen[first] + seen[second])
     assert sum(seen.values()) > 300 and 0.65 < share < 0.85
 
 
@@ -756,11 +742,10 @@ def test_plan_packs_every_spelling_once_under_its_hypothesis_slot(pack):
     c = small_config()
     n = len(pack.sp_off) - 1
     store = SimpleNamespace(sp=np.arange(n + 1), canonical=np.arange(n) % 2 == 0, tok=pack.sp_tok, off=np.asarray(pack.sp_off),
-                            vocab=VOCAB.tokens)  # a candidate per spelling of the pack; the even ones canonical
+                            vocab=VOCAB.tokens)
     cand = np.array([0, 1, 2, 3, 0, 2, 1])
     bounds = np.array([0, 4, 6, 7])
     spectra = [np.array([0, 1]), np.array([4]), None]
-    # Query 0's rows under two hypotheses, query 1's under one of them again (another slot: other spectra).
     formula = np.asarray(pack.m_formula)[[0, 1, 0, 1, 0, 0, 2]]
     deltas = np.asarray(pack.adduct_deltas)
     for random in (True, False):
@@ -781,7 +766,6 @@ def test_plan_packs_every_spelling_once_under_its_hypothesis_slot(pack):
                 slot = int(v["owner"][j])
                 np.testing.assert_array_equal(v["formula"][slot], formula[row])
                 assert owners.setdefault(slot, (g, formula[row].tobytes())) == (g, formula[row].tobytes())
-                # The slot holds the query's spectra, annotated under the hypothesis.
                 k = len(spectra[g])
                 np.testing.assert_array_equal(v["s_adduct"][slot, :k], np.asarray(pack.s_adduct)[spectra[g]])
                 for s in range(k):
@@ -790,9 +774,9 @@ def test_plan_packs_every_spelling_once_under_its_hypothesis_slot(pack):
                                                     deltas[v["s_adduct"][slot, s]])
                     np.testing.assert_array_equal(v["p_n"][slot][mine], fits)
                     np.testing.assert_array_equal(v["p_alt"][slot][mine], alt)
-            assert len(set(owners.values())) == len(owners)  # a hypothesis has one slot a batch
+            assert len(set(owners.values())) == len(owners)
             seen += records.tolist()
-        assert sorted(seen) == np.flatnonzero(plan.table_row < 6).tolist()  # the query without spectra stays unscored
+        assert sorted(seen) == np.flatnonzero(plan.table_row < 6).tolist()
 
 
 def test_slice_read_ranks_truths_among_their_rows_and_scores_missing_reads_zero():
@@ -800,10 +784,10 @@ def test_slice_read_ranks_truths_among_their_rows_and_scores_missing_reads_zero(
 
     q = np.array([0, 0, 0, 1, 1, 2, 2])
     is_true = np.array([True, False, False, False, True, True, False])
-    score = np.array([1.0, 2.0, np.nan, 0.0, 0.0, np.nan, 1.0])  # under a rival, level with an unscored one; tied; truth unscored
+    score = np.array([1.0, 2.0, np.nan, 0.0, 0.0, np.nan, 1.0])
     e180 = np.array([True, False, False])
     out = slice_read(score, q, is_true, e180)
-    per_query = slice_ranks(score, q, is_true, 3)  # what a paired comparison of two reads takes
+    per_query = slice_ranks(score, q, is_true, 3)
     assert per_query["rr"].tolist() == pytest.approx([(1 / 2 + 1 / 3) / 2, 0.75, 0.0]) and split_ranks(per_query, e180) == out
     assert out["rr"]["e180"] == pytest.approx(5 / 12) and out["rr"]["other"] == 0.5 * (0.75 + 0.0)
     assert out["rr"]["sel"] == pytest.approx(0.5 * (5 / 12 + 0.375)) and out["top1"]["other"] == 0.25
@@ -856,22 +840,22 @@ def test_lists_hold_a_truth_its_formulas_rivals_and_a_turn(list_pack):
         v = Shape(bucket, c).views(buf.numpy())
         strip = lambda tok: bytes(tok[: int((tok != VOCAB.pad).sum())])  # noqa: E731
         for li in range(bucket.lists):
-            mol = truths[strip(v["tokens"][li, 0])]  # a canonical training molecule, canonically spelled
+            mol = truths[strip(v["tokens"][li, 0])]
             seen.add(mol)
             np.testing.assert_array_equal(v["formula"][li], pack.m_formula[mol])
             held = [i for i in range(1, bucket.cands) if v["tokens"][li, i, 0] != VOCAB.pad]
-            assert held == list(range(1, len(held) + 1)) and held  # a list has a rival; rivals fill from the front
+            assert held == list(range(1, len(held) + 1)) and held
             for i in held:
                 r = prior[strip(v["tokens"][li, i])]
-                assert strip(v["tokens"][li, i]) != strip(v["tokens"][li, 0])  # never the truth's spelling ...
-                assert not (mol == 0 and r == 7)  # ... nor a row of its key
-                np.testing.assert_array_equal(pack.prior_formula[r], pack.m_formula[mol])  # of the truth's formula
+                assert strip(v["tokens"][li, i]) != strip(v["tokens"][li, 0])
+                assert not (mol == 0 and r == 7)
+                np.testing.assert_array_equal(pack.prior_formula[r], pack.m_formula[mol])
             rivals += len(held)
             assert sorted(v["order"][li].tolist()) == list(range(c.board)) and 0 <= v["turn"][li] < 1
             turns.add(float(v["turn"][li]))
             peak = v["p_slot"][li] != ABSENT
             assert peak.any()
-            for s in np.unique(v["p_slot"][li][peak]):  # annotated under the formula, spectrum by spectrum
+            for s in np.unique(v["p_slot"][li][peak]):
                 mine = v["p_slot"][li] == s
                 alt, err, kind, n = annotate(v["formula"][li].astype(np.int64), v["p_mz"][li][mine].astype(np.float64),
                                              deltas[v["s_adduct"][li, s]])
@@ -903,15 +887,15 @@ def test_an_empty_board_is_the_writer_and_a_guess_on_it_is_read(pack):
         torch.testing.assert_close(read(board=empty, ruled=torch.zeros(2, 3, dtype=torch.bool)), plain, rtol=1e-4, atol=1e-4)
         torch.testing.assert_close(read(board=empty, ruled=torch.ones(2, 3, dtype=torch.bool)), plain, rtol=1e-4, atol=1e-4)
         board = empty.clone()
-        board[0, 1] = tokens[1]  # OCC shown to the first query alone
+        board[0, 1] = tokens[1]
         shown = read(board=board, ruled=torch.zeros(2, 3, dtype=torch.bool))
         assert (shown[:2, 0] - plain[:2, 0]).abs().min() > 1e-4
         torch.testing.assert_close(shown[2], plain[2], rtol=1e-4, atol=1e-4)
         out = read(board=board, ruled=torch.tensor([[False, True, False], [False, False, False]]))
-        assert (out[:2, 0] - shown[:2, 0]).abs().min() > 1e-5  # ruled out reads differently from open
+        assert (out[:2, 0] - shown[:2, 0]).abs().min() > 1e-5
         short = model.read(tokens[:2, :8], owner[:2], formula, *model.encode(formula, **evidence, board=board[:, :, :8],
                                                                              ruled=torch.zeros(2, 3, dtype=torch.bool)))
-        torch.testing.assert_close(short, shown[:2], rtol=1e-4, atol=1e-4)  # the same board, less padding
+        torch.testing.assert_close(short, shown[:2], rtol=1e-4, atol=1e-4)
     assert set(Writer(small_config(), VOCAB).state_dict()) == {k for k in model.state_dict() if not k.startswith("board")}
 
 
@@ -920,9 +904,8 @@ def test_a_training_turn_boards_the_networks_best_and_rules_out_misses_of_a_turn
     model = randomised(Writer(c, VOCAB))
     evidence = {k: torch.from_numpy(x) for k, x in evidence_rows(pack, c, [np.array([0, 1]), np.array([4])]).items()}
     formula = torch.from_numpy(np.asarray(pack.m_formula)[[0, 0]])
-    # Two lists of five: truth, rivals, and a missing row each.
     tokens = torch.stack([spelled(("CCO", "OCC", "COC", "C(C)O", "")), spelled(("COC", "CCO", "", "OCC", "C(O)C"))])
-    base = torch.tensor([[3.0, 1.0, 2.0, 4.0, 0.0], [5.0, 4.0, 0.0, 1.0, 2.0]])  # negative log likelihoods: low is good
+    base = torch.tensor([[3.0, 1.0, 2.0, 4.0, 0.0], [5.0, 4.0, 0.0, 1.0, 2.0]])
     boards = []
     encode, read = model.encode, model.read
 
@@ -940,20 +923,15 @@ def test_a_training_turn_boards_the_networks_best_and_rules_out_misses_of_a_turn
     order = torch.tensor([[2, 0, 1], [0, 1, 2]], dtype=torch.uint8)
     guess = Guess(model)
     torch.testing.assert_close(guess.turn_cdf, torch.tensor([1, 3 / 2, 11 / 6, 25 / 12]))
-    # List 0 reaches turns 0..2 (shares 1, 1/2, 1/3 of 11/6): a draw of .6 is turn 1. List 1 reaches 0..3: .8 is turn 2.
     sums, alone, above, turn = guess(tokens, formula, evidence, torch.tensor([.6, .8]), order)
     assert alone.tolist() == [3.0, 5.0] and above.tolist() == [2, 3] and turn.tolist() == [1, 2]
     (board, ruled), = boards
     name = lambda row: VOCAB.decode(row[row != VOCAB.pad].numpy().astype(np.uint8))  # noqa: E731
-    # List 0's best three: OCC (1), COC (2), the truth CCO (3), shown in slots 2, 0, 1 -> CCO, OCC, COC; one miss
-    # ruled out, the network's first (OCC). The missing row is never shown.
     assert [name(r) for r in board[0]] == ["CCO", "OCC", "COC"] and ruled[0].tolist() == [False, True, False]
-    # List 1's truth is fourth of four: off the board. Its best three are OCC, C(O)C, CCO; the first two ruled out.
     assert [name(r) for r in board[1]] == ["OCC", "C(O)C", "CCO"] and ruled[1].tolist() == [True, True, False]
     (sums[:, 0].sum() / sums[:, 1].sum()).backward()
     assert model.board_slot.weight.grad.abs().sum() > 0 and model.token.weight.grad.abs().sum() > 0
-    assert sums[:, 1].tolist() == [4.0, 4.0]  # the truths' targets: three atoms and the end
-    # No draw reaches past the truth: the last turn rules out every rival above it, and a truth ranked first none.
+    assert sums[:, 1].tolist() == [4.0, 4.0]
     base[0, 0] = 0.5
     assert guess(tokens, formula, evidence, torch.tensor([.999999, .999999]), order)[3].tolist() == [0, 3]
     assert boards[-1][1].tolist() == [[False, False, False], [True, True, True]]
@@ -963,7 +941,6 @@ def test_a_training_turn_boards_the_networks_best_and_rules_out_misses_of_a_turn
 def test_the_game_rules_out_each_guess_and_brings_outsiders_onto_the_board():
     real = np.array([[True] * 5, [True, True, False, False, False]])
     calls = []
-    # Scores by turn for query 0 (pool of 5, board of 3): entry 3, off the board, is the first guess.
     table = [np.array([1.0, 2.0, 0.0, 9.0, 0.5]), np.array([1.0, 2.0, 0.0, 9.0, 0.5]), np.array([5.0, 2.0, 0.0, 9.0, 3.0])]
 
     def turn(slot, ruled):
@@ -971,13 +948,10 @@ def test_the_game_rules_out_each_guess_and_brings_outsiders_onto_the_board():
         return np.stack([table[len(calls) - 1], np.array([0.0, 1.0, 7.0, 7.0, 7.0])])
 
     place, first = play(turn, real, board=3, turns=3)
-    # Query 0 guesses 3, then 1, then 0; the rest (4 then 2) in the last turn's order.
     assert place[0].tolist() == [2, 1, 4, 0, 3]
-    # Query 1 has two entries: 1, then 0; nothing is left for the third turn and the missing entries never place.
     assert place[1, :2].tolist() == [1, 0] and (place[1, 2:] >= 3).all()
     assert np.isinf(first[1, 2:]).all() and first[0].tolist() == table[0].tolist()
     assert calls[0][0].tolist() == [[0, 1, 2], [0, 1, 2]] and not calls[0][1].any()
-    # The outsider took the last open slot and is ruled out; then entry 1 is ruled out where it stood.
     assert calls[1][0][0].tolist() == [0, 1, 3] and calls[1][1][0].tolist() == [False, False, True]
     assert calls[2][0][0].tolist() == [0, 1, 3] and calls[2][1][0].tolist() == [False, True, True]
     assert calls[1][1][1].tolist() == [False, True, False] and calls[2][1][1].tolist() == [True, True, False]
@@ -989,7 +963,7 @@ def test_pools_are_the_best_scored_rows_and_a_list_orders_them_above_the_rest():
     pools = pools_of(score, bounds, size=3)
     assert [p.tolist() for p in pools] == [[2, 3, 0], [5, 6]]
     out = listed(score, pools, [np.array([2, 0, 1]), np.array([1, 0])])
-    assert np.argsort(-out[[0, 2, 3, 4]]).tolist() == [2, 0, 1, 3]  # rows 3, 0, 2 as placed, then row 4
+    assert np.argsort(-out[[0, 2, 3, 4]]).tolist() == [2, 0, 1, 3]
     assert np.isnan(out[1]) and out[6] > out[5] and out[4] == 0.0
 
 
@@ -1013,9 +987,6 @@ def test_catalogued_truths_are_the_queries_the_database_holds(tmp_path, monkeypa
                             "cls": ["C2", "C3", "C1", "", "", "C2", "C2", ""],
                             "mol": [0, 1, 3, 2, 4, 5, -1, 0]})
     got = packing.catalogued(queries, molecules, {10, 11, 12, 13, 14})
-    # A (C2, a natural product), D (C1; the database by its plain key lacks it: no flag), C (an S1 truth the database
-    # holds). Not B (C3: plays an absent structure), E (S1, not a database row), F (no canonical spelling), the query
-    # without a molecule, nor A again.
     assert got["mol"].to_list() == [0, 3, 2] and got["key"].to_list() == [c * 14 for c in "ADC"]
     assert got["np"].to_list() == [True, False, True] and got["cls"].to_list() == ["C2", "C1", ""]
 
@@ -1025,7 +996,7 @@ def test_prior_rows_are_drawn_among_natural_products_at_their_share():
 
     rows, nps = np.arange(1000), np.array([3, 7])
     rng = np.random.default_rng(0)
-    assert not np.isin(draw_rows(rng, rows, nps, 4000, 0.0), nps).mean() > 0.01  # 2 in 1,000 by chance
+    assert not np.isin(draw_rows(rng, rows, nps, 4000, 0.0), nps).mean() > 0.01
     assert np.isin(draw_rows(rng, rows, nps, 4000, 1.0), nps).all()
     half = np.isin(draw_rows(rng, rows, nps, 4000, 0.5), nps).mean()
     assert 0.46 < half < 0.54
@@ -1084,10 +1055,10 @@ def test_a_served_writers_reader_is_made_once_and_rereads_bit_for_bit(pack, monk
     served = serve.Served(model, VOCAB, device, 0, pack, {})
     reader, other = served.reader(True), served.reader(False)
     assert other is not reader
-    made = []  # compiles after the two readers' (`compile_static`): none
+    made = []
     static = score.compile_static
     monkeypatch.setattr(score, "compile_static", lambda *a, **kw: made.append(a) or static(*a, **kw))
-    passes = [read(served.reader(True)) for _ in range(3)]  # a capture on the second, replays on the third
+    passes = [read(served.reader(True)) for _ in range(3)]
     assert served.reader(True) is reader and served.reader(False) is other
     assert made == []
     alone = read(score.ListReader(model, device, prior=True))

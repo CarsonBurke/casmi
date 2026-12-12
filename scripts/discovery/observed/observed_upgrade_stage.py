@@ -56,8 +56,6 @@ def code(pin):
         ),
     ):
         files[name + ".py"] = base.selected(base.source_file(name), defs, header)
-    # Preserve the original candidate and exposure operations in their original
-    # modules. Remove the previous weight loader and its physical readout.
     path = D + "observed_path_runtime.py"
     old = files[path]
     files[path] = (

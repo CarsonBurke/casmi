@@ -75,8 +75,6 @@ def _array(root, doc, name, dtype, shape):
 
 
 def physical(role):
-    # Avoid the >6 GB of irrelevant measured-hit files in a full FIT mount.
-    # Both immutable receipts authenticate the drawing order and all columns.
     base = Path("data/tmp")
     br = base / "discovery_ion_bridge_20261212" / role
     if role == "historical":

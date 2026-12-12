@@ -13,17 +13,16 @@ from casmi.spectra import SpectrumStore
 
 VOCAB = ["[M+H]+", "[M-H]-", "[M+NH4]+"]
 
-# (molecule, adduct, precursor m/z, peaks as (m/z, intensity)); readable or not, and why.
 SPECTRA = [
     ("m_b", "[M+H]+", 300.0, [(100.0, 0.5), (150.0, 1.0)], True),
-    ("m_b", "[M+Na]+", 322.0, [(100.0, 1.0)], False),                 # adduct outside the vocabulary
+    ("m_b", "[M+Na]+", 322.0, [(100.0, 1.0)], False),
     ("m_a", "[M-H]-", 250.0, [(80.0, 1.0)], True),
-    ("m_b", "[M+H]+", 300.0, [(400.0, 1.0), (302.5, 0.3)], False),    # every peak above precursor + 2
-    ("m_c", "[M+H]+", 200.0, [(50.0, 0.0), (60.0, 0.0)], False),      # zero intensities only
-    ("m_c", "[M+K]+", 238.0, [(50.0, 1.0)], False),                   # unknown adduct
-    ("m_a", "[M+NH4]+", 267.0, [], False),                            # no peaks at all
-    ("m_d", "[M-H]-", 180.0, [(90.0, 1.0), (float("nan"), 1.0)], True),  # one finite peak survives
-    ("m_b", "[M+H]+", 300.0, [(301.5, 1.0)], True),                   # within precursor + 2
+    ("m_b", "[M+H]+", 300.0, [(400.0, 1.0), (302.5, 0.3)], False),
+    ("m_c", "[M+H]+", 200.0, [(50.0, 0.0), (60.0, 0.0)], False),
+    ("m_c", "[M+K]+", 238.0, [(50.0, 1.0)], False),
+    ("m_a", "[M+NH4]+", 267.0, [], False),
+    ("m_d", "[M-H]-", 180.0, [(90.0, 1.0), (float("nan"), 1.0)], True),
+    ("m_b", "[M+H]+", 300.0, [(301.5, 1.0)], True),
     ("m_a", "[M-H]-", 250.0, [(70.0, 0.2)], True),
 ]
 
@@ -62,15 +61,13 @@ def test_queries_hold_just_the_readable_spectra(tmp_path, monkeypatch, capsys):
             readable.setdefault(mol, []).append(i)
     queries = pl.read_parquet(out / "queries.parquet")
     molecules = sorted({s[0] for s in SPECTRA})
-    # m_c has no readable spectrum: no query. The rest keep their readable spectra in store order.
     assert queries["molecule_id"].to_list() == ["m_a", "m_b", "m_d"]
     assert queries["mol_id"].to_list() == [molecules.index(m) for m in ("m_a", "m_b", "m_d")]
     assert {m: sorted(s) for m, s in zip(queries["molecule_id"], queries["spectra"].to_list(), strict=True)} == readable
 
-    # Every spectrum stays in the store (unreadable ones too), labelled with the proxy library.
     store = SpectrumStore(out / "spectra_store")
     assert store.meta.height == len(SPECTRA)
-    assert store.adducts.names == VOCAB  # the corpus vocabulary, not one derived from the test spectra
+    assert store.adducts.names == VOCAB
     assert (store.meta["lib"] == test_set.PROXY_LIB).all()
     ids = np.concatenate(queries["spectra"].to_list())
     assert (store.meta["adduct_id"].to_numpy()[ids] >= 0).all() and (store.meta["n_peaks"].to_numpy()[ids] > 0).all()

@@ -97,7 +97,6 @@ def literal_parts(ids):
 
 @njit(cache=True, inline="always")
 def _add(dst, atom, order, second, via_pi):
-    # Independent explicit traversal in the native graph, without aggregates.
     elem = atom[0]
     dst[0] += 1
     if elem == 2:
@@ -249,8 +248,6 @@ def publish(scope):
     sectors = {name: dict(drawings=len(a), atoms=int(b.sum())) for name, a, b in sources}
     print("affected", sectors, flush=True)
     owner = sparse.Builder(sid, sizes[take])
-    # Build from signed mounted assets, compare against the pinned independent
-    # native graph cache in raw physical coordinates for every affected bond.
     for span, cols in observed_sites.ordered(
         observed_bridge_issue.GRAPH, sid, observed_bridge_issue.GRAPH_PIN
     ):

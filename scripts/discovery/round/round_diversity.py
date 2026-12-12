@@ -100,9 +100,6 @@ def reduce(c, scores, slots, *, block=1 << 20):
         and np.all((slots >= 0) & (slots < offsets[-1])),
         "invalid score or candidate axis",
     )
-    # Collect nearest-rival and reciprocal endpoints while their pages are
-    # resident. Reading sparse coordinates afterwards incurs readahead across
-    # all seven memory maps, needlessly faulting most pages a second time.
     owner = c.edges.owner
     require(((owner >= 0) & (owner < n)).all() and (local[owner] >= 0).all(), "invalid diagnostic owner")
     addresses = np.unique(np.concatenate((slots.ravel(), c.edges.slot, offsets[owner] + local[owner])))
@@ -111,7 +108,6 @@ def reduce(c, scores, slots, *, block=1 << 20):
     out = np.empty((n, len(ARMS), 2), np.int32)
     i = 0
     while i < n:
-        # Stop before the next owner that would exceed the slot budget.
         j = max(i + 1, int(np.searchsorted(offsets, offsets[i] + block, side="right")) - 1)
         rows = scores[:, offsets[i] : offsets[j]]
         require(np.isfinite(rows).all(), "nonfinite input score")

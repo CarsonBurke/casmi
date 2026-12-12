@@ -87,7 +87,6 @@ def changes(metrics, panel, pairs):
         and np.all((metrics.first >= 0) & (metrics.first < width)),
         "invalid physical rivals",
     )
-    # Only the sparse list of same-coverage rivals requires a membership check.
     leaders = metrics.first[row] == slot[:, None]
     right = metrics.first == panel.target[:, None]
     out = {}

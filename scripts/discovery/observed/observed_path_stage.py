@@ -62,8 +62,6 @@ def code(pins):
         modules[name + ".py"] = base.source_file(name).read_bytes()
     for name, (defs, header) in SLICES.items():
         modules[D + name + ".py"] = base.selected(base.source_file(D + name), defs, header)
-    # Preserve the exact calibrated admission program. Drop the earlier reader and
-    # redirect only the projection, learned state and response computation.
     name = D + "observed_physical_runtime.py"
     old = modules[name]
     src = (

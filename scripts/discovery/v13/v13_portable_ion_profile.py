@@ -111,7 +111,7 @@ def legacy(model, table, physical, positions, anchor):
     )
     for file, pin, keys in (
         ("atom_weak", "5398cc33a70435997920cf4c8fda1c908ad0924db6b1e1af23ff11d9c4f3cc4f", {"Reader"}),
-        ("atom_ion_issue", "150492b90f6f77c4b36af8f1133314739fb8ce44bacafe8d9aaad7750f24865b", {"encode"}),
+        ("atom_ion_issue", "635bde3a3d994c196a093080573cd58b3cfad5f2d1f2befd4f3d9ddee41af46d", {"encode"}),
         (
             "atom_council_issue",
             "8372f55a132238f66336c7ea6cef63ffb92d8da205d0291771d933376a9b8a17",

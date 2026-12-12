@@ -9,8 +9,6 @@ from scripts.discovery import cleavage_context as ctx
 
 
 def chain():
-    # Synthetic endpoint at site 0. Differences can occur elsewhere in the
-    # graph, without changing the directed physical inventory of the test cut.
     index = np.array([[1, 2]], np.int32)
     g = np.zeros((3, 48, 8), np.uint8)
     g[1:, :6, :4] = [1, 65, 2, 4]

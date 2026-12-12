@@ -41,7 +41,7 @@ def test_full_and_policy_match_without_reusing_absent_axes(toy_world, mode):
     model = _make_joint_model(len(toy_world["adducts"]), context_mode=mode)
     full = toy_world["bags"][:3]
     short = [take_bag_candidates(b, np.array([1, 3, 0])) for b in full]
-    short[1] = take_bag_candidates(full[1], np.array([2, 1]))  # Miss and unequal width.
+    short[1] = take_bag_candidates(full[1], np.array([2, 1]))
     assert short[1].target == -1
     stream = ValidationPrefetch()
     calls = []

@@ -100,8 +100,6 @@ def graph_major(args, owners, published):
         measured[a:b] = obs[source]
     pos = inverse[slot_instance]
     reordered = issuer, ids[take], rows[take], offsets, measured, g[take], slot_off, pos
-    # Separate layout-dependent rounding in the final matrix-vector readout
-    # from arithmetic changes in the actual incident-edge algorithm.
     root = slate_inputs.ROOT / "model_domains"
     meta = receipt(root, SCORES)
     arrays = []
@@ -117,8 +115,6 @@ def graph_major(args, owners, published):
 
 
 def run(layout, args, owners, expected):
-    # Warm the exact memory layout and dtypes on one real scan. Do not time
-    # file digest verification, page faults, Numba specialization or grading.
     issuer, ids, rows, off, obs, g, _, _ = args
     take = np.flatnonzero(ids == ids[0])
     end = len(take)

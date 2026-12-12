@@ -394,7 +394,6 @@ def test_sealed_stage6_shared_store_label_and_training_readback(tmp_path, monkey
     out = tmp_path / "packed"
     out.mkdir()
     libs = {b.molecule_id: ["synthetic"] * len(b.scans) for b in inputs["bags"]}
-    # Supply the tiny declared-only training plan exercised by this fixture.
     plan = dict(disable_alt_hyps=True, base_plan_sha256=PLAN)
     train._write(tmp_path / "plan.json", plan)
     monkeypatch.setattr(train, "_variant", lambda selection, disabled, physics: plan)
@@ -423,7 +422,6 @@ def test_sealed_stage6_shared_store_label_and_training_readback(tmp_path, monkey
     (out / "guarded.json").replace(path)
     audit = check()
     assert audit.a1_context == A1_CONTEXT
-    # Synthetic ledger replaces the real, separately tested acquisition guard.
     audit.fit = {str(v["owner_id"]): v for v in pl.read_parquet(out / "reach.parquet").iter_rows(named=True)}
     for f in files:
         trainer.load_joint_bags(f, reach_audit=audit, audit_training_input=True)

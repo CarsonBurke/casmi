@@ -49,7 +49,7 @@ def main() -> None:
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--calls", type=int, default=4)
     ap.add_argument("--work", type=Path, required=True)
-    ap.add_argument("--workers", type=int, default=2)  # compile_cache.SERVE_WORKERS
+    ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--before", type=int, default=0, help="calls to time through the CLI at --before-src")
     ap.add_argument("--before-src", type=Path)
     ap.add_argument("--ab", help="calls to score with the table off and on, ABBA order (e.g. 0,1)")
@@ -90,8 +90,6 @@ def main() -> None:
     out["server_init_s"] = time.monotonic() - t0
     if a.ab:
         legs = []
-        # A warm-up call (a few queries of the first, table on) compiles and captures the count and read graphs and
-        # fits whatever the family lacks, so no leg below pays for them.
         first = calls[int(a.ab.split(",")[0])]
         warm = first.filter(pl.col("qid").is_in(first["qid"].unique(maintain_order=True)[:4].implode()))
         c0 = time.monotonic()
@@ -100,7 +98,7 @@ def main() -> None:
         print(json.dumps(legs[-1], default=float), flush=True)
         for k, i in enumerate(int(x) for x in a.ab.split(",")):
             pools = {f"pool{n}": str(d) for n, d in enumerate(a.pool or ())}
-            if pools:  # window against each pool, ABBA, then the window again: the read's own spread beside them
+            if pools:
                 order = (("window", *pools) if k % 2 == 0 else (*pools, "window")) + ("window2",)
             else:
                 order = ("map", "table") if k % 2 == 0 else ("table", "map")
@@ -117,7 +115,7 @@ def main() -> None:
                     raise AssertionError(f"call {i}'s pool leg fell back: {server.last['pool_refused']}")
             pairs = (*(("window", n) for n in pools), ("window", "window2")) if pools else (("map", "table"),)
             for x, y in pairs:
-                equal = got[x].equals(got[y])  # nulls equal nulls (channels hold no NaN: `ev.channels`)
+                equal = got[x].equals(got[y])
                 num = [c for c, d in got[x].schema.items() if d.is_numeric()]
                 gap = lambda c, g=got, x=x, y=y: (g[x][c].cast(pl.Float64) - g[y][c].cast(pl.Float64)).abs()  # noqa: E731
                 diff = {c: (float(gap(c).max() or 0.0), int(gap(c).is_nan().sum()),

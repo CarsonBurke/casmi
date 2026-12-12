@@ -64,7 +64,6 @@ def _leaders(group, d, size):
     np.maximum.at(peak, group, d)
     active = np.flatnonzero(d == peak[group])
     count = np.bincount(group[active], minlength=size)
-    # Empty cells and tied leaders never supply an endpoint.
     index = np.full(size, -1, dtype=np.int64)
     index[group[active]] = active
     index[count != 1] = -1

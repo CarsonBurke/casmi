@@ -130,7 +130,6 @@ def run():
         and np.array_equal(q.formulas, data["formula"][data["group"]]),
         "cohort mismatch",
     )
-    # Every list has been frozen and every owner cross-checked before target reads.
     columns = source.store_columns()
     measured = np.stack(
         [evaluate(source.read(columns, r), data, i, rows[i], walk) for i, r in enumerate(labels.rows[q.idx])]

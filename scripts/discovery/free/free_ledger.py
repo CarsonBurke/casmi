@@ -29,20 +29,20 @@ from scripts.discovery.issue_blind import check
 
 
 class State(IntEnum):
-    INVALID = 0  # No parsed molecule
-    MISMATCH = 1  # Measured formula excluded every request, no key computed
-    WARM_MISMATCH = 2  # Same exclusion, exact key already in the cache
-    WARM_NEGATIVE = 3  # A cached empty key
-    WARM_ONLY = 4  # Formula unnecessary unless this key opens a new slot
-    WARM_MATCH = 5  # Accepted composition with cached key
-    NEW_KEY = 6  # Computed key (possibly empty) after formula check
+    INVALID = 0
+    MISMATCH = 1
+    WARM_MISMATCH = 2
+    WARM_NEGATIVE = 3
+    WARM_ONLY = 4
+    WARM_MATCH = 5
+    NEW_KEY = 6
 
 
 SCHEMA = {"ordinal": pl.UInt32, "state": pl.UInt8, "formula": pl.String, "key": pl.String}
 FORMAT = "casmi.discovery.free-ledger.v1"
 ANCHORS = {
-    resolve_fast: "f183a9aac672bff8574322448c65c98a7a914fb868844fae7fc5873afa790c44",
-    audit: "dc175b3a1ae40f5d040d6eb9165ef80e279eb694dc12a6cece38d6d36ef2da45",
+    resolve_fast: "79bcb48507df2282f858540337db2bed5b2388044485a87e00cbb9e6189fd613",
+    audit: "5ecc5eae4da46bad83f4f45bc70e079c57e356f7a06fb5d2ed677714f90747b1",
     r: audit.RESOLVER,
 }
 
@@ -88,8 +88,6 @@ class Capture:
     def submit(self, fn, jobs):
         check(fn is r.describe, "unexpected chemistry worker")
         future = self.pool.submit(fn, jobs)
-        # Keep references to the existing result dictionaries. The resolver already
-        # waits on these futures, so collect() does no work in the submission loop.
         self.futures.append(future)
         return future
 
@@ -214,8 +212,6 @@ def dispositions(table, stats, index, requests, store):
             check(kind != State.INVALID or not current, "parse failure contradicts positive key")
             keys[token] = key or ""
         elif kind in (State.MISMATCH, State.WARM_MISMATCH):
-            # Later cache growth can supply a key. The signed formula still
-            # cannot fit any of the routes on these particular tapes.
             check(formula and audit.signature(formula) not in requests[token], "false formula exclusion")
             expected["skipped_for_formula"] += 1
             keys[token] = ""

@@ -36,8 +36,6 @@ def stage(root, directory):
             with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
                 archive.extractall(snap, filter="data")
             runtime.require(process.wait() == 0, "Missing projection source revision")
-        # Keep the historical backbone frozen. The grid is pinned by PINS
-        # and the active orchestration is sealed alongside raw_reader.py.
         for path in (GRID, RUNTIME):
             _reflink_copy(source_path(path, root), snap / "src" / path)
         _reflink_copy(Path(runtime.__file__), package / "raw_reader.py")

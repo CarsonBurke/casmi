@@ -29,8 +29,6 @@ def extend(pool, old, pos, index, graph):
     reps = prior.representatives(keys, *graph)[nold:]
     new = np.flatnonzero(reps >= nold)
     new = new[reps[new] == new + nold]
-    # Representatives are exact ordered bond streams and local atom counts.
-    # Prefer the very same native ID when several prior graphs alias.
     left, matched, legacy = np.intersect1d(ids, old_ids, assume_unique=True, return_indices=True)
     lookup = np.full(len(keys), -1, np.int32)
     lookup[:nold] = np.arange(nold)

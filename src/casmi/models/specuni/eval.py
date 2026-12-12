@@ -104,9 +104,7 @@ def build_acquisition_matched_derangement(
     for _sig, idxs in buckets.items():
         active = list(idxs)
         rng.shuffle(active)
-        # Iteratively prune dead ends and re-match until we obtain a closed 1-to-1 derangement (`set(donors[S]) == set(S)`)
         while len(active) >= 2:
-            # Step A: prune vertices with 0 valid neighbors in `active` (cannot participate in any closed derangement)
             changed = True
             while changed and len(active) >= 2:
                 adj: dict[int, list[int]] = {}
@@ -134,7 +132,6 @@ def build_acquisition_matched_derangement(
                 for v, u in match_right.items():
                     donor_of[u] = v
                 break
-            # Drop only ONE unmatched vertex (lowest degree first) and re-run Kuhn matching so valid 2-/3-cycles survive!
             unmatched = [x for x in active if x not in both]
             unmatched.sort(key=lambda x: len(adj[x]))
             drop_v = unmatched[0]
@@ -627,7 +624,6 @@ def score_specuni_panel(
             done_ev.synchronize()
         cand_np = cand_cpu.numpy()
         bag_np = bag_cpu.numpy()
-        # Off-GPU finite check (zero GPU sync stall!): retry only the rare non-finite chunk in FP32.
         if use_fp16 and retry_payload is not None:
             has_nonfinite = not bool(np.isfinite(bag_np).all())
             if not has_nonfinite:
@@ -1046,7 +1042,6 @@ def score_specuni_panel_multi(
         if done_ev is not None:
             done_ev.synchronize()
 
-        # Check each model for rare FP16 non-finite outputs; retry ONLY affected model(s) in FP32
         retry_shared = None
         retry_raw = retry_meta = retry_libs = None
         try:
@@ -1177,7 +1172,6 @@ def score_specuni_panel_multi(
                     _record_tensor_stream(raw, cur_stream)
                     _record_tensor_stream(meta, cur_stream)
 
-                # Prefetch next chunk on CPU + H2D stream while GPU runs all M models on current chunk
                 if next_fut is not None:
                     nxt_item = next_fut.result()
                     if step_idx + 2 < len(chunks):
@@ -1237,7 +1231,6 @@ def score_specuni_panel_multi(
 
             _flush_pending(pending)
         finally:
-            # Ensure any in-flight async H2D DMA from pinned CPU tensors finishes before unwind drops them
             if h2d_stream is not None:
                 h2d_stream.synchronize()
 
@@ -1438,7 +1431,6 @@ def _eval_rag_swapguard(
                 ch_p.append({**ch_r[k], "spectra": src["spectra"]})
 
             c_max = max(len(b["rows"]) for b in ch_r)
-            # 1. Right pass
             raw_r_cpu, shape_r, meta_r_cpu = packer.pack(ch_r, c_max=c_max, s_max=12, perm_b=0, pin=use_fp16)
             raw_r = _move_to_dev(raw_r_cpu, device)
             meta_r = _move_to_dev(meta_r_cpu, device)
@@ -1463,7 +1455,6 @@ def _eval_rag_swapguard(
             r_scores_cpu = torch.stack([out_r_nr.score.float(), out_r_rg.score.float()], dim=0).cpu()
             del out_r_nr, out_r_rg, raw_r, meta_r, lib_r
 
-            # 2. Perm pass (real shifted-spectrum sidecar with authentic candidate-by-shifted-donor pair & C1!)
             raw_p_cpu, shape_p, meta_p_cpu = packer.pack(ch_p, c_max=c_max, s_max=12, perm_b=0, pin=use_fp16)
             raw_p = _move_to_dev(raw_p_cpu, device)
             meta_p = _move_to_dev(meta_p_cpu, device)
@@ -1574,7 +1565,6 @@ def main(argv: list[str] | None = None) -> None:
         "denoise_mode": denoise_mode,
     }
 
-    # 1. Official SwapGuard (mandatory in both kill_gate & full!)
     sg = _eval_swapguard(model, out_dir, device, batch_queries=args.batch_queries, use_tta=args.tta, denoise_mode=denoise_mode)
     results["swapguard_k64"] = {k: v for k, v in sg.items() if not k.endswith("_df")}
     print("SWAPGUARD:", json.dumps(results["swapguard_k64"], indent=2), flush=True)
@@ -1607,7 +1597,6 @@ def main(argv: list[str] | None = None) -> None:
         def _load_c1(name: str) -> C1CandidateStore | None:
             return _load_c1_store_fail_closed(args.c1_cache_dir, name, min_prob=c1_min_prob)
 
-        # 2. NP500-k128 (also timed for Kaggle 2xT4 FP16 serving cost projection)
         np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
         np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
         np_lbl_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
@@ -1645,7 +1634,6 @@ def main(argv: list[str] | None = None) -> None:
             "ms_per_query_5090": round(1000.0 * np_wall_s / max(1, np_lbl_b.height), 1),
         }
 
-        # 3. H1-k128 (154 primary bags)
         h1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/h1-k128-input"
         h1_ev = ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128"
         h1_lbl_b = pl.read_parquet(h1_ev / "bags.parquet").filter(pl.col("variant") == "primary")
@@ -1685,7 +1673,6 @@ def main(argv: list[str] | None = None) -> None:
             "tta_rag": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_tta_rag", h1_lbl_b.height), 5) if "specuni_tta_rag" in h1_sc.columns else None,
         }
 
-        # 4. W1 (2,736 strict + 1,713 disjoint + enveda-np-examples)
         if args.mode == "full":
             w1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input"
             w1_pk = ROOT / "data/tmp/iso_unified_20261124/w1-packed"
@@ -1749,7 +1736,6 @@ def main(argv: list[str] | None = None) -> None:
                     row_m["truth_IN_ca_top1"] = round(float((tca["_sc"] == 1.0).mean()), 5)
                 results[f"w1_{col}"] = row_m
 
-            # 5. Export v8-unify parquets if requested (stock + optional tta subdir)
             if args.export_dir is not None:
                 exp = Path(args.export_dir)
                 exp.mkdir(parents=True, exist_ok=True)
@@ -1786,7 +1772,6 @@ def main(argv: list[str] | None = None) -> None:
                     results["v8_export_tta_dir"] = str(exp_tta)
 
         if device.type == "cuda":
-            # Conservative 5090 -> 2xT4 FP16 throughput scaling: ~6.0x single-T4 / 2 GPUs = 3.0x wall
             proj_2xt4_400q_min = (results["np500_k128"]["ms_per_query_5090"] / 1000.0) * 400.0 * 3.0 / 60.0
             h1_ms_per_q = 1000.0 * h1_wall_s / max(1, h1_lbl_b.height)
             results["serving_cost_fp16"] = {

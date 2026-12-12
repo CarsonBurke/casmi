@@ -14,7 +14,7 @@ routes = lookup.routes
 if __name__ == "__main__":
     with usage.Scope() as scope:
         require(
-            digest(edits.__file__) == "84445d87d94962ea5b110ed5e6435a97e14d5e595fc294d4d1f4f5e8f9f4fa54",
+            digest(edits.__file__) == "a084b6dbe322f69fa4c9130a7d6eb4fdf0b7e3240809de05fd8b87c7bdb8cc5f",
             "changed edits",
         )
         seeds = pl.read_parquet(routes.path("seeds.parquet"), columns=["mono"])["mono"].to_numpy()

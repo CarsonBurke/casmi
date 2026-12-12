@@ -58,8 +58,6 @@ def _battles(heads, comparable, same):
     vote = diff.sum(axis=-1) / np.maximum(k, 1)
     win = np.maximum(np.where(live, diff, 1.0).min(axis=-1), 0.0)
     consensus = np.where(k >= 2, win - win.T, 0.0)
-    # Estimate rival strength only from evidence measured on both endpoints.
-    # This also prevents an unsupported string from appearing to be a best one.
     logit = np.where(live, heads[None, :], 0.0).sum(axis=-1) / np.maximum(k, 1)
     w = np.exp(logit)
     np.fill_diagonal(w, 0.0)
@@ -76,8 +74,6 @@ def _contrasts(menu, formula, heads, live):
     out = np.empty((len(menu.owner), 4))
     measured = np.ones_like(heads, dtype=bool)
     measured[:, 1] = live
-    # Bound pairwise memory by a single slate. No libraries, labels or
-    # preselected catalogue rivals enter the attention distribution.
     for i, j in zip(menu.start, np.r_[menu.start[1:], len(heads)], strict=True):
         f = formula[i:j]
         same = (f[:, None] == f[None, :]).all(axis=-1) & f.any(axis=1)[:, None]
@@ -123,8 +119,6 @@ def design(menu, tape, common_e):
     energy = _gap(common_e["log_L_E"], owner, start, 5.0)
     core = np.column_stack((native, ext))
     inv = d[:, 6:10]
-    # The three heads get one vote each despite differing feature counts.
-    # Use twice the 0.5-design coordinates in the edge kernel.
     read = np.column_stack((inv.mean(axis=1), core[:, [17, 19]].mean(axis=1))) * 2
     names = ORIGIN + choice_model.DIRECT + SEQUENCE
     phys = ("forward", "common_e")

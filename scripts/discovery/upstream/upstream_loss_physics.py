@@ -58,7 +58,6 @@ class Target:
             for mass, vec in self.db
         ):
             return True
-        # The charge-corrected curated fallback does not inject isotope hypotheses.
         return h.hyp_type in {"declared", "radical_M", "na_h_swap"} and any(
             matches(mass, h.neutral_mass, ppm, 0.005) for mass in self.curated
         )

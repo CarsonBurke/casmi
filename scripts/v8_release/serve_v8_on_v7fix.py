@@ -439,8 +439,6 @@ def _run_live_engines(
     pack_queries = pl.read_parquet(check_unsealed(iso_pack / "queries.parquet"), columns=["qid", "spectra"]).with_columns(
         pl.col("qid").cast(pl.Int64)
     ).filter(pl.col("qid").is_in(sel_qids)).sort("qid")
-    # Forward-TTA / Forward-v5 read ALL scans from full_queries_path (e.g. un-capped test/queries.parquet)
-    # when provided, so capping extreme multi-scan bags in iso_pack for E2E never drops scans from Forward!
     if full_queries_path is not None and check_unsealed(full_queries_path).is_file():
         from casmi.queries import read_queries
 
@@ -454,7 +452,6 @@ def _run_live_engines(
         fwd_queries = pack_queries
     q_to_spectra = {int(q): [int(x) for x in sp] for q, sp in fwd_queries.select("qid", "spectra").iter_rows()}
 
-    # 1. Forward-TTA v1_fast on Forward-v4.0 (+ exact zero-FLOP bilat_log unmatched_sum!)
     if enable_fwd40:
         f40_path = check_unsealed(fwd40_ckpt) if fwd40_ckpt is not None else check_unsealed(package_v7 / eng_cfg["forward"]["bundle_relpath"])
         if not f40_path.is_file():
@@ -487,7 +484,6 @@ def _run_live_engines(
         telemetry["engines"]["forward_v4_0_tta"] = rep40
         print(f"  [LIVE forward_v4_0_tta] {rep40}", flush=True)
 
-    # 2. Optional Forward-TTA v1_fast on Forward-v4.5
     if fwd45_ckpt is not None:
         f45_path = check_unsealed(fwd45_ckpt)
         if not f45_path.is_file():
@@ -518,7 +514,6 @@ def _run_live_engines(
         telemetry["engines"]["forward_v4_5_tta"] = rep45
         print(f"  [LIVE forward_v4_5_tta] {rep45}", flush=True)
 
-    # 3. Optional Forward-v5-Physics (bilateral_ll or anchored Latent-CE, domain-blind!)
     if fwd5_ckpt is not None:
         f5_path = check_unsealed(fwd5_ckpt)
         if not f5_path.is_file():
@@ -574,7 +569,6 @@ def _run_live_engines(
         telemetry["engines"]["forward_v5"] = rep5
         print(f"  [LIVE forward_v5] {rep5}", flush=True)
 
-    # 3b. Optional Forward-v6b (9.61M scaled bilateral_ll + anchored Latent-CE, domain-blind!)
     if fwd6_ckpt is not None:
         f6_path = check_unsealed(fwd6_ckpt)
         if not f6_path.is_file():
@@ -620,7 +614,6 @@ def _run_live_engines(
         telemetry["engines"]["forward_v6"] = rep6
         print(f"  [LIVE forward_v6] {rep6}", flush=True)
 
-    # 4. Pack materialization + shared FP sidecar + LibrarySidecar v3 for E2E/E2E-v2, TreeCross/TC-v3 & SpecUni
     need_e2e_any = enable_e2e or (e2e_v2_ckpt is not None)
     need_tc_any = enable_tc or (tc_v3_ckpt is not None)
     if need_e2e_any or need_tc_any or specuni_ckpts:
@@ -639,7 +632,6 @@ def _run_live_engines(
         with TemporaryDirectory(prefix="v8rel-pack-", dir=out_scores_dir) as tmp:
             tmp_p = Path(tmp)
             slate_path = tmp_p / "slate.parquet"
-            # Preserve iso_pack's native qid dtype for materialize_nominees / score_packed
             raw_qid_dtype = pl.read_parquet_schema(iso_pack / "table.parquet")["qid"]
             readable_cands.select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(slate_path)
 
@@ -666,7 +658,6 @@ def _run_live_engines(
                 ).sort("qid", "ik14")
                 n_packed = int(mat_tbl["row"].max()) + 1 if mat_tbl.height else 0
 
-            # Shared CountFP sidecar for E2E/E2E-v2 & TreeCross/TC-v3 (skipped when running SpecUni-only!)
             fp_dir: Path | None = None
             fp_sha = ""
             if need_e2e_any or need_tc_any:
@@ -686,9 +677,6 @@ def _run_live_engines(
                     )
                 fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
 
-            # 4.0 Optional C1BagGraphMatcher v4 BEFORE live library build so `c1_gate_exact_eligible=True`
-            # blocks unconfirmed same-formula library decoys (e.g. `enveda-180` proxy-lib flood) before
-            # E2E / E2E-v2 / TreeCross read LibrarySidecar! Uses zero-RDKit `mat_dir/packed` directly.
             c1_confirmed_keys: set[tuple[int, str]] | None = None
             c1_root = resolved_c1_root
             if c1_ckpt is not None and c1_root is not None:
@@ -697,8 +685,6 @@ def _run_live_engines(
                     c1_df_live = pl.read_parquet(pc1)
                     rep_c1 = {"reused": True, "rows_scored": c1_df_live.height}
                 else:
-                    # Resolve canonical tautomer `metric_key` onto slots & mat_cands so `ik14 != key` (1.9%
-                    # of `library_open_v2`) matches both C1 scoring and `PackedStore` graphs cleanly!
                     from casmi.v8_unify.replay import resolve_metric_keys as _res_c1_mk
 
                     c1_slots_in = slots
@@ -761,7 +747,6 @@ def _run_live_engines(
                 telemetry["engines"]["c1_matcher"] = rep_c1
                 print(f"  [LIVE c1_matcher] {rep_c1}", flush=True)
 
-            # Shared LibrarySidecar v3 + topology companion (+ anchored <=64 E2E chunking for 15 GiB T4 safety!)
             lib_opts: dict = {}
             tc_lib_paths: tuple[Path, Path] | None = None
             e2e_slate_path = slate_path
@@ -828,7 +813,6 @@ def _run_live_engines(
                 if (lib_view / "topology/manifest.json").is_file():
                     lib_opts["library_topology_sha"] = receipt.file_digest(lib_view / "topology/manifest.json")["sha256"]
                 tc_lib_paths = (lib_view, lib_in)
-                # Prebuilt sidecars require exact roster & rank order matching library_inputs/lists_s3.parquet
                 lists_s3 = lib_in / "lists_s3.parquet"
                 if prebuilt_pack and lists_s3.is_file():
                     ls3 = (
@@ -841,7 +825,6 @@ def _run_live_engines(
                     ls3.select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(e2e_slate_path)
                     e2e_max_w = int(ls3.group_by("qid").len()["len"].max()) if ls3.height else 1
 
-            # Build anchored candidate chunks (<= e2e_max_candidates) when scoring live without a fixed prebuilt sidecar
             e2e_chunks: list[pl.DataFrame] | None = None
             if need_e2e_any and library_sidecar is None and e2e_max_candidates > 0:
                 slot_ord = (
@@ -857,7 +840,6 @@ def _run_live_engines(
                     max_chunk=e2e_max_candidates,
                     anchor=min(e2e_anchor, max(0, e2e_max_candidates - 1)),
                 )
-                # If single chunk covers all rows (max_w <= e2e_max_candidates), build one shared live_library
                 if len(e2e_chunks) == 1:
                     e2e_slate_path = tmp_p / "e2e_slate_c0.parquet"
                     e2e_chunks[0].select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(e2e_slate_path)
@@ -894,7 +876,6 @@ def _run_live_engines(
                     e2e_chunk_specs = specs_built
                 return e2e_chunk_specs
 
-            # 4a. Live E2E-TTA (`prod_v1` / `fast_v1` / stock) — strictly <= e2e_max_candidates per unit!
             if enable_e2e:
                 if not (mat_dir / "edges.npz").is_file():
                     raise FileNotFoundError(f"E2E-TTA enabled but edges.npz missing in {mat_dir}")
@@ -969,7 +950,6 @@ def _run_live_engines(
                             **lib_opts,
                         )
                         eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
-                    # Restrict to exact top-K union slate for clean serving parity
                     eraw_top = eraw.join(slate_keys, on=["qid", "ik14"], how="semi")
                     ecols = [
                         "qid",
@@ -1001,7 +981,6 @@ def _run_live_engines(
                 )
                 print(f"  [LIVE e2e_tta] {telemetry['engines']['e2e_tta']}", flush=True)
 
-            # 4a-2. Optional Live E2E-v2 stepped-CE (clean data/corpus RAG; emits ONLY `e2e_v2_score`, preserving `e2e_p_absent`!)
             if e2e_v2_ckpt is not None:
                 e2e_v2_path = check_unsealed(e2e_v2_ckpt)
                 if not e2e_v2_path.is_file():
@@ -1107,7 +1086,6 @@ def _run_live_engines(
                 )
                 print(f"  [LIVE e2e_v2] {telemetry['engines']['e2e_v2']}", flush=True)
 
-            # 4b. Live TreeCross-TTA (or stock) — open LibrarySidecar lazily after E2E releases VRAM!
             if enable_tc:
                 if tc_lib_paths is None and use_live_lib:
                     tc_opts = _build_chunk_live_lib(slate_path, tmp_p / "live_library_tc")
@@ -1151,7 +1129,6 @@ def _run_live_engines(
                 gc.collect()
                 torch.cuda.empty_cache()
 
-            # 4b-2. Optional Live TreeCross-v3 NoRAG (100% library-free, zero RAG decoy risk!)
             if tc_v3_ckpt is not None:
                 tcv3_path = check_unsealed(tc_v3_ckpt)
                 if not tcv3_path.is_file():
@@ -1187,7 +1164,6 @@ def _run_live_engines(
                 telemetry["engines"]["treecross_v3"] = rep_tc3
                 print(f"  [LIVE treecross_v3] {rep_tc3}", flush=True)
 
-            # 4c. Live SpecUni v2/v3 (FP16, K_chunk=32, <= 5 GiB VRAM, shared LibrarySidecar v3)
             if specuni_ckpts:
                 psu = out_scores_dir / "specuni.parquet"
                 if resume_live and psu.is_file():
@@ -1329,8 +1305,6 @@ def run_v8_on_v7fix(
             if isinstance(bundle.displacement_policy, Top25DisplacementConfig)
             else None
         )
-        # Fail-closed C1 exact-donor gate: whenever CLI OR policy enables C1 gating, keep require_c1_gate=True
-        # even if c1_ckpt is absent so missing confirmations NEVER restore legacy exact_eligible!
         eff_c1_gate = bool(
             c1_gate_exact_eligible
             or (policy is not None and policy.enabled and policy.c1_enabled and policy.c1_gate_exact_eligible)
@@ -1380,7 +1354,6 @@ def run_v8_on_v7fix(
             if eff_c1_pinned_corpus is not None
             else None
         )
-        # Fail fast if C1 gating requires a pinned corpus and `--c1-corpus-dir` is omitted/missing or wrong digest!
         if c1_ckpt is not None and not c1_scores_paths and not (out_dir / "live_scores/c1_matcher_scores.parquet").is_file():
             resolved_c1_root_top = _resolve_effective_c1_corpus_dir(
                 c1_ckpt=c1_ckpt,
@@ -1462,7 +1435,6 @@ def run_v8_on_v7fix(
         c1_df_for_policy: pl.DataFrame | None = None
         c1_root = resolved_c1_root_top
 
-        # Reuse pre-computed C1 scores from live_engines or 2xT4 shards when available
         use_policy_c1 = bool(policy is not None and policy.enabled and policy.c1_enabled)
         live_c1_p = out_dir / "live_scores/c1_matcher_scores.parquet"
         if c1_scores_paths:
@@ -1480,7 +1452,6 @@ def run_v8_on_v7fix(
             c1_df_for_policy.write_parquet(out_dir / "c1_matcher_scores.parquet")
             c1_telemetry = dict(live_telemetry.get("engines", {}).get("c1_matcher", {}))
 
-        # Preserve legacy additive C1 boost when C1 was pre-scored with weight=0.0 on a non-policy bundle!
         if (
             c1_df_for_policy is not None
             and not c1_df_for_policy.is_empty()
@@ -1507,7 +1478,6 @@ def run_v8_on_v7fix(
                 )
                 base_scores = np.asarray(base_scores, dtype=np.float64) + add_b
 
-        # Score C1 here ONLY if not already computed inside `_run_live_engines` / shards
         if (
             c1_df_for_policy is None
             and c1_ckpt is not None
@@ -1549,14 +1519,12 @@ def run_v8_on_v7fix(
                 base_scores = np.asarray(base_scores, dtype=np.float64) + c1_boost
             print(f"  [LIVE c1_matcher] {c1_telemetry}", flush=True)
 
-        # Auditable Top-25 Displacement Policy sitting strictly between `score_bundle` and `issue_top25_from_scores`
         slots_out = slots
         final_scores = np.asarray(base_scores, dtype=np.float64)
         km_serve: dict[str, str] = {}
         displacement_audit: dict | None = None
         pass2_telemetry: dict = {}
 
-        # Resolve exact active query universe shared across Stage-A, Stage-B, and Pass-2!
         if qids_filter is not None:
             active_qids = sorted(int(q) for q in qids_filter)
         elif queries_path is not None and check_unsealed(queries_path).is_file():
@@ -1568,7 +1536,6 @@ def run_v8_on_v7fix(
         else:
             active_qids = sorted(int(q) for q in slots["qid"].unique().to_list()) if not slots.is_empty() else []
 
-        # Auto-load Stage-A Latent-CE posteriors for Fwd5 / Fwd6b when present in live_scores/
         eff_fwd5_ce = fwd5_ce_posteriors
         if eff_fwd5_ce is None and (out_dir / "live_scores/fwd5_ce_posteriors.npz").is_file():
             eff_fwd5_ce = load_ce_posteriors(out_dir / "live_scores/fwd5_ce_posteriors.npz")
@@ -1576,7 +1543,6 @@ def run_v8_on_v7fix(
         if eff_fwd6_ce is None and (out_dir / "live_scores/fwd6_ce_posteriors.npz").is_file():
             eff_fwd6_ce = load_ce_posteriors(out_dir / "live_scores/fwd6_ce_posteriors.npz")
 
-        # Track queries that genuinely entered & completed upstream Stage-B scoring BEFORE issuance padding!
         scored_slot_qids = (
             sorted(int(q) for q in slots["qid"].unique().to_list()) if not slots.is_empty() else []
         )
@@ -1623,7 +1589,6 @@ def run_v8_on_v7fix(
                 from casmi.queries import read_queries as _read_p2_queries
                 from casmi.spectra import SpectrumStore as _P2SpectrumStore
 
-                # Run global RAG-free C3 gate ONCE over the exact `active_qids` universe BEFORE any GPU sharding!
                 qdb_global = compute_clean_c3_gate_features(
                     slots,
                     final_scores,
@@ -1641,7 +1606,6 @@ def run_v8_on_v7fix(
                     eff_p2_devs = [str(i) for i in range(torch.cuda.device_count())]
 
                 if len(eff_p2_devs) >= 2 and len(global_gated_qids) >= 2:
-                    # Shard query-local Pass-2 cleanly across available GPUs (`cuda:0`, `cuda:1`, ...) after global gating!
                     t_p2_sh = time.monotonic()
                     q_shards = [global_gated_qids[i :: len(eff_p2_devs)] for i in range(len(eff_p2_devs))]
                     active_p2_pairs = [(d, qs) for d, qs in zip(eff_p2_devs, q_shards, strict=True) if qs]
@@ -1728,7 +1692,6 @@ def run_v8_on_v7fix(
                                 proc.kill()
                         raise
 
-                    # Merge shard Pass-2 results + shared-slate su29_norag scores back onto slots & re-anchor (0.0 ULP per-query!)
                     p2_parts: list[pl.DataFrame] = []
                     su29_parts: list[pl.DataFrame] = []
                     shard_tels: list[dict] = []
@@ -1872,7 +1835,6 @@ def run_v8_on_v7fix(
         if n_nonfinite > 0:
             raise RuntimeError(f"score_bundle produced {n_nonfinite} nonfinite (NaN/inf) scores")
 
-        # Record upstream processing outcomes STRICTLY BEFORE `issue_top25_from_scores` pads anything!
         if displacement_audit is not None and "upstream_processed_qids" in displacement_audit:
             upstream_processed_qids = sorted(int(q) for q in displacement_audit["upstream_processed_qids"])
         else:
@@ -2016,7 +1978,6 @@ def main() -> None:
     ap.add_argument("--c1-weight", type=float, default=35.0, help="Legacy C1 additive boost slope when displacement_policy is disabled")
     ap.add_argument("--c1-min-peaks", type=int, default=2, help="Minimum matched fragment peaks for C1 matcher")
     ap.add_argument("--c1-gate-exact-eligible", action="store_true", help="Gate LibrarySidecar exact_eligible slots strictly on C1-confirmed pairs")
-    # Optional v14 live Pass-2 C3 + SpecWorld GraphCompletionDecoder v2 artifacts
     ap.add_argument("--pass2-cands-parquet", type=Path, default=None, help="Optional pre-scored Pass-2 candidate parquet for replay/testing")
     ap.add_argument("--gc-v2-ckpt", type=Path, default=None, help="Optional SpecWorld GraphCompletionDecoder v2/v3 checkpoint")
     ap.add_argument("--specuni-v29-ckpt", type=Path, default=None, help="Optional SpecUni v29 checkpoint for 100% RAG-free Pass-2 pure-physics scoring")
@@ -2099,7 +2060,6 @@ def main() -> None:
         data_root=args.data_root,
     )
 
-    # Optional multi-GPU 2xT4 query sharding (shards live GPU scoring across devices, merges cleanly before score_bundle)
     if args.live_engines and args.devices and "," in args.devices:
         devs = [d.strip().removeprefix("cuda:") for d in args.devices.split(",") if d.strip()]
         slots_all = pl.read_parquet(check_unsealed(args.slots), columns=["qid"]).with_columns(pl.col("qid").cast(pl.Int64))
@@ -2205,7 +2165,6 @@ def main() -> None:
                 except subprocess.TimeoutExpired:
                     p.kill()
             raise
-        # Merge per-shard live_scores parquets BEFORE extra_plugins (matching single-GPU precedence)
         merged_plugins: list[EnginePlugin] = []
         for fname, cname, colmap in (
             (

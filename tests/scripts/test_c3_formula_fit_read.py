@@ -53,7 +53,6 @@ def test_fitting_uses_one_positive_per_covered_query_and_calibrated_ranks():
         "ms2_signal": ([0.] * 7 + [1.]) * 185,
     })
     labels = frame.select("pool", "qid").unique().with_columns(formula=pl.lit("F7"))
-    # The first bag's truth is absent from its naturally proposed menu.
     labels = labels.with_columns(formula=pl.when(pl.col("qid") == 0).then(pl.lit("other")).otherwise("formula"))
     train = _label(frame, labels, "fit")
     select = _label(frame, labels, "select")

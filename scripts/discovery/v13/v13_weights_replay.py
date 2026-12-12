@@ -140,8 +140,6 @@ def _engines(keys):
 
 
 def offers(ids):
-    # Union64 is decided before masking the raw precursor window. Restrict the
-    # reader joins to its keys and never transfer owner-side labels to the model.
     wanted = pl.Series(ids, dtype=pl.Int64).implode()
     archive = incumbent_transfer
     parts = []
@@ -184,8 +182,6 @@ def offers(ids):
         and not saved.select(pl.struct("qid", "mk").is_duplicated().any()).item(),
         "different raw-window offers",
     )
-    # The before-Arm1 gate reads these same two columns in _attach_served_formula_and_s2.
-    # SlotFill's own later computation of PMI is too late for the gate.
     base = base.with_columns(pmi=pl.col("q") - pl.col("prior"), hyp=~pl.col("member") | pl.col("written"))
     return base.join(_engines(keys), on=KEYS, how="left", maintain_order="left", validate="1:1"), saved
 

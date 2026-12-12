@@ -66,9 +66,9 @@ def brute_stats(key, lm, ex, keys) -> np.ndarray:
 def test_list_stats_against_a_brute_force_reference(seed):
     rng = np.random.default_rng(seed)
     M, K = 400, 23
-    key = torch.tensor(rng.integers(-1, K + 2, M))  # some dead: -1, K, K + 1
-    lm = torch.tensor(np.round(rng.normal(-8, 4, M) * 2) / 2, dtype=torch.float32)  # ties
-    lm[:4] = torch.tensor([1e30, -1e30, 0.0, -0.0])  # any finite magnitude; -0.0 ties +0.0
+    key = torch.tensor(rng.integers(-1, K + 2, M))
+    lm = torch.tensor(np.round(rng.normal(-8, 4, M) * 2) / 2, dtype=torch.float32)
+    lm[:4] = torch.tensor([1e30, -1e30, 0.0, -0.0])
     ex = torch.tensor(rng.random(M) < 0.6)
     got = list_stats(key, lm, ex, K)
     np.testing.assert_allclose(got.numpy(), brute_stats(key, lm, ex, K), rtol=1e-6, atol=1e-6)
@@ -135,7 +135,6 @@ def test_the_steps_list_term_equals_the_read_post_pass(seed):
         cell_r, li = r(c.s, c.q, c.e, c.batch, c.v, c.shape, c.u, read=True)
     assert none is None and li is not None
     live, key = read_keys(c, li)
-    # Every live input is a real peak of a live instance at its own position in its slot's spectrum.
     for j in torch.nonzero(live)[:, 0].tolist():
         x = int(li.inst[j])
         assert c.inst_cell[x] == int(li.cell[j]) and c.slot_peaks[c.inst_slot[x]][int(li.pos[j])] == int(li.key[j])
@@ -145,13 +144,13 @@ def test_the_steps_list_term_equals_the_read_post_pass(seed):
     want[ids] += rl
     alive = c.u.live.reshape(-1)
     torch.testing.assert_close(step, torch.where(alive, want, 0.0), rtol=1e-5, atol=1e-6)
-    assert (step - cell_r).abs()[alive].sum() > 0  # the list term is there
+    assert (step - cell_r).abs()[alive].sum() > 0
 
 
 def test_the_list_term_is_equivariant_under_permuting_a_lists_columns():
     c = case(1)
     r = list_readout(1)
-    perm = [2, 0, 1]  # unit 0's three live columns
+    perm = [2, 0, 1]
     K, C = 2, 3
     moved = [((x // C) * C + perm[x % C]) if x < K * C else x for x in c.v["i_cell"].tolist()]
     v = dict(c.v, i_cell=torch.tensor(moved, dtype=torch.int32))
@@ -197,10 +196,10 @@ def test_the_post_pass_reads_each_list_alone():
     base = post(h, x)
     other = {k: t.clone() for k, t in x.items()}
     j = int(torch.nonzero((x["query"] == 1) & x["explained"])[0])
-    other["log_mass"][j] += 5.0  # a cell of list 1
+    other["log_mass"][j] += 5.0
     moved = post(h, other)
-    assert all(moved[c] == base[c] for c in range(9))  # list 0 untouched
-    assert any(moved[c] != base[c] for c in range(9, 18) if c != int(x["cell"][j]))  # its list's other cells move
+    assert all(moved[c] == base[c] for c in range(9))
+    assert any(moved[c] != base[c] for c in range(9, 18) if c != int(x["cell"][j]))
 
 
 @pytest.mark.parametrize("chunks", [1, 2, 5])
@@ -212,10 +211,9 @@ def test_list_reads_are_batching_and_order_invariant(chunks):
     lr = ListReads(h)
     for part in np.array_split(order.numpy(), chunks):
         part = torch.tensor(part)
-        q = int(x["query"][part].min())  # this chunk's first query; every one before it is complete
+        q = int(x["query"][part].min())
         lr.add(q, q, **{k: t[part] for k, t in x.items()})
     ids, r, diag = lr.result()
-    # fp32 sums in another order: equal to rounding
     assert dict(zip(ids.tolist(), r.tolist(), strict=True)) == pytest.approx(want, rel=1e-5, abs=1e-6)
     assert diag.shape == (2, 4) and diag[:, 0].tolist() == [0, 1] and diag[:, 1].tolist() == [9, 9]
     assert (diag[:, 2:] >= 0).all() and torch.isfinite(diag).all()
@@ -224,12 +222,11 @@ def test_list_reads_are_batching_and_order_invariant(chunks):
 def test_a_repeated_spectrum_counts_once_in_the_statistics_and_per_repeat_in_the_sum():
     h, x = head(2), synthetic(2)
     base = post(h, x)
-    rep = x["cell"] == 3  # cell 3's spectrum listed twice (a donor read's repeat)
+    rep = x["cell"] == 3
     twice = {k: torch.cat([t, t[rep]]) for k, t in x.items()}
     got = post(h, twice)
     assert all(got[c] == pytest.approx(base[c], rel=1e-6, abs=1e-7) for c in base if c != 3)
     assert got[3] == pytest.approx(2 * base[3], rel=1e-5)
-
 
 
 def test_the_shuffled_read_moves_a_repeats_copies_together(monkeypatch):
@@ -246,11 +243,11 @@ def test_the_shuffled_read_moves_a_repeats_copies_together(monkeypatch):
     lr = ListReads(h)
     lr.add(0, 2, **twice)
     lr.result()
-    cell, key, lm, ex = seen[1][:4]  # the shuffled call
+    cell, key, lm, ex = seen[1][:4]
     n = len(x["cell"])
     copy = torch.nonzero(rep)[:, 0]
     assert torch.equal(key[n:], key[copy]) and torch.equal(lm[n:], lm[copy]) and torch.equal(ex[n:], ex[copy])
-    assert not torch.equal(lm[copy], x["log_mass"][copy])  # shuffled
+    assert not torch.equal(lm[copy], x["log_mass"][copy])
 
 
 def test_a_training_unit_listing_a_spectrum_twice_is_refused(packed, kg):  # noqa: F811
@@ -273,9 +270,9 @@ def test_a_training_unit_listing_a_spectrum_twice_is_refused(packed, kg):  # noq
     nll = (a(0), a(0, 2), a(0, 1))
     rs = holding_shape(store, ps, np.r_[np.repeat(nll[0], np.diff(nll[1])), r_mol], np.r_[nll[2], r_spec])
     shape = OmniShape(**dataclasses.asdict(rs) | {"units": 1, "members": 3, "cands": 8})
-    OmniCollator(store, ps, shape, g, lists)(nll, us)  # as drawn: accepted
+    OmniCollator(store, ps, shape, g, lists)(nll, us)
     spec = us.spec.copy()
-    spec[us.spec_off[0] + 1] = spec[us.spec_off[0]]  # member 0's second spectrum is its first again
+    spec[us.spec_off[0] + 1] = spec[us.spec_off[0]]
     with pytest.raises(ValueError, match="lists a spectrum twice"):
         OmniCollator(store, ps, shape, g, lists)(nll, dataclasses.replace(us, spec=spec))
 
@@ -351,11 +348,6 @@ def test_the_list_term_compiled_and_captured_equals_eager_on_the_gpu():
     comp = torch.compile(lambda: c.run(r), fullgraph=True, dynamic=False)
     got, got_g = step(comp)
     torch.testing.assert_close(got, ref, rtol=1e-5, atol=1e-6)
-    # A gradient is a sum over every cell, so compiled and eager differ by its reduction order: float32 rounding
-    # on the tensor's scale, not on each element's (a small element of attn.weight was 3e-6 off at 1.3e-3
-    # relative, its tensor's scale far larger). Held to 1e-4 of each tensor's largest element, floored at the model's
-    # gradient scale (the largest over every parameter): a tensor whose true gradient is zero (attn.bias, under the
-    # softmax's shift invariance) holds rounding alone, which sets no scale of its own.
     names = [None] * len(xs) + [n for n, _ in r.named_parameters()]
     floor = max(float(b.abs().max()) for b in ref_g[len(xs):] if b is not None)
     for n, a, b in zip(names, got_g, ref_g, strict=True):

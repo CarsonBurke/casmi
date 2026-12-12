@@ -41,15 +41,12 @@ def partition(n, fraction, variation, *, widths=WIDTHS, draws=32, passes=24):
     expected = fraction[:, depth].copy()
     start = 0
     for d in widths:
-        # Difference successive suffix sums to recover individual ranks.
         p = -np.diff(fraction[:, start : start + d + 1], axis=1)
         samples = d * p
         mean = samples.mean(axis=1)
         expected += mean
         centered = samples - mean[:, None]
         head += (centered**2).mean(axis=1)
-        # Complete rotations have zero exposure variance at fixed prices.
-        # The remaining positions are contiguous in cyclic rank order.
         r = passes % d
         if r:
             partial = sum(np.roll(centered, -i, axis=1) for i in range(r))
@@ -98,8 +95,6 @@ def log_bound(variance, log_floor):
     lower = log_floor[live]
     left = -np.expm1(lower)
     right = v / left
-    # Remove the (mean-zero) linear term from both supporting values before
-    # summation. The limiting case near one then avoids cancellation.
     gap[live] = (v * (-lower - left) + left**2 * (right - np.log1p(right))) / (v + left**2)
     return gap
 
@@ -143,8 +138,6 @@ def run():
         if fraction[j, 0] < 1 - 1e-8:
             target[j] = np.log1p(-fraction[j, 0])
         else:
-            # Avoid losing very small target probabilities to rounding when
-            # subtracting the competitors' mass from one.
             z = float(row[targets[i] - lo])
             others = row[eligible[lo:hi]].astype(float)
             target[j] = -np.logaddexp(0.0, np.logaddexp.reduce(others - z))

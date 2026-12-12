@@ -15,7 +15,6 @@ COMPETITION = "enveda-casmi26-molecule-id-mass-spectra"
 
 
 def mounted(mount, leaf, archive):
-    # Do not recursively traverse high-latency Kaggle mounts.
     for prefix in ("", "datasets/", "datasets/*/", "competitions/"):
         for folder in (prefix + "*/", prefix + "*/" + archive + "/"):
             yield from mount.glob(folder + leaf)
@@ -45,7 +44,6 @@ def paths(mount):
     )
     marker = unique(readers, "matching code and weights")
     doc = json.loads(signature(marker, PIN))
-    # Presence receipt is an existing signed identity for the bulk mount.
     anchors = (
         p
         for p in mounted(mount, "presence/receipt.json", "catalogue")
@@ -60,8 +58,6 @@ def paths(mount):
 
 
 def assemble(base, reader, doc, root):
-    # Only directories or their siblings are linked. Each mounted presence blob
-    # stays a regular file so the signed bank loader can enforce its own policy.
     root.mkdir()
     roots = {Path(k).parts[0] for k in doc["sizes"]} | {"manifest.json"}
     for item in roots:

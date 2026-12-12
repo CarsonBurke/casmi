@@ -14,7 +14,6 @@ def test_hybrid_slots_block_copies_of_inactive_bags_and_keep_independent_ions(tm
     q, ref = tmp_path / "q", tmp_path / "ref"
     _persist_spectrum_store(_Spectra([([50, 63, 90, 199], 200), ([80, 120], 200)], [8, 9]), q)
     _persist_spectrum_store(_Spectra([([80, 120], 300), ([50, 90], 200), ([40, 80], 190)], [3, 5, 7]), ref)
-    # Hidden and reference releases carry different physical acquisition collection names.
     for store, collection in ((q, "enveda-np-examples"), (ref, "massbank")):
         meta_path = store / "meta.parquet"
         pl.read_parquet(meta_path).with_columns(lib=pl.lit(collection)).write_parquet(meta_path)

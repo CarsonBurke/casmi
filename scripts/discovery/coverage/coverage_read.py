@@ -104,7 +104,6 @@ def main():
     require(all(f["molecule_id"].equals(panel["opaque"]) for f in frames.values()), "wrong order")
     truth = panel["truth_key"].to_numpy().astype("S14")
     require((truth != b"").all(), "empty target")
-    # 36937 cached all possible matches. Never compute missing keys or use cache presence in ranking.
     spells = sorted({s for f in frames.values() for r in ROLES for s in f[r].explode() if s})
     held = dict(MetricKeys().held(pl.Series("smiles", spells)).iter_rows())
     _, groups = np.unique(panel["family"].to_numpy(), return_inverse=True)

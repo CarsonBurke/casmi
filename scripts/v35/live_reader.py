@@ -52,8 +52,6 @@ def _owner_ids(values, side):
     except (TypeError, OverflowError, pl.exceptions.PolarsError) as exc:
         raise ValueError(invalid) from exc
     unique = names.unique(maintain_order=True).to_list()
-    # Python strip in the downstream packer also removes some control
-    # characters that Polars keeps. A second trim could drop an owner.
     if any(not name or name != name.strip() for name in unique):
         raise ValueError(f"Missing or ambiguous {side} owner")
     if len(unique) != series.n_unique():
@@ -83,8 +81,6 @@ def _rank(incumbent, slots, challenger, valid):
 
 
 def _host(forward):
-    # Retain only the fields both projections need. Each tensor crosses the
-    # device boundary once and the device grid can die before either readout.
     return SimpleNamespace(
         scan_ids=forward.scan_ids,
         rows=forward.rows,
@@ -162,7 +158,6 @@ class LiveReader:
             if keys.shape != slots.shape or direct.shape != slots.shape:
                 raise ValueError("Expected one key and Direct score per slot")
             incumbent = ranking.validate(start, keys[slots], direct[slots], limit)
-            # A row names one drawing in this store even across owners.
             order = np.argsort(rows, kind="stable")
             if ((np.diff(rows[order]) == 0) & (keys[order[:-1]] != keys[order[1:]])).any():
                 raise ValueError("Conflicting canonical keys for one drawing row")

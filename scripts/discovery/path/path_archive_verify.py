@@ -28,8 +28,6 @@ def equivalent(a, b):
                 f"changed layout {field.name}",
             )
             if isinstance(x, np.memmap) and isinstance(y, np.memmap):
-                # The two calls authenticated every byte. Same file, shape,
-                # dtype, strides and offset certify the complete contents.
                 require(x.filename == y.filename and x.offset == y.offset, f"changed backing {field.name}")
             else:
                 require(np.array_equal(x, y), f"changed input {field.name}")

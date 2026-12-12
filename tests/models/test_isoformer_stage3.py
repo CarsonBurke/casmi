@@ -76,7 +76,6 @@ def test_native_stage3_packing_is_stable_when_inputs_arrive_in_different_orders(
         np.testing.assert_array_equal(getattr(a, field), getattr(b, field))
     for field in ("i_mol", "i_spec", "i_cell", "ends"):
         np.testing.assert_array_equal(getattr(a.rs, field), getattr(b.rs, field))
-    # Native graphs and acquisitions are mmap stores. The saved plan must never pickle them.
     store = lambda: None  # noqa: E731
     a.rs.store = a.rs.spectra = store
     path = tmp_path / "stage3.pt"

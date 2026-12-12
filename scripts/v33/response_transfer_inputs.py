@@ -113,7 +113,6 @@ def project(*, legacy_zero_domain: bool = False):
     require(set(map(tuple, pairs[rules["within"]])) == set(map(tuple, within)), "changed within comparisons")
     d = transfer.ancestry.measure(panel, rows, issued, pairs, legacy_zero_domain=legacy_zero_domain)
     strict, skeleton = gates(d, pairs)
-    # Only technical availability determines which rows enter the inference files.
     eligible = policy.supported_pairs(direct, pairs) & d["graphs"] & (d["sizes"][pairs[:, 0]] > 0)
     incumbent = pairs[eligible]
     idx, first, second = incumbent.T

@@ -67,7 +67,6 @@ def test_physical_shapes_and_scan_bound_are_preserved():
 
 
 def test_primary_uses_shared_formula_weights_and_pooled_deltas_are_diluted():
-    # Every formula contains one dense win and one partial loss.
     y = np.array([[0.5, 0.5, 0.5, 1.0], [1.0, 1.0, 1.0, 0.5]] * 3)
     primary, _ = stats.density(y, ["a", "a", "b", "b", "c", "c"], [1, 0] * 3)
     assert primary["all"]["family95"] == [0.0, 0.0]
@@ -92,8 +91,6 @@ def test_primary_uses_shared_formula_weights_and_pooled_deltas_are_diluted():
 def test_underfilled_batch_does_not_copy_column_zero_into_padding(monkeypatch):
     import torch
 
-    # The shorter row must retain neither a physical score nor a match flag
-    # in the last column, even though the legal gather index there is zero.
     valid = torch.tensor([[True, True, True], [True, True, False]])
     monkeypatch.setattr(scan.static_batch, "judge_inputs", lambda *args: {"peak_valid": valid})
     kwargs = dict.fromkeys(scan.original.EDGES)

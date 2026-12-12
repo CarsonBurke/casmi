@@ -139,9 +139,6 @@ def locate(bank, graph, keys, recipe):
     keep = (ids >= bank.rep_start[g]) & (ids < bank.rep_start[g] + np.diff(bank.off)[g])
     ids, ix, g = ids[keep], ix[keep], g[keep]
     same = validate(graph, recipe, ix, ids, True)
-    # RDKit keeps one of three starts for a closed 3-bond path. Its
-    # torsion bit can depend on atom order. Keep the proposal order for
-    # every triangle even when the public projection would be available.
     ambiguous = triangle(ids, graph[0], graph[1])
     print("Projection exceptions", int(ambiguous.sum()), flush=True)
     same &= ~ambiguous

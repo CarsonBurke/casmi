@@ -14,7 +14,6 @@ from casmi.forward.resident import ResidentSpectra, _upload
 from casmi.one import fdata
 from casmi.one.fread_runtime import SortedRecords
 
-# name, record attribute, storage type
 FIELDS = (
     (("element", "element", np.int8), ("node", "node", np.int8)),
     (("bonds", "bonds", np.int8), ("order", "order", np.int8)),
@@ -133,7 +132,6 @@ class ResidentF0:
         edge_cap = shape.rows * shape.atoms ** 2
         root = torch.arange(shape.rows, device=device)[:, None] * shape.atoms ** 2
         ij, ji = root + first * shape.atoms + second, root + second * shape.atoms + first
-        # Scatter only native bonds. All dummy destinations have the same zero value.
         at = torch.where(torch.cat((bond_ok, bond_ok), dim=-1), torch.cat((ij, ji), dim=-1), edge_cap)
         order = torch.where(bond_ok, self.tables["order"][bp], 0)
         edge = order.new_zeros(edge_cap + 1).scatter(0, at.flatten(), torch.cat((order, order), dim=-1).flatten())

@@ -48,7 +48,6 @@ class Profile:
         self.count += 1
 
     def measure(self, net, arm, table, ids, cap, target, active):
-        # Only the first four ordinary updates before graph capture.
         if self.count < 4:
             begin = perf_counter()
             self.parity(table, ids, target, active)

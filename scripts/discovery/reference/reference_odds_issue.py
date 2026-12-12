@@ -114,8 +114,6 @@ def prefix(old, new, key, updated, depth, late=False):
         take = np.isin(new, old)
         new, key, updated = new[take], key[take], updated[take]
     if len(new):
-        # Alias winners are independent of the prior. A key's members share
-        # equal added mass and therefore retain their previous relative order.
         order = np.lexsort((new, -updated, key))
         _, first = np.unique(key[order], return_index=True)
         retained = order[first]

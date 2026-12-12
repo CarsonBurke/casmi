@@ -20,7 +20,6 @@ class Emitter(base.Emitter):
         u = base.postorder(graph.site, tree)
         v = u.gather(1, tree.parent.clamp_min(0).long()[..., None].expand_as(u))
         edge = self.edge(tree.bond)
-        # Same ordered-pair function in both directions ensures equivariance.
         left = self.movement(torch.cat((u, v, edge), -1)).float() - 1.8
         right = self.movement(torch.cat((v, u, edge), -1)).float() - 1.8
         rates = torch.stack((left, right, torch.zeros_like(left)), -1).softmax(-1)
@@ -53,7 +52,6 @@ class Emitter(base.Emitter):
             carrier = torch.view_as_real(self.carriers[obs.adduct.long()]).flatten(2)
             kernel = torch.view_as_complex((paths.shift @ carrier).reshape(b, MODES, 2, BINS, 2))
             characteristic = x.view(b, MODES, 2, BINS) * kernel
-            # Positive rounding guard for tiny negative FFT residuals.
             raw = torch.fft.irfft(
                 (characteristic * paths.mix[:, 1:, None, None]).sum(1) * self.window, n=SIZE
             )

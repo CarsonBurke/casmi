@@ -22,8 +22,6 @@ VERSION = 2
 READ_CACHE = "read_cache_v2"
 RELEASE = Path("tmp/toys_20261119/astra/challenge_f0_placement/policy/release_order.parquet")
 RELEASE_SHA256 = "0414d1ce6eab986844d749c845f46f785d21e596adb9f90254839df5169bcb79"
-# A query whose richest spectrum keeps at most this many peaks after the library search's cleaning carries almost no
-# structure evidence (npchem's replicate read: such records match anything). Reported as its own stratum, never dropped.
 SINGLE_PEAK = 1
 
 

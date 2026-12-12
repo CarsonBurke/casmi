@@ -72,7 +72,6 @@ def joined(role, lower, upper, sources, skeleton):
     universe = np.concatenate(
         [np.array([0], np.uint64), *[s[t["sid"][1:]] for t, s in zip(panels, skeleton, strict=True)]]
     )
-    # The physical offset is applied only after the row-zero sentinel.
     originals = np.column_stack(
         [
             np.where(t["index"] > 0, t["index"] + start, 0)

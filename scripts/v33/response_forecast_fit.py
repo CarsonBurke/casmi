@@ -74,7 +74,6 @@ def summarize(scores, groups, components):
     for group, keep in groups.items():
         keys, inv = np.unique(components[keep], return_inverse=True)
         values = np.column_stack([entry["single"][keep] for entry in rows.values()])
-        # Repeated component draws count each component's original number of pairs.
         total = np.zeros((len(keys), len(scores)))
         np.add.at(total, inv, values)
         draws = rng.multinomial(len(keys), np.full(len(keys), 1 / len(keys)), size=4096)
@@ -120,7 +119,6 @@ def run(stage):
     np.savez(path, **{k: v.reshape(-1, 2) for k, v in scores.items()})
     files = {p.name: digest(p) for p in stage.iterdir()}
     frozen = perf_counter()
-    # Derive retrospective strata only after every decision is frozen.
     from casmi.cache import release_random
     from casmi.molstore import MolStore, mol_cache
     from scripts.v33.ion_direction_read import strata

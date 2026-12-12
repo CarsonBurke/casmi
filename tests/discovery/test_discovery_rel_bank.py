@@ -15,8 +15,6 @@ from scripts.discovery import rel_bank_witness as witness
 
 
 def arrays():
-    # Shared formula 1 begins after an unrelated formula. Formula 2 is
-    # contiguous in physical bytes. Formula 4 follows a hole in the old bank.
     native = np.array([2, 3, 2, 1, 3, 4])
     off = np.r_[0, native.cumsum()]
     base = np.array([-1, 2, 5, -1, 10, -1])
@@ -33,7 +31,7 @@ def test_all_partial_intervals():
     args, dense = arrays()
     x = bank.Packed(*args)
     assert len(x) == len(dense) and x.nbytes == dense.nbytes and x.shape == dense.shape
-    assert len(x._delta) == 5  # The two neighboring shared ranges are coalesced.
+    assert len(x._delta) == 5
     with ExitStack() as stack:
         readers = [stack.enter_context(transfer.PackedReader(a)) for a in x._data]
         for a in range(len(dense) + 1):
@@ -108,7 +106,6 @@ def test_lexicographic_exclusion_proof_is_independent_of_physical_order():
     physical = dict(
         formula=np.array([[2, 3], [1, 1], [1, 2]]), off=np.array([0, 4, 7, 9]), group=np.array([1, 2, 0, 0])
     )
-    # Old order 1, 2, 0 with widths 3, 2, 4.
     slots = np.array([6, -1, 0, 3])
     np.testing.assert_array_equal(witness.exclusions(physical, slots), [2, 5, 8])
 

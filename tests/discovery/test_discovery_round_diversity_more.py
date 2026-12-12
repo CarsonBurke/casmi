@@ -11,8 +11,6 @@ from scripts.discovery import round_diversity_more as more
 def test_every_subset_against_dense_reference():
     rng = np.random.default_rng(5687)
     x = rng.standard_normal((9, 246)).astype(np.float32)
-    # Four different cases at and below a top-25 tie, including a very
-    # large negative score, a close tie across zero, and an unavailable row.
     off = np.array([0, 46, 85, 135, 175, 212, 246], np.int64)
     x[:, 46:85] = 1 + rng.uniform(-0.00002, 0.00002, (9, 39))
     x[:, 85:135] = -1000 + rng.uniform(-0.02, 0.02, (9, 50))

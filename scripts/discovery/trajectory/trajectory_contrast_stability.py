@@ -94,8 +94,6 @@ def evaluate(m, increment, coeff, base, delta, labels, score, *, widths=CUTOFFS)
         fixed = np.where(keep, score, 0.0)
         held = np.where(keep, base, 0.0)
         change = np.where(keep, delta, 0.0)
-        # The primary shifts and marks are independent of other offered molecules.
-        # Re-evaluate only the two normalizers using their actual retained inputs.
         b = native.price(g, m.weighted, m.scores, increment, coeff)
         class_only = classes.restore(held, change, c)
         full = classes.restore(b, change, c)

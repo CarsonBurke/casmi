@@ -96,7 +96,6 @@ def declaration(i, parent):
 
 
 def split(i):
-    # Fold zero is explicitly protected, never actually used for selection.
     return panel_inner.Split(i, 0)
 
 

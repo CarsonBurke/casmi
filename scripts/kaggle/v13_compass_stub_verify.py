@@ -33,7 +33,6 @@ def mount():
         ("competition", "data/raw/competition"),
     ):
         (INPUT / name).symlink_to(Path(path).resolve())
-    # The developer tree has untracked bytecode. Mirror only the signed Kaggle artifact names.
     source = stage.parent.DATA.resolve()
     doc = json.loads((source / "casmi-release.json").read_bytes())
     for relative in [*doc["files"], "casmi-release.json"]:

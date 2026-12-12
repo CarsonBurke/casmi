@@ -170,7 +170,6 @@ def report(tape, family, target, m, masks, role, weight, valid, *, draws, genera
         and np.array_equal(cells["outside"], m.outside),
         "incorrect population",
     )
-    # Keep the fixed-family comparison for continuity; also link ion donors and recipients.
     linked = rel_live_swap_grade.linked(family, tape.peer)
     compared = ("all", "peer_changed", "matched", "adduct_matched", "c3", "v13_C1C2")
     paired = ("all", "matched", "c3", "v13_C1C2", "catalogue_truth", "generated_truth", "target_no_prior")

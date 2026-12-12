@@ -230,7 +230,7 @@ class Rewind:
         self.live = [*params, *(t for e in emas for t in (*e.avg, e.n))]
         with torch.no_grad():
             self.saved = [t.detach().clone() for t in self.live]
-            self.state = [(t, t.detach().clone()) for t in self._opt_state()]  # holds the tensors: their ids stay theirs
+            self.state = [(t, t.detach().clone()) for t in self._opt_state()]
 
     def _opt_state(self) -> list[torch.Tensor]:
         values = [v for opt in self.opts for s in opt.state.values() for v in s.values()]
@@ -261,17 +261,6 @@ def _ema_update(params: list[torch.Tensor], avg: list[torch.Tensor], weight: tor
     torch._foreach_add_(avg, delta)
 
 
-# The same update fused by Inductor: one pass that reads each parameter and average once and writes the average,
-# instead of eager's three (a temporary difference written and read twice). Inductor's FMA contraction is off
-# (`emulate_precision_casts`), so each element rounds as eager's sub, mul and add do: bitwise the eager update. The
-# weight is computed eagerly (Triton's division is not eager's correctly rounded one). Compiled on first use, not at
-# import: `torch.compile` imports Dynamo (about 1.5 s), and serving imports this module.
-# A compile with `emulate_precision_casts` switches the process from Triton's bundled libdevice to the CUDA
-# toolkit's from then on (`torch._inductor.runtime.compile_tasks._set_triton_libdevice_path`), and each FX cache
-# entry records the libdevice it was built with: graphs compiled after the first fused update key differently from
-# those before it, so a process that compiles them in another order misses their entries.
-# The pin lives in `casmi.cuda_graph` (`pin_libdevice`, at import). One region per EMA: its parameter list is one
-# layout, its update one variant.
 def _ema_update_fused():
     from casmi.cuda_graph import compiled
 
@@ -334,7 +323,7 @@ class EMA:
         self.decay = decay
         self.n = torch.zeros((), device=params[0].device)
         self.fused = fused
-        self._update = None  # the fused update, compiled on first use
+        self._update = None
 
     @torch.no_grad()
     def update(self) -> None:
@@ -371,7 +360,6 @@ class _AnchoredL2(torch.autograd.Function):
         ctx.save_for_backward(*inputs)
         ctx.count = count
         gap = torch._foreach_sub(inputs[:count], inputs[count:])
-        # Match the reported scalar from separate FP32 norms, including their rounding.
         return torch.stack(torch._foreach_norm(gap)).square().sum().mul(0.5)
 
     @staticmethod
@@ -437,7 +425,6 @@ class GraphedUpdate:
             elif active and self._pattern is None:
                 from casmi.cuda_graph import eager
 
-                # Warm the same update on a side stream before capturing it.
                 self._warmup_stream = torch.cuda.Stream(device=self.params[0].device)
 
                 def warm():
@@ -472,5 +459,4 @@ class GraphedUpdate:
         else:
             torch._foreach_copy_(self._grads, grads)
         self._graph.replay()
-        # Each replay writes the same output. The caller owns this step's norm.
         return self._norm.clone()

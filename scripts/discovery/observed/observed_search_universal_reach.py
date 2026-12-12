@@ -61,8 +61,6 @@ def bound(target, mask, locate, grid):
         require(len(physical) == 0, "one-step discrepancy")
         distinct, new = locate(two)
         retained = grade.MODEL.buckets(grid.formula[new]) != omission[i]
-        # A different count vector can be a protonation convention mismatch.
-        # This is an opportunity count, never an accepted molecular identity.
         other = np.vstack((target[i], target[i]))
         other[:, 1] += np.array([-1, 1])
         reverse = (other[:, None] - DELTA[None]).reshape(-1, len(target[i]))

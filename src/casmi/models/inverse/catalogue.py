@@ -23,26 +23,15 @@ ENV = "CASMI_INVERSE_CATALOGUE"
 PIN = "CASMI_INVERSE_CATALOGUE_SHA256"
 FP = "fp_morgan3-4096_ap2048_tt1024"
 GRAPH = "molgraph_a9_b3_max128"
-KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}  # the catalogue's stores by root name
-STORE_KINDS = {"fp": KINDS[FP], "molgraph": KINDS[GRAPH]}  # and by `casmi.structure.featurise` name
-# Morgan r2/2048 bit records (`chem.morgan_cache`) ship as no shard: a catalogue row's record is the on-bits of its
-# packed fingerprint in the isomer store (`plan_morgan`, which `casmi.cache.CSRCache.rows` asks for that store).
+KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}
+STORE_KINDS = {"fp": KINDS[FP], "molgraph": KINDS[GRAPH]}
 MORGAN = "morgan2-2048"
-ISOMERS = Path(os.environ["CASMI_ISOMERS_DIR"]) if os.environ.get("CASMI_ISOMERS_DIR") else ROOT / "data/e2s/isomers"  # `generate.guided.ISOMERS`, named without importing guided's stack
+ISOMERS = Path(os.environ["CASMI_ISOMERS_DIR"]) if os.environ.get("CASMI_ISOMERS_DIR") else ROOT / "data/e2s/isomers"
 ISOMER_FILES = ("fp.npy", "db_to_row.npy")
-# Kaggle's input mount (the kernel writer's `INPUT`): the isomer store is never read from it.
 INPUT_MOUNT = Path(os.environ.get("CASMI_INPUT") or "/kaggle/input").resolve()
 SHARD_FILES = ("fp_off.npy", "fp_idx.npy", "fp_val.npy", "graph_off.npy", "graph_idx.npy")
-# The manifest and key-index ZIP take two of Kaggle's 50 data entries.
 MAX_SHARD_ARCHIVES = 48
-# A local mirror's catalogue rows (`mirror`), as sorted disjoint [start, stop) intervals: a key hit outside them is a
-# miss, computed as without a catalogue.
 SPANS = "mirror-spans.npy"
-# Kaggle's input mount (gcsfuse, measured by marvintmb/casmi-io-probe) serves one read at a time: one thread reads
-# 32-64 MiB requests at 104-165 MB/s, 4-16 concurrent ones 2.4-2.8 MB/s in all. So the mirror reads on one thread,
-# in offset order, in requests of MIRROR_REQUEST bytes, and reads through a gap of up to MIRROR_GAP between two spans
-# rather than open another request. 32 MiB is the best gap of maint's request model on the e2e, visible and hidden-like
-# span sets (data/tmp/maint_20261123/catalogue/span_requests.json: break-even 30-60 MB; 64 MiB and more read worse).
 MIRROR_REQUEST = 64 << 20
 MIRROR_GAP = 32 << 20
 
@@ -187,7 +176,6 @@ def open_catalogue(root: Path, digest: str):
         _assert_confined_path(member_path, allow_root=root, context=f"open_catalogue:payload:{name}")
         if member_path.stat().st_size != receipt["bytes"]:
             raise ValueError(f"inverse catalogue payload mismatch: {name}")
-    # Confine KeyIndex directory and every version / array file to `root` BEFORE `KeyIndex.open()` stats or mmaps!
     keys_root = payload["keys"] / "keys"
     _assert_confined_path(keys_root, allow_root=root, context="open_catalogue:keys_root")
     expected_key_dir = payload["keys"] / key_path
@@ -285,7 +273,7 @@ def rows_of(root: Path, smiles: list[str]) -> np.ndarray:
     spans = root / SPANS
     if os.path.islink(spans) or spans.exists():
         _assert_confined_path(spans, allow_root=root, context="rows_of:spans")
-    if spans.is_file():  # a mirror holds only its spans' records: a hit outside them is a miss
+    if spans.is_file():
         rows[~in_spans(rows, np.load(spans))] = -1
     return rows
 
@@ -402,9 +390,9 @@ def plan_morgan(cache, smiles: list[str], chunk: int, root: Path):
     iso = np.full(len(smiles), -1, np.int64)
     for start in range(0, len(smiles), cache.LOOKUP_CHUNK):
         pos, records = index.lookup(arrays, smiles[start:start + cache.LOOKUP_CHUNK])
-        if ((records < 0) | (records >= len(db_to_row))).any():  # not this database's rows after all: compute
+        if ((records < 0) | (records >= len(db_to_row))).any():
             return None, None
-        order = np.argsort(records)  # the row map read in order
+        order = np.argsort(records)
         iso[start + pos[order]] = db_to_row[records[order]]
     tasks = []
     for start in range(0, len(smiles), chunk):
@@ -415,7 +403,7 @@ def plan_morgan(cache, smiles: list[str], chunk: int, root: Path):
 
 def in_spans(rows: np.ndarray, spans: np.ndarray) -> np.ndarray:
     """Whether each of `rows` lies in one of `spans`, sorted disjoint [start, stop) intervals."""
-    if not len(spans):  # a mirror of no rows holds none
+    if not len(spans):
         return np.zeros(len(rows), bool)
     at = np.searchsorted(spans[:, 0], rows, side="right") - 1
     return (at >= 0) & (rows < spans[np.maximum(at, 0), 1])
@@ -515,11 +503,10 @@ def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, requ
     copied = whole = 0
     shard_of = {s["path"]: i for i, s in enumerate(manifest["shards"])}
     starts = np.concatenate([[0], ends[:-1]])
-    reached = np.zeros(len(ends), bool)  # shards holding a row of some span
+    reached = np.zeros(len(ends), bool)
     for a, b in spans:
         reached[np.searchsorted(ends, a, side="right"):np.searchsorted(ends, b - 1, side="right") + 1] = True
     try:
-        # Offsets first: a payload's spans are read off the local copy of its offsets.
         for name in sorted(manifest["files"], key=lambda n: not n.endswith("_off.npy")):
             path = Path(name)
             src, dst = payload[path.parts[0]] / path, partial / path
@@ -529,9 +516,9 @@ def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, requ
             size = src.stat().st_size
             shard = shard_of.get(path.parts[0])
             if shard is not None and not reached[shard]:
-                ranges = []  # a shard no span reaches: a hole of its size, never opened by `plan`
+                ranges = []
             elif shard is None or path.name.endswith("_off.npy") or not path.name.endswith(".npy"):
-                ranges = [(0, size)]  # keys, offsets, receipts: whole
+                ranges = [(0, size)]
                 whole += size
             else:
                 base = int(starts[shard])
@@ -545,7 +532,7 @@ def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, requ
                 keep = hi > lo
                 ranges = [(item.offset + int(off[a]) * item.itemsize, item.offset + int(off[b]) * item.itemsize)
                           for a, b in zip(lo[keep], hi[keep], strict=True) if off[b] > off[a]]
-                ranges.insert(0, (0, item.offset))  # the .npy header
+                ranges.insert(0, (0, item.offset))
             copied += _copy_ranges(src, dst, ranges, request, gap, source_root=source, destination_root=partial)
         manifest_src = source / MANIFEST
         manifest_dst = partial / MANIFEST

@@ -4,7 +4,6 @@ import json
 import math
 from pathlib import Path
 
-# Freeze the read set. Never follow paths in receipts or discover new holdouts.
 SLATE = "v34_slate_20261211"
 JOBS = {
     f"{SLATE}/physics": "casmi.v34.slate-physics.v1",
@@ -99,7 +98,6 @@ def summarize(job, r):
         "casmi.v34.slate-physics.v1",
         "casmi.v34.slate-physics-domains.v1",
     ):
-        # Only fresh model calls are inside score_s. Published axes include archive reuse.
         if schema == "casmi.v35.uniform-grid.v1":
             fresh = count(r["multiway"])
         else:

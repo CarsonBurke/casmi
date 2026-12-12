@@ -84,7 +84,6 @@ def measure(counts, precision, held, train, p, z, score, truth, baseline, witnes
     off = np.empty_like(rate)
     for start in range(0, len(counts), 512):
         sl = slice(start, start + 512)
-        # Empty held batches contribute no loss in this draw.
         w = wt[sl].copy()
         w[w.sum(axis=1) == 0] = 1
         for i in range(2):

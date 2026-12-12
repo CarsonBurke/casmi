@@ -7,7 +7,6 @@ ORACLES = [enumerate_components, polynomial]
 
 
 def forest():
-    # A fork with a chain, and a disconnected edge plus an isolated vertex.
     parent = torch.tensor([[2, 2, 4, 4, -1], [1, -1, -1, -1, -1]], dtype=torch.int32)
     masses = torch.tensor([[1, 7, 3, 8, 2], [9, 6, 2, 0, 0]], dtype=torch.double)
     omega = torch.tensor([0, 0.21, -0.21, 2.3], dtype=torch.double)
@@ -46,7 +45,6 @@ def test_translation_of_charged_atom(solve):
 @pytest.mark.parametrize("solve", ORACLES)
 def test_new_root_preserves_undirected_edges(solve):
     z, c, p, parent = (x[:1] for x in forest())
-    # Root at old vertex 0. New edges are 1->2, 3->4, 4->2, 2->0 in old labels.
     order = [1, 3, 4, 2, 0]
     reroot = torch.tensor([[3, 2, 3, 4, -1]])
     result = solve(z[:, order], c[:, order], p[:, [1, 3, 2, 0, 4]], reroot)
@@ -57,7 +55,6 @@ def test_new_root_preserves_undirected_edges(solve):
 def test_complex_gradients_and_directional_derivative(singular):
     z, c, p, parent = forest()
     if singular:
-        # Exact zero of 1-p+p*z on a leaf. A backwards pass dividing by it fails.
         z[0, 3, 3] = -1
         p[0, :2] = torch.tensor([0.0, 1.0])
     inputs = tuple(x.requires_grad_() for x in (z, c, p))
@@ -70,7 +67,6 @@ def test_complex_gradients_and_directional_derivative(singular):
     dz, dc, dp = gradients[1]
     assert not dp[parent < 0].any()
     assert not dz[1, 3:].any() and not dc[1, 3:].any()
-    # Exercise the real adjoint of a complex objective, including phase angles.
     direction = torch.arange(c.numel(), dtype=c.dtype).view_as(c) * 0.03
     direction[1, 3:] = 0
     dc_step = torch.zeros_like(c)

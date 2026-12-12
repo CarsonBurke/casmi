@@ -127,7 +127,6 @@ def build_specuni_norag_formula_aware_bags(
             scans = [int(s) for s in raw_scans if int(s) >= 0]
         if not scans or not items:
             continue
-        # Deterministic per-query formula vocabulary: distinct formulas strictly get distinct formula_ids!
         uniq_forms = sorted({fm for _, fm in items if fm})
         f_to_id = {fm: idx for idx, fm in enumerate(uniq_forms)}
         next_unknown_id = len(f_to_id)
@@ -155,7 +154,6 @@ def build_specuni_norag_formula_aware_bags(
     return bags
 
 DEFAULT_PASS2_PHYSICS_ENGINES: tuple[tuple[str, float, float], ...] = (
-    # (column_name, weight, sd_floor_from_w1_db_median)
     ("su29_norag", 0.55, 2.5),
     ("fwd5_lce_bilat", 0.175, 1.8),
     ("fwd6_lce_bilat", 0.175, 1.8),
@@ -261,7 +259,7 @@ def anchor_pass2_pure_physics(
           scores or Rank-1 ordering of other proposals!).
     - Guaranteed `0.0 ULP` invariant to other queries in the batch!
     """
-    _ = eb_k0  # Kept for signature compatibility
+    _ = eb_k0
     priors = dict(DEFAULT_ENGINE_SD_PRIORS)
     if sd_priors:
         priors.update({str(k): float(v) for k, v in sd_priors.items()})
@@ -280,9 +278,6 @@ def anchor_pass2_pure_physics(
             f"{db_phys_df.columns} / {p2_raw_df.columns}"
         )
 
-    # Compute per-query robust (median, Q75, count) strictly from Stage-A reference rows when available.
-    # NEVER compute proposal-cohort statistics on `p2_raw_df`: empty-DB (`n_db == 0`) queries strictly use
-    # fixed per-engine calibration `(mu_prior, sd_prior)` so each proposal row is 100% independent!
     db_stats_parts: list[pl.Expr] = []
     for col, _, _, _ in active_engs:
         if col in db_phys_df.columns:
@@ -328,7 +323,6 @@ def anchor_pass2_pure_physics(
                     .then((pl.col(q75_c) - pl.col(mu_c)).clip(lower_bound=0.0) * 1.4826)
                     .otherwise(0.0)
                 )
-                # Reference-incumbent-only spread: NEVER contaminated by Pass-2 rows when Stage-A rows exist!
                 sd_db_safe = pl.when(n_db >= 3.0).then(
                     pl.max_horizontal(usd_db, pl.lit(sp))
                 ).otherwise(pl.lit(sp))
@@ -342,9 +336,6 @@ def anchor_pass2_pure_physics(
             sd_safe = pl.when(sd_expr.is_finite()).then(sd_expr.clip(lower_bound=0.25)).otherwise(pl.lit(sp))
             fin = pl.col(col).cast(pl.Float64).is_finite()
             z_raw = (pl.col(col).cast(pl.Float64) - mu_expr) / sd_safe
-            # Apply [-6, 6] Z-clip strictly when anchored to Stage-A reference rows (`has_db_any`).
-            # On empty-DB (`n_db == 0`), preserve linear `(x - mu_prior) / sd_prior` so raw negative
-            # forward log-likelihoods never saturate identically at -6.0 and every row stays 100% independent.
             z = pl.when(has_db_any).then(z_raw.clip(-6.0, 6.0)).otherwise(z_raw)
             z_exprs.append(pl.when(fin).then(z).otherwise(None).cast(pl.Float64).alias(z_name))
             z_cols_weights.append((z_name, float(w)))
@@ -453,7 +444,6 @@ def score_specuni_norag_smiles_live(
             s_max=s_max,
         )
 
-        # Sort bags by candidate length for minimal padding waste (preserving 1 shared bag per query!)
         chunks.sort(key=lambda ch: len(ch["rows"]))
         amp_dtype = torch.float16 if force_fp16 else torch.bfloat16
         use_amp = device.type == "cuda"
@@ -461,7 +451,6 @@ def score_specuni_norag_smiles_live(
 
         i0 = 0
         while i0 < len(chunks):
-            # Keep peak T4 VRAM bounded when a shared incumbent+novel bag has >64 candidates
             cur_bs = 1 if len(chunks[i0]["rows"]) > 64 else max(1, int(batch_queries))
             ch = chunks[i0 : i0 + cur_bs]
             if cur_bs > 1 and max(len(x["rows"]) for x in ch) > 64:
@@ -542,8 +531,6 @@ def score_pass2_pure_physics_live(
     amp_dtype = torch.float16 if force_fp16 else torch.bfloat16
     work = p2_cands.with_columns(pl.col("qid").cast(pl.Int64))
     has_metric_key = "metric_key" in work.columns
-    # Carry canonical identity (`qid, metric_key, smiles` + unique `__score_row_id`) so two distinct
-    # same-formula `metric_key` candidates sharing `(qid, ik14)` NEVER collide or overwrite each other!
     join_keys = ["qid", "metric_key", "smiles"] if has_metric_key else ["qid", "smiles"]
     sort_keys = ["qid", "ik14", *(["metric_key"] if has_metric_key else []), "smiles"]
     slate_cols = ["qid", "ik14", *(["metric_key"] if has_metric_key else []), "smiles", "formula"]
@@ -557,7 +544,6 @@ def score_pass2_pure_physics_live(
     peak_vram = 0.0
     sc_df = slate_cands.select("__score_row_id", *join_keys)
 
-    # 0. Optional SpecUni v29 norag (100% RAG-free; note serve_pass2_v14 scores incumbents+novels on ONE shared slate)
     if specuni_ckpt is not None and Path(specuni_ckpt).is_file():
         su_nr, su_fw, rep_su = score_specuni_norag_smiles_live(
             check_unsealed(specuni_ckpt),
@@ -577,7 +563,6 @@ def score_pass2_pure_physics_live(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    # 1. Optional Forward-v5-LCE (reusing Stage-A per-scan Latent-CE posteriors!)
     if fwd5_ckpt is not None and Path(fwd5_ckpt).is_file():
         lce5, st5, _, rep5 = score_forward_v5_tta_live(
             check_unsealed(fwd5_ckpt),
@@ -605,7 +590,6 @@ def score_pass2_pure_physics_live(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    # 2. Forward-v6b-LCE (reusing Stage-A per-scan Latent-CE posteriors!)
     if fwd6_ckpt is not None and Path(fwd6_ckpt).is_file():
         lce6, st6, _, rep6 = score_forward_v5_tta_live(
             check_unsealed(fwd6_ckpt),
@@ -633,7 +617,6 @@ def score_pass2_pure_physics_live(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    # 3. Forward-v4.5 TTA
     if fwd45_ckpt is not None and Path(fwd45_ckpt).is_file():
         tta45, st45, _, rep45 = score_forward_tta_live(
             check_unsealed(fwd45_ckpt),

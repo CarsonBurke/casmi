@@ -179,7 +179,6 @@ def checkpoint_storage_gate(repository: Path, run_dirs: list[Path], common_init:
         retained = sum(path.stat().st_blocks * 512 for path in files if path.is_file() and not path.name.endswith('.tmp'))
         allocated[str(directory)] = retained
         remaining += max(0, gib - retained)
-    # Stale temporaries in another arm cannot fund the next atomic replacement.
     remaining += gib
     if common_init is not None:
         used = common_init.stat().st_blocks * 512 if common_init.exists() else 0

@@ -57,7 +57,6 @@ def study(tape, gnps_only):
     with ThreadPoolExecutor(max_workers=min(2, grant())) as pool:
         for name, beta, steps, raw in pool.map(lambda arm: fit_arm(tape, train, held, arm), arms):
             parameters[name], iterations[name], scores[name] = beta, steps, raw
-    # All fits and grade inputs for this contrast are fixed before reading targets.
     grades = {n: fit.labels(values, counts, tape["target"][held]) for n, values in scores.items()}
     same = tape["equal"][held]
     novel = ~np.isin(tape["cap"][held], np.unique(tape["cap"][train]))

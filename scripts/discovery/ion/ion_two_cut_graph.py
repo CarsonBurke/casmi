@@ -39,7 +39,6 @@ def _labels(n, edges):
         head[u] = 2 * j
         link[2 * j + 1] = head[v]
         head[v] = 2 * j + 1
-    # A spanning tree and the opposite endpoint for each of its bonds.
     up = np.full(n, -1, np.int32)
     up[0] = -2
     parent = np.empty(n, np.int32)
@@ -124,7 +123,6 @@ def _ring(atoms, edges, feat, cached, lo, hi, n_bridges, result, group):
         bridges += not ring
     if bridges != n_bridges:
         raise ValueError("different signed bridge count")
-    # Recover exactly the same local attachment slots as K1.
     mapping = np.empty(0, np.int32)
     if n > rel_sites.SITES:
         _, mapping = rel_sites._quotient(atoms, edges, rel_sites.SITES)
@@ -140,15 +138,11 @@ def _ring(atoms, edges, feat, cached, lo, hi, n_bridges, result, group):
             if not _same(labels, i, j):
                 continue
             if not feat[i, 2]:
-                # The cached K2 suffix contributes one central bridge
-                # fragment for each such pair. K1 already addresses it.
                 ptr += 1
                 continue
             ring_count += 2
             if not assigned[i]:
                 if rows == anchor:
-                    # Empty coordinate: the retained endpoint for arcs
-                    # starting here is v, the first raw endpoint of i.
                     _row(result[rows], edges, feat, mapping, i, False)
                     group[rows] = classes
                     rows += 1
@@ -180,7 +174,6 @@ def _ring(atoms, edges, feat, cached, lo, hi, n_bridges, result, group):
                 if not -128 <= charge < 128:
                     raise ValueError("unrepresentable ring charge")
                 scratch[6] = 128 + charge
-                # Strict nesting implies order by size is the path order.
                 place = rows
                 while place > anchor and result[place - 1, 5] > scratch[5]:
                     for k in range(24):
@@ -233,7 +226,6 @@ def block(atom_off, atoms, bond_off, bonds, feat, draw, slots, whole, cut_off, r
         ):
             raise ValueError("physical graph dimensions do not match K1")
         if whole[s, 0] or v - u == k:
-            # K1 excludes disconnected salts. A tree has no ring state.
             offsets[pos + 1] = count
             if not whole[s, 0]:
                 exposure[pos, 0] = k * (k - 1) // 2

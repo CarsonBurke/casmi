@@ -132,7 +132,6 @@ def run():
             k: score(rows, menu, cache, heads[1][:, 0], diagnostics=(heads[0], heads[2]))
             for k, rows in ((1, first), (4, start))
         }
-        # Only grading below. Every product in both policies already has every counterfactual score.
         label = expand_graph(graphs[target], expand=False).original
         wanted = menu.ids.get(label, -1)
         reached = any(key in keys[uid] for keys, _ in slates.values())

@@ -17,8 +17,8 @@ def test_a_lease_under_the_busy_floor_and_an_inflated_vram_declaration_warn():
     assert "WARNING: the card ran this job's kernels 2% of its lease" in idle and "declared" not in idle
     over = rss.lease_warnings(22.0, 7.1, 0.5)
     assert "WARNING: 22 GiB VRAM declared for a 7.1 GiB peak" in over and "--vram 9" in over
-    assert "for a 0.0 GiB peak" in rss.lease_warnings(16.0, 0.0, None)  # declared, never touched the card
-    assert rss.lease_warnings(None, 0.0, None) == ""  # a CPU job
+    assert "for a 0.0 GiB peak" in rss.lease_warnings(16.0, 0.0, None)
+    assert rss.lease_warnings(None, 0.0, None) == ""
 
 
 def test_a_jobs_share_sums_its_cgroup_and_the_cgroups_under_it():

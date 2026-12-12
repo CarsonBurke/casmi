@@ -25,8 +25,8 @@ from scripts.discovery import refit_model as base
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
 
-ISSUER = "a14c66f0a74094f2eb0f5108f9411559472a984b286a53cd7062b16b5c967c3e"
-ENCODER = "2c36e167b937a74d721c5c0d66b2a3532c7775970b9af851a599dc79868a98b6"
+ISSUER = "1961f516a1095c8f05327467d9592a0f1245ccf10890fe582e558b49060ae9b8"
+ENCODER = "fe9e4a0a355ea818c55c8d5efa8f2c74fdc794621964d86ac27218b9b3ac8ee6"
 ARMS = ("stratified", "hard")
 ROOT = first.ROOT.parent / "hard-issue"
 

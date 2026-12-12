@@ -34,7 +34,6 @@ _M2_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
 
 FormulaDelta = tuple[tuple[str, int], ...]
 
-# Core substituent-shift operators for same-formula (-X -> +X) 2-step regioisomerization
 _ISOMER_SHIFT_OP_NAMES: tuple[str, ...] = (
     "CH2",
     "O",
@@ -69,7 +68,7 @@ class Beam2StepCandidate:
     exact_mass: float
     s_ret: float
     prior_bonus: float
-    route: str  # "adm_2step" | "adm_shift" | "adm_1step" | "brics_step2"
+    route: str
     path: str
     seed_smiles: str
     seed_source: str
@@ -192,7 +191,6 @@ def _build_op_tables() -> tuple[
                 continue
             two_step[comb].append(((i1, s1), (i2, s2)))
 
-    # Sort each bucket by sum of prior weights descending (deterministic tie-break)
     for k, lst in two_step.items():
         lst.sort(
             key=lambda pr: (
@@ -215,12 +213,10 @@ def _order_pair_for_step1(p1: tuple[int, int], p2: tuple[int, int]) -> list[tupl
     """Order a 2-step op pair so detaches (-1) run before attaches (+1) to minimize branching."""
     if p1 == p2:
         return [(p1, p2)]
-    # Always try detach-first if one is detach and the other is attach
     if p1[1] == -1 and p2[1] == 1:
         return [(p1, p2), (p2, p1)]
     if p2[1] == -1 and p1[1] == 1:
         return [(p2, p1), (p1, p2)]
-    # Both same sign: prefer smaller-mass / simpler op first, plus reverse
     m1 = BIOSYNTHETIC_OPS[p1[0]].mass_delta
     m2 = BIOSYNTHETIC_OPS[p2[0]].mass_delta
     if m1 <= m2:
@@ -261,7 +257,6 @@ def generate_beam_2step_candidates(
     inter_seeds_out: list[tuple[str, float]] | None = None,
 ) -> list[Beam2StepCandidate]:
     """Run formula-exact Spec2FP-v4-guided 2-step biosynthetic + BRICS beam search."""
-    # Normalize target formulas
     norm_targets: list[tuple[str, dict[str, int], float]] = []
     seen_tf: set[str] = set()
     for tf in target_formulas:
@@ -278,7 +273,6 @@ def generate_beam_2step_candidates(
     if not norm_targets or not seeds:
         return []
 
-    # Parse unique seeds (preserve input priority order, capped at max_seeds)
     parsed_seeds: list[tuple[BeamSeed, Chem.Mol, str, dict[str, int], tuple[int, ...]]] = []
     seen_seed_canon: set[str] = set()
     for s in seeds:
@@ -300,8 +294,6 @@ def generate_beam_2step_candidates(
     if not parsed_seeds:
         return []
 
-    # Product accumulator keyed by canonical non-isomeric SMILES
-    # value: (mol, formula_str, exact_mass, prior_bonus, route, path, seed_smiles, seed_source)
     products: dict[str, tuple[Chem.Mol, str, float, float, str, str, str, str]] = {}
 
     def _register_product(
@@ -318,7 +310,6 @@ def generate_beam_2step_candidates(
     ) -> None:
         if exclude_seed_keys and canon_smi in seen_seed_canon:
             return
-        # Fast formula conservation check
         pcounts = parse_formula(rdMolDescriptors.CalcMolFormula(mol))
         if pcounts != tf_counts:
             return
@@ -326,11 +317,8 @@ def generate_beam_2step_candidates(
         if prev is None or prior_bonus > prev[3]:
             products[canon_smi] = (mol, tf_str, tf_mass, prior_bonus, route, path, seed_smi, seed_src)
 
-    # Step 1: Collect unique intermediates paired with their exact remaining Step-2 op
-    # inter_tasks: list of (inter_mol, inter_canon, tf_idx, next_op_idx, next_sign, route, step1_label, prior_bonus, seed_smi, seed_src)
     inter_tasks: list[tuple[Chem.Mol, str, int, int, int, str, str, float, str, str]] = []
     seen_inter_task: set[tuple[str, int, int, int]] = set()
-    # Also cache 1-step expansions per (seed_canon, op_idx, sign) so we never expand the same op twice
     step1_cache: dict[tuple[str, int, int], list[tuple[Chem.Mol, str, float]]] = {}
 
     def _expand_step1(
@@ -361,7 +349,6 @@ def generate_beam_2step_candidates(
         for s_obj, smol, scanon, scounts, sranks in parsed_seeds:
             diff = _formula_diff(tf_counts, scounts)
 
-            # Route 1C: Direct 1-step ADM (covers any 1-step missed by ADM cap/formula)
             if diff in _ONE_STEP_OPS:
                 for op_idx, sign in _ONE_STEP_OPS[diff]:
                     op = BIOSYNTHETIC_OPS[op_idx]
@@ -379,7 +366,6 @@ def generate_beam_2step_candidates(
                             s_obj.source,
                         )
 
-            # Route 1B: Same-formula 2-step (-X -> +X) substituent shift
             if not diff and enable_isomer_shift:
                 for op_idx in _SHIFT_OP_IDXS:
                     op = BIOSYNTHETIC_OPS[op_idx]
@@ -404,7 +390,6 @@ def generate_beam_2step_candidates(
                             )
                         )
 
-            # Route 1A: Formula-exact 2-step biosynthetic tailoring (op1 + op2 == diff)
             if diff in _TWO_STEP_OPS:
                 pairs = _TWO_STEP_OPS[diff][:max_pairs_per_seed_formula]
                 for p1, p2 in pairs:
@@ -432,7 +417,6 @@ def generate_beam_2step_candidates(
                                 )
                             )
 
-    # Score unique Step-1 intermediates once with Spec2FP-v4 and beam-prune to top `beam_width`
     selected_tasks: list[tuple[float, tuple[Chem.Mol, str, int, int, int, str, str, float, str, str]]] = []
     top_inter_seeds: list[tuple[str, float]] = []
     if inter_tasks:
@@ -445,7 +429,6 @@ def generate_beam_2step_candidates(
                 uniq_inter_mols.append(task[0])
         inter_scores = scorer.score_mols(uniq_inter_mols, z_spec, z_rank)
 
-        # Keep top unique intermediates for hybrid Step-2 BRICS
         inter_by_score = sorted(
             ((float(inter_scores[idx]), ismi) for ismi, idx in uniq_inter_idx.items()),
             key=lambda x: (-x[0], x[1]),
@@ -454,7 +437,6 @@ def generate_beam_2step_candidates(
         if inter_seeds_out is not None:
             inter_seeds_out.extend(top_inter_seeds)
 
-        # Stratify beam_width across adm_2step and adm_shift (per-operator!) so -CH2 never starves -O/-H2/-CH2O
         scored_2step = []
         shift_by_op: dict[int, list[tuple[float, tuple[Chem.Mol, str, int, int, int, str, str, float, str, str]]]] = defaultdict(list)
         for task in inter_tasks:
@@ -467,13 +449,11 @@ def generate_beam_2step_candidates(
         for op_k in shift_by_op:
             shift_by_op[op_k].sort(key=lambda x: (-x[0], -x[1][7], x[1][1]))
 
-        # Allocate up to half of beam_width to adm_2step and half (or more if adm_2step has fewer) to op-stratified adm_shift
         half = max(1, beam_width // 2)
         take_2 = scored_2step[:half]
         rem_2 = scored_2step[half:]
 
         shift_budget = max(beam_width - len(take_2), half)
-        # Round-robin across shift operators so CH2, O, H2, H2O, CH2O all get guaranteed slots
         take_s = []
         rem_s = []
         if shift_by_op:
@@ -498,7 +478,6 @@ def generate_beam_2step_candidates(
             leftover = sorted(rem_2 + rem_s, key=lambda x: (-x[0], -x[1][7], x[1][1]))
             selected_tasks.extend(leftover[: beam_width - len(selected_tasks)])
 
-    # Step 2A: Expand pruned beam intermediates with their exact complementary Step-2 op
     ranks_cache: dict[str, tuple[int, ...]] = {}
     for _, task in selected_tasks:
         imol, ismi, tf_idx, b_idx, b_s, route, step1_lbl, pbonus, seed_smi, seed_src = task
@@ -527,7 +506,6 @@ def generate_beam_2step_candidates(
             if n_emitted >= max_prod_per_inter_op:
                 break
 
-    # Step 2B: Hybrid Step-2 BRICS (DB/analog seeds + top-16 Spec2FP-v4 Step-1 intermediates)
     if brics_index is not None and enable_brics_step2:
         brics_seed_objs: list[BricsAnalogSeed] = []
         seen_b: set[str] = set()
@@ -579,7 +557,6 @@ def generate_beam_2step_candidates(
     if not products:
         return []
 
-    # Step 3: Final Spec2FP-v4 scoring on ALL unique exact-formula products
     prod_items = list(products.items())
     prod_mols = [v[0] for _, v in prod_items]
     prod_scores = scorer.score_mols(prod_mols, z_spec, z_rank)
@@ -589,7 +566,6 @@ def generate_beam_2step_candidates(
         key=lambda i: (-float(prod_scores[i]), -prod_items[i][1][3], prod_items[i][0]),
     )
 
-    # Compute metric_key ONLY on the top `top_k * 2` ranked products (fast: <=256 InChI calls)
     seed_mks: set[str] = set()
     if exclude_seed_keys:
         for _, smol, _, _, _ in parsed_seeds:

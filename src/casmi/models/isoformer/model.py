@@ -83,10 +83,10 @@ from casmi.spectra import MAX_CE_VALUES
 from casmi.transformer import ReLU2, TransformerBlock
 
 N_FOURIER = 16
-PEAK_RAW_IN = 4 * N_FOURIER + 6  # Fourier(mz), Fourier(loss), log_w, w, rank_frac, log_rank, mz/pmz, log1p(raw_peaks)
-SCAN_PAIR_IN = 8  # same_scan, same_adduct, same_pol, dce, |dce|, both_ce, stepped_i, stepped_j
-COMP_SCALARS = 3  # reach_ctx, (L_p - max_ctx L_p)/10, explained * (1 - reach_ctx)
-ANN_FEAT_DIM = 4 * N_ELEMENTS + 8  # log1p(f), f>0, log1p(F-f), (F-f)>0, matched, log1p(m), kind[3], err, prec_m, prec_err
+PEAK_RAW_IN = 4 * N_FOURIER + 6
+SCAN_PAIR_IN = 8
+COMP_SCALARS = 3
+ANN_FEAT_DIM = 4 * N_ELEMENTS + 8
 
 
 @dataclass
@@ -96,152 +96,136 @@ class IsoFormerConfig:
     q_layers: int = 3
     ax_layers: int = 3
     ffn_mult: int = 2
-    d_mol: int = 256  # frozen omni-kin2 MoleculeEncoder width
-    d_row: int = 128  # frozen omni-kin2 RowHead state width
+    d_mol: int = 256
+    d_row: int = 128
     n_adducts: int = 64
     graph_adapter_layers: int = 1
     graph_adapter_heads: int = 8
-    graph_adapter_ffn_mult: int = 2  # set 4 in Stage 2 to match omni-kin2 MoleculeEncoder for pretrained init
-    cross_heads: int = 6  # Peak->Atom heads (must divide d_model)
-    comparative: bool = False  # False = Arm 1A (independent); True = Arm 1B (axial comparative)
-    ctx_k: int = 32  # unit-shared hard-context size for comparative K/V masking
-    p_max: int = 256  # max peaks per query bag
-    s_max: int = 12  # max scans represented in Q_bag peak/scan tokens
-    scan_sat: float = 8.0  # saturating effective-scan scale: S / (1 + S / scan_sat)
+    graph_adapter_ffn_mult: int = 2
+    cross_heads: int = 6
+    comparative: bool = False
+    ctx_k: int = 32
+    p_max: int = 256
+    s_max: int = 12
+    scan_sat: float = 8.0
     dropout: float = 0.1
     grad_checkpoint: bool = False
-    # Stage 2 upgrades (all default False for 100% Stage 1 checkpoint parity)
-    frag_atom_bind: bool = False  # bind adapted atom states to formula rows via fused fragment_pool (in/out)
-    row_context: bool = False  # per-molecule ISAB cross-fragment competition self-attention over formula rows
-    anchor_bb_log_rho: bool = False  # anchor Q_bag rho_all logits to omni-kin2 pretrained q.log_rho
-    use_subformula_ann: bool = False  # per-candidate subformula + neutral-loss + precursor error at Cell Binding
+    frag_atom_bind: bool = False
+    row_context: bool = False
+    anchor_bb_log_rho: bool = False
+    use_subformula_ann: bool = False
     library_analog: bool = False
     library_dropout: float = 0.45
     library_separate_alignments: bool = False
     library_donor_readout: bool = False
     library_flash_analog: bool = False
     library_direct_logit: bool = False
-    library_direct_gate_scale: float = 1.0  # multiplier on zero-init direct_gate (5.0 breaks <=15m AdamW gate stall)
+    library_direct_gate_scale: float = 1.0
     library_topology: bool = False
     library_route_events: str = "none"
-    cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
-    # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
-    use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
-    use_cand_ev: bool = False  # provenance-free external chemistry evidence (ana_wmean, lib_sim_max, writer_pmi, s1p_xe)
-    n_ev_channels: int = 4  # number of external chemistry evidence channels
-    ev_dropout: float = 0.25  # training modality dropout on cand_ev (all-channel + per-channel)
-    use_fit_summary: bool = False  # per-candidate spectral-fit summary + same_formula pairwise bias
-    axial_peak_atom: bool = False  # candidate- & rival-aware Peak->Atom refresh inside each AxialLayer
-    use_carrier_product: bool = False  # conditional product-ion and carrier branching over exact edges
-    intensity_physics: bool = False  # exact continuous MS2 intensity residuals, distribution matching & competitor readout
-    conserved_peak_mass: bool = False  # exact isotope-item conserved JSD & missing mass (`casmi.forward.peak_mass`)
-    frag_atom_mask: bool = False  # exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention
-    frag_atom_mask_soft: bool = False  # softer head bank: half free global (0/0), 1/4 ion (+1.5/-1.5), 1/4 loss (-1/+1.5)
-    mol_contrastive: bool = False  # donor-centred contrastive Spectrum<->Graph dual-encoder head (zero MAX_K=3 cliff)
-    mol_contrastive_fp: bool = False  # fuse 7,168-dim CountFP CSR tower into MolContrastiveHead z_mol
-    detach_ll_in_ce: bool = False  # detach bb.spec_ll inside ll_weighted during training (blocks S2/S3 CE corruption of V4 ll)
-    spec_energy_physics: bool = False  # spectrum-inferred effective CE (f_prec, mean/std rel_mz, entropy) for missing-CE H1/NP500
-    ce_dropout: float = 0.0  # training query-level CE->NaN dropout probability (bridges 92%-CE train to 0%-CE H1 / 36%-CE NP500)
-    # Stage 4 / E2E v6 upgrades (all default to exact v1-v5 legacy values for 100% checkpoint parity)
-    d_q: int = 0  # >0: wider Q_bag trunk width (e.g. 384) projected to d_model; 0 = legacy d_model
-    q_heads: int = 0  # >0: Q_bag head count (must divide d_q); 0 = legacy n_heads
-    q_ffn_mult: int = 0  # >0: Q_bag FFN multiplier (e.g. 4); 0 = legacy ffn_mult
-    n_fourier: int = 16  # Fourier frequency count for mz & neutral loss (16 legacy; 64 matches S1-P mDa precision)
-    q_peak_mlp: bool = False  # True: 2-layer GELU peak_in MLP (matching S1-P); False = legacy single Linear
-    q_strip_density: bool = False  # True: strip raw_peaks, rank_frac, log_rank from peak_in (blocks e180 density shortcut!)
-    d_con: int = 256  # MolContrastiveHead embedding dim (256 legacy; 512 matches S1-P)
-    fp_hidden: int = 0  # >0: dense bf16 GEMM 2-layer CountFP MLP hidden dim (e.g. 1536); 0 = legacy embedding_bag
-    fp_mlp_dropout: float = 0.0  # >0: hidden dropout inside fp_mlp (matches S1-P MoleculeEncoder regularization)
-    con_zero_init_mol: bool = False  # True: zero-init mol_proj[-1] so pretrained FP contrastive is bit-exact at step 0
-    con_init_scale: float = 0.0  # initial scalar value of MolContrastiveHead.direct_con_scale
-    use_omni_readout: bool = False  # True: fuse frozen pretrained Omni v4 Readout R_cell as gated anchor + ctx gaps
-    omni_r_dropout: float = 0.0  # training query-level dropout on omni_r_cell (blocks crutch collapse of axial trunk!)
-    # Stage 5 / E2E v11 physics-native upgrades (default False/0.0 for 100% v10 checkpoint parity)
-    dead_scan_safe_smin: bool = False  # candidate-permutation-invariant dead/ringing scan veto before scan_smin
-    grass_tau: float = 0.0  # >0: soft <1% grass peak reweighting on PeakBag.w (matches Omni-v6-Physics / Forward-v5-v3)
-    # Stage 6 / E2E-v2-10xData-ZeroCE (default "raw" for 100% backward compatibility with v10.2 checkpoints)
-    denoise_mode: str = "raw"  # Pure-physics SpecDenoise filter mode ("raw", "ABC", etc.) applied before Omni+IsoFormer
+    cand_struct_bias: bool = False
+    use_absent_head: bool = False
+    use_cand_ev: bool = False
+    n_ev_channels: int = 4
+    ev_dropout: float = 0.25
+    use_fit_summary: bool = False
+    axial_peak_atom: bool = False
+    use_carrier_product: bool = False
+    intensity_physics: bool = False
+    conserved_peak_mass: bool = False
+    frag_atom_mask: bool = False
+    frag_atom_mask_soft: bool = False
+    mol_contrastive: bool = False
+    mol_contrastive_fp: bool = False
+    detach_ll_in_ce: bool = False
+    spec_energy_physics: bool = False
+    ce_dropout: float = 0.0
+    d_q: int = 0
+    q_heads: int = 0
+    q_ffn_mult: int = 0
+    n_fourier: int = 16
+    q_peak_mlp: bool = False
+    q_strip_density: bool = False
+    d_con: int = 256
+    fp_hidden: int = 0
+    fp_mlp_dropout: float = 0.0
+    con_zero_init_mol: bool = False
+    con_init_scale: float = 0.0
+    use_omni_readout: bool = False
+    omni_r_dropout: float = 0.0
+    dead_scan_safe_smin: bool = False
+    grass_tau: float = 0.0
+    denoise_mode: str = "raw"
 
 
 class PeakBag(NamedTuple):
     """Dense multi-scan peak bag for `B_q` active queries (`(U, K_mem)` flattened to active or full `U * K_mem`)."""
 
-    # Shape conventions: B_q = U * K_mem (inactive queries have all masks False), K_cand = C, P = bag peaks, S_bag <= s_max
-    mz: torch.Tensor  # (B_q, P) float64
-    pmz: torch.Tensor  # (B_q, P) float32
-    w: torch.Tensor  # (B_q, P) float32
-    rank_frac: torch.Tensor  # (B_q, P) float32
-    log_rank: torch.Tensor  # (B_q, P) float32
-    raw_peaks: torch.Tensor  # (B_q, P) float32
-    valid: torch.Tensor  # (B_q, P) bool
-    scan_idx: torch.Tensor  # (B_q, P) int64 in [0, S_bag)
-    adduct: torch.Tensor  # (B_q, P) int64
-    polarity: torch.Tensor  # (B_q, P) int64 (0 or 1)
-    ce: torch.Tensor  # (B_q, P, MAX_CE_VALUES) float32 (may hold NaN)
-    gate: torch.Tensor  # (B_q, P) float32 from backbone Q
-    # Per-scan metadata for the S_bag scans represented in the bag:
-    scan_valid: torch.Tensor  # (B_q, S_bag) bool
-    scan_adduct: torch.Tensor  # (B_q, S_bag) int64
-    scan_polarity: torch.Tensor  # (B_q, S_bag) int64
-    scan_ce: torch.Tensor  # (B_q, S_bag, MAX_CE_VALUES) float32
-    scan_pmz: torch.Tensor  # (B_q, S_bag) float32
-    scan_raw_peaks: torch.Tensor  # (B_q, S_bag) float32
-    scan_n_peaks: torch.Tensor  # (B_q, S_bag) float32
-    # Mapping from (B_q, K_cand, P) -> flat instance-peak index in [0, P_inst), -1 where invalid/absent
-    inst_peak: torch.Tensor  # (B_q, K_cand, P) int64
-    # ALL scans of each query (for exact kinetic spec_ll aggregation, even when S_all > S_bag on np500!):
-    all_scan_valid: torch.Tensor  # (B_q, S_all) bool
-    all_scan_adduct: torch.Tensor  # (B_q, S_all) int64
-    all_scan_polarity: torch.Tensor  # (B_q, S_all) int64
-    all_scan_ce: torch.Tensor  # (B_q, S_all, MAX_CE_VALUES) float32
-    all_scan_pmz: torch.Tensor  # (B_q, S_all) float32
-    all_scan_raw_peaks: torch.Tensor  # (B_q, S_all) float32
-    all_scan_n_peaks: torch.Tensor  # (B_q, S_all) float32
-    all_scan_ll: torch.Tensor  # (B_q, K_cand, S_all) float32 exact kinetic spec_ll
-    cand_mol: torch.Tensor  # (B_q, K_cand) int64 batch molecule index
-    cand_valid: torch.Tensor  # (B_q, K_cand) bool
-    # Unit-shared hard-context mask for Arm 1B comparative K/V attention: (B_q, K_cand) bool
+    mz: torch.Tensor
+    pmz: torch.Tensor
+    w: torch.Tensor
+    rank_frac: torch.Tensor
+    log_rank: torch.Tensor
+    raw_peaks: torch.Tensor
+    valid: torch.Tensor
+    scan_idx: torch.Tensor
+    adduct: torch.Tensor
+    polarity: torch.Tensor
+    ce: torch.Tensor
+    gate: torch.Tensor
+    scan_valid: torch.Tensor
+    scan_adduct: torch.Tensor
+    scan_polarity: torch.Tensor
+    scan_ce: torch.Tensor
+    scan_pmz: torch.Tensor
+    scan_raw_peaks: torch.Tensor
+    scan_n_peaks: torch.Tensor
+    inst_peak: torch.Tensor
+    all_scan_valid: torch.Tensor
+    all_scan_adduct: torch.Tensor
+    all_scan_polarity: torch.Tensor
+    all_scan_ce: torch.Tensor
+    all_scan_pmz: torch.Tensor
+    all_scan_raw_peaks: torch.Tensor
+    all_scan_n_peaks: torch.Tensor
+    all_scan_ll: torch.Tensor
+    cand_mol: torch.Tensor
+    cand_valid: torch.Tensor
     ctx_mask: torch.Tensor
-    n_scans_total: torch.Tensor  # (B_q,) float32
-    # Stage 2 optional fields (default None for Stage 1 compatibility)
-    all_scan_bb_log_rho: torch.Tensor | None = None  # (B_q, S_all) float32 from omni-kin2 Q
-    ann_table: torch.Tensor | None = None  # (N_ann, N_ANN + 2) int16 shared lookup table (NOT B_q-indexed!)
-    cand_ann_idx: torch.Tensor | None = None  # (B_q, K_cand, P) int64 index into ann_table (0 = empty/pad)
-    hard_cols: torch.Tensor | None = None  # (B_q, K_cand) bool unit-shared top-8 hardest rivals for aux loss
-    max_atoms: int | None = None  # precomputed CPU scalar max(mol_atoms) to avoid GPU->CPU .item() sync
-    # Stage 3 optional fields (default None for Stage 1/2 compatibility)
-    cand_ev: torch.Tensor | None = None  # (B_q, K_cand, E_ev) float32 provenance-free external chemistry channels
-    cand_ev_valid: torch.Tensor | None = None  # (B_q, K_cand, E_ev) bool valid mask per channel
-    cand_formula_id: torch.Tensor | None = None  # (B_q, K_cand) int64 per-query formula group id (-1 = unknown/pad)
-    inst_for_all: torch.Tensor | None = None  # (B_q, K_cand, S_all) int64 instance index per (query, cand, scan)
-    peak_evidence_offset: torch.Tensor | None = None  # (B_q, P) float32 Bayes signal-vs-noise offset per bag peak
-    # Molecule-indexed CountFP CSR arrays (NOT B_q-indexed!; M = shape.mols)
-    fp_idx: torch.Tensor | None = None  # (nnz,) int32/int64 CountFP feature indices in [0, 7168)
-    fp_val: torch.Tensor | None = None  # (nnz,) uint8/float32 saturated counts
-    fp_off: torch.Tensor | None = None  # (M + 1,) int64 CSR offsets
-    # Spectrum-inferred effective collision energy (B_q-indexed): [f_prec, mean_rel_mz, std_rel_mz, w_entropy]
-    scan_energy: torch.Tensor | None = None  # (B_q, S_bag, 4) float32
-    all_scan_energy: torch.Tensor | None = None  # (B_q, S_all, 4) float32
-    # True when query-level CE->NaN dropout was already applied to `v["s_ce"]` before `extract_backbone`
-    # (couples unfrozen Omni Query/Emission + IsoFormer Q_bag to the exact same draw without double-dropping).
+    n_scans_total: torch.Tensor
+    all_scan_bb_log_rho: torch.Tensor | None = None
+    ann_table: torch.Tensor | None = None
+    cand_ann_idx: torch.Tensor | None = None
+    hard_cols: torch.Tensor | None = None
+    max_atoms: int | None = None
+    cand_ev: torch.Tensor | None = None
+    cand_ev_valid: torch.Tensor | None = None
+    cand_formula_id: torch.Tensor | None = None
+    inst_for_all: torch.Tensor | None = None
+    peak_evidence_offset: torch.Tensor | None = None
+    fp_idx: torch.Tensor | None = None
+    fp_val: torch.Tensor | None = None
+    fp_off: torch.Tensor | None = None
+    scan_energy: torch.Tensor | None = None
+    all_scan_energy: torch.Tensor | None = None
     ce_dropped: bool = False
 
 
 class IsoFormerOut(NamedTuple):
-    score: torch.Tensor  # (B_q, K_cand) float32 total score = ll_weighted + r_iso
-    ll_weighted: torch.Tensor  # (B_q, K_cand) float32 w_eff * sum_s rho_s * spec_ll
-    w_eff: torch.Tensor  # (B_q, K_cand) float32 exact weight for Scores.w
-    r_iso: torch.Tensor  # (B_q, K_cand) float32 residual IsoFormer logit
-    w_ll: torch.Tensor  # (B_q,) float32 query-only ll gate
-    peak_grounding: torch.Tensor | None = None  # optional (B_q, K_cand, P) float32 mean peak attention weights
-    z_absent: torch.Tensor | None = None  # optional (B_q,) float32 calibrated null-candidate logit for C3 detection
-    lib_out: LibraryReadoutOut | None = None  # optional direct library readout tensors (for lib_aux_ce)
-    s_int: torch.Tensor | None = None  # optional (B_q, K_cand) float32 pure-spectral intensity logit (for int_aux_ce)
-    gen_loss: torch.Tensor | None = None  # optional () float32 bilateral generative MS2 anchor loss on truth scans
-    s_con: torch.Tensor | None = None  # optional (B_q, K_cand) float32 contrastive Spectrum<->Graph cosine (for con_aux)
-    s_con_perm: torch.Tensor | None = None  # optional (B_q, K_cand) training-only cross-bag permuted-spectrum cosine
-    r_iso_perm: torch.Tensor | None = None  # optional (B_q, K_p) training-only wrong-spectrum S3 r_iso anti-prior probe
-    perm_cols: torch.Tensor | None = None  # optional (B_q, K_p) int64 candidate column indices for r_iso_perm
+    score: torch.Tensor
+    ll_weighted: torch.Tensor
+    w_eff: torch.Tensor
+    r_iso: torch.Tensor
+    w_ll: torch.Tensor
+    peak_grounding: torch.Tensor | None = None
+    z_absent: torch.Tensor | None = None
+    lib_out: LibraryReadoutOut | None = None
+    s_int: torch.Tensor | None = None
+    gen_loss: torch.Tensor | None = None
+    s_con: torch.Tensor | None = None
+    s_con_perm: torch.Tensor | None = None
+    r_iso_perm: torch.Tensor | None = None
+    perm_cols: torch.Tensor | None = None
 
 
 def _soft_grass_bag_w(
@@ -251,15 +235,14 @@ def _soft_grass_bag_w(
     if tau <= 0.0:
         return w
     wf = torch.where(valid, w.float().clamp(min=0.0), torch.zeros_like(w, dtype=torch.float32))
-    s_oh = F.one_hot(scan_idx.clamp(0, s_bag - 1), s_bag).float() * valid[..., None].float()  # (B_q, P, S_bag)
-    # Max peak weight per (bag, scan)
-    w_per_s = wf[..., None] * s_oh  # (B_q, P, S_bag)
-    max_w_s = w_per_s.amax(dim=1).clamp(min=1e-12)  # (B_q, S_bag)
-    max_w_p = (s_oh * max_w_s[:, None, :]).sum(dim=-1).clamp(min=1e-12)  # (B_q, P)
-    rel = (wf / max_w_p).square()  # linear relative intensity (since w ~ sqrt(I))
+    s_oh = F.one_hot(scan_idx.clamp(0, s_bag - 1), s_bag).float() * valid[..., None].float()
+    w_per_s = wf[..., None] * s_oh
+    max_w_s = w_per_s.amax(dim=1).clamp(min=1e-12)
+    max_w_p = (s_oh * max_w_s[:, None, :]).sum(dim=-1).clamp(min=1e-12)
+    rel = (wf / max_w_p).square()
     raw = torch.where(valid, wf * (rel / (rel + float(tau))), torch.zeros_like(wf))
-    tot_s = (raw[..., None] * s_oh).sum(dim=1).clamp(min=1e-12)  # (B_q, S_bag)
-    tot_p = (s_oh * tot_s[:, None, :]).sum(dim=-1).clamp(min=1e-12)  # (B_q, P)
+    tot_s = (raw[..., None] * s_oh).sum(dim=1).clamp(min=1e-12)
+    tot_p = (s_oh * tot_s[:, None, :]).sum(dim=-1).clamp(min=1e-12)
     return torch.where(valid, raw / tot_p, torch.zeros_like(wf)).to(w.dtype)
 
 
@@ -279,13 +262,13 @@ def _dead_scan_veto_mask(
     Strictly symmetric in candidate order (`amax(dim=1)`), with safe fallback to `s_has` if all scans are dead.
     """
     with torch.no_grad():
-        w_p = w_bag.float()[:, None, :, None]  # (B_q, 1, P, 1)
-        scan_w_tot = (s_onehot * w_p).sum(dim=2)  # (B_q, K, S_bag)
-        scan_w_exp = (s_onehot * w_p * has_grid[..., None].float()).sum(dim=2)  # (B_q, K, S_bag)
-        scan_expl = scan_w_exp / scan_w_tot.clamp(min=1e-8)  # (B_q, K, S_bag)
+        w_p = w_bag.float()[:, None, :, None]
+        scan_w_tot = (s_onehot * w_p).sum(dim=2)
+        scan_w_exp = (s_onehot * w_p * has_grid[..., None].float()).sum(dim=2)
+        scan_expl = scan_w_exp / scan_w_tot.clamp(min=1e-8)
         scan_expl_v = torch.where(s_has, scan_expl, torch.full_like(scan_expl, -1.0))
-        scan_expl_max = scan_expl_v.amax(dim=1)  # (B_q, S_bag) symmetric over K!
-        bag_max_expl = scan_expl_max.amax(dim=1, keepdim=True)  # (B_q, 1)
+        scan_expl_max = scan_expl_v.amax(dim=1)
+        bag_max_expl = scan_expl_max.amax(dim=1, keepdim=True)
         is_dead = (scan_expl_max >= 0.0) & (scan_expl_max < min_expl) & (bag_max_expl >= good_thresh)
         s_clean = s_has & (~is_dead[:, None, :])
         use_clean = s_clean.any(dim=2, keepdim=True)
@@ -336,10 +319,10 @@ def _scan_pair_features(
 ) -> torch.Tensor:
     """NaN-safe pairwise scan features `(B_q, S, S, SCAN_PAIR_IN)` for breakdown-curve & cross-adduct bias."""
     known = torch.isfinite(ce) & (ce > 0.0)
-    has = known.any(-1)  # (B_q, S)
+    has = known.any(-1)
     n = known.sum(-1).clamp(min=1)
-    mean_ce = torch.where(known, ce, torch.zeros_like(ce)).sum(-1) / n  # (B_q, S)
-    stepped = (known.sum(-1) > 1).float()  # (B_q, S)
+    mean_ce = torch.where(known, ce, torch.zeros_like(ce)).sum(-1) / n
+    stepped = (known.sum(-1) > 1).float()
 
     S = adduct.shape[1]
     eye = torch.eye(S, device=adduct.device, dtype=torch.float32)[None, :, :]
@@ -382,7 +365,6 @@ class GraphAdapter(nn.Module):
             for dst, src in zip(self.layers, mol.layers[-n_l:], strict=True):
                 dst.load_state_dict(src.state_dict())
             self.ln.load_state_dict(mol.ln.state_dict())
-        # Snapshot initial weights as non-persistent buffers for L2-SP regularisation against overfitting
         self._init_anchors = {}
         for name, p in self.named_parameters():
             buf_name = f"_l2sp_{name.replace('.', '_')}"
@@ -404,7 +386,6 @@ class GraphAdapter(nn.Module):
         return tot / max(n_el, 1)
 
     def _attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-        # Uses `bmm` (cuBLAS GEMM backward ~0.2ms) instead of `table[idx]` (3M-thread atomicAdd backward ~30ms!).
         rows, L, _ = pair_code.shape
         spd, bond = pair_code // N_BOND_CODES, pair_code % N_BOND_CODES
         zero = self.virtual_bias.new_zeros(1, self.heads)
@@ -482,7 +463,7 @@ class FragAtomRowBinder(nn.Module):
                     bb.tok_mol,
                     bb.mol_atoms,
                     output_dtype=torch.float32,
-                )  # (SL, 3*db): [mean_in, attn_in, mean_out]
+                )
             mean_in = pooled[:, :db]
             mean_out = pooled[:, 2 * db :]
         else:
@@ -508,12 +489,11 @@ class FragAtomRowBinder(nn.Module):
             mean_in = sum_in / n_in.clamp(min=1.0)
             mean_out = (mol_sum[fm] - sum_in) / n_out
 
-        # Pool slot-level (mean_in, mean_out) -> formula-row level via deterministic fp32 segment_pool
         with torch.autocast(dev.type, enabled=False):
             live_s = (sf >= 0) & (sf < F_rows)
             sf_safe = torch.where(live_s, sf, F_rows)
             pack = torch.cat([mean_in, mean_out, live_s[:, None].float()], dim=-1) * live_s[:, None].float()
-            sums = segment_pool(pack, sf_safe, F_rows)  # (F_rows, 2*db + 1)
+            sums = segment_pool(pack, sf_safe, F_rows)
             cnt = sums[:, -1:].clamp(min=1.0)
             r_in = sums[:, :db] / cnt
             r_out = sums[:, db : 2 * db] / cnt
@@ -543,11 +523,9 @@ class RowContextBlock(nn.Module):
         self.ln_in = nn.LayerNorm(d_row)
         self.to_slot_score = nn.Linear(d_row, n_slots)
         self.to_slot_val = nn.Linear(d_row, d_row)
-        # Slot-to-slot self-attention per molecule (M, K_c, d_row)
         self.slot_ln = nn.LayerNorm(d_row)
         self.slot_qkv = nn.Linear(d_row, 3 * d_row)
         self.slot_out = nn.Linear(d_row, d_row)
-        # Collapse refined K_c slots per molecule into (mol_add, mol_gate) and modulate per formula row
         self.slot_collapse = nn.Linear(n_slots * d_row, 2 * d_row)
         self.row_gate = nn.Linear(d_row, d_row)
         self.out_proj = nn.Linear(d_row, d_row)
@@ -581,27 +559,24 @@ class RowContextBlock(nn.Module):
         fm_safe = torch.where(valid, formula_mol, n_mols)
 
         h_norm = self.ln_in(row_h)
-        # 1. Pool formula rows into K_c molecule-level competition slots via deterministic fp32 segment_pool
         with torch.autocast(dev.type, enabled=False):
             hf = h_norm.float()
-            s = 8.0 * torch.tanh(self.to_slot_score(hf) / 8.0)  # (F, K_c)
-            w = torch.exp(s) * valid[:, None].float()  # (F, K_c)
-            v = self.to_slot_val(hf)  # (F, d)
+            s = 8.0 * torch.tanh(self.to_slot_score(hf) / 8.0)
+            w = torch.exp(s) * valid[:, None].float()
+            v = self.to_slot_val(hf)
             wv = (w[:, :, None] * v[:, None, :]).reshape(F_rows, K_c * d)
-            sums = segment_pool(torch.cat([wv, w], dim=-1), fm_safe, n_mols)  # (M, K_c*d + K_c)
+            sums = segment_pool(torch.cat([wv, w], dim=-1), fm_safe, n_mols)
             s_val = sums[:, : K_c * d].view(n_mols, K_c, d)
             s_den = sums[:, K_c * d :].clamp(min=1e-12).view(n_mols, K_c, 1)
-            slots = (s_val / s_den).to(row_h.dtype)  # (M, K_c, d)
+            slots = (s_val / s_den).to(row_h.dtype)
 
-        # 2. Self-attention among the K_c competition slots per molecule (O(M * K_c^2), ~0.05 ms!)
         sn = self.slot_ln(slots)
         sq, sk, sv = self.slot_qkv(sn).view(n_mols, K_c, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         sq, sk = F.rms_norm(sq, (hd,)), F.rms_norm(sk, (hd,))
         sa = F.scaled_dot_product_attention(sq, sk, sv).transpose(1, 2).reshape(n_mols, K_c, d)
         slots = slots + self.slot_out(sa)
 
-        # 3. O(F * d) FiLM competition broadcast via F.embedding (radix-sorted backward, zero atomic contention!)
-        mol_add, mol_scale = self.slot_collapse(slots.reshape(n_mols, K_c * d)).chunk(2, dim=-1)  # (M, d) each
+        mol_add, mol_scale = self.slot_collapse(slots.reshape(n_mols, K_c * d)).chunk(2, dim=-1)
         fm_idx = torch.where(valid, formula_mol, 0)
         ctx = F.embedding(fm_idx, mol_add) + torch.sigmoid(self.row_gate(h_norm)) * F.embedding(fm_idx, mol_scale)
 
@@ -668,10 +643,9 @@ class MassRoPE(nn.Module):
         m = mz.clamp(min=0.0, max=float(PHASE_MASSES - 1))
         k = m.floor().long().clamp(0, PHASE_MASSES - 1)
         frac = (m - k.to(m.dtype)).float()
-        # (B, P, H * pairs)
         ph = self.phase[k] + frac[..., None] * self.cycles[None, None, :]
         ang = (2.0 * math.pi) * torch.remainder(ph, 1.0)
-        ang = ang.view(B, P, H, hd // 4).permute(0, 2, 1, 3)  # (B, H, P, pairs)
+        ang = ang.view(B, P, H, hd // 4).permute(0, 2, 1, 3)
         c = torch.cos(ang)[..., self.rot_pair]
         s = torch.sin(ang)[..., self.rot_pair]
         cos = torch.where(self.rot_rotated, c, 1.0)
@@ -731,8 +705,6 @@ def _compiled_flex_atom(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     def score_mod(score, b, h, q_idx, kv_idx):
         ok = av_c[b, kv_idx] | (kv_idx == 0)
-        # FlexAttention can lower the modifier in the autocast dtype, which
-        # need not match the Q tensor's dtype when the closure is made.
         return torch.where(ok, score, float("-inf"))
 
     return flex_attention(q, k, v, score_mod=score_mod, return_lse=True)
@@ -744,19 +716,15 @@ def _compiled_flex_atom_masked(
     k: torch.Tensor,
     v: torch.Tensor,
     av_c: torch.Tensor,
-    frag_prob: torch.Tensor,  # (N, P, A) fp16/fp32 in [0, 1]
-    peak_has: torch.Tensor,  # (N, P) bool
-    a_in: torch.Tensor,  # (H,) float32
-    a_loss: torch.Tensor,  # (H,) float32
+    frag_prob: torch.Tensor,
+    peak_has: torch.Tensor,
+    a_in: torch.Tensor,
+    a_loss: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     ai = a_in.to(torch.float32)
     al = a_loss.to(torch.float32)
     shard_bias = torch.is_grad_enabled() and (a_in.requires_grad or a_loss.requires_grad)
     if shard_bias:
-        # FlexAttention scatters each score modifier VJP into its captured
-        # buffers. Shard by candidate and peak so each destination receives
-        # one atom sequence of contributions. ExpandBackward reduces the
-        # shards to the original learned head parameters in FP32.
         bias_shape = (q.shape[0], q.shape[1], q.shape[2])
         ai = ai[None, :, None].expand(bias_shape).contiguous()
         al = al[None, :, None].expand(bias_shape).contiguous()
@@ -820,7 +788,6 @@ def _peak_attention_with_scan_bias(
         v_mask = valid.repeat_interleave(repeat_k, dim=0)
         return out * v_mask[:, None, :, None].to(out.dtype)
 
-    # Exact dense SDPA (Q_bag with repeat_k == 1, CPU unit tests, SM75 T4 fallback, or P < 16)
     idx_i = scan_idx[:, None, :, None].expand(B_q, H, P, P)
     idx_j = scan_idx[:, None, None, :].expand(B_q, H, P, P)
     flat_sb = scan_bias.reshape(B_q * H, -1)
@@ -831,7 +798,6 @@ def _peak_attention_with_scan_bias(
     allowed = valid[:, None, None, :] | eye
     bias = bias.masked_fill(~allowed, _neg_mask(q.dtype))
     if B_q == 1 and repeat_k > 128:
-        # A wide serving unit shares one query bias across all candidates.
         bias = bias.expand(repeat_k, -1, -1, -1)
     elif repeat_k > 1:
         bias = bias.repeat_interleave(repeat_k, dim=0)
@@ -902,12 +868,10 @@ def _compact_candidate_attention(
     mask_dtype = q.dtype
     device_type = q.device.type
     if torch.is_autocast_enabled(device_type) and q.dtype != torch.float64:
-        # Native SDPA casts its inputs even when autocast keeps RMSNorm in fp32.
         amp = torch.get_autocast_dtype(device_type)
         q, k, v = q.to(amp), k.to(amp), v.to(amp)
     q, k, v = (x.reshape(bags, -1, heads, width, hd) for x in (q, k, v))
     cols = torch.arange(width, device=q.device)
-    # Stable column order follows the original softmax. Missing context slots are masked.
     indices = torch.where(context, cols, width).topk(context_size, largest=False).values
     safe = indices.clamp_max(width - 1)
     gather = safe[:, None, None, :, None].expand(bags, q.size(1), heads, context_size, hd)
@@ -956,10 +920,10 @@ class CandComparativeBlock(nn.Module):
 
     def forward(
         self,
-        x: torch.Tensor,  # (B_q, K, ..., d) where ... is P or empty
-        cand_valid: torch.Tensor,  # (B_q, K) bool
-        ctx_mask: torch.Tensor,  # (B_q, K) bool
-        struct_bias: torch.Tensor | None = None,  # optional (B_q, H, K, K) pairwise structure similarity bias
+        x: torch.Tensor,
+        cand_valid: torch.Tensor,
+        ctx_mask: torch.Tensor,
+        struct_bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         has_p = x.dim() == 4
         H, hd = self.heads, self.hd
@@ -971,7 +935,7 @@ class CandComparativeBlock(nn.Module):
             P = 1
             h = self.ln(x)
 
-        q, k, v = self.qkv(h).view(B_q * P, K, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)  # (B_q*P, H, K, hd)
+        q, k, v = self.qkv(h).view(B_q * P, K, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
 
         context = ctx_mask & cand_valid
@@ -981,7 +945,7 @@ class CandComparativeBlock(nn.Module):
             a = _compact_candidate_attention(q, k, v, context, self.context_size, struct_bias)
         else:
             eye = torch.eye(K, device=x.device, dtype=torch.bool)[None, :, :]
-            kv_ok = context[:, None, :] | eye  # (B_q, K, K)
+            kv_ok = context[:, None, :] | eye
             if use_flex:
                 q_of_b = torch.arange(B_q * P, device=x.device, dtype=torch.int32) // P
                 a = _compiled_flex_cand(q, k, v, kv_ok, struct_bias.detach(), q_of_b)
@@ -1037,16 +1001,16 @@ class AxialLayer(nn.Module):
 
     def forward(
         self,
-        h: torch.Tensor,  # (B_q, K, P, d)
+        h: torch.Tensor,
         rope: MassRoPE,
-        cos_r: torch.Tensor,  # (B_q, H, P, hd) for fused training, otherwise (B_q * K, H, P, hd)
-        sin_r: torch.Tensor,  # (B_q * K, H, P, hd)
-        peak_valid: torch.Tensor,  # (B_q, P)
-        scan_idx: torch.Tensor,  # (B_q, P)
-        scan_bias: torch.Tensor,  # (B_q, H, S, S)
-        cand_valid: torch.Tensor,  # (B_q, K)
-        ctx_mask: torch.Tensor,  # (B_q, K)
-        struct_bias: torch.Tensor | None = None,  # optional (B_q, H, K, K)
+        cos_r: torch.Tensor,
+        sin_r: torch.Tensor,
+        peak_valid: torch.Tensor,
+        scan_idx: torch.Tensor,
+        scan_bias: torch.Tensor,
+        cand_valid: torch.Tensor,
+        ctx_mask: torch.Tensor,
+        struct_bias: torch.Tensor | None = None,
         mol_tokens: torch.Tensor | None = None,
         mol_valid: torch.Tensor | None = None,
         mol_n_tok: torch.Tensor | None = None,
@@ -1109,11 +1073,9 @@ class PeakAtomCross(nn.Module):
             q2 = max(q1, heads // 2)
             q3 = max(q2, (3 * heads) // 4)
             if frag_atom_mask_soft:
-                # Soft head bank: 1/4 soft ion, 1/4 soft neutral-loss, 1/2 free global (protects heavy NPs)
                 in_init[:q1], loss_init[:q1] = 1.5, -1.5
                 in_init[q1:q2], loss_init[q1:q2] = -1.0, 1.5
             else:
-                # Multi-head physics head bank init: [strict ion, soft ion, strict neutral-loss, free global]
                 in_init[:q1], loss_init[:q1] = 3.0, -3.0
                 in_init[q1:q2], loss_init[q1:q2] = 1.5, -0.5
                 in_init[q2:q3], loss_init[q2:q3] = -2.0, 3.0
@@ -1125,40 +1087,39 @@ class PeakAtomCross(nn.Module):
 
     def forward(
         self,
-        q_peak: torch.Tensor,  # (B_q, P, d) or (B_q, K, P, d)
-        mol_tokens: torch.Tensor,  # (M, A_batch, d_mol)
-        mol_valid: torch.Tensor,  # (M, A_batch) bool
-        mol_n_tokens: torch.Tensor,  # (M,) float32 = n_atoms + 1
-        cand_mol: torch.Tensor,  # (B_q, K) int64
-        cand_valid: torch.Tensor,  # (B_q, K) bool
+        q_peak: torch.Tensor,
+        mol_tokens: torch.Tensor,
+        mol_valid: torch.Tensor,
+        mol_n_tokens: torch.Tensor,
+        cand_mol: torch.Tensor,
+        cand_valid: torch.Tensor,
         *,
-        frag_prob: torch.Tensor | None = None,  # optional (B_q, K, P, A_batch) in [0, 1]
-        peak_has: torch.Tensor | None = None,  # optional (B_q, K, P) bool
+        frag_prob: torch.Tensor | None = None,
+        peak_has: torch.Tensor | None = None,
     ) -> torch.Tensor:
         K = cand_mol.shape[1]
         M, A, _ = mol_tokens.shape
         H, hd = self.heads, self.hd
 
-        # O(M) projection for molecules
         kv = self.kv_proj(self.kv_ln(mol_tokens)).view(M, A, 2, H, hd).permute(2, 0, 3, 1, 4)
-        k_mol, v_mol = kv[0], kv[1]  # (M, H, A, hd)
+        k_mol, v_mol = kv[0], kv[1]
         k_mol = F.rms_norm(k_mol, (hd,))
 
         if q_peak.dim() == 3:
             B_q, P, d = q_peak.shape
-            q = self.q_proj(self.q_ln(q_peak)).view(B_q, P, H, hd).permute(0, 2, 1, 3)  # (B_q, H, P, hd)
+            q = self.q_proj(self.q_ln(q_peak)).view(B_q, P, H, hd).permute(0, 2, 1, 3)
             q = F.rms_norm(q, (hd,))
-            q_c = q.repeat_interleave(K, dim=0)  # (B_q * K, H, P, hd)
+            q_c = q.repeat_interleave(K, dim=0)
         else:
             B_q, _, P, d = q_peak.shape
-            q_c = self.q_proj(self.q_ln(q_peak)).view(B_q * K, P, H, hd).permute(0, 2, 1, 3)  # (B_q*K, H, P, hd)
+            q_c = self.q_proj(self.q_ln(q_peak)).view(B_q * K, P, H, hd).permute(0, 2, 1, 3)
             q_c = F.rms_norm(q_c, (hd,))
 
-        cm = cand_mol.clamp(0, M - 1).reshape(-1)  # (B_q * K,)
-        k_c = k_mol.index_select(0, cm)  # (B_q * K, H, A, hd)
+        cm = cand_mol.clamp(0, M - 1).reshape(-1)
+        k_c = k_mol.index_select(0, cm)
         v_c = v_mol.index_select(0, cm)
-        av_c = mol_valid.index_select(0, cm)  # (B_q * K, A)
-        n_tok_c = mol_n_tokens.index_select(0, cm).clamp(min=1.0)  # (B_q * K,)
+        av_c = mol_valid.index_select(0, cm)
+        n_tok_c = mol_n_tokens.index_select(0, cm).clamp(min=1.0)
 
         use_fmask = (
             self.frag_in_bias is not None
@@ -1167,7 +1128,6 @@ class PeakAtomCross(nn.Module):
             and peak_has is not None
         )
         if _can_flex(q_c) and P >= 16 and A >= 16:
-            # Compiled FlexAttention gives fused O(1)-memory cross-attn AND exact per-head LSE!
             if use_fmask:
                 out, lse = _compiled_flex_atom_masked(
                     q_c, k_c, v_c, av_c,
@@ -1176,15 +1136,13 @@ class PeakAtomCross(nn.Module):
                 )
             else:
                 out, lse = _compiled_flex_atom(q_c, k_c, v_c, av_c)
-            # lse: (B_q * K, H, P) float32 -> size-normalise by log(n_atoms + 1)
             lse_norm = (lse.float() - torch.log(n_tok_c)[:, None, None]).clamp(-10.0, 10.0)
             lse_feat = lse_norm.permute(0, 2, 1).view(B_q, K, P, H)
             h_atom = out.transpose(1, 2).reshape(B_q, K, P, d)
         else:
-            # Exact dense path (SM75 T4 fallback, CPU unit tests, or tiny P/A); keep logits/LSE in fp32 under fp16 autocast
             with torch.autocast(q_c.device.type, enabled=False):
                 scale = 1.0 / math.sqrt(hd)
-                logits = torch.matmul(q_c.float(), k_c.float().transpose(-1, -2)) * scale  # (N, H, P, A)
+                logits = torch.matmul(q_c.float(), k_c.float().transpose(-1, -2)) * scale
                 if use_fmask:
                     fp_flat = frag_prob.reshape(B_q * K, 1, P, A).float()
                     expl = peak_has.reshape(B_q * K, 1, P, 1) & (torch.arange(A, device=q_c.device)[None, None, None, :] > 0)
@@ -1193,7 +1151,7 @@ class PeakAtomCross(nn.Module):
                     logits = logits + torch.where(expl, ai * fp_flat + al * (1.0 - fp_flat), 0.0)
                 keep = av_c[:, None, None, :] | (torch.arange(A, device=q_c.device)[None, None, None, :] == 0)
                 logits = logits.masked_fill(~keep, -1e9)
-                lse = torch.logsumexp(logits, dim=-1)  # (N, H, P)
+                lse = torch.logsumexp(logits, dim=-1)
                 attn = torch.softmax(logits, dim=-1)
                 out = torch.matmul(attn, v_c.float()).to(q_c.dtype)
                 lse_norm = (lse - torch.log(n_tok_c)[:, None, None]).clamp(-10.0, 10.0)
@@ -1228,7 +1186,6 @@ class IsoFormer(nn.Module):
         if cfg.library_route_events != "none" and not cfg.library_topology:
             raise ValueError("library route events require native library topology")
 
-        # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
             GraphAdapter(
                 cfg.d_mol,
@@ -1240,11 +1197,9 @@ class IsoFormer(nn.Module):
             if cfg.graph_adapter_layers > 0
             else None
         )
-        # Stage 2 O(M)/O(F) fragment-atom binding and per-molecule cross-fragment competition
         self.frag_row_binder = FragAtomRowBinder(cfg.d_mol, cfg.d_row, pool_heads=4, d_bind=64) if cfg.frag_atom_bind else None
         self.row_context = RowContextBlock(cfg.d_row, heads=4, n_slots=8, dropout=cfg.dropout) if cfg.row_context else None
 
-        # 2. Candidate-independent Multi-Scan Peak Trunk Q_bag (physics-only: NO library, NO domain!)
         dq = cfg.d_q if cfg.d_q > 0 else d
         Hq = cfg.q_heads if cfg.q_heads > 0 else H
         q_ffn = cfg.q_ffn_mult if cfg.q_ffn_mult > 0 else cfg.ffn_mult
@@ -1294,7 +1249,6 @@ class IsoFormer(nn.Module):
         else:
             self.ax_scan_pair_proj = None
 
-        # Candidate-independent scan weighting (rho_scan over ALL scans) and query-only ll gate w_ll(q)
         self.scan_tok_mlp = nn.Sequential(
             nn.Linear(d + 2, d // 2), nn.GELU(), nn.Linear(d // 2, d // 2)
         )
@@ -1305,7 +1259,6 @@ class IsoFormer(nn.Module):
         nn.init.zeros_(self.w_ll_head[-1].weight)
         nn.init.zeros_(self.w_ll_head[-1].bias)
 
-        # 3. Stream A: exact fragment-kinetics edge reduction (compact d_edge=64 on real edges only -> 25x less VRAM!)
         d_edge = 64
         self.d_edge = d_edge
         self.edge_row = nn.Linear(cfg.d_row, d_edge)
@@ -1316,7 +1269,6 @@ class IsoFormer(nn.Module):
         self.peak_psi = nn.Linear(PEAK_SCALARS, d, bias=False)
         self.comp_proj = nn.Linear(COMP_SCALARS, d, bias=False) if cfg.comparative else None
 
-        # 4. Stream B: Peak->Atom cross-attention with size-normalised atom_lse + optional fragment-atom mask & subformula ann
         self.peak_atom = PeakAtomCross(
             d, cfg.d_mol, cfg.cross_heads,
             frag_atom_mask=cfg.frag_atom_mask, frag_atom_mask_soft=cfg.frag_atom_mask_soft,
@@ -1332,7 +1284,6 @@ class IsoFormer(nn.Module):
         self.cell_q = nn.Linear(d, d)
         self.cell_ln = nn.LayerNorm(d)
 
-        # 5. Axial Comparative Stack
         use_sb = cfg.comparative and cfg.cand_struct_bias
         self.cand_struct_proj = nn.Linear(cfg.d_mol, 64, bias=False) if use_sb else None
         self.struct_bias_mlp = nn.Sequential(nn.Linear(4, 16), nn.GELU(), nn.Linear(16, H)) if use_sb else None
@@ -1357,13 +1308,11 @@ class IsoFormer(nn.Module):
         )
         self.ax_ln = nn.LayerNorm(d)
 
-        # 6. Scan-aware + Peak-aware Readout (fp32)
         self.pool_attn = nn.Linear(d, H, bias=False)
         self.pool_attn_w = nn.Parameter(torch.zeros(H))
         self.pool_val = nn.Linear(d, d)
         self.scan_score = nn.Linear(d, d // 2)
         self.post_pool_proj = nn.Linear(d + 3 * (d // 2), d)
-        # Stage 3 additive zero-init heads (100% Stage 2 warm-start parity at step 0!)
         self.fit_summary_proj = (
             nn.Sequential(nn.Linear(6, d // 2), nn.GELU(), nn.Linear(d // 2, d)) if cfg.use_fit_summary else None
         )
@@ -1644,13 +1593,13 @@ class IsoFormer(nn.Module):
         if self.cand_struct_proj is None or self.struct_bias_mlp is None:
             return None
         M = mol_tokens.shape[0]
-        g_emb = F.normalize(self.cand_struct_proj(mol_tokens[:, 0, :]).float(), dim=-1)  # (M, 64)
-        c_emb = F.embedding(cand_mol.clamp(0, M - 1), g_emb)  # (B_q, K, 64)
-        sim = torch.bmm(c_emb, c_emb.transpose(-1, -2)).clamp(-1.0, 1.0)  # (B_q, K, K)
+        g_emb = F.normalize(self.cand_struct_proj(mol_tokens[:, 0, :]).float(), dim=-1)
+        c_emb = F.embedding(cand_mol.clamp(0, M - 1), g_emb)
+        sim = torch.bmm(c_emb, c_emb.transpose(-1, -2)).clamp(-1.0, 1.0)
         K = sim.shape[1]
         eye = torch.eye(K, device=sim.device, dtype=torch.float32)[None, :, :].expand_as(sim)
-        feat = torch.stack([sim, sim * sim, (sim > 0.7).float(), eye], dim=-1)  # (B_q, K, K, 4)
-        sb = self.struct_bias_mlp(feat).permute(0, 3, 1, 2)  # (B_q, H, K, K) fp32
+        feat = torch.stack([sim, sim * sim, (sim > 0.7).float(), eye], dim=-1)
+        sb = self.struct_bias_mlp(feat).permute(0, 3, 1, 2)
         if self.same_formula_bias is not None and cand_formula_id is not None:
             vf = cand_formula_id >= 0
             sf = ((cand_formula_id[:, :, None] == cand_formula_id[:, None, :]) & vf[:, :, None] & vf[:, None, :]).float()
@@ -1675,7 +1624,6 @@ class IsoFormer(nn.Module):
         if self.graph_adapter is not None:
             tok_h = self.graph_adapter(tok_h, bb.pair_code)
         T, d_mol = tok_h.shape
-        # Coarse A_batch bucketing (48 / 80 / 128+) avoids flex_attention Dynamo recompiles while never truncating 98-atom W1 mols!
         max_tok = (max_atoms_hint if max_atoms_hint is not None else int(bb.mol_atoms.max().item())) + 1
         if max_tok <= 48:
             A_batch = 48
@@ -1683,9 +1631,9 @@ class IsoFormer(nn.Module):
             A_batch = 80
         else:
             A_batch = max(128, ((max_tok + 15) // 16) * 16)
-        offs = torch.arange(A_batch, device=tok_h.device)[None, :]  # (1, A_batch)
-        n_tok = (bb.mol_atoms + 1).clamp(min=1)  # (M,)
-        valid = offs < n_tok[:, None]  # (M, A_batch)
+        offs = torch.arange(A_batch, device=tok_h.device)[None, :]
+        n_tok = (bb.mol_atoms + 1).clamp(min=1)
+        valid = offs < n_tok[:, None]
         idx = (bb.mol_tok[:, None] + offs).clamp(0, T - 1)
         mol_tokens = F.embedding(idx, tok_h) * valid[:, :, None].to(tok_h.dtype)
         return tok_h, mol_tokens, valid, n_tok.float()
@@ -1763,7 +1711,7 @@ class IsoFormer(nn.Module):
         h = h * valid[:, :, None].to(h.dtype)
 
         pair_feat = _scan_pair_features(scan_adduct, scan_polarity, scan_ce)
-        scan_bias = self.scan_pair_mlp(pair_feat).permute(0, 3, 1, 2).contiguous()  # (B_q, Hq, S_bag, S_bag)
+        scan_bias = self.scan_pair_mlp(pair_feat).permute(0, 3, 1, 2).contiguous()
         if self.scan_pair_energy_mlp is not None and scan_energy is not None:
             se = scan_energy.float()
             d_rmz = se[:, :, None, 1] - se[:, None, :, 1]
@@ -1774,7 +1722,6 @@ class IsoFormer(nn.Module):
             scan_bias = scan_bias + self.scan_pair_energy_mlp(ep_feat.to(h.dtype)).permute(0, 3, 1, 2).contiguous()
         q_cos, q_sin = self.q_rope.angles(mz)
 
-        # Precompute `(B_q, Hq, P, P)` Q_bag attention bias ONCE before the q_blocks loop
         H_q = self.q_heads
         S_b = scan_bias.shape[-1]
         idx_i = scan_idx[:, None, :, None].expand(B_q, H_q, P, P)
@@ -1791,7 +1738,7 @@ class IsoFormer(nn.Module):
             )
         q_peak_q = self.q_ln(h) * valid[:, :, None].to(h.dtype)
         n_val = valid.sum(dim=1, keepdim=True).clamp(min=1).float()
-        q_sum_q = (q_peak_q.float() * valid[:, :, None].float()).sum(dim=1) / n_val  # (B_q, d_q)
+        q_sum_q = (q_peak_q.float() * valid[:, :, None].float()).sum(dim=1) / n_val
         return q_peak_q, q_sum_q, scan_bias, q_cos, q_sin
 
     def _encode_query_bag(
@@ -1854,7 +1801,6 @@ class IsoFormer(nn.Module):
         else:
             scan_bias = scan_bias_q
 
-        # Candidate-independent scan weights & ll gate in exact fp32 (prevent bf16 quantisation & dtype mismatches)
         with torch.autocast(bag.mz.device.type, enabled=False):
             all_cond_q = self._cond_embed(bag.all_scan_adduct, bag.all_scan_polarity, ce_all, bag.all_scan_pmz)
             all_cond = self.q_cond_to_model(all_cond_q) if self.q_cond_to_model is not None else all_cond_q
@@ -1865,22 +1811,20 @@ class IsoFormer(nn.Module):
                 ],
                 dim=-1,
             )
-            scan_tok = self.scan_tok_mlp(torch.cat([all_cond.float(), all_meta.float()], dim=-1))  # (B_q, S_all, d//2)
+            scan_tok = self.scan_tok_mlp(torch.cat([all_cond.float(), all_meta.float()], dim=-1))
             if self.scan_tok_energy_proj is not None and bag.all_scan_energy is not None:
                 scan_tok = scan_tok + self.scan_tok_energy_proj(bag.all_scan_energy.float())
             q_exp = q_summary[:, None, :].expand(-1, scan_tok.shape[1], -1)
-            rho_logits = self.rho_head(torch.cat([scan_tok, q_exp], dim=-1)).squeeze(-1)  # (B_q, S_all)
+            rho_logits = self.rho_head(torch.cat([scan_tok, q_exp], dim=-1)).squeeze(-1)
             if self.cfg.anchor_bb_log_rho and bag.all_scan_bb_log_rho is not None:
                 rho_logits = rho_logits + bag.all_scan_bb_log_rho.float()
             rho_logits = rho_logits.masked_fill(~bag.all_scan_valid, -1e9)
             rho_all = torch.softmax(rho_logits, dim=-1) * bag.all_scan_valid.float()
-            # Renormalise safely if all_scan_valid is all-False (padding query)
             rho_all = rho_all / rho_all.sum(dim=-1, keepdim=True).clamp(min=1e-12)
 
-            # Query-only scalar gate on ll: bounded in (0, 2), init 1.0 at zero weights
             pmz_q = (bag.all_scan_pmz * bag.all_scan_valid.float()).sum(1) / bag.all_scan_valid.sum(1).clamp(min=1).float()
             w_in = torch.cat([q_summary, (pmz_q / 1000.0)[:, None], torch.log1p(bag.n_scans_total)[:, None] / 4.0], dim=-1)
-            w_ll = (2.0 * torch.sigmoid(self.w_ll_head(w_in).squeeze(-1))).float()  # (B_q,)
+            w_ll = (2.0 * torch.sigmoid(self.w_ll_head(w_in).squeeze(-1))).float()
         return q_peak, q_summary, q_peak_q, q_sum_q, cos, sin, scan_bias, rho_all, w_ll
 
     def _stream_a_edges(
@@ -1898,8 +1842,6 @@ class IsoFormer(nn.Module):
         T_rows = row_h.shape[0]
         B_q, K, P_bag = bag.inst_peak.shape
 
-        # A counted serving batch supplies a checked upper bound from the host.
-        # The emitted count still masks unused rows inside the selected prefix.
         E_real = max(1, min(int(t.n.item()) if edge_limit is None else edge_limit, t.peak.shape[0]))
         t_live = t._replace(
             peak=t.peak[:E_real],
@@ -1931,16 +1873,12 @@ class IsoFormer(nn.Module):
 
         m_inst = pool_edge_messages(rp, P_inst, self.d_edge, messages, serve=edge_limit is not None)
 
-        # Gather compact `d_edge` into dense (B_q, K, P_bag) grid, then project once to `d_model`
         ip = bag.inst_peak
         ok = (ip >= 0) & (ip < P_inst) & bag.cand_valid[:, :, None] & bag.valid[:, None, :]
         ip_safe = torch.where(ok, ip, 0)
         m_grid = self.edge_to_d(F.embedding(ip_safe, m_inst.to(q_peak.dtype))) * ok[..., None].to(q_peak.dtype)
         has_grid = (rp.n_edges[ip_safe] > 0) & ok
         if edge_limit is not None:
-            # Counted packed peaks often share the padding address. Reduce
-            # repeated mass adjoints without atomic contention and keep the
-            # discrete count outside autograd.
             log_mass = gather(rp.log_mass, ip_safe.flatten()).view_as(ip_safe)
             n_edges = rp.n_edges.detach()
         else:
@@ -1984,9 +1922,9 @@ class IsoFormer(nn.Module):
         self, has_grid: torch.Tensor, lm_grid: torch.Tensor, ctx_mask: torch.Tensor, ok: torch.Tensor
     ) -> torch.Tensor:
         """Scale/tail-invariant `R_list`-style peak competition scalars over the unit-shared hard context `ctx_mask`."""
-        in_ctx = (ctx_mask[:, :, None] & ok).float()  # (B_q, K, P)
+        in_ctx = (ctx_mask[:, :, None] & ok).float()
         n_ctx = in_ctx.sum(dim=1, keepdim=True).clamp(min=1.0)
-        reach = (has_grid.float() * in_ctx).sum(dim=1, keepdim=True) / n_ctx  # (B_q, 1, P)
+        reach = (has_grid.float() * in_ctx).sum(dim=1, keepdim=True) / n_ctx
         lm_ctx = torch.where(has_grid & (in_ctx > 0), lm_grid, torch.full_like(lm_grid, -1e9))
         best_lm = lm_ctx.amax(dim=1, keepdim=True)
         has_any = (has_grid & (in_ctx > 0)).any(dim=1, keepdim=True)
@@ -1999,7 +1937,7 @@ class IsoFormer(nn.Module):
         self, bag: PeakBag, has_grid: torch.Tensor, ok: torch.Tensor
     ) -> torch.Tensor:
         """Compute 6-dim per-candidate spectral-fit summary `(B_q, K, 6)` fp32 (100% K-equivariant & independent)."""
-        w_ok = bag.w[:, None, :].float() * ok.float()  # (B_q, K, P)
+        w_ok = bag.w[:, None, :].float() * ok.float()
         w_tot = w_ok.sum(dim=-1).clamp(min=1e-8)
         w_max = w_ok.amax(dim=-1).clamp(min=1e-8)
         expl_w = (w_ok * has_grid.float()).sum(dim=-1) / w_tot
@@ -2062,12 +2000,12 @@ class IsoFormer(nn.Module):
             return None
         ctx_ok = bag.ctx_mask & bag.cand_valid
         has_ctx = ctx_ok.any(dim=1, keepdim=True)
-        ref = torch.where(has_ctx, ctx_ok, bag.cand_valid)  # (B_q, K)
+        ref = torch.where(has_ctx, ctx_ok, bag.cand_valid)
         s_ctx = score.masked_fill(~ref, -1e9)
         lse_ctx = torch.logsumexp(s_ctx, dim=-1)
         p_ctx = torch.softmax(s_ctx, dim=-1) * ref.float()
-        top_repr = (p_ctx[..., None] * pooled).sum(dim=1)  # (B_q, d)
-        top_fit = (p_ctx[..., None] * fit_summary).sum(dim=1)  # (B_q, 6)
+        top_repr = (p_ctx[..., None] * pooled).sum(dim=1)
+        top_fit = (p_ctx[..., None] * fit_summary).sum(dim=1)
         best_expl = (fit_summary[..., 0] * ref.float()).amax(dim=1)
         min_unexpl = torch.where(ref, fit_summary[..., 1], torch.ones_like(fit_summary[..., 1])).amin(dim=1)
         best_ann = (fit_summary[..., 3] * ref.float()).amax(dim=1)
@@ -2095,8 +2033,8 @@ class IsoFormer(nn.Module):
                 torch.log1p(bag.n_scans_total.clamp(min=0.0)) / 4.0,
             ],
             dim=-1,
-        )  # (B_q, 10)
-        abs_in = torch.cat([q_summary.float(), top_repr, top_fit, scalars], dim=-1)  # (B_q, 2*d + 16)
+        )
+        abs_in = torch.cat([q_summary.float(), top_repr, top_fit, scalars], dim=-1)
         delta_abs = self.absent_head(abs_in).squeeze(-1)
         if self.intensity_physics is not None and core_for_absent is not None:
             d_phys = self.intensity_physics.absent_delta(core_for_absent, p_ctx, ref)
@@ -2135,8 +2073,6 @@ class IsoFormer(nn.Module):
         if route_plan is not None and route_plan.active_count:
             assert_route_layout(route_plan, bag.inst_peak, bag.cand_mol, bag.valid, bag.cand_valid)
 
-        # Bit-exact active-query compaction: skip dead padding queries (`~u.member`) through Q_bag, Stream A/B,
-        # Axial stack and Readout (~1.5x faster and ~1.5x lower VRAM with zero approximation!).
         if active_rows is None:
             active_q = bag.cand_valid.any(dim=1) & bag.valid.any(dim=1)
             if not active_q.all():
@@ -2149,7 +2085,6 @@ class IsoFormer(nn.Module):
                 gr = torch.zeros((B_q, K, P), dtype=torch.float32, device=dev) if return_grounding else None
                 za = torch.zeros((B_q,), dtype=torch.float32, device=dev) if self.absent_head is not None else None
                 return IsoFormerOut(z, z, z, z, w1, gr, za)
-            # Slice ONLY B_q-indexed tensors; keep shared lookup table `ann_table`, scalars (`max_atoms`, `ce_dropped`), and `None` fields intact!
             sub_fields = []
             for fname, t in zip(PeakBag._fields, bag, strict=True):
                 if t is None or not isinstance(t, torch.Tensor) or fname in ("ann_table", "max_atoms", "fp_idx", "fp_val", "fp_off", "ce_dropped"):
@@ -2250,13 +2185,10 @@ class IsoFormer(nn.Module):
             )
             bag = bag._replace(w=w_grass)
 
-        # 1. O(M) Graph Adapter + dynamic molecule token unpacking + O(F) fragment-atom binding & row context
         tok_adapt, mol_tokens, mol_valid, mol_n_tok = self._unpack_molecules(bb, max_atoms_hint=bag.max_atoms)
 
-        # 2. Candidate-independent multi-scan Q_bag (100% formula-free!)
         q_peak, q_sum, q_peak_q, q_sum_q, cos, sin, scan_bias, rho_all, w_ll = self._encode_query_bag(bag)
 
-        # 3. Dual-grounded (B_q, K, P, d) cell binding
         row_h = self._build_row_states(bb, tok_adapt, q_peak.dtype)
         stream_a, has_grid, lm_grid, ok, carrier_delta, phys_ctx, t_live, rp = self._stream_a_edges(
             bb, bag, q_peak, row_h, edge_limit
@@ -2298,9 +2230,6 @@ class IsoFormer(nn.Module):
             residual = self.library(h, library_features, bag.valid, bag.cand_valid)
             h = h + residual.to(h.dtype) * ok[..., None]
 
-        # 4. Axial Comparative Stack (Arm 1A: Peak-axis only; Arm 1B: Peak-axis + Hard-Ctx Candidate-axis)
-        # Detach `scan_bias` inside the K-replicated Axial stack so `flex_attention` backward performs ZERO
-        # 38,400-way atomic adds into `(B_q, H, S, S)` (`scan_pair_mlp` trains cleanly via `Q_bag`'s 3 layers!).
         ax_scan_bias = scan_bias.detach()
         if self.training and cos.is_cuda and K > 1 and not (cos.requires_grad or sin.requires_grad):
             cos_r, sin_r = cos, sin
@@ -2348,26 +2277,21 @@ class IsoFormer(nn.Module):
                 )
         h = self.ax_ln(h)
 
-        # 5. Scan-Aware + Peak-Aware Readout (fp32 for logit precision)
         with torch.autocast(dev.type, enabled=False):
             hf = h.float()
-            log_w = torch.log(bag.w.clamp(min=1e-8))[:, None, :]  # (B_q, 1, P)
-            # Multi-head peak attention pool
-            a_logits = self.pool_attn(hf) + self.pool_attn_w[None, None, None, :] * log_w[..., None]  # (B_q, K, P, H)
+            log_w = torch.log(bag.w.clamp(min=1e-8))[:, None, :]
+            a_logits = self.pool_attn(hf) + self.pool_attn_w[None, None, None, :] * log_w[..., None]
             a_logits = a_logits.masked_fill(~ok[..., None], -1e9)
-            a_w = torch.softmax(a_logits, dim=2) * ok[..., None].float()  # (B_q, K, P, H)
+            a_w = torch.softmax(a_logits, dim=2) * ok[..., None].float()
             val = self.pool_val(hf).view(B_q, K, P, H, d // H)
             peak_pool = (a_w[..., None] * val).sum(dim=2).reshape(B_q, K, d)
 
-            # Per-scan soft-min / mean / max summary (veto-scan detector over Stream A+B embeddings, zero spec_ll leak)
             S_bag = bag.scan_valid.shape[1]
-            s_emb = self.scan_score(hf)  # (B_q, K, P, d//2)
-            # Average peaks within each scan slot s in 0..S_bag-1
-            s_idx = bag.scan_idx[:, None, :, None].expand(B_q, K, P, 1)  # (B_q, K, P, 1)
+            s_emb = self.scan_score(hf)
+            s_idx = bag.scan_idx[:, None, :, None].expand(B_q, K, P, 1)
             s_onehot = F.one_hot(s_idx.squeeze(-1).clamp(0, S_bag - 1), S_bag).float() * ok[..., None].float()
-            # (B_q, K, S_bag, P) @ (B_q, K, P, d//2) -> (B_q, K, S_bag, d//2)
-            s_cnt = s_onehot.sum(dim=2).clamp(min=1.0)  # (B_q, K, S_bag)
-            s_has = (s_onehot.sum(dim=2) > 0) & bag.cand_valid[:, :, None]  # (B_q, K, S_bag)
+            s_cnt = s_onehot.sum(dim=2).clamp(min=1.0)
+            s_has = (s_onehot.sum(dim=2) > 0) & bag.cand_valid[:, :, None]
             s_mean_emb = torch.matmul(s_onehot.transpose(-1, -2), s_emb) / s_cnt[..., None]
 
             s_pool_mask = (
@@ -2380,7 +2304,6 @@ class IsoFormer(nn.Module):
             s_for_min = torch.where(s_pool_mask[..., None], s_mean_emb, torch.full_like(s_mean_emb, 1e4))
             s_for_max = torch.where(s_has[..., None], s_mean_emb, torch.full_like(s_mean_emb, -1e4))
             has_any_s = s_pool_mask.any(dim=2, keepdim=True).float()
-            # Smooth soft-min / soft-max across scans (temperature 1.0) for differentiable veto gradients
             scan_smin = -torch.logsumexp(-s_for_min, dim=2) * has_any_s
             scan_smax = torch.logsumexp(s_for_max, dim=2) * has_any_s
 
@@ -2464,18 +2387,13 @@ class IsoFormer(nn.Module):
                 r_iso = r_iso + r_omni
             if lib_out is not None and lib_out.r_lib is not None:
                 r_iso = r_iso + lib_out.r_lib
-            r_iso = r_iso * bag.cand_valid.float()  # (B_q, K)
+            r_iso = r_iso * bag.cand_valid.float()
 
-            # 6. Exact kinetic likelihood aggregation with saturating multi-scan weight
-            # eff_n(S) = S / (1 + S / scan_sat): ~S for S=1..4, saturates smoothly at scan_sat for S=19..106!
             s_tot = bag.n_scans_total.clamp(min=0.0)
             eff_n = s_tot / (1.0 + s_tot / self.cfg.scan_sat)
-            w_eff_q = w_ll * eff_n  # (B_q,)
-            # Weighted average spec_ll across ALL scans of the query (sum_s rho_all[q, s] = 1).
-            # When detach_ll_in_ce=True during training, w_ll and rho_all still train cleanly while
-            # discriminative S2/S3 CE cannot corrupt backbone Emission/RowHead generative spec_ll!
+            w_eff_q = w_ll * eff_n
             ll_src = bag.all_scan_ll.detach() if (self.cfg.detach_ll_in_ce and self.training) else bag.all_scan_ll
-            ll_avg = (ll_src * rho_all[:, None, :]).sum(dim=-1)  # (B_q, K)
+            ll_avg = (ll_src * rho_all[:, None, :]).sum(dim=-1)
             ll_weighted = (w_eff_q[:, None] * ll_avg) * bag.cand_valid.float()
             w_eff = w_eff_q[:, None].expand(B_q, K) * bag.cand_valid.float()
             score = ll_weighted + r_iso
@@ -2572,7 +2490,6 @@ class IsoFormer(nn.Module):
         dev = q_peak.device
         K_p = min(K, max_k_perm)
 
-        # Select K_p columns per bag: always include truth_idx (if present), then ctx_mask rivals, then other valid.
         prio = bag.cand_valid.float() * (1.0 + bag.ctx_mask.float())
         if perm_truth_idx is not None:
             has_t = (perm_truth_idx >= 0) & (perm_truth_idx < K)
@@ -2580,14 +2497,13 @@ class IsoFormer(nn.Module):
             t_pos = perm_truth_idx.clamp(0, K - 1)
             prio = prio.clone()
             prio[b_ar[has_t], t_pos[has_t]] = 4.0
-        perm_cols = prio.topk(K_p, dim=1).indices  # (B_q, K_p)
+        perm_cols = prio.topk(K_p, dim=1).indices
 
         cand_mol_p = bag.cand_mol.gather(1, perm_cols)
         cand_valid_p = bag.cand_valid.gather(1, perm_cols)
         ctx_mask_p = bag.ctx_mask.gather(1, perm_cols)
         cand_fid_p = bag.cand_formula_id.gather(1, perm_cols) if bag.cand_formula_id is not None else None
 
-        # Rolled spectrum tensors from bag (b - 1) % B_q
         q_peak_p = q_peak.roll(1, dims=0)
         q_peak_qp = q_peak_q.roll(1, dims=0)
         q_sum_qp = q_sum_q.roll(1, dims=0)
@@ -2598,15 +2514,14 @@ class IsoFormer(nn.Module):
         cos_p = cos.roll(1, dims=0)
         sin_p = sin.roll(1, dims=0)
         ax_scan_bias_p = ax_scan_bias.roll(1, dims=0)
-        ok_p = cand_valid_p[:, :, None] & valid_p[:, None, :]  # (B_q, K_p, P)
+        ok_p = cand_valid_p[:, :, None] & valid_p[:, None, :]
 
-        # 50% realistic sparse decoy peak-match grids from rolled bag's non-truth columns / 50% zero-match
         decoy_ok = bag.cand_valid.clone()
         if perm_truth_idx is not None:
             has_t = (perm_truth_idx >= 0) & (perm_truth_idx < K)
             decoy_ok[torch.arange(B_q, device=dev)[has_t], perm_truth_idx.clamp(0, K - 1)[has_t]] = False
         decoy_prio = torch.where(decoy_ok, 1.0 + torch.rand((B_q, K), device=dev), torch.full((B_q, K), -1.0, device=dev))
-        donor_cols = decoy_prio.topk(K_p, dim=1).indices.roll(1, dims=0)  # (B_q, K_p) in rolled bag's frame
+        donor_cols = decoy_prio.topk(K_p, dim=1).indices.roll(1, dims=0)
         sa_src = stream_a_det.roll(1, dims=0)
         hg_src = has_grid.roll(1, dims=0)
         lm_src = lm_grid.roll(1, dims=0)

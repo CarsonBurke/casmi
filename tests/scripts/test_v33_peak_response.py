@@ -20,7 +20,6 @@ def test_one_physical_grid_matches_all_three_direct_arms(toy_world, saturated):
     assert sizes.min() > 0 and sizes[i] >= 2
     n = int(sizes[i])
     sids = bag.scan_ids if saturated else bag.scan_ids[[i]]
-    # Widening a single scan recovers a deliberately template-matched ion.
     sid = sids[0]
     lo, hi = sp.off[sid : sid + 2]
     omitted = np.lexsort((sp.mz[lo:hi], -sp.w[lo:hi]))[-1]

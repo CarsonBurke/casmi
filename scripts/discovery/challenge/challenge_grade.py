@@ -28,7 +28,7 @@ ARMS = (CONTROL, *NEW)
 FIT = "00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc"
 ISSUE = "27bcc3dbd13ce646869c12d533415c137e311db876208ee74f0098f640ded3ee"
 REFERENCE = "9b8033f2e94e316d5ad26a84d610c7377f05fa234181e365e50f396b7f80e6ae"
-GRADER = "8b58829a04cb5f5f60c3800f8167f3489476272ecd24a540c5fb3c2d9866e622"
+GRADER = "578d98454011a4452ba10368a39a52e948be1930498e7a158afefff42f4642c4"
 AXES = (
     "catalogue",
     "original",
@@ -277,7 +277,6 @@ def pair_grade(arms, measurements, family, owners, subsets, credit):
         directional=0.5 * ((u > 0).astype(float) + (v > 0)),
         positive_same=(same & (u + v > 0)).astype(float),
     )
-    # Keep one fixed pair denominator through the four nested checkpoints.
     states = np.select([first, both, assigned == 1, assigned == 0.5], [4, 3, 2, 1], default=0)
     outputs, stages = {}, {}
     for key, use in subsets.items():

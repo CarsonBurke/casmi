@@ -87,7 +87,6 @@ def exclude_outer(data, selection, corpus, probe, keys):
     witness = data / HELD_COPY
     closure, full_w1, _, _, _, signed_inputs = registered_copy_components(data)
     input_digests = {}
-    # The V4 audit pins every input to its exact copy-closure generation.
     guard_base = data.resolve().parent
     for path in (*signed_inputs, witness):
         relative = str(path.resolve().relative_to(guard_base))

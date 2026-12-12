@@ -136,16 +136,12 @@ def make_plan(store, spectra, i_mol, i_spec, edges, pair_limit, scan_limit, shap
     if not len(ends) or ends[-1] != len(i_spec) or (totals > limits).any():
         raise ValueError("a positive instance exceeds the registered path geometry")
     scan_off = np.r_[np.int64(0), ends]
-    # Route capacity is tightly limited in all batches; distinct fragment
-    # encoding instead scales with repeated spectra per drawing.
     work = totals[:, COSTS.index("frags")]
     bucket = np.searchsorted(bucket_caps(work, shape_count), work).astype(np.int64)
     layouts = np.empty((len(bucket), 2), dtype=np.int64)
     atoms, frag = np.diff(store.atom_off), np.diff(store.frag_off)
     for i, (lo, hi) in enumerate(zip(scan_off[:-1], scan_off[1:], strict=True)):
         mols = first_unique(i_mol[lo:hi])[0]
-        # Next-fit with max 128+1 tokens guarantees at least 128 tokens in
-        # each closed row, which also upper-bounds first-fit's row count.
         rows_bound = int((atoms[mols] + 1).sum() // (ROW_LEN // 2)) + 1
         row, _ = first_fit(atoms[mols] + 1, ROW_LEN, rows_bound)
         if (row < 0).any():

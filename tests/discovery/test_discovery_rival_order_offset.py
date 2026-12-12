@@ -50,7 +50,7 @@ def test_full_generated_edges_align_and_projection_is_exact():
     np.testing.assert_allclose(updated.reshape(2, 3), log_softmax((direct + manual).reshape(2, 3), axis=1))
     np.testing.assert_allclose(restored, direct - base + updated)
     projected = model.predict(full, direct, full.x[:, 0])[0]
-    assert projected[-1] == direct[-1]  # invalid uses the exact old strength
+    assert projected[-1] == direct[-1]
     assert np.array_equal(direct, model.predict(full, direct, np.zeros(len(left)))[0])
 
 
@@ -92,8 +92,6 @@ def test_inner_and_outer_exclusions_are_independent():
         return model.crossfit(menu, full, gen, base, truth, family, inner, axis, active)
 
     result, _, record = score(y, direct)
-    # Held labels and sibling labels and outer prices on training observations
-    # must not change any learned weight delivered to this receiving fold.
     poison = y.copy()
     poison[:15] = False
     base = np.where(menu.owner < 4, direct, -20 * direct)

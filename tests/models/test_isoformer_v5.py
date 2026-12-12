@@ -60,7 +60,6 @@ def test_intensity_physics_unexplained_peak_and_double_count_invariants():
     """Verify unexplained peaks never get high p_expl, multi-peak double-counting clamps missing_mass >= 0,
     and JSD / TV / Bhattacharyya are exact and finite."""
     bb, bag = _toy_inputs(B_q=2, K=5, P=8, seed=19)
-    # Attach realistic large positive peak_evidence_offset (+14.0) to catch the rp.log_mass==0 bug!
     Pu = bb.gate.shape[0]
     bb = bb._replace(peak_evidence_offset=torch.full((Pu,), 14.0))
     rp = responsibilities(bb.table, bb.peak_w.shape[0], bb.row_state.shape[0])
@@ -73,7 +72,6 @@ def test_intensity_physics_unexplained_peak_and_double_count_invariants():
     assert (p_hat_raw[unexpl] == 0.0).all()
     assert torch.isfinite(log_p_hat).all() and torch.isfinite(d_odds).all()
 
-    # Force multi-peak double counting: set p_hat_raw = 0.8 on every peak so sum p_hat > 1.0!
     p_hat_hi = torch.full_like(p_hat_raw, 0.8)
     p_expl_hi = torch.full_like(p_expl, 0.95)
     S_all = bag.all_scan_valid.shape[1]
@@ -84,13 +82,10 @@ def test_intensity_physics_unexplained_peak_and_double_count_invariants():
         rho_all, bag.cand_valid, bag.ctx_mask,
     )
     assert torch.isfinite(cand_dist).all() and torch.isfinite(core).all()
-    # missing_mass (col 1 of core) must be clamped to >= 0.0 (never negative!)
     assert (core[..., 1] >= 0.0).all() and (core[..., 1] <= 1.0).all()
-    # explained_prob, bhatt, jsd_sim, tv_sim, lin_expl, lin_unexpl, lin_bhatt in [0, 1]
     for col in (0, 2, 3, 4, 7, 8, 9):
         assert (core[..., col] >= 0.0).all() and (core[..., col] <= 1.0).all()
 
-    # Exact additive-bias invariance of ll_veto & ll_spread (cols 7, 8 of core)
     b_c = torch.randn((2, 5, 1)) * 12.0
     cand_dist_shift, core_shift = compute_scan_distribution_stats(
         bb, p_hat_hi, p_expl_hi, inst_for_all, bag.all_scan_valid, bag.all_scan_ll + b_c,
@@ -116,21 +111,16 @@ def test_leave_one_out_and_rank_k_equivariance_and_tail_decoy_immunity():
     top1, best_other, has_other = _leave_one_out_max(val, in_ctx, fill=-30.0)
     rank = _ctx_fractional_rank(val, in_ctx, ok)
     assert has_other.all()
-    # Tied top-1 inside ctx (c=0, c=1 at b=0, p=0 both have 5.0): BOTH must see best_other == 5.0!
     assert best_other[0, 0, 0].item() == 5.0 and best_other[0, 1, 0].item() == 5.0
-    # Unique top-1 inside ctx (c=0 at b=0, p=1 has 5.0; next in ctx is c=2 with 2.0): c=0 sees 2.0, c=1 sees 5.0!
     assert best_other[0, 0, 1].item() == 2.0 and best_other[0, 1, 1].item() == 5.0
-    # Tail decoy outside ctx (c=4 has 9.0): must NOT pollute top1 (still 5.0), and compares against top1=5.0!
     assert top1[0, 0, 0].item() == 5.0 and best_other[0, 4, 0].item() == 5.0
 
-    # Permutation equivariance in K
     perm = torch.tensor([4, 2, 0, 5, 1, 3])
     _, bo_p, _ = _leave_one_out_max(val[:, perm], in_ctx[:, perm], fill=-30.0)
     rk_p = _ctx_fractional_rank(val[:, perm], in_ctx[:, perm], ok[:, perm])
     assert torch.allclose(bo_p, best_other[:, perm])
     assert torch.allclose(rk_p, rank[:, perm])
 
-    # Tail-decoy immunity: mutating non-ctx candidates (c=4, 5) cannot move ctx candidates (c=0..2)!
     val_mut = val.clone()
     val_mut[:, 4:] = -100.0
     _, bo_m, _ = _leave_one_out_max(val_mut, in_ctx, fill=-30.0)
@@ -169,7 +159,6 @@ def test_v5_zero_init_step0_parity_and_gradients():
     m_base = IsoFormer(base_cfg).eval()
     _randomize_zero_inits(m_base)
     m_v5 = IsoFormer(v5_cfg).eval()
-    # Load base weights into v5; new v5 zero-init output layers must give exact step-0 parity!
     missing, unexpected = m_v5.load_state_dict(m_base.state_dict(), strict=False)
     assert not unexpected
     assert all(k.startswith(("intensity_physics.", "library_donor.direct_", "library_donor.absent_lib_", "library_donor.log_tau_")) for k in missing)
@@ -180,12 +169,10 @@ def test_v5_zero_init_step0_parity_and_gradients():
     assert torch.allclose(out_v5.z_absent, out_base.z_absent, atol=1e-5)
     assert out_v5.lib_out is not None and out_v5.lib_out.s_analog is not None
 
-    # No-library path (e.g. table_perm) must set r_lib == 0 and lib_out is None
     out_nolib = m_v5(bb, bag, library_features=None)
     assert out_nolib.lib_out is None
     assert torch.allclose(out_nolib.score, m_base(bb, bag, library_features=None).score, atol=1e-5)
 
-    # Active-query compaction parity (explicit active_rows=[0] exercises the sparse scatter path for lib_out & s_int)
     cv_dead = bag.cand_valid.clone()
     cv_dead[1] = False
     bag_dead = bag._replace(cand_valid=cv_dead)
@@ -196,7 +183,6 @@ def test_v5_zero_init_step0_parity_and_gradients():
     assert out_comp.s_int is not None and torch.allclose(out_comp.s_int[0], out_v5.s_int[0], atol=1e-5)
     assert (out_comp.s_int[1] == 0.0).all()
 
-    # End-to-end backward pass including library_aux_loss and intensity_aux_loss
     m_v5.train()
     _randomize_zero_inits(m_v5)
     m_v5.intensity_physics.direct_int_scale.data.fill_(0.2)
@@ -237,13 +223,11 @@ def test_library_direct_logit_s1_no_self_key_leak_and_post_dropout_aux_masking()
     w_peak = torch.full((B, P), 1.0 / P)
 
     out1 = mod.forward_detailed(ev, peak_valid, cand_valid, ctx_mask, w_peak)
-    # Toggle same_metric_key on top donor (col 0): query-wide s1 (q_conf[:, 0]) MUST NOT change!
     smk2 = ev.same_metric_key.clone()
     smk2[:, :, 0] = True
     out2 = mod.forward_detailed(ev._replace(same_metric_key=smk2), peak_valid, cand_valid, ctx_mask, w_peak)
     assert torch.allclose(out1.q_conf[:, 0], out2.q_conf[:, 0])
 
-    # Post-dropout masking: if has_analog & has_exact are all False, library_aux_loss must be exact 0.0
     zero_aux = library_aux_loss(
         out1.s_analog, out1.s_exact,
         torch.zeros(B, dtype=torch.bool), torch.zeros(B, dtype=torch.bool),
@@ -284,7 +268,6 @@ def test_stage3_soft_ll_attenuation_unstarves_close_isomers_without_waking_wrong
     """Soft ll attenuation boosts gradient on close in-sample isomers while keeping wrong-formula rivals suppressed."""
     from casmi.isoformer.loss import stage3_bag_loss
 
-    # Candidate 0 = truth (+4 nat ahead of close isomer cand 1; +40 nat ahead of wrong-formula cand 2)
     ll = torch.tensor([[0.0, -4.0, -40.0]])
     r0 = torch.zeros((1, 3), requires_grad=True)
     r1 = torch.zeros((1, 3), requires_grad=True)
@@ -301,6 +284,5 @@ def test_stage3_soft_ll_attenuation_unstarves_close_isomers_without_waking_wrong
         ll_weighted=ll, ll_att_weight=0.5, ll_att_scale=0.30,
     )
     lo_att.total.backward()
-    # Close isomer (col 1) receives much larger gradient under soft attenuation, while wrong-formula (col 2) stays ~0!
     assert r1.grad[0, 1].item() > 5.0 * r0.grad[0, 1].item()
     assert r1.grad[0, 2].item() < 1e-4

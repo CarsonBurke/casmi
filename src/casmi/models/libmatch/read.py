@@ -32,7 +32,7 @@ from casmi.spectra import ROOT
 CONTROL = ROOT / "data/libmatch/control/v1"
 BASE = ("presence", "count", "rule", "ef_max", "gbm")
 RR_ALL = ROOT / "data/tmp/libmatch_20261120/rr_all.parquet"
-MIX = {"C1": 0.16, "C2": 0.45, "C3": 0.39}  # the headline's class mix (ABLATIONS.md, validation protocol)
+MIX = {"C1": 0.16, "C2": 0.45, "C3": 0.39}
 
 
 def scores(name: str, reader: Path | None) -> pl.DataFrame:
@@ -79,7 +79,6 @@ def bench_read(name: str, reader: Path | None, seed: int = 0) -> tuple[pl.DataFr
     cand = cand.join(kid, on="key_id").join(sc, on=["li", "ci"])
     null = sc.filter(pl.col("ci") == -1).select("li", *[pl.col(n).alias(f"{n}_null") for n in names])
     qi = np.repeat(np.arange(len(b.queries)), np.diff(b.query_off))
-    # bench list i is bench query i (both follow queries.parquet order)
     assert (lists.meta["qid"].to_numpy() == b.queries["qid"].to_numpy()).all()
     rows = pl.DataFrame({"i": np.arange(len(qi)), "li": qi.astype(np.int64), "key": b.rows["key"].astype(str)})
     cand = cand.with_columns(*[(pl.col(n) - pl.col(n).max().over("li")).alias(f"{n}_gap") for n in ("gbm", "reader") if n in names])
@@ -89,19 +88,15 @@ def bench_read(name: str, reader: Path | None, seed: int = 0) -> tuple[pl.DataFr
     listed = (b.rows["pool_row"] >= 0) & (b.rows["key"] != b"")
     out = {}
     for n in names:
-        # lists without a referenced key have no rows in the score files: every key ties (any constant)
         v = rows[n].fill_null(rows[f"{n}_null"]).fill_null(0.0).to_numpy().astype(np.float64)
         out[n] = np.where(listed, v, np.nan)
     s2 = b.rows["stage2"]
-    # fused: stage 2 + w * (score - null) on referenced rows (0 elsewhere), w cross-fitted over halves
     rng = np.random.default_rng(seed)
     strata = b.queries["stratum"].to_numpy()
     half = np.zeros(len(b.queries), int)
     for s in np.unique(strata):
         idx = np.flatnonzero(strata == s)
         half[rng.permutation(idx)[: len(idx) // 2]] = 1
-    # weights for the positive and negative parts of the evidence (a truth below the null is pushed down only
-    # as far as the data ask), chosen on one half and applied to the other
     grid = np.concatenate([[0.0], np.geomspace(0.02, 5, 12)])
     cls = b.queries["cls"].to_numpy()
     mix_w = np.array([MIX[c] for c in cls]) / np.array([(cls == c).sum() for c in cls])
@@ -125,8 +120,6 @@ def bench_read(name: str, reader: Path | None, seed: int = 0) -> tuple[pl.DataFr
             fused_rr[~fit] = rr_grid[best, ~fit]
         out[f"fused_{n}"] = None
         chosen[f"fused_{n}_rr"] = fused_rr
-        # gated: the evidence's weight depends on its sign, the candidate's reference count, and its gap to the
-        # list's best referenced candidate (coordinate ascent over the grid on one half, applied to the other)
         cnt = rows["count"].fill_null(0.0).to_numpy()
         gap = rows[f"{n}_gap"].fill_null(0.0).to_numpy()
         gap = gap / (np.abs(gap[gap != 0]).std() if (gap != 0).sum() > 1 else 1.0) * s2_scale
@@ -191,10 +184,10 @@ def series_read(name: str, reader: Path | None) -> pl.DataFrame:
         null_top = np.zeros(len(per), bool)
         for j in range(len(per)):
             r = np.asarray(riv[j] or [], float)
-            if np.isfinite(t[j]):          # referenced truth
+            if np.isfinite(t[j]):
                 better[j] = (r > t[j]).sum() + (n_unref[j] if nul[j] > t[j] else 0)
                 tied[j] = (r == t[j]).sum() + (n_unref[j] if nul[j] == t[j] else 0)
-            else:                          # unreferenced truth: tied with the other unreferenced keys at null
+            else:
                 better[j] = (r > nul[j]).sum()
                 tied[j] = (r == nul[j]).sum() + max(n_unref[j] - 1, 0)
                 null_top[j] = (r < nul[j]).all()
@@ -221,8 +214,6 @@ def main() -> None:
         t = summarise(rr, "stratum", cols)
         print(name, chosen), print(t)
         report[name] = {"w": chosen, "by_stratum": t.to_dicts()}
-    # own-key holdout C1 population: series queries with the truth's own library references kept (guard keys never
-    # train); not the served condition, where panel C1 is 0
     for name in ("np-series_drop_v2", "np-series_rivals_v2"):
         s = series_read(name, a.reader)
         s.write_parquet(a.out / f"{name}_rr.parquet")
@@ -233,8 +224,6 @@ def main() -> None:
         t2 = c2.select(pl.len(), *[pl.col(f"{n}_null_top").mean().round(4) for n in names])
         print(name, "C1 by >= 2 referenced keys"), print(t1), print(name, "C2 (with a referenced rival): null on top"), print(t2)
         report[name] = {"c1": t1.to_dicts(), "c2_null_top": t2.to_dicts()}
-    # served condition (guard spectra and keys withheld): every list is C2; the reader can only demote referenced
-    # rivals below the null. Share of lists with a referenced rival whose null tops them, and rivals above the null.
     for name in ("np-series_rivals_served_v2", "enveda-series_rivals_served_v2"):
         if not (CONTROL / f"{name}.parquet").exists():
             continue

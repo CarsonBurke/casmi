@@ -48,9 +48,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-# Native pools follow cpujob's grant (CASMI_THREADS). The venv's casmi_threads.pth does this too, but an overlay
-# environment (`uv run --with WHEEL`, how every lab job runs) does not process it, so without this polars, numba and
-# OpenMP would start one thread per core.
 for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "POLARS_MAX_THREADS",
              "RAYON_NUM_THREADS"):
     os.environ.setdefault(_var, os.environ.get("CASMI_THREADS", "8"))
@@ -75,28 +72,17 @@ import objectives  # noqa: E402
 
 DATA = CASMI / "data"
 LAB = DATA / "tmp/ranker_20261121"
-# Per bench query, its richest cleaned spectrum's peak count and peak stratum ("single" <= 1 peak, else "multi"):
-# `casmi.bench.Bench.cleaned_peaks` on main, written by npchem's scripts/npchem/peak_strata.py (receipt beside it).
 PEAKS = DATA / "tmp/npchem_20261121/peaks/bench_v3_dev.parquet"
 NET = "omni-kin2"
-INCUMBENT = R.OUT / NET / "S2o-nbL"  # guarded S2o-nbL (held_rows dropped), its boosters and OOF scores
+INCUMBENT = R.OUT / NET / "S2o-nbL"
 FOLDS = 5
 LADDER = (50, 100, 150, 200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000)
-# The largest round count any read decides on: the release rung is 300 (e-m1's curve is flat 300-1000 on boardw and
-# fails the pub/C1 guard from 800: docs/experiments/2026-11-21_ranker_the-release-rung-for-e-m1-read.md) and the
-# guard's reference is e-inc@600. Boosting is sequential, so a fit's first k trees are the same whatever its total
-# rounds: the live recipe stops here (2.5x less boosting than its former 1,500) and reads the same at every rung
-# read. The closed curve studies (inc-long, fam, fam-m1, the m1-* tier) keep their long ladders.
 READ_MAX = 600
-THREADS = int(os.environ.get("CASMI_THREADS", "8"))  # cpujob's grant (casmi_threads.pth sets the native pools from it)
-# The board budget's class shares (C1 .22, C2 .55, absent .19 read as C3), renormalised; np and pub equal within class.
+THREADS = int(os.environ.get("CASMI_THREADS", "8"))
 
 
 def sha(path: Path) -> str:
     return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-
-
-# ---------------------------------------------------------------------------------------------------- prep
 
 
 def families(queries: pl.DataFrame, threshold: float = 0.7) -> np.ndarray:
@@ -145,7 +131,7 @@ def family_folds(fam: np.ndarray, trained: np.ndarray, seed: int = 0, strata: np
     load_s, load = np.zeros((len(lab_s), FOLDS)), np.zeros(FOLDS)
     fold_of = np.zeros(len(ids), int)
     for c in order:
-        share = (size_s[c] / total_s) @ (load_s / total_s[:, None])  # the family's strata's loads, by its mass
+        share = (size_s[c] / total_s) @ (load_s / total_s[:, None])
         f = int(np.lexsort((load, load_s.sum(0), share))[0])
         fold_of[c] = f
         load_s[:, f] += size_s[c]
@@ -154,11 +140,8 @@ def family_folds(fam: np.ndarray, trained: np.ndarray, seed: int = 0, strata: np
 
 
 VARIANTS = LAB / "variants"
-CONTEXT = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")  # casmi.rank's relativisation of every model score
+CONTEXT = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")
 MATRICES = ("X_full", "X_train", "X_aug")
-# An additive variant (a component's scores beside an unchanged feature set) stores only its own columns; its layout
-# file names the full-matrix tree ("" for the base, else a variant) whose columns precede them. Storage only: prep.json
-# (the binned sets' cache key) is the same whichever way a variant is stored.
 LAYOUT = "layout.json"
 
 
@@ -208,7 +191,6 @@ def matrix(src: Path, m: str):
     return x
 
 
-
 def context(block: pl.DataFrame, cols: list[str], query_level: frozenset[str] = frozenset()) -> np.ndarray:
     """The six features stage 2 derives for each of its model scores (`casmi.rank.feature_exprs`: raw, gap to the
     query's best, within-query percentile, gap to the formula's best, the formula's best against the query's, the
@@ -225,7 +207,7 @@ def context(block: pl.DataFrame, cols: list[str], query_level: frozenset[str] = 
     return block.select(e.cast(pl.Float32).alias(str(i)) for i, e in enumerate(exprs)).to_numpy(writable=True)
 
 
-COPY = "@non_np"  # a component column `<c>@non_np`: score c on the cleared copies (`prep`), not a feature of its own
+COPY = "@non_np"
 
 
 def with_extra(cands: pl.DataFrame, path: Path, name: str,
@@ -296,7 +278,7 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
         return
     out = LAB if variant is None else VARIANTS / variant
     out.mkdir(parents=True, exist_ok=True)
-    (out / LAYOUT).unlink(missing_ok=True)  # full matrices: a stacked layout left by an earlier additive prep is stale
+    (out / LAYOUT).unlink(missing_ok=True)
     t0 = time.time()
     import lightgbm as lgb
 
@@ -305,9 +287,8 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     b = R.bench()
     held = R.held_rows(b, cands)
     queries = read_queries(DATA / "splits/queries.parquet")
-    # (bench queries are in qid order, as the shortlist is)
     assert (b.queries["qid"].to_numpy() == np.arange(b.queries.height)).all()
-    if variant is not None:  # a variant scores the base's rows, in its order
+    if variant is not None:
         base = pl.read_parquet(LAB / "rows_full.parquet", columns=["qid", "ik14", "held"])
         assert (cands["qid"] == base["qid"]).all() and (cands["ik14"] == base["ik14"]).all()
         assert (held == base["held"].to_numpy()).all()
@@ -321,7 +302,6 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
         train_cands = (cands if extra_train is None
                        else with_extra(cands.drop(c for c in cands.columns if c.startswith(f"{variant}.")),
                                        extra_train, variant, columns)[0])
-    # (constant in each table it is read from: the full lists, and the held-filtered lists of the training rows)
     trained = train_cands.filter(~pl.Series(held))
     query_level = frozenset(c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(trained, c))
     del trained
@@ -329,7 +309,7 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
 
     def blocks(table: pl.DataFrame, select: np.ndarray | None = None, copy: bool = False):
         for rows, block, m in rank.feature_blocks(table, names, select):
-            if copy:  # the cleared copies read a score's cleared value where the component gives one
+            if copy:
                 block = block.with_columns(pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in block.columns)
             yield rows, block, m, (context(block, extra_cols, query_level) if extra_cols else None)
 
@@ -348,9 +328,6 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     write(out / "X_full.npy", cands)
     train = train_cands.filter(~pl.Series(held))
     write(out / "X_train.npy", train)
-    # Cleared copies: the training table's member-truth queries with their truths' NP annotations cleared (a
-    # component's scores are spectral or structural, the same for a member and its copy, and stay as they are; so
-    # does a native annotation a component replaces, as np_likeness by RDKit's NP-likeness of the structure).
     member = np.isin(train["qid"].to_numpy(), rank.member_truth_queries(train))
     replaced_cols = replaced_names(extra, columns) if replace_native else []
     cleared = [n for n in rank.np_features(train) if n in names and n not in replaced_cols]
@@ -369,7 +346,7 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     full_rows = np.flatnonzero(~held)
     if variant is not None:
         assert (pl.read_parquet(LAB / "rows_train.parquet")["aug"].to_numpy() == member).all()
-        spec = {"neighbour": neighbour, "extra": extra, "extra_train": extra_train}  # columns: in extra_columns
+        spec = {"neighbour": neighbour, "extra": extra, "extra_train": extra_train}
         cov = {}
         if extra_cols:
             q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
@@ -447,7 +424,7 @@ def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, col
     copies = train.filter(pl.Series(member)).with_columns(
         pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in train.columns)
     for m, table in zip(MATRICES, (cands, train, copies), strict=True):
-        np.save(out / f"{m}.npy", np.ascontiguousarray(context(table, extra_cols, query_level)))  # rows read whole
+        np.save(out / f"{m}.npy", np.ascontiguousarray(context(table, extra_cols, query_level)))
     (out / LAYOUT).write_text(layout(parent))
     q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
     c = (cands.select("qid", "is_true", extra_cols[0]).join(q, on="qid").group_by("pool")
@@ -484,7 +461,7 @@ def restack(variant: str, parent: str = "", chunk: int = 1 << 17) -> None:
     try:
         for m in MATRICES:
             a, b = np.load(src / f"{m}.npy", mmap_mode="r"), np.load(out / f"{m}.npy", mmap_mode="r")
-            if b.shape[1] == len(names) - k:  # converted by an earlier restack that stopped before its layout
+            if b.shape[1] == len(names) - k:
                 continue
             assert a.shape == (b.shape[0], k) and b.shape[1] == len(names), m
             own = np.lib.format.open_memmap(out / f"{m}.own.npy", mode="w+", dtype=b.dtype,
@@ -507,52 +484,35 @@ def restack(variant: str, parent: str = "", chunk: int = 1 << 17) -> None:
     print(f"{variant}: stacked on {parent or 'base'}, {len(names) - k} own columns", flush=True)
 
 
-# ---------------------------------------------------------------------------------------------------- arms
-
-
 @dataclass(frozen=True)
 class Arm:
     """A training procedure; the defaults are the incumbent's (guarded S2o-nbL)."""
-    folds: str = "formula"  # "formula" | "family"
-    alpha: float = 1.0  # query weights w^alpha (renormalised within class)
-    cap: float | None = None  # cap a query's weight at `cap` x its class's mean, after alpha
+    folds: str = "formula"
+    alpha: float = 1.0
+    cap: float | None = None
     rounds: int = 600
-    params: dict = field(default_factory=dict)  # beyond casmi.rank.PARAMS
-    objective: str = "lambdarank"  # "lambdarank" (LightGBM's) | a key-level objective in objectives.OBJECTIVES
+    params: dict = field(default_factory=dict)
+    objective: str = "lambdarank"
     non_np_share: float = 0.22
-    # The weights' overall scale: "sum1" (the incumbent's: they sum to 1, so a leaf's Hessian sum is far below
-    # lambda_l2 = 1 and every leaf value is shrunk toward a plain gradient step) or "mean1" (mean 1 per trained query).
-    wscale: str = "sum1"  # "sum1" (query_weights as they are), "mean1" (rescaled to mean 1), "ones" (unweighted)
-    per_row: bool = False  # custom objectives: every row its own key (key_ndcg is then LightGBM's lambdarank)
+    wscale: str = "sum1"
+    per_row: bool = False
     pools: dict = field(default_factory=lambda: {"np": 1.0, "pub": 1.0})
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
-    features: str = "all"  # "all", "anagate", or a key of DROPS (`feature_view`)
-    variant: str | None = None  # the feature matrices of VARIANTS/<variant> (`prep`; arm name "BASE:VARIANT")
-    constrain: str | None = None  # "prior_additive" or "routes_additive" (`constraints`)
-    fold_seed: int = 0  # family folds: 0 the lab's assignment, another a fresh one (`family_folds`)
-    device: str = "cpu"  # "cuda": LightGBM's CUDA learner (`CUDA_WHEEL`); its arms are named g-* (`ARMS`)
-    # "gbdt" (LightGBM, `rounds` boosting rounds), "xgb" (XGBoost's GPU hist as LightGBM's twin, `casmi.xgbrank`,
-    # `rounds` rounds; its arms are named x-*) or "set" (`setrank`: the listwise set transformer on the GPU, `net`
-    # overriding `setrank.Net`'s fields; its ladder is in epochs; its arms are named n-*)
+    features: str = "all"
+    variant: str | None = None
+    constrain: str | None = None
+    fold_seed: int = 0
+    device: str = "cpu"
     learner: str = "gbdt"
     net: dict = field(default_factory=dict)
 
 
-ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
-# Guided generation's traces: dev's guided candidates are seeded by ranked_v3_frag_hn_nosid, whose folds are by query
-# (congeners across folds), so the route counts and seed similarity partly encode dev's stage-1 accuracy (lead).
+ANALOG_PREFIX = "anb_"
 GUIDED_CORE = ("guided_routes", "n_routes", "guided_sim")
 GUIDED_ALL = (*GUIDED_CORE, "guided", "guided_kind", "log_guided_seed_literature")
-# nocount (lead: the guided gain is the route count, +.168 at 4+ routes and -.042 at one): the route counts dropped,
-# the best route's evidence (guided_sim: its seed's similarity to the query's top stage-1 candidates) kept, so one
-# well-supported route is not outvoted by many weak ones.
 ROUTE_COUNTS = ("guided_routes", "n_routes")
 DROPS = {"noana": lambda n: n.startswith(ANALOG_PREFIX), "noguide": lambda n: n in GUIDED_CORE,
          "noguide6": lambda n: n in GUIDED_ALL, "nocount": lambda n: n in ROUTE_COUNTS}
-# The shortcut audit's provenance family (data/tmp/shortcut_audit/probe_ranker.py FAMILIES: origin, catalogue and
-# list shape; its "provenance only" arm reads np/C2 .909): every popularity, catalogue-membership, generation-origin
-# and list-shape feature. Without them stage 2 ranks on the spectral and analog evidence alone (lead, inverse5's
-# S1-P read: a spectral column's worth where catalogue and popularity cannot carry the query, as on the board).
 PROVENANCE = frozenset((
     "generated", "guided", "n_routes", "guided_sim", "guided_routes", "edit_kind", "guided_kind", "log_seed_organisms",
     "log_seed_literature", "log_guided_seed_literature", "seed_np_likeness",
@@ -564,15 +524,10 @@ PROVENANCE = frozenset((
 DROPS["noprov"] = lambda n: n in PROVENANCE
 
 
-# The popularity prior: PubChem's literature, patents, synonyms and CIDs, the combined prior relativised, the formula's
-# literature, PubChem membership. The diagnosis fork (ABLATIONS, e180 attribution) found fam-m1's np/pub gains
-# driven by these on pairs it newly fixes, and its e180 losses spread over the spectral features.
 PRIOR = lambda n: n.startswith(("log_pc_", "prior_")) or n in ("formula_literature", "in_pubchem")  # noqa: E731
 PRIOR_MONOTONE = ("log_pc_literature", "log_pc_synonyms", "prior_pct")
 
 
-# The catalogue-density features: in pub C2 their truth-minus-rival gap grows with the truth's popularity and buys
-# nothing among the least popular truths; their value is C3's (ABLATIONS, routes by popularity).
 ROUTES = ("guided_routes", "n_routes")
 
 
@@ -586,8 +541,6 @@ def constraints(names: list[str], kind: str | None) -> dict:
     assert kind in ("prior_additive", "routes_additive"), kind
     sets = {"prior": PRIOR} | ({"routes": lambda n: n in ROUTES} if kind == "routes_additive" else {})
     monotone = PRIOR_MONOTONE + (ROUTES if kind == "routes_additive" else ())
-    # Indices, not names: LightGBM 4.7 passes interaction sets to C++ as written, and atoi reads every name as feature
-    # 0 (e-m1-addprior's first run split on log_pc_literature alone).
     own = [[i for i, n in enumerate(names) if f(n)] for f in sets.values()]
     rest = [i for i, n in enumerate(names) if not any(f(n) for f in sets.values())]
     return {"interaction_constraints": [*own, rest],
@@ -618,66 +571,41 @@ def feature_view(x: np.ndarray, names: list[str], view: str) -> tuple[np.ndarray
 
 
 ARMS: dict[str, Arm] = {
-    "inc": Arm(),  # parity: must reproduce the guarded S2o-nbL OOF scores at 600 rounds
-    "inc-long": Arm(rounds=2000),  # the round ladder on the incumbent's recipe (formula folds)
-    "fam": Arm(folds="family", rounds=2000),  # the same, family folds
-    "fam-m1": Arm(folds="family", rounds=2000, wscale="mean1"),  # weights at mean 1: leaves near Newton steps
+    "inc": Arm(),
+    "inc-long": Arm(rounds=2000),
+    "fam": Arm(folds="family", rounds=2000),
+    "fam-m1": Arm(folds="family", rounds=2000, wscale="mean1"),
 }
-# Scaling every weight by c is exactly lambda_l2 / c (leaf = -G / (H + lambda)), so the incumbent's sum-1 weights are
-# mean-1 weights at lambda_l2 ~ 1,500 (and min_sum_hessian ~ 1.5). The second tier runs at the scale that won fam vs
-# fam-m1 on the registered read (mean1), 1,500 rounds (fam-m1 peaks by 1,000-1,500); the lambda arms fill in between.
 SCALE = "mean1"
 ARMS |= {
     "m1-l2_10": Arm(folds="family", rounds=1500, wscale="mean1", params={"lambda_l2": 10.0}),
     "m1-l2_100": Arm(folds="family", rounds=2000, wscale="mean1", params={"lambda_l2": 100.0}),
     "m1-e180": Arm(folds="family", rounds=1500, wscale="mean1", pools={"np": 1.0, "pub": 1.0, "e180": 1.0}),
 }
-# e180 in training (lead, 2654bacc: Enveda-180 is allowed release data, and every shipped model is refit on all of it).
-# Development fits train on np, pub and e180, on family folds balanced over all three; e180 is read strictly out of
-# fold by family, and the e180 guard reads against `e-inc` in this setup. The held-out arms above stay as the transfer
-# diagnostic (how the ranker does on an acquisition population it has not seen), not a gate.
 E180 = {"np": 1.0, "pub": 1.0, "e180": 1.0}
 ARMS |= {
-    "e-inc": Arm(folds="family", pools=E180),  # the guard's reference: the incumbent recipe in this setup
+    "e-inc": Arm(folds="family", pools=E180),
     "e-noguide": Arm(folds="family", pools=E180, features="noguide"),
     "e-noguide6": Arm(folds="family", pools=E180, features="noguide6"),
-    "e-m1": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180),  # m1-e180 on balanced folds
-    # e-m1 without the provenance family (DROPS "noprov"), to 600 rounds: never selected on any inverse's columns
+    "e-m1": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180),
     "e-m1-noprov": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="noprov"),
     "e-m1-noguide": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="noguide"),
 }
-# The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
 ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2, 3)}
-# The candidate's seed bag (lead: a 4-seed bag for the pub/C1 delta, e-m1&s1&s2&s3 against e-inc&s1&s2&s3).
 ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, params={"seed": s})
          for s in (1, 2, 3)}
-# The release train's first component under the candidate recipe (omni-full b616ca30): ref_lr and ref_lr_nm as
-# variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
-# beside them the membership-gated analog arm in the same recipe and table.
 ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="anagate")}
 ARMS |= {"e-m1-nocount": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="nocount")}
-# The boost's speed levers (lead c: rows and bins, not the learner), each an arm against e-m1 by stratum; a tie at a
-# fraction of the cost is a win. Histogram cost scales with bins; a doubled rate with half the rounds.
 ARMS |= {"e-m1-b63": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, params={"max_bin": 63}),
          "e-m1-lr1": Arm(folds="family", rounds=750, wscale="mean1", pools=E180, params={"learning_rate": 0.1})}
-# pub/C1 under m1 (ABLATIONS, pub/C1 losers: library-member truths lose to generated, analogue-similar rivals): C1's
-# class mass raised 1.5x (C2 and C3 scaled down to keep the total), a pre-registered fix arm beside anagate.
 ARMS |= {"e-m1-c1": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180,
                         class_mix={"C1": 0.24, "C2": 0.45 * 0.76 / 0.84, "C3": 0.39 * 0.76 / 0.84})}
-# Trained at the board's class mix (BOARD_MIX, C3 .20 against CLASS_MIX's .39): qfeat's diagnosis (diag/qfeat), where
-# q as formula-relative features lifts C3 and costs C1/C2, all of it within-formula order.
 ARMS |= {"e-m1-bm": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180,
                          class_mix={c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()})}
-# The lead's comparison table (2c5822af) in the gate's setup: fam@2000 and m1-addprior with e180 in training.
 ARMS |= {"e-fam": Arm(folds="family", rounds=READ_MAX, pools=E180),
          "e-m1-addprior": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, constrain="prior_additive"),
-         # lead (db919ca2): routes treated like the popularity prior, their own interaction set, monotone
          "e-m1-addroutes": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, constrain="routes_additive")}
-# The binned-Dataset cache's parity check: the incumbent at 50 rounds, built (a) then loaded (b), against `inc`@50.
-ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50), "_parity50c": Arm(rounds=50)}  # c: after the
-# learner split (fit_gbdt), against a
-# The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
-# selection-time read.
+ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50), "_parity50c": Arm(rounds=50)}
 ARMS |= {"e-inc-f7": Arm(folds="family", pools=E180, fold_seed=7),
          "e-m1-f7": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, fold_seed=7)}
 TIER2 = {
@@ -689,71 +617,32 @@ TIER2 = {
     "nocopy": dict(non_np_share=0.0),
 }
 ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, **v) for k, v in TIER2.items()}
-# Iterations on the release candidate's recipe (lead, after the XGBoost parity): e-m1's training weights have a Kish
-# ESS of 352 of 1,927 trained queries, and dev np MRR still rises with the list count, so tempering the importance
-# factor (alpha .5, 0) buys effective lists at the price of the obscurity emphasis the reads keep. The key-level
-# objectives count a truth once, at its best drawing, as the scorer does (`objectives`), with RR@25 or NDCG@25 deltas;
-# LightGBM only, so on the CPU. All to the release rung (300), which keeps a CPU fit (five folds on four threads) under
-# the lead's 30 minutes.
 ARMS |= {f"e-m1-{k}": Arm(folds="family", rounds=300, wscale="mean1", pools=E180, **TIER2[k])
          for k in ("a.5", "a0", "kmrr", "kndcg", "kndcg-rows")}
-ARMS |= {"e-m1-anagate-r300": replace(ARMS["e-m1-anagate"], rounds=300)}  # x-m1-anagate's CPU confirmation, in 30 min
-# The lead's arm (kaggle's stratified ablation of .510's stage 2): analog features gated by the candidate's
-# membership, with dropping them as the control.
+ARMS |= {"e-m1-anagate-r300": replace(ARMS["e-m1-anagate"], rounds=300)}
 ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, features=k) for k in ("noana", "anagate")}
-# The lead's priority arm: guided-generation features dropped, at the incumbent's scale, on its folds and on family
-# folds (against `inc`@600 and `fam`@600); and all six guided traces on family folds.
 ARMS |= {"inc-noguide": Arm(features="noguide"), "fam-noguide": Arm(folds="family", features="noguide"),
          "fam-noguide6": Arm(folds="family", features="noguide6"),
          "m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", features="noguide")}
-# Concurrent booster creation (before 299bcf7) corrupted the heap once: the phase-A arms refit serially, which must
-# reproduce their OOF exactly (deterministic=True). The prior kept additive (the diagnosis fork's proposal 2).
 ARMS |= {"inc-serial": Arm(), "fam-m1-serial": Arm(folds="family", rounds=2000, wscale="mean1"),
          "m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", constrain="prior_additive")}
-# Fit-to-fit noise (lead): the same recipe at another seed (LightGBM's seed drives bagging and feature_fraction
-# draws; deterministic=True and fixed folds make everything else identical, `inc` reproducing S2o-nbL to 2.4e-7).
-ARMS |= {f"inc-s{s}": Arm(params={"seed": s}) for s in range(1, 8)}  # 3..7: the bag-k noise curve (`A&B@R` reads)
-# The noise fix by construction: no row or feature subsampling, so the fit is a function of the data alone.
+ARMS |= {f"inc-s{s}": Arm(params={"seed": s}) for s in range(1, 8)}
 ARMS |= {"inc-nosub": Arm(params={"bagging_fraction": 1.0, "bagging_freq": 0, "feature_fraction": 1.0})}
 ARMS |= {f"fam-m1-s{s}": Arm(folds="family", rounds=2000, wscale="mean1", params={"seed": s}) for s in (1, 2)}
 
-# CUDA twins (lead bda80b92: the speed pass before the e- queue): every e180-setup arm without constraints (both
-# kinds are monotone, which the CUDA learner lacks), named g-* for e-*, plus the e180-setup seeds 1-7 for the CUDA seed
-# SD. Each learner reads against its own incumbent (`GUARD_REFS`): CUDA is the same algorithm in another summation
-# order, and is not deterministic run to run: one rerun moves boardw by about .01 and the C1 cells by up to .035,
-# outside the family bootstrap (`CUDA_RERUN`; `read` prints it beside every delta of a read with a CUDA fit).
 ARMS |= {"g" + k[1:]: replace(v, device="cuda") for k, v in list(ARMS.items()) if k.startswith("e-") and v.constrain is None}
 ARMS |= {f"g-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}, device="cuda") for s in range(1, 8)}
-# The one-fold-at-a-time CUDA fit (3512a91a) against g-m1 (fit with all five folds resident): its OOF to 300 rounds
-# must match g-m1's within CUDA's run-to-run noise, at the anon peak the change predicts (~1.2 GB against 2.8).
 ARMS |= {"_g-m1-perfold": replace(ARMS["g-m1"], rounds=300)}
-# Stock 4.7.0's CUDA lambdarank ignored the weights; that fit (diag/cuda_unweighted/g-inc) beat e-inc by +.22 on np·non.
-# g-unw is it on the patched learner (it must reproduce it), e-unw the same on the CPU (ABLATIONS, CUDA learner).
 ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
          "e-unw": Arm(folds="family", pools=E180, wscale="ones")}
 
-# XGBoost twins (TARGETS.md, the ranker's make-fast item: boosting is ~80% of a CPU fit): every e180-setup arm without
-# constraints, named x-* for e-*, on XGBoost's GPU hist with the LightGBM recipe mapped onto it (`casmi.xgbrank`: the
-# same objective and leaf values; no row-count leaf bound, other bins and subsampling draws). Deterministic run to run
-# (diag/makefast/gpu_price.json), so unlike g-* a single fit reads against its e-* twin; parity is read before any x-*
-# arm stands in for its twin (docs/experiments/2026-11-23_ranker_x-m1-mk.md).
 ARMS |= {"x" + k[1:]: replace(v, learner="xgb") for k, v in list(ARMS.items())
          if k.startswith("e-") and v.constrain is None and v.learner == "gbdt" and v.device == "cpu"
          and v.objective == "lambdarank"}
 
-# The set ranker (`setrank`; lead: the line's main build): the e180 setup's rows, weights, copies and family folds, read
-# against e-inc (the gate) and e-m1 (the best GBDT recipe). n-row is its control without attention across the list
-# (layers 0: each row scored alone, by the same encoder, loss and schedule), which isolates what list context adds.
-# With the guided-trace features (lead: e-m1 with them is the default, noguide its control), read against e-m1;
-# n-m1-noguide against e-m1-noguide checks that attention does not pool a guided trace across a formula group into
-# more than the GBDT draws from it.
 ARMS |= {"n-m1": Arm(folds="family", pools=E180, wscale="mean1", learner="set"),
          "n-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net={"layers": 0}),
          "n-m1-noguide": Arm(folds="family", pools=E180, wscale="mean1", learner="set", features="noguide")}
-# n-m1 memorises its ~2,230 training lists (train RR 1.000; OOF peaks at epoch 5 on C1 and C3: ABLATIONS, the set
-# ranker's first read). n-aug draws every training list anew (`setrank.augment`: a whole feature missing per list
-# with probability .15, the tree's column sampling; a uniform [.5, 1] share of the rivals kept), so no list is seen
-# twice the same way; n-aug-row is its no-attention control.
 AUG = {"feature_drop": 0.15, "rivals_min": 0.5}
 ARMS |= {"n-aug": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net=AUG),
          "n-aug-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net=AUG | {"layers": 0})}
@@ -798,18 +687,15 @@ def arm_folds(q: pl.DataFrame, arm: Arm) -> np.ndarray:
         assert not arm.fold_seed, "fresh fold assignments are drawn for family folds"
         return q["fold_formula"].to_numpy()
     trained = (q["trainable"] & q["has_pos"] & q["pool"].is_in(list(arm.pools))).to_numpy()
-    if "e180" not in arm.pools:  # the lab's assignment (phase A and tier 2 compare on it)
+    if "e180" not in arm.pools:
         folds = family_folds(q["family"].to_numpy(), trained, arm.fold_seed)
-    else:  # each pool spread evenly: e180 is a stratum the guard reads on its own
+    else:
         folds = family_folds(q["family"].to_numpy(), trained, arm.fold_seed, strata=q["pool"].to_numpy())
     if set(arm.pools) == {"np", "pub"} and not arm.fold_seed:
         assert (folds == q["fold_family"].to_numpy()).all()
     return folds
 
 
-# LightGBM 4.7.0 built with its CUDA learner (sm_120, shared system NCCL), patched so the CUDA rank objectives apply
-# the dataset's weights (stock 4.7.0 ignores them; ABLATIONS, CUDA learner). Its CPU path is bit-identical to the
-# PyPI wheel's (prof/wheel_parity.py), so every lab job runs under it: `uv run --with CUDA_WHEEL`.
 CUDA_WHEEL = DATA / "wheels/lightgbm-4.7.0-cuda-rankw/lightgbm-4.7.0-py3-none-linux_x86_64.whl"
 
 
@@ -820,9 +706,7 @@ def lightgbm_build() -> str | None:
     return json.loads(d)["url"] if d else None
 
 
-BINNED = LAB / "binned"  # constructed training Datasets, shared by arms that differ only in training parameters
-# Parameters that act on training only, never on a Dataset's binning (and the constraints, passed per booster); every
-# other parameter (the seed included: it drives the binning's row sample, data_random_seed) keys the binned set.
+BINNED = LAB / "binned"
 TRAIN_ONLY = {"objective", "metric", "eval_at", "lambdarank_truncation_level", "label_gain", "learning_rate",
               "num_leaves", "max_depth", "lambda_l1", "lambda_l2", "min_sum_hessian_in_leaf", "bagging_fraction",
               "bagging_freq", "feature_fraction", "num_threads", "verbosity", "deterministic", "force_col_wise",
@@ -842,19 +726,11 @@ def binned(prep_sha: str, tr: np.ndarray, ag: np.ndarray, features: str, view_na
     return BINNED / f"{h.hexdigest()[:32]}.bin"
 
 
-# Measured CUDA costs (prof/profile_cuda.json, inc fold 0, 877k rows; ABLATIONS, CUDA learner): p90 seconds per round,
-# booster creation and a fold's binary load; the e180 setup's folds hold up to E180_ROWS times the rows. Prediction and
-# table loading are on the host.
 CUDA_ROUND_S, CUDA_FOLD_S, E180_ROWS, HOST_S = 0.027, 6.0, 1.5, 120.0
 
 
-# The set learner's costs per fold (`setrank`; ABLATIONS, set ranker): seconds per epoch over the fold's lists, and the
-# fold's fixed cost (encoding, compile, scoring). Predicted before the first fit; replace with the measured ones.
 SET_EPOCH_S, SET_FOLD_S = 1.5, 40.0
 
-# The XGBoost learner's costs (diag/makefast/gpu_price.json, e-m1:mk fold 0: 1.11M rows with e180 and copies, 184
-# features): seconds per round on the GPU, and a fold's fixed cost (its rows gathered on the card, the quantile sketch,
-# the model saved, its held-out rows scored at every rung; predicted, not yet measured).
 XGB_ROUND_S, XGB_FOLD_S = 0.011, 8.0
 
 
@@ -865,7 +741,7 @@ def predicted_wall(arm: Arm) -> float:
         net = replace(setrank.Net(), **arm.net)
         return HOST_S + FOLDS * (SET_FOLD_S + net.epochs * SET_EPOCH_S)
     rows = E180_ROWS if "e180" in arm.pools else 1.0
-    if arm.learner == "xgb":  # measured on the e180 setup's rows
+    if arm.learner == "xgb":
         return HOST_S + FOLDS * (XGB_FOLD_S + arm.rounds * XGB_ROUND_S * rows / E180_ROWS)
     return HOST_S + FOLDS * (CUDA_FOLD_S + arm.rounds * CUDA_ROUND_S * rows)
 
@@ -938,7 +814,7 @@ def training(arm: Arm) -> Training:
     copied_q = q["member"].to_numpy() & trained_q & (arm.non_np_share > 0)
     weight_copy_q = arm.non_np_share * weight_q
     weight_orig_q = np.where(copied_q, (1 - arm.non_np_share) * weight_q, weight_q)
-    if arm.wscale == "ones":  # every training row at weight 1, copies included: what stock CUDA lambdarank trained
+    if arm.wscale == "ones":
         weight_orig_q = weight_copy_q = trained_q.astype(np.float64)
     full_row = rt["full_row"].to_numpy()
     qid_t = rows_full["qid"].to_numpy()[full_row].astype(np.int64)
@@ -995,8 +871,6 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
     arm, names = t.arm, t.names
     params = {**rank.PARAMS, "seed": 0, **arm.params, "num_threads": max(1, THREADS // FOLDS)}
     if arm.device == "cuda":
-        # The CUDA learner has no monotone constraints (only the CPU serial learner implements them; it would
-        # drop them silently). Folds train one after another, each on THREADS host threads.
         assert not any(constraints(names, arm.constrain).get("monotone_constraints", [])), f"{name}: monotone on cuda"
         assert lightgbm_build() == CUDA_WHEEL.as_uri(), f"{name}: needs the CUDA build (`uv run --with {CUDA_WHEEL}`)"
         params |= {"device_type": "cuda", "num_threads": THREADS}
@@ -1004,8 +878,6 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
     if custom:
         params = {k: v for k, v in params.items() if k not in ("metric", "eval_at", "lambdarank_truncation_level")}
         params |= {"objective": "none", "metric": "None"}
-        # A fold computing its gradients holds the GIL (numba nopython code without nogil), so at most one
-        # objective runs at a time, while the other folds grow trees on one thread each: THREADS in all.
         import numba
         numba.set_num_threads(max(1, THREADS - FOLDS + 1))
 
@@ -1022,7 +894,7 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         keys = np.concatenate([t.key_t[tr], t.key_t[aug_index[ag]]])
         assert (np.diff(qids) >= 0).all()
         path = binned(prep_sha, tr, ag, arm.features, view_names, params)
-        if not path.exists():  # binned on the CPU whatever the learner: one set per fold for every device
+        if not path.exists():
             if arm.device == "cuda" and not bin_only:
                 print(f"{name}: fold {f} binned inside the GPU lease (run `lab.py bin {name}` first)", flush=True)
             x = feature_view(np.concatenate([X_train[tr], X_aug[ag]]), names, arm.features)[0]
@@ -1035,14 +907,9 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
             del ds, x
         if bin_only:
             return None, None
-        # Every arm trains on the loaded binary: on the CPU it equals the in-memory set bit for bit (ABLATIONS,
-        # make-fast), so one path for all. CUDA training is not deterministic run to run: float-atomic histograms
-        # move leaf values by ~1e-7 relative from the first tree, near-tied splits then flip, and two fits of the same
-        # binary differ by up to 1.4 at 50 rounds on one fold and 3e-5 on another (ABLATIONS, the per-fold CUDA fit).
-        # So the in-memory-against-reload gap (.11 at 50 rounds, prof/profile_cuda.json) is within that noise.
         ds = lgb.Dataset(str(path), params=params).construct()
         assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
-        ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
+        ds.set_weight(weight)
         meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
         return ds, meta
 
@@ -1066,21 +933,14 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         return lgb.Booster(model_file=str(out / f"fold{f}.txt"))
 
     if arm.device == "cuda":
-        # Folds train one after another, so only one fold's set and learner are resident at a time.
         boosters = [train(f, *booster(f)) for f in range(FOLDS)]
     else:
-        # Folds train concurrently, one thread each; update() is a ctypes call, which releases the GIL. Sets are built
-        # one at a time (one fold's raw rows at a time) and boosters are created one at a time: concurrent
-        # LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in Dataset::GetMultiBinFromSparseFeatures under
-        # SerialTreeLearner::Init).
         made = [booster(f) for f in range(FOLDS)]
-        with ThreadPoolExecutor(min(FOLDS, THREADS)) as pool:  # one thread per fold, within the job's grant
+        with ThreadPoolExecutor(min(FOLDS, THREADS)) as pool:
             boosters = list(pool.map(lambda f: train(f, *made[f]), range(FOLDS)))
         del made
     print(f"{name}: folds trained in {time.time() - t0:.0f}s", flush=True)
 
-    # OOF scores at every round of the ladder, by increments (`rank.predict_ladder`; one full prediction in total):
-    # on the GPU for a CUDA arm (`casmi.forest`, bit for bit the same sums), else by LightGBM on the CPU.
     X_full = t.x_full()
     qid_f = t.rows_full["qid"].to_numpy()
     fold_f = t.fold_q[qid_f]
@@ -1172,7 +1032,7 @@ def _fit_xgb(name: str, t: Training, out: Path, ladder: list[int], t0: float,
 
         dev = torch.device("cuda")
 
-        def put(blocks, n: int):  # `n` rows of host blocks into one preallocated device matrix
+        def put(blocks, n: int):
             a, s = None, 0
             for b in blocks:
                 if a is None:
@@ -1185,10 +1045,10 @@ def _fit_xgb(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         def take(a, pos):
             return a.index_select(0, torch.from_numpy(pos).to(dev))
 
-        feed = cupy.asarray  # the array type XGBoost reads device data in; shares the tensor's memory
+        feed = cupy.asarray
 
         def free():
-            cupy.get_default_memory_pool().free_all_blocks()  # XGBoost's predictions are returned in CuPy's pool
+            cupy.get_default_memory_pool().free_all_blocks()
             torch.cuda.empty_cache()
     else:
         def put(blocks, n: int):
@@ -1205,11 +1065,10 @@ def _fit_xgb(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         def free():
             pass
 
-    def rows(x, idx: np.ndarray):  # the arm's view of rows `idx` of a (memory-mapped) matrix, in chunks
+    def rows(x, idx: np.ndarray):
         for s in range(0, len(idx), 1 << 17):
             yield np.ascontiguousarray(view(np.asarray(x[idx[s:s + (1 << 17)]]))[0])
 
-    # Every row any fold trains on, resident once: the trained queries' rows, then their kept copies.
     used_t, used_a = np.flatnonzero(t.keep_t), np.flatnonzero(t.aug_keep)
     ts = time.time()
     resident = put(itertools.chain(rows(t.x_train(), used_t), rows(t.x_aug(), used_a)), len(used_t) + len(used_a))
@@ -1234,7 +1093,7 @@ def _fit_xgb(name: str, t: Training, out: Path, ladder: list[int], t0: float,
                                      feature_types=types, enable_categorical=True, max_bin=params["max_bin"],
                                      missing=np.nan, nthread=THREADS)
         del x
-        free()  # the gathered rows, before boosting allocates
+        free()
         build_s = time.time() - tf
         booster = xgb.train(params, dtrain, num_boost_round=arm.rounds)
         booster.save_model(str(out / f"fold{f}.ubj"))
@@ -1243,7 +1102,6 @@ def _fit_xgb(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         train_s = time.time() - tf - build_s
         print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s: sketch {build_s:.1f}s, boost {train_s:.1f}s)",
               flush=True)
-        # The held-out rows scored by the model as saved
         booster = xgb.Booster(model_file=str(out / f"fold{f}.ubj"))
         booster.set_param({"device": device, "nthread": THREADS})
         held = np.flatnonzero(fold_f == f)
@@ -1261,7 +1119,7 @@ def _fit_xgb(name: str, t: Training, out: Path, ladder: list[int], t0: float,
     assert not np.isnan(oof).any(), "every shortlist row is scored by its held-out fold"
     if device == "cuda":
         import torch
-        log["torch_peak_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30  # torch's share (resident rows, gathers)
+        log["torch_peak_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30
     print(f"{name}: folds trained and scored in {time.time() - t0:.0f}s", flush=True)
     return oof, {"xgb": log}
 
@@ -1290,7 +1148,7 @@ def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> 
     rng = np.random.default_rng(net.seed)
     log: dict = {"net": asdict(net), "folds": []}
 
-    def rows_of(x, idx: np.ndarray) -> np.ndarray:  # in chunks, so no fold's rows are ever materialised whole
+    def rows_of(x, idx: np.ndarray) -> np.ndarray:
         for s in range(0, len(idx), 1 << 17):
             yield view(np.asarray(x[idx[s:s + (1 << 17)]]))[0]
 
@@ -1330,9 +1188,6 @@ def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> 
     return oof, {"set": log}
 
 
-# ---------------------------------------------------------------------------------------------------- reads
-
-
 def scores_of(spec: str) -> np.ndarray:
     """An OOF score over the shortlist rows: `ARM@ROUNDS` (a lab arm at a ladder round), `A&B&...@ROUNDS` (the mean
     of several arms' scores: a seed bag), `S2o-nbL` (omni-full's), `prior`, or `stage1` (bench's stage-1 rank_score:
@@ -1346,7 +1201,7 @@ def scores_of(spec: str) -> np.ndarray:
         out = np.full(pl.read_parquet(LAB / "rows_full.parquet", columns=["qid"]).height, np.nan)
         out[idx] = np.asarray(b.rows["stage1"], np.float64)[listed]
         return out
-    if spec == "prior":  # the PubChem popularity prior alone (the board's prior-only probe read .119)
+    if spec == "prior":
         from casmi.eval.report import prior_score
         return pl.read_parquet(R.assemble(NET), columns=["pc_literature", "pc_patents", "pc_synonyms", "pc_n_cids"]
                                ).select(prior_score().cast(pl.Float64).fill_null(-1.0)).to_series().to_numpy()
@@ -1407,9 +1262,6 @@ def read_base(scope: str = "all") -> tuple:
         raise ValueError(f"{PEAKS}: {q['peaks'].null_count()} lab queries without a peak stratum")
     q = q.with_columns(unit=pl.col("pool") + pl.when("truth_member").then(pl.lit("·member")).otherwise(pl.lit("·non")),
                        cell=pl.col("pool") + "/" + pl.col("cls"))
-    # Obscurity weights (query_weights at OBSCURITY 1, the training weights' importance part), mean 1 within each
-    # pool x class; e180 1. At these weights the popularity prior alone predicts the board's prior-only probe (.1195,
-    # kaggle ABLATIONS "C2 obscurity calibration"): the mixes below are read under them.
     w = query_weights(read_queries(DATA / "splits/queries.parquet"), pl.read_parquet(R.S2 / "popularity.parquet"),
                       pools={"np": 1.0, "pub": 1.0})
     q = q.join(w, on="qid", how="left", maintain_order="left").with_columns(
@@ -1429,14 +1281,10 @@ def per_query(specs: list[str], fuse: bool = True, scope: str = "all") -> pl.Dat
         scores[s] = x
         if fuse:
             scores[f"{s}+2q"] = R.fuse_q(b, x)
-            # fused with every drawing present (the fusion is within (query, formula)), then read at one drawing
             scores[f"{s}+2q~1"] = np.where(other_bench, np.nan, scores[f"{s}+2q"])
     return pl.concat([query_rr(b, scores, "all"), q], how="horizontal")
 
 
-# The board's class mix (kaggle's posterior, C1 .22 / C2 .55 / C3 .19 of .96), np and pub equally; board14w puts the
-# board posterior's e180-like share (.14 [.08, .23], kaggle 8bfad7a) on e180's classes (no C1 there). Lead (10abf0c0,
-# under d119b47): boardw picks among arms that pass the guards; board14w is reported and never decides.
 BOARD_MIX = {c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()}
 BOARDW = {f"{p}/{c}": w / 2 for c, w in BOARD_MIX.items() for p in ("np", "pub")}
 BOARD14W = {k: 0.86 * v for k, v in BOARDW.items()} | {"e180/C2": 0.14 * 0.55 / 0.74, "e180/C3": 0.14 * 0.19 / 0.74}
@@ -1477,10 +1325,10 @@ def cluster_boot(delta: np.ndarray, cell: np.ndarray, fam: np.ndarray, weights: 
     return out
 
 
-E180_LOOKS = LAB / "e180_looks.jsonl"  # every read that showed e180 (the lead's e180 budget: ABLATIONS)
+E180_LOOKS = LAB / "e180_looks.jsonl"
 
 
-PEAK_UNITS = ("·single", "·multi")  # peak strata: reported beside the populations, never in the guard or the mixes
+PEAK_UNITS = ("·single", "·multi")
 
 
 def units(per: pl.DataFrame, e180: bool = False) -> dict[str, np.ndarray]:
@@ -1548,10 +1396,6 @@ def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all", e180
     return res
 
 
-# One CUDA rerun of g-m1@300 (`_g-m1-perfold`: the same binned sets, parameters and weights) read against g-m1@300.
-# CUDA training is not deterministic, and the family bootstrap resamples queries, not the learner, so every read
-# involving a CUDA fit carries this term beside its interval (ABLATIONS, "the one-fold-at-a-time CUDA fit, and CUDA's
-# run-to-run noise in board units"): about .01 boardw, up to .035 on the C1 cells.
 CUDA_RERUN = LAB / "diag/perfold_read.json"
 
 
@@ -1563,10 +1407,9 @@ def cuda_rerun() -> dict[str, dict[str, float]]:
     return out | {m: {"+2q": abs(v[f"vs {ref}+2q"][spec + "+2q"][0])} for m, v in r["mixes"].items()}
 
 
-GUARD_REFS = {"cpu": "e-inc@600", "cuda": "g-inc@600", "xgb": "x-inc@600"}  # the incumbent recipe with e180 in training, per learner:
-# the guard gates against it (lead, 2654bacc)
-TRANSFER_REF = "inc@600"  # the held-out-e180 incumbent: the same bars, reported as a transfer diagnostic, not a gate
-GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concrete guard")
+GUARD_REFS = {"cpu": "e-inc@600", "cuda": "g-inc@600", "xgb": "x-inc@600"}
+TRANSFER_REF = "inc@600"
+GUARD_E180_C2, GUARD_ANY = -0.010, -0.015
 
 
 def gate_of(spec: str) -> str:
@@ -1577,7 +1420,7 @@ def gate_of(spec: str) -> str:
         return "cpu"
     kind = {"set": lambda a: "cpu", "xgb": lambda a: "xgb", "gbdt": lambda a: a.device}
     found = {kind[arm_of(a).learner](arm_of(a)) for a in spec.partition("@")[0].split("&")}
-    if found == {"cpu", "xgb"}:  # the cross-learner bag (both deterministic): gated as the CPU recipe it averages
+    if found == {"cpu", "xgb"}:
         return "cpu"
     if len(found) != 1:
         raise ValueError(f"{spec}: a bag mixes learners")
@@ -1607,9 +1450,9 @@ def guard(res: dict) -> dict:
     for spec in res["units"]["e180·non"][f"vs {res['ref']}+2q"]:
         arm_spec = spec.removesuffix("+2q")
         if trains_e180(arm_spec) != (kind == "gate"):
-            continue  # the gate compares e180-trained arms with e-inc, the transfer read held-out arms with inc
+            continue
         if gate_of(arm_spec) != gate_of(res["ref"]):
-            continue  # each LightGBM learner against its own incumbent; the set ranker against e-inc
+            continue
         d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items() if not u.endswith(PEAK_UNITS)}
         worst = min(d, key=d.get)
         e = d.get("e180/C2", 0.0)
@@ -1639,7 +1482,7 @@ def order(res: dict, sd: dict[str, float]) -> list[dict]:
         gt = any(rr[u][a] > rr[u][b] + sd[u] for u in NP_PUB)
         return ge and gt
 
-    field = passing + [ref]  # the reference qualifies by definition: an arm must beat it to ship
+    field = passing + [ref]
     out = [{"arm": a, "dominated_by": [b for b in field if b != a and dominates(b, a)], "boardw": bw[a]} for a in field]
     return sorted(out, key=lambda r: (len(r["dominated_by"]) > 0, -r["boardw"]))
 
@@ -1720,7 +1563,7 @@ def main() -> None:
     args = ap.parse_args()
     if args.stage == "prep":
         prep()
-    elif args.stage == "variant":  # lab.py variant NAME [--neighbour P] [--extra P [--extra-train P] [--columns C..]]
+    elif args.stage == "variant":
         (name,) = args.arms
         if args.replace and args.extra is None:
             ap.error("--replace takes the component's --extra")
@@ -1730,16 +1573,16 @@ def main() -> None:
             prep_columns(name, args.extra, args.extra_train, args.columns, args.parent, args.raw)
         else:
             prep(name, args.neighbour, args.extra, args.extra_train, args.columns, args.replace)
-    elif args.stage == "restack":  # lab.py restack VARIANT... [--parent P]: an existing additive variant, own columns
+    elif args.stage == "restack":
         for name in args.arms:
             restack(name, args.parent)
-    elif args.stage == "bin":  # lab.py bin ARM...: a GPU arm's binned sets, on the CPU, before its fit's lease
+    elif args.stage == "bin":
         for a in args.arms:
             bin_sets(a)
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
-    elif args.stage == "plan":  # lab.py plan ARM: "<device> <predicted wall s>" (queue.sh)
+    elif args.stage == "plan":
         for name in args.arms:
             arm = arm_of(name)
             print("cuda" if arm.learner != "gbdt" else arm.device, round(predicted_wall(arm)))

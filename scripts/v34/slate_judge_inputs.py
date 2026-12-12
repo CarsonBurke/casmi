@@ -18,8 +18,6 @@ def panel_folds(ids) -> np.ndarray:
     ordered = list(ids)
     require(len(ordered) == 845 and ordered == sorted(set(ordered)), "invalid Direct owner order")
     path = Path("data/tmp/v32_full_run_20261211/slates/eval_1012_v13cond/panel_meta.json")
-    # Unrelated fields in this pinned archive contain NaN. Decode precisely
-    # the one JSON object, without deserializing any other panel fields.
     meta = checked(path, PINS["panel_meta"]).read_text()
     (field,) = re.finditer(r'"uid_to_fold"\s*:\s*', meta)
     assignments, _ = json.JSONDecoder().raw_decode(meta, field.end())

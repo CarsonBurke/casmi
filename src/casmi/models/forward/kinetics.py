@@ -65,22 +65,18 @@ from casmi.spectra import MAX_CE_VALUES
 
 ADDUCT_CLASSES = ("protonated", "metal", "solvent", "deprotonated", "anion")
 METALS = frozenset({"Li", "Na", "K", "Rb", "Cs"})
-N_ENERGIES = 4  # energies a stepped spectrum's mixture keeps (of up to MAX_CE_VALUES)
-ENERGY_KNOTS = (0.0, 10.0, 20.0, 35.0, 50.0, 80.0)  # the temperature ramps' knots (effective energy)
-RHO_KNOTS = 8  # tau_d, tau'_d: knots at 0, 1/7, .., 1 of m_ion / m_precursor
-R_DIM = 8  # the acquisition embedding r(x)
-CLASS_OUT = 2 * ITEMS + 1  # per adduct class: alpha (ITEMS), kappa (ITEMS), E
-ROW_TERMS = len(ADDUCT_CLASSES) * CLASS_OUT + 1 + R_DIM  # + eta, w: `Emission`'s row terms
-MAX_PEAKS = 128  # kgroups' and ksel's peak cut (`casmi.e2s.kpack.PackedSpectra.build`): this many peaks, cut
-# A satellite's centroid is its carrier ion's; where the protonated ion's differs by more than this (Da: K, Cl, Br
-# carriers' +2), the proton columns have no satellite of that order (`isotope_rows`).
+N_ENERGIES = 4
+ENERGY_KNOTS = (0.0, 10.0, 20.0, 35.0, 50.0, 80.0)
+RHO_KNOTS = 8
+R_DIM = 8
+CLASS_OUT = 2 * ITEMS + 1
+ROW_TERMS = len(ADDUCT_CLASSES) * CLASS_OUT + 1 + R_DIM
+MAX_PEAKS = 128
 CENTROID_TOL = 1e-3
-SATELLITE_MIN = 1e-3  # ... and where the protonated ion's order weighs this much of its monoisotope (else negligible)
-ISOTOPE_ORDERS = 3  # monoisotopic, +1, +2
-# Domains whose energies are in eV (laboratory frame, so scaled by the precursor's mass): the rest report NCE.
+SATELLITE_MIN = 1e-3
+ISOTOPE_ORDERS = 3
 EV_DOMAINS = frozenset({"timstof", "qtof", "qqq"})
-INVALID = -1e4  # the logit of an invalid item (an exact zero under exp in float32)
-# The fused row path's layout (`casmi.kernels.kinetic_rows`, which hard-codes it): the same as the dense path's.
+INVALID = -1e4
 assert (N_ENERGIES, R_DIM, RHO_KNOTS, len(ADDUCT_CLASSES), ROW_TERMS, INVALID) == (
     kinetic_rows.K_E, kinetic_rows.R_DIM, kinetic_rows.KNOTS, kinetic_rows.CLASSES, kinetic_rows.ROW_TERMS,
     kinetic_rows.INVALID)
@@ -107,8 +103,6 @@ def adduct_tables(names: tuple[str, ...]) -> dict[str, np.ndarray]:
             out["has_carrier"][i] = True
             for e, k in carrier.items():
                 out["carrier"][i, ELEMENT_INDEX[e]] = k
-        # A carrier that adds no heavy atom (a loss, or none: [M]+, [M-H2O]+, [M-2H]-, [M-CH3]-) is its sign's plain
-        # (de)protonated class; one that does is metal, solvent (positive) or anion (negative).
         adds = carrier is not None and any(k > 0 for e, k in carrier.items() if e != "H")
         if ad.charge > 0:
             out["cls"][i] = 1 if adds and METALS & set(carrier) else 2 if adds else 0
@@ -155,12 +149,12 @@ def sub_rows(v: dict[str, torch.Tensor], carrier: torch.Tensor, has_carrier: tor
     form = composition(v)[v["row_formula"]].to(torch.float64)
     has = has_carrier[ad]
     sums = _sum_rows(isotopes, form + sign[:, None] * h)
-    proton, material = torch.stack(centroids(sums)), torch.stack(weights(sums)) > SATELLITE_MIN  # (2, R): +1, +2
+    proton, material = torch.stack(centroids(sums)), torch.stack(weights(sums)) > SATELLITE_MIN
     with_carrier = torch.stack(centroids(_sum_rows(isotopes, form + carrier[ad])))
     sat = torch.where(has, with_carrier, proton)
     apart = has & material & ((with_carrier - proton).abs() > CENTROID_TOL)
     lattice = v.get("row_lattice", torch.zeros_like(has))
-    own = torch.where(lattice, COL_EITHER | COL_PLAIN, COL_ALL)  # a lattice row holds its plain items alone
+    own = torch.where(lattice, COL_EITHER | COL_PLAIN, COL_ALL)
     cols = torch.cat([own[None], torch.where(apart, torch.where(lattice, COL_CARRIER | COL_PLAIN, COL_CARRIER), own)])
     return torch.cat([torch.zeros_like(sat[:1]), sat]), cols.to(torch.int8)
 
@@ -180,7 +174,7 @@ def isotope_rows(v: dict[str, torch.Tensor], carrier: torch.Tensor, has_carrier:
     index, and "iso_inv" its inverse. Parameter-free (shared by the edge count and the likelihood). `carrier`,
     `has_carrier`: `adduct_tables`' (float64, bool) per adduct, and `isotopes` the float64 `ISOTOPES`, on the
     batch's device (made there before any capture: a host constant copied in breaks it)."""
-    shift, cols = (x.reshape(-1) for x in sub_rows(v, carrier, has_carrier, isotopes))  # (3R,): order-major
+    shift, cols = (x.reshape(-1) for x in sub_rows(v, carrier, has_carrier, isotopes))
     mass = v["row_mass"].repeat(ISOTOPE_ORDERS) + shift
     spec = v["row_spec"].long().repeat(ISOTOPE_ORDERS)
     perm = torch.sort(spec.to(torch.float64) * SCALE + mass, stable=True).indices
@@ -218,16 +212,13 @@ def peak_features(mz: torch.Tensor, w: torch.Tensor, spec: torch.Tensor, pmz: to
     order = torch.sort(key, stable=True).indices
     rank = torch.empty(Pn, dtype=torch.int64, device=dev).scatter_(0, order, torch.arange(Pn, device=dev)) - start[sp]
     n = npk[sp].clamp(min=1).to(torch.float64)
-    # Exact 13C partners over sorted (spectrum, m/z) with zero fixed-window truncation.
     skey = torch.where(valid, sp.to(torch.float64) * SCALE + mz_safe, SCALE * (S + 1))
     tol = torch.clamp(tol_ppm * 1e-6 * mz_safe, min=tol_abs)
     sp_start = start[sp]
     sp_end = ends[sp]
 
-    # Lower window (`isotope_of_stronger`): exact interval-max RMQ over [lo_b, hi_b) in the same spectrum.
     lo_b = torch.searchsorted(skey, skey - C13_SHIFT - tol, right=False).clamp(min=sp_start, max=sp_end)
     hi_b = torch.searchsorted(skey, skey - C13_SHIFT + tol, right=True).clamp(min=sp_start, max=sp_end)
-    # 1-step exact float64 mz polish removes any 1-ULP rounding from skey = sp * SCALE + mz at window edges.
     lo_prev = (lo_b - 1).clamp(min=0, max=Pn - 1)
     lo_b = torch.where((lo_b > sp_start) & ((mz_safe - mz_safe[lo_prev] - C13_SHIFT).abs() <= tol), lo_b - 1, lo_b)
     lo_cur = lo_b.clamp(min=0, max=Pn - 1)
@@ -244,7 +235,7 @@ def peak_features(mz: torch.Tensor, w: torch.Tensor, spec: torch.Tensor, pmz: to
         stride = 1 << (lev - 1)
         cur_lvl = torch.cat((torch.maximum(cur_lvl[:-stride], cur_lvl[stride:]), cur_lvl[-stride:]), dim=0)
         st_levels.append(cur_lvl)
-    st = torch.stack(st_levels, dim=0)  # (max_level + 1, Pn)
+    st = torch.stack(st_levels, dim=0)
 
     span = (hi_b - lo_b).clamp(min=0)
     span_pos = span.clamp(min=1)
@@ -260,8 +251,6 @@ def peak_features(mz: torch.Tensor, w: torch.Tensor, spec: torch.Tensor, pmz: to
     w_max_below = torch.maximum(st[lvl, left_idx], st[lvl, right_idx])
     below = (span > 0) & (w_max_below > w64)
 
-    # Upper window (`has_isotope`): by strict monotonicity of |m - target| - max(p*m, a) on each side of
-    # target = mz + C13_SHIFT (since tol_ppm * 1e-6 < 1), a match exists iff the closest peak <= target or >= target matches.
     idx_up = torch.searchsorted(skey, skey + C13_SHIFT, right=False).clamp(min=sp_start, max=sp_end)
     k_lo = (idx_up - 1).clamp(min=0, max=Pn - 1)
     k_hi = idx_up.clamp(min=0, max=Pn - 1)
@@ -286,7 +275,7 @@ def _tents(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """x (rows, cols) in [0, 1] against the knots: the knot below (int64, at most RHO_KNOTS - 2) and the tent weights
     of it and the next, the only nonzero ones (each 1 - |pos - knot|, relu'd to 0 at every other knot)."""
     pos = x.clamp(0, 1) * (RHO_KNOTS - 1)
-    lo = pos.floor().nan_to_num(0.0).clamp(max=RHO_KNOTS - 2)  # a NaN x reads knot 0, at NaN weights
+    lo = pos.floor().nan_to_num(0.0).clamp(max=RHO_KNOTS - 2)
     return lo.long(), 1 - (pos - lo).abs(), 1 - (pos - (lo + 1)).abs()
 
 
@@ -302,12 +291,10 @@ class _Hat(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad: torch.Tensor):
-        # Per knot, the sum over cols of grad times the knot's tent weight: a dense reduction (no atomic adds), cols
-        # innermost so that every load is contiguous.
         (x,) = ctx.saved_tensors
-        lo, w_lo, w_hi = (t[:, None] for t in _tents(x))  # (rows, 1, cols)
-        knots = torch.arange(RHO_KNOTS, device=x.device)[:, None]  # (RHO_KNOTS, 1)
-        w = torch.where(knots == lo, w_lo, torch.where(knots == lo + 1, w_hi, 0.0))  # (rows, RHO_KNOTS, cols)
+        lo, w_lo, w_hi = (t[:, None] for t in _tents(x))
+        knots = torch.arange(RHO_KNOTS, device=x.device)[:, None]
+        w = torch.where(knots == lo, w_lo, torch.where(knots == lo + 1, w_hi, 0.0))
         return (grad[:, :, None, :] * w[:, None]).sum(-1), None
 
 
@@ -338,21 +325,19 @@ class SpectrumTerms(NamedTuple):
     `u_*` order, Su rows), float32. Rung 2's are `Acquisition`'s; a query trunk's may add its per-spectrum offsets
     (a latent z's to u1, a floor shift) to them."""
 
-    u1: torch.Tensor  # (Su, N_ENERGIES) 1 / T per energy component
-    u2: torch.Tensor  # (Su, N_ENERGIES) the second (increasing) energy axis
-    log_pi: torch.Tensor  # (Su, N_ENERGIES) log mixture weights; INVALID for absent components
-    r: torch.Tensor  # (Su, R_DIM) the acquisition embedding r(x)
-    tau: torch.Tensor  # (Su, RHO_KNOTS) tau(rho)'s knot values
-    tau_slope: torch.Tensor  # (Su, RHO_KNOTS) tau'(rho)'s
-    precursor: torch.Tensor  # (Su,) the precursor bin's intercept
-    precursor_slope: torch.Tensor  # (Su,) and its u1 slope
-    floor_shift: torch.Tensor  # (Su,) log detection floor over the spectrum's weakest kept peak weight
-    log_detect: torch.Tensor  # (Su,) log scale of the detection sigmoid
-    log_t: torch.Tensor  # (Su, 2) log transmissions of the precursor's +1, +2 isotopologues by the isolation
+    u1: torch.Tensor
+    u2: torch.Tensor
+    log_pi: torch.Tensor
+    r: torch.Tensor
+    tau: torch.Tensor
+    tau_slope: torch.Tensor
+    precursor: torch.Tensor
+    precursor_slope: torch.Tensor
+    floor_shift: torch.Tensor
+    log_detect: torch.Tensor
+    log_t: torch.Tensor
 
 
-# The detection floor's forms (`Acquisition`'s `floor`) and the density form's knots: log2 peak counts 0..9, 1 to
-# 512 peaks before the packing's cut (a count past 512 reads the last knot).
 FLOORS = ("domain", "density")
 DENSITY_KNOTS = 10
 
@@ -393,13 +378,10 @@ class Acquisition(nn.Module):
         ev = torch.tensor([d in EV_DOMAINS for d in DOMAINS])
         self.register_buffer("knots", torch.tensor(ENERGY_KNOTS), persistent=False)
         self.register_buffer("adduct_cls", torch.as_tensor(adduct_tables(adducts)["cls"]), persistent=False)
-        # u1 = 1 / T, T = exp(t0) + sum_k exp(beta_k) softplus((e - c_k) / 10) / 6 at the effective energy
-        # e = CE exp(scale) (m/z / 500)^-gamma: about 1 at 30 eV with e = .75 CE (eV domains); NCE taken as is.
         self.t0 = nn.Parameter(torch.full((D, C), math.log(0.5)))
         self.beta = nn.Parameter(torch.tensor([0.0] + [-3.0] * (K - 1)).repeat(D, C, 1))
         self.scale = nn.Parameter(torch.where(ev, math.log(0.75), 0.0))
         self.gamma = nn.Parameter(torch.where(ev, 0.7, 0.0))
-        # u2: increasing in the energy (no mass scaling).
         self.beta2 = nn.Parameter(torch.tensor([0.0] + [-3.0] * (K - 1)).repeat(D, 1))
         self.scale2 = nn.Parameter(torch.where(ev, math.log(0.75), 0.0))
         if self.no_ce_quadrature:
@@ -419,8 +401,6 @@ class Acquisition(nn.Module):
             self.step_pi_w = nn.Parameter(torch.zeros(D, 2))
         else:
             self.step_pi_w = None
-        # r(x): domain and adduct embeddings, each with its own unknown row (the last).
-        # When domain_blind_r=True, r_domain has 1 shared row (zero domain_id leakage into <w_f, r(x)>).
         self.r_domain = nn.Parameter(
             torch.zeros(1, R_DIM) if self.domain_blind_r else torch.randn(D + 1, R_DIM) / math.sqrt(3 * R_DIM)
         )
@@ -429,13 +409,13 @@ class Acquisition(nn.Module):
         self.tau_slope = nn.Parameter(torch.zeros(D, RHO_KNOTS))
         self.precursor = nn.Parameter(torch.zeros(D, C))
         self.precursor_slope = nn.Parameter(torch.zeros(D, C))
-        self.floor = nn.Parameter(torch.zeros(D, 2))  # log floor over the weakest kept peak's weight; [domain, cut]
+        self.floor = nn.Parameter(torch.zeros(D, 2))
         self.log_detect = nn.Parameter(torch.full((D,), math.log(0.5)))
-        if floor == "density":  # offsets of the domain row by peak count, zero at the start
-            self.floor_density = nn.Parameter(torch.zeros(2, DENSITY_KNOTS))  # [cut, knot]
+        if floor == "density":
+            self.floor_density = nn.Parameter(torch.zeros(2, DENSITY_KNOTS))
             self.detect_density = nn.Parameter(torch.zeros(DENSITY_KNOTS))
             self.register_buffer("density_knots", torch.arange(DENSITY_KNOTS, dtype=torch.float32), persistent=False)
-        self.log_t_domain = nn.Parameter(torch.zeros(D, 2))  # log transmission of precursor orders 1, 2
+        self.log_t_domain = nn.Parameter(torch.zeros(D, 2))
 
     def temperature(self, e: torch.Tensor, t0: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
         ramps = F.softplus((e[..., None] - self.knots) / 10) * (10 / 60)
@@ -469,7 +449,7 @@ class Acquisition(nn.Module):
         has = n > 0
         if self.no_ce_quadrature:
             ce_quad_tbl, log_pi_quad_tbl = self.quadrature_nodes()
-            e_quad_3 = lookup(ce_quad_tbl, dom)  # (S, 3)
+            e_quad_3 = lookup(ce_quad_tbl, dom)
             e_quad = F.pad(e_quad_3, (0, N_ENERGIES - 3), value=0.0)
             e_in = torch.where(has[:, None], e, e_quad)
         else:
@@ -483,7 +463,7 @@ class Acquisition(nn.Module):
         if self.learned_stepped_weights:
             assert self.step_pi_w is not None
             u_e = (e1 - 40.0) / 40.0
-            sw = lookup(self.step_pi_w, dom)  # (S, 2)
+            sw = lookup(self.step_pi_w, dom)
             raw_pi = 2.0 * torch.tanh((sw[:, 0:1] * u_e + sw[:, 1:2] * u_e.square()) / 2.0)
             z_pi = safe_row_lse(raw_pi, real)
             z_safe = torch.where(torch.isfinite(z_pi), z_pi, torch.zeros_like(z_pi))
@@ -492,7 +472,7 @@ class Acquisition(nn.Module):
             log_pi_known = torch.where(real, -torch.log(n.clamp(1, N_ENERGIES).float())[:, None], INVALID)
 
         if self.no_ce_quadrature:
-            lp_q3 = lookup(log_pi_quad_tbl, dom)  # (S, 3)
+            lp_q3 = lookup(log_pi_quad_tbl, dom)
             log_pi_missing = F.pad(lp_q3, (0, N_ENERGIES - 3), value=INVALID)
             log_pi = torch.where(has[:, None], log_pi_known, log_pi_missing)
         else:
@@ -558,29 +538,25 @@ def energy_normaliser(capped: torch.Tensor, valid: torch.Tensor, rs: torch.Tenso
     x = torch.where(valid[..., None], capped, -torch.inf)
     top = segment_amax(x.amax(1), rs, S)
     total = segment_pool(torch.exp(x - gather(top, rs)[:, None, :]).sum(1), rs, S)
-    # Each nonempty instance's largest term is exp(0), so the clamp moves only empty ones (whose log would be -inf
-    # with an infinite gradient behind the where); a NaN logit's NaN carries into z.
     return torch.where(total != 0, torch.log(total.clamp(min=1.0)) + top, math.log(FLOOR))
 
 
 class _RowKinetics(NamedTuple):
     """A row set's soft-capped logits and what its detection reads (`Emission._kinetics`)."""
 
-    rs: torch.Tensor  # (n,) int64 each row's instance
-    fidx: torch.Tensor  # (n,) its table row
-    capped: torch.Tensor  # (n, ITEMS, N_ENERGIES)
-    valid: torch.Tensor  # (n, ITEMS)
-    lpi: torch.Tensor  # (n, N_ENERGIES) log mixture weights
-    lf: torch.Tensor  # (n,) log detection floor
-    ld: torch.Tensor  # (n,) log detection scale
-    lt1: torch.Tensor  # (n,) log transmissions of the precursor's +1, +2
+    rs: torch.Tensor
+    fidx: torch.Tensor
+    capped: torch.Tensor
+    valid: torch.Tensor
+    lpi: torch.Tensor
+    lf: torch.Tensor
+    ld: torch.Tensor
+    lt1: torch.Tensor
     lt2: torch.Tensor
-    absmax: torch.Tensor  # () the largest |logit| before the cap
-    cap: torch.Tensor  # (len(CAP_STATS),) float64 the valid logits' depth in the cap (`cap_stats`)
+    absmax: torch.Tensor
+    cap: torch.Tensor
 
 
-# `Emission`'s per-instance acquisition terms ("inst", (instances, INST_WIDTH) float32): its distinct spectrum's
-# `SpectrumTerms`, plus its detection floor, in this column order (name, width).
 INST_LAYOUT = (("u1", N_ENERGIES), ("u2", N_ENERGIES), ("log_pi", N_ENERGIES), ("r", R_DIM), ("tau", RHO_KNOTS),
                ("tau_slope", RHO_KNOTS), ("precursor", 1), ("precursor_slope", 1), ("log_floor", 1),
                ("log_detect", 1), ("log_t", 2))
@@ -624,9 +600,9 @@ class NormaliserRows:
         """(instances, N_ENERGIES) float32 log kinetic mass, and the rows' largest |logit| before the cap ()."""
         k = self._rows(terms, inst, cls)
         S = self.b["spec_valid"].shape[0]
-        on = k.valid & torch.isfinite(self.logw)[:, None]  # weight-0 rows (-inf) as invalid: a finite x, no NaN grad
+        on = k.valid & torch.isfinite(self.logw)[:, None]
         x = torch.where(on[..., None], k.capped + self.logw[:, None, None], -1e30)
-        row = torch.logsumexp(x, 1)  # (n, K)
+        row = torch.logsumexp(x, 1)
         top = torch.full((S, N_ENERGIES), -1e30, device=x.device).scatter_reduce(
             0, k.rs[:, None].expand_as(row), row.detach(), "amax")
         total = segment_pool(torch.exp(row - gather(top, k.rs)), k.rs, S)
@@ -675,7 +651,7 @@ class Emission(nn.Module):
         absence_floor_nats: float = -6.0,
     ):
         super().__init__()
-        self.fused = fused  # the item rows' fused kernels on CUDA (`casmi.kernels.kinetic_rows`); else the dense path
+        self.fused = fused
         self.grass_tau = float(grass_tau)
         self.absence_weight = float(absence_weight)
         self.absence_floor_nats = float(absence_floor_nats)
@@ -768,31 +744,24 @@ class Emission(nn.Module):
         Zeros on padding edges. ppm and dmz are constants (the measurement model enters the likelihood itself).
         `extra`: the instances' normaliser-row mass (`row_logits`), or None."""
         Q, S = b["peak_mz"].shape[0], b["spec_valid"].shape[0]
-        R1 = b["row_mass"].shape[0]  # monoisotopic rows; the sub-rows are ISOTOPE_ORDERS x as many
+        R1 = b["row_mass"].shape[0]
         E = out["e_peak"].shape[0]
         n = out["edges"].clamp(max=E)
         real = torch.arange(E, device=logits.device) < n
         peak, item = out["e_peak"].long(), out["e_item"].long()
         sub = item // ITEMS
         col = item % ITEMS
-        orig = rows["iso_perm"][sub]  # (order x R1 + monoisotopic row)
+        orig = rows["iso_perm"][sub]
         rs = rows["row_spec"].long()
-        # The spectrum normaliser over valid sub-items and the normaliser rows, deterministically (the max is
-        # order-free, the sum a segment sum); the kernel's own normaliser is the same number but not differentiable.
         valid = ((out["item_valid"][:, None] >> torch.arange(ITEMS, device=logits.device)) & 1) == 1
-        row_lse = torch.logsumexp(logits.masked_fill(~valid, -torch.inf), -1)  # (3R,)
+        row_lse = torch.logsumexp(logits.masked_fill(~valid, -torch.inf), -1)
         ex = torch.full((S,), -torch.inf, device=logits.device) if extra is None else extra
         top = torch.full((S,), -torch.inf, device=logits.device).scatter_reduce(0, rs, row_lse.detach(), "amax")
         top = torch.maximum(top, ex.detach())
         top = torch.where(torch.isfinite(top), top, 0.0)
         total = segment_pool(torch.exp(row_lse - top[rs])[:, None], rs, S, presorted=True)[:, 0] + torch.exp(ex - top)
         z = torch.log(total.clamp(min=1e-30)) + top
-        # The edge's sub-row, then its column: a gather over the flat (sub-row, item) logits would make its backward
-        # a segment sum over every item of every row, nearly all empty (~16 ms a step at real sizes).
         own = torch.gather(gather(logits, sub), 1, col[:, None])[:, 0]
-        # Sorted (the gathers' backward sorts skipped): the sub-rows by instance (`isotope_rows`), the edges by peak
-        # (`match_likelihood`), each real edge on a sub-row of its peak's instance, the padding edges last, on the
-        # dummy peak and the last sub-row (whose instance is the largest).
         share = own - gather(z[:, None], rs[sub], presorted=True)[:, 0]
         with torch.no_grad():
             offset_ppm, log_sigma_ppm, log_sigma_abs = (m.float() for m in measure)
@@ -820,7 +789,7 @@ class Emission(nn.Module):
             return None
         nb = {"row_spec": b["norm_spec"], "row_mass": b["norm_mass"], "row_h": b["norm_h"], "row_o": b["norm_o"],
               "row_formula": b["norm_formula"], "row_lattice": torch.ones_like(b["norm_spec"], dtype=torch.bool)}
-        if "norm_price" in b:  # the materialised normaliser rows use the same price layout as the item rows
+        if "norm_price" in b:
             nb["row_price"] = b["norm_price"]
         return NormaliserRows(self, b, nb, b["norm_logw"])
 
@@ -843,7 +812,6 @@ class Emission(nn.Module):
             raise ValueError("energy-node prices require native fragment formula rows")
         S = b["spec_valid"].shape[0]
         cls = self.adduct_cls[b["u_adduct"]][b["inst_spec"]]
-        # The detection floor: the distinct spectrum's weakest kept peak weight, shifted.
         npk = b["u_peaks"]
         if self.grass_tau > 0.0:
             up_spec_safe = torch.where(b["up_valid"], b["up_spec"].long(), 0)
@@ -857,21 +825,18 @@ class Emission(nn.Module):
         per_u = torch.cat([spec.u1, spec.u2, spec.log_pi, spec.r, spec.tau, spec.tau_slope, spec.precursor[:, None],
                            spec.precursor_slope[:, None], log_floor[:, None], spec.log_detect[:, None], spec.log_t], -1)
         if "row_price" in b and norm is not None and not (isinstance(norm, NormaliserRows) and "row_price" in norm.nb):
-            # Priced item rows over an unpriced partition would not be one distribution: materialised normaliser rows
-            # need their own prices (norm_price), and an enumerated normaliser (`LatticeNorm`) never materialises its
-            # rows, so row prices cannot reach them.
             raise ValueError("row prices need priced normaliser rows (norm_price), not unpriced or enumerated ones")
         if norm is None and self.fused and terms.is_cuda:
             return self._fused_row_logits(terms, per_u, cls, b)
-        inst = gather(per_u, b["inst_spec"])  # (S, INST_WIDTH): per instance its spectrum's (INST_LAYOUT)
+        inst = gather(per_u, b["inst_spec"])
         item = self._kinetics(terms, inst, cls, b, b)
-        z = energy_normaliser(item.capped, item.valid, item.rs, S)  # (S, K)
+        z = energy_normaliser(item.capped, item.valid, item.rs, S)
         absmax, cap = item.absmax, item.cap
         extra = None
-        if norm is not None:  # one call: a fused op runs one backward pass over its rows for both outputs
+        if norm is not None:
             z, extra = norm.normalise(terms, inst, cls, z)
             absmax = torch.maximum(absmax, norm.absmax)
-            if getattr(norm, "cap", None) is not None:  # a fused op may not report it (`LatticeNorm`): items' alone
+            if getattr(norm, "cap", None) is not None:
                 cap = merge_cap(cap, norm.cap)
         log_q = self._detected(b, item, z)
         rows = self.rows(b)
@@ -905,8 +870,6 @@ class Emission(nn.Module):
             charge = b["spec_charge"].float()
             carrier_mass = b["spec_carrier_mass"].float()
             carrier_mass = torch.where(torch.isnan(carrier_mass), 0.0, carrier_mass)
-            # The isotope sums (`isotope_shares`): per table row its composition's, per instance its precursor's and
-            # its carrier's (signed, H apart), an H's and an O's.
             tab, q = self.isotopes, self.isotope_weights
             ad = b["adduct_id"].long()
             carrier = self.adduct_carrier[ad].float()
@@ -915,8 +878,6 @@ class Emission(nn.Module):
             iso = torch.cat([prec.index_select(1, q), (noh.to(tab.dtype) @ tab).index_select(1, q), torch.sign(charge)[:, None],
                              carrier[:, I_H, None], self.adduct_has_carrier[ad].float()[:, None]], 1)
             sform = _sum_rows(tab, composition(b).float()).index_select(1, q).contiguous()
-            # The rows in table-key order (table row, then adduct class): where the backward writes their table
-            # gradients, so the sums over each key read contiguous rows.
             key = fidx * len(ADDUCT_CLASSES) + cls[rs]
             key_sorted, order = torch.sort(key, stable=True)
             key_pos = torch.empty_like(order).scatter_(0, order, torch.arange(order.shape[0], device=rs.device))
@@ -938,7 +899,7 @@ class Emission(nn.Module):
         U, C, K = terms.shape[0], len(ADDUCT_CLASSES), N_ENERGIES
         S = b["spec_valid"].shape[0]
         rs = r["row_spec"].long()
-        row = gather(inst, rs)  # (n, ...): per row its spectrum's
+        row = gather(inst, rs)
         u1r, u2r, lpi = row[:, :K], row[:, K : 2 * K], row[:, 2 * K : 3 * K]
         o = 3 * K
         rr = row[:, o : o + R_DIM]
@@ -947,13 +908,11 @@ class Emission(nn.Module):
         o += 2 * RHO_KNOTS
         pb, pbs, lf, ld = (row[:, o + i] for i in range(4))
         lt1, lt2 = row[:, o + 4], row[:, o + 5]
-        # Table terms per row: its table row's, of its spectrum's class.
         fidx = r["row_formula"]
         by_class = gather(terms[:, : C * CLASS_OUT].reshape(U * C, CLASS_OUT), fidx * C + cls[rs])
         shared = gather(terms[:, C * CLASS_OUT :], fidx)
         alpha, kappa, barrier = by_class[:, :ITEMS], by_class[:, ITEMS : 2 * ITEMS], by_class[:, -1:]
         eta, wf = shared[:, :1], shared[:, 1:]
-        # Item geometry of the monoisotopic rows (a lattice row's plain items alone).
         plain = None
         if "row_lattice" in r:
             plain = torch.where(r["row_lattice"], COL_EITHER | COL_PLAIN, COL_ALL).to(torch.int8)
@@ -961,16 +920,14 @@ class Emission(nn.Module):
                               b["spec_carrier_h"][rs], b["spec_pmz"][rs], cols=plain)
         valid &= (b["spec_valid"][rs] & (rs < S - 1))[:, None]
         pmz = b["spec_pmz"][rs][:, None]
-        # The spline coordinate in float32 from the start (its rounding is far below a knot's width): the backward
-        # recomputes it per knot, where the float64 masses would cost 1/64 rate arithmetic eight times over.
         f32 = (r["row_mass"], b["spec_charge"][rs], b["spec_carrier_mass"][rs])
         rho = (item_mz(*(t.float()[:, None] for t in f32), *columns(rs.device, torch.float32))
                / pmz.clamp(min=1.0).float())
         at_precursor = ((m - pmz).abs() <= torch.clamp(MATCH_PPM * 1e-6 * pmz, min=MATCH_ABS)).float()
-        spline = hat(torch.stack([tau_r, tau_s], 1), rho)  # (n, 2, ITEMS)
+        spline = hat(torch.stack([tau_r, tau_s], 1), rho)
         base = alpha + spline[:, 0] + (wf * rr).sum(-1, keepdim=True) + pb[:, None] * at_precursor
         slope = kappa - barrier + spline[:, 1] + pbs[:, None] * at_precursor
-        raw = base[..., None] + slope[..., None] * u1r[:, None, :] - eta[..., None] * u2r[:, None, :]  # (n, ITEMS, K)
+        raw = base[..., None] + slope[..., None] * u1r[:, None, :] - eta[..., None] * u2r[:, None, :]
         absmax = raw.detach().abs().amax()
         capped = LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
         if "row_price" in r:
@@ -983,9 +940,9 @@ class Emission(nn.Module):
     def _detected(self, b: dict[str, torch.Tensor], k: _RowKinetics, z: torch.Tensor) -> torch.Tensor:
         """(n, ITEMS, ISOTOPE_ORDERS) log detected shares of rows `k` under the normaliser `z` (S, K): the energy
         mixture's item share, its isotope sub-items' and their detection."""
-        log_p = torch.logsumexp(k.capped - gather(z, k.rs)[:, None, :] + k.lpi[:, None, :], -1)  # (n, ITEMS)
+        log_p = torch.logsumexp(k.capped - gather(z, k.rs)[:, None, :] + k.lpi[:, None, :], -1)
         log_p = torch.where(k.valid, log_p, INVALID)
-        log_q = log_p[..., None] + self.isotope_shares(b, k.rs, k.fidx, k.lt1, k.lt2)  # (n, ITEMS, orders)
+        log_q = log_p[..., None] + self.isotope_shares(b, k.rs, k.fidx, k.lt1, k.lt2)
         return log_q + F.logsigmoid((log_q - k.lf[:, None, None]) / torch.exp(k.ld)[:, None, None])
 
     def _normaliser_mass(self, b: dict[str, torch.Tensor], nb: dict[str, torch.Tensor], k: _RowKinetics,
@@ -999,10 +956,10 @@ class Emission(nn.Module):
         geo = (nb["row_h"], nb["row_o"], b["spec_charge"][rs], b["spec_carrier_mass"][rs], b["spec_carrier_h"][rs],
                b["spec_pmz"][rs])
         valid = torch.stack([item_table(nb["row_mass"] + shift[o], *geo, cap_shift=shift[o], cols=cols[o])[1]
-                             for o in range(ISOTOPE_ORDERS)], -1)  # each sub-row at its own mass, as `isotope_rows`
+                             for o in range(ISOTOPE_ORDERS)], -1)
         valid &= (k.valid & torch.isfinite(logw)[:, None])[..., None]
-        x = torch.where(valid, self._detected(b, k, z) + logw[:, None, None], -1e30)  # finite: no NaN grad
-        row = torch.logsumexp(x.flatten(1), -1)  # (n,)
+        x = torch.where(valid, self._detected(b, k, z) + logw[:, None, None], -1e30)
+        row = torch.logsumexp(x.flatten(1), -1)
         top = torch.full((S,), -1e30, device=x.device).scatter_reduce(0, rs, row.detach(), "amax")
         total = segment_pool(torch.exp(row - top[rs])[:, None], rs, S)[:, 0]
         return torch.where(total > 0, torch.log(total.clamp(min=1e-30)) + top, -torch.inf)
@@ -1019,15 +976,13 @@ class Emission(nn.Module):
         has = self.adduct_has_carrier[ad]
         carrier_h = carrier[:, I_H]
         noh = carrier * (torch.arange(carrier.shape[1], device=rs.device) != I_H)
-        # Only the sums the weights read, each its own (R, ITEMS) tensor: as one (R, ITEMS, QUANTITIES) tensor the
-        # compiled graph writes all six and reads them back.
         q = list(WEIGHT_SUMS)
-        s_form = _sum_rows(tab, composition(b)[fidx].float())[:, q]  # (R, 3)
+        s_form = _sum_rows(tab, composition(b)[fidx].float())[:, q]
         s_h, s_o = tab[I_H, q], tab[I_O, q]
-        s_car = (noh.to(tab.dtype) @ tab)[:, q]  # (R, 3): signed (a carrier may remove atoms)
+        s_car = (noh.to(tab.dtype) @ tab)[:, q]
         prec = _sum_rows(tab, (b["formula_vec"][b["inst_mol_formula"]].float()
                                + self.adduct_delta[b["adduct_id"].long()].float()))[:, q][rs]
-        dh = torch.where(k == 0, sign[:, None], carrier_h[:, None])  # (R, ITEMS)
+        dh = torch.where(k == 0, sign[:, None], carrier_h[:, None])
         n_h = shift + dh - 2 * loss
         on = k * has[:, None].float()
         ion = [s_form[:, i, None] + n_h * s_h[i] - loss * s_o[i] + on * s_car[:, i, None] for i in range(len(q))]

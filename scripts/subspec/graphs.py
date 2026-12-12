@@ -145,7 +145,6 @@ class GraphBook:
         if row is None:
             return None
         if UNREPRESENTED.search(smiles):
-            # The cache does not carry isotope labels, dative or quadruple bonds.
             self.flags["unsupported_annotations"] += 1
             return None
         coordinate, index = row

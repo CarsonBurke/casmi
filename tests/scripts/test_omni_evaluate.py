@@ -51,7 +51,7 @@ def test_within_formula_moves_rows_within_their_groups_positions():
     assert out["rank_score"].to_list() == [1.0, 2.0, 3.0, 5.0, 4.0, 6.0, 8.5, 8.5, 7.0]
     assert out["rank_score_non_np"].to_list() == [2.5, 3.5, 0.5, 5.0, 4.0, 6.0, 8.5, 8.5, 7.0]
     by = lambda f: f.group_by("qid", "formula").agg(pl.col("rank_score").sum()).sort("qid", "formula")  # noqa: E731
-    assert by(out).equals(by(t))  # each group keeps its values
+    assert by(out).equals(by(t))
 
 
 def test_within_formula_by_w1s_own_scores_is_w1():
@@ -59,7 +59,7 @@ def test_within_formula_by_w1s_own_scores_is_w1():
     (`self_check` on the real tables reads .5415)."""
     rng = np.random.default_rng(0)
     n = 400
-    w = np.round(rng.normal(size=n), 1)  # rounded: ties within groups
+    w = np.round(rng.normal(size=n), 1)
     w_np = np.round(w + rng.normal(scale=0.5, size=n), 1)
     t = ranked([(int(q), f"F{f}", f"k{i}", float(a), float(b), float(a), float(b))
                 for i, (q, f, a, b) in enumerate(zip(rng.integers(0, 5, n), rng.integers(0, 4, n), w, w_np, strict=True))])
@@ -141,7 +141,7 @@ def test_graph_key_groups_runs_differing_in_training_alone():
     names = {f.name for f in dataclasses.fields(OConfig)}
     assert names >= ev.UNREAD, ev.UNREAD - names
 
-    def net_of(cfg: OmniConfig) -> OmniModel:  # graph_key and load_in_place's refusal read the config alone
+    def net_of(cfg: OmniConfig) -> OmniModel:
         net = OmniModel.__new__(OmniModel)
         net.cfg = cfg
         return net
@@ -203,7 +203,7 @@ def test_table_reader_lays_the_fitted_batches_out_in_size_classes(toy, tmp_path,
     monkeypatch.undo()
     for n, (_, (rs, _, _)) in tables.items():
         assert snapped[n][0].tolist() == rs.ends.tolist()
-        for b, k in enumerate(snapped[n][1].tolist()):  # raises past any capacity
+        for b, k in enumerate(snapped[n][1].tolist()):
             odata.QueryReadCollator(rs.store, rs.spectra, reader.shapes[k], None)(rs, b)
     top = fitted.shapes[-1]
     for sh in reader.shapes:
@@ -216,7 +216,7 @@ def test_table_reader_lays_the_fitted_batches_out_in_size_classes(toy, tmp_path,
 
 
 @pytest.mark.parametrize(("spec", "want"), [
-    ("omni=runs/a/ema_1.pt", ev.Read("omni", Path("runs/a/ema_1.pt"), False, torch.float16)),  # fp16 by default
+    ("omni=runs/a/ema_1.pt", ev.Read("omni", Path("runs/a/ema_1.pt"), False, torch.float16)),
     ("tr=runs/a/ema_1.pt@bf16", ev.Read("tr", Path("runs/a/ema_1.pt"), False, torch.bfloat16)),
     ("k=kin:runs/k/ema_2.pt@fp16", ev.Read("k", Path("runs/k/ema_2.pt"), True, torch.float16)),
     ("ref=runs/a/ema_1.pt@fp32", ev.Read("ref", Path("runs/a/ema_1.pt"), False, torch.float32)),
@@ -286,7 +286,7 @@ def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_
         b.mkdir(parents=True)
         for name in ("runs", "data"):
             (b / name).symlink_to(main / name)
-    ran = tree / ".snap/a"  # never made: pruned
+    ran = tree / ".snap/a"
     cfg = OConfig(**LADDER["omni"] | {"ladder": "omni"})
     paths = {"init": "runs/e2s/ktrain/kin/ema_16400.pt", "fwd": "runs/forward/v2/best.pt", "sel": "data/e2s/ksel"}
     recorded = json.loads(json.dumps(dataclasses.asdict(cfg) | {k: str(ran / v) for k, v in paths.items()}
@@ -298,7 +298,7 @@ def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_
     assert read[0] == read[1]
     assert {k: getattr(read[0], k) for k in paths} == {k: str(main / v) for k, v in paths.items()}
     assert (read[0].edges, read[0].base_read, read[0].ladder) == ("", "read.npz", "omni")
-    assert read[0].lambdas == cfg.lambdas  # JSON's list back as the tuple
+    assert read[0].lambdas == cfg.lambdas
 
 
 def test_run_config_drops_removed_fields_and_refuses_what_this_tree_does_not_train():
@@ -424,7 +424,7 @@ def test_score_reads_every_member_under_its_shape_family(tmp_path, monkeypatch, 
         (held,) = seen["count"]
         assert isinstance(held[0], oshapes.ShapeFamily) and seen["reader"] == [held[0]]
         cfg = ev.network_config(ckpt, None)
-        assert oshapes.load(cfg, None if file is True else file).hits == 4  # the reader's growth saved
+        assert oshapes.load(cfg, None if file is True else file).hits == 4
 
 
 def test_a_table_without_a_cell_to_read_is_written_unscored(tmp_path, monkeypatch, capsys):
@@ -482,13 +482,6 @@ def test_an_unscored_tables_channels_have_a_reads_schema(toy):  # noqa: F811
                                       "ll": np.zeros(len(rs.i_cell), np.float32), "prior": {0: -1.0, 1: -1.0}})
     unread = ev.channels(t, np.zeros(0, np.int64), ev.nothing_read())
     assert unread.schema == read.schema and unread.null_count().row(0)[2:] == (2,) * (unread.width - 2)
-
-
-# ------------------------------------------------------------------------------------------ shape families
-# `casmi.omni.shapes` on the host: the merge holds both shapes, a family round-trips its file and merges another
-# process's growth on save, a table reads under a family that holds it without changing it (and grows the family only
-# where it needs), a grown family is a fixed point of its tables, and a read without a family lays out as before
-# families. The reads' parity under a family, on the GPU: test_a_family_reads_as_the_fitted_read.
 
 
 def family_reader(cfg, tables, family=None, names=("table", "part")):
@@ -628,7 +621,7 @@ def test_the_count_shape_is_canonical_and_grows_by_merge(toy, tmp_path):  # noqa
     assert oshapes.fit_count(fam, costs, cfg) == (fam, sh)
     part = tables["part"][1][0]
     fam2, sh2 = oshapes.fit_count(fam, Costs.of(part.store, part.spectra, part.i_mol, part.i_spec), cfg)
-    assert sh2 == sh  # the part's fit is held
+    assert sh2 == sh
     big = dataclasses.replace(fam, count=dataclasses.replace(sh, mols=sh.mols * 4))
     assert oshapes.fit_count(big, costs, cfg)[1].mols == sh.mols * 4
 
@@ -663,30 +656,27 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "read_layout": "query"})
     if not edges.exists():
         otrain.prepare(cfg)
-    if not cfg.query_read_edges().exists():  # another test prepared `edges` for instance reads
+    if not cfg.query_read_edges().exists():
         otrain.prepare_read_edges(cfg)
     inp = otrain.inputs(cfg)
     run = otrain.Run(cfg, inp, torch.device("cuda"))
     q = otrain.QueryReader(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)
     q.graphs(run.net, run.pool)
     want = q._run_q("s1", q.amp)["score"]
-    R, terms = q.n_reads, q.terms.filter(pl.col("read") == 0)  # S1's own read: cell ids cell * R, as the reader's
+    R, terms = q.n_reads, q.terms.filter(pl.col("read") == 0)
     cell = terms["cell"].to_numpy()
     own = odata.QueryCells.of_terms(cell * R, q.cell_q[cell] * R, terms["row"].to_numpy(), terms["spectrum"].to_numpy())
     sel = kdirs[2]
     rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
-    # Fitted, compiled, captured and read under a config raising on every field a shared compile assumes unread.
     t = ev.TableReader(guarded(cfg), inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
     t.graphs(run.net, run.pool, q.amp_dtype)
     r = t("table")
     got = r["score"]
-    assert r["over"] == 0 and r["lists"] is None  # no list term in this arm
+    assert r["over"] == 0 and r["lists"] is None
     ids = np.unique(own.cell)
     assert np.isfinite(got[ids]).all()
     assert not r["r_list"].any()
     np.testing.assert_allclose(got[ids], want[ids], rtol=2e-2, atol=0.5)
-    # Another network of the structure loaded into the captured one's tensors (`load_in_place`: `score`'s one
-    # compile for several checkpoints) reads as its own graphs read it.
     other = copy.deepcopy(run.net)
     torch.manual_seed(1)
     with torch.no_grad():
@@ -737,18 +727,13 @@ def test_a_family_reads_as_the_fitted_read(kdirs, deterministic):  # noqa: F811
     torch.set_float32_matmul_precision("highest")
     try:
         want, fams = {}, {}
-        # fp32 alone: the toy's pair emission reads through the fused `pair_lse`, bf16 or fp32 only; fp16 (kinetics,
-        # the served read) is held to the recorded channels by scripts/omni/serve_bench.py's parity.
         for dtype in (torch.float32,):
             for name, keep in (("whole", whole), ("half", half)):
                 fitted = ev.TableReader(cfg, inp.hits, run.device, table(keep))
                 fitted.graphs(run.net, run.pool, dtype)
                 want[dtype, name], fams[name] = fitted("table")["score"], fitted.family
-        fam = fams["whole"]  # the family every table here fits (the half table's needs are within the whole's)
-        # Every capacity doubled (`READ_SNAPPED`'s: a size class doubled is one), so any table here packs within it.
+        fam = fams["whole"]
         grow = lambda sh: dataclasses.replace(sh, **{d: getattr(sh, d) * 2 for d in READ_SNAPPED})  # noqa: E731
-        # Its ladder doubled, and full (`read_shapes` buckets: a short one is refitted, `ShapeFamily.rebucket`),
-        # its top doubled again for each bucket it lacks.
         chunks, rows = [c * 2 for c in fam.chunks], [r * 2 for r in fam.rows]
         while len(chunks) < cfg.read_shapes:
             chunks, rows = [*chunks, chunks[-1] * 2], [*rows, rows[-1]]
@@ -766,8 +751,7 @@ def test_a_family_reads_as_the_fitted_read(kdirs, deterministic):  # noqa: F811
                 got, ids = reader("table")["score"], np.unique(cell[keep])
                 assert np.isfinite(got[ids]).all()
                 np.testing.assert_allclose(got[ids], want[dtype, name][ids], rtol=tol, atol=tol)
-            assert all(h == held[0] for h in held) and len(held[0]) <= len(big.chunks)  # one set of graphs
-            # Released between calls (`OmniServer`'s), a reader pins none of its tables; the next reads as before.
+            assert all(h == held[0] for h in held) and len(held[0]) <= len(big.chunks)
             probe = table(whole)
             ref = weakref.ref(probe["table"][0])
             reader.retable(probe, inp.hits, big)
@@ -795,10 +779,8 @@ def test_a_family_reads_as_the_fitted_read(kdirs, deterministic):  # noqa: F811
         shape_of = (lambda c, fit=fit, name=name: used.setdefault(name, fit(c))) if fit else None
         ktrain.count_universe(store, spectra, keys, kcfg, root / f"count_{name}.npz", print, fit=shape_of)
         counts[name] = np.load(root / f"count_{name}.npz")["edges"]
-    assert used["family"].mols >= own.mols * 2  # counted in another shape than its own fit
+    assert used["family"].mols >= own.mols * 2
     np.testing.assert_array_equal(counts["family"], counts["own"])
-    # A held counter (`OmniServer.count_graph`'s): its graph replayed over other keys counts each pass afresh, its
-    # widest the pass's own.
     held, fam_fit = [], lambda c: oshapes.fit_count(wide, c, cfg)[1]  # noqa: E731
     counter_of = lambda sh: held[0] if held else held.append(EdgeCount(sh, run.device)) or held[0]  # noqa: E731
     sub = keys[: len(keys) // 3]
@@ -889,20 +871,19 @@ def _answers(keys):
 
 def test_roster_rows_hold_the_truth_and_a_seeded_sample_of_its_formula():
     r = _Roster()
-    # Answers list the 300-identity query's truth first: a roster query is its input by its truth's key.
     t = ev.roster_rows(r, "np", _answers(["K0000000000650", "K0000000000012"]), sample=127)
     a, b = t.filter(pl.col("qid") == 3), t.filter(pl.col("qid") == 5)
     assert a["roster_qid"].unique().to_list() == [7] and b["roster_qid"].unique().to_list() == [8]
-    assert a["isomer_row"].sort().to_list() == [10, 11, 12, 13]  # fewer than the sample: every identity
+    assert a["isomer_row"].sort().to_list() == [10, 11, 12, 13]
     assert b.height == 128 and b["is_true"].sum() == 1 and b.filter("is_true")["isomer_row"].item() == 650
     assert b["isomer_row"].is_unique().all() and b["isomer_row"].is_between(500, 799).all()
     assert b["n_formula"].unique().to_list() == [300] and a["n_formula"].unique().to_list() == [4]
     again = ev.roster_rows(r, "np", _answers(["K0000000000650", "K0000000000012"]), sample=127)
-    assert again.equals(t)  # the same rows for every scorer
+    assert again.equals(t)
 
 
-@pytest.mark.parametrize("keys", [["K0000000000012", "K0000000000651"],  # a truth that is no answer
-                                  ["K0000000000012", "K0000000000012"]])  # a key two answers share
+@pytest.mark.parametrize("keys", [["K0000000000012", "K0000000000651"],
+                                  ["K0000000000012", "K0000000000012"]])
 def test_roster_rows_refuse_truths_that_do_not_pair_with_the_answers(keys):
     with pytest.raises(ValueError, match="pair by key|repeat a key"):
         ev.roster_rows(_Roster(), "np", _answers(keys), sample=127)
@@ -917,7 +898,7 @@ class _Spectra:
         self.peak_off = np.r_[0, np.cumsum(lens)]
         self.mz = np.sort(rng.uniform(50, 500, lens.sum()))
         self.it = rng.uniform(0.001, 1, lens.sum()).astype(np.float32)
-        self.it[:4] = [100.0, 0.8, 1.5, 0.4]  # base 100: 1% keeps 100 and 1.5, 0.5% also 0.8
+        self.it[:4] = [100.0, 0.8, 1.5, 0.4]
 
     def peaks(self, i):
         s = slice(self.peak_off[i], self.peak_off[i + 1])
@@ -931,25 +912,22 @@ def test_degraded_spectra_keep_the_peaks_over_the_floor_and_the_strongest_under_
     assert np.allclose(ev.DegradedSpectra(store, floor=0.005).peaks(0)[1], [100.0, 0.8, 1.5])
     mz, it = ev.DegradedSpectra(store, cap=3).peaks(2)
     assert len(it) == 3 and set(it.tolist()) == set(np.sort(store.peaks(2)[1])[-3:].tolist())
-    assert (np.diff(mz) > 0).all()  # still in m/z order
+    assert (np.diff(mz) > 0).all()
     assert len(ev.DegradedSpectra(store, floor=0.01).peaks(1)[0]) == 0
 
 
 def test_degraded_raw_counts_are_what_the_acquisition_recorded():
     store = _Spectra()
     ids = np.array([0, 2])
-    # Nothing dropped: the store's own counts, its limit written 513 (cut, true count unknown).
     assert ev.DegradedSpectra(store, floor=1e-9).raw_peaks(ids).tolist() == [4, 0, 513]
-    # A cap is the whole recording: exact. A floor that thins the clipped spectrum makes its count known.
     assert ev.DegradedSpectra(store, cap=64).raw_peaks(ids).tolist() == [4, 0, 64]
     assert ev.DegradedSpectra(store, floor=0.5).raw_peaks(ids)[2] < 512
-
 
 
 def test_a_count_basis_moves_with_the_build_and_the_vocabulary(tmp_path):
     (tmp_path / "build.json").write_text('{"inputs": {"table": "a"}}')
     a = ev.count_basis(tmp_path, ("[M+H]+",))
-    assert ev.count_basis(tmp_path, ("[M+H]+",)) == a and json.loads(json.dumps(a)) == a  # as count.json holds it
+    assert ev.count_basis(tmp_path, ("[M+H]+",)) == a and json.loads(json.dumps(a)) == a
     assert ev.count_basis(tmp_path, ("[M+Na]+",)) != a
     (tmp_path / "build.json").write_text('{"inputs": {"table": "b"}}')
     assert ev.count_basis(tmp_path, ("[M+H]+",)) != a
@@ -972,7 +950,7 @@ def test_a_count_plan_makes_counts_host_checks(tmp_path):
         ev.count_plan(tmp_path, kin, adducts, keys[:2])
     with pytest.raises(AssertionError, match="counts other instances"):
         ev.count(tmp_path, kin, adducts, keys[:2], print)
-    assert not ev.count_plan(tmp_path, kin, ("[M+Na]+",), keys[:2]).reuse  # another vocabulary recounts
+    assert not ev.count_plan(tmp_path, kin, ("[M+Na]+",), keys[:2]).reuse
     with pytest.raises(ValueError, match="kinetics"):
         ev.count_plan(tmp_path, other, adducts, keys)
     base = tmp_path / "base.npz"
@@ -982,7 +960,7 @@ def test_a_count_plan_makes_counts_host_checks(tmp_path):
     assert plan.summary() == {"instances": 3, "reuse": False, "from_base": 2, "to_count": 1}
     assert plan.edges.tolist() == [7, 0, 8] and plan.widest == 6 and plan.missing.tolist() == [False, True, False]
     np.savez(base, keys=keys, edges=np.array([7, 1, 8], np.int32), widest=np.int64(6), hits=np.int64(ev.COUNT_HITS))
-    got = ev.count(tmp_path, kin, corpus, keys, print, base)  # the whole count from the base: no GPU
+    got = ev.count(tmp_path, kin, corpus, keys, print, base)
     assert got["from_base"] == 3 and got["widest"] == 6 and "count" not in got
     assert np.load(tmp_path / "edges.npz")["edges"].tolist() == [7, 1, 8]
     assert ev.count_plan(tmp_path, kin, corpus, keys, base).reuse
@@ -1037,7 +1015,7 @@ def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatc
     before = {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()}
     plan = ev.score([out], [ev.Read("a", ckpt), ev.Read("b", ckpt)], check=True)
     assert plan == {f"{ckpt} | {out}": {"instances": len(keys), "reuse": True}}
-    assert {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()} == before  # nothing written
+    assert {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()} == before
     np.savez(out / "edges.npz", keys=keys[:-1], edges=np.ones(len(keys) - 1, np.int32), widest=np.int64(4),
              hits=np.int64(ev.COUNT_HITS))
     with pytest.raises(AssertionError, match="counts other instances"):

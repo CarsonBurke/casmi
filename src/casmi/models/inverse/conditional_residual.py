@@ -33,7 +33,6 @@ def ion_cells(ions: Tensor, valid: Tensor) -> Tensor:
 
 
 def _mm(x: Tensor, y: Tensor) -> Tensor:
-    # Sum a large number of small, signed residuals in FP32.
     if x.device.type == "cuda":
         return torch.mm(x.bfloat16(), y.bfloat16(), out_dtype=torch.float32)
     return x.float() @ y.float()
@@ -57,13 +56,10 @@ def estimate(events: Tensor, target: Tensor, cells: Tensor, k: int) -> Moments:
     """
     active = (target != k).float()[:, None]
     p, u, t = events.unbind(-1)
-    # With K offers a missing occurrence reduces uniform frequency by >= 1/K.
-    # Universal contexts have exactly zero conditional variance.
     p = torch.where(u > 1 - 0.5 / k, 1.0, p.clamp(0.0, 1.0)) * active
     t = t * active
     fisher = p * (1.0 - p)
     graph = torch.stack((p.sum(0), (u * active).sum(0), t.sum(0), fisher.sum(0)), dim=1)
-    # One outer product over the donors, irrespective of the number of candidates.
     conditional = _mm((cells > 0).T, torch.cat((t - p, fisher), dim=1))
     return Moments(graph, conditional)
 
@@ -80,7 +76,6 @@ class Memory:
         return torch.cat((static, signal), -1).contiguous()
 
     def summarize(self, codes: Tensor, cells: Tensor) -> Tensor:
-        # Sum before normalizing so a common constant across graphs cancels in a softmax.
         return residual_kernel.sum_sites(codes, self.table(cells)).flatten(2)
 
 
@@ -97,8 +92,6 @@ def memory(moments: Moments) -> Memory:
         -1,
     )
     score, present = moments.conditional.chunk(2, -1)
-    # Marginalize an intercept for every context. If the ion appears in
-    # every informative donor, the centered score has no contrast.
     fraction = (present / fisher.clamp_min(torch.finfo(p.dtype).tiny)).clamp(0, 1)
     center = score - fraction * (t - p)
     variance = present * (1 - fraction)
@@ -187,7 +180,6 @@ def derivatives(x, valid, y, w):
 def solve(x: Tensor, valid: Tensor, y: Tensor, *, initial: float = 1.0) -> tuple[Tensor, list[float]]:
     """Damped Newton fit with one unit of precision on standardized effects."""
     width = x.size(-1)
-    # A native leader anchor fixes the arbitrary per-row constant.
     x = (x - x[:, :1]).masked_fill(~valid[..., None], 0).contiguous()
     scale = (x.flatten(0, 1).square().mean(0)).sqrt()
     scale = torch.where(scale > 0, scale, 1)
@@ -197,7 +189,6 @@ def solve(x: Tensor, valid: Tensor, y: Tensor, *, initial: float = 1.0) -> tuple
     eye = torch.eye(width, dtype=torch.float64, device=x.device)
     traces = []
     for _ in range(32):
-        # Chunk the two large buffers while keeping enough rows for saturation.
         cost = 0.5 * w.double().square().sum()
         grad = w.double().clone()
         hessian = eye.clone()
@@ -214,7 +205,6 @@ def solve(x: Tensor, valid: Tensor, y: Tensor, *, initial: float = 1.0) -> tuple
             raise ValueError("nonfinite or indefinite likelihood curvature")
         if decrement / len(y) < 1e-8:
             break
-        # Armijo search prevents a nearly separated cell dominating the fit.
         step = 1.0
         while step > 2**-14:
             candidate = w - step * direction.float()
@@ -234,7 +224,6 @@ def solve(x: Tensor, valid: Tensor, y: Tensor, *, initial: float = 1.0) -> tuple
 def posterior(x, available, ions, coeff, outside):
     score = _linear(x, coeff).masked_fill(~available, -torch.inf)
     query = null_features(score, available, x[..., 0], ions)
-    # Sum of candidate mass times miss odds is the outside mass.
     miss = score.logsumexp(1) + query @ outside
     return score, miss
 

@@ -107,7 +107,6 @@ def deployments(data):
         "changed historical projection",
     )
     historical, fingerprints = {}, {}
-    # Measured and mixed registries use lexicographic mask order. Fit rows use the model index.
     for bank, sites, view in zip(
         parent["groups"], site["groups"], mixed["outputs"]["matched"]["views"], strict=True
     ):

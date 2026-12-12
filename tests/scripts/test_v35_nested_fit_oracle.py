@@ -10,8 +10,6 @@ from scripts.v35 import nested_train as trainer
 
 
 def _ragged_batches():
-    # Unequal numbers of questions, multiple widths in two batches, a short
-    # final batch, and a high-leverage singleton to exercise global clipping.
     specs = [
         ([1, 2, 1], [0.5, -1.0, 0.0], [1, 0, 0], [0.1, 0.8, 0.4]),
         ([5], [25.0], [1], [0.9]),
@@ -72,8 +70,6 @@ def test_independent_adamw_trajectory_on_uneven_batches(monkeypatch, arm):
                 y = (y + batch.coarse.numpy()) / 2
             prediction = x @ beta
             total += (np.logaddexp(0, prediction) - y * prediction).sum()
-            # Six questions in three updates. Every logit gets the same factor,
-            # including the wide singleton, regardless of its bucket or label.
             adj = (1.0 / (1.0 + np.exp(-prediction)) - y) * (3.0 / 6)
             np.testing.assert_allclose(model.adjoint[step], adj, atol=1e-12, rtol=1e-11)
             grad = x.T @ adj
@@ -85,7 +81,6 @@ def test_independent_adamw_trajectory_on_uneven_batches(monkeypatch, arm):
             second = 0.999 * second + 0.001 * grad**2
             direction = (first / (1 - 0.9**step)) / (np.sqrt(second / (1 - 0.999**step)) + 1e-8)
             beta = beta * (1 - 0.025 * lr) - lr * direction
-        # The trainer records a float32 sum before dividing by the six owners.
         assert history[epoch] == pytest.approx(total / 6, abs=2e-7)
     assert clipped == {False, True}
     assert len(model.inputs) == len(model.adjoint) == 12
@@ -100,7 +95,7 @@ def test_actual_heads_match_bitwise_when_supervision_matches():
     ]
     with torch.random.fork_rng(devices=[]):
         hard, history = trainer.fit(batches, "hard", "cpu", epochs=2)
-        torch.randn(19)  # A previous fit or unrelated CPU operation cannot advance the paired start.
+        torch.randn(19)
         nested, other = trainer.fit(batches, "nested", "cpu", epochs=2)
     assert history == other
     assert hard.state_dict().keys() == nested.state_dict().keys()

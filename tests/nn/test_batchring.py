@@ -30,8 +30,6 @@ def fill(j: int, buf: np.ndarray) -> None:
 
 @pytest.mark.parametrize(("workers", "slots"), [(1, 2), (3, None), (4, 4), (2, 6), (4, 2), (2, 3)])
 def test_every_item_arrives_in_order_whole_and_zero_padded(workers, slots):
-    # Sizes rise and fall, so a slot is refilled by a smaller item after a larger one: its tail must read zeros.
-    # Slots fewer than workers, or not a multiple of them, only leave workers waiting for a turn.
     sizes = np.array([5000, 9000, 300, 8192, 1, 7000, 4096, 9000, 20, 6000, 3000], np.int64)
     seen = []
     for j, buf in BatchRing(sizes, fill, workers, CPU, slots=slots):
@@ -43,7 +41,6 @@ def test_every_item_arrives_in_order_whole_and_zero_padded(workers, slots):
 
 @pytest.mark.parametrize(("workers", "slots"), [(1, 2), (3, 3)])
 def test_a_yielded_buffer_holds_until_after_its_successor_is_yielded(workers, slots):
-    # One item of grace: item j's buffer is intact while the consumer holds j + 1.
     sizes = np.full(12, 4096, np.int64)
     held = []
     for j, buf in BatchRing(sizes, fill, workers, CPU, slots=slots):
@@ -84,7 +81,6 @@ def test_a_failing_worker_raises_in_the_consumer():
 
 
 def test_a_worker_failing_with_a_huge_message_still_raises():
-    # A traceback past the pipe's buffer must not block the failing worker before the consumer reads it.
     def broken(j, buf):
         if j == 2:
             raise ValueError("y" * 200_000)
@@ -95,7 +91,7 @@ def test_a_worker_failing_with_a_huge_message_still_raises():
             pass
 
 
-TURN_LOCK = None  # in a worker: the slots' turn lock (`KeepsTheTurnLock`)
+TURN_LOCK = None
 
 
 class KeepsTheTurnLock(BatchRing):
@@ -106,14 +102,13 @@ class KeepsTheTurnLock(BatchRing):
 
 
 def dies_holding_the_turn_lock(j, buf):
-    if j == 3:  # as the OOM killer would kill a worker that holds it
+    if j == 3:
         TURN_LOCK.acquire()
         os._exit(9)
     fill(j, buf)
 
 
 def test_a_worker_killed_holding_the_turn_lock_fails_the_ring():
-    # The consumer waits for the lock (to release a slot) as it waits for items, checking on its workers: not forever.
     with pytest.raises(RuntimeError, match="exit code 9"):
         for _ in KeepsTheTurnLock(np.full(12, 128, np.int64), dies_holding_the_turn_lock, 2, CPU):
             pass
@@ -165,7 +160,7 @@ def test_iteration_starts_the_workers_before_the_first_request():
     ring = BatchRing(np.full(6, 64, np.int64), fill, 2, CPU)
     for start in (iter, BatchRing.uploads):
         items = start(ring)
-        assert len(mp.active_children()) == 2  # collating already, as a lookahead's ring must
+        assert len(mp.active_children()) == 2
         items.close()
         assert not mp.active_children()
 
@@ -182,8 +177,6 @@ def test_cpu_uploads_are_the_host_buffers():
 
 @pytest.mark.gpu
 def test_pinned_slots_are_reused_only_after_the_device_has_read_them():
-    # The device is held busy before each non-blocking copy out of a yielded slot, so the host runs well ahead of
-    # it: a slot released before its copy ran would be overwritten by a later item first.
     device = torch.device("cuda")
     sizes = np.array([1 << 20, 3 << 18, 1 << 20, 1 << 19] * 6, np.int64)
     got = []
@@ -199,9 +192,6 @@ def test_pinned_slots_are_reused_only_after_the_device_has_read_them():
 
 @pytest.mark.gpu
 def test_uploaded_buffers_are_reused_only_after_the_consumer_work_queued_on_them():
-    # The consumer queues a long sleep and then a read of each device buffer, so the host (and the copy stream) run
-    # ahead of the reads: a device buffer refilled before its read ran, or a host slot refilled before its copy ran,
-    # would show in a read.
     device = torch.device("cuda")
     sizes = np.array([1 << 20, 3 << 18, 1 << 20, 1 << 19] * 6, np.int64)
     got = []

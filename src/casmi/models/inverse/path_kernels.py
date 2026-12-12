@@ -29,7 +29,6 @@ def _read(X, INDEX, Y, WEIGHT, VALUE, DW, R, E, D: tl.constexpr, B: tl.constexpr
         key = tl.load(INDEX + row * K + j, live, 0)
         valid = live & (key >= 0) & (key < R)
         src = key[:, None] * D + col[None, :]
-        # Fault malformed producers in the usual nonfinite-output guard.
         state += tl.load(X + src, valid[:, None], float("nan")).to(tl.float32)
     if WEIGHT is not None:
         w = tl.load(WEIGHT + row, live, 0.0).to(tl.float32)
@@ -111,7 +110,6 @@ class _Gather(torch.autograd.Function):
     def backward(ctx, gradient):
         (index,) = ctx.saved_tensors
         if torch.are_deterministic_algorithms_enabled() or torch.is_grad_enabled():
-            # Support exact deterministic and higher-order differentiation.
             value = gradient.float()
             dx = None
             for key in index.view(-1, ctx.k).unbind(1):

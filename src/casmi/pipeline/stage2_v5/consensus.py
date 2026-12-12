@@ -62,7 +62,6 @@ def _project(logits, rows, sim, valid_fp, out):
     active_count = np.zeros(n, np.int32)
     active = np.zeros((n, n_engines), np.bool_)
     for e in range(n_engines):
-        # Sort scored neighbors for the numerical anchor and tie-inclusive top-k boundary.
         scores = np.empty(n, np.float64)
         for j, row in enumerate(rows):
             value = logits[row, e]
@@ -73,8 +72,6 @@ def _project(logits, rows, sim, valid_fp, out):
 
         best = ranked[0]
         weights = np.exp(scores - scores[best])
-        # After excluding the maximum, reuse the same softmax with the next maximum as anchor.
-        # This keeps a sharply peaked engine informative even when its best candidate is excluded.
         second = scores[ranked[1]]
         weights_without_best = np.zeros(n, np.float64)
         if np.isfinite(second):

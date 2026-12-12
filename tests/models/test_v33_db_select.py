@@ -32,7 +32,6 @@ def test_curated_window_verifies_full_key_and_flag_union(dtype):
         [b"ABCDEFGHAAAAAA", b"ABCDEFGHBBBBBB", b"short", b"short", b"AA", b"", b"Z", b"\xff"], dtype=dtype
     )
     if dtype == "S14":
-        # Identical prefix produces a deliberate false positive in the bitmap.
         assert priors.possible(iks)[:2].all()
     flags = np.array([0, 0, 2, 0, 0, 4, 1, 6], np.uint8)
     rows = np.arange(len(flags)) * 5 + 4
@@ -47,7 +46,6 @@ def test_prefilter_preserves_every_match_across_unaligned_windows():
     priors = CuratedPriors(source)
     rows = np.arange(1, len(keys), 2)
     flags = rng.integers(0, 16, len(rows), dtype=np.uint8)
-    # Non-contiguous S14, ordinary contiguous mapped slices, and empty windows.
     for s in [slice(1, None, 2), slice(1, len(rows) + 1), slice(1, 1)]:
         iks = keys[s]
         f, r = flags[: len(iks)], rows[: len(iks)]
@@ -81,11 +79,9 @@ def test_quantized_prior_lookup_is_bit_exact():
 
 def test_alternative_eligibility_with_element_holes_and_both_exclusions():
     db = _catalogue()
-    # Window covers rows 4..9. Leave rows 4,9 in the element filter.
     db.group_formula[[2, 4], 7] = 1
     hyp = PrecursorHypothesis("iso_m2_hal", True, 300.0, "[M+H]+", -2.0, "hal", -6.0, 5)
     curated = CuratedCatalogue({}, {"raw4": (False, 7.0)}, np.empty(0), [])
-    # A previously seen row inside the excluded interval must not suppress row 9.
     seen = {1, 7, 11}
     calls = []
 

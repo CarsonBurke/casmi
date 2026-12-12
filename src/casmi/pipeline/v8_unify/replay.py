@@ -25,7 +25,6 @@ DISJOINT_RR_REL = Path("tmp/stage2_v6_20261127/control/rr-w1-disjoint-shelf.parq
 NP500_TRUTH_REL = Path("bench/np-series/input-v1/answers.parquet")
 NP500_SHELF_QUERIES_REL = Path("tmp/ranker_union_20261128/incumbent-plus/np500-shelf/queries.parquet")
 
-# Standard SwapGuard caps (docs/lead.md)
 SWAPGUARD_PERM_CAP = 0.100
 SWAPGUARD_RHO_CAP = 0.250
 
@@ -43,8 +42,8 @@ class EnginePlugin:
     column_map: dict[str, str]
     higher_is_better: bool = True
     is_pure_physics: bool = True
-    dedupe_strategy: str = "first"  # "first" (ordered priority across paths) or "max"
-    replace_existing: bool = False  # False = coalesce new values over existing; True = overwrite column
+    dedupe_strategy: str = "first"
+    replace_existing: bool = False
 
 
 @dataclass
@@ -52,10 +51,10 @@ class UnifiedPanel:
     """Exact v7-fix slot table bound to pre-writer s2, formulas, owners, and attached engines."""
 
     name: str
-    slots: pl.DataFrame          # One row per v7-fix slot_fill row (listed + written)
-    owners: pl.DataFrame         # One row per query (qid, family, truth_key, cls, ...)
-    base_issued: pl.DataFrame    # Archived exact v7-fix base issued lists (qid, smiles: list[str])
-    key_map: dict[str, str] = field(default_factory=dict)  # smiles -> metric_key cache
+    slots: pl.DataFrame
+    owners: pl.DataFrame
+    base_issued: pl.DataFrame
+    key_map: dict[str, str] = field(default_factory=dict)
     attached_engines: tuple[str, ...] = ()
 
 
@@ -139,7 +138,6 @@ def issue_top25_from_scores(
 
         head = sorted_all.group_by("qid", maintain_order=True).head(head_limit)
         picked_map, km_out = _pick_from_head(head, km_out)
-        # Escalate any query that got < k distinct keys while having > head_limit rows
         q_counts = dict(sorted_all.group_by("qid").len().iter_rows())
         short_qids = [q for q, lst in picked_map.items() if len(lst) < k and q_counts.get(q, 0) > head_limit]
         if short_qids:
@@ -214,7 +212,6 @@ def replay_v7fix_baseline(slots: pl.DataFrame, weights_path: Path) -> np.ndarray
     """Run exact v7-fix deployed ``slotfill.serve`` on a slot_fill table and return final score vector."""
     w = slotfill.Weights.load(check_unsealed(weights_path))
     out = slotfill.serve(slots, w)
-    # Restore original row order of `slots` via (qid, ik14)
     ordered = slots.select(*KEYS).join(
         out.select(*KEYS, "slot_fill"), on=list(KEYS), how="left", validate="1:1", maintain_order="left"
     )
@@ -309,7 +306,6 @@ def apply_plugins(
         if plugin.dedupe_strategy == "max":
             merged = merged.group_by(list(KEYS)).agg([pl.col(c).max() for c in value_cols])
         else:
-            # Per-column priority-ordered coalesce (first non-null in priority order wins!)
             merged = (
                 merged.sort("__prio", maintain_order=True)
                 .group_by(list(KEYS))
@@ -619,7 +615,6 @@ def load_w1_held_panel(
         .with_columns(pl.col("is_disjoint").fill_null(False))
         .sort("qid")
     )
-    # Keep only slots belonging to evaluated owners (prevents orphan qids receiving NaN OOF scores)
     slots = pl.concat(slot_parts).join(owners.select("qid"), on="qid", how="semi")
     base_issued = pl.concat(issued_parts).sort("qid")
 
@@ -659,7 +654,6 @@ def load_h1_panel(
         .collect(engine="streaming")
     )
     slots = _attach_served_formula_and_s2(slots, listed_meta, served_formulas)
-    # Attach mass (neutral precursor mass from formula/query) & direct-library flag (0 on H1)
     slots = slots.with_columns(in_library=pl.lit(False))
 
     registry = pl.read_parquet(check_unsealed(data / REGISTRY_REL))
@@ -717,7 +711,6 @@ def load_np500_panel(
         .collect(engine="streaming")
     )
     slots = _attach_served_formula_and_s2(slots, listed_meta, served_formulas)
-    # Zero corpus-membership shortcut on NP500 (consistent with H1 and Kaggle serving)
     slots = slots.with_columns(in_library=pl.lit(False))
 
     blind_q = pl.read_parquet(check_unsealed(data / V7A_REL / "np500-blind/right/queries.parquet")).select(

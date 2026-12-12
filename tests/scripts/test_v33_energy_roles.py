@@ -99,7 +99,6 @@ def test_priority_is_by_role_and_fold_then_by_acquisition_order():
     assert stats["bound_pass"] <= stats["indexed"]
     assert out["cross_role_copy"].to_list() == [True, True, False, False, True]
     assert out["eligible"].to_list() == [False, False, True, True, False]
-    # The first fit acquisition is also a higher-priority reference for fold 2.
     assert out["guard_target"].to_list() == [True, False, True, True, False]
 
 

@@ -18,7 +18,7 @@ from torch import Tensor, nn
 from casmi.structure.certify import BOND_LABELS, certificate, csr
 
 _VALENCE = {6: 4, 7: 3, 8: 2}
-_FIRST = {6: 0, 7: 4, 8: 7}  # C with 1–4 H, N with 1–3 H, O with 1–2 H
+_FIRST = {6: 0, 7: 4, 8: 7}
 _STATES = sum(_VALENCE.values())
 _Edges = tuple[tuple[int, int, int], ...]
 
@@ -30,7 +30,7 @@ class Bridge:
     elements: tuple[int, ...]
     bonds: _Edges
     pairs: tuple[tuple[int, int], ...]
-    classes: tuple[int, ...]  # action -> class of exact completed drawings
+    classes: tuple[int, ...]
 
     @property
     def products(self) -> int:
@@ -72,7 +72,6 @@ def _drawing(elements, bonds):
 
 
 def _key(elements, bonds):
-    # Valence-closed H counts are a deterministic function of this drawing.
     adjacency = csr(len(elements), [(u, v) for u, v, _ in bonds], [k for _, _, k in bonds])
     code = certificate(np.asarray(elements, np.int64), *adjacency)
     if not len(code):
@@ -100,8 +99,6 @@ def _components(n, bonds):
 
 @lru_cache(maxsize=64)
 def _choices(code):
-    # Reconstruct the node and bond axes from the masked graph alone. Neither
-    # the full graph's atom order nor its implicit hydrogens may survive here.
     n = code[0]
     elements = code[1 : n + 1]
     bonds = tuple((*divmod(e // BOND_LABELS, n), e % BOND_LABELS) for e in code[n + 1 :])
@@ -167,7 +164,6 @@ class EndpointHead(nn.Module):
             raise ValueError("expected one finite channel vector per acquisition")
         hs = _hydrogens(question.elements, question.bonds)
         states = [_FIRST[z] + h - 1 for z, h in zip(question.elements, hs, strict=True)]
-        # Only sites with positive h occur in pairs.
         index = torch.tensor(
             [(states[a], states[b]) for a, b in question.pairs], dtype=torch.long, device=self.response.device
         )

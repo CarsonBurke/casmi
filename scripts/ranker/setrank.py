@@ -35,34 +35,29 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-LIST = 500  # the stage-2 shortlist's cap: every list is padded to it
-LADDER = (5, 10, 15, 20, 30, 40, 60, 80, 120)  # epochs at which the out-of-fold scores are kept
+LIST = 500
+LADDER = (5, 10, 15, 20, 30, 40, 60, 80, 120)
 
 
 @dataclass(frozen=True)
 class Net:
     """The set ranker's hyperparameters (fixed before any read; `lab.ARMS` names the variants)."""
     epochs: int = 40
-    d: int = 128  # row and attention width
-    emb: int = 8  # per-feature embedding width
-    bins: int = 32  # piecewise-linear bins per feature (uniform in the feature's CDF)
-    quantiles: int = 1024  # CDF points per feature, from the fold's training rows
-    layers: int = 2  # transformer blocks across the list (0: a row-wise MLP ranker, the attention's control)
+    d: int = 128
+    emb: int = 8
+    bins: int = 32
+    quantiles: int = 1024
+    layers: int = 2
     heads: int = 4
-    ffn: int = 4  # FFN width multiple
+    ffn: int = 4
     dropout: float = 0.1
-    # training-list augmentation (`augment`): each list sees each feature as missing with probability `feature_drop`,
-    # and keeps a share of its rivals drawn uniformly from [`rivals_min`, 1] (its true drawings always kept)
     feature_drop: float = 0.0
     rivals_min: float = 1.0
     lr: float = 1e-3
-    wd: float = 0.05  # AdamW's decoupled weight decay, on the linear layers' weights (`decay_groups`)
-    batch: int = 16  # lists per step, drawn in proportion to their weight
-    warmup: float = 0.05  # share of steps with a linear warmup; cosine to zero after
+    wd: float = 0.05
+    batch: int = 16
+    warmup: float = 0.05
     seed: int = 0
-
-
-# ---------------------------------------------------------------------------------------------------- features
 
 
 class Encoder:
@@ -70,10 +65,10 @@ class Encoder:
     maps a value to its CDF position in [0, 1] (the share of points below it), NaN to NaN."""
 
     def __init__(self, sample: torch.Tensor, quantiles: int):
-        x = sample.float().sort(dim=0).values  # NaN sorts last
-        n = (~torch.isnan(x)).sum(0)  # per feature
+        x = sample.float().sort(dim=0).values
+        n = (~torch.isnan(x)).sum(0)
         pos = (torch.linspace(0, 1, quantiles, device=x.device)[:, None] * (n - 1).clamp(min=0)).round().long()
-        self.edges = x.gather(0, pos).T.contiguous()  # (features, quantiles); a feature never present: NaN edges
+        self.edges = x.gather(0, pos).T.contiguous()
         self.edges = torch.nan_to_num(self.edges, nan=float("inf"))
         self.q = quantiles
 
@@ -89,9 +84,6 @@ def encode_rows(enc: Encoder, x: np.ndarray, device: torch.device, chunk: int = 
     for s in range(0, len(x), chunk):
         out[s:s + chunk] = enc.encode(torch.from_numpy(np.ascontiguousarray(x[s:s + chunk], np.float32)).to(device))
     return out
-
-
-# ---------------------------------------------------------------------------------------------------- lists
 
 
 @dataclass
@@ -141,9 +133,6 @@ def build_lists(list_id: np.ndarray, formula: np.ndarray, key: np.ndarray, label
                  torch.from_numpy(weight[starts].astype(np.float32)).to(device))
 
 
-# ---------------------------------------------------------------------------------------------------- model
-
-
 class Block(nn.Module):
     """Pre-norm transformer block across a list, with per-head additive biases for same-formula and same-key pairs."""
 
@@ -153,7 +142,7 @@ class Block(nn.Module):
         self.n1, self.n2 = nn.LayerNorm(d), nn.LayerNorm(d)
         self.qkv, self.out = nn.Linear(d, 3 * d), nn.Linear(d, d)
         self.ff = nn.Sequential(nn.Linear(d, ffn * d), nn.GELU(), nn.Dropout(dropout), nn.Linear(ffn * d, d))
-        self.pair = nn.Parameter(torch.zeros(2, heads))  # (same formula, same key) per head
+        self.pair = nn.Parameter(torch.zeros(2, heads))
         self.drop = nn.Dropout(dropout)
         self.p = dropout
 
@@ -195,7 +184,7 @@ class SetRanker(nn.Module):
             same_k = (key[:, :, None] == key[:, None, :]).to(h.dtype)
             for blk in self.blocks:
                 h = blk(h, same_f, same_k, pad)
-        with torch.autocast(u.device.type, enabled=False):  # scores in fp32: bf16 would tie close rivals
+        with torch.autocast(u.device.type, enabled=False):
             return self.head(h.float()).squeeze(-1).masked_fill(pad, float("-inf"))
 
 
@@ -220,9 +209,6 @@ def key_rr(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor) -> torch.Tenso
     ks, kp = key_scores(s, key, pos)
     best = ks.masked_fill(~kp, float("-inf")).amax(1, keepdim=True)
     return 1.0 / ((ks >= best) & ~kp).sum(1).add(1).float()
-
-
-# ---------------------------------------------------------------------------------------------------- training
 
 
 def augment(u: torch.Tensor, formula: torch.Tensor, key: torch.Tensor, pos: torch.Tensor, feature_drop: float,
@@ -264,10 +250,8 @@ def train_fold(net: Net, u_train: torch.Tensor, train: Lists, u_score: torch.Ten
     torch.manual_seed(net.seed)
     model = SetRanker(u_train.shape[1], net).to(dev)
     opt = torch.optim.AdamW(decay_groups(model, net.wd), lr=net.lr, betas=(0.9, 0.98), fused=cuda)
-    keep = torch.nonzero(train.pos.any(1) & (train.weight > 0)).squeeze(1)  # a list without a true key: no signal
+    keep = torch.nonzero(train.pos.any(1) & (train.weight > 0)).squeeze(1)
     train = train.take(keep)
-    # lists are drawn in proportion to their weight (with replacement) and the loss is unweighted: the weighted
-    # objective's expectation at a fraction of its gradient variance (a few lists hold much of the weight)
     draw = train.weight / train.weight.sum()
     ones = torch.ones(net.batch, device=dev)
     per_epoch = len(train) // net.batch
@@ -311,7 +295,6 @@ def train_fold(net: Net, u_train: torch.Tensor, train: Lists, u_score: torch.Ten
         if epoch in ladder:
             held = scores(u_score, score)
             kept.append(torch.where(score.index >= 0, held, torch.nan).cpu().numpy())
-            # the fit to the training lists (weighted mean RR over keys): a diagnostic, never a read or a selection
             fit = (key_rr(scores(u_train, train), train.key, train.pos) * draw).sum().item()
             progress(f"epoch {epoch}: train loss {losses.item() / per_epoch:.4f}, train RR {fit:.3f} "
                      f"({time.time() - t0:.0f}s)")

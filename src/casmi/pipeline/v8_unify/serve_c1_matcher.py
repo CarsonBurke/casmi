@@ -139,7 +139,6 @@ def _open_mol_store_for_c1(
         elif (p_raw / "packed" / "packed.json").is_file():
             p_dir = p_raw / "packed"
         if p_dir is None:
-            # Fail closed when an explicit packed_dir was requested but has no valid packed store.
             return None, None, None
         from casmi.e2s.kpack import PackedStore
 
@@ -399,8 +398,6 @@ def build_live_c1_pairs(
     if key_col not in ref_structures.columns or "mol_id" not in ref_structures.columns:
         raise ValueError(f"ref_structures missing required columns (mol_id, key/metric_key): {ref_structures.columns}")
 
-    # Match tautomer-canonical `metric_key` (or `key`) first (matches `library_open_v2/structures.parquet["key"]`),
-    # falling back to raw `ik14` when canonical key is absent from `ref_structures` (e.g. non-canonical refs).
     canon_col = "metric_key" if "metric_key" in cands.columns else ("key" if "key" in cands.columns else None)
     has_canon = canon_col is not None
     has_ik = "ik14" in cands.columns
@@ -431,8 +428,6 @@ def build_live_c1_pairs(
         cand_key_col = canon_col if has_canon else "ik14"
         assert cand_key_col is not None
         key_expr = pl.col(cand_key_col).cast(pl.String).alias("key")
-    # Expand raw global & per-query exclusions through reference owners' canonical keys & `train_ik14s`
-    # BEFORE candidate pre-filtering and C1 owner pairing so raw tautomer keys never leak!
     exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols = expand_exclusions_via_structures(
         ref_structures,
         exclude_keys=exclude_keys,
@@ -441,7 +436,6 @@ def build_live_c1_pairs(
     eff_g_excl = exp_g_keys or None
     eff_pq_excl = exp_pq_keys or None
 
-    # Pre-filter excluded candidates on BOTH canonical key and ik14 BEFORE pairing so tautomer aliases never slip through!
     cands_in = cands
     n_excluded_cands = 0
     if eff_g_excl or eff_pq_excl:
@@ -597,7 +591,6 @@ def build_live_c1_pairs(
             "n_pairs": 0,
         }
 
-    # Exact cross-adduct + same-adduct precursor/neutral mass matching
     ad_offsets = _adduct_neutral_offsets(pl.concat([q_df["q_adduct"], ref_df["r_adduct"]]))
     q_df = q_df.with_columns(
         q_neu=pl.col("q_prec") + pl.col("q_adduct").replace_strict(ad_offsets, default=None, return_dtype=pl.Float64)
@@ -635,12 +628,7 @@ def build_live_c1_pairs(
     pairs = matched.select("bag_id", "row", "key", "query_row", "lib_row").unique()
     n_quarantined = 0
     if quarantine and not pairs.is_empty():
-        # By default (`quarantine_active_only=False`), quarantine against the FULL bound acquisition
-        # store at any store size (matching `library_live.live_donors`). Callers doing offline eval
-        # against a multi-million-scan library store may explicitly opt in to `quarantine_active_only=True`.
         if quarantine_active_only:
-            # Quarantine against ALL scans across the full supplied `queries_df` (not just candidate-filtered rows),
-            # preventing cross-query donor copy leaks without self-quarantining a 2M-scan offline library store.
             all_q = (
                 queries_df.select("spectra")
                 .explode("spectra", empty_as_null=False)["spectra"]
@@ -942,7 +930,6 @@ def inject_specembed_c1_candidates(
             "v4_leak_check": 0,
         }
 
-    # 1. Obtain L2-normalized float32 query embeddings
     if query_embeddings is not None:
         z_arr = (
             query_embeddings.detach().float().cpu().numpy()
@@ -987,7 +974,6 @@ def inject_specembed_c1_candidates(
 
     q_emb_idx = {int(q): i for i, q in enumerate(qids_emb.tolist())}
 
-    # 2. Load read-only mmap SpecEmbed library embeddings & mass-indexed structure metadata
     keys_df = pl.read_parquet(keys_path, columns=["key"]).with_row_index("__emb_idx")
     emb_mm = np.load(emb_path, mmap_mode="r")
     if emb_mm.ndim != 2 or emb_mm.shape[0] != keys_df.height:
@@ -1052,7 +1038,6 @@ def inject_specembed_c1_candidates(
     lib_formulas = lib_df["formula"].to_list() if has_formula else [""] * len(lib_keys)
     lib_libs_list = lib_df["libs"].to_list() if (exclude_same_lib and has_libs) else None
 
-    # 3. Compute per-query neutral masses (and optional query library set)
     qmeta = query_store.meta
     q_adducts = qmeta["adduct"].cast(pl.String).to_list()
     q_pmz = np.asarray(query_store.precursor_mz, dtype=np.float64)
@@ -1090,7 +1075,6 @@ def inject_specembed_c1_candidates(
             if qlibs:
                 q_libs_by_qid[qi] = qlibs
 
-    # 4. Existing (qid, key) membership for deduplication & existing-row c1_se_cos attachment
     has_mk = "metric_key" in slate.columns
     has_ik = "ik14" in slate.columns
     existing_keys_by_q: dict[int, set[str]] = {}
@@ -1106,7 +1090,6 @@ def inject_specembed_c1_candidates(
             if kv:
                 s_set.add(str(kv))
 
-    # 5. Narrow mass-window SpecEmbed-v2 cosine search per query
     inj_rows: list[tuple[int, str, str, str, float]] = []
     existing_cos_rows: list[tuple[int, str, float]] = []
     n_injected_qids = 0
@@ -1170,7 +1153,6 @@ def inject_specembed_c1_candidates(
     if v4_leaks > 0:
         raise RuntimeError(f"V4 leak violation in inject_specembed_c1_candidates: {v4_leaks} excluded keys leaked")
 
-    # 6. Attach c1_se_cos onto existing slate rows
     base = slate.drop("c1_se_cos") if "c1_se_cos" in slate.columns else slate
     if existing_cos_rows:
         cos_df = (
@@ -1206,7 +1188,6 @@ def inject_specembed_c1_candidates(
     else:
         base = base.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_se_cos"))
 
-    # 7. Append schema-aligned injected rows
     if inj_rows:
         n_inj = len(inj_rows)
         inj_data: dict[str, pl.Series] = {}
@@ -1513,7 +1494,6 @@ def filter_h2_alias_closure(
                 if mk:
                     surv_mkeys[p_loc] = str(mk).strip()[:14]
 
-    # Build per-owner alias set {stored_key, canonical_metric_key(smiles), *train_ik14s}
     row_aliases: list[set[str]] = []
     for i in range(n_surv):
         s_i: set[str] = set()
@@ -1532,7 +1512,6 @@ def filter_h2_alias_closure(
                     s_i.add(sa)
         row_aliases.append(s_i)
 
-    # True fixed-point alias-closure loop (handles arbitrary multi-hop alias chains A -> B -> C)
     changed = True
     while changed:
         changed = False
@@ -1551,7 +1530,6 @@ def filter_h2_alias_closure(
             post_dropped = surv_df.filter(pl.Series(~keep_mask))
             h2_blocked_mol_ids.update(int(x) for x in post_dropped["mol_id"].to_list())
 
-    # Explicit post-filter zero-leak check across ALL aliases of surviving owners
     leak_cnt = sum(1 for i in range(n_surv) if keep_mask[i] and (row_aliases[i] & h2_alias_keys))
     assert leak_cnt == 0, f"H2 alias-closure leak detected: {leak_cnt}"
 
@@ -1586,7 +1564,7 @@ def build_same_precursor_derangement(
     ad_all = np.asarray(qstore.adduct_id, dtype=np.int64)
     pmz_all = np.asarray(qstore.precursor_mz, dtype=np.float64)
 
-    items: list[tuple[int, float, int, str, frozenset[int]]] = []  # (pol, neutral_mass, bag_id, truth_key, scan_set)
+    items: list[tuple[int, float, int, str, frozenset[int]]] = []
     for bid_raw, sps in bags_df.select(id_col, "spectra").iter_rows():
         bid = int(bid_raw)
         rows = np.asarray([int(x) for x in sps if x is not None], dtype=np.int64)
@@ -1614,8 +1592,6 @@ def build_same_precursor_derangement(
     matched_dst_ids: set[int] = set()
     n_compat_swaps = 0
 
-    # Group by polarity and form disjoint pairs / 3-cycles strictly within `precursor_da`,
-    # requiring strictly DISJOINT scan sets (`scan_set_a.isdisjoint(scan_set_b)`)!
     by_pol: dict[int, list[tuple[float, int, str, frozenset[int]]]] = {}
     for pol, nm, bid, tk, sset in items:
         by_pol.setdefault(pol, []).append((nm, bid, tk, sset))
@@ -1628,7 +1604,6 @@ def build_same_precursor_derangement(
             if used[i]:
                 continue
             nm_i, bid_i, tk_i, sset_i = arr[i]
-            # Find nearest unused neighbor j > i within precursor_da (different truth_key & strictly disjoint scans)
             best_j = -1
             for j in range(i + 1, n):
                 if arr[j][0] - nm_i > precursor_da:
@@ -1665,7 +1640,6 @@ def build_same_precursor_derangement(
                 matched_dst_ids.add(dst_bid)
                 n_compat_swaps += 1
 
-    # Fallback derangement for isolated bags (tracked separately via `sg_matched_precursor=False`!)
     all_bids = [int(x) for x in bags_df[id_col].sort().to_list()]
     unmapped = [b for b in all_bids if b not in shift_map]
     if len(unmapped) >= 2:

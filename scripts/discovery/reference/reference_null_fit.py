@@ -33,8 +33,6 @@ def binding():
 
 def reverse(owner, source, profile):
     earlier, previous, many, _ = first.queries(owner, source)
-    # The other orientation of each multi-source comparison. Keep natural null
-    # single-source owners entirely disjoint from the original argument.
     held = np.zeros_like(previous)
     np.maximum.at(held, owner, source)
     require(np.array_equal(many, held > previous), "unknown query split")
@@ -83,8 +81,6 @@ def roster(profile):
         clean=native,
     )
     blocked, visits = first.transitive(physical, owner, pmz, src, held, many, peaks)
-    # Contact routing is by the actual physical scan address. Every query
-    # acquisition of this source is removed even if its polarity never matches.
     query_index = np.full(len(owner), -1)
     query_index[selected] = q.owner
     order = np.argsort(pmz, kind="stable")

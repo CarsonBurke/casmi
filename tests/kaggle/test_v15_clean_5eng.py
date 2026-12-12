@@ -56,7 +56,6 @@ def test_forbidden_v15_cols_guard() -> None:
 
 def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
     rows = []
-    # Distinct valid SMILES (linear alkanols/ethers) so each has a unique canonical metric_key
     for i in range(80):
         rows.append(
             {
@@ -67,9 +66,9 @@ def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
                 "member": True,
                 "generated": False,
                 "release": float(80 - i),
-                "s2": float(i),  # must be stripped!
-                "pc_sids": 999,  # must be stripped!
-                "in_library": True,  # must be stripped!
+                "s2": float(i),
+                "pc_sids": 999,
+                "in_library": True,
             }
         )
     for i in range(25):
@@ -116,12 +115,10 @@ def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
 def test_prepare_stagea_dedups_before_route_caps() -> None:
     """Upstream duplicates (same canonical metric_key) must NOT displace unique candidates."""
     rows = [
-        # 4 duplicate drawings of ethanol (same canonical metric_key!) at top upstream f0 ranks
         {"qid": 1, "ik14": "ETH_A", "smiles": "CCO", "written": False, "member": True, "generated": False, "f0": 100.0},
         {"qid": 1, "ik14": "ETH_B", "smiles": "OCC", "written": False, "member": True, "generated": False, "f0": 99.0},
         {"qid": 1, "ik14": "ETH_C", "smiles": "C(C)O", "written": False, "member": True, "generated": False, "f0": 98.0},
         {"qid": 1, "ik14": "ETH_D", "smiles": "[CH3][CH2]O", "written": False, "member": True, "generated": False, "f0": 97.0},
-        # 2 unique candidates ranked below the duplicates; with k_db=3, ALL 3 unique keys must survive!
         {"qid": 1, "ik14": "PROP_1", "smiles": "CCCO", "written": False, "member": True, "generated": False, "f0": 50.0},
         {"qid": 1, "ik14": "BUT_1", "smiles": "CCCCO", "written": False, "member": True, "generated": False, "f0": 40.0},
         {"qid": 1, "ik14": "PENT_1", "smiles": "CCCCCO", "written": False, "member": True, "generated": False, "f0": 10.0},
@@ -129,7 +126,6 @@ def test_prepare_stagea_dedups_before_route_caps() -> None:
     slate = prepare_v15_stagea_slate(pl.DataFrame(rows), k_db=3, k_edit=2, k_wri=2, workers=1)
     assert slate.height == 3
     iks = set(slate["ik14"].to_list())
-    # Best upstream drawing of ethanol ("ETH_A", f0=100) + PROP_1 + BUT_1 survive (duplicates did not displace BUT_1!)
     assert iks == {"ETH_A", "PROP_1", "BUT_1"}
 
 
@@ -188,14 +184,12 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
     v7.mkdir(parents=True)
     comp.mkdir(parents=True)
 
-    # Copy real run_stage_a.py & run_v15_stage.py into synthetic v15 bundle
     stage_a_dst = v15 / "scripts/v15_clean/run_stage_a.py"
     stage_a_dst.parent.mkdir(parents=True)
     stage_a_dst.write_text((REPO_ROOT / "scripts/v15_clean/run_stage_a.py").read_text())
     stage_dst = v15 / "scripts/v15_clean/run_v15_stage.py"
     stage_dst.write_text((REPO_ROOT / "scripts/v15_clean/run_v15_stage.py").read_text())
 
-    # Create dummy checkpoint/dir files
     for rel in (
         "fwd6b_v2/ema_best.pt",
         "specuni_v33/ema_stage2a.pt",
@@ -246,14 +240,12 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
             }
     (v15 / "casmi-release.json").write_text(json.dumps({"files": files_manifest}, indent=2) + "\n")
 
-    # Synthetic casmi-package-v7
     (v7 / "casmi-c3-v7.json").write_text("{}\n")
     for rel in km.V7_REQUIRED_FILES:
         p = v7 / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b"v7ok")
 
-    # Synthetic sample_submission.csv (real Kaggle competition 2-column format: molecule_id,smiles)
     sample = comp / "sample_submission.csv"
     with sample.open("w", newline="") as fh:
         w = csv.writer(fh)
@@ -267,7 +259,6 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
     assert (work / "submission.csv").is_file()
     assert (work / "commit_stub_receipt.json").is_file()
 
-    # Empty c1_corpus_relpath MUST fail closed unless allow_missing_corpus=True!
     bad_header = dict(header, c1_corpus_relpath="")
     with pytest.raises(ValueError, match="c1_corpus_relpath"):
         km.validate_v15_release_bundle(v15, bad_header, v7_root=v7, full_hash=False)
@@ -281,7 +272,6 @@ def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
     out = tmp_path / "out.csv"
     rec_p = tmp_path / "receipt.json"
 
-    # Real Kaggle 2-column competition format: molecule_id,smiles (25 semicolon-delimited unique SMILES)
     with sample.open("w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["molecule_id", "smiles"])
@@ -301,21 +291,17 @@ def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
     }
     rec_p.write_text(json.dumps(rec))
 
-    # Good case succeeds atomically
     km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
     assert out.is_file()
     assert sha256_file(out) == rec["submission_sha256"]
 
-    # Non-zero nan_scores fails closed
     rec_p.write_text(json.dumps(dict(rec, nan_scores=1)))
     with pytest.raises(RuntimeError, match="nan_scores"):
         km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
 
-    # Small allowed fallback (e.g. 1 dropped 0-peak/unknown-adduct molecule <= max(5, 2%)) succeeds!
     rec_p.write_text(json.dumps(dict(rec, n_fallback_rows=1)))
     km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
 
-    # Wholesale fallback (> max(5, 2%)) or negative n_fallback_rows fails closed!
     rec_p.write_text(json.dumps(dict(rec, n_fallback_rows=6)))
     with pytest.raises(RuntimeError, match="n_fallback_rows"):
         km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
@@ -323,7 +309,6 @@ def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="n_fallback_rows"):
         km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
 
-    # Duplicate post-padding SMILES in candidate CSV fails closed
     dup_cand = tmp_path / "dup.csv"
     with dup_cand.open("w", newline="") as fh:
         w = csv.writer(fh)
@@ -380,7 +365,6 @@ def test_h2_embargo_mask_fails_closed_on_wrong_sha256(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="H2 embargo mask SHA-256 mismatch"):
         load_h2_embargo_alias_closure_keys(bad_mask, tmp_path, workers=1)
 
-    # Real pinned mask + wrong structures.parquet SHA-256 must also fail closed!
     real_mask = REPO_ROOT / "../../data/splits/h2_embargo_mask_library_open_v2.npy"
     if not real_mask.is_file():
         real_mask = REPO_ROOT / "data/splits/h2_embargo_mask_library_open_v2.npy"
@@ -400,7 +384,6 @@ def test_h2_embargo_fixed_point_alias_closure_chain(tmp_path: Path) -> None:
         {
             "mol_id": [0, 1, 2, 3],
             "key": ["MASKEDKEY00001", "OWNER2KEY00002", "OWNER3KEY00003", "UNRELATEDKEY04"],
-            # Row 0 (masked) & Row 1 share ethanol canonical metric_key; Row 1 & Row 2 share alias Y ("SHAREDALIASY00")
             "smiles": ["CCO", "OCC", "CCCO", "CCCCCO"],
             "train_ik14s": [
                 ["MASKEDKEY00001"],
@@ -483,7 +466,6 @@ def test_p0_3_stage1_unified_t4_safe_amp_dtype_and_fp16_bf16_parity(monkeypatch:
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
     assert s1u_eval._amp_dtype(torch.device("cuda:0")) == torch.bfloat16
 
-    # Numerical parity check of a small transformer/linear projection in FP16 vs BF16 on CPU
     torch.manual_seed(0)
     lin = torch.nn.Linear(32, 16)
     x = torch.randn(8, 32)
@@ -662,23 +644,21 @@ def test_run_stage_a_harden_test_parquet_full_v13_edge_cases(tmp_path: Path) -> 
 
     raw_p = tmp_path / "fuzzy_test.parquet"
     out_p = tmp_path / "hardened_fuzzy.parquet"
-    # Deliberately omit `base_peak_intensity`, `ionization_mode`, `instrument_type`, `collision_energy_orig`, `collision_energy_orig_units`
-    # and pass scalar float `collision_energy_ev` + broken peaks + null/dup spectrum_ids + bad rows
     pl.DataFrame(
         {
             "molecule_id": ["m_ok1", "m_ok2", "m_ok3", None, "m_bad_pmz", "m_bad_add"],
             "spectrum_id": ["dup_id", "dup_id", None, "s_drop1", "s_drop2", "s_drop3"],
             "ms2_mzs": [
-                [50.0, float("nan"), 100.0],  # non-finite mz -> dropped pair
-                [60.0, 80.0, 90.0],  # unequal len vs inten (len 2) -> truncated to 2
-                None,  # null peaks -> []
+                [50.0, float("nan"), 100.0],
+                [60.0, 80.0, 90.0],
+                None,
                 [100.0],
                 [100.0],
                 [100.0],
             ],
             "ms2_normalized_intensities": [
                 [0.5, 0.2, 1.0],
-                [0.4, float("inf")],  # inf intensity -> dropped pair
+                [0.4, float("inf")],
                 None,
                 [1.0],
                 [1.0],
@@ -686,7 +666,7 @@ def test_run_stage_a_harden_test_parquet_full_v13_edge_cases(tmp_path: Path) -> 
             ],
             "adduct": ["[M+H]+", "[M+H]+", "[M-H]-", "[M+H]+", "[M+H]+", "INVALID_ADDUCT"],
             "precursor_mz": [200.1, 200.2, 198.1, 200.0, -5.0, 200.0],
-            "collision_energy_ev": [30.0, None, 40.0, 20.0, 20.0, 20.0],  # scalar float!
+            "collision_energy_ev": [30.0, None, 40.0, 20.0, 20.0, 20.0],
         }
     ).write_parquet(raw_p)
 
@@ -699,7 +679,6 @@ def test_run_stage_a_harden_test_parquet_full_v13_edge_cases(tmp_path: Path) -> 
     assert h["collision_energy_ev"].to_list() == [[30.0], None, [40.0]]
     assert h["ms2_mzs"].to_list() == [[50.0, 100.0], [60.0], []]
     assert h["ms2_normalized_intensities"].to_list() == [[0.5, 1.0], [0.4], []]
-    # spectrum_id must have zero nulls and zero duplicates
     assert h["spectrum_id"].null_count() == 0
     assert not h["spectrum_id"].is_duplicated().any()
 
@@ -756,7 +735,6 @@ def test_validate_and_publish_stage_b_5pct_fallback_cap(tmp_path: Path) -> None:
         "submission_sha256": sha256_file(stage_b_p),
         "submission_bytes": stage_b_p.stat().st_size,
     }
-    # 9/200 = 4.5% <= 5% (10) -> PASS
     rec_p.write_text(json.dumps(base_rec | {"n_fallback_rows": 9}))
     km.validate_and_publish_stage_b(
         stage_b_csv=stage_b_p,
@@ -764,7 +742,6 @@ def test_validate_and_publish_stage_b_5pct_fallback_cap(tmp_path: Path) -> None:
         sample_path=sample_p,
         out_csv=tmp_path / "pub.csv",
     )
-    # 11/200 = 5.5% > 5% (10) -> FAIL-CLOSED
     rec_p.write_text(json.dumps(base_rec | {"n_fallback_rows": 11}))
     with pytest.raises(RuntimeError, match="n_fallback_rows=11"):
         km.validate_and_publish_stage_b(
@@ -781,7 +758,6 @@ def test_stage_a_and_b_runtime_env_and_stage_wide_fallback_fail_closed(tmp_path:
 
     km = _load_kernel_module()
 
-    # 1. `_build_runtime_env` exports all required hardening env vars for both Stage-A and Stage-B
     cache_dir = tmp_path / "cache"
     numba_a = tmp_path / "writer/numba"
     env_a = km._build_runtime_env(cache_dir, numba_a, base_env={})
@@ -799,7 +775,6 @@ def test_stage_a_and_b_runtime_env_and_stage_wide_fallback_fail_closed(tmp_path:
     assert env_b["CASMI_RECOMPILE_FAIL"] == "0"
     assert env_b["PYTHONPATH"] == f"{src_p}:/orig"
 
-    # 2. Stage-wide fallback (no explicit per-query count / qid) MUST fail closed in both run_stage_a and launcher!
     stage_wide_ev = [{"event": "fell_back", "stage": "writer_v5"}]
     with pytest.raises(RuntimeError, match="stage-wide fallback"):
         rsa._validate_stage_a_fallback_events(stage_wide_ev, n_test=200)
@@ -808,7 +783,6 @@ def test_stage_a_and_b_runtime_env_and_stage_wide_fallback_fail_closed(tmp_path:
     with pytest.raises(RuntimeError, match="stage-wide fallback"):
         km.validate_stage_a_receipt({"status": "ok", "stage_a_fallbacks": ["writer_v5"]}, n_test=200)
 
-    # 3. Explicit per-query fallbacks <= max(5, 5% * 200 = 10) PASS, > 10 FAIL CLOSED
     ok_evs = [
         {"event": "fell_back", "stage": "writer_v5", "n_affected_queries": 4},
         {"event": "raised", "stage": "analog", "qid": 42},
@@ -907,10 +881,8 @@ def test_v17_arm9a_pinned_sha256_and_cli_forwarding(tmp_path: Path) -> None:
         "secondary_issuer_weight": 0.5,
     }
 
-    # 1. Manifest + confinement validation succeeds cleanly for Arm 9A bundle
     km.validate_v15_release_bundle(v15_root, header, v7_root=v7_root, full_hash=False)
 
-    # 2. Full CLI forwarding: kernel -> parse-only check -> run_v15_stage._make_cfg -> V15ServingConfig
     cmd = km._build_v15_stage_cmd(
         v15_root=v15_root,
         v15_header=header,
@@ -936,7 +908,6 @@ def test_v17_arm9a_pinned_sha256_and_cli_forwarding(tmp_path: Path) -> None:
     assert cfg.secondary_issuer_model_dir == v15_root / "issuer_secondary"
     assert cfg.secondary_issuer_weight == 0.5
 
-    # 3. Missing optional v17 file from casmi-release.json fails closed
     bad_manifest = {"files": {k: v for k, v in manifest_files.items() if k != "c1_v7/best.pt"}}
     (v15_root / "casmi-release.json").write_text(json.dumps(bad_manifest))
     with pytest.raises(ValueError, match="c1_v7_relpath"):
@@ -961,7 +932,6 @@ def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
     )
     from tests.kaggle.test_exact_key_issuer import _make_synthetic_slate
 
-    # 1. Exact 0.0 ULP calibrated logit blend check (including unscored 0.0 preservation)
     p6 = np.array([0.0, 0.80, 0.25, 0.90], dtype=np.float64)
     p7 = np.array([0.0, 0.40, 0.75, 0.90], dtype=np.float64)
     pb = blend_c1_calibrated_logits(p6, p7, weight_secondary=0.5)
@@ -969,23 +939,19 @@ def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
     exp_l = 0.5 * (np.log(p6[1:] / (1.0 - p6[1:])) + np.log(p7[1:] / (1.0 - p7[1:])))
     np.testing.assert_array_equal(pb[1:], 1.0 / (1.0 + np.exp(-exp_l)))
 
-    # 2. P1 #3: Per-query normalized 50/50 simplex MUST be invariant to arbitrary per-query additive offsets & duplicate keys!
     q_s = np.array([1, 1, 1, 2, 2], dtype=np.int64)
-    k_s = ["K1", "K1", "K2", "KA", "KB"]  # K1 duplicated in qid=1
+    k_s = ["K1", "K1", "K2", "KA", "KB"]
     lp1_base = np.array([-0.3, -0.8, -1.2, -0.5, -1.5], dtype=np.float64)
     lp2_base = np.array([-1.1, -1.4, -0.4, -1.2, -0.3], dtype=np.float64)
     ens_base = blend_late_issuer_log_posteriors(lp1_base, lp2_base, qids=q_s, metric_keys=k_s, weight_secondary=0.5)
-    # Shift member 1 by +100.0 on qid=1 and -25.0 on qid=2, and member 2 by -50.0 on qid=1 and +40.0 on qid=2
     lp1_shifted = lp1_base + np.array([100.0, 100.0, 100.0, -25.0, -25.0])
     lp2_shifted = lp2_base + np.array([-50.0, -50.0, -50.0, 40.0, 40.0])
     ens_shifted = blend_late_issuer_log_posteriors(lp1_shifted, lp2_shifted, qids=q_s, metric_keys=k_s, weight_secondary=0.5)
     np.testing.assert_allclose(ens_shifted, ens_base, rtol=0.0, atol=1e-12)
-    # Verify exact simplex sum == 1.0 over deduplicated canonical metric_keys per query
     assert abs(np.exp(ens_base[0]) + np.exp(ens_base[2]) - 1.0) < 1e-12
-    assert ens_base[0] == ens_base[1]  # duplicate K1 rows receive identical canonical ensemble log-prob
+    assert ens_base[0] == ens_base[1]
     assert abs(np.exp(ens_base[3]) + np.exp(ens_base[4]) - 1.0) < 1e-12
 
-    # 3. P1 #1: Verify _attach_c1_scores_to_slate emits ALL 9 C1JointModel columns
     mini_slate = pl.DataFrame({"qid": [1, 1], "ik14": ["IK1", "IK2"], "metric_key": ["MK1", "MK2"]})
     mini_c1 = pl.DataFrame(
         {
@@ -1009,7 +975,6 @@ def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
     assert att["c1_compat_add_match_frac"][0] == pytest.approx(0.8)
     assert att["c1_compat_add_match_frac"][1] == 0.0
 
-    # 4. Train primary (su34_* + c1_v6) and secondary (su35p1_* + c1_v6v7 ALL 9 cols) synthetic issuers
     df_base, own, folds = _make_synthetic_slate(n_queries=20, seed=171)
     rng = np.random.default_rng(171)
     n = df_base.height
@@ -1079,7 +1044,6 @@ def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
     dir2 = tmp_path / "iss2"
     iss2.save(dir2)
 
-    # Offline reference 50/50 normalized late posterior ensemble
     _, _, lp1_off, _ = iss1.issue_top25(df_live, k=25)
     _, _, lp2_off, _ = iss2.issue_top25(df_sec_off, k=25)
     lp_ens_off = blend_late_issuer_log_posteriors(
@@ -1103,7 +1067,6 @@ def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
     sample_csv = tmp_path / "sample_submission.csv"
     sample_csv.write_text("molecule_id,smiles\n" + "".join(f"MOL_{q},CCO\n" for q in qids))
 
-    # 5. Fail-closed check: missing c1_blend_* MUST raise ValueError when require_c1_blend=True or partial blend cols!
     with pytest.raises(ValueError, match="missing:"):
         issue_v15_top25_and_submission(
             df_live.drop("c1_blend_marg_logit"),
@@ -1139,7 +1102,6 @@ def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
     assert rec["duplicate_metric_keys"] == 0
     assert rec["duplicate_smiles_post_padding"] == 0
 
-    # Verify exact Top-1..Top-K SMILES match offline reference for every query!
     lines = out_csv.read_text().strip().splitlines()[1:]
     live_map = {line.split(",", 1)[0]: line.split(",", 1)[1].split(";") for line in lines}
     for (qv,), grp in ref_top25.sort(["qid", "rank"]).group_by("qid", maintain_order=True):
@@ -1166,10 +1128,8 @@ def test_v17_c1_verified_matches_replay_and_w1_blend_sidecar() -> None:
         }
     )
     att = _attach_c1_scores_to_slate(slate, c1_df, col_prefix="c1_")
-    # Replay rule (train_eval_clean_slim_issuer.py:579): max_n_matched >= 2 (NOT c1_prob >= 0.65!)
     assert att["c1_verified"].to_list() == [True, False, False]
 
-    # If archived W1 v6/v7/blend sidecars are present locally, verify exact live blend formula parity
     repo_root = Path(__file__).resolve().parents[2]
     data_root = repo_root / "data" if (repo_root / "data/tmp").is_dir() else repo_root.parents[1] / "data"
     p_v6 = data_root / "tmp/c1_v6_final_20261206/scores_v6_full/w1_c1_scores.parquet"
@@ -1189,20 +1149,16 @@ def test_v17_late_posterior_rejected_keys_and_empty_member_renorm() -> None:
     """P1 #2: issuer-rejected keys (<= -5e5) stay rejected (-1e6) and empty-support members renormalize to full mass."""
     from casmi.v15_clean.serve import blend_late_issuer_log_posteriors
 
-    # (a) Query 1: K1/K2 both rejected (<= -5e5) by both members -> stay strictly -1e6; K3/K4 eligible
-    # (b) Query 2: Member 2 has empty eligible support (all <= -5e5) -> Member 1 renormalizes to full mass (sum P == 1.0)
     qids = np.array([1, 1, 1, 1, 2, 2], dtype=np.int64)
     mkeys = ["K1", "K2", "K3", "K4", "M1", "M2"]
     lp1 = np.array([-1e6, -6e5, -0.5, -1.5, -0.2, -1.2], dtype=np.float64)
     lp2 = np.array([-1e6, -8e5, -1.0, -0.4, -1e6, -1e6], dtype=np.float64)
 
     ens = blend_late_issuer_log_posteriors(lp1, lp2, qids=qids, metric_keys=mkeys, weight_secondary=0.5)
-    # (a) Rejected keys stay strictly at -1e6 (<= -5e5) and eligible keys form exact simplex sum == 1.0
     assert ens[0] == -1e6
     assert ens[1] == -1e6
     assert abs(np.exp(ens[2]) + np.exp(ens[3]) - 1.0) < 1e-12
 
-    # (b) Empty member 2 on query 2 -> member 1 gets weight 1.0 (exact log_softmax of [-0.2, -1.2])
     m1_vals = np.array([-0.2, -1.2], dtype=np.float64)
     expected_q2 = m1_vals - (np.max(m1_vals) + np.log(np.sum(np.exp(m1_vals - np.max(m1_vals)))))
     np.testing.assert_allclose(ens[4:6], expected_q2, rtol=0.0, atol=1e-12)
@@ -1222,7 +1178,6 @@ def test_v17_swapguard_excludes_rejected_truth_and_rho() -> None:
             "is_true": [True, False, True, False],
         }
     )
-    # T1 is rejected (-1e6) on both right & perm -> MUST get RR == 0.0 and be excluded from Spearman rho!
     ev = _eval_swapguard_excluding_rejected(
         rows, rows, q, np.array([-1e6, -0.5, -0.2, -1.0]), np.array([-1e6, -0.5, -1.0, -0.2])
     )
@@ -1260,7 +1215,6 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     )
     from tests.kaggle.test_exact_key_issuer import _make_synthetic_slate
 
-    # 1. Pinned SHA-256 + prefix resolution + backwards compatibility
     assert (
         PINNED_V15_CHECKPOINT_SHA256["specuni_v36"]
         == "b8aba7d0083df6ea3cf681c9f70f2aabebab73e3b7ac59ce96294d43f07628ce"
@@ -1270,11 +1224,8 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     assert _resolve_specuni_col_prefix(Path("runs/specuni/v34_zeroce_peakdiff/ema_stage2a.pt")) == "su34_"
     assert _resolve_specuni_col_prefix(Path("runs/specuni/v33_alias_clean_stage1/ema_stage2a.pt")) == "su33_"
 
-    # 2. Per-regime beta_duel[regime_id] * s_duel subtraction in live serve.py across all 4 regimes
     beta_regime = RegimeScoreScales()
     with torch.no_grad():
-        # Distinct per-regime beta_duel values across regimes 0..3:
-        # 0=(has_ce=T, multi=T), 1=(has_ce=T, multi=F), 2=(has_ce=F, multi=T), 3=(has_ce=F, multi=F)
         beta_regime.beta_duel_raw.copy_(torch.tensor([0.2, 0.8, 1.4, 2.1], dtype=torch.float32))
     expected_bd = torch.nn.functional.softplus(beta_regime.beta_duel_raw).detach().cpu().numpy().astype(np.float64)
     fake_model = SimpleNamespace(beta_duel=torch.tensor(0.5), beta_regime=beta_regime)
@@ -1288,7 +1239,7 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     qdf_reg = pl.DataFrame(
         {
             "qid": [10, 11, 12, 13],
-            "spectra": [[0, 1], [0], [2, 3], [2]],  # regimes 0, 1, 2, 3
+            "spectra": [[0, 1], [0], [2, 3], [2]],
         }
     )
     default_bd, by_qid = _compute_heavy_qid_beta_duel(fake_model, qdf_reg, tmp_path, {10, 11, 12, 13})  # type: ignore[arg-type]
@@ -1297,7 +1248,6 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     for qid_v, rid in [(10, 0), (11, 1), (12, 2), (13, 3)]:
         assert by_qid[qid_v] == pytest.approx(float(expected_bd[rid]), abs=1e-12)
 
-    # Verify _apply_intact_top32_duel uses exact per-regime beta_duel[rid] for non-finalist score_no_duel (top_k=1)
     scored_reg = pl.DataFrame(
         {
             "qid": [10, 10, 13, 13],
@@ -1334,8 +1284,6 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     assert nf[(10, "BBBBBBBBBBBBBB")][0] == pytest.approx(3.0 - float(expected_bd[0]) * 1.0, abs=1e-12)
     assert nf[(13, "DDDDDDDDDDDDDD")][0] == pytest.approx(3.0 - float(expected_bd[3]) * 1.0, abs=1e-12)
 
-    # 3. v18 Arm C2 live-vs-offline 0.0 ULP parity:
-    #    Primary = SU36 + C1 v6, Secondary = SU35.1 + C1 v6+v7 blend -> 50/50 normalized simplex
     df_syn, own, folds = _make_synthetic_slate(n_queries=15, seed=182)
     rng = np.random.default_rng(182)
     n = df_syn.height
@@ -1406,7 +1354,6 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     dir_sec = tmp_path / "iss_v17_arm4"
     iss_sec.save(dir_sec)
 
-    # Offline reference 50/50 normalized late posterior ensemble
     _, _, lp1_off, _ = iss_pri.issue_top25(df_live, k=25)
     _, _, lp2_off, _ = iss_sec.issue_top25(df_sec_off, k=25)
     lp_ens_off = blend_late_issuer_log_posteriors(
@@ -1426,7 +1373,6 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
         .filter(pl.col("rank") <= 25)
     )
 
-    # Capture live blended row_scores via wrapper to assert 0.0 ULP exact match
     live_blended: list[np.ndarray] = []
     orig_blend = serve_mod.blend_late_issuer_log_posteriors
 
@@ -1460,7 +1406,7 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     assert rec["nan_scores"] == 0
     assert rec["duplicate_metric_keys"] == 0
     assert len(live_blended) == 1
-    np.testing.assert_array_equal(live_blended[0], lp_ens_off)  # 0.0 ULP exact bit-for-bit parity!
+    np.testing.assert_array_equal(live_blended[0], lp_ens_off)
 
     lines = out_csv.read_text().strip().splitlines()[1:]
     live_map = {line.split(",", 1)[0]: line.split(",", 1)[1].split(";") for line in lines}
@@ -1493,9 +1439,6 @@ def test_v18_p1_rejected_scan_regime_id_uses_kept_scans_in_live_and_offline(
         cfg=SimpleNamespace(s_max=12),
     )
 
-    # Scan 0: zero-CE (0.0), KEPT=True; Scan 1: positive-CE (35.0), KEPT=False (rejected by denoise)
-    # Raw scans would wrongly see [0, 1] -> has_ce=True, multi=True -> regime 0!
-    # Post-denoise kept scans see [0] -> has_ce=False, multi=False -> regime 3!
     fake_sp = SimpleNamespace(
         ce=np.array([0.0, 35.0], dtype=np.float32),
         kept=np.array([True, False], dtype=bool),
@@ -1508,7 +1451,6 @@ def test_v18_p1_rejected_scan_regime_id_uses_kept_scans_in_live_and_offline(
 
     qdf = pl.DataFrame({"qid": [77], "spectra": [[0, 1]]})
 
-    # Verify model's own compute_bag_regime_id on the kept scan [0] emits regime 3
     rid_model = int(
         compute_bag_regime_id(
             torch.tensor([[0.0, 35.0]], dtype=torch.float32),
@@ -1517,7 +1459,6 @@ def test_v18_p1_rejected_scan_regime_id_uses_kept_scans_in_live_and_offline(
     )
     assert rid_model == 3
 
-    # (a) Direct consumption of emitted `specuni_regime_id == 3` in BOTH live & offline
     scored_with_rid = pl.DataFrame(
         {
             "qid": [77, 77],
@@ -1537,7 +1478,6 @@ def test_v18_p1_rejected_scan_regime_id_uses_kept_scans_in_live_and_offline(
     assert by_qid_live[77] == pytest.approx(float(bd_vec[3]), abs=1e-12)
     assert by_qid_off[77] == pytest.approx(float(bd_vec[3]), abs=1e-12)
 
-    # (b) Fallback path (without `specuni_regime_id` col) ALSO uses kept scans -> regime 3 (NOT 0!)
     _, by_qid_live_fb = serve_mod._compute_heavy_qid_beta_duel(
         fake_model, qdf, tmp_path, {77}, scored_df=scored_with_rid.drop("specuni_regime_id"), dmode="ABC"  # type: ignore[arg-type]
     )
@@ -1559,7 +1499,6 @@ def test_v15p3_score_e2e_equal_live_unpackable_salt_and_empty_query(
     from casmi.spectra import SpectrumStore
     from casmi.v15_clean import serve as serve_mod
 
-    # 1. Build a minimal real SpectrumStore (spectrum 0 has 3 valid peaks; spectrum 1 has 0 peaks).
     store_dir = tmp_path / "spectra_store"
     store_dir.mkdir(parents=True)
     np.save(store_dir / "mz.npy", np.array([45.0335, 47.0491, 61.0284], dtype=np.float64))
@@ -1584,10 +1523,6 @@ def test_v15p3_score_e2e_equal_live_unpackable_salt_and_empty_query(
     ).write_parquet(store_dir / "meta.parquet")
     spectra_store = SpectrumStore(store_dir)
 
-    # 2. Synthetic slate containing:
-    #    - qid=1 (measured): valid ethanol ("CCO"), >128-atom unpackable ("C"*140 -> ok=False, row=-1),
-    #      and disconnected salt ("CCO.[Na+]")
-    #    - qid=2 (empty spectra): valid propanol ("CCCO"), must be excluded from slate_ok.parquet!
     slate = pl.DataFrame(
         {
             "qid": pl.Series([1, 1, 1, 1, 2], dtype=pl.Int64),
@@ -1632,7 +1567,6 @@ def test_v15p3_score_e2e_equal_live_unpackable_salt_and_empty_query(
         assert slate is not None and slate.is_file(), "score_packed MUST receive slate_ok.parquet"
         t = pl.read_parquet(table / "table.parquet", columns=["qid", "ik14", "formula", "row", "ok"])
         q = pl.read_parquet(table / "queries.parquet", columns=["qid", "spectra"])
-        # Run the REAL select_slate from casmi.isoformer.serve to prove 0 crashes!
         rows, _cells, _cands = select_slate(t, q, pl.read_parquet(slate), False, max_candidates=max_candidates)
         assert rows["ok"].all()
         assert (rows["row"] >= 0).all()
@@ -1665,7 +1599,6 @@ def test_v15p3_score_e2e_equal_live_unpackable_salt_and_empty_query(
     assert seen_slates == [slate_ok_p, slate_ok_p]
     assert slate_ok_p.is_file()
 
-    # Verify table.parquet actually had ok=False for >128-atom & invalid SMILES, and slate_ok excluded them + qid=2!
     packed_tbl = pl.read_parquet(tmp_path / "work/e2e_pack/packed/table.parquet")
     row_140 = packed_tbl.filter(pl.col("ik14") == "UNPACKABLE_140")
     assert row_140.height == 1
@@ -1682,7 +1615,6 @@ def test_v15p3_score_e2e_equal_live_unpackable_salt_and_empty_query(
     assert "VALID_ETHANOL1" in set(slate_ok["ik14"].to_list())
     assert seen_rows_counts == [slate_ok.height, slate_ok.height]
 
-    # Output frame preserves all 5 slate rows: valid rows get scores, excluded rows get null.
     assert out_df.height == 5
     by_ik = {r["ik14"]: r for r in out_df.iter_rows(named=True)}
     assert by_ik["VALID_ETHANOL1"]["e2e_v10_eq_score"] == pytest.approx(1.25)
@@ -1701,18 +1633,15 @@ def test_v15p3_defensive_hardening_guards() -> None:
     from casmi.stage1_unified.eval import _score_df_per_scan
     from casmi.v8_unify.serve_c1_matcher import _infer_physical_high_res_kernel
 
-    # 1. Empty q_arr guard in stage1_unified._score_df_per_scan
     empty_df = pl.DataFrame(schema={"qid": pl.Int64, "row": pl.Int64})
     res = _score_df_per_scan(empty_df, "qid", "row", {}, torch.zeros((0, 4)), None, {}, 0.07)
     assert res.shape == (0,) and res.dtype == np.float32
 
-    # 2. _infer_physical_high_res_kernel accepts float64 directly without float32 copy
     mz64 = np.array([100.1234, 150.5678, 100.0, 150.0], dtype=np.float64)
     off = np.array([0, 2, 4], dtype=np.int64)
     hr = _infer_physical_high_res_kernel(np.array([0, 1], dtype=np.int64), mz64, off)
     assert hr.tolist() == [True, False]
 
-    # 3. score_specuni_panel accepts max_frags & run_v15_stage defaults --specuni-batch-queries to 4
     sig = inspect.signature(score_specuni_panel)
     assert "max_frags" in sig.parameters
     args = build_parser().parse_args(

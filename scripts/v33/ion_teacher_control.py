@@ -69,7 +69,6 @@ def training_targets(ids, peaks, offset, mz, off, w, own, fit_shared):
 
 
 def ion_coordinates(context):
-    # This head must predict both amplitudes without seeing the observed one or scan richness.
     inputs = context.clone()
     inputs[:, 4:6] = 0
     return inputs

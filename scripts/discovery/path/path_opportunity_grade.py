@@ -34,7 +34,6 @@ def attach(role):
     require(anchor["fit"] == source.FIT and anchor["pin"] == source.CONTROL, "changed reader")
     scores, adjusted, fields = variants[role]
     p = k1.inputs(role, doc["report"][role], orders[role], anchor)
-    # All allocation and pressure checks refer to complete real positions.
     for column, key in (("share", "native"), ("pressure", "sensitivity"), ("area", "integral")):
         total = sum(fields[k + "_" + column] for k in source.CHANNELS)
         require(np.allclose(total, fields[key], atol=1e-4, rtol=1e-5), "invalid decomposition")

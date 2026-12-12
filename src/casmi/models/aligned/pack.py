@@ -73,15 +73,15 @@ STRUCTURES = ROOT / "data/corpus/structures.parquet"
 S1 = ROOT / "data/e2s/ksel/queries.parquet"
 PRIOR = ROOT / "data/denovo/corpus"
 DATABASE = ROOT / "data/db/structures.parquet"
-CATALOGUED = ("C1", "C2")  # evaluation classes whose structure the competition's database holds (docs/DESIGN.md)
+CATALOGUED = ("C1", "C2")
 PEAKS = 64
 PEAKS_LOSSLESS = 128
 SPELLINGS = 16
-MAX_LEN = 162  # tokens of a spelling, BOS and EOS included (the de novo corpus's longest is 160 without them)
+MAX_LEN = 162
 MIN_PEAKS = 3
 MAX_PPM = 20.0
 ROLE_TRAIN, ROLE_S1, ROLE_EVAL = 1, 2, 4
-CHUNK = 100_000  # spectra annotated at a time
+CHUNK = 100_000
 
 
 @njit(cache=True)
@@ -116,7 +116,7 @@ def _spell(task: tuple) -> tuple[int, list[np.ndarray], bool, dict]:
     from casmi.denovo.tokens import random_smiles, stereo_free
 
     mol_id, smiles, draws, *drawn = task
-    given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    given = Chem.MolFromSmiles(smiles) if smiles else None
     if given is not None and _DRAWING:
         drawing = drawn[0] if drawn else drawing_smiles(smiles, _MAX_TAUTOMERS)
         drawings = itertools.chain([Chem.MolFromSmiles(drawing) if drawing else None, given], neutral_drawings(given))
@@ -124,7 +124,7 @@ def _spell(task: tuple) -> tuple[int, list[np.ndarray], bool, dict]:
         drawings = [given]
     out: dict[bytes, np.ndarray] = {}
     canonical = False
-    for mol in drawings:  # lazily: a later drawing is made only where every earlier one has no spelling
+    for mol in drawings:
         if out:
             break
         if mol is None:
@@ -167,7 +167,7 @@ def vocab():
 
 
 def held_out_keys() -> np.ndarray:
-    return casmi.holdout.held_out_keys(SPLITS)  # (the module: `holdout` names a pack's held-out set below)
+    return casmi.holdout.held_out_keys(SPLITS)
 
 
 def select(spectra: SpectrumStore, structures: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
@@ -240,7 +240,7 @@ class Acquired:
     s_ce: np.ndarray
     s_pmz: np.ndarray
     adduct_deltas: np.ndarray
-    vocab: object  # casmi.denovo.tokens.Vocab
+    vocab: object
 
     @classmethod
     def of(cls, spectra: SpectrumStore, rows: np.ndarray, vocab, peaks: int = PEAKS) -> Acquired:
@@ -261,7 +261,7 @@ def build(out: Path, workers: int, sample: int) -> None:
         spectra = SpectrumStore()
         structures = pl.read_parquet(STRUCTURES, columns=["mol_id", "key", "smiles", "formula", "libs"])
         rows, role, queries = select(spectra, structures)
-        if sample:  # a profile of the real path on an evenly spaced sample of the rows
+        if sample:
             pick = np.linspace(0, len(rows) - 1, sample).astype(np.int64)
             rows, role = rows[pick], role[pick]
         mol_ids, mol = np.unique(spectra.mol_id[rows], return_inverse=True)
@@ -271,7 +271,6 @@ def build(out: Path, workers: int, sample: int) -> None:
         m_formula = formula_counts(st["formula"].to_list())
         np.save(out / "m_formula.npy", m_formula)
 
-        # Peaks: the top PEAKS of each spectrum, then their subformulas, in chunks straight into the files.
         n_raw = np.diff(spectra.peak_off)[rows]
         off = peak_offsets(spectra, rows)
         kept = np.diff(off)
@@ -285,8 +284,8 @@ def build(out: Path, workers: int, sample: int) -> None:
         table = adduct_deltas(spectra.adducts)
         np.save(out / "adduct_deltas.npy", table)
         deltas = table[ad]
-        hist = np.zeros(ALTS + 2, np.int64)  # peaks by subformulas that fit: 0..ALTS, more
-        weight = np.zeros(2)  # peak weight in all, annotated
+        hist = np.zeros(ALTS + 2, np.int64)
+        weight = np.zeros(2)
         for a in range(0, len(rows), CHUNK):
             b = min(a + CHUNK, len(rows))
             o = off[a:b + 1] - off[a]
@@ -312,7 +311,6 @@ def build(out: Path, workers: int, sample: int) -> None:
         pl.DataFrame({"spec_id": rows, "mol": mol.astype(np.int32), "role": role, "n_peaks": kept.astype(np.int32),
                       "n_raw_peaks": n_raw.astype(np.int32)}).write_parquet(out / "spectra.parquet")
 
-        # Spellings of every molecule (a query's is a teacher-forced target, never a training row).
         train_mol = np.zeros(len(mol_ids), bool)
         train_mol[mol[(role & ROLE_TRAIN) > 0]] = True
         tasks = [(m, smiles, SPELLINGS) for m, smiles in zip(st["mol_id"].to_list(), st["smiles"].to_list(), strict=True)]
@@ -348,7 +346,7 @@ def build(out: Path, workers: int, sample: int) -> None:
 
         held = structures.filter(pl.col("key").is_in(held_out_keys().tolist()))
         added = catalogued(q, st, has_canonical)
-        first = [spelled[int(m)][0] for m in st["mol_id"].gather(added["mol"]).to_list()]  # the canonical spelling
+        first = [spelled[int(m)][0] for m in st["mol_id"].gather(added["mol"]).to_list()]
         prior = build_prior(out, sample, held, workers, pool_usage, added, first, m_formula[added["mol"].to_numpy()])
         report = {"spectra": len(rows), "peaks": P, "molecules": len(mol_ids),
                   "roles": {k: int(((role & b) > 0).sum()) for k, b in (("train", ROLE_TRAIN), ("s1", ROLE_S1), ("eval", ROLE_EVAL))},
@@ -553,12 +551,10 @@ class WriterPack:
         role[held[np.asarray(self.s_mol)]] &= np.uint8(~ROLE_TRAIN & 0xFF)
         self.s_role = role
         self.molecules = self.molecules.with_columns(train=pl.col("train") & ~pl.Series(held))
-        prior_key = np.load(self.path / "prior_key.npy", mmap_mode="r")  # the formula index's (`write_index`)
+        prior_key = np.load(self.path / "prior_key.npy", mmap_mode="r")
         assert len(prior_key) == len(self.prior_off) - 1, "the pack's formula index is of other prior rows"
         self.prior_held = np.isin(prior_key, h.prior)
         self.synth_held = np.isin(prior_key, h.synth)
-        # a held-out molecule's S1 query is never a development read (which selects best.pt); the evaluation queries
-        # stay: training reads none, and their spectra counts shape the synthesised rows (`wdata.spectra_counts`)
         queries = self.queries.height
         self.queries = self.queries.filter((pl.col("set") != "s1") | ~pl.col("mol").is_in(np.flatnonzero(held).tolist()))
         self.holdout = {"path": str(path), "sha256": h.digest, "molecules": int(held.sum()),

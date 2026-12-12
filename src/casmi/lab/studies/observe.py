@@ -35,10 +35,9 @@ from casmi.spectral import entropy_similarity
 
 TOL_DA = 0.01
 TOL_PPM = 10.0
-# Relative-intensity class edges (fraction of the spectrum's base peak below the precursor window's upper edge).
 EDGES = np.array([0.002, 0.01, 0.03, 0.1, 0.3])
-NB = len(EDGES) + 1  # class 0 = absent
-CELLS = [(a, b) for a in range(NB) for b in range(NB) if (a, b) != (0, 0)]  # (template class, query class)
+NB = len(EDGES) + 1
+CELLS = [(a, b) for a in range(NB) for b in range(NB) if (a, b) != (0, 0)]
 FEATURES = [f"n_t{a}_q{b}" for a, b in CELLS] + ["cosine", "entropy"]
 NF = len(FEATURES)
 
@@ -102,7 +101,7 @@ def _features(mq, xq, cq, mt, xt, ct, out):
                 continue
             out[k] = hist[a, b]
             k += 1
-    out[k] = dot / np.sqrt(nq * nt) if nq > 0 and nt > 0 else 0.0  # cosine of sqrt intensities
+    out[k] = dot / np.sqrt(nq * nt) if nq > 0 and nt > 0 else 0.0
     out[k + 1] = entropy_similarity(mq, xq, mt, xt, TOL_DA, TOL_PPM, 1e9) if len(mq) and len(mt) else 0.0
 
 
@@ -122,11 +121,6 @@ def pair_features(qi, ti, mz, inten, off, prec):
     return out
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Structure side
-
-# Substructure families, first match wins (searched on the aglycone, generic atoms where the family is a ring
-# system). Names are descriptive; they are computed for every structure, labelled or not.
 FAMILIES = (
     ("isoflavonoid", "O=c1c(-c2ccccc2)coc2ccccc12"),
     ("flavone/flavonol", "O=c1cc(-c2ccccc2)oc2ccccc12"),
@@ -182,7 +176,6 @@ def _sugar_units(mol):
                     if nb.GetDegree() == 1:
                         unit.add(j)
                 elif nb.GetSymbol() == "C" and nb.GetDegree() <= 2 and not nb.IsInRing():
-                    # exocyclic CH2OH / CH3 / COOH carbon
                     others = [x for x in nb.GetNeighbors() if x.GetIdx() != i]
                     if all(x.GetSymbol() == "O" and x.GetDegree() == 1 for x in others):
                         unit.add(j)
@@ -203,7 +196,7 @@ def _decorations(mol, core):
     frag = Chem.FragmentOnBonds(mol, bonds, addDummies=True)
     for a in frag.GetAtoms():
         if a.GetAtomicNum() == 0:
-            a.SetIsotope(0)  # attachment point kept (propyl and isopropyl differ), its core position dropped
+            a.SetIsotope(0)
     pieces = []
     for f, idx in zip(Chem.GetMolFrags(frag, asMols=True, sanitizeFrags=False),
                       Chem.GetMolFrags(frag, asMols=False, sanitizeFrags=False), strict=True):
@@ -239,7 +232,7 @@ def annotate_one(smiles: str) -> tuple:
         for i in sorted(sugar_atoms, reverse=True):
             em.RemoveAtom(i)
         agl = em.GetMol()
-        with contextlib.suppress(Exception):  # a radical left by removal is fixed by explicit H below
+        with contextlib.suppress(Exception):
             Chem.SanitizeMol(agl)
         for a in agl.GetAtoms():
             a.SetNoImplicit(False)
@@ -344,11 +337,8 @@ def relation(a: dict, b: dict) -> str:
     return "skeletal"
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Tasks: (query, template) spectrum pairs under one condition
-
-MAX_QUERIES = 3     # query spectra per (truth, condition)
-MAX_TEMPLATES = 4   # template spectra per (structure, condition)
+MAX_QUERIES = 3
+MAX_TEMPLATES = 4
 
 
 def conditions(store, structures):
@@ -377,13 +367,11 @@ def tasks(spec):
                                           .alias("q")).explode("q"))
     t = g.select("cond", pl.col("key").alias("tkey"), pl.col("rows").alias("t")).explode("t")
     p = q.join(t, on="cond").filter(pl.col("q") != pl.col("t"))
-    # a truth template list excludes the query itself, so it may hold MAX_TEMPLATES (the +1 above); rivals keep
-    # MAX_TEMPLATES
     p = p.with_columns(rank=pl.col("t").rank("ordinal").over("q", "tkey")).filter(pl.col("rank") <= MAX_TEMPLATES)
     return p.drop("rank")
 
 
-IDENTICAL = 0.9999  # cosine above which two spectra are copies of one record, not two acquisitions
+IDENTICAL = 0.9999
 
 
 def margins(p, feats):

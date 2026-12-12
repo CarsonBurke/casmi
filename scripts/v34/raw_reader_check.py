@@ -130,8 +130,6 @@ def run(package, identity, temp):
         errors[col] = float(np.nanmax(np.abs(actual - values)))
     assert scores["raw"].max() > 0 and scores["raw"].min() < 0
     assert scores["conditional"].null_count() == 1
-    # Run the actual CLI from an empty cwd after injecting irrelevant columns and
-    # reversing a roster with repeated structures, interleaved queries and a singleton.
     roster.reverse().with_columns(
         source=pl.lit("irrelevant"), is_true=pl.lit(True), ll_fwd=pl.lit(float("nan"))
     ).write_parquet(candidates)

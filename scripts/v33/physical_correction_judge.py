@@ -56,8 +56,6 @@ def grade(scores, counts, components, mask):
         "incidence": fit.incidence(counts, mask),
         "scores": {a: {k: float(v.mean()) for k, v in b.items()} for a, b in sub.items()},
     }
-    # Primary contrast, treatment controls and within-model pathway checks
-    # use the same bootstrap draws, preserving dependence across arms.
     row = sub["conditional"]
     changes = {}
     values = []
@@ -106,7 +104,6 @@ def judge():
     )
     names, x, counts, swaps = fit.extract(obs, g, off, idx)
     scores = scores_and_removals(model, names, x)
-    # All predictions have been issued before computing retrospective strata.
     groups = strata(p, MolStore(mol_cache()))
     release_random()
     weak = counts["weak"].reshape(-1, 4).sum(1) > 0

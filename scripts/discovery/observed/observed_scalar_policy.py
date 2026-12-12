@@ -20,7 +20,6 @@ from scripts.discovery.refit_model_data import digest, require, sha
 class Study:
     name: str
     trained: tuple[str, ...]
-    # Each raw response belongs to one fit. Erasures must retain that fit's calibration.
     readers: tuple[tuple[str, str], ...]
     pairs: tuple[tuple[str, str], ...]
     driver: str

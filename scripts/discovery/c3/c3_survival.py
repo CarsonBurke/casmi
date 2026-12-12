@@ -187,7 +187,6 @@ def proposals(panel, offers, union):
         and truth["score"].is_not_null().equals(panel["v32_post"]),
         "pre/post search support differs",
     )
-    # The upstream audit compared formula strings with charge suffixes removed on both sides.
     actual = primary.join(panel.select("uid", pl.col("formula").alias("wanted")), on="uid")
 
     def same(name):
@@ -258,7 +257,6 @@ def direct(panel, uid, retained, issued):
     output = ranks(start, selected["direct"].to_numpy(), truth)
     issued_here = issued[positions]
     found = issued_here == answers[:, None]
-    # The issued order is score descending then key ascending. Also compute positions below rank 25.
     ordered = selected.sort(["uid", "direct", "mk"], descending=[False, True, False])
     yes = ordered["mk"].to_numpy() == np.repeat(answers, n)
     actual = np.zeros(len(answers), int)

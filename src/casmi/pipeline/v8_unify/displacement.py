@@ -48,7 +48,6 @@ DEFAULT_P2_DISP_FEATURES: tuple[str, ...] = (
     "h1_fh_gap",
 )
 
-# Canonical base-channel tags for auditable displacement telemetry
 SRC_MEM = "mem"
 SRC_EDIT = "edit_stagea"
 SRC_WRI = "wri_stagea"
@@ -68,7 +67,6 @@ class Top25DisplacementConfig:
     enabled: bool = True
     k: int = 25
 
-    # --- Channel 1: C1BagGraphMatcher v4 exact-match promotion ---
     c1_enabled: bool = True
     c1_min_peaks: int = 2
     c1_rank1_thresh: float = 0.80
@@ -85,7 +83,6 @@ class Top25DisplacementConfig:
     c1_pinned_corpus_spectra_meta_sha256: str | None = None
     c1_pinned_corpus_spectra_store_sha256: dict[str, str] | None = None
 
-    # --- Channel 2: Strictly RAG-free DB-only C3 Gate ---
     pass2_enabled: bool = True
     c3_gate_features: tuple[str, ...] = DEFAULT_C3_GATE_FEATURES
     c3_gate_bias: float = -2.20
@@ -93,8 +90,7 @@ class Top25DisplacementConfig:
     c3_gate_min_prob: float = 0.22
     c3_gate_max_frac: float = 0.40
 
-    # --- Channel 2: Calibrated Pass-2 C3 + GC v3 Displacement Rules ---
-    p2_merge_mode: str = "bayes"  # "bayes" (exact Bayes-posterior slot merge) or "interleave"
+    p2_merge_mode: str = "bayes"
     p2_feature_names: tuple[str, ...] = DEFAULT_P2_DISP_FEATURES
     p2_bias: float = -1.92
     p2_weights: tuple[float, ...] = ()
@@ -195,7 +191,6 @@ def compute_clean_c3_gate_features(
         else np.full(n, np.nan, dtype=np.float64)
     )
 
-    # Resolve per-query max C1 prob STRICTLY over DB member rows (`is_mem`)!
     c1_max_by_q: dict[int, float] = {}
     if c1_df is not None and not c1_df.is_empty():
         id_c = "qid" if "qid" in c1_df.columns else "bag_id"
@@ -571,7 +566,6 @@ def _row_base_source(member: bool, written: bool) -> str:
 
 def _compute_p2_disp_prob(feat_row: dict[str, float], cfg: Top25DisplacementConfig) -> float:
     if not cfg.p2_feature_names or not cfg.p2_weights:
-        # Fallback to DB gate + physics margin sigmoid when weights are unset
         z = (
             float(cfg.p2_bias)
             + 0.45 * feat_row.get("mem_ent", 0.0)
@@ -752,10 +746,8 @@ def apply_top25_displacement_policy(
     km: dict[str, str] = {} if key_map is None else dict(key_map)
     k_top = int(policy.k)
 
-    # Resolve metric_keys once for top-head of slots + any C1 / Pass-2 candidates
     need_smis: set[str] = set()
     if not slots.is_empty():
-        # Include top-60 per query by base_scores plus any C1-active candidates
         tmp_ord = (
             slots.select("qid", "ik14", "smiles")
             .with_columns(pl.Series("__bs", base_arr).fill_nan(None))
@@ -769,7 +761,6 @@ def apply_top25_displacement_policy(
     if need_smis:
         km = resolve_metric_keys(sorted(need_smis), km, workers=workers)
 
-    # Build C1 lookup: (qid, key) -> (c1_prob, c1_max_n_matched)
     c1_map: dict[tuple[int, str], tuple[float, int]] = {}
     if policy.enabled and policy.c1_enabled:
         if c1_df is not None and not c1_df.is_empty():
@@ -819,7 +810,6 @@ def apply_top25_displacement_policy(
                             if prev is None or (pv, nmv) > prev:
                                 c1_map[pair] = (pv, nmv)
 
-    # Precompute per-query RAG-free DB features
     q_feats_df = compute_clean_c3_gate_features(
         slots,
         base_arr,
@@ -834,8 +824,6 @@ def apply_top25_displacement_policy(
         for row in q_feats_df.iter_rows(named=True)
     }
 
-    # Extract per-engine anchored z-scores (`p2_phys_z_*`) when present so Rank-1 protection and
-    # takeover checks compare STRICTLY over the shared finite engine subset present on BOTH rows!
     slots_z_src = slot_phys_z if slot_phys_z is not None else slots
     if slots_z_src.height != slots.height:
         raise ValueError(f"slot_phys_z height {slots_z_src.height} != slots height {slots.height}")
@@ -879,8 +867,6 @@ def apply_top25_displacement_policy(
             return None
         return float(challenger_phys - incumbent_phys)
 
-    # Group Pass-2 candidates by qid (strictly canonical metric_key deduped per query!)
-    # Reject ANY candidate with non-finite (NaN / Inf / None) physics score BEFORE arbitration!
     p2_by_q: dict[int, list[dict[str, Any]]] = {}
     n_p2_invalid_rejected = 0
     if policy.enabled and policy.pass2_enabled and pass2_cands is not None and not pass2_cands.is_empty():
@@ -937,7 +923,6 @@ def apply_top25_displacement_policy(
                 }
             )
 
-    # Index slots by qid
     n_slots = slots.height
     q_arr = slots["qid"].cast(pl.Int64).to_numpy() if n_slots else np.zeros(0, dtype=np.int64)
     ik_arr = slots["ik14"].cast(pl.String).to_list() if n_slots else []
@@ -972,7 +957,6 @@ def apply_top25_displacement_policy(
     appended_rows: list[dict[str, Any]] = []
     appended_scores: list[float] = []
 
-    # Telemetry accumulators
     n_q = len(all_qids)
     n_processed_empty_q = 0
     disp_processed_qids: list[int] = []
@@ -999,7 +983,6 @@ def apply_top25_displacement_policy(
     top25_disp_origin = {SRC_MEM: 0, SRC_EDIT: 0, SRC_WRI: 0}
     per_q_audit: list[dict[str, Any]] = []
 
-    # Helper to make sure any extra C1-candidate SMILES not in top-60 have metric_key resolved
     if policy.enabled and policy.c1_enabled and c1_map and n_slots:
         c1_q_set = {qv for qv, _ in c1_map}
         extra_c1_sm = [
@@ -1012,7 +995,6 @@ def apply_top25_displacement_policy(
 
     for qi in all_qids:
         idxs = q_to_indices.get(qi, [])
-        # Exact base order: (base_score DESC [NaN/nonfinite last], ik14 ASC)
         if idxs:
             idxs_sorted = sorted(
                 idxs,
@@ -1022,15 +1004,13 @@ def apply_top25_displacement_policy(
                     ik_arr[r],
                 ),
             )
-            # Ensure metric_key resolved for any query that needs >60 rows to reach k_top distinct keys
             missing_q_sm = [sm_arr[r] for r in idxs_sorted[: max(60, k_top * 3)] if sm_arr[r] and sm_arr[r] not in km]
             if missing_q_sm:
                 km = resolve_metric_keys(missing_q_sm, km, workers=workers)
         else:
             idxs_sorted = []
 
-        # Extract exact base Top-25 distinct metric_keys + map all query metric_keys -> best row index
-        base_top: list[tuple[str, str, str, int, int]] = []  # (mk, smi, src, base_rk, row_idx)
+        base_top: list[tuple[str, str, str, int, int]] = []
         base_mk_to_row: dict[str, int] = {}
         seen_base: set[str] = set()
         for r in idxs_sorted:
@@ -1039,7 +1019,6 @@ def apply_top25_displacement_policy(
                 continue
             mk = km.get(smi, "")
             if not mk:
-                # Escalate resolution if short of k_top
                 if len(base_top) < k_top:
                     km = resolve_metric_keys([smi], km, workers=workers)
                     mk = km.get(smi, "")
@@ -1057,7 +1036,6 @@ def apply_top25_displacement_policy(
         base_top1_mk = base_top[0][0] if base_top else ""
 
         if not policy.enabled:
-            # Exact 0.0 ULP no-op + telemetry
             disp_processed_qids.append(qi)
             for _mk, _smi, src, _rk, _r in base_top:
                 if src == SRC_MEM:
@@ -1078,7 +1056,6 @@ def apply_top25_displacement_policy(
                 wri25_ret_fracs.append(1.0)
             continue
 
-        # Compute per-query physics stats on DB members for C1 non-contradiction & Pass-2 anchoring
         qf = q_feats_map.get(
             qi,
             {
@@ -1099,20 +1076,16 @@ def apply_top25_displacement_policy(
         has_db_phys = phys_scores is not None and any(
             bool(mem_arr[r]) and not bool(wri_arr[r]) and np.isfinite(phys_arr[r]) for r in idxs_sorted
         )
-        # Anchor Pass-2 comparison against ALL Stage-A scored candidates (DB + Stage-A edits/writers!)
-        # so a Pass-2 decoy cannot falsely beat DB when Stage-A already has a stronger edit or writer!
         sa_phys_vals = [float(phys_arr[r]) for r in idxs_sorted if np.isfinite(phys_arr[r])] if phys_scores is not None else []
         has_sa_phys = bool(sa_phys_vals)
         sa_max_p = max(sa_phys_vals) if sa_phys_vals else m_max_p
 
-        # --- Step 1: C1BagGraphMatcher v4 auditable promotion ---
-        cur_list: list[tuple[str, str, str, int, int]] = list(base_top)  # (mk, smi, src, base_rk, row_idx)
+        cur_list: list[tuple[str, str, str, int, int]] = list(base_top)
         entering_log: list[dict[str, Any]] = []
-        c1_promoted_here: list[tuple[str, int, float]] = []  # (mk, tier, prob)
+        c1_promoted_here: list[tuple[str, int, float]] = []
         c1_max_q = 0.0
         if policy.c1_enabled and c1_map and idxs_sorted:
-            # Find eligible DB member metric_keys on this query
-            c1_cands: list[tuple[int, float, int, str, int]] = []  # (tier, prob, nm, mk, row_idx)
+            c1_cands: list[tuple[int, float, int, str, int]] = []
             seen_c1_mk: set[str] = set()
             for r in idxs_sorted:
                 if not (bool(mem_arr[r]) and not bool(wri_arr[r])):
@@ -1128,7 +1101,6 @@ def apply_top25_displacement_policy(
                 if nmv < int(policy.c1_min_peaks):
                     continue
                 c1_max_q = max(c1_max_q, pv)
-                # Physics non-contradiction z-score relative to query DB members
                 pz = (float(phys_arr[r]) - m_mean_p) / m_sd_p if (has_db_phys and np.isfinite(phys_arr[r])) else 0.0
                 if pv >= float(policy.c1_rank1_thresh) and pz >= float(policy.c1_rank1_min_phys_z):
                     seen_c1_mk.add(mk)
@@ -1141,7 +1113,6 @@ def apply_top25_displacement_policy(
                     seen_c1_mk.add(mk)
                     c1_cands.append((2, pv, nmv, mk, r))
 
-            # Sort: Tier-1 first, then prob DESC, then base rank ASC
             c1_cands.sort(key=lambda t: (t[0], -t[1], -t[2], t[3]))
             c1_cands = c1_cands[: max(0, int(policy.c1_max_promote_per_query))]
 
@@ -1151,7 +1122,6 @@ def apply_top25_displacement_policy(
             c1_t2_locked = 0
             c1_promoted_mks: set[str] = set()
             for tier, pv, _nmv, mk, r in c1_cands:
-                # Find current position if already in cur_list
                 cur_pos = next((idx_p for idx_p, item in enumerate(cur_list) if item[0] == mk), None)
                 if tier == 1:
                     target_pos = next_t1_pos
@@ -1159,8 +1129,6 @@ def apply_top25_displacement_policy(
                     next_t2_pos = max(next_t2_pos, next_t1_pos)
                     target_pos = next_t2_pos
 
-                # Protect existing Rank-1 Stage-A writer BEFORE C1 insertion unless C1 proves
-                # explicit actual-displaced-key margin >= p2_old_writer_override_margin on SHARED finite engines!
                 c1_phys_val = float(phys_arr[r]) if np.isfinite(phys_arr[r]) else None
                 c1_eng_z = _slot_engine_z(r)
                 if (
@@ -1186,7 +1154,6 @@ def apply_top25_displacement_policy(
                         next_t1_pos = max(next_t1_pos, 1)
 
                 if cur_pos is not None and cur_pos <= target_pos:
-                    # Already at or better than target slot — no displacement needed, but still locked!
                     c1_promoted_mks.add(mk)
                     if tier == 1:
                         next_t1_pos = max(next_t1_pos + 1, cur_pos + 1)
@@ -1199,9 +1166,6 @@ def apply_top25_displacement_policy(
                 ins_at = min(target_pos, len(cur_list))
                 evict_idx_for_wri: int | None = None
                 if cur_pos is None and len(cur_list) >= k_top and policy.p2_protect_stagea_writers_in_top25:
-                    # Inserting from outside Top-25 would evict cur_list[k_top - 1]. If that slot is a
-                    # protected Stage-A writer, evict the lowest-ranked non-writer non-C1 slot instead
-                    # (preserving incumbent relative order); if none exists, require explicit override margin!
                     tail_item = cur_list[k_top - 1]
                     if tail_item[2] == SRC_WRI:
                         evict_idx_for_wri = next(
@@ -1279,7 +1243,6 @@ def apply_top25_displacement_policy(
             c1_t1_locked = 0
             c1_t2_locked = 0
 
-        # --- Step 2: Calibrated Pass-2 C3 + GraphCompletionDecoder v2 entry ---
         p2_entered_here = False
         final_entries: list[tuple[str, str, str, int | None, dict[str, Any] | None]] = [
             (mk, smi, src, r_idx, None) for mk, smi, src, _brk, r_idx in cur_list
@@ -1288,7 +1251,6 @@ def apply_top25_displacement_policy(
         q_p2_raw = p2_by_q.get(qi, [])
         c1_locked = max(c1_max_q, float(qf["c1_m1_prob"])) >= float(policy.c1_exclude_pass2_prob)
         if policy.pass2_enabled and q_p2_raw and not c1_locked:
-            # Resolve metric_key for ALL DB rows of this query (including #61+) so no DB duplicate leaks in!
             missing_db_sm = [
                 sm_arr[r]
                 for r in idxs_sorted
@@ -1301,7 +1263,6 @@ def apply_top25_displacement_policy(
                 for r in idxs_sorted
                 if bool(mem_arr[r]) and not bool(wri_arr[r]) and sm_arr[r]
             }
-            # Deduplicate Pass-2 by metric_key (keeping highest rank_score; preserving gc_v2 tag if best)
             dedup_p2: dict[str, dict[str, Any]] = {}
             for cand in q_p2_raw:
                 mk = cand["metric_key"]
@@ -1321,8 +1282,6 @@ def apply_top25_displacement_policy(
                 h1_phys_val = float(h1["p2_phys"])
                 has_h1_phys = math.isfinite(h1_phys_val)
                 h2_phys = float(p2_sorted[1]["p2_phys"]) if len(p2_sorted) >= 2 else (h1_phys_val - 1.0)
-                # `p2_phys` is ALREADY in bag-size-invariant Stage-A sigma units — compare against ALL Stage-A!
-                # NEVER fabricate a positive +2.0 margin when incumbent physics is missing: default to 0.0 (no advantage).
                 h1_vs_mmax = (
                     float(np.clip(h1_phys_val - sa_max_p, -4.0, 4.0))
                     if (has_sa_phys and has_h1_phys)
@@ -1338,9 +1297,6 @@ def apply_top25_displacement_policy(
                 }
                 p_disp = (1.0 - 1e-6) if m_cnt_q == 0 else _compute_p2_disp_prob(feat_q, policy)
 
-                # Compare incoming `h1` directly against the ACTUAL incumbent Rank-1 key (DB, edit, OR old writer!).
-                # Compute comparative physics margin STRICTLY over the shared finite engine subset present on BOTH
-                # rows (requiring >= 1 shared finite engine; 0 shared finite engines fails closed -> keep incumbent!).
                 inc_r1_src = cur_list[0][2] if cur_list else "none"
                 inc_r1_row = cur_list[0][4] if cur_list else None
                 inc_r1_phys = (
@@ -1360,12 +1316,10 @@ def apply_top25_displacement_policy(
                     else None
                 )
 
-                # Determine whether Pass-2 can displace Rank-1 (fail-closed when incumbent physics is missing!)
                 c1_protected_prefix = c1_t1_locked
                 if not cur_list:
                     can_take_r1 = has_h1_phys
                 elif not has_h1_phys or inc_r1_phys is None or h1_vs_inc_r1 is None:
-                    # Present incumbent has missing/non-finite physics -> NEVER authorize a Rank-1 takeover!
                     can_take_r1 = False
                 elif m_cnt_q == 0:
                     if policy.p2_protect_stagea_top1_writer and inc_r1_src == SRC_WRI:
@@ -1395,14 +1349,12 @@ def apply_top25_displacement_policy(
                 chosen_p2: list[dict[str, Any]] = []
 
                 if str(policy.p2_merge_mode).lower() == "bayes":
-                    # Calibrated Bayes-Posterior Slot Merge (strictly outside Arm2; preserves Stage-A internal order 100%!)
                     eligible = (m_cnt_q == 0) or (
                         p_disp >= float(policy.p2_insert_thresh)
                         and h1_vs_mmax >= float(policy.p2_min_h1_vs_mmax)
                     )
                     if eligible:
                         cap_p2 = int(policy.p2_max_slots_empty_db) if m_cnt_q == 0 else int(policy.p2_max_slots_db_present)
-                        # Filter out deeply inferior Pass-2 tail decoys on DB-present queries
                         if m_cnt_q > 0 and has_sa_phys:
                             p2_pool = [
                                 c
@@ -1412,7 +1364,6 @@ def apply_top25_displacement_policy(
                         else:
                             p2_pool = list(p2_sorted)
                         if p2_pool:
-                            # Normalize softmax over top-12 Pass-2 candidates so adding GC v3 never dilutes q_h[0]!
                             k_soft = min(25, len(p2_pool))
                             k_norm = min(12, k_soft)
                             u_p2 = np.array([float(c["rank_score"]) for c in p2_pool[:k_soft]], dtype=np.float64)
@@ -1422,7 +1373,6 @@ def apply_top25_displacement_policy(
                             prob_p2 = exp_p2 / max(float(exp_p2[:k_norm].sum()), 1e-12)
                             mass_p2 = float(p_disp) * float(policy.p2_p_in_h) * prob_p2
 
-                            # Exact Arm2 Stage-A posterior over Top-25 (base_scores are log P_arm2!)
                             if cur_list:
                                 b_sc = np.array(
                                     [
@@ -1435,7 +1385,6 @@ def apply_top25_displacement_policy(
                                 prob_b = np.exp(np.clip(z_b, -40.0, 0.0))
                                 prob_b /= max(float(prob_b.sum()), 1e-12)
                                 mass_b = (1.0 - float(p_disp)) * prob_b
-                                # Lock C1-promoted prefix above Pass-2 cleanly
                                 for ci in range(min(c1_protected_prefix, len(mass_b))):
                                     mass_b[ci] = 10.0 - 0.01 * ci
                                 if c1_t2_locked > 0 and c1_protected_prefix < len(mass_b):
@@ -1447,7 +1396,6 @@ def apply_top25_displacement_policy(
                             chosen_p2 = list(p2_pool[:cand_cap])
                             chosen_masses = [float(mass_p2[j]) for j in range(cand_cap)]
 
-                            # Optional GC v2/v3 diversity slot reservation when competitive
                             if (
                                 cand_cap >= int(policy.gc_v2_reserve_min_alloc)
                                 and policy.gc_v2_reserve_slot
@@ -1464,10 +1412,6 @@ def apply_top25_displacement_policy(
                                         chosen_p2[-1] = best_gc
                                         chosen_masses[-1] = float(mass_p2[best_gc_idx])
 
-                            # 3-tier prefix protection strictly outside Arm2:
-                            #   Tier 1 (can_take_r1): Rank-1 eligible (proven +margin over ALL Stage-A & actual Rank-1!)
-                            #   Tier 2 (p_disp >= top3_thresh & h1_vs_mmax >= top3_min_margin): Rank-1 locked; competes Ranks 2..25
-                            #   Tier 3 (tail insurance): Top-`p2_min_start_rank_mid` Stage-A slots strictly locked; enters Ranks 6..25
                             if can_take_r1:
                                 locked_prefix = min(c1_protected_prefix, len(cur_list))
                             elif (
@@ -1481,17 +1425,12 @@ def apply_top25_displacement_policy(
                             else:
                                 locked_prefix = min(max(c1_protected_prefix, int(policy.p2_min_start_rank_mid)), len(cur_list))
 
-                            # Lock protected Stage-A prefix strictly untouched; reserve Stage-A Top-25 writer
-                            # membership BEFORE Bayes slot merging, then merge surviving incumbents (in STRICT
-                            # original cur_list order!) with surviving Pass-2 candidates by Bayes mass!
                             prefix_raw: list[tuple[str, str, str, int | float, bool]] = [
                                 (mk, smi, src, brk, False)
                                 for mk, smi, src, brk, _r in cur_list[:locked_prefix]
                             ]
                             rem_k = max(0, k_top - len(prefix_raw))
                             eff_p2_masses = [float(chosen_masses[pj]) for pj in range(len(chosen_p2))]
-                            # When Tier-1 `can_take_r1` explicitly cleared all safety & margin gates,
-                            # allow `h1` (pj == 0) to take Rank 1 cleanly over `cur_list[0]`!
                             if eff_p2_masses and can_take_r1 and locked_prefix == 0 and len(mass_b) > 0:
                                 eff_p2_masses[0] = max(eff_p2_masses[0], float(mass_b[0]) + 1e-6)
 
@@ -1520,7 +1459,6 @@ def apply_top25_displacement_policy(
                                 )
                                 kept_p2_pjs = sorted(t[2] for t in winners if t[3])
 
-                            # Strict order-preserving two-pointer merge of surviving incumbents and Pass-2!
                             merged_rem: list[tuple[str, str, str, int | float, bool]] = []
                             bi_pos = 0
                             pj_pos = 0
@@ -1555,7 +1493,6 @@ def apply_top25_displacement_policy(
                             if any(it[4] for it in merged_raw):
                                 merged = merged_raw
                 else:
-                    # Legacy interleave mode
                     k_alloc = 0
                     start_rank = k_top + 1
                     two_to_one = False
@@ -1662,11 +1599,8 @@ def apply_top25_displacement_policy(
                     if p2_entered_here:
                         n_p2_q += 1
 
-        # --- Step 3: Materialize exact scores if any displacement occurred on this query ---
         changed = bool(c1_promoted_here or p2_entered_here)
         if changed:
-            # Demote all existing rows of this query safely below 0.0 (preserving relative order),
-            # then assign strictly decreasing finite scores [100.0 - rank] to the canonical winner rows!
             if idxs:
                 seg_sc = out_scores_base[idxs]
                 fin_m = np.isfinite(seg_sc)
@@ -1674,7 +1608,6 @@ def apply_top25_displacement_policy(
                     mx_s = float(np.max(seg_sc[fin_m]))
                     mn_s = float(np.min(seg_sc[fin_m]))
                     span = max(mx_s - mn_s, 1.0)
-                    # Preserve nonfinite values explicitly so upstream NaN/inf bugs are never silently masked!
                     demoted = np.where(fin_m, -10.0 - (mx_s - seg_sc) / span * 50.0, seg_sc)
                 else:
                     demoted = seg_sc.copy()
@@ -1689,7 +1622,6 @@ def apply_top25_displacement_policy(
                     appended_rows.append(cand_obj)
                     appended_scores.append(new_sc)
 
-        # --- Step 4: Auditable per-query displacement telemetry ---
         final_mks = {x[0] for x in final_entries}
         displaced_log = [
             {"displaced_key": mk, "displaced_origin": src, "base_rank": brk}
@@ -1745,7 +1677,6 @@ def apply_top25_displacement_policy(
                 }
             )
 
-    # Append newly entering Pass-2 rows matching slots schema
     if appended_rows:
         n_add = len(appended_rows)
         if slots.is_empty():

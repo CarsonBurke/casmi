@@ -19,10 +19,10 @@ def _input(tokens):
 def test_all_equality_patterns_and_direct_logits(writer, groups, batch):
     a, second, _, _ = _fixture_pair(writer)
     third = a["tokens"].copy()
-    third[0] = a["tokens"][5]  # Three different sequences
-    third[4] = second[4]  # B=C
-    third[7] = a["tokens"][0]  # A=B
-    third[1] = 0  # Unavailable only on C
+    third[0] = a["tokens"][5]
+    third[4] = second[4]
+    third[7] = a["tokens"][0]
+    third[1] = 0
     plan = c._plan(a, _input(second), _input(third), group_batch=groups, batch=batch)
     stats = plan[-1]
     assert (stats["represented"], stats["sequences"], stats["reused"]) == (7, 9, 3)

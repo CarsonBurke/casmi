@@ -29,7 +29,6 @@ CONTROL = "3304ea0ed7d4f1ea548c01080f61c4f5058be4d323fb7786fc870e49176b21d1"
 
 @njit(cache=True, nogil=True)
 def accumulate(raw, first, address, group, counts):
-    # Little-endian words and MSB-first unpack align by toggling the low three bits.
     for i in range(len(address)):
         row = address[i] - first
         g = group[i]
@@ -43,7 +42,6 @@ def accumulate(raw, first, address, group, counts):
 class Inventory:
     def __init__(self, x):
         self.logical = x.logical
-        # Native int32 avoids promoting the multi-million-row index on each lookup.
         edges = np.arange(observed_bank.ROWS // TILE + 2, dtype=x.logical.dtype) * TILE
         self.cuts = np.searchsorted(x.logical, edges)
         self.blocks = np.flatnonzero(np.diff(self.cuts)).astype(x.logical.dtype)
@@ -193,7 +191,6 @@ def run(profile, scope):
         now = perf_counter()
         for inv, _, _ in roles.values():
             if not correct:
-                # Use a nonempty real interval and compare the full 9,216-component sum.
                 a, b = inv.cuts[block : block + 2]
                 if b > a:
                     inv.add(block, raw)

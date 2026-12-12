@@ -11,8 +11,6 @@ def synthetic():
     q = np.arange(30)
     family = q % 15
     active = family != 13
-    # Each family spans two inner folds. In library A, owner 0 has a B
-    # relative (15). Neither is eligible for any A-side calibration fit.
     inner = (q % 5 + q // 15) % 5
     library = np.array(list("ABC" * 10))
     library[15] = "B"
@@ -42,8 +40,6 @@ def synthetic():
 
 
 def independent_direct(menu, truth, train, receive):
-    # Construct each training table from owner slices, never from the nested
-    # split helper or its cache. Include true outside events when y is empty.
     rows = [np.flatnonzero(menu.owner == i) for i in np.flatnonzero(train)]
     offsets = np.cumsum([0] + [len(x) for x in rows[:-1]])
     x = menu.x["direct"]
@@ -103,9 +99,6 @@ def test_held_family_inactive_owner_and_outside_poison_cannot_return_via_inner_f
     before, _ = origin_density.nest(menu, truth, family, inner, axis, active, d)
     held = active & (axis == "A")
     dirty = ~active | (np.arange(len(active)) == 15)
-    # The held features must remain identical to allow comparing outputs.
-    # Poison every receiving answer, the sibling's features and labels,
-    # plus the owner's missing-answer logits outside the permitted training set.
     truth[(held | dirty)[menu.owner]] = False
     truth[menu.start[dirty]] = True
     menu.outside["direct"][dirty | held] += 10

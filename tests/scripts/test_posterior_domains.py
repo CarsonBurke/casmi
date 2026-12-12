@@ -48,7 +48,6 @@ def test_weighted_minimax_selects_a_near_winner_when_pooled_is_lopsided():
 
 @pytest.fixture
 def challenge():
-    # The fourth family's observations cross the domain boundary.
     qid = np.arange(12)
     family = [0, 0, 1, 2, 2, 3, 3, 4, 5, 6, 6, 7]
     labels = ["X"] * 6 + ["Y"] * 6
@@ -111,7 +110,6 @@ def test_refuse_incomplete_and_permuted_score_tables(challenge):
 
 
 def test_pairwise_regret_is_cost_of_selecting_in_the_wrong_direction():
-    # A and B have <.01 source separation. C is preferred over both and then loses to A.
     info = _decisions(np.array([0.5, 0.505, 0.6]), np.array([0.7, 0.1, 0.2]))
     assert info["n_decisions"] == 2 and info["reversed"] == 1
     assert info["mean_regret"] == pytest.approx(0.25)

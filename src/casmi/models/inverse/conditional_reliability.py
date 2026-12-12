@@ -87,7 +87,6 @@ def prepare(groups, native, base, physical, ions, grid):
     sensor = observations(ions)
     if np.any(key >= len(grid.mass)) or np.any(ions[row, 0, 9] <= 0):
         raise ValueError("unknown formula or missing observation")
-    # The signed inventory axis begins C,H,N,O.
     composition = grid.formula[key]
     burden = np.column_stack(
         [

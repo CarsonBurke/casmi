@@ -31,7 +31,6 @@ DRAWINGS = (*KEYS, "smiles")
 EMBARGO = Path("splits/panel_enveda_ext_frozen.parquet")
 EMBARGO_SHA = "36e61d184bb2d7cc8ae1785b61437c55f6b028a1ea03f5647a85c869f854441a"
 DONOR_POOLS = ("np", "pub")
-# Count ring labels outside brackets, including %nn and %(nnn). Each closed cycle needs two labels.
 RING_LABEL = r"%\([0-9]+\)|%[0-9]{2}|[0-9]"
 
 
@@ -130,7 +129,6 @@ class WholeSourceGuard:
             raise ValueError("the whole-source key guard and normalized drawings disagree")
         missing = drawings.filter(pl.col("hill").is_null())["smiles"].unique()
         if len(missing):
-            # Unsupported model elements still have a heavy composition for an exact identity prefilter.
             parsed = []
             for s in missing:
                 mol = Chem.MolFromSmiles(s)

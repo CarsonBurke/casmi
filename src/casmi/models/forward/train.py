@@ -74,8 +74,6 @@ AUTOCULL_EXIT = 3
 
 @dataclass
 class TrainConfig:
-    # "graph": ForwardModel (graph transformer, `model`); "local": LocalForwardModel (`local`); "rag":
-    # RagForwardModel (`model` plus the reference side `rag`, casmi.forward.rag)
     architecture: str = "graph"
     model: ForwardConfig = field(default_factory=ForwardConfig)
     local: LocalConfig = field(default_factory=LocalConfig)
@@ -86,22 +84,14 @@ class TrainConfig:
     epochs: float = 30.0
     lr: float = 4e-4
     weight_decay: float = 0.05
-    # "normuon": Muon with Polar Express, neuron-wise normalisation and cautious weight decay on hidden
-    # weight matrices, AdamW on the rest (casmi.optim); "muon": plain Muon. The inverse model's sweep set
-    # the lr (0.02 was too high).
     optimizer: str = "normuon"
     muon_lr: float = 0.005
-    muon_wd: float = 0.05  # decoupled, lr-scaled (cautious for normuon)
-    # Durations in epochs, so the schedule does not depend on the batch size.
-    # > 0: also evaluate an exponential moving average of the weights over about this many epochs; the
-    # better of the two is kept.
+    muon_wd: float = 0.05
     ema_epochs: float = 0.5
     warmup_epochs: float = 1.0
     min_lr_frac: float = 0.05
     spectra_per_mol: int = 4
-    # Static batch shape (BatchShape.fit): pairs per batch; every other dimension at this quantile of
-    # pair-budgeted batches; token rows and fragment chunks; edge capacity per peak.
-    pair_budget: int = 1_900_000  # ~13.9 GiB peak (6.8 GiB per million pairs): the old step's 11.7 GiB plus ~2 GB
+    pair_budget: int = 1_900_000
     shape_quantile: float = 0.99
     row_len: int = 256
     chunk_len: int = 256
@@ -116,21 +106,17 @@ class TrainConfig:
     workers: int = 14
     seed: int = 0
     compile_mode: str = "default"
-    checkpoint_minutes: float = 5.0  # resumable last.pt at least this often (and at every evaluation)
-    session_minutes: float = 0.0  # graceful resumable session; 0 means unlimited
-    ranking_manifest: str = ""  # frozen development candidate lists; empty selects likelihood
-    retain_eval_snapshots: bool = False  # full half-epoch inference archive, if disk budget permits
+    checkpoint_minutes: float = 5.0
+    session_minutes: float = 0.0
+    ranking_manifest: str = ""
+    retain_eval_snapshots: bool = False
     cull_warmup: int = 6
     cull_patience: int = 8
     cull_min_delta: float = 0.005
     ranking_cull_min_delta: float = 0.003
-    # Start from this checkpoint's weights (`initialise`): a model of this recipe, kept from this run's held-out data.
     init: str = ""
-    # Fit one library's condition embedding row of the `init` model and nothing else (`train_only_lib_row`), with every
-    # training and validation spectrum conditioned as that library: a row for spectra of a library the model never
-    # trained on (the competition test's, `casmi.data.test_set.PROXY_LIB`) from the spectra it did train on.
     fit_lib: str = ""
-    libs: list[str] = field(default_factory=list)  # train and validate on these libraries' spectra only; empty: all
+    libs: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -298,7 +284,6 @@ def make_loader(sampler: MoleculeBatchSampler, store, collator, workers: int) ->
         _SamplerDataset(sampler), batch_size=1, collate_fn=StoreCollator(store, collator),
         num_workers=workers, pin_memory=True, persistent_workers=False,
         prefetch_factor=4 if workers else None,
-        # Iterator creation must not advance dropout RNG, including after a session resume.
         generator=torch.Generator().manual_seed(sampler.seed),
     ), sampler)
 
@@ -523,7 +508,6 @@ def terminal_checkpoint_status(state: dict, total: int) -> str | None:
         return state["status"]
     if state.get("hook", {}).get("culled"):
         return "culled"
-    # Without `batches`, the checkpoint's schedule ended at `total` physical updates.
     if state.get("batches", state["step"]) >= total:
         return "completed"
     return None
@@ -633,18 +617,14 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
         if cfg.acquisition_augmentation and residual_geometry is None:
             def expand_batch(descriptor):
                 fields, status = resident.expand(descriptor)
-                # A changed view sampler can hit wider raw windows than the original
-                # plan. Split the physical batch instead of truncating or aborting it.
                 return fields, torch.stack((status.sum(), torch.zeros_like(status[0])))
 
-        expand = compiled(expand_batch, variants=2, fullgraph=True)  # one fixed-length descriptor
+        expand = compiled(expand_batch, variants=2, fullgraph=True)
         train_loader = ResidentLoader(sampler, store, resident_inputs, resident, expand)
         val_loader = ResidentLoader(val_sampler, store, resident_inputs, resident, expand)
     epoch0 = sampler.batches()
     steps_per_epoch = len(epoch0)
     total = int(cfg.epochs * steps_per_epoch)
-    # Loss = summed spectrum log-likelihood over a fixed per-batch spectrum count, so every spectrum gets
-    # the same gradient weight whatever the size of the batch it lands in.
     spectra_per_batch = sum(len(sp) for b in epoch0 for _, sp in b) / steps_per_epoch
 
     selection_metric = "ranking_macro_mrr25" if cfg.ranking_manifest else "val_ll"
@@ -662,7 +642,6 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
     if cfg.fit_lib:
         train_only_lib_row(model, cfg.fit_lib)
     trained = [p for p in model.parameters() if p.requires_grad]
-    # Additional treatment modules must not change dropout/sampling random streams.
     torch.manual_seed(cfg.seed)
     opts = make_optimizers(model, [p for p in hidden_matrices(model) if p.requires_grad], cfg)
     ema = EMA(trained, ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
@@ -684,17 +663,12 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
         for key in set(previous_config) | set(current_config):
             if key in {"session_minutes", "checkpoint_minutes", "workers", "retain_eval_snapshots"}:
                 continue
-            # Older checkpoints lack newly introduced operational fields.
             previous_value = previous_config.get(key, current_config.get(key))
             if key == "model":
-                # Newly explicit historical defaults must not invalidate an
-                # otherwise identical Progress-era baseline resume. Unknown or
-                # unsupported recipes still fail through the strict constructor.
                 previous_value = asdict(ForwardConfig(**previous_value))
             if previous_value != current_config.get(key):
                 raise ValueError(f"cannot resume with changed training config: {key}")
         evaluations = state.get("evaluations", [])
-        # Recorded shapes predating optional fields (`BatchShape.peak_feats`) lack them; compare as shapes.
         saved_shape = state.get("shape")
         if saved_shape is None or (type(shape)(**saved_shape) if residual_geometry is not None else shape_from(saved_shape)) != shape:
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
@@ -720,7 +694,6 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
         )
 
     if refit is not None and state is None:
-        # Cold CUDA compilation can spend a large part of a lease before the first physical update.
         snapshot = to_cpu(current_record())
         save_atomic(snapshot, ckpt)
         publish_run_state(run, snapshot, total, selection_metric)
@@ -751,7 +724,7 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
     t0, seen, split_batches = time.time(), 0, 0
     for part, position, completes in physical_updates(train_loader, sampler, progress, total):
         step = progress.step
-        split_batches += position != int(position) and completes  # planned batches trained as several updates
+        split_batches += position != int(position) and completes
         scale = lr_at(position, total, warmup, cfg) / cfg.lr
         set_lr_scale(opts, scale)
         train_step(part["buf"])
@@ -823,7 +796,6 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
                        or yield_requested is not None and yield_requested())
         status, save = after_update(status, progress, total, evaluated=evaluating, culled=culled,
                                     session_due=session_due)
-        # The run state is published from the checkpoint writer once last.pt is durable.
         checkpointer.maybe_save(force=save,
                                 then=partial(publish_run_state, run, {
                                     "status": status, **asdict(progress), "epoch": sampler.epoch, "best": best,

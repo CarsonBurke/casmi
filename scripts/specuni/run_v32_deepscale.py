@@ -629,7 +629,6 @@ def run_profile(args: argparse.Namespace, device: torch.device) -> dict:
     mean_w = float(np.mean(watts)) if watts else 0.0
     mean_sm = float(np.mean(sm_utils)) if sm_utils else 0.0
 
-    # FP16 T4 VRAM check on heaviest H1-k128, NP500-k128, and W1 300+ cand slates at chunk_k=args.eval_chunk_k
     del opt, anchors, lo2, lo2_packer, pf, model
     gc.collect()
     eval_model = SpecUni(cfg).to(device)
@@ -682,7 +681,6 @@ def run_profile(args: argparse.Namespace, device: torch.device) -> dict:
             "overflow_stats": ov,
         }
 
-    # Heavy W1 300+ cand slates check
     w1_in = DATA / "tmp/iso_rag_20261125/wide-donors/w1-input"
     w1_pk = DATA / "tmp/iso_unified_20261124/w1-packed"
     w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -776,7 +774,6 @@ def run_gate(
     model.eval()
     dmode = str(getattr(cfg, "denoise_mode", "ABC"))
 
-    # 1a. Registered NP500-k64 table & table_perm (issuer-alignment export only)
     sg_reg = _eval_swapguard(model, out_dir, device, batch_queries=1, chunk_k=chunk_k, use_tta=False, denoise_mode=dmode)
     z_reg = _compute_z_perm_true(sg_reg["perm_df"], "specuni_score", "qid")
     sg_reg_rep = {
@@ -792,14 +789,12 @@ def run_gate(
     sg_reg["right_df"].write_parquet(out_dir / f"{tag}_sg_right.parquet")
     sg_reg["perm_df"].write_parquet(out_dir / f"{tag}_sg_perm.parquet")
 
-    # 1b. Primary Gate: Closed-Kuhn acquisition-matched derangement k64 SwapGuard (>=400/500 comparable floor)
     sg_rep = _eval_k64_closed_kuhn_swapguard(
         model, sg_reg["right_df"], device, dmode=dmode, chunk_k=chunk_k, max_frags_per_unit=max_frags_per_unit
     )
     print(f"[v32 {tag} SG k64 closed-Kuhn] {json.dumps(sg_rep)}", flush=True)
     print(f"[v32 {tag} SG k64 registered (issuer export only)] {json.dumps(sg_reg_rep)}", flush=True)
 
-    # 2. H1-k128 (normal + Zero-CE) & NP500-k128 (normal + Zero-CE) + live T4 FP16 cap120k peak VRAM
     res: dict = {
         "tag": tag,
         "ckpt": str(ckpt_path),
@@ -857,7 +852,6 @@ def run_gate(
         df_n.write_parquet(out_dir / f"{tag}_{pname}.parquet")
         scored[pname] = df_n
 
-        # Zero-CE check
         df_z = _score_panel_cap120k(
             model,
             qdf,
@@ -889,7 +883,6 @@ def run_gate(
         }
         print(f"[v32 {tag} {pname}] {json.dumps(res['panels'][pname])} vram={res['t4_vram_gib'][pname]}", flush=True)
 
-    # 3. k128 SwapGuard (closed-Kuhn acquisition-matched derangement)
     res["swapguard_k128"] = _eval_k128_swapguard(
         model, scored["np500"], device, dmode=dmode, chunk_k=chunk_k, max_frags_per_unit=max_frags_per_unit
     )
@@ -901,7 +894,6 @@ def run_gate(
         print(f"[v32 {tag} MID REPORT]", json.dumps(res, indent=2), flush=True)
         return res
 
-    # 4. W1 Strict (2,736 queries) NoRAG + live T4 FP16 cap120k peak VRAM
     w1_in = DATA / "tmp/iso_rag_20261125/wide-donors/w1-input"
     w1_pk = DATA / "tmp/iso_unified_20261124/w1-packed"
     w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -942,7 +934,6 @@ def run_gate(
     }
     print(f"[v32 {tag} w1] norag={json.dumps(w1_sl)} ll_fwd={json.dumps(w1_fwd_sl)} vram={res['t4_vram_gib']['w1']}", flush=True)
 
-    # 5. Compute honest gates BEFORE exporting issuer parquets
     all_n_nan = sum(int(res["panels"][p]["n_nan"]) for p in ("h1", "np500", "w1"))
     all_ov_rem = sum(_overflow_remaining_total(res["panels"][p].get("overflow_stats")) for p in ("h1", "np500", "w1"))
     max_vram = max(float(res["t4_vram_gib"][p]["peak_alloc_gib"]) for p in ("h1", "np500", "w1"))
@@ -961,7 +952,6 @@ def run_gate(
     res["beats_v30_h1_ceiling"] = bool(res["panels"]["h1"]["norag"] > 0.31110)
     res["overall_gate_pass"] = bool(res["stage1_promotion_pass"] and res["beats_v30_h1_ceiling"])
 
-    # 6. Export pure-physics parquets (gated on stage1_promotion_pass unless allow_diagnostic_export=True)
     if export_issuer_dir is not None and (res["stage1_promotion_pass"] or allow_diagnostic_export):
         export_issuer_dir.mkdir(parents=True, exist_ok=True)
         col_map = {
@@ -996,7 +986,6 @@ def run_gate(
         res["export_mode"] = "blocked_by_gate"
         print(f"[v32 {tag}] Blocked Issuer export because stage1_promotion_pass=False", flush=True)
 
-    # 7. Paired comparison vs v31 Stage 1 if parquets exist
     v31_dir = DATA / "tmp/specuni_v31_fullcorpus_20261205/gate_v31_s1_8000"
     if (v31_dir / "v31_s1_8000_h1.parquet").is_file():
         res["vs_v31_s1"] = {}

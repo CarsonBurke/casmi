@@ -59,9 +59,6 @@ def bounds(start, target, arms, *, full_width, full_present):
         literal_miss_filtered=int((~literal & changed).sum()),
         literal_miss_complete=int((~literal & ~changed).sum()),
     )
-    # A restored truth ranks no worse than the original row count. For
-    # paired readers, absence earns zero in both arms and presence forces
-    # this same floor in both. Even an unknown singleton cannot move a pair.
     floor = (raw <= MAX_RANK) / np.maximum(raw, 1)
     owner = np.repeat(np.arange(n), width)
     truth = start[:-1][present] + y[present]

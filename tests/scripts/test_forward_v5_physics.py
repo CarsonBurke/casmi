@@ -42,8 +42,8 @@ def _synthetic_batch(n_mols: int = 2, n_specs: int = 4, *, include_unmatched_spe
     T = rows * row_len
     chunks, chunk_len = 1, 8
     SL = chunks * chunk_len
-    n_formulas = 4  # 2 formulas per molecule
-    S = n_specs + 1  # +1 dummy spectrum
+    n_formulas = 4
+    S = n_specs + 1
     Q_per = 3
     Q = n_specs * Q_per + 1
 
@@ -74,7 +74,6 @@ def _synthetic_batch(n_mols: int = 2, n_specs: int = 4, *, include_unmatched_spe
     bond_feat = torch.tensor([[1, 0, 0], [1, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=torch.uint8)
 
     fv = torch.zeros((n_formulas, len(ELEMENTS)), dtype=torch.int16)
-    # Mol 0 formulas: C2H4O (m~44), C3H6O (m~58); Mol 1 formulas: C2H6O (m~46), C3H8O (m~60)
     specs_f = [(2, 4, 1), (3, 6, 1), (2, 6, 1), (3, 8, 1)]
     fmass = torch.zeros(n_formulas, dtype=torch.float64)
     for i, (nc, nh, no) in enumerate(specs_f):
@@ -83,7 +82,6 @@ def _synthetic_batch(n_mols: int = 2, n_specs: int = 4, *, include_unmatched_spe
         fv[i, ELEMENT_INDEX["O"]] = no
         fmass[i] = float(fv[i].double().numpy() @ ELEMENT_MASSES)
 
-    # Fragment slots: 2 fragments per molecule (one per formula)
     frag_lo = torch.zeros(SL, dtype=torch.int64)
     frag_hi = torch.zeros(SL, dtype=torch.int64)
     frag_base = torch.zeros(SL, dtype=torch.int32)
@@ -91,7 +89,6 @@ def _synthetic_batch(n_mols: int = 2, n_specs: int = 4, *, include_unmatched_spe
     frag_cuts = torch.zeros(SL, dtype=torch.uint8)
     frag_cut_bonds = torch.full((SL, 3), -1, dtype=torch.int32)
     frag_formula = torch.zeros(SL, dtype=torch.int32)
-    # Mol 0 slots 0, 1; Mol 1 slots 2, 3
     frag_lo[:4] = torch.tensor([0b0011, 0b1111, 0b0011, 0b1111], dtype=torch.int64)
     frag_base[:4] = torch.tensor([1, 1, 7, 7], dtype=torch.int32)
     frag_mol[:4] = torch.tensor([0, 0, 1, 1], dtype=torch.int32)
@@ -107,10 +104,9 @@ def _synthetic_batch(n_mols: int = 2, n_specs: int = 4, *, include_unmatched_spe
     domain_id = torch.tensor([0, 1, 2, 0, 0], dtype=torch.int32)
     mode = torch.tensor([1, 1, 1, 1, 0], dtype=torch.int32)
     ce = torch.full((S, MAX_CE_VALUES), float("nan"), dtype=torch.float32)
-    ce[0, 0] = 30.0  # single CE
-    ce[1, :3] = torch.tensor([20.0, 40.0, 60.0])  # stepped CE
-    ce[2, :2] = torch.tensor([15.0, 45.0])  # 2-step CE
-    # spec 3: missing CE (all NaN)
+    ce[0, 0] = 30.0
+    ce[1, :3] = torch.tensor([20.0, 40.0, 60.0])
+    ce[2, :2] = torch.tensor([15.0, 45.0])
     precursor_mz = torch.tensor([fmass[1] + 1.007276, fmass[1] + 1.007276, fmass[3] + 22.98922, fmass[3] + 1.007276, 100.0], dtype=torch.float32)
     log_range = torch.log(precursor_mz + 2.0)
 
@@ -120,13 +116,11 @@ def _synthetic_batch(n_mols: int = 2, n_specs: int = 4, *, include_unmatched_spe
     row_h = fv[row_f, ELEMENT_INDEX["H"]].long()
     row_o = fv[row_f, ELEMENT_INDEX["O"]].long()
 
-    # Pairs presorted by pair_row
     pair_frag = torch.tensor([0, 1, 0, 1, 2, 3, 2, 3, 0, 0], dtype=torch.int32)
     pair_row = torch.tensor([0, 1, 2, 3, 4, 5, 6, 7, 8, 8], dtype=torch.int32)
 
     peak_spec = torch.tensor([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4], dtype=torch.int32)
     peak_w = torch.tensor([0.5, 0.45, 0.05, 0.5, 0.45, 0.05, 0.5, 0.45, 0.05, 0.5, 0.45, 0.05, 0.0], dtype=torch.float32)
-    # Match exact [M+H]+ / [M+Na]+ masses on specs 0..2, optionally leave spec 3 completely unmatched!
     peak_mz = torch.tensor(
         [
             fmass[0] + 1.007276,
@@ -273,12 +267,10 @@ def test_stepped_ce_mixture_and_permutation_invariance():
     """Stepped-CE mixture is permutation-invariant, matches K=1 on single-CE, handles n_ce>3, and normalizes to 1."""
     torch.manual_seed(2)
     model = ForwardPhysicsV5(_tiny_cfg(censored_floor=False)).eval()
-    # Non-zero energy weights so energy modulation is active!
     with torch.no_grad():
         model.energy_cond.net[-1].weight.normal_(0.0, 0.2)
         model.energy_cond.net[-1].bias.normal_(0.0, 0.1)
     batch_a, matching = _synthetic_batch()
-    # Permute stepped CE [20, 40, 60] -> [60, 20, 40] and [15, 45] -> [45, 15]
     ce_perm = batch_a["ce"].clone()
     ce_perm[1, :3] = torch.tensor([60.0, 20.0, 40.0])
     ce_perm[2, :2] = torch.tensor([45.0, 15.0])
@@ -290,7 +282,6 @@ def test_stepped_ce_mixture_and_permutation_invariance():
     assert torch.allclose(out_a["spec_ll"], out_b["spec_ll"], atol=1e-6)
     assert torch.allclose(out_a["bilateral_ll"], out_b["bilateral_ll"], atol=1e-6)
 
-    # Check exact single-CE equivalence between K=3 and K=1 on single-CE / missing-CE scans
     ce_eff, live, log_pi, has_ce = model.obs.calibrate_ce(batch_a["ce"], batch_a["precursor_mz"], batch_a["domain_id"])
     assert live[0].tolist() == [True, False, False]
     assert live[1].tolist() == [True, True, True]
@@ -307,17 +298,14 @@ def test_stepped_ce_mixture_and_permutation_invariance():
     assert torch.allclose(out_a["spec_ll"][[0, 3]], out_k1["spec_ll"][[0, 3]], atol=1e-5)
     assert torch.allclose(out_a["bilateral_ll"][[0, 3]], out_k1["bilateral_ll"][[0, 3]], atol=1e-5)
 
-    # Verify n_ce > 3 picks [min, mid, max]
     ce5 = torch.full((1, MAX_CE_VALUES), float("nan"))
     ce5[0, :5] = torch.tensor([50.0, 10.0, 40.0, 20.0, 30.0])
     ce_eff5, live5, log_pi5, _ = model.obs.calibrate_ce(ce5, torch.tensor([500.0]), torch.tensor([2]))
     assert live5[0].tolist() == [True, True, True]
     assert torch.allclose(log_pi5[0], torch.full((3,), -math.log(3.0)), atol=1e-6)
-    # Calibrated energies are strictly ascending with exact midpoint spacing
     assert ce_eff5[0, 0] < ce_eff5[0, 1] < ce_eff5[0, 2]
     assert math.isclose((ce_eff5[0, 1] - ce_eff5[0, 0]).item(), (ce_eff5[0, 2] - ce_eff5[0, 1]).item(), rel_tol=1e-4)
 
-    # Verify combine_energies_and_observe probability conservation (sum exp(log_p) == 1) for both raw & censored_floor
     from casmi.e2s.gpumatch import match
     from casmi.forward.model import INDEX_FIELDS
 
@@ -345,7 +333,6 @@ def test_stepped_ce_mixture_and_permutation_invariance():
                 tot = probs[full["row_spec"] == s].sum().item()
                 assert math.isclose(tot, 1.0, abs_tol=1e-5), f"cf={cf} spec {s} prob sum={tot}"
 
-    # Verify transmission anchor T(0.5) == 0 identically for arbitrary trans_w
     with torch.no_grad():
         model.obs.trans_w.normal_(0.0, 1.0)
     t_mid = model.obs.transmission(
@@ -371,7 +358,6 @@ def test_config_validation_rejects_invalid_settings():
 
 def test_grass_safe_weights_suppress_grass_and_preserve_real():
     """<1% relative-intensity grass is heavily suppressed while >=10% peaks keep full shape."""
-    # Spectrum 0: 1 base peak (I=1.0), 1 real peak (I=0.25), 100 grass peaks (I=0.0004)
     intens = torch.tensor([1.0, 0.25] + [0.0004] * 100, dtype=torch.float32)
     pw = intens.sqrt()
     pw = pw / pw.sum()
@@ -398,15 +384,13 @@ def test_bilateral_censored_gradients_and_zero_nans(use_bf16: bool):
         out = model.forward_matched(batch, matching, edges=128, hits=4)
     loss = -out["bilateral_ll"].sum()
     assert torch.isfinite(loss), f"Non-finite loss: {loss}"
-    # Unmatched spec 3 must still have finite smooth_log_m near absence_floor_nats
     assert torch.isfinite(out["smooth_log_m"]).all()
     assert out["smooth_log_m"][3].item() <= -5.5
-    assert out["smooth_log_m"][4].item() == 0.0  # dummy spectrum exact zero
+    assert out["smooth_log_m"][4].item() == 0.0
 
     loss.backward()
     bad = [n for n, p in model.named_parameters() if p.grad is not None and not torch.isfinite(p.grad).all()]
     assert not bad, f"Non-finite gradients in {bad}"
-    # Key observation & chemistry parameters must receive non-zero gradient
     for name in ("obs.trans_w", "obs.floor_shift", "obs.log_detect_slope", "obs.offset_ppm", "obs.log_sigma_ppm", "item_out.weight"):
         p = dict(model.named_parameters())[name]
         assert p.grad is not None and p.grad.abs().sum().item() > 0, f"Zero/missing grad for {name}"
@@ -441,7 +425,6 @@ def test_step2_ce_calibration_and_fp16_inference():
         assert p.grad is not None and torch.isfinite(p.grad).all() and p.grad.abs().sum().item() > 0, (
             f"Expected finite non-zero grad for {name}, got {p.grad}"
         )
-    # FP16 inference check (Kaggle T4 parity)
     model.eval()
     with torch.no_grad(), torch.autocast("cpu", dtype=torch.float16):
         out16 = model.forward_matched(batch, matching, edges=128, hits=4)
@@ -472,7 +455,6 @@ def test_resume_state_roundtrip_matches_uninterrupted(tmp_path, monkeypatch):
     from casmi.training import EMA, set_lr_scale
     from scripts.forward_v5.train import load_resume_state, save_resume_state
 
-    # Skip Dynamo CPU compile overhead (~40s) inside this unit test; math is identical.
     monkeypatch.setattr("casmi.optim._compiled", lambda fn, tuned=False: fn)
 
     cfg = _tiny_cfg(checkpoint_energies=False)
@@ -497,12 +479,10 @@ def test_resume_state_roundtrip_matches_uninterrupted(tmp_path, monkeypatch):
             o.step()
         ema.update()
 
-    # Reference: 2 uninterrupted steps
     m_ref, opts_ref, ema_ref = _build()
     _step(m_ref, opts_ref, ema_ref, 0.5)
     _step(m_ref, opts_ref, ema_ref, 0.25)
 
-    # Split: 1 step -> save -> reload -> 1 step
     m_split, opts_split, ema_split = _build()
     _step(m_split, opts_split, ema_split, 0.5)
     resume_pt = tmp_path / "resume_ep1.pt"
@@ -557,7 +537,6 @@ def test_physics_v2_config_domain_invariance_and_verify_optimizers(monkeypatch):
     ema = EMA(params, decay=0.9, fused=False)
     batch, matching = _synthetic_batch(include_unmatched_spec=True)
 
-    # 2 training steps verify every trained AdamW & NorMuon param receives finite grads and steps cleanly.
     for step in (1, 2):
         for o in opts:
             o.zero_grad(set_to_none=True)
@@ -569,7 +548,6 @@ def test_physics_v2_config_domain_invariance_and_verify_optimizers(monkeypatch):
         res = verify_optimizers(opts, ema, step)
         assert res["adamw_step"] == step and res["ema"] == step
 
-    # Domain invariance check when observation head is unified across domains
     model.eval()
     with torch.no_grad():
         for p in model.obs.parameters():
@@ -601,7 +579,6 @@ def test_physics_v3_quadrature_and_stepped_weights(monkeypatch):
         checkpoint_energies=True,
     )
     model = ForwardPhysicsV5(cfg).train()
-    # Non-zero energy weights + stepped weights so all energy paths are active from step 1
     with torch.no_grad():
         model.energy_cond.net[-1].weight.normal_(0.0, 0.15)
         model.obs.step_pi_w.normal_(0.0, 0.4)
@@ -609,22 +586,17 @@ def test_physics_v3_quadrature_and_stepped_weights(monkeypatch):
 
     batch, matching = _synthetic_batch(include_unmatched_spec=False)
     ce_eff, live, log_pi, has_ce = model.obs.calibrate_ce(batch["ce"], batch["precursor_mz"], batch["domain_id"])
-    # Spec 0: single CE -> live [T, F, F], log_pi[0, 0] == 0.0 identically
     assert live[0].tolist() == [True, False, False]
     assert math.isclose(log_pi[0, 0].item(), 0.0, abs_tol=1e-6)
-    # Spec 1: 3 stepped CEs -> live [T, T, T], normalized weights sum to 1
     assert live[1].tolist() == [True, True, True]
     assert math.isclose(torch.exp(log_pi[1]).sum().item(), 1.0, abs_tol=1e-5)
-    # Spec 2: 2 stepped CEs -> live [T, T, F], normalized weights sum to 1
     assert live[2].tolist() == [True, True, False]
     assert math.isclose(torch.exp(log_pi[2, :2]).sum().item(), 1.0, abs_tol=1e-5)
-    # Spec 3: missing CE -> ALL 3 quadrature nodes live, strictly ascending >= 5 eV, normalized
     assert live[3].tolist() == [True, True, True]
     assert ce_eff[3, 1] - ce_eff[3, 0] >= 5.0 - 1e-4
     assert ce_eff[3, 2] - ce_eff[3, 1] >= 5.0 - 1e-4
     assert math.isclose(torch.exp(log_pi[3]).sum().item(), 1.0, abs_tol=1e-5)
 
-    # Permutation invariance on stepped-CE scans with non-zero step_pi_w
     model.eval()
     ce_perm = batch["ce"].clone()
     ce_perm[1, :3] = torch.tensor([60.0, 20.0, 40.0])
@@ -635,7 +607,6 @@ def test_physics_v3_quadrature_and_stepped_weights(monkeypatch):
     assert torch.allclose(out_a["spec_ll"], out_p["spec_ll"], atol=1e-6)
     assert torch.allclose(out_a["bilateral_ll"], out_p["bilateral_ll"], atol=1e-6)
 
-    # Verify non-zero gradients into ce_quad_raw, quad_pi_logits, step_pi_w and full verify_optimizers pass
     model.train()
     params = [p for p in model.parameters() if p.requires_grad]
     hidden = [p for p in hidden_matrices(model) if p.requires_grad]
@@ -658,7 +629,6 @@ def test_physics_v3_quadrature_and_stepped_weights(monkeypatch):
         res = verify_optimizers(opts, ema, step)
         assert res["adamw_step"] == step and res["ema"] == step
 
-    # Domain invariance when obs parameters are tied
     model.eval()
     with torch.no_grad():
         for p in model.obs.parameters():

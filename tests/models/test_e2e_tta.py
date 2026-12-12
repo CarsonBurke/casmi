@@ -74,7 +74,6 @@ def _make_tiny_e2e_fixture(seed: int = 0):
         readout_heads=4,
     )
     net = OmniModel(ocfg).eval()
-    # Give non-trivial measurement offsets so delta_ppm/sigma_scale visibly act
     with torch.no_grad():
         net.emission.offset_ppm[DOMAIN_INDEX["unknown"], 1] = 2.18
         net.emission.log_sigma_ppm[DOMAIN_INDEX["unknown"]] = math.log(3.0)
@@ -111,7 +110,6 @@ def _make_tiny_e2e_fixture(seed: int = 0):
     )
     model = IsoFormer(icfg).eval()
 
-    # Build a valid canonical OmniShape with 1 unit, 4 candidates, 3 spectra (NaN-CE, stepped-CE, single-CE)
     caps = {
         "mols": 4,
         "tokens": 32,
@@ -145,14 +143,13 @@ def _make_tiny_e2e_fixture(seed: int = 0):
     buf = torch.zeros(total_bytes, dtype=torch.uint8)
     v = views(buf, layout)
 
-    # Populate 4 tiny molecules (4..6 atoms each, 2 formulas & 2 frags each)
     n_mols = 4
     n_scans = 3
     n_inst = n_mols * n_scans
     v["n"][0] = n_mols
     v["n"][1] = n_inst
-    v["n_omni"][0] = 1  # units
-    v["n_omni"][1] = 1  # queries
+    v["n_omni"][0] = 1
+    v["n_omni"][1] = 1
 
     tok_off = 0
     f_off = 0
@@ -169,7 +166,6 @@ def _make_tiny_e2e_fixture(seed: int = 0):
             v["atom_feat"][tok_off + a, 0] = 6 if a < nat - 1 else 8
         tok_off += nat
 
-        # 2 formulas per molecule (1 fragment + precursor)
         v["formulas"][f_off, 0] = 6 + m
         v["formulas"][f_off, 1] = 10 + 2 * m
         v["formulas"][f_off, 2] = 2
@@ -188,10 +184,6 @@ def _make_tiny_e2e_fixture(seed: int = 0):
         f_off += 2
         s_off += 2
 
-    # Populate 3 distinct spectra for query 0:
-    # Scan 0: CE=NaN, 10 peaks including grass
-    # Scan 1: stepped CE=[20, 40, 60], 10 peaks including grass
-    # Scan 2: single CE=[30], 4 peaks (sparse!)
     scan_npks = [10, 10, 4]
     p_cur = 0
     for s_i, npk in enumerate(scan_npks):
@@ -225,14 +217,12 @@ def _make_tiny_e2e_fixture(seed: int = 0):
         v["p_w"][p_cur : p_cur + npk] = torch.from_numpy(w)
         p_cur += npk
 
-    # Unit 0 has 1 member (query 0) and 4 live candidates (mols 0..3)
     v["q_n"][0] = n_mols
     v["q_truth"][0] = 0
     v["q_query"][0] = 0
     for c in range(n_mols):
         v["q_mol"][c] = c
 
-    # Instances: Cartesian product of (c in 0..3, s in 0..2)
     idx = 0
     for c in range(n_mols):
         for s_i in range(n_scans):
@@ -253,18 +243,15 @@ def test_stock_parity_and_single_structure_reuse():
     net, model, _buf, v, sh, pre = _make_tiny_e2e_fixture(seed=7)
     hits = 16
 
-    # Reference stock pass
     bb_ref = extract_backbone(net, v, sh, hits, read=True, intensity_physics=True, omni_readout=True)
     bag_ref, _ = build_peak_bag(v, bb_ref, sh, p_max=model.cfg.p_max, s_max=model.cfg.s_max, ctx_k=model.cfg.ctx_k, pre=pre)
     out_ref = model(bb_ref, bag_ref)
 
-    # Snapshot weights & inputs to verify zero mutation
     off_before = net.emission.offset_ppm.detach().clone()
     sig_before = net.emission.log_sigma_ppm.detach().clone()
     pw_before = v["p_w"].clone()
     ce_before = v["s_ce"].clone()
 
-    # Count calls to net.structure
     struct_calls = [0]
     handle = net.structure.register_forward_hook(lambda *_a: struct_calls.__setitem__(0, struct_calls[0] + 1))
     try:
@@ -275,7 +262,6 @@ def test_stock_parity_and_single_structure_reuse():
         assert torch.allclose(out_stock.r_iso, out_ref.r_iso, atol=1e-5, rtol=1e-5)
         assert torch.allclose(out_stock.z_absent, out_ref.z_absent, atol=1e-5, rtol=1e-5)
 
-        # Evaluate 6 diverse views reusing the same structure cache
         for spec in (
             E2EViewSpec(name="ppm_m2", delta_ppm=-2.0),
             E2EViewSpec(name="sig_2p0", sigma_scale=2.0),
@@ -305,7 +291,6 @@ def test_candidate_permutation_invariance_end_to_end():
     hits = 16
     perm = [2, 0, 3, 1]
 
-    # Build a permuted copy of the batch buffer (permuting candidate columns 0..3 -> perm)
     from casmi.batchbuf import views
     from casmi.isoformer.data import precompute_peak_bag_cpu
 
@@ -313,7 +298,6 @@ def test_candidate_permutation_invariance_end_to_end():
     layout = sh.layout()[0]
     vp = views(buf_p, layout)
     vp["q_mol"][:4] = v["q_mol"][perm]
-    # Re-index instances so cell c_new corresponds to old candidate perm[c_new]
     idx = 0
     for c_new, c_old in enumerate(perm):
         for s_i in range(3):
@@ -326,14 +310,11 @@ def test_candidate_permutation_invariance_end_to_end():
     sc1 = encode_e2e_structure(net, model, v, sh, pre=pre)
     sc2 = encode_e2e_structure(net, model, vp, sh, pre=pre_p)
 
-    # 1. Per-scan CE EM must infer identical CE_eff*(s) regardless of candidate order!
     ce1, _ = infer_per_scan_ce_em_e2e(net, sc1, sh, hits, pre, ce_grid=(15.0, 30.0, 50.0), beta=6.0)
     ce2, _ = infer_per_scan_ce_em_e2e(net, sc2, sh, hits, pre_p, ce_grid=(15.0, 30.0, 50.0), beta=6.0)
     assert torch.allclose(ce1.nan_to_num(-1.0), ce2.nan_to_num(-1.0), atol=1e-6)
-    # Scan 0 was CE=NaN and must now be filled with a finite energy in [15, 50]
     assert 15.0 <= float(ce1[0, 0].item()) <= 50.0
 
-    # 2. Views (including inferred_ce, grass_clip, ppm shift, sigma scale) must be permutation-equivariant
     scores_1, scores_2 = [], []
     for spec, ice1, ice2 in (
         (E2EViewSpec(name="stock"), None, None),
@@ -347,7 +328,6 @@ def test_candidate_permutation_invariance_end_to_end():
         scores_1.append(o1.score[0].numpy())
         scores_2.append(o2.score[0].numpy())
 
-    # 3. View pooling (EM, weighted, z_norm) must be exact to 1e-12!
     M1 = np.stack(scores_1, axis=1)
     M2 = np.stack(scores_2, axis=1)
     p1, w1 = pool_views_em(M1, beta=0.5)
@@ -361,13 +341,12 @@ def test_candidate_permutation_invariance_end_to_end():
 
 def test_dead_scan_veto_permutation_invariance_and_safety():
     """Dead-scan veto must drop unexplained scans in multi-scan bags, stay perm-invariant, and never empty a bag."""
-    # Construct synthetic PeakBag with 1 bag, 3 candidates, 2 scans (scan 0 clean=80% matched, scan 1 dead=0% matched)
     B_q, K, P, S = 1, 3, 6, 2
     ann_tbl = torch.zeros((3, N_ANN + 2), dtype=torch.int16)
-    ann_tbl[1, A_MATCHED] = 1  # matched row
-    ann_tbl[2, A_MATCHED] = 0  # unmatched row
+    ann_tbl[1, A_MATCHED] = 1
+    ann_tbl[2, A_MATCHED] = 0
     cand_ann = torch.full((B_q, K, P), 2, dtype=torch.long)
-    cand_ann[0, 1, :3] = 1  # only candidate 1 matches scan 0's 3 peaks (100% matched for cand 1)
+    cand_ann[0, 1, :3] = 1
     bag_dummy = type(
         "FakeBag",
         (),
@@ -387,13 +366,11 @@ def test_dead_scan_veto_permutation_invariance_and_safety():
     keep = compute_dead_scan_mask(bag_dummy, min_expl=0.10, good_thresh=0.25)
     assert keep.tolist() == [[True, False]]
 
-    # Permute candidates and verify identical scan mask
     perm = [2, 0, 1]
     bag_dummy.cand_ann_idx = cand_ann[:, perm, :]
     keep_p = compute_dead_scan_mask(bag_dummy, min_expl=0.10, good_thresh=0.25)
     assert torch.equal(keep, keep_p)
 
-    # If ALL scans are dead, neither should be dropped (safety guard)
     bag_dummy.cand_ann_idx = torch.full((B_q, K, P), 2, dtype=torch.long)
     keep_all_dead = compute_dead_scan_mask(bag_dummy, min_expl=0.10, good_thresh=0.25)
     assert keep_all_dead.tolist() == [[True, True]]
@@ -401,18 +378,16 @@ def test_dead_scan_veto_permutation_invariance_and_safety():
 
 def test_grass_and_ce_transforms_edge_cases():
     """Verify grass transforms preserve normalization & min_peaks, and CE transforms handle NaN/single/stepped."""
-    # 2 scans: scan 0 has 10 peaks (8 grass <1%), scan 1 has 3 peaks (sparse)
     p_w = torch.tensor([0.5, 0.4, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.6, 0.3, 0.1, 0.0])
     up_spec = torch.tensor([0] * 10 + [1] * 3 + [2])
     up_valid = torch.tensor([True] * 13 + [False])
     w_clip, keep = transform_grass_peaks(p_w, up_spec, up_valid, 2, grass_mode="clip", grass_param=0.01, grass_min_peaks=4)
-    assert int(keep[:10].sum().item()) == 4  # min_peaks=4 retained
-    assert int(keep[10:13].sum().item()) == 3  # sparse scan fully retained
+    assert int(keep[:10].sum().item()) == 4
+    assert int(keep[10:13].sum().item()) == 3
     assert not bool(keep[13].item())
     assert abs(float(w_clip[:10].sum().item()) - 1.0) < 1e-5
     assert abs(float(w_clip[10:13].sum().item()) - 1.0) < 1e-5
 
-    # CE transforms
     s_ce = torch.full((3, MAX_CE_VALUES), math.nan)
     s_ce[1, :3] = torch.tensor([20.0, 40.0, 60.0])
     s_ce[2, 0] = 35.0
@@ -458,7 +433,6 @@ def test_ll_only_view_parity_and_invariance():
     assert torch.allclose(ll_ll0, out_stock.ll_weighted, atol=1e-5, rtol=1e-5)
     assert torch.allclose(s_ll0, out_stock.score, atol=1e-5, rtol=1e-5)
 
-    # Candidate permutation invariance on non-trivial decoupled-LL views
     perm = [3, 1, 0, 2]
     from casmi.batchbuf import views as bviews
     from casmi.isoformer.data import precompute_peak_bag_cpu
@@ -502,7 +476,6 @@ def test_score_e2e_tta_prod_v1_parity_and_invariance():
     out_off = score_e2e_tta_prod_v1(net, model, v, sh, hits, pre, enabled=False)
     assert torch.allclose(out_off.score, out_ref.score, atol=1e-5, rtol=1e-5)
 
-    # Permuted batch
     perm = [1, 3, 0, 2]
     from casmi.batchbuf import views as bviews
     from casmi.isoformer.data import precompute_peak_bag_cpu
@@ -541,7 +514,6 @@ def test_e2e_tta_zero_recompute_and_need_table_false_exact_parity(monkeypatch):
     net, model, _buf, v, sh, pre = _make_tiny_e2e_fixture(seed=41)
     hits = 16
 
-    # 1. Run fast path (default): verify capture_stock_anchor is NOT called separately and need_table=False is used on LL-only views
     anchor_calls = [0]
     ll_table_flags: list[bool] = []
     orig_anc = iso_tta.capture_stock_anchor
@@ -561,7 +533,6 @@ def test_e2e_tta_zero_recompute_and_need_table_false_exact_parity(monkeypatch):
     assert anchor_calls[0] == 0, f"expected inline stock anchor capture, got {anchor_calls[0]} calls"
     assert False in ll_table_flags, "expected need_table=False on decoupled LL-only views"
 
-    # 2. Run reference path with need_table=True and q_precomputed=None -> 0.0 ULP exact match
     orig_ll = iso_tta.evaluate_e2e_ll_only_view
     monkeypatch.setattr(iso_tta, "_run_emission_view", lambda *a, **kw: orig_em(*a, **(kw | {"need_table": True})))
     monkeypatch.setattr(iso_tta, "evaluate_e2e_ll_only_view", lambda *a, **kw: orig_ll(*a, **(kw | {"q_precomputed": None})))
@@ -570,6 +541,5 @@ def test_e2e_tta_zero_recompute_and_need_table_false_exact_parity(monkeypatch):
     assert torch.equal(got.score, ref.score), f"score diff={(got.score - ref.score).abs().max().item()}"
     assert torch.equal(got.ll_weighted, ref.ll_weighted)
     assert torch.equal(got.z_absent, ref.z_absent)
-
 
 

@@ -46,7 +46,7 @@ CORPUS_STRUCTURES = ROOT / "data/corpus/structures.parquet"
 
 ROLES = ("acid", "amine", "alcohol", "glycosyl")
 ROLE = {r: i for i, r in enumerate(ROLES)}
-ORIGINS = ("e180", "np")  # enveda-180 training structures; COCONUT/LOTUS database structures
+ORIGINS = ("e180", "np")
 ORIGIN = {o: i for i, o in enumerate(ORIGINS)}
 M_H2O = 2 * MONOISOTOPIC["H"] + MONOISOTOPIC["O"]
 PROTON = 1.007276467
@@ -73,14 +73,10 @@ class Disconnection:
 DISCONNECTIONS = (
     Disconnection("amide", "[CX3](=[OX1])-[#7X3]", 0, 2, "acid", "amine"),
     Disconnection("ester", "[CX3](=[OX1])-[OX2]-[#6]", 0, 2, "acid", "alcohol"),
-    # A glycoside or other acetal: the anomeric carbon keeps its other oxygen; the leaving oxygen's carbon is no
-    # carbonyl (an acyl glycoside is the ester's cut).
     Disconnection("acetal", "[CX4](-[OX2])-[OX2]-[#6;!$([#6]=[O,S,N])]", 0, 2, "glycosyl", "alcohol"),
 )
 KINDS = tuple(d.name for d in DISCONNECTIONS)
-# (electrophile role, nucleophile role) -> the bond the coupling makes
 COUPLINGS = {("acid", "amine"): "amide", ("acid", "alcohol"): "ester", ("glycosyl", "alcohol"): "acetal"}
-# Every atom of a part that can take its role (first SMARTS atom): the sites a coupling may use.
 ROLE_SITES = {
     "acid": "[CX3;+0](=[OX1])-[OX2H1]",
     "amine": "[#7;+0;!H0;!$([#7]~[#6,#16,#15]=[#8,#16,#7]);!$([#7]=*);!$([#7]#*);!$([#7]-[#7,#8])]",
@@ -98,7 +94,6 @@ def _pattern(smarts: str) -> Chem.Mol:
     return _PATTERNS[smarts]
 
 
-# ------------------------------------------------------------------------------------------------ chemistry
 def _canonical(frag: Chem.Mol, site: int) -> tuple[str, int]:
     """Canonical SMILES of `frag` and its atom `site`'s symmetry class there (`CanonicalRankAtoms` without tie
     breaking, on the molecule parsed back from that SMILES, so the class is a property of the SMILES alone)."""
@@ -135,7 +130,7 @@ def hydrolyse(smiles: str) -> list[tuple[str, str, int, str, int]]:
                 continue
             seen.add((c, x))
             bond = mol.GetBondBetweenAtoms(c, x)
-            if bond is None or bond.IsInRing():  # a ring-opening hydrolysis gives one product, not two parts
+            if bond is None or bond.IsInRing():
                 continue
             if mol.GetAtomWithIdx(c).GetFormalCharge() or mol.GetAtomWithIdx(x).GetFormalCharge():
                 continue
@@ -144,7 +139,7 @@ def hydrolyse(smiles: str) -> list[tuple[str, str, int, str, int]]:
             o = rw.AddAtom(Chem.Atom(8))
             rw.AddBond(c, o, Chem.BondType.SINGLE)
             xa = rw.GetAtomWithIdx(x)
-            if xa.GetIsAromatic() or xa.GetNoImplicit():  # an aromatic [n] or bracket atom takes the H explicitly
+            if xa.GetIsAromatic() or xa.GetNoImplicit():
                 xa.SetNumExplicitHs(xa.GetNumExplicitHs() + 1)
             try:
                 Chem.SanitizeMol(rw)
@@ -203,8 +198,6 @@ def couple(e_smiles: str, e_site: int, n_smiles: str, n_site: int) -> str | None
     return Chem.MolToSmiles(rw)
 
 
-# ------------------------------------------------------------------------------------------------ caches
-# Values depend on this module's chemistry and the helpers it uses: any change to either starts new caches.
 _CODE = hashlib.sha1(b"".join(Path(m.__file__).read_bytes() for m in (chem,))
                      + Path(__file__).read_bytes()).hexdigest()[:12]
 HYDROLYSIS_CACHE = CACHE / f"hydrolysis_{_CODE}"
@@ -263,7 +256,6 @@ def coupled_smiles(tasks: pl.DataFrame, workers: int) -> pl.DataFrame:
     return t.join(done, on="task", how="left").drop("task")
 
 
-# ------------------------------------------------------------------------------------------------ formulas
 def formula_vectors(formulas: list[str]) -> np.ndarray:
     """(n, len(ELEMENTS)) int16 element counts; a row of -1 where a formula has a charge or an unknown element."""
     out = np.full((len(formulas), len(ELEMENTS)), -1, np.int16)
@@ -296,7 +288,6 @@ class Packing:
         return np.where(ok, (vecs.astype(np.int64) * mult).sum(1), -1)
 
 
-# ------------------------------------------------------------------------------------------------ the index
 def _csr(owner: np.ndarray, value: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
     """CSR (offsets, values) of `value` grouped by `owner` in [0, n)."""
     order = np.argsort(owner, kind="stable")
@@ -358,12 +349,11 @@ class PartsIndex:
                               {"formula": pl.String, "mono": pl.Float64}, workers, chunk=1024)
         parts = ident.drop_nulls("formula").sort("smiles")
         vec = formula_vectors(parts["formula"].to_list())
-        keep = (vec >= 0).all(1)  # charged parts and unknown elements are left out
+        keep = (vec >= 0).all(1)
         parts, vec = parts.filter(pl.Series(keep)), vec[keep]
         parts = parts.with_row_index("part").select(pl.col("part").cast(pl.Int64), "smiles", "formula", "mono")
         contrib = contrib.join(parts.select("smiles", "part"), on="smiles").with_columns(
             pl.col("role").replace_strict(ROLE, return_dtype=pl.Int8))
-        # Part-roles and their contributors.
         rp_contrib = contrib.select("part", "role", "src").unique()
         rps = (rp_contrib.join(sources.select("src", "origin"), on="src").group_by("part", "role").agg(
             pl.len().alias("n_src"), (pl.col("origin") == "e180").sum().alias("n_e180"),
@@ -371,7 +361,6 @@ class PartsIndex:
             .with_row_index("rp").with_columns(pl.col("rp").cast(pl.Int64)))
         rp_contrib = rp_contrib.join(rps.select("part", "role", "rp"), on=["part", "role"])
         rp_off, rp_src = _csr(rp_contrib["rp"].to_numpy(), rp_contrib["src"].to_numpy(), rps.height)
-        # Sites: attested ones (with contributors) and every other site of the part's role (none).
         tasks = rps.join(parts.select("part", "smiles"), on="part").with_columns(
             task=pl.concat_str(pl.col("role").replace_strict(dict(enumerate(ROLES)), return_dtype=pl.String),
                                "smiles", separator="\t"))
@@ -393,7 +382,6 @@ class PartsIndex:
         packing = Packing.fit(vec)
         arrays = {"part_vec": vec, "part_key": packing.pack(vec), "radix": packing.radix,
                   "rp_off": rp_off, "rp_src": rp_src, "unit_off": unit_off, "unit_src": unit_src,
-                  # source formulas and origins, for withholding (`withheld_sources`)
                   "src_vec": formula_vectors(sources["formula"].to_list()),
                   "src_origin": sources["origin"].replace_strict(ORIGIN, return_dtype=pl.Int8).to_numpy()}
         print(f"index: {parts.height} parts, {rps.height} part-roles, {units.height} sites "
@@ -416,7 +404,6 @@ def index_sources(e180_exclude: np.ndarray | None = None) -> pl.DataFrame:
                       np_db.with_columns(origin=pl.lit("np"))])
 
 
-# ------------------------------------------------------------------------------------------------ withholding
 @dataclass(frozen=True)
 class Withheld:
     """What one eval query's simulation removes from the index: the sources that are records of its truth (by
@@ -466,7 +453,6 @@ def withheld_sources(index: PartsIndex, w: Withheld, keys: dict[str, str | None]
     return np.unique(np.concatenate(out))
 
 
-# ------------------------------------------------------------------------------------------------ peaks
 @dataclass(frozen=True)
 class QuerySpectra:
     """A query's spectra: per spectrum sorted peak m/z, relative intensities, precursor m/z, charge sign and
@@ -505,7 +491,6 @@ def peak_evidence(masses: np.ndarray, spectra: QuerySpectra) -> tuple[np.ndarray
     return n, best
 
 
-# ------------------------------------------------------------------------------------------------ the join
 PAIR_SCHEMA = {"target": pl.Int8, "e_unit": pl.Int64, "n_unit": pl.Int64, "e_peaks": pl.Int8, "n_peaks": pl.Int8,
                "peak_rel": pl.Float32, "e_support": pl.Int32, "n_support": pl.Int32, "e_attested": pl.Boolean,
                "n_attested": pl.Boolean}
@@ -540,13 +525,11 @@ class Joiner:
         self.rp_off, self.rp_src = a["rp_off"], a["rp_src"]
         self.unit_off, self.unit_src = a["unit_off"], a["unit_src"]
         n_src = self.index.sources.height
-        # Inverse maps (source -> its part-roles and attested sites), for withholding.
         rp_owner = np.repeat(np.arange(len(self.rp_n)), np.diff(self.rp_off))
         self.src_rp_off, self.src_rp = _csr(self.rp_src, rp_owner, n_src)
         unit_owner = np.repeat(np.arange(len(self.unit_n)), np.diff(self.unit_off))
         self.src_unit_off, self.src_unit = _csr(self.unit_src, unit_owner, n_src)
         self.by_role = {ROLE[r]: np.flatnonzero(self.unit_role == ROLE[r]) for r in ROLES}
-        # Per role, its sites ordered by their part's formula key: the join's lookup table, built once.
         self.keyed = {}
         for role, units in self.by_role.items():
             key = self.part_key[self.unit_part[units]]
@@ -601,7 +584,6 @@ class Joiner:
                 e = e[fits[self.unit_part[e]] & available[e]]
                 if not len(e):
                     continue
-                # The partner's formula is the remainder exactly, so it fits; only its availability is checked.
                 want = self.packing.pack(total[None, :] - self.part_vec[self.unit_part[e]])
                 n_units, n_keys = self.keyed[ROLE[nr]]
                 lo, hi = np.searchsorted(n_keys, want, "left"), np.searchsorted(n_keys, want, "right")
@@ -656,7 +638,6 @@ def per_structure(rows: pl.DataFrame) -> pl.DataFrame:
             pl.len().cast(pl.UInt32).alias("routes")))
 
 
-# ------------------------------------------------------------------------------------------------ CLI
 def main() -> None:
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)

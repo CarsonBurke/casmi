@@ -56,7 +56,6 @@ def test_skewed_shapes_cover_every_global_position_once():
 
 
 def test_choose_sparse_peak_group_over_wasteful_partial_batch():
-    # Width-first descending would charge four scans for the only long peak list.
     axes = offsets([2] * 5, [48, 2, 2, 2, 2])
     batches = plan(*axes, budget=8)
     assert [b.tolist() for b in batches] == [[1, 2, 3, 4], [0]]
@@ -68,7 +67,6 @@ def test_exact_k_budget_and_stable_identical_shapes():
     batches = plan(*axes)
     assert [len(b) for b in batches] == [62, 62]
     np.testing.assert_array_equal(np.concatenate(batches), np.arange(124))
-    # Three narrower rows in the same bucket fit whole once the wider pair is removed.
     mixed = offsets([4, 3, 3, 3, 4], [1, 48, 2, 2, 1])
     assert [len(b) for b in plan(*mixed, budget=9)] == [2, 3]
 

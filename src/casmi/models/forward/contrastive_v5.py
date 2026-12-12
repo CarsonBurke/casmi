@@ -114,21 +114,21 @@ class ForwardContrastiveConfig:
 
 
 class ForwardContrastiveOut(NamedTuple):
-    ll_fwd: torch.Tensor  # (B_r, C) float32 right-bag bilateral LL
-    ll_fwd_perm: torch.Tensor | None  # (B_p, C) float32 wrong-spectrum bilateral LL
-    bilateral_ll_inst: torch.Tensor  # (S,) float32 per-instance bilateral LL
-    spec_ll_inst: torch.Tensor  # (S,) float32 per-instance spec LL
-    peak_signal: torch.Tensor  # (Q,) float32 differentiable gate-free per-peak log density
-    noise: torch.Tensor  # (Q,) float32 candidate-blind per-peak noise gate logit
-    log_range: torch.Tensor  # (S,) float32 per-instance log m/z range
-    peak_spec: torch.Tensor  # (Q,) int64 peak -> instance index
-    w_safe: torch.Tensor  # (Q,) float32 grass-safe peak weights
-    group_bag: torch.Tensor  # (G,) int64
-    group_real: torch.Tensor  # (G,) bool
-    gpeak_group: torch.Tensor  # (G_peaks,) int64
-    gpeak_valid: torch.Tensor  # (G_peaks,) bool
-    gp_idx: torch.Tensor  # (G_peaks, C) int64
-    rep_gp: torch.Tensor  # (G_peaks,) int64
+    ll_fwd: torch.Tensor
+    ll_fwd_perm: torch.Tensor | None
+    bilateral_ll_inst: torch.Tensor
+    spec_ll_inst: torch.Tensor
+    peak_signal: torch.Tensor
+    noise: torch.Tensor
+    log_range: torch.Tensor
+    peak_spec: torch.Tensor
+    w_safe: torch.Tensor
+    group_bag: torch.Tensor
+    group_real: torch.Tensor
+    gpeak_group: torch.Tensor
+    gpeak_valid: torch.Tensor
+    gp_idx: torch.Tensor
+    rep_gp: torch.Tensor
     ce_hat: torch.Tensor | None = None
     ce_true_eff: torch.Tensor | None = None
     ce_has_true: torch.Tensor | None = None
@@ -198,7 +198,6 @@ class ForwardContrastiveV5(nn.Module):
             up_feat = torch.where(up_valid[:, None], up_feat, torch.zeros_like(up_feat))
             batch["peak_feat"] = up_feat[physical["peak_u"].long()]
 
-        # Training-only consistent per-unique-scan CE=NaN dropout
         ce_orig: torch.Tensor | None = None
         ce_drop_p = float(self.cfg.ce_drop_prob)
         if self.training and ce_drop_p > 0.0 and self.latent_ce_est is not None:
@@ -271,7 +270,6 @@ class ForwardContrastiveV5(nn.Module):
             gamma_base, beta_base = fwd.film(cond_base).chunk(2, dim=-1)
             gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)
 
-        # Shared pure-graph MoleculeEncoder + FragmentEncoding + 2L FragmentCascadeBlock (O(N_mol))
         frag, glob = fwd.fragment_states(indexed)
         projected = fwd.frag_proj(frag)
         if fwd.cfg.frag_layers:
@@ -432,7 +430,6 @@ class ForwardContrastiveV5(nn.Module):
             )
             bilateral_ll = spec_ll + fwd.cfg.absence_weight * smooth_log_m
 
-            # Aggregate bilateral_ll across scans per (bag, cand)
             cand_valid = meta["cand_valid"]
             B_tot, C = cand_valid.shape
             B_r = int(meta.get("b_right", B_tot))
@@ -451,7 +448,6 @@ class ForwardContrastiveV5(nn.Module):
             ll_right = ll_all[:B_r]
             ll_perm = ll_all[B_r : B_r + B_p] if B_p > 0 else None
 
-            # Cross-candidate observed-peak alignment for L_peak_contrast (zero sync!)
             G = int(meta["group_bag"].shape[0])
             inst_group = meta["inst_group"]
             gi_flat = torch.full(((G + 1) * C,), S - 1, dtype=torch.long, device=dev)
@@ -499,12 +495,12 @@ class ForwardContrastiveV5(nn.Module):
 
 
 def same_formula_listwise_loss(
-    score: torch.Tensor,  # (B_r, C)
-    truth_idx: torch.Tensor,  # (B_r,)
-    cand_valid: torch.Tensor,  # (B_r, C)
-    cand_formula_id: torch.Tensor,  # (B_r, C)
-    bag_has_truth: torch.Tensor,  # (B_r,)
-    active: torch.Tensor,  # (B_r,)
+    score: torch.Tensor,
+    truth_idx: torch.Tensor,
+    cand_valid: torch.Tensor,
+    cand_formula_id: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
 ) -> torch.Tensor:
     """Same-formula listwise NLL over present bags (falls back to all valid candidates if <2 share truth's formula)."""
     B_r, C = score.shape
@@ -522,11 +518,11 @@ def same_formula_listwise_loss(
 def peak_level_contrastive_loss(
     out: ForwardContrastiveOut,
     *,
-    truth_idx: torch.Tensor,  # (B_r,)
-    cand_valid: torch.Tensor,  # (B_r, C)
-    cand_formula_id: torch.Tensor,  # (B_r, C)
-    bag_has_truth: torch.Tensor,  # (B_r,)
-    active: torch.Tensor,  # (B_r,)
+    truth_idx: torch.Tensor,
+    cand_valid: torch.Tensor,
+    cand_formula_id: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
     margin: float = 1.5,
     diff_thresh: float = 0.05,
 ) -> torch.Tensor:
@@ -550,7 +546,7 @@ def peak_level_contrastive_loss(
     has_rival = has_t & rival_pool.any(dim=-1)
 
     rival_scores = out.ll_fwd.detach().float().masked_fill(~rival_pool, -1e9)
-    hard_r = rival_scores.argmax(dim=-1)  # (B_r,)
+    hard_r = rival_scores.argmax(dim=-1)
 
     sig_fin = torch.isfinite(out.peak_signal)
     safe_sig = torch.where(sig_fin, out.peak_signal.float(), torch.zeros_like(out.peak_signal, dtype=torch.float32))
@@ -586,12 +582,12 @@ def peak_level_contrastive_loss(
 
 
 def fwd_swapguard_loss(
-    ll_right: torch.Tensor,  # (B_r, C)
-    ll_perm: torch.Tensor | None,  # (B_p, C)
-    cand_valid_perm: torch.Tensor,  # (B_p, C)
-    truth_idx: torch.Tensor,  # (B_r,)
-    bag_has_truth: torch.Tensor,  # (B_r,)
-    active: torch.Tensor,  # (B_r,)
+    ll_right: torch.Tensor,
+    ll_perm: torch.Tensor | None,
+    cand_valid_perm: torch.Tensor,
+    truth_idx: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
     *,
     p_sd_floor: float = 0.05,
     var_weight: float = 1.0,
@@ -619,11 +615,9 @@ def fwd_swapguard_loss(
     p_var = (torch.where(cv, (r_p - p_mean).square(), 0.0).sum(dim=-1, keepdim=True) / cnt_c).clamp(min=0.0)
     p_sd = torch.sqrt(p_var + 1e-8).detach().clamp(min=float(p_sd_floor))
 
-    # 1. Shift-invariant within-bag variance under wrong spectrum (NO off_sq since LL is in nats ~ -5)
     dev_sq = torch.where(cv, ((r_p - p_mean) / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
     l_var = torch.where(act, dev_sq, 0.0).sum() / act.float().sum().clamp(min=1.0)
 
-    # 2. Scale-normalized truth-vs-decoy contrast under wrong spectrum
     has_t = act & bag_has_truth[:B_p].bool() & (truth_idx[:B_p] >= 0) & (truth_idx[:B_p] < C)
     tgt = truth_idx[:B_p].clamp(0, C - 1)
     col_ar = torch.arange(C, device=r_p.device)[None, :]
@@ -636,7 +630,6 @@ def fwd_swapguard_loss(
     t_z = (t_val - d_mean) / p_sd.squeeze(-1)
     l_truth = (t_z.square() * t_ok.float()).sum() / t_ok.float().sum().clamp(min=1.0)
 
-    # 3. Squared Pearson correlation between detached right LL and wrong-spectrum LL
     r_z = torch.where(cv, (r_r - r_mean) / row_scale, 0.0)
     p_z = torch.where(cv, (r_p - p_mean) / p_sd, 0.0)
     cov = (r_z * p_z).sum(dim=-1) / cnt_c.squeeze(-1)
@@ -911,7 +904,6 @@ def eval_head1_all_panels(
     res: dict = {"tag": tag}
     dfs: dict[str, pl.DataFrame] = {}
 
-    # 1. SwapGuard NP500-k64
     arch = ROOT / "data/tmp/verifier_20261122/np500"
     sg_dfs = {}
     for name in ("table", "table_perm"):
@@ -954,7 +946,6 @@ def eval_head1_all_panels(
     dfs["sg_perm"] = pm
     print(f"[eval:{tag}] SWAPGUARD: {json.dumps(res['swapguard_k64'])}", flush=True)
 
-    # 2. NP500-k128
     np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
     np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
     np_lbl_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
@@ -982,7 +973,6 @@ def eval_head1_all_panels(
     dfs["np500_k128"] = np_sc
     print(f"[eval:{tag}] NP500-k128: {json.dumps(res['np500_k128'])}", flush=True)
 
-    # 3. H1-k128
     h1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/h1-k128-input"
     h1_ev = ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128"
     h1_lbl_b = pl.read_parquet(h1_ev / "bags.parquet").filter(pl.col("variant") == "primary")
@@ -1014,7 +1004,6 @@ def eval_head1_all_panels(
     dfs["h1_k128"] = h1_sc
     print(f"[eval:{tag}] H1-k128: {json.dumps(res['h1_k128'])}", flush=True)
 
-    # 4. W1 (strict_2736 + disjoint_1713 + w1_pool_np)
     w1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input"
     w1_pk = ROOT / "data/tmp/iso_unified_20261124/w1-packed"
     w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -1055,7 +1044,6 @@ def compute_paired_cis(new_dfs: dict[str, pl.DataFrame], ref_dfs: dict[str, pl.D
         b = mrr25_per_query(ref_dfs[key], q_col, "is_true", "ll_fwd").rename({"mrr25": "m_ref"})
         j = a.join(b, on=q_col, how="inner")
         cis[key] = paired_family_bootstrap(j["m_new"].to_numpy(), j["m_ref"].to_numpy(), j[q_col].to_numpy())
-    # W1 strict & disj (clustered by family/ik14 if present else bag_id)
     p_new = new_dfs["w1_per"].filter("guarded")
     p_ref = ref_dfs["w1_per"].filter("guarded")
     fam_col = "family" if "family" in p_new.columns else ("true_ik14" if "true_ik14" in p_new.columns else "bag_id")
@@ -1165,7 +1153,6 @@ def run_train_and_eval(args: argparse.Namespace) -> None:
             out_dir / fname,
         )
         if final:
-            # Drop-in ForwardPhysicsV5 checkpoint loadable directly by SpecUni.load_forward_v5_warm_start!
             save_atomic(
                 {"config": cfg.v5, "adducts": cfg.adducts, "step": step_now, "weights": fwd_e, "model": fwd_e},
                 out_dir / "ema_forward_v5.pt",
@@ -1252,7 +1239,6 @@ def run_train_and_eval(args: argparse.Namespace) -> None:
         flush=True,
     )
 
-    # Free training state before in-process 5-panel eval
     del model, opt, anchors, trainable_params, fit_bags, store, spectra, packer, pf
     gc.collect()
     if device.type == "cuda":
@@ -1261,7 +1247,6 @@ def run_train_and_eval(args: argparse.Namespace) -> None:
     eval_dir = out_dir / "eval"
     res_new, dfs_new = eval_head1_all_panels(ema, eval_dir, device, tag="contrastive_v1", batch_queries=args.eval_batch_queries)
 
-    # Baseline comparison: exact v5-physics-v3 (no LatentCE, stock ema_fixed.pt) in the same process!
     cfg_base = ForwardContrastiveConfig.from_v5_run_dir(V5_RUN_DIR, use_latent_ce=False, ce_drop_prob=0.0, ce_aux_weight=0.0)
     base_model = ForwardContrastiveV5(cfg_base).to(device)
     base_model.load_forward_v5_warm_start(V5_CKPT)

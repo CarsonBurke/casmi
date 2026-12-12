@@ -32,7 +32,6 @@ def test_directed_cut_and_opposite_products(solve):
     ab[0, :3] = torch.tensor([1, 0])
     ab[1, 0] = torch.tensor([0, 1])
     y = solve(z, c, p, parent, ab, h)
-    # All three leaves donate to the center. The other row has the reverse cut.
     leaves = (z[0, :3] * c[0, :3, None]).sum(0)
     torch.testing.assert_close(y[0], leaves * h.conj() + c[0, 3] * z[0, 3] * h**3)
     torch.testing.assert_close(y[1], 0.75 * z[1, 1] * h.conj() + 0.25 * z[1, 2])
@@ -56,7 +55,6 @@ def test_reroot_swaps_only_the_reversed_transfer_and_its_gradient():
     z, c, p, ab = (x[:1].requires_grad_() for x in (z, c, p, ab))
     h.requires_grad_()
     y = polynomial(z, c, p, parent[:1], ab, h)
-    # Leaves 1,2 still point to 3, but 3 now points to 0.
     nodes = [1, 2, 3, 0]
     edges = [1, 2, 0, 3]
     rates = torch.cat((ab[:, 1:3], ab[:, :1].flip(-1), ab[:, 3:]), 1)
@@ -72,7 +70,6 @@ def test_reroot_swaps_only_the_reversed_transfer_and_its_gradient():
 def test_directed_complex_adjoint(singular):
     z, c, p, parent, ab, h = example()
     if singular:
-        # M and branch both vanish at this cut. Other branches include deterministic retention.
         p[0, :2] = torch.tensor([0, 1])
         ab[0, 0] = torch.tensor([0.5, 0])
         h[-1] = -1
@@ -85,7 +82,6 @@ def test_directed_complex_adjoint(singular):
         torch.testing.assert_close(a, b, atol=1e-12, rtol=1e-12)
     _, _, dk, dr, _ = grads[1]
     assert not dk[parent < 0].any() and not dr[(parent < 0) | (p == 1)].any()
-    # Independent finite difference in a non-symmetric transfer direction.
     step = torch.zeros_like(ab)
     step[:, 0, 0] = 0.6
     step[:, 2, 1] = -0.25

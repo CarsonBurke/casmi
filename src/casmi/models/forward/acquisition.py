@@ -24,7 +24,6 @@ def augment(batch: dict[str, torch.Tensor], step: torch.Tensor) -> dict[str, tor
     specs = torch.arange(len(ce), device=ce.device, dtype=torch.long)
     peak_spec = batch["peak_spec"].long()
     maximum = torch.zeros_like(ce[:, 0]).scatter_reduce(0, peak_spec, w, "amax")
-    # A log-uniform base-peak fraction of .005–.10, taking the square root for w.
     floor = (0.005 * torch.exp(_uniform(specs, step, 1) * 2.995732274)).sqrt()
     use = _uniform(specs, step, 2) < .25
     kept = torch.where(use[peak_spec] & (w < maximum[peak_spec] * floor[peak_spec]), 0.0, w)

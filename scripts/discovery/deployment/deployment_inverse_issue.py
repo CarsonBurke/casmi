@@ -148,8 +148,6 @@ class Receiver:
     def finish(self, control, *, profile):
         require(self.validated > 0 and self.expected > 0, "no complete instrumented tiles")
         if profile:
-            # Compare every issued score in both clone arms, including the
-            # exact original terminal matrix widths. Keep outside timing.
             expected = np.concatenate([control[:, a : a + n] for a, n in self.compared], axis=1)
             got = torch.cat([self.z[:, :, a : a + n] for a, n in self.compared], dim=2).cpu().numpy()
             for row in got:

@@ -57,7 +57,6 @@ def test_sampling_weights_and_outside_diagnostic_are_explicit():
 def source(sid, index, offset):
     sid = np.asarray(sid, np.int32)
     index = np.asarray(index, np.int32)
-    # The same graph has the same boundaries. Events must differ by owner.
     cuts = (sid + 1) % 3
     rings = (sid + 1) % 4
     one = planning.offsets(cuts)

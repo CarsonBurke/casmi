@@ -82,12 +82,9 @@ def test_late_update_uses_reference_once_on_both_source_and_conditional_odds(sig
     before = model(z, gen, valid, True, signed, True, True)
     after = model(x, gen, valid, True, signed, True, True)
     delta = after[1] - before[1]
-    # Within a route, a change to log odds equals a difference of increments.
     for a, b in [(0, 1), (1, 4), (2, 3)]:
         observed = (after[0] - before[0])[0]
         torch.testing.assert_close(observed[a] - observed[b], delta[0, a] - delta[0, b])
-    # The marginal update averages the likelihood ratio over the baseline
-    # physical distribution within the route. Compare odds against outside.
     for source in (valid & gen, valid & ~gen):
         supported = source.any(-1)
         weights = before[1].masked_fill(~source, -torch.inf)[supported].softmax(-1)
@@ -143,7 +140,6 @@ def test_channel_comparisons_ignore_order_and_padding(cases):
 
 
 def test_static_switches_trace_under_bfloat16(cases):
-    # Exercise fullgraph tracing on CPU fixtures without compiling kernels.
     model = RivalPosteriorV2()
     net = torch.compile(model, fullgraph=True, dynamic=False, backend="eager")
     with torch.autocast("cpu", dtype=torch.bfloat16):

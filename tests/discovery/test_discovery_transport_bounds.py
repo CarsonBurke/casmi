@@ -33,8 +33,6 @@ def test_odds_bounds_match_identical_acquisition_cells(gamma, expected):
     problem, cost = p.problem(gamma=gamma, cap=None, mean=3.75, share=0.15, min_cap=True)
     bound = b.solve(cost, problem)
     if gamma is None:
-        # 75% have three scans. At most 15% total can be masked.
-        # The remaining ≥60% share two cells, each originally 1/8.
         assert bound == pytest.approx(2.4)
     else:
         assert bound is None
@@ -45,7 +43,6 @@ def test_missing_mass_has_both_population_and_outcome_costs():
     pop = b.Population.observed(x, m)
     case = dict(gamma=1, cap=10, mean=3.75, share=0.15)
     constraints, cost = pop.problem(**case, missing=1)
-    # Supported rows have 50% prevalence. At most 30% supported if target is 15%.
     assert b.solve(cost, constraints) == pytest.approx(0.70)
     z = np.zeros((len(m), 1))
     assert pop.envelope(z, [-1], [1], **case, missing=0.69) is None

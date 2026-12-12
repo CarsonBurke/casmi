@@ -23,7 +23,6 @@ def _rows(phase, charge, keep, parent, exchange, hydrogen):
 
 
 def _stack(outputs, phase, charge, keep, exchange, hydrogen):
-    # Return zero parameter adjoints for edgeless forests as well.
     return poly_oracle._stack(outputs, phase, charge, keep) + 0 * (exchange.sum() + hydrogen.sum())
 
 
@@ -40,8 +39,6 @@ def polynomial(phase, charge, keep, parent, exchange, hydrogen):
                 continue
             a, b = ab.unbind()
             cut = (1 - k) * (1 - a - b + a * hydrogen + b * hydrogen.conj())
-            # The child closes with the opposite transfer. The parent's open
-            # component keeps the forward transfer only when the edge is cut.
             total = total + cut.conj() * g[i]
             branch = cut + k * f[i]
             g[j] = g[j] * branch + f[j] * k * g[i]

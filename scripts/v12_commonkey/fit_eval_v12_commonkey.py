@@ -96,7 +96,7 @@ OUT_DIR = DATA / "tmp/v12_commonkey_20261203"
 class CommonKeyArmSpec:
     name: str
     desc: str
-    specuni_tag: str  # "5m_v28" or "7m"
+    specuni_tag: str
     c3_slate_prior: float = 0.12
     gamma_h_floor: float = 0.80
     w_phys_wf: float = 0.30
@@ -271,7 +271,6 @@ def _eval_v29_zeroshot_delta(
                 al = slate.join(tmp, on=["qid", "ik14"], how="left", maintain_order="left")
                 pm[nm] = {f: al[f].fill_null(np.nan).to_numpy() for f in d}
 
-    # Align v29 per-model arrays onto `slate` and fuse with identical `global_sd` standardization!
     sl_v29 = pl.read_parquet(slate_path, columns=["qid", "ik14"]).with_columns(
         pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String)
     )
@@ -388,7 +387,6 @@ def main() -> None:
 
     km: dict[str, str] = {}
 
-    # --- Baseline A: Deployed v8-release (0.526 LB) ---
     print("[2/5] Evaluating baselines: v8-release (0.526 LB) & v11-Unify...", flush=True)
     v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
     w1_v8_df = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
@@ -414,12 +412,10 @@ def main() -> None:
     del h1_v8_panel, np_v8_panel
     gc.collect()
 
-    # Attach v11 plugins once for all v11 & v12 runs
     w1_plug, _ = apply_plugins(w1_base.slots, _v11_plugins(V11_CACHE, "w1"))
     h1_plug, _ = apply_plugins(h1_base.slots, _v11_plugins(V11_CACHE, "h1"))
     np_plug, _ = apply_plugins(np_base.slots, _v11_plugins(V11_CACHE, "np500"))
 
-    # --- Baseline B: STRICT 5-fold OOF v11-Unify (`cf_e2ev2_v28_hyb_d90`) + pi_bias-shifted controls ---
     v11_bundle = load_bundle(check_unsealed(MAIN_ROOT / "configs/v11_unify_bundle.json"))
     phys_model = v11_bundle.pure_physics
     w1_folds = make_family_folds(w1_base.owners["family"].to_numpy(), n_folds=5, seed=20261129)
@@ -432,7 +428,6 @@ def main() -> None:
     w1_v11_truth, km = _build_truth_mask(w1_v11, w1_base.owners, km, args.workers)
     v11_row_folds = np.array([q_to_fold[int(q)] for q in w1_v11["qid"].to_list()], dtype=np.int32)
 
-    # Fit v11 strictly inside each of the exact same 5 family-grouped folds for true OOF-vs-OOF parity!
     v11_fold_bundles: list[UnifiedBundle] = []
     sc_w1_v11 = np.full(w1_v11.height, np.nan, dtype=np.float64)
     v11_a2_cfg = v11_bundle.arm2_cross_channel
@@ -489,14 +484,12 @@ def main() -> None:
     bmg_v11 = compute_bmg_scalar(
         w1_rr=rr_w1_v11, w1_owners=w1_base.owners, h1_rr=rr_h1_v11, np500_rr=rr_np_v11, protocol_meta=proto, cfg=bcfg
     )
-    # Exact v11 H1 pi > 0.5
     mod_h1_v11, sc1b_h1_v11, hm_h1_v11, _ = v11_bundle.arm1_within_formula.apply_to_slots(
         h1_v11, sf_w, upgrade_hypotheses=True, member_only_within_formula=True
     )
     _, q_pi_h1_v11 = v11_bundle.arm2_cross_channel.score(mod_h1_v11, sc1b_h1_v11, hm_h1_v11)
     v11_h1_pi_gt50 = float((q_pi_h1_v11["pi"].to_numpy() > 0.5).mean())
 
-    # Operating-point matched v11 controls (pi_bias shifted by -1.5, -2.0) to separate Pareto gain from threshold shift!
     v11_shifted_controls: dict[str, dict] = {}
     for delta_pi in (-1.5, -2.0):
         sc_w_sh = np.full(w1_v11.height, np.nan, dtype=np.float64)
@@ -579,7 +572,6 @@ def main() -> None:
         su_names = su_map[su_tag]
         print(f"\n--- SpecUni ensemble: {su_tag} ({len(su_names)} models) ---", flush=True)
 
-        # SwapGuard evaluation on route-blind PurePhysicsModel
         sg_su_r = _load_swapguard_specuni(V11_CACHE, "right", specuni_tag=su_tag, v28_dir=v28_dir)
         sg_su_p = _load_swapguard_specuni(V11_CACHE, "perm", specuni_tag=su_tag, v28_dir=v28_dir)
         sg_r = sg_right_base.join(sg_su_r, on=["qid", "ik14"], how="left", maintain_order="left")
@@ -592,7 +584,6 @@ def main() -> None:
             flush=True,
         )
 
-        # Attach FH + SpecUni & deduplicate to ONE row per unique (qid, metric_key)
         w1_s = _attach_fh_and_specuni(w1_plug, V11_CACHE / "fh_w1.parquet", _load_specuni_panel_df(V11_CACHE, "w1", su_names, v28_dir=v28_dir))
         h1_s = _attach_fh_and_specuni(h1_plug, V11_CACHE / "fh_h1.parquet", _load_specuni_panel_df(V11_CACHE, "h1", su_names, v28_dir=v28_dir))
         np_s = _attach_fh_and_specuni(np_plug, V11_CACHE / "fh_np500.parquet", _load_specuni_panel_df(V11_CACHE, "np500", su_names, v28_dir=v28_dir))
@@ -603,7 +594,6 @@ def main() -> None:
         w1_truth, km = _build_truth_mask(w1_c, w1_base.owners, km, args.workers)
         row_folds = np.array([q_to_fold[int(q)] for q in w1_c["qid"].to_list()], dtype=np.int32)
 
-        # Fit Arm1 & route tables cleanly per unique (w_phys_wf, hyp_phys_wf, w_fh_member) spec tuple!
         spec_key_cache: dict[tuple[float, float, float], tuple] = {}
         for spec in tag_arms:
             sk = (spec.w_phys_wf, spec.hyp_phys_wf, spec.w_fh_member)
@@ -703,7 +693,6 @@ def main() -> None:
                 oof_pi_slate[va_q] = q_va_al["pi_slate"].fill_null(0.12).fill_nan(0.12).to_numpy()
                 oof_p_out[va_q] = q_va_al["p_outside_slate"].fill_null(0.20).fill_nan(0.20).to_numpy()
 
-            # Fit full W1 bundle for zero-shot H1 & NP500 evaluation + serialization
             nov_full = ConformalNoveltyModel.fit(q_w1_full, w1_base.owners, protocol_meta=proto, board_cfg=bcfg)
             ck_full = CommonKeyPosteriorModel.fit_from_tables(
                 q_w1_full,
@@ -729,7 +718,6 @@ def main() -> None:
             )
             bundles[spec.name] = bundle
 
-            # Issue top-25 strictly from OOF scores on W1, zero-shot on H1 & NP500
             top_w1, km = issue_top25_from_scores(w1_c, oof_scores, km, workers=args.workers)
             sc_h1, q_h1_pred = ck_full.score_from_tables(h1_c, q_h1_full, r_h1_full, nov_full)
             sc_np, q_np_pred = ck_full.score_from_tables(np_c, q_np_full, r_np_full, nov_full)
@@ -740,7 +728,6 @@ def main() -> None:
             rr_h1, _, _ = eval_issued_rr(top_h1, h1_base.owners, km, workers=args.workers)
             rr_np, _, _ = eval_issued_rr(top_np, np_base.owners, km, workers=args.workers)
 
-            # Full Board-Matched Gate evaluation vs v8-release and vs v11-Unify (5,000 bootstraps!)
             gate_vs_v11 = evaluate_board_matched_gate(
                 w1_rr=rr_w1,
                 w1_owners=w1_base.owners,
@@ -768,7 +755,6 @@ def main() -> None:
                 draws=args.n_boot,
             )
 
-            # Novelty & Absence AUCs (strictly OOF on W1, zero-shot on H1 & NP500!)
             c3_np_m = ((w1_base.owners["cls"] == "C3") & (w1_base.owners["pool"] == "np")).to_numpy()
             c3_npp_m = ((w1_base.owners["cls"] == "C3") & (w1_base.owners["pool"] != "e180")).to_numpy()
             c2_npp_m = ((w1_base.owners["cls"] == "C2") & (w1_base.owners["pool"] != "e180")).to_numpy()
@@ -802,7 +788,6 @@ def main() -> None:
             h1_p_abs_gt50 = float((h1_al["p_absent"].fill_null(0.0).fill_nan(0.0).to_numpy() > 0.5).mean())
             np_pi_slate_gt50 = float((np_al["pi_slate"].fill_null(0.0).fill_nan(0.0).to_numpy() > 0.5).mean())
 
-            # NP500 strata breakdown
             np_strata_out: dict[str, dict[str, float]] = {}
             for sname, smask in np_strata.items():
                 if int(smask.sum()) == 0:
@@ -854,11 +839,9 @@ def main() -> None:
         del w1_s, h1_s, np_s, w1_c, h1_c, np_c, spec_key_cache
         gc.collect()
 
-    # Select & export winner strictly among ALL_PASS arms (refuse to overwrite bundle if none pass!)
     winner_name = _select_and_export_winner(results, bundles, args.bundle_out)
     print(f"\n[4/5] Exported winner `{winner_name}` -> {args.bundle_out} (ALL_PASS={results[winner_name]['kill_gates']['ALL_PASS']})", flush=True)
 
-    # Round-trip save/load parity check on H1
     loaded_bundle = CommonKeyBundle.load(args.bundle_out)
     win_tag = results[winner_name]["specuni_tag"]
     h1_win_s = _attach_fh_and_specuni(h1_plug, V11_CACHE / "fh_h1.parquet", _load_specuni_panel_df(V11_CACHE, "h1", su_map[win_tag], v28_dir=v28_dir))
@@ -868,7 +851,6 @@ def main() -> None:
     assert rt_diff < 1e-9, f"Round-trip parity mismatch: {rt_diff}"
     print(f"  Round-trip save/load H1 parity verified: MRR={float(rr_rt.mean()):.5f} (diff={rt_diff:.2e}, dup={diag_rt['dup_metric_key_qids']}, nan={diag_rt['nan_count']})", flush=True)
 
-    # Zero-shot SpecUni v29 diagnostic delta on H1 & NP500
     print("[5/5] Measuring zero-shot SpecUni v29 delta on H1 & NP500 (frozen v12 bundle)...", flush=True)
     v29_h1 = _eval_v29_zeroshot_delta("h1", h1_plug, h1_base.owners, h1_qmeta, loaded_bundle, sf_w, su_map[win_tag], v28_dir, km, args.workers)
     v29_np = _eval_v29_zeroshot_delta("np500", np_plug, np_base.owners, np_qmeta, loaded_bundle, sf_w, su_map[win_tag], v28_dir, km, args.workers)

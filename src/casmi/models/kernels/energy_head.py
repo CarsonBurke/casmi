@@ -32,11 +32,6 @@ _LSE_BLOCK = 64
 _BWD_GRID_MAX = 256
 
 
-# ---------------------------------------------------------------------------
-# 1. Fused Multi-K FiLM + GELU (presorted pair_spec)
-# ---------------------------------------------------------------------------
-
-
 @triton.jit
 def _film_gelu_mk_fwd_kernel(
     h_ptr,
@@ -506,17 +501,11 @@ def fused_film_gelu_multi_k(
     D = int(h_in.shape[1])
     if presorted and h_in.is_cuda and D in (64, 128, 256, 512) and K in (1, 2, 3, 4):
         return _FusedFilmGeluMultiK.apply(h_in, eff_scale, eff_beta, pair_spec)
-    # Reference / CPU / K > 3 fallback
     act = h_in.dtype
     ps = pair_spec.long()
     sc = eff_scale.index_select(0, ps).permute(1, 0, 2).to(act)
     bi = eff_beta.index_select(0, ps).permute(1, 0, 2).to(act)
     return F.gelu(h_in.unsqueeze(0) * sc + bi)
-
-
-# ---------------------------------------------------------------------------
-# 2. Fused LayerNorm + GELU + item_out Linear + LOGIT_CAP * tanh
-# ---------------------------------------------------------------------------
 
 
 @triton.jit
@@ -566,7 +555,6 @@ def _ln_gelu_out_cap_fwd_kernel(
     pre = diff * rstd[:, None] * ln_w[None, :] + ln_b[None, :]
     hk = (0.5 * pre * (1.0 + tl.erf(pre * 0.7071067811865476))).to(tl.float32)
 
-    # ow is (ITEMS_C, D); load transposed (D, BI)
     w_t = tl.load(ow_ptr + j[None, :] * stride_ow + d[:, None], mask=mask_j[None, :], other=0.0)
     b_o = tl.load(ob_ptr + j, mask=mask_j, other=0.0).to(tl.float32)
     if USE_BF16_OUT:
@@ -995,7 +983,6 @@ def fused_ln_gelu_out_cap(
     items = int(out_w.shape[0])
     if y.is_cuda and D in (64, 128, 256, 512) and (1 <= items <= 64):
         return _FusedLnGeluOutCap.apply(y, ln_w, ln_b, out_w, out_b, float(eps), float(logit_cap), bool(use_bf16_out))
-    # CPU / fallback
     act = y.dtype
     with torch.autocast(y.device.type, enabled=False):
         if act == torch.bfloat16:
@@ -1010,11 +997,6 @@ def fused_ln_gelu_out_cap(
             hk = F.gelu(pre)
             raw = F.linear(hk.float(), out_w.float(), out_b.float())
         return logit_cap * torch.tanh(raw / logit_cap)
-
-
-# ---------------------------------------------------------------------------
-# 3. Fused Presorted Blocked Segmented Online-LSE (2D or 3D, finite FP32)
-# ---------------------------------------------------------------------------
 
 
 @triton.jit

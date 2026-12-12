@@ -217,7 +217,6 @@ def run_live_pass2_v14(
     )
     db_df = slots.filter(pl.Series(is_mem)) if not slots.is_empty() else slots
 
-    # Anchor ALL Stage-A rows (DB + any Forward-scored Stage-A writers/edits!) against ALL Stage-A rows
     has_fwd_cols = not slots.is_empty() and any(
         c in slots.columns for c in ("su29_norag", "fwd5_lce_bilat", "fwd6_lce_bilat", "fwd45_tta_ll")
     )
@@ -272,11 +271,9 @@ def run_live_pass2_v14(
     ran_qids = sorted(int(q) for q in gated_pq["qid"].unique().to_list())
     q_to_sp = {int(q): [int(s) for s in sp] for q, sp in gated_pq.select("qid", "spectra").iter_rows()}
 
-    # 1. Blind FormulaHead on gated queries ONLY
     fh_df = _score_blind_fh_for_gated(gated_pq, query_store, artifacts, device)
     fh_top2 = _fh_top2_from_df(fh_df)
 
-    # Normalize global & per-query donor exclusions (ALL keys preserved, NEVER reduced to 1 key!)
     global_excl: set[str] = {str(k)[:14] for k in (exclude_keys_global or ()) if k}
     per_q_excl: dict[int, set[str]] = {
         int(q): {str(k)[:14] for k in ks if k}
@@ -284,7 +281,6 @@ def run_live_pass2_v14(
         if ks
     }
 
-    # Extract top-4 Pass-1 DB seeds (strictly excluding donor-excluded keys!) + DB output dedupe sets
     km = resolve_metric_keys(db_anc["smiles"].unique().to_list() if not db_anc.is_empty() else [], km, workers=workers)
     seed_smiles_by_qid: dict[int, list[str]] = {}
     exclude_mks_by_qid: dict[int, set[str]] = {}
@@ -319,7 +315,6 @@ def run_live_pass2_v14(
     gen_tel: dict = {}
     w3_parts: list[pl.DataFrame] = []
 
-    # 2. Optional 3-way Pass-2 writers (`IsoRefine v2 + SpecGen v4 + Modular NP v2`)
     want_ir_sg = (artifacts.isorefine_v2_ckpt is not None) or (artifacts.specgen_v4_ckpt is not None)
     if want_ir_sg:
         from casmi.analogs_embed import encode_query_bags_specembed, load_specembed_checkpoint
@@ -402,7 +397,7 @@ def run_live_pass2_v14(
                         cfg=IsoRefineServeConfig(force_fp16=force_fp16, max_written_extract=32),
                         workers=workers,
                         source_tag="isorefine_v2",
-                        exclude_keys=None,  # Donor/seed masking enforced in extract_isorefine_pass1_seeds
+                        exclude_keys=None,
                         key_map=km,
                     )
                     if not ir_df.is_empty():
@@ -488,7 +483,7 @@ def run_live_pass2_v14(
             cfg=ModularNPServeConfig(max_candidates=16, force_fp16=force_fp16),
             exclude_keys=global_excl or None,
             per_qid_exclude_keys=per_q_excl or None,
-            filter_outputs_by_exclude=False,  # Mask donors/parts strictly; never delete valid assembled outputs!
+            filter_outputs_by_exclude=False,
             workers=workers,
             source_tag="modular_np_v2",
             key_map=km,
@@ -507,7 +502,7 @@ def run_live_pass2_v14(
             w3_parts,
             max_per_qid=int(artifacts.max_3way_per_query),
             seed_exclude_by_qid=exclude_mks_by_qid,
-            exclude_keys=None,  # Donor masking enforced at retrieval; never delete valid novel generated outputs
+            exclude_keys=None,
             key_map=km,
             workers=workers,
         )
@@ -525,7 +520,6 @@ def run_live_pass2_v14(
             schema={"qid": pl.Int64, "ik14": pl.String, "metric_key": pl.String, "smiles": pl.String, "formula": pl.String, "source": pl.String}
         )
 
-    # 3. Optional SpecWorld GraphCompletionDecoder v2/v3 (`gc_v2`) + `404.6k DistillStore` donors
     if artifacts.gc_v2_ckpt is not None:
         cross_donors: dict[int, list] | None = None
         if (
@@ -580,7 +574,6 @@ def run_live_pass2_v14(
     else:
         gc_clean = p2_3way.head(0)
 
-    # Combine 3-way + gc_v2 cleanly with provenance flags
     mk_3way = {(int(q), str(mk)) for q, mk in p2_3way.select("qid", "metric_key").iter_rows()}
     mk_gcv2 = {(int(q), str(mk)) for q, mk in gc_clean.select("qid", "metric_key").iter_rows()}
     comb = (
@@ -613,10 +606,6 @@ def run_live_pass2_v14(
         source=pl.when(pl.col("in_gc_v2") & ~pl.col("in_3way")).then(pl.lit(SRC_GC_V2)).otherwise(pl.col("source"))
     )
 
-    # 4. Pairwise 100% RAG-free pure-physics scoring (`SpecUni v29 norag + Fwd5-LCE + Fwd6b-LCE + Fwd4.5`)
-    # Score Stage-A incumbents AND Pass-2 novel candidates TOGETHER on ONE SHARED formula-aware SpecUni slate
-    # per query (real formula_ids, single bag per query -> exact shared context!), and reuse frozen Stage-A
-    # Latent-CE posteriors for `Fwd5`/`Fwd6b` instead of refitting CE on novel candidates!
     slots_for_anc = slots
     comb_for_fwd = comb
     su29_shared_tel: dict | None = None
@@ -699,7 +688,7 @@ def run_live_pass2_v14(
         fwd5_ckpt=check_unsealed(artifacts.fwd5_ckpt) if artifacts.fwd5_ckpt else None,
         fwd6_ckpt=check_unsealed(artifacts.fwd6_ckpt) if artifacts.fwd6_ckpt else None,
         fwd45_ckpt=check_unsealed(artifacts.fwd45_ckpt) if artifacts.fwd45_ckpt else None,
-        specuni_ckpt=None,  # Already scored above on ONE shared incumbent+novel formula-aware slate!
+        specuni_ckpt=None,
         device=device,
         force_fp16=force_fp16,
         workers=workers,

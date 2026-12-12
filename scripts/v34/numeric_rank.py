@@ -32,8 +32,6 @@ class Sensitivity:
 
 
 def _endpoint(x, step):
-    # TwoSum recovers the exact residual. A rounded sum outside the closed
-    # envelope would admit an impossible tie or crossing. Move it one ULP in.
     with np.errstate(over="raise"):
         total = x + step
         part = total - x

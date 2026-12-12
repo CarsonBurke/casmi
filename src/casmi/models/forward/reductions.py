@@ -74,7 +74,6 @@ def _check_segments(pair_row, order, lengths):
     n, size = len(index), len(lengths)
     if np.any(index < 0) or np.any(index >= size) or np.any(order < 0) or np.any(order >= n):
         raise ValueError('pair or permutation index outside range')
-    # Each length is bounded by n, so this explicit shape proof makes the vector sum safe.
     if size * n > np.iinfo(np.int64).max or np.any(lengths < 0) or np.any(lengths > n):
         raise ValueError('segment lengths outside safe count range')
     if int(lengths.sum(dtype=np.int64)) != n:

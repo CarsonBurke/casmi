@@ -12,7 +12,6 @@ def cases(device):
     def vec(data, dtype=torch.int32):
         return torch.tensor(data, dtype=dtype, device=device)
 
-    # DFS in native order. Second edge of chain points towards the root.
     one = SimpleNamespace(
         offsets=vec([0, 0, 3, 6, 6]),
         total=vec([0.0, 112.0, 112.0, 112.0], torch.float32),

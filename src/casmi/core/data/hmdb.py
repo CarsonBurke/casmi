@@ -54,10 +54,8 @@ STRUCTURES = RAW / "structures.zip"
 MONA = ROOT / "data/raw/mona/MoNA-export-LC-MS-MS_Spectra-msp.zip"
 LICENSE = "https://creativecommons.org/licenses/by-nc/4.0/"
 LIBS = {"MassBank": "hmdb-massbank_ext", "MoNA": "hmdb-mona_ext", "GNPS": "hmdb-gnps_ext", "HMDB": "hmdb_ext"}
-# NIST with or without a release number (CannabisDB's notes say "from NIST14"; MassBank's word match would miss it).
 NIST_ORIGIN = re.compile(r"\bNIST\d*\b", re.IGNORECASE)
 VENDOR = re.compile(r"metabobase|sumner library|bruker\.com|\bitree\b|mzcloud|wiley|\bvendor\b", re.IGNORECASE)
-# MoNA's free-text license spellings that grant use (NC allowed since the Oct 17 clarification; ND is not).
 MONA_LICENSES = frozenset({"CC0", "CC BY", "CC-BY", "CC BY-SA", "CC BY SA", "CC BY-NC", "CC BY-NC-SA", "CC BY-SA NC"})
 REFUSALS = ("predicted", "nist_origin", "vendor_library", "untraced_source", "unlicensed", "license_not_open",
             "label_differs_from_source", "adduct_differs_from_source", "no_precursor")

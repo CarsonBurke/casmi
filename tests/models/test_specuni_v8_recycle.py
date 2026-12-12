@@ -187,7 +187,6 @@ def _make_synthetic_batch(
                 if p_glob < P:
                     grid_peak_idx[b, :, p_glob] = gp_idx[gp_row]
 
-    # Give candidates distinct bilateral_ll so Pass-0 posterior p_0 is sharp & non-trivial
     b_ll = torch.randn(S, generator=g) * 1.5
     fwd_ev = {
         "bilateral_ll": b_ll,
@@ -263,7 +262,6 @@ def _permute_batch_cands(inp: dict, perm: torch.Tensor) -> dict:
     out["group_inst"] = inp["group_inst"][:, perm]
     out["group_valid"] = inp["group_valid"][:, perm]
     out["gp_idx"] = inp["gp_idx"][:, perm]
-    # Remap inst_to_cand via inverse permutation (valid instances only)
     inv_perm = torch.argsort(perm)
     itc = inp["inst_to_cand"].clone()
     iv = inp["inst_valid"]
@@ -308,7 +306,6 @@ def test_step0_parity_gradient_flow_and_strict_stopgrad():
     model = SpecUni(cfg).train()
     inp = _make_synthetic_batch(cfg, B_q=2, C=6)
 
-    # 1. Exact step-0 parity
     out0 = model.forward_unified(**inp)
     assert out0.r_cross_0 is not None
     assert out0.r_rec is not None
@@ -318,7 +315,6 @@ def test_step0_parity_gradient_flow_and_strict_stopgrad():
     assert out0.s_duel.abs().max().item() == 0.0
     assert torch.allclose(out0.score, out0.ll_fwd, atol=1e-5)
 
-    # 2. Perturb zero-init gates and verify strict stop-grad on r_rec alone
     with torch.no_grad():
         model.cross_score_head.weight.normal_(std=0.05)
         model.recycle_in[-1].weight.normal_(std=0.05)
@@ -333,7 +329,6 @@ def test_step0_parity_gradient_flow_and_strict_stopgrad():
     assert out_sg.r_rec.abs().max().item() > 1e-4
     out_sg.r_rec.square().sum().backward()
 
-    # ALL recycle modules (recycle_in, recycle_layer, recycle_ln, recycle_head) MUST receive non-zero gradients
     checked = 0
     for name, p in model.named_parameters():
         if name.startswith(("recycle_in.", "recycle_layer.", "recycle_ln.", "recycle_head.")):
@@ -341,12 +336,10 @@ def test_step0_parity_gradient_flow_and_strict_stopgrad():
             assert p.grad is not None and p.grad.abs().sum().item() > 0.0, f"missing/zero grad on {name}"
     assert checked >= 20
 
-    # Pass-0 trunk (cross_layers, post_cand, cross_score_head, mist_bias, cross_nl_bias) MUST have ZERO grad from r_rec!
     for name, p in model.named_parameters():
         if name.startswith(("cross_layers.", "post_cand.", "cross_score_head.", "mist_bias.", "cross_nl_bias.")):
             assert p.grad is None or p.grad.abs().sum().item() == 0.0, f"stop-grad leaked into {name}!"
 
-    # 3. Full unified loss with aux_rcross0_weight=0.25 flows into BOTH Pass-0 and Recycle
     model.zero_grad(set_to_none=True)
     out_full = model.forward_unified(**inp)
     B_q = inp["cand_mol"].shape[0]
@@ -381,7 +374,6 @@ def test_candidate_permutation_equivariance_and_fp16_finiteness():
         model.recycle_layer.cand.ffn[-1].weight.normal_(std=0.05)
         model.duel_head.duel_mlp[-1].weight.normal_(std=0.05)
 
-    # Test both C <= K_rec (full) and C > K_rec (sliced top-K_rec)
     for C in (4, 8):
         inp = _make_synthetic_batch(cfg, B_q=2, C=C, seed=20 + C)
         perm = torch.randperm(C, generator=torch.Generator().manual_seed(99 + C))
@@ -395,10 +387,8 @@ def test_candidate_permutation_equivariance_and_fp16_finiteness():
         assert torch.allclose(o1.r_rec[:, perm], o2.r_rec, atol=1e-4)
         assert torch.allclose(o1.r_cross[:, perm], o2.r_cross, atol=1e-4)
         assert torch.allclose(o1.score[:, perm], o2.score, atol=1e-4)
-        # Antisymmetry of A_neural preserved
         assert torch.allclose(o1.A_neural, -o1.A_neural.transpose(1, 2), atol=1e-5)
 
-    # FP16 / BF16 finiteness including invalid candidates & unmatched peaks
     inp_edge = _make_synthetic_batch(cfg, B_q=2, C=8, seed=55)
     inp_edge["cand_valid"][:, -2:] = False
     inp_edge["grid_peak_idx"][:, :, -2:] = -1
@@ -423,7 +413,6 @@ def test_top_k_eval_slicing_and_stage2b_rag_parity():
     m_slice = SpecUni(cfg_slice).eval()
     m_slice.load_state_dict(m_full.state_dict(), strict=True)
 
-    # 1. When C <= K_rec (C=4, K_rec=4 vs K_rec=16): exact match!
     inp_small = _make_synthetic_batch(cfg_full, B_q=2, C=4, seed=41)
     with torch.no_grad():
         of_s = m_full.forward_unified(**inp_small)
@@ -431,7 +420,6 @@ def test_top_k_eval_slicing_and_stage2b_rag_parity():
     assert torch.allclose(of_s.r_rec, os_s.r_rec, atol=1e-5)
     assert torch.allclose(of_s.score, os_s.score, atol=1e-5)
 
-    # 2. When C > K_rec (C=10, K_rec=4): exactly 4 finalists have non-zero r_rec, 6 non-finalists have exact 0.0!
     inp_big = _make_synthetic_batch(cfg_slice, B_q=2, C=10, seed=42)
     with torch.no_grad():
         os_b = m_slice.forward_unified(**inp_big)
@@ -448,7 +436,6 @@ def test_top_k_eval_slicing_and_stage2b_rag_parity():
             else:
                 assert abs(os_b.r_rec[b, c].item()) > 1e-6
 
-    # 3. Stage-2b frozen-trunk RAG readout (`forward_rag_from_base(..., r_rec=...)`) matches `forward_unified` when library=None!
     with torch.no_grad():
         o_rag0 = m_slice.forward_rag_from_base(
             h_base=os_b.h_base,

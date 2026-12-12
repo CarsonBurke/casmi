@@ -17,7 +17,6 @@ def test_conditional_rank_integrates_ties_and_charges_every_operator_to_its_owne
 
 
 def test_perfect_edit_removes_only_mass_of_right_parent_question():
-    # A false alternative gets .20 from the right operator and .15 from another.
     result = g.compete(
         np.log([0.25, 0.35, 0.4]),
         np.array([0, 1, 1, 2]),

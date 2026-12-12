@@ -128,7 +128,6 @@ def order(start, keys, score):
 
 
 def check_controls(uid, rankings):
-    # This branch depends on historical proposals and signed logits only.
     from scripts.discovery import choice_observations as observed
     from scripts.v34 import slate_prior
     from scripts.v34.slate_judge_reference import _proposals

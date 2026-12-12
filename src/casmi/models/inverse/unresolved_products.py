@@ -111,7 +111,6 @@ class Reader(conditional_innovation.Reader):
         nn.init.constant_(self.resolution[-1].bias, -math.log(7))
 
     def uncertainty(self, peaks):
-        # exposure_features omits the virtual carrier and local scan ordinal.
         x = ion_hazard.exposure_features(peaks.float())
         return self.resolution(x).squeeze(-1).float().sigmoid() * (peaks[:, :, 2] > 0)
 

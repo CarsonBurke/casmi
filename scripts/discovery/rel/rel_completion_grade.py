@@ -115,7 +115,6 @@ def union_flags(menu, prior, owners, formula, bank, sample, columns):
     viewed = store.identity
     duplicates = []
     for data, field in ((prior, "slots"), (menu, "novel_slots")):
-        # Exact key order must be strictly increasing per formula, with no duplicate offers.
         by_formula = dict(
             owners=owners,
             formula=formula,

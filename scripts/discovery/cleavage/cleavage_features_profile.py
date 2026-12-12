@@ -21,8 +21,6 @@ def distances(actual, target, valid):
     require(bool(torch.isfinite(actual).all() & torch.isfinite(target).all()), "nonfinite decoder value")
     require(not bool(actual[~valid].count_nonzero()), "padding contributed to a feature")
 
-    # Order floating representations across signed zero before counting
-    # adjacent BF16 values. Both signs of zero are one numerical value.
     def ordered(x):
         bits = x.contiguous().view(torch.int16).int()
         return torch.where(bits < 0, -32768 - bits, bits)

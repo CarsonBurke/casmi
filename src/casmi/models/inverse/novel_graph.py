@@ -160,8 +160,6 @@ def initialization(x, ptr, weights, owners):
     centered = x - center.index_select(0, owners)
     scale = centered.square().mean(0).sqrt().clamp_min(0.2)
     x0 = centered.div_(scale)
-    # Full and reduced laws share one training-only feature metric. Rows and
-    # columns for ablated terms are removed from the inverse covariance.
     prior = (x0.T @ x0).double() / len(x0)
     f = weights.sum(1)
     live = masks(x.device)

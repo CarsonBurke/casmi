@@ -48,8 +48,6 @@ def test_equal_width_recovers_control_and_widening_preserves_candidate():
 
 def test_new_coordinates_separate_a_projected_collision():
     model, _, _, _, bits = fixture()
-    # The same first eight coordinates can describe both observations.
-    # Route the extra evidence only through the explicit scoring readout.
     ids = torch.tensor([[0], [1]])
     w = torch.ones(2, 1)
     with torch.no_grad():

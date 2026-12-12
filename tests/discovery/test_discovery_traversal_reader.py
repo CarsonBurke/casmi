@@ -69,8 +69,6 @@ def test_matched_plan_and_causal_states():
     info = cost.prefix_cost(
         flat[included], index[np.array(included) // 2], np.ones((2, 16)), np.array([True, False])
     )
-    # First group has BOS, 4, 45, 5 and 54. The second adds BOS, 4 for
-    # free only. Prior may merge the same prefixes across equal compositions.
     assert info["targets"] == 10
     assert info["grouped"] == 7
     assert info["prior"] == 5

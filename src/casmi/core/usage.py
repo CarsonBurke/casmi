@@ -148,7 +148,7 @@ class Scope:
             self._thread.start()
 
     def _sample(self) -> None:
-        with self._lock:  # `report` samples too, alongside the thread
+        with self._lock:
             self._sample_locked()
 
     def _sample_locked(self) -> None:
@@ -158,7 +158,7 @@ class Scope:
             peak = self.path / "memory.peak"
             self.memory_peak = int(peak.read_text()) if peak.exists() else None
             self.alone = self.alone and (dedicated(self.path) if self.samples == 0 else not _nested(self.path))
-        except OSError:  # gone: the last sample stands
+        except OSError:
             return
         self.samples += 1
         if stat["anon"] > self.anon_peak:

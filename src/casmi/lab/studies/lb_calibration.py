@@ -71,7 +71,7 @@ def component_values(df: pl.DataFrame, queries: pl.DataFrame, systems: list[str]
     w = query_weights(queries, df.select("qid", "truth_pop"), a, pools={"np": 0.5, "pub": 0.5})
     d = df.with_row_index("row").join(w, on="qid", how="left")
     clr = {s: (f"{s}_clr" if f"{s}_clr" in d.columns else s) for s in systems}
-    for s, c in clr.items():  # queries that clearing does not change carry no _clr value
+    for s, c in clr.items():
         d = d.with_columns(pl.col(c).fill_null(pl.col(s)))
     hp = pl.col("pool").is_in(["np", "pub"])
     c1 = pl.col("pool").is_in(list(c1_pools)) & (pl.col("cls") == "C1")
@@ -164,7 +164,7 @@ def main() -> None:
     for a in OBSCURITY:
         values = values_at[a] = component_values(df, queries, systems, a, tuple(args.c1_pools))
         mean, second = component_moments(values, len(systems))
-        mu = grid @ mean                                   # (G, S)
+        mu = grid @ mean
         cov = np.einsum("gk,kst->gst", grid, second) - np.einsum("gs,gt->gst", mu, mu)
         cov = cov[:, :o, :o] / args.n_public + args.model_sd ** 2 * np.eye(o)
         r = y - mu[:, :o]
@@ -200,8 +200,6 @@ def main() -> None:
             d = preds[:, j] - preds[:, ref]
             print(f"  {s:>10}: {post @ d:+.3f}  " + " / ".join(f"{v:+.3f}" for v in wq(d)))
     if args.boot:
-        # Paired over queries and compositions: each draw resamples the eval queries within their (pool, class)
-        # cells, so every system sees the same resample, and takes a composition from the posterior.
         rng = np.random.default_rng(0)
         cell = df.select(pl.concat_str("pool", "cls")).to_series().to_numpy()
         counts = np.zeros((args.boot, df.height))
@@ -232,7 +230,6 @@ def main() -> None:
     print(pl.DataFrame(rows[best], schema=[*COMPONENTS, "obscurity", "maha"], orient="row").with_columns(
         pl.Series("post", post[best]), *[pl.Series(s, preds[best, j]) for j, s in enumerate(systems)]).with_columns(
         pl.all().round(3)))
-    # The headline's own composition, for reference.
     for a in (1.0,):
         mean, _ = component_moments(values_at[a], len(systems))
         h = np.array([0.16 * 0.78, 0.16 * 0.22, 0.45 * 0.78, 0.45 * 0.22, 0, 0.39, 0])

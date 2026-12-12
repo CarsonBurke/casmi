@@ -46,7 +46,6 @@ def test_relocation_is_invariant_to_numbering():
 
 
 def test_crossover_and_controlled_shared_labels():
-    # Ethanol can be assembled from ethane and water fragments, neither parent has oxygen and two carbons.
     a = graph("CCC", [(0, 1), (1, 2)])
     b = graph("CO", [(0, 1)])
     target = graph("CCO", [(0, 1), (1, 2)])

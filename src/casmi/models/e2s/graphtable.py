@@ -28,9 +28,9 @@ from casmi.cache import random_access, read_ahead
 from casmi.e2s.kpack import _copy_rows
 from casmi.molstore import MolStore
 
-WINDOW = 262_144  # rows a table holds at most: inverse's scoring plans in windows of this size
-PIECE_BYTES = 32 << 20  # a thread's unit of copying: small enough that pieces balance, large enough to amortise
-THREADS = 4  # the host rule's most for a pool without an explicit OK; reads in flight are pieces, not threads
+WINDOW = 262_144
+PIECE_BYTES = 32 << 20
+THREADS = 4
 
 
 def pieces(nbytes: np.ndarray, piece: int = PIECE_BYTES) -> list[tuple[int, int]]:
@@ -72,7 +72,7 @@ def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarr
         shape = (int(offs[name][-1]), *x.shape[1:])
         out[name] = np.empty(shape, x.dtype) if allocate is None else allocate(name, shape, x.dtype)
         width[name] = int(np.prod(x.shape[1:], dtype=np.int64))
-        flat[name] = np.asarray(x).reshape(-1)  # a plain view of the map: what the compiled copy reads
+        flat[name] = np.asarray(x).reshape(-1)
         nbytes += n * width[name] * x.dtype.itemsize
     work = pieces(nbytes, piece)
     for x, _ in columns.values():
@@ -99,7 +99,7 @@ def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarr
             copy(k)
     else:
         with ThreadPoolExecutor(min(threads, len(work))) as pool:
-            for _ in pool.map(copy, range(len(work))):  # disjoint destinations
+            for _ in pool.map(copy, range(len(work))):
                 pass
     return out, offs
 
@@ -125,9 +125,9 @@ def window_bytes(store: MolStore, rows: np.ndarray) -> int:
     """The bytes `molstore_window(store, rows)` will hold (`pinned_bytes`), from the store's offsets alone: what a
     caller declares before filling one. np500's calls: 13.6 and 18.1 KB a molecule of the full store."""
     rows = np.asarray(rows, np.int64)
-    total = 8 * (len(rows) + 1) * sum(1 for g in store._groups if g is not None)  # offsets
+    total = 8 * (len(rows) + 1) * sum(1 for g in store._groups if g is not None)
     total += sum(np.dtype(t).itemsize * len(rows) for g, cols in store._groups.items() if g is None
-                 for t, _ in cols.values())  # status
+                 for t, _ in cols.values())
     for x, off in _stored(store).values():
         total += int((off[rows + 1] - off[rows]).sum()) * x.strides[0]
     return total
@@ -149,20 +149,20 @@ def molstore_window(store: MolStore, rows: np.ndarray, *, threads: int = THREADS
             arrays |= {name: np.asarray(getattr(store, name)[rows]) for name in cols}
         elif cols:
             arrays[group] = offs[next(iter(cols))]
-        else:  # a computed store's fragment and formula counts, rebased: the room its computed records fill
+        else:
             off = getattr(store, group)
             arrays[group] = np.r_[0, np.cumsum(off[rows + 1] - off[rows])].astype(np.int64)
     window = MolStore.__new__(MolStore)
     window.root = None
     window.computed = store.computed
     window._groups = store._groups
-    for array in arrays.values():  # shared with forked collators, and read-only as a map is
+    for array in arrays.values():
         array.setflags(write=False)
     window._mapped = arrays
     for name, array in arrays.items():
         setattr(window, name, array)
-    window._random = True  # in memory: no advice to give
-    window._checked = True  # the source's verdict, above
+    window._random = True
+    window._checked = True
     window._canary_error = None
     window._process_state()
     return window

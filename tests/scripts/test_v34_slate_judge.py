@@ -95,7 +95,6 @@ def test_gross_debits_and_empirical_alternative_proposal_losses():
 
 
 def test_whole_judge_reports_gain_against_raw_with_misses_still_in_both_classes(monkeypatch):
-    # Two owners per merged family, two proposals per owner. The last family has no true proposal.
     family = np.repeat(np.arange(40), 2)
     present = family != 39
     masked = np.arange(80) % 2 == 1

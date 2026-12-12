@@ -12,7 +12,6 @@ from scripts.discovery import observed_physical_resolve as physical
 from scripts.discovery import observed_two_channel_issue as second
 from scripts.discovery.refit_model_data import require
 
-# Frozen route counts from 40059/60, ordered (all, either endpoint clipped).
 REFERENCE = {
     "prospective": {"products": (16_270_988, 38_152), "full": (15_874_298, 37_028)},
     "history": {"products": (15_864_650, 116_599), "full": (15_501_995, 116_265)},
@@ -23,7 +22,6 @@ REFERENCE = {
 def census(index, channel, owners, n, k1_off, k1, k2_off, k2):
     """Count routes, slots, and distinct observed peaks without dense per-route addresses."""
     routes = np.zeros((2, 2, 4), np.int64)
-    # Axes all, clipped, clipped without compatible parent, clipped with compatible parent.
     slots = np.zeros((index.size, 4), np.int32)
     distinct = np.zeros_like(slots)
     measured = np.zeros((n, 96, 4), np.int32)

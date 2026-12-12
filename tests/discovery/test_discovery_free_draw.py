@@ -118,7 +118,6 @@ def test_slabs_match_even_when_an_arm_advances_beyond_eos(tmp_path, monkeypatch)
         def sample_rounds(self, heavy, rounds):
             assert rounds == 1
             draws.append((self.is_native, self.rng.initial_seed()))
-            # Different burn after each group simulates unequal numbers of CUDA graph replays.
             scores = torch.rand(draw.BATCH, draw.WIDTH, generator=self.rng)
             torch.rand(15 if self.is_native else 1, generator=self.rng)
             tokens = torch.zeros(*scores.shape, Writer.config.max_len, dtype=torch.uint8)

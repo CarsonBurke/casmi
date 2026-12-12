@@ -48,13 +48,10 @@ from scripts.specworld.profile_fragment_reader import ProfileShape, objective, r
 
 WIDTH = 7
 OWNERS = 48
-# Tiles whose records are being read into the page cache ahead of collation.
 AHEAD = 16
 LIMITS = (1, 1, 1)
 FORMAT = "casmi-specreader-frag-quarter-v1"
 ROOT = Path("data/tmp/ranker_union_20261128/family-routes")
-# The measured mixed tile sets the common allocation. The heavy allocation
-# handles single-owner tails and ordinary tiles always use the common one.
 BASE = np.array([160, 4096, 65536, 4096, 36864, 131072,
                  384, 43008, 1792, 303104, 655360, 245760, 1966080])
 UNBOUNDED = np.iinfo(np.int64).max // 4
@@ -184,8 +181,6 @@ def owner_costs(draws, acqs, owners, candidates, wrong):
     right_n, wp = np.diff(acqs.right_offsets)[owners], np.diff(acqs.wrong_offsets)[owners] * wrong
     right_pk = scan_peaks(acqs.right_offsets, acqs.right_scans, acqs.spectra)[owners]
     wrong_pk = scan_peaks(acqs.wrong_offsets, acqs.wrong_scans, acqs.spectra)[owners] * wrong
-    # Counts may overestimate when a drawing is repeated or a donor is a
-    # candidate. The native collator determines exactly which rows are live.
     scans, peaks = right_n + wp, right_pk + wrong_pk
     return np.column_stack((
         count, (atom + real).sum(1), frag.sum(1), bond.sum(1), formulas.sum(1),
@@ -267,7 +262,6 @@ class Feed:
         matched = acqs.donor_qids >= 0
         if not np.array_equal(draws.qids[donor_i[matched]], acqs.donor_qids[matched]):
             raise ValueError("wrong-spectrum donor leaves the signed fold")
-        # A fit never reads a held owner's spectra as a donor. A scoring-only feed may read any signed donor.
         self.wrong = matched if scoring else matched & (held == held[donor_i])
         self.veto = np.isin(self.proposal_keys, key[held])
         _, codes = np.unique(np.concatenate((key, self.proposal_keys, self.donor_keys)), return_inverse=True)
@@ -288,8 +282,6 @@ class Feed:
         wrong = not validate if wrong is None else wrong
         cost = owner_costs(self.draws, self.acqs, owners, proposals, self.wrong[owners] & wrong)
         burden = np.max(cost[:, :-1] / self.base[:-1], axis=1)
-        # Sort by packing burden within mixed owner blocks, then mix the
-        # resulting whole tiles once. Deterministic randomization is by visit.
         rng = np.random.default_rng(20261128 + visit)
         blocks = np.array_split(rng.permutation(len(owners)), max(1, math.ceil(len(owners) / 2048)))
         result = []
@@ -416,8 +408,6 @@ def split_update(buffers, batch, score, optimizer, ema, p, loss_fn=None):
     loss = loss_fn(right, wrong, batch.views)
     weight = torch.autograd.grad(loss, (right, wrong))
     optimizer.zero_grad(set_to_none=True)
-    # Backward may still read its input views while the next buffer loads;
-    # StaticBatch orders the device overwrite after the current stream.
     for buf in buffers:
         batch.load(buf)
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):

@@ -93,8 +93,6 @@ def probe(program, doc, members, bundle, stamp):
             path.mkdir(parents=True)
         (inputs / program.COMPETITION).symlink_to(old.RAW)
         (residual / "mount.json").symlink_to(RESIDUAL.resolve())
-        # Presence and physical output producers already verify each generated
-        # block. Their local immutable parent represents those exact files here.
         catalogue = archive.BUNDLE.resolve()
         for key in program.WEIGHTS:
             (residual / key).symlink_to(catalogue / key)

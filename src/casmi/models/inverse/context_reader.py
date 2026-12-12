@@ -36,8 +36,6 @@ class Neighborhood(nn.Module):
         self.project = nn.Linear(2 * DIMENSION, 32, bias=False)
 
     def forward(self, sides: Tensor, codes: Tensor) -> Tensor:
-        # A dictionary of additive displacements starts at the measured
-        # features, including for unseen contexts. Mask pad on lookup.
         hidden = self.codebook[codes] * (codes != 0)[..., None]
         delta = self.project(hidden.flatten(2))
         return sides + torch.tanh(delta * 4)
@@ -51,8 +49,6 @@ class Conservation(nn.Module):
         self.raw = nn.Parameter(torch.full((CHANNELS, 3), -2.4))
 
     def forward(self, support: Tensor) -> Tensor:
-        # A bank of saturating response curves allows separate slopes
-        # near zero and in the interior. Every contribution is nonnegative.
         slope, middle, low = F.softplus(self.raw.float() * 1.5).unbind(1)
         x = support.float()
         terms = x * slope + x / (0.25 + x) * middle + x / (0.025 + x) * low

@@ -13,8 +13,6 @@ from rdkit import Chem
 
 from casmi.denovo.tokens import Vocab, token_element
 
-# Upper bounds on local bond sums for the Writer's organic-subset vocabulary.
-# The extra invalid boundary lets a lookup clamp safely without allowing overflow.
 _ORDINARY_CAP = 12
 _AROMATIC_CAP = 8
 _BONDS = {"-": 1, "=": 2, "#": 3, ":": 4}
@@ -32,9 +30,6 @@ def _atom_table(vocab: Vocab) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             raise ValueError(f"unrecognized Writer atom token {token!r}")
         atom = atom_mol.GetAtomWithIdx(0)
         aromatic[i] = atom.GetIsAromatic()
-        # Atom property-cache valence uses the incident bond orders, aromatic
-        # flag, element, charge and explicit H. A star computes this local rule
-        # once for each token and neighborhood, without parsing sampled strings.
         for ordinary in range(_ORDINARY_CAP):
             for arom in range(_AROMATIC_CAP if aromatic[i] else 1):
                 star = Chem.RWMol()
@@ -50,8 +45,6 @@ def _atom_table(vocab: Vocab) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
                 except (Chem.AtomValenceException, Chem.KekulizeException):
                     continue
                 hydrogen[i, ordinary, arom] = center.GetTotalNumHs()
-    # Some aromatic valences become valid after more bonds. Admit such prefixes
-    # and require final local validity for EOS.
     feasible = (hydrogen >= 0)[:, ::-1, ::-1]
     feasible = np.maximum.accumulate(np.maximum.accumulate(feasible, axis=1), axis=2)[:, ::-1, ::-1].copy()
     return aromatic, hydrogen, feasible
@@ -81,7 +74,6 @@ class SmilesGrammar:
         self.bond_tokens = torch.as_tensor([_BONDS.get(t, 0) for t in vocab.tokens],
                                            device=device, dtype=torch.int32)
         rings = [i for i, t in enumerate(vocab.tokens) if t.isdecimal() or t.startswith("%")]
-        # Slot zero is a dummy for rows that sampled a non-ring token.
         self.ring_tokens = torch.as_tensor(rings, device=device, dtype=torch.long)
         self.ring_slots = vec(size)
         self.ring_slots[self.ring_tokens] = torch.arange(1, len(rings) + 1, device=device, dtype=torch.int32)
@@ -103,8 +95,6 @@ class SmilesGrammar:
         self.target_h = vec(batch)
 
     def reset(self, target_h: torch.Tensor) -> None:
-        # Rows are populated before their first reference. Only these running
-        # registers plus the sentinel and ring slots require blanket clearing.
         self.target_h.copy_(target_h)
         for state in (self.atom, self.n_atoms, self.depth, self.need_atom, self.pending, self.ring_atom,
                       self.total_h, self.invalid_atoms):
@@ -231,7 +221,6 @@ class SmilesGrammar:
         self.ring_atom[ring_index] = torch.where(is_ring, torch.where(closing, 0, current),
                                                 self.ring_atom[ring_index]).int()
         self.ring_bond[ring_index] = torch.where(is_ring, torch.where(closing, 0, self.pending), ring_bond)
-        # Slot zero is unused, including branch stack reads when depth is zero.
         branch_slot = torch.where(open_branch, self.depth + 1, 0).long()
         self.branches[self.row, branch_slot] = current.int()
         branch = self.branches[self.row, self.depth.long()]

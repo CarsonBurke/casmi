@@ -142,7 +142,6 @@ def test_sirius_only_sees_remaining_formulas_with_recomputed_counts(monkeypatch)
     x = np.array([23.0])
     scan = CleanScan(x, x, x, x, None, BAG.adduct, (), BAG.instrument)
     bag = replace(BAG, scans=(scan,))
-    # Remove one whole formula group and half of another.
     db = _catalogue().without_rows([4, 6, 7])
     rows = db.retrieve(bag, curated=CuratedCatalogue.load(None))
     assert rows == _catalogue([4, 6, 7]).retrieve(bag, curated=CuratedCatalogue.load(None))

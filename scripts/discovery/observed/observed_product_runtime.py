@@ -80,7 +80,6 @@ def energies(base, absolute):
 
 
 def exposure(root, pins, sid, values, stats):
-    # The sealed deployment module fuses topology with the ordered K1/K2 scan.
     from scripts.discovery import observed_geometry_paths
 
     return observed_geometry_paths.build(root / "graph", sid, pins["graph"], values, stats=stats)

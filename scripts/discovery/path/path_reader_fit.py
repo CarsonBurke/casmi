@@ -66,8 +66,6 @@ def contract():
 
 def budget(cost1, cost2, epochs, batch=BATCH):
     """Use the two-axis scheduler, then bound each physical address axis exactly."""
-    # The total bonds and event counts dominate memory traffic. Replay
-    # the same deterministic schedule when producing the graph inputs.
     cost = cost1 + cost2
     ids, _, sentinel = cleavage_fit.schedule(cost, epochs, batch)
     sizes = np.concatenate((cost1, cost2), axis=1)[ids].sum(2)

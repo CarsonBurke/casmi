@@ -110,8 +110,6 @@ if not (DATA_ROOT / "data/cache").exists():
 
 def test_spec_denoise_abc_torch_parity_and_fallback() -> None:
     cfg = DenoiseConfig.from_mode("ABC")
-    # Scan 0: valid fragments + ringing peak (pmz - 0.2) + above-pmz (pmz + 1.0) + impossible mass defect (150.5)
-    # Scan 1: only 2 peaks, one bad -> triggers min_peaks_keep=2 fallback (keeps both!)
     pmz_s0, pmz_s1 = 300.15, 250.10
     mz_s0 = np.array([100.05, 150.50, 200.12, pmz_s0 - 0.20, pmz_s0 + 1.00], dtype=np.float32)
 
@@ -129,14 +127,11 @@ def test_spec_denoise_abc_torch_parity_and_fallback() -> None:
         p_mz, pmz, w_in, peak_valid, scan_idx, 2, cfg, abs_charge=abs_z
     )
     assert pv_out[0, :5].tolist() == ref_s0.tolist()
-    # Scan 1 had only 1 surviving peak (< min_peaks_keep=2), so fallback keeps both!
     assert pv_out[0, 5:7].tolist() == [True, True]
     assert pv_out[0, 7].item() is False
-    # Per-scan weights sum to 1.0
     assert abs(float(w_out[0, :5].sum()) - 1.0) < 1e-5
     assert abs(float(w_out[0, 5:7].sum()) - 1.0) < 1e-5
 
-    # Multiply-charged (|z|=2) is exempt from Filter C (150.50 survives)
     abs_z2 = torch.full_like(scan_idx, 2)
     _, pv_z2 = apply_spec_denoise_abc_torch(p_mz, pmz, w_in, peak_valid, scan_idx, 2, cfg, abs_charge=abs_z2)
     assert pv_z2[0, 1].item() is True
@@ -148,7 +143,6 @@ def test_eps0_loss_and_compiled_step_parity() -> None:
     model_eager = SpecGenWriter(cfg, TINY_VOCAB, d_specuni=32)
     model_comp = SpecGenWriter(cfg, TINY_VOCAB, d_specuni=32)
     model_comp.load_state_dict(model_eager.state_dict())
-    # Open gate slightly so SpecUni path participates in gradients
     with torch.no_grad():
         model_eager.specuni_adapter.gate.fill_(0.05)
         model_comp.specuni_adapter.gate.fill_(0.05)
@@ -173,14 +167,12 @@ def test_eps0_loss_and_compiled_step_parity() -> None:
     qp = torch.randn(2, 6, 32)
     pv = torch.ones(2, 6, dtype=torch.bool)
 
-    # 1. eps=0.0 fused CE matches grammar_smoothed_nll_loss(..., eps=0.0)
     logits_e = model_eager.forward_with_specuni(tokens[:, :-1], formula, ev, specuni_qp=qp, specuni_mask=pv)
     loss_hard = compute_specgen_v2_loss(logits_e, tokens[:, 1:], TINY_VOCAB.pad, eps=0.0)
     valid_mask = compute_grammar_valid_masks(tokens, formula, TINY_VOCAB)
     loss_gs0 = grammar_smoothed_nll_loss(logits_e, tokens[:, 1:], valid_mask, TINY_VOCAB.pad, eps=0.0)
     assert torch.allclose(loss_hard, loss_gs0, atol=1e-5, rtol=1e-5)
 
-    # 2. torch.compile step parity (backend="eager" in CPU test for <2s budget; Inductor tested on GPU)
     compiled_fwd = torch.compile(model_comp.forward_with_specuni, backend="eager")
     logits_c = compiled_fwd(tokens[:, :-1], formula, ev, specuni_qp=qp, specuni_mask=pv)
     loss_c = compute_specgen_v2_loss(logits_c, tokens[:, 1:], TINY_VOCAB.pad, eps=0.0)

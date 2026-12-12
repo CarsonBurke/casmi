@@ -88,7 +88,6 @@ def contrast(target, arms, key):
 
 
 def individual(target, arms):
-    # Owner order is the existing observation axis. Zero denotes no retained rank.
     raw_rank = np.column_stack([a[1]["evidence"] for a in arms])
     formula_rank = np.column_stack([a[1]["within"] for a in arms])
     raw_rr = np.column_stack([a[0]["evidence"] for a in arms])

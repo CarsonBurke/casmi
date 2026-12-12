@@ -14,7 +14,6 @@ def batch(prefix, n, delta):
 
 @pytest.mark.parametrize(("delta", "verdict"), [(1, "gain"), (-1, "loss")])
 def test_crossing_matches_literal_mixture_and_stops(delta, verdict):
-    # At alpha .05, a single comparison needs wealth 40 in either direction.
     def wealth(n):
         return sum((1 + b) ** n for b in (0.9, 0.5, 0.25, 0.125, 0.0625, 0.03125)) / 6
 
@@ -30,7 +29,6 @@ def test_crossing_matches_literal_mixture_and_stops(delta, verdict):
 
 
 def test_optional_stopping_exact_fair_sign_null():
-    # Enumerate every stream, reporting the first direction in either tail.
     hits = 0
     for path in product((-1, 1), repeat=10):
         monitor = FamilyMonitor(comparisons=1, exposed=[], alpha=0.1)
@@ -89,7 +87,6 @@ def test_budget_validation(slots, alpha):
 
 
 def test_magnitude_matters_even_when_most_families_improve():
-    # Counting signs would favour the trial despite the larger paired losses.
     changes = batch("small", 100, 0.01) | batch("large", 30, -0.5)
     monitor = FamilyMonitor(comparisons=1, exposed=[])
     monitor.register("pair", [changes])

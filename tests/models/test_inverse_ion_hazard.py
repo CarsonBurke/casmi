@@ -27,8 +27,6 @@ def inputs():
 
 
 def test_partition_of_all_routes_charges_unobserved_sites():
-    # Every mark density ratio equals one; the conditional score is neutral
-    # for both molecules despite a tenfold difference in route abundance.
     rate = torch.tensor([[0.03, 0.3]])
     mass = rate[:, :, None].expand(1, 2, 3).flatten()
     score = ion_hazard.conditional(mass, rate, torch.tensor([[1.0, 2.0, 1.0]]), torch.tensor([1.0]))

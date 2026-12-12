@@ -41,7 +41,7 @@ from casmi.one.trunk import EVIDENCE, Condition, Graph, TrunkConfig
 from casmi.training import EMA, lr_at, make_optimizers, require_saved_order, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[4]
-LOSS_SCALE = 100.0  # nats per structure; the loss's scale only
+LOSS_SCALE = 100.0
 READ_DRAWS = 4
 GROUPS = ("queries", "synth", "formula_only")
 
@@ -152,7 +152,7 @@ class Reads:
                             u = torch.rand(B, device=device).clamp(min=1e-6)
                             state = torch.cuda.get_rng_state(device)
                             c = model.loss(g, cond, u)
-                            torch.cuda.set_rng_state(state, device)  # the same hidden sets for both terms
+                            torch.cuda.set_rng_state(state, device)
                             f = model.loss(g, None, u)
                             w = ok.float()
                             cond_sum += float((c["nelbo"] * w).sum())
@@ -201,7 +201,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
     step, best = 0, float("inf")
     if saved:
         model.load_state_dict(saved["model"])
-        require_saved_order(model, params, saved["model"])  # EMA and optimiser state are positional
+        require_saved_order(model, params, saved["model"])
         for o, s in zip(opts, saved["opts"], strict=True):
             o.load_state_dict(s)
         from casmi.training import device_lrs
@@ -214,7 +214,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
                      start=step, holdout=ROOT / recipe.holdout)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
                                          prefetch_factor=4, persistent_workers=False, multiprocessing_context="forkserver")
-    loss_fn = compile_fn(batch_loss, variants=8)  # over the recipe's buckets, at Dynamo's default limit
+    loss_fn = compile_fn(batch_loss, variants=8)
     reads = Reads(recipe, config)
     board = SummaryWriter(out / "tb")
     deadline = start + 60 * minutes

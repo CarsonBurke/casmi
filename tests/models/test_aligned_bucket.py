@@ -35,9 +35,8 @@ def test_bucket_table_holds_every_identity_the_truth_and_the_shortlist_rows_besi
     shortlist = pl.DataFrame({"qid": [7, 7, 7, 3, 5], "ik14": ["BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC", "GGGGGGGGGGGGGG", "ZZZZZZZZZZZZZZ", "AAAAAAAAAAAAAA"],
                               "is_true": [True, False, False, True, False], "smiles": ["COC", "OCC", "C=CO", "COCC", "CCO"]})
     t = score.bucket_table(queries, Store(), shortlist)
-    assert t["qid"].to_list() == [3, 3, 3, 7, 7, 7, 7, 9]  # grouped by query
+    assert t["qid"].to_list() == [3, 3, 3, 7, 7, 7, 7, 9]
     by = {q: part for (q,), part in t.group_by("qid")}
-    # A database truth: the bucket's representatives, then the shortlist's rows that are none of them (a duplicate, a made one).
     assert by[7]["ik14"].to_list() == ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC", "GGGGGGGGGGGGGG"]
     assert by[7]["is_true"].to_list() == [False, True, False, False]
     assert by[7]["bucket"].to_list() == [True, True, False, False]
@@ -45,13 +44,11 @@ def test_bucket_table_holds_every_identity_the_truth_and_the_shortlist_rows_besi
     assert by[7]["member"].to_list() == [False, True, False, False]
     assert by[7]["w1"].to_list() == [False, True, True, True]
     assert by[7]["smiles"].to_list() == ["CCO", "COC", "OCC", "C=CO"]
-    # A truth the database lacks follows its bucket once, though the shortlist holds it too.
     assert by[3]["ik14"].to_list() == ["DDDDDDDDDDDDDD", "EEEEEEEEEEEEEE", "ZZZZZZZZZZZZZZ"]
     assert by[3]["is_true"].to_list() == [False, False, True]
     assert by[3]["bucket"].to_list() == [True, True, False]
     assert by[3]["w1"].to_list() == [False, False, True]
     assert by[3]["member"].to_list() == [False, True, False]
-    # A formula the database lacks: the truth alone.
     assert by[9].select("ik14", "is_true", "row", "bucket", "w1").row(0) == ("QQQQQQQQQQQQQQ", True, -1, False, False)
     assert t.schema["qid"] == pl.UInt32
 

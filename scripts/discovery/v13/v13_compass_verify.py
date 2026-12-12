@@ -48,7 +48,6 @@ def run(work):
 
     from casmi import discovery_ion, submit
 
-    # Observe the unmodified return before assignment. One physical forward pass.
     rt, _ = discovery_ion.install(work)
     evaluate = rt.evaluate
     outputs = []
@@ -103,7 +102,6 @@ def run(work):
         present = [origins[q, s] for s in choices]
         listed += sum(present)
         mixed += int(0 < sum(present) < 15)
-        # Python stable ordering by descending full score and initial rank.
         order = sorted(
             range(15), key=lambda j: (-(old[ids[j]] + 0.5 * present[j] + 0.25 * float(update[1, i, j])), j)
         )

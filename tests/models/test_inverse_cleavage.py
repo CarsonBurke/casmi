@@ -8,8 +8,6 @@ from casmi.inverse.cleavage_pack import Batch
 
 
 def example():
-    # Two candidates, three real cuts. Two events share a peak on the
-    # first candidate and one more supports the opposite direction of cut 1.
     torch.manual_seed(19)
     cut = torch.zeros(4, 24, dtype=torch.uint8)
     hit = torch.zeros(6, 8, dtype=torch.uint8)
@@ -57,7 +55,6 @@ def test_exact_marginal_likelihood_and_absence():
         p.data.zero_()
     score = net(b, x, events, *args)
     rate = 0.035
-    # Candidate 0 offers two explanations of one peak, then one of another.
     masses = torch.tensor([[2, 1], [1, 1]]) * rate * 8
     exact = masses.log1p().sum(1) - torch.tensor([4, 2]) * rate
     torch.testing.assert_close(score[0], exact)

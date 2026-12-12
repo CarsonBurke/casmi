@@ -21,8 +21,6 @@ def strict_mask():
     contradiction.verify()
     require(clean.PINS[clean.BLOCK] == MARK, "inference-only or transfer-only mask")
     denied = clean.blocked()
-    # Only identifier strings are consulted in alias closure. Do not open any
-    # held spectra, pilot identities, or selected transfer/query memberships.
     tab, corrected = cover.identities()
     st = clean.owners()
     require(tab["key"].equals(st["key"]), "changed standardization")

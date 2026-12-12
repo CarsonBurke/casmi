@@ -19,7 +19,6 @@ from scripts.discovery.observed_bank import TILE, WIDTH
 def axes(banned, *, active=None, groups=(2, 0, 1, 0)):
     grid = SimpleNamespace(off=np.array([0, 4, 8, 13]), reps=np.array([3, 2, 4]))
     group = np.array(groups, np.int32)
-    # Group zero is shared between two different owners.
     start = grid.off[group]
     size = grid.reps[group]
     visible = np.array(

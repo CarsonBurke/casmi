@@ -102,7 +102,6 @@ def scores(models, history, *, chunk=CHUNK):
     device = next(next(iter(models.values())).parameters()).device
     host, positions = packed(history)
     ions, valid, sites, prices, available = (torch.as_tensor(x, device=device) for x in host)
-    # The four rooted codes depend on the graph alone. Derive once across all conditions.
     arrays = ions, valid, relational.rooted(sites), prices, available
     n, k = host[-1].shape
     logits = torch.empty((len(policy), n, k), device=device)

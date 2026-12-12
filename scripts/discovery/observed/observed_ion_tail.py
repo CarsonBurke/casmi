@@ -41,15 +41,15 @@ PAIR_FIELDS = (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Tail:
-    scans: np.ndarray  # [N+1] owner → acquisition
-    peaks: np.ndarray  # [S+1] acquisition → physical occurrence
-    total: np.ndarray  # [S] original summed raw power in acquisition order
-    retained: np.ndarray  # [N,96] original occurrence, -1 padding
-    flags: np.ndarray  # [P] original occurrence → measured repeat and retention
-    partner: np.ndarray  # [P] strongest matched counterpart in another scan, -1 absent
-    offsets: np.ndarray  # [N+1] owner → additional occurrences
-    extra: np.ndarray  # [P-H] all additional occurrence addresses in priority order
-    pairs: np.ndarray  # [N,len(PAIR_FIELDS)] audit of physical scan pairs
+    scans: np.ndarray
+    peaks: np.ndarray
+    total: np.ndarray
+    retained: np.ndarray
+    flags: np.ndarray
+    partner: np.ndarray
+    offsets: np.ndarray
+    extra: np.ndarray
+    pairs: np.ndarray
 
 
 @njit(cache=True)
@@ -252,8 +252,6 @@ def _priority(scans, peaks, flags, fraction, offsets):
     result = np.empty(offsets[-1], np.int32)
     for q in range(len(scans) - 1):
         a, b = offsets[q], offsets[q + 1]
-        # Weak responses with a partner in an independent acquisition receive
-        # priority, then multiple- and cross-energy support. Keep every tail.
         key = np.empty(b - a, np.float64)
         pos = np.empty(b - a, np.int32)
         j = 0

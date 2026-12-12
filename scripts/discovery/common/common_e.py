@@ -20,7 +20,7 @@ SLOTS = "1cf1dad892570a00198bd3e2438dae51bab089320c4846d6294d7433569f224c"
 CHECKPOINT = "f5341c45cfc62bba3d617cccec9095666a5356d610412d877f099055900806f0"
 OBSERVATIONS = "bff0a7d0724de333a5fec112258e70df6c05ee443d8d8be71a2d4627e147c51d"
 CORRECTED = "22df6343ee06333a05d8b28c9968320e1425a15122e1b97399952f053cb2ba7f"
-READER = "e1bb046989902dc28946d70e4e85dd0517fd8b2c35761e7ea999aff2dfbd0c0a"
+READER = "68be26797aa8522578e369c9bdd744ed4d99d3b2c82e6626aaebe013830915dd"
 OUTPUTS = ("ll_fwd", "log_L_E", "delta_ll_E")
 PEAKS = ("peak_matched", "peak_explained", "peak_llr", "peak_ll")
 AXES = ("peak_mz", "peak_feat", "peak_adduct", "peak_w_safe")
@@ -115,7 +115,6 @@ def pack(spectra, scans, *, index, off, obs, formula, retrieval, forward, absenc
         and all(np.isfinite(x).all() for x in (forward, retrieval, absence)),
         "missing candidate features",
     )
-    # One gather per query. Every candidate sees exactly the same centroid ordinals.
     lengths = np.tile(counts, k)
     offsets = np.r_[0, lengths.cumsum()]
     selected = np.arange(offsets[-1]) + np.repeat(off[index.ravel()] - offsets[:-1], lengths)
@@ -137,7 +136,6 @@ def pack(spectra, scans, *, index, off, obs, formula, retrieval, forward, absenc
     )
     bag = pack_bag_per_peak(pp, 0, np.arange(k), formula, forward, max_peaks=256)
     if allow_empty and not len(selected):
-        # Global all-ion Forward outputs remain present. Collation masks every peak.
         bag["cand_valid"][:] = True
     require(bag["cand_valid"].all(), "unsupported physical evidence")
     features = np.zeros((k, 16), np.float32)
@@ -233,7 +231,6 @@ class CommonEvidence:
                 out.append(torch.stack((batch["ll_fwd"], ll, delta), -1))
                 order.append(ids)
         result = [None] * len(bags)
-        # Copy in a single transfer, not one synchronization per acquisition.
         flat = torch.cat([x.flatten(0, 1) for x in out]).cpu().numpy().astype(np.float64)
         start = 0
         for ids, part in zip(order, out, strict=True):

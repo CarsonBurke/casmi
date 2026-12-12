@@ -112,7 +112,7 @@ DEFAULT_OUT_DIR = DATA / "tmp/v12_grand_20261204/offline_eval"
 class GrandArmSpec:
     name: str
     desc: str
-    specuni_tag: str  # "5m_v28", "6m_v29", or "7m_v29"
+    specuni_tag: str
     use_fwd5_lce: bool = True
     use_e2e_stepped: bool = False
     engine_cols: tuple[str, ...] = ENGINES_5
@@ -397,7 +397,6 @@ def _evaluate_commonkey_arm(
         va_lp, _ = ck_f.score_from_tables(va_slots, q_va, r_va, nov_f)
         oof_lp[va_r] = va_lp
 
-    # Full-W1 fit for zero-shot H1, NP500, SwapGuard & bundle export
     phys_full = _fit_phys_spec(spec, w1_c, w1_truth, w1_owners, proto, bcfg)
     a1_full = _fit_arm1_wf(
         w1_c,
@@ -532,7 +531,6 @@ def _evaluate_isodiff_overlay(
         rr_a, _, km = eval_issued_rr(top_a, w1_owners, km, workers=workers)
         rr_by_alpha[a] = rr_a
 
-    # Strict 5-fold family-grouped OOF alpha selection optimizing board-weighted W1 MRR
     oof_rr = np.zeros(w1_owners.height, dtype=np.float64)
     fold_alphas: list[float] = []
     for f in range(5):
@@ -623,7 +621,6 @@ def main() -> None:
         np_base = load_np500_panel(DATA, include_archived_plugins=False)
         np_strata = _load_np500_strata(np_base.owners)
 
-        # Query acquisition features (exact same SpectrumStore extraction as live serve!)
         w1_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
         h1_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/kaggle_v8_composition_20261128/readers/h1/shelf/pack/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
         np_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
@@ -642,7 +639,6 @@ def main() -> None:
         h1_qmeta = extract_query_meta_from_store(h1_qdf, h1_st)
         np_qmeta = extract_query_meta_from_store(np_qdf, np_st)
 
-        # Base SwapGuard tables
         e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
         e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
         sg_right_base, sg_perm_base, _ = load_swapguard_tables(
@@ -665,7 +661,6 @@ def main() -> None:
         sg_right_base = _attach_acq_features(sg_right_base.join(sg_f_r, on=["qid", "ik14"], how="left", maintain_order="left"), np_acq)
         sg_perm_base = _attach_acq_features(sg_perm_base.join(sg_f_p, on=["qid", "ik14"], how="left", maintain_order="left"), sgp_acq)
 
-        # Attach v11 plugins + acquisition features
         w1_plug, _ = apply_plugins(w1_base.slots, _v11_plugins(V11_CACHE, "w1"))
         h1_plug, _ = apply_plugins(h1_base.slots, _v11_plugins(V11_CACHE, "h1"))
         np_plug, _ = apply_plugins(np_base.slots, _v11_plugins(V11_CACHE, "np500"))
@@ -673,7 +668,6 @@ def main() -> None:
         h1_plug = _attach_acq_features(h1_plug, h1_acq)
         np_plug = _attach_acq_features(np_plug, np_acq)
 
-        # Load per-model SpecUni caches (5m_v28, 6m_v29, 7m_v29) ONCE
         w1_keys, w1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "w1")
         h1_keys, h1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "h1")
         np_keys, np_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "np500")
@@ -687,7 +681,6 @@ def main() -> None:
         w1_folds = make_family_folds(w1_base.owners["family"].to_numpy(), n_folds=5, seed=20261129)
         q_to_fold = dict(zip(w1_base.owners["qid"].to_list(), w1_folds.tolist(), strict=True))
 
-        # --- Reference 1: strict 5-fold OOF v11-Unify ---
         print("[2/5] Computing references: v11-Unify (strict 5-fold OOF) & v12-CommonKey (5m_v28 ref)...", flush=True)
         v11_bundle = load_bundle(check_unsealed(MAIN_ROOT / "configs/v11_unify_bundle.json"))
         su_w1_5m = _build_specuni_df_with_basin_std(w1_keys, w1_pm, SEV2_5M_V28_NAMES)
@@ -736,7 +729,6 @@ def main() -> None:
         del w1_v11, h1_v11, np_v11
         gc.collect()
 
-        # Check if E2E-v2 stepped caches are ready
         step_ready = (
             (args.stepped_dir / "e2ev2_step_w1_k96.parquet").is_file()
             and (args.stepped_dir / "e2ev2_step_np500.parquet").is_file()
@@ -746,7 +738,6 @@ def main() -> None:
         print(f"  v11_unify_ref : BMG={bmg_v11['bmg']:.5f} EnvNP={bmg_v11['w1_envnp']:.5f} C3={_w1_slice_summary(rr_w1_v11, w1_base.owners)['C3']:.5f} H1={bmg_v11['h1']:.5f} NP500={bmg_v11['np500']:.5f}", flush=True)
         print(f"  E2E-v2 stepped cache ready: {step_ready} ({args.stepped_dir})", flush=True)
 
-        # Build principled Pass-2 ladder (with board-weighted RegimeTrust, 5m/6m/7m SpecUni, Fwd5-LCE, and E2E-v2 stepped)
         use_step = bool(step_ready)
         arms: list[GrandArmSpec] = [
             GrandArmSpec(
@@ -777,7 +768,6 @@ def main() -> None:
             )
         st_sfx = "_step" if use_step else ""
         arms.extend([
-            # 5m_v28 arms
             GrandArmSpec(
                 name=f"ck_5m_lce{st_sfx}_static",
                 desc="v12-CommonKey + 5m_v28 + Fwd5-LCE + E2E-v2 step (static 4-eng)",
@@ -841,7 +831,6 @@ def main() -> None:
                 regime_features=REGIME_SELFDIAG_ONLY,
                 l2_regime=0.50,
             ),
-            # 6m_v29 arms
             GrandArmSpec(
                 name=f"ck_6m_v29_lce{st_sfx}_regbw_fullsep4",
                 desc="v12-CommonKey + 6m_v29 + Fwd5-LCE + step + BoardW RegimeTrust(FullSep 4-eng L2=0.05)",
@@ -881,7 +870,6 @@ def main() -> None:
                 regime_features=REGIME_SELFDIAG_ONLY,
                 l2_regime=0.50,
             ),
-            # 7m_v29 arms (SEv2-5m + v28 + v29: zero dropped basin!)
             GrandArmSpec(
                 name=f"ck_7m_v29_lce{st_sfx}_static",
                 desc="v12-CommonKey + 7m_v29 + Fwd5-LCE + step (static 4-eng)",
@@ -947,7 +935,6 @@ def main() -> None:
             ),
         ])
 
-        # Precompute deduped common-key panels keyed by (specuni_tag, use_fwd5_lce, use_e2e_stepped)
         panel_cache: dict[tuple[str, bool, bool], tuple] = {}
         results: dict[str, dict] = {}
         bundles: dict[str, CommonKeyBundle] = {}
@@ -1017,9 +1004,7 @@ def main() -> None:
                 flush=True,
             )
 
-        # --- Step 4: Test IsoDiff-v2 (epoch1 & epoch3, bayes_renorm, c1p 0.80 & 0.55) on top passing base arms ---
         print("\n[4/5] Evaluating IsoDiff-v2 Top-8 arbitration (epoch1 & epoch3, strict 5-fold OOF alpha)...", flush=True)
-        # Pick top passing arm per SpecUni tag (5m_v28, 6m_v29, 7m_v29) AND top overall
         passing_bases = [
             nm for nm, r in results.items()
             if nm != "v12_commonkey_ref" and r["swapguard"]["gate_pass"]
@@ -1030,7 +1015,6 @@ def main() -> None:
             cand = next((nm for nm in passing_bases if spec_by_name[nm].specuni_tag == tag), None)
             if cand is not None:
                 iso_base_targets.append(cand)
-        # Also include top RegimeTrust arm overall if the per-tag pick happened to be static
         top_reg = next((nm for nm in passing_bases if spec_by_name[nm].fit_phys), None)
         if top_reg is not None and top_reg not in iso_base_targets:
             iso_base_targets.append(top_reg)
@@ -1064,7 +1048,6 @@ def main() -> None:
                         flush=True,
                     )
 
-        # --- Step 5: Paired Board-Matched Gate bootstraps vs BOTH v11_unify_ref & v12_commonkey_ref + Selection Gate ---
         print("\n[5/5] Running paired BMG bootstraps & Strict Selection Gate...", flush=True)
         ck_ref_rr = rr_store["v12_commonkey_ref"]
         ck_ref_bmg = float(results["v12_commonkey_ref"]["bmg"]["bmg"])
@@ -1120,7 +1103,6 @@ def main() -> None:
             if sel_checks["ALL_PASS"]:
                 candidates_pass.append(nm)
 
-        # Pick cleanest highest-BMG passing arm (fallback to highest-BMG SwapGuard-passing arm beating both refs if strict tie)
         winner_name: str | None = None
         if candidates_pass:
             winner_name = max(
@@ -1144,7 +1126,6 @@ def main() -> None:
         if winner_name is not None and not args.skip_export:
             bundles[winner_name].save(args.bundle_out)
             exported_path = str(args.bundle_out)
-            # Round-trip verification
             rt = CommonKeyBundle.load(args.bundle_out)
             assert rt.to_dict() == bundles[winner_name].to_dict(), "CommonKeyBundle round-trip mismatch!"
             print(f"\n  [EXPORTED WINNER] {winner_name} -> {args.bundle_out} (round-trip PASS)", flush=True)

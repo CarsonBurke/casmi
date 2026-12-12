@@ -74,7 +74,6 @@ def admit_sources(pack: WriterPack) -> tuple[pl.DataFrame, pl.DataFrame, np.ndar
                 & ~pl.col("metric_key").is_in(blocked.implode())).fill_null(False)
     molecules = molecules.filter(owner_ok)
     members = pl.read_parquet(mp, columns=["mol_id", "group", "spectra"]).filter(pl.col("spectra").list.len() > 0)
-    # Exact V4 group truth roles demand the same physical owner and canonical key.
     truths = pl.read_parquet(tp, columns=["group", "owner", "key"]).rename({"owner": "mol_id"})
     members = (members.join(truths, on=["group", "mol_id"], validate="1:1")
                .join(molecules.drop("key"), on=["mol_id"], validate="m:1"))
@@ -95,8 +94,6 @@ def admit_sources(pack: WriterPack) -> tuple[pl.DataFrame, pl.DataFrame, np.ndar
     eligible = eligible.sort("scan").group_by("mol").agg("scan", "spec_id", "root")
     owners = (members.drop("spectra", "metric_key").join(eligible, on="mol", validate="1:1")
               .sort("group", "key", "mol").unique(["group", "key"], maintain_order=True))
-    # The analog consensus uses every native TRAIN scan. A clean owner with one
-    # newly vetoed constituent cannot donate its cached aggregate.
     donor_ok = np.zeros(len(pack.molecules), dtype=bool)
     clean_donors = molecules.join(pl.read_parquet(mp, columns=["mol_id", "spectra"])
                                  .filter(pl.col("spectra").list.len() > 0).select("mol_id").unique(),

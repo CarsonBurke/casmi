@@ -64,7 +64,7 @@ def test_recreated_session_loader_does_not_consume_training_rng():
 @pytest.mark.parametrize("state,expected", [
     ({"step": 4}, None),
     ({"step": 10}, "completed"),
-    ({"step": 11, "batches": 9}, None),  # overflow parts are physical updates, not schedule
+    ({"step": 11, "batches": 9}, None),
     ({"step": 12, "batches": 10}, "completed"),
     ({"step": 4, "status": "completed"}, "completed"),
     ({"step": 4, "status": "culled"}, "culled"),
@@ -82,7 +82,6 @@ def test_ranking_plateau_resume_preserves_raw_and_ema_patience():
         uninterrupted(ranking_macro_mrr25=raw, ema_ranking_macro_mrr25=ema)
     resumed = AutoCullHook(specs, warmup_evaluations=2, patience_evaluations=3)
     resumed.load_state_dict(uninterrupted.state_dict())
-    # EMA improvement resets patience even when raw weights plateau.
     for raw, ema in [(.322, .34), (.322, .341), (.322, .342), (.322, .342)]:
         args = dict(ranking_macro_mrr25=raw, ema_ranking_macro_mrr25=ema)
         assert resumed(**args) == uninterrupted(**args)
@@ -91,7 +90,6 @@ def test_ranking_plateau_resume_preserves_raw_and_ema_patience():
 
 @pytest.mark.parametrize("terminal", ["completed", "culled"])
 def test_terminal_resume_repairs_stale_metadata_after_checkpoint_rename(tmp_path, terminal):
-    # Simulate termination after terminal last.pt succeeds but before publishing metadata.
     metadata = tmp_path / "run_state.json"
     metadata.write_text(json.dumps({"status": "paused", "step": 4}))
     checkpoint = {"status": terminal, "step": 10, "epoch": 2, "in_epoch": 3, "in_part": 1,
@@ -132,8 +130,6 @@ def schedule(epochs, total, progress=None, epoch=0, stop=None):
 
 
 def test_overflowing_batches_train_whole_within_the_planned_schedule():
-    # The audit's example: two planned batches, the first overflowing into two parts. Counting physical updates
-    # against the planned total trained only the first batch.
     updates, progress, _ = schedule([[["a1", "a2"], ["b"]]], total=2)
     assert updates == [("a1", 0.0, False), ("a2", 0.5, True), ("b", 1.0, True)]
     assert (progress.step, progress.batches) == (3, 2)
@@ -151,15 +147,13 @@ def test_resuming_anywhere_continues_the_same_updates(stop):
     epochs = [[["a"], ["b1", "b2", "b3"]], [["c"], ["d1", "d2"]]]
     whole, final, _ = schedule(epochs, total=4)
     head, progress, sampler = schedule(epochs, total=4, stop=stop)
-    resumed = Progress(**vars(progress))  # what the checkpoint after update `stop` holds
+    resumed = Progress(**vars(progress))
     tail, end, _ = schedule(epochs, total=4, progress=resumed, epoch=sampler.epoch)
     assert head + tail == whole
     assert end == final
 
 
 def test_evaluations_follow_whole_planned_batches():
-    # Every second planned batch of five, and the last; never after a part that leaves its batch unfinished (c1),
-    # though the batch count is then still that of the last evaluation.
     epochs = [[["a"], ["b"], ["c1", "c2"], ["d1", "d2", "d3"], ["e"]]]
     sampler, progress = SimpleNamespace(epoch=0, skip=0), Progress()
     evaluated = [(part, progress.batches) for part, _, completes in physical_updates(Epochs(sampler, epochs), sampler, progress, 5)
@@ -168,12 +162,12 @@ def test_evaluations_follow_whole_planned_batches():
 
 
 @pytest.mark.parametrize("batches,evaluated,culled,session_due,expected", [
-    (3, False, False, False, ("running", False)),  # the checkpointer saves when it is due
-    (3, True, False, False, ("running", True)),  # every evaluation saves
+    (3, False, False, False, ("running", False)),
+    (3, True, False, False, ("running", True)),
     (3, True, True, False, ("culled", True)),
-    (10, True, True, False, ("culled", True)),  # an evaluation's cull outranks the end of the schedule
+    (10, True, True, False, ("culled", True)),
     (10, True, False, False, ("completed", True)),
-    (10, False, False, True, ("completed", True)),  # a finished run is not paused
+    (10, False, False, True, ("completed", True)),
     (3, False, False, True, ("paused", True)),
     (3, True, True, True, ("culled", True)),
 ])
@@ -186,7 +180,7 @@ def test_last_checkpoint_holds_everything_a_session_resumes_from(monkeypatch):
     from casmi.forward.data import BatchShape
     from casmi.forward.train import TrainConfig
 
-    monkeypatch.setattr(torch.cuda, "get_rng_state", torch.get_rng_state)  # CPU-only test
+    monkeypatch.setattr(torch.cuda, "get_rng_state", torch.get_rng_state)
     model = torch.nn.Linear(2, 2)
     progress = Progress(step=7, batches=5, in_epoch=2, in_part=1)
     hook = SimpleNamespace(state_dict=lambda: {"culled": False})
@@ -194,8 +188,7 @@ def test_last_checkpoint_holds_everything_a_session_resumes_from(monkeypatch):
                            SimpleNamespace(epoch=3), 0.5, "running", "val_ll", [{"step": 6}], TrainConfig(),
                            BatchShape(*range(1, 13)), {"held_out": "h"})
     before = {"model", "opt", "hook", "ema", "step", "best", "epoch", "in_epoch", "in_part", "rng_cpu", "rng_cuda",
-              "rng_numpy", "rng_python", "status", "selection_metric", "evaluations", "config", "shape"}  # 1b6e2a1
+              "rng_numpy", "rng_python", "status", "selection_metric", "evaluations", "config", "shape"}
     assert set(record) == before | {"batches", "split_binding"}
-    # What `main` resumes from it.
     assert Progress(record["step"], record["batches"], record["in_epoch"], record["in_part"]) == progress
     assert (record["epoch"], record["best"], record["split_binding"]) == (3, 0.5, {"held_out": "h"})

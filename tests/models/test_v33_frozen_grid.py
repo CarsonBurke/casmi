@@ -43,7 +43,6 @@ def test_full_slate_round_trip_with_updated_fragment_bridge(toy_world, tmp_path,
     m.frozen_grid = cache = FrozenGrid(m, ms, sp, tmp_path)
     run(bags, 1)
     assert cache.stats()["entries"] == 1
-    # Training updates are allowed after the frozen boundary.
     if width:
         with torch.no_grad():
             m.frag_post_proj[1].weight.mul_(2.0)

@@ -7,8 +7,6 @@ import pytest
 
 from scripts.v35 import retrieved_reader as reader
 
-# Leading, middle and terminal empty groups. One singleton hit, one singleton
-# miss, one two-candidate miss and two hits in different noninitial positions.
 START = np.array([0, 0, 3, 3, 4, 6, 6, 7, 11, 11], dtype=np.int64)
 TARGET = np.array([-1, 1, -1, 0, -1, -1, -1, 3, -1], dtype=np.int64)
 
@@ -18,8 +16,6 @@ def literal_choice(w, x, start, target):
     for i, truth in enumerate(target):
         if truth < 0:
             continue
-        # Each logit is relative to the correct key. This also eliminates
-        # the unidentifiable per-owner intercept from the gradient exactly.
         options = x[start[i] : start[i + 1]]
         diffs = options - options[truth]
         gaps = [math.sumprod(v, w) for v in diffs]
@@ -75,13 +71,11 @@ def test_two_losses_reconstruct_owner_likelihood_and_gradients():
 
 def test_large_equal_logits_and_wrong_confident_signs():
     w = np.array([1.0])
-    # logsumexp(s) - s[target] loses log(3) at the first offset in float64.
     x = np.array([[2.0**55], [2.0**55], [2.0**55], [-2000.0], [2000.0]])
     start = np.array([0, 3, 3, 5, 5])
     target = np.array([1, -1, 0, -1])
     cost, g = reader.choice_loss(w, x, start, target)
     assert cost == pytest.approx((math.log(3) + 4000) / 2, abs=1e-11, rel=0)
-    # Subtracting a constant feature within each group is legitimate for CE.
     _, centered_g = reader.choice_loss(w, x - np.array([[2.0**55]] * 3 + [[0.0]] * 2), start, target)
     np.testing.assert_allclose(g, centered_g, rtol=0, atol=1e-10)
     logits = np.column_stack([np.ones(4), [-2000.0, 2000.0, -2000.0, 2000.0]])
@@ -152,11 +146,8 @@ def test_only_within_owner_released_evidence_enters_candidate_and_gate():
     x[:, 1] = np.arange(len(x)) % 2
     baseline = reader.features(START, x.copy(), names)
     changed = x.copy()
-    # Historical analogue donors were filtered using the answer fingerprint.
-    # All six analogue columns must stay out even if present in older input.
     changed[:, 4:] = np.arange(121).reshape(11, 11) * 1e9
     owner = np.repeat(np.arange(len(TARGET)), np.diff(START))
-    # Independent shifts of every released continuous channel per owner.
     delta = np.arange(len(TARGET) * 4).reshape(-1, 4)
     delta[:, 1] = 0
     changed[:, :4] += delta[owner]
@@ -165,7 +156,6 @@ def test_only_within_owner_released_evidence_enters_candidate_and_gate():
         observed = getattr(after, key)
         assert np.isfinite(observed).all()
         np.testing.assert_allclose(observed, getattr(baseline, key), atol=1e-12, rtol=1e-12)
-    # Changing a single scan's evidence cannot alter any other scan's design.
     changed[1, 0] += 10
     edited = reader.features(START, changed, names)
     np.testing.assert_array_equal(edited.key[owner != 1], after.key[owner != 1])

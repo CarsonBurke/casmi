@@ -10,8 +10,6 @@ from scripts.discovery import free_verification as v
 
 
 def scenario():
-    # Owner a has two equal-scoring spellings of one key and a high-scoring
-    # repetition outside the short budget. Owner b has no completed draws.
     ids = np.full((2, 256), -1, dtype=np.int32)
     scores = np.full((2, 256), np.nan, dtype=np.float32)
     for draw, literal, score in [(1, 0, 4), (3, 0, 4), (4, 1, 4), (81, 0, 8), (160, 0, 9), (224, 2, 1)]:

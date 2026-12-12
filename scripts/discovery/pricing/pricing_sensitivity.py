@@ -129,7 +129,6 @@ def envelope(values, reference, fixed=None):
         )
         return [lo, -neg_hi]
 
-    # z_i >= w_i - p_i and z_i >= 0. Its least sum is TV on equal-mass distributions.
     tv = dict(
         A_eq=np.pad(a, ((0, 0), (0, n))),
         b_eq=a @ p,

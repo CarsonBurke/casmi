@@ -72,7 +72,6 @@ def slates(ids, keys, menu):
 
 
 def evidence(ids, slates, table, writer, observed):
-    # No new fingerprints. Read the same two cache generations used at registration.
     fp = choice_observations.fingerprints(table, writer)
     phys = table.select("log_p_ppm", "log_p_iso", "log_L_E").to_numpy()
     enc_path = base.DATA / "tmp/v32_full_slates_20261211/spec2fp_query_cache_1012q.npz"
@@ -100,8 +99,6 @@ def evidence(ids, slates, table, writer, observed):
 
 
 def verify(slates, observations, menu, weights, names, active, axis, payload, variant):
-    # Unlike the training code, scoring receives one query's proposal list and
-    # actual evidence. Each model instance has fixed coefficients across calls.
     expected = choice_attribution.reconstruct(menu, axis, weights, variant)
     models = [direct_issue.DirectIssuer(payload, fold=i, variant=variant) for i in range(len(names))]
     fold = {name: model for name, model in zip(names, models, strict=True)}
@@ -132,7 +129,6 @@ def verify(slates, observations, menu, weights, names, active, axis, payload, va
 
 
 def grade(rows, slates, menu, active, issued, orders, cells, registered, name):
-    # The only join between true answers and issued lists.
     keys = [s.keys for s, take in zip(slates, active, strict=True) if take]
     truth = rows["truth_key"].to_numpy()[active]
     counts = np.diff(np.r_[menu.start, len(menu.owner)])[active]

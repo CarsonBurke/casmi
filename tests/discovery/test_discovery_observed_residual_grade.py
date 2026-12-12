@@ -26,7 +26,6 @@ def test_mass_pairs_rails_and_repeated_paths():
     values = np.zeros((1, 96, 16), np.float32)
     values[0, :, 0] = 100
     values[0, :, 2] = 300
-    # One observation has three routes at two depths but one signature.
     k1 = np.array([hit(31, -50, -158), hit(31, -50, -158), hit(1, 100, 0), hit(95, 32767, 1)], np.uint8)
     k2 = np.array(
         [hit(31, -50, -158), hit(1, 100, 1), hit(1, 100, 2), hit(32, 0, -32768), hit(1, 25, 0)], np.uint8

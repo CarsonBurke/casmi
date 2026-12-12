@@ -56,6 +56,5 @@ def test_sharded_flex_score_modifier_keeps_head_and_attention_gradients():
     torch.testing.assert_close(got_lse, want_lse, rtol=0, atol=0)
     for actual, expected in zip(got_grad[:3], want_grad[:3], strict=True):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    # The old head reduction accumulated unordered atomic additions.
     for actual, expected in zip(got_grad[3:], want_grad[3:], strict=True):
         torch.testing.assert_close(actual, expected, rtol=2e-4, atol=1e-5)

@@ -54,7 +54,6 @@ def install(work, *, release=RELEASE, seal=LOCK):
         folder.mkdir(parents=True)
     (inputs / module.COMPETITION).symlink_to(RAW)
     (residual / "mount.json").symlink_to(MARKER)
-    # The old Structure file is present remotely. The mounted program must never load it.
     for key in module.WEIGHTS | {"structure.pt"}:
         (residual / key).symlink_to(CATALOGUE / key)
     for key in module.PHYSICAL:
@@ -105,7 +104,6 @@ def probe(work):
     declared = program.contract(pins, "products", "like", "absolute")
     inverse = runtime.restore(root / "inverse.pt", pins["inverse"], "cpu")
     net = program.network(program.catalog.weight(root, pins, "reader"), declared["arm"])
-    # Test raw acquisition schema and deployed adduct vocabulary only. Emit no predictions.
     vocab = program.catalog.inverse_live.adducts(root / "adducts.txt")
     names, counts, _, batch = program.catalog.observed_search.read(RAW / "test.parquet", vocab=vocab)
     require(

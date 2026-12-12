@@ -129,7 +129,6 @@ def test_half_order_must_be_possible_on_identical_draws():
         g.matched_budget(arm(ids, full, [[(A, 8, 9), (B, 6, 4)]]))
     with pytest.raises(ValueError, match="cutoff"):
         g.matched_budget(arm(ids, full, [[(B, 6, 4), (C, 7, 3)]]))
-    # A half-budget winner can miss a saturated full K16.
     winners = [(ch * 14, 80 + i, -i) for i, ch in enumerate("ABCDEFGHIJKLMNOP")]
     g.matched_budget(arm(ids, [winners], [[("Z" * 14, 1, -16)]]))
 
@@ -157,7 +156,6 @@ def test_lookup_is_per_owner_and_per_canonical_key():
 
 
 def test_answer_join_uses_original_positions_and_checks_formula_owner(tmp_path, monkeypatch):
-    # UID order, receipt order and the W1 row axis are all different.
     n = 845
     masked = np.arange(n) >= 607
     ids = np.array([f"w1:{j + 1000}" + (":c3" if masked[j] else "") for j in range(n)])
@@ -196,7 +194,6 @@ def test_answer_join_uses_original_positions_and_checks_formula_owner(tmp_path, 
 def test_paired_credits_misses_eligibility_and_uncertainty():
     n = 60
     family = np.arange(n)
-    # Two discordant owners share a family and always cancel in paired resampling.
     family[1] = family[0]
     cells = {"c3": family < 30, "v13_C1C2": family >= 30}
     p = {k: np.full((n, 16), "", dtype="U14") for k in ("native", "free", "mix")}

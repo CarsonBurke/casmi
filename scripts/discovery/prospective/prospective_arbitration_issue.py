@@ -65,7 +65,6 @@ def recover(p, delta, known, c=1.0, w=0.0, *, arithmetic=False, strict=False, no
 
 
 def responses(p, checks, delta, known):
-    # Reproduce the signed historical 512 columns including the suppressed H channel.
     for name in ANCHORS:
         z = p.price(name)
         padded = np.column_stack((z[:, :256], np.full_like(z[:, :128], -np.inf), z[:, 256:]))

@@ -15,16 +15,12 @@ def test_gradient_weight_and_log_means_ignore_microbatch_sizes():
     with torch.no_grad():
         model.weight.fill_(1)
     window = _BagGradientWindow(nominal_bags=8)
-    # The expensive singleton counts once, alongside four ordinary bags.
-    # A half-weight per microbatch would give 5 instead of 2.
     for size, slope in ((4, 0.0), (1, 10.0)):
         window.backward(model.weight.sum() * slope, {"loss": slope}, size)
     assert window.micro_steps == 2
     assert window.finish(model) == {"loss": 2.0}
     torch.testing.assert_close(model.weight.grad, torch.tensor([[2.0]]))
 
-    # A trailing partial window uses only its own count. Subsequent paired
-    # losses carry an independent denominator.
     model.zero_grad(set_to_none=True)
     window.backward(model.weight.sum() * 3, {"loss": 3.0}, 2)
     assert window.micro_steps == 1

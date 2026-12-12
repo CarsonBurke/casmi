@@ -42,7 +42,6 @@ def direction(start, off, obs, pairs, pmz):
     valid = (
         (obs[ix, 0] > 0) & (w > 0) & (p > np.exp(-39.9)) & (p < 0.99998) & (llr > -14.9) & (llr < 24.9)
     ).all(axis=1)
-    # Without a second supported ion, shape cannot change at fixed total.
     valid &= np.bincount(row[valid], minlength=len(pairs))[row] >= 2
     ix, row = ix[valid], row[valid]
     p, w, llr = p[valid], w[valid], llr[valid]
@@ -71,8 +70,6 @@ def direction(start, off, obs, pairs, pmz):
         altered = positive * (base / total(positive)[row])
         log_step = np.log(altered / p)
         dll = np.log1p(t * np.expm1(log_step))
-        # Preserve the stored base error to rounding accuracy; differentiate
-        # the unclipped expression before applying its known saturation.
         residual = np.log(w.clip(min=1e-6)) - np.log(altered)
         require(
             (altered < 0.99999).all()

@@ -133,7 +133,6 @@ def _reduce(obs, g, sizes):
         for group, mask in supports:
             add("evidence." + group + "." + key, v, mask)
 
-    # Both alternatives use the same shrinkage estimate from this scan alone.
     common = both * post.min(axis=1) * np.sqrt(w)
     shift = total(common * res.mean(axis=1).clip(-5, 5)) / (0.25 + total(common))
     center = res - shift[scan, None]
@@ -201,7 +200,6 @@ class PhysicalIssuer:
         """Read projected float32 peak and scan channels and int64 ragged offsets."""
         sizes = _check_observations(obs, g, off)
         z = np.empty((len(g), len(self.names)), dtype=float, order="F")
-        # Keep peak scratch bounded. Run matrix products once for the whole roster.
         for start in range(0, len(g), 512):
             end = min(len(g), start + 512)
             cols = _reduce(obs[off[start] : off[end]], g[start:end], sizes[start:end])

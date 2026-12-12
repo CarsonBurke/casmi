@@ -106,7 +106,6 @@ def roles(owner, family, fold, sources):
     sets = [frozenset(g) for g in labels]
     allowed = np.array([[a.isdisjoint(b) for b in sets] for a in sets], dtype=bool)
     disjoint = np.ascontiguousarray(allowed[:, source_ids])
-    # Same parent controls and attachment-control families excluded from every role as 37137.
     eligible = (np.arange(n) % 5 != 2) & (fold != 0)
     return Roles(owner, family, fold, eligible, source_ids, source_count, disjoint)
 
@@ -135,8 +134,6 @@ def load():
     domain = BASE / "sources"
     info = json.loads(checked(domain / "roles.json", PINS["domains"]).read_bytes())
     require(info["release"] == PINS["release"], "unrelated source roster")
-    # The original domain file has a non-compact prefix. Only its signed training
-    # tail is materialized. No query projection, prediction or mask is opened.
     profile = (
         pl.scan_parquet(checked(domain / "domains.parquet", info["labels"]))
         .select("molecule_id", "source")

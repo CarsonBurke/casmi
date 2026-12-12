@@ -12,8 +12,6 @@ from torch import Tensor, nn
 
 from casmi.optim import polar_express
 
-# Each entry describes a matrix on the concatenated inputs of one preactivation.
-# A repeated endpoint map has one slice per directed role.
 GROUPS = (
     ("root",),
     ("ring_root",),
@@ -38,7 +36,6 @@ def rotate(delta: Tensor) -> Tensor:
         return torch.linalg.vector_norm(x, dim=(-2, -1), keepdim=True)
 
     def match(direction, length):
-        # An untrained projection can receive an identically zero gradient.
         return direction * (length / norm(direction).clamp_min(torch.finfo(torch.float32).tiny))
 
     length = norm(delta)

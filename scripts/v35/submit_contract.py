@@ -72,8 +72,6 @@ def _check_slots(slots, owners, result, challenger):
         or not np.isnan(values[scans == 0]).all()
     ):
         raise ValueError("Expected ranked reader output and aligned scores with explicit scan support")
-    # Check all candidates, even those below rank 25. Replaying the exchange
-    # catches stale key/score alignment and verifies ties at the cutoff.
     replay = ranking.rank(
         start,
         slots["key"].to_numpy()[group],
@@ -113,8 +111,6 @@ def _drawings(slots, key_of):
     for s, k in zip(smiles, slots["key"], strict=True):
         if not _canonical(keys[s]) or keys[s] != k:
             raise ValueError("Canonical key mismatch for supplied SMILES")
-    # The scorer canonicalizes as drawn. Stereo can constrain its tautomer
-    # enumeration. Preserve literal achiral spellings and verify any rewrite.
     stereo = {s: strip_stereo_smiles(s) for s in unique if any(c in s for c in "@/\\")}
     key_of.prefetch(stereo.values())
     for s, out in stereo.items():

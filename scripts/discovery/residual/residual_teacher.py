@@ -22,7 +22,6 @@ EPOCHS = 12
 
 
 def split(family, owners, validation, fold):
-    # Hash another bit than the high nibble that defines final validation.
     high = (family.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)) >> 59
     take = (high[owners] & 1) == fold
     fit = ~take & ~validation
@@ -48,7 +47,6 @@ def prepare(fold):
     fit.positions = fit.positions[keep]
     fit.lengths = fit.lengths[keep]
     require(len(fit.rows) == learned.sum(), "incomplete train partition")
-    # Replace the decoder background. Each unique training molecule contributes once.
     rows = torch.as_tensor(np.unique(owners[learned]), device="cuda")
     index, weight = [x.raw for x in fit.fine]
     background = torch.full((49152,), 1 / 49152, device="cuda", dtype=torch.float64)

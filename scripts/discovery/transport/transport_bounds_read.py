@@ -95,8 +95,6 @@ def fixed_responses(masked, family):
 
 
 def response_archive():
-    # The historical reader validates its local RR columns. Never pass history.public
-    # or release-wide metrics to any subsequent calculation.
     history, panel, masks, rr, _ = deltas.archive(DATA)
     weights = acquisition_replay.frozen(DATA, panel)
     source, visible, family, libraries, dropped, audit = acquisition.inputs(DATA)
@@ -197,7 +195,6 @@ def envelope(x, masked, names, y, mean=3.75):
         for title, cap in (("cap10", 10), ("free", None)):
             constraints, price = pop.problem(**case, cap=cap, missing=1.0)
             min_missing = bounds.solve(price, constraints)
-            # Vary the masked share freely for this incidence diagnostic.
             limits = pop.envelope(y[:, :1], [0.0], [1.0], **{**case, "share": None}, cap=cap)
             record = dict(
                 minimum_missing=min_missing, mask_range=None if limits is None else limits[0].tolist()

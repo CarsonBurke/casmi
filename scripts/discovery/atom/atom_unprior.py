@@ -22,7 +22,6 @@ ROOT = issue.ROOT.parent / "discovery_atom_unprior_20261212"
 
 
 def arms(tape):
-    # Contest's issue already removed the incumbent from all cumulative scores.
     g, i, j = (x.astype(float) for x in tape)
     require(g.shape == i.shape == j.shape and all(np.isfinite(x).all() for x in (g, i, j)), "scores")
     return dict(G=g, I=i, J=j, IG=i - g, JG=j - g, JI=j - i)

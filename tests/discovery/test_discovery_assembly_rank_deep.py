@@ -71,7 +71,6 @@ def test_diagnostic_separates_displacement_and_tail_competition():
         np.array([1.0, 4.0, -4.0]),
         np.zeros(25),
     )
-    # The answer is third by rank mass and first by compatibility but remains below all incumbents.
     assert ranks({"answer"}, False, terms)[:6] == [3, 3, 1, 1, 25, 26]
     with pytest.raises(ValueError, match="inconsistent replay"):
         ranks({"answer"}, True, terms)

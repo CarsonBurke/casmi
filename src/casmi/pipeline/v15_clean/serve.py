@@ -130,7 +130,6 @@ PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada6
 PINNED_LIB2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
 
 FALLBACK_SMILES = "CCO"
-# 25 distinct valid canonical fallback SMILES so post-padding rows ALWAYS have 25 unique SMILES.
 FALLBACK_SMILES_POOL: tuple[str, ...] = tuple("C" * (i + 2) + "O" for i in range(25))
 MAX_RANK = 25
 
@@ -182,7 +181,7 @@ class V15ServingConfig:
     specuni_chunk_k: int = 24
     specuni_batch_queries: int = 4
     specuni_top_k_duel: int = 32
-    specuni_col_prefix: str = "auto"  # "auto" -> "su36_"/"su35p1_"/"su34_"/"su33_" from ckpt path; or explicit prefix
+    specuni_col_prefix: str = "auto"
     fwd6b_pair_budget: int = 256_000
     sdelta_top_m: int = 8
     use_fp16: bool = True
@@ -243,7 +242,6 @@ def load_h2_embargo_alias_closure_keys(
     dropped = st_flagged.filter(pl.col("_h2_drop"))
     surviving = st_flagged.filter(~pl.col("_h2_drop"))
 
-    # Pass 1: masked owners -> stored key + train_ik14s + canonical metric_keys(smiles)
     alias_keys: set[str] = {_decode_ik14(k) for k in dropped["key"].drop_nulls().to_list() if k}
     if "train_ik14s" in dropped.columns:
         exploded = (
@@ -258,9 +256,6 @@ def load_h2_embargo_alias_closure_keys(
         alias_keys.update(_decode_ik14(k) for k in chem_metric_keys(dropped_smis, workers=min(int(workers), 4)) if k)
     alias_keys.discard("")
 
-    # Fixed-point alias closure over surviving unmasked rows: whenever ANY key of a row
-    # (stored `key`, canonical `metric_key(smiles)`, or any `train_ik14s` alias) hits `alias_keys`,
-    # add ALL of that row's keys to `alias_keys` and repeat until convergence.
     if surviving.height > 0 and alias_keys:
         surv_keys = [_decode_ik14(k) for k in surviving["key"].to_list()]
         surv_smis = [str(s or "") for s in surviving["smiles"].to_list()]
@@ -422,8 +417,6 @@ def _select_stagea_top_k(
     is_edit_expr = (~is_wri_raw) & (~is_mem_raw)
     is_wri_expr = is_wri_raw | (is_gen_raw & (~is_db_expr) & (~is_edit_expr))
 
-    # Order within each bucket strictly by clean Stage-A inverse/writer/f0 score (`s` -> `q` -> `f0`),
-    # NEVER `release` / `s2` / `in_library` (already stripped on ingestion!).
     avail_rank_cols = [pl.col(c).cast(pl.Float64) for c in ("s", "q", "f0") if c in df.columns]
     rank_expr = pl.coalesce(avail_rank_cols).fill_null(-1e9) if avail_rank_cols else pl.lit(0.0)
     df = df.with_columns(
@@ -450,7 +443,6 @@ def _select_stagea_top_k(
     if not parts:
         return df.head(0).drop("_v15_ord")
     combined = pl.concat(parts, how="vertical_relaxed")
-    # Preserve cross-route multiplicity BEFORE final (qid, ik14) dedup.
     mk_counts = combined.group_by(["qid", "metric_key"]).len().rename({"len": "_mk_cnt"})
     out = (
         combined.join(mk_counts, on=["qid", "metric_key"], how="left")
@@ -475,13 +467,9 @@ def prepare_v15_stagea_slate(
     workers: int = 4,
 ) -> pl.DataFrame:
     """Prepare a clean Stage-A slate with canonical `metric_key` and clean DB priors (ZERO `s2`/`pc_sids`/`in_library`)."""
-    # Drop any forbidden columns immediately on ingestion.
     drop_forb = [c for c in slots_df.columns if c.lower() in FORBIDDEN_V15_COLS]
     clean_slots = slots_df.drop(drop_forb) if drop_forb else slots_df
 
-    # Pre-cap each route to 3x the target cap (192/48/48) BEFORE computing canonical RDKit metric_key
-    # so massive un-capped Stage-A tables (millions of raw rows) do not burn 20+ min of CPU RDKit parsing,
-    # while still giving 3x headroom for upstream tautomer/stereo aliases before the final 64/16/16 cap!
     clean_slots = _select_stagea_top_k(
         clean_slots,
         k_db=max(int(k_db) * 3, 192),
@@ -489,8 +477,6 @@ def prepare_v15_stagea_slate(
         k_wri=max(int(k_wri) * 3, 48),
     )
 
-    # Compute canonical tautomer-free stereo-free metric_key on unique SMILES BEFORE final route capping so
-    # upstream raw aliases of one key can NEVER displace distinct keys in any 64/16/16 route cap!
     uniq_smis = clean_slots["smiles"].drop_nulls().unique().to_list()
     if uniq_smis:
         mkeys_arr = chem_metric_keys(uniq_smis, workers=min(int(workers), 4))
@@ -505,7 +491,6 @@ def prepare_v15_stagea_slate(
 
     slate = _select_stagea_top_k(clean_slots, k_db=k_db, k_edit=k_edit, k_wri=k_wri)
 
-    # Attach missing formulas from ranked.parquet if available (NEVER reading `s2` or `in_library`!).
     if ranked_path is not None and ranked_path.is_file():
         r_schema = set(pl.scan_parquet(ranked_path).collect_schema().names())
         if "formula" in r_schema and "formula" not in slate.columns:
@@ -523,7 +508,6 @@ def prepare_v15_stagea_slate(
         slate = slate.with_columns(pl.lit("").alias("formula"))
     slate = _fill_missing_formulas_by_smiles(slate)
 
-    # Derive c2 `pmi = q - prior` when `aligned/serve.py` emitted `q` and `prior` without `pmi`.
     if "q" in slate.columns and "prior" in slate.columns:
         pmi_calc = pl.col("q").cast(pl.Float64) - pl.col("prior").cast(pl.Float64)
         if "pmi" in slate.columns:
@@ -534,7 +518,6 @@ def prepare_v15_stagea_slate(
         else:
             slate = slate.with_columns(pmi_calc.alias("pmi"))
 
-    # Attach clean DB structure priors ONLY (strictly allowlisted, ZERO `pc_sids` / `in_library`!).
     if db_structures_path is not None and db_structures_path.is_file():
         s_schema = set(pl.scan_parquet(db_structures_path).collect_schema().names())
         key_col = "ik14" if "ik14" in s_schema else ("key" if "key" in s_schema else None)
@@ -553,7 +536,6 @@ def prepare_v15_stagea_slate(
                 slate = slate.drop(drop_existing)
             slate = slate.join(pri, on="ik14", how="left")
 
-    # Join curated DB flags (`in_hmdb`, `in_chebi`, `in_lipidmaps`, `in_npatlas`) from `curated_flags.parquet`.
     eff_curated = curated_flags_path
     if eff_curated is None and db_structures_path is not None:
         cand_cf = db_structures_path.parent / "curated_flags.parquet"
@@ -577,7 +559,6 @@ def prepare_v15_stagea_slate(
                 slate = slate.drop(drop_cf)
             slate = slate.join(cf_df, on="ik14", how="left")
 
-    # Zero-fill clean DB prior columns on non-DB rows.
     prior_exprs: list[pl.Expr] = []
     for c in CLEAN_DB_PRIOR_COLS:
         if c in _CLEAN_DB_NUMERIC_PRIOR_COLS:
@@ -870,8 +851,6 @@ def _score_specuni_v33_live(
             )
         )
     if heavy_chunks:
-        # Score all heavy chunks in ONE `score_specuni_panel` call via synthetic `_cid` bag IDs
-        # so spectra denoising runs once and `split_eval_bags_by_frags` packs chunks efficiently.
         q_spec_lookup = dict(qdf.select("qid", "spectra").iter_rows())
         ch_dfs: list[pl.DataFrame] = []
         ch_q_rows: list[dict[str, Any]] = []
@@ -1031,17 +1010,15 @@ def _batch_tanimoto_u64(
     When `valid_mask` (`(C, M)` bool) is provided, invalid/self-matched pairs are zeroed BEFORE
     taking the per-candidate maximum.
     """
-    # cand_fps: (C, 32) uint64, ref_fps: (M, 32) uint64, ref_cos: (M,) float32
     if cand_fps.shape[0] == 0 or ref_fps.shape[0] == 0:
         z = np.zeros(cand_fps.shape[0], dtype=np.float32)
         return z, z
     c_u8 = cand_fps.view(np.uint8)
     r_u8 = ref_fps.view(np.uint8)
-    # Lookup table for byte popcount
     lut = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1).sum(axis=1).astype(np.int32)
-    c_pop = lut[c_u8].sum(axis=1).astype(np.float32)  # (C,)
-    r_pop = lut[r_u8].sum(axis=1).astype(np.float32)  # (M,)
-    inter = lut[c_u8[:, None, :] & r_u8[None, :, :]].sum(axis=2).astype(np.float32)  # (C, M)
+    c_pop = lut[c_u8].sum(axis=1).astype(np.float32)
+    r_pop = lut[r_u8].sum(axis=1).astype(np.float32)
+    inter = lut[c_u8[:, None, :] & r_u8[None, :, :]].sum(axis=2).astype(np.float32)
     union = np.maximum(c_pop[:, None] + r_pop[None, :] - inter, 1.0)
     tan = inter / union
     if valid_mask is not None:
@@ -1213,7 +1190,6 @@ def _score_specdelta_v2_and_se3_live(
         q_analogs.append(sel_a)
         q_uni_analogs.append(sel_u)
 
-    # Morgan fingerprints for analog-Tanimoto (`ana_lib_max`, `ana_lib_cos_tan`, `ana_uni_max`).
     all_fp_smis = list(set(uniq_smis) | uniq_analog_smis)
     fp_map = _pack_morgan_u64_from_smiles(all_fp_smis)
     zero_fp = np.zeros(32, dtype=np.uint64)
@@ -1270,7 +1246,6 @@ def _score_specdelta_v2_and_se3_live(
         ana_h_cat = np.concatenate(a_hs, axis=0) if (a_hs and a_off[-1] > 0) else np.empty((0, 4), dtype=np.uint64)
 
         cfps = np.stack([fp_map.get(s, zero_fp) for s in smis], axis=0) if n_c > 0 else np.zeros((0, 32), dtype=np.uint64)
-        # Mask self-matches (analog key == candidate metric_key) BEFORE computing Tanimoto!
         if m_cnt > 0 and n_c > 0:
             rfps = np.stack(ref_fps_list, axis=0)
             lib_valid = np.array([[ana_keys[m] != mkeys[ci] for m in range(m_cnt)] for ci in range(n_c)], dtype=np.bool_)
@@ -1338,7 +1313,6 @@ def _score_specdelta_v2_and_se3_live(
             v_all[idx, :m_cnt] = ana_valid.astype(np.bool_)
         offset += n_c
 
-    # Score SpecDeltaNetV2 in FP16 per `(qid, formula)` isomer slate.
     sd_ckpt = torch.load(check_unsealed(sdelta_ckpt), map_location="cpu", weights_only=False)
     sd_cfg = SpecDeltaV2Config(**sd_ckpt["config"])
     sd_model = SpecDeltaNetV2(sd_cfg).to(device).eval()
@@ -1432,7 +1406,6 @@ def _score_e2e_equal_live(
     from casmi.forward.train import TrainConfig
     from casmi.omni import evaluate as omni
 
-    # Pack spectra + candidates + edges + CountFP sidecar.
     pack_dir = e2e_dir / "packed"
     nominees = slate.select("qid", "ik14", "smiles", "formula").with_columns(pl.lit(False).alias("is_true"))
     nominees_p = e2e_dir / "nominees.parquet"
@@ -1550,7 +1523,6 @@ def _score_e2e_equal_live(
 
     bb_sha = sha256_file(bb_ckpt)
 
-    # Score E2E-v10.2
     out_v10 = e2e_dir / "e2e_v10.parquet"
     score_packed(
         check_unsealed(e2e_v10_ckpt),
@@ -1570,7 +1542,6 @@ def _score_e2e_equal_live(
     )
     peak_v10 = _clear_cuda(device)
 
-    # Score E2E-v2
     out_v2 = e2e_dir / "e2e_v2.parquet"
     score_packed(
         check_unsealed(e2e_v2_ckpt),
@@ -1601,8 +1572,6 @@ def _score_e2e_equal_live(
         pl.col("score").cast(pl.Float64).alias("e2e_v2_eq_score"),
     )
     if has_existing_e2e:
-        # Offline replay parity: preserve existing DB/SA_edit `e2e_score` / `e2e_v2_score` 0.0 ULP
-        # untouched and emit ONLY `e2e_v10_eq_score` / `e2e_v2_eq_score` for `coalesce_sawri`!
         merged = (
             slate.select("qid", "ik14")
             .join(d10, on=["qid", "ik14"], how="left")
@@ -1970,7 +1939,6 @@ def _score_isodiff_v3_live(
             out_q.append(qi)
             out_ik.append(ik)
             out_d.append(float(dl[j]))
-            # Match `eval_isodiff_v3_fwd6v2.py:196` exact uncentered scale: `fwd6v2_lce_bilat + delta_score`!
             out_s.append(float(bsc) + float(dl[j]))
             out_g.append(gt)
 
@@ -2099,7 +2067,6 @@ def blend_multi_issuer_log_posteriors(
     ws = np.asarray(weights, dtype=np.float64)
     ws = ws / ws.sum()
     if qids is None or metric_keys is None:
-        # Single-group fallback when caller passes a single query without qid/key arrays
         q_arr = np.zeros(n, dtype=np.int64)
         k_list = [str(i) for i in range(n)]
     else:
@@ -2107,14 +2074,11 @@ def blend_multi_issuer_log_posteriors(
         k_list = [str(k) for k in metric_keys]
 
     out = np.full(n, -1e6, dtype=np.float64)
-    # Group row indices by qid
     q_to_rows: dict[int, list[int]] = {}
     for idx, q in enumerate(q_arr.tolist()):
         q_to_rows.setdefault(int(q), []).append(idx)
 
     for rows in q_to_rows.values():
-        # Per-member deduplicated max log_p per canonical metric_key -> exact log_softmax simplex
-        # Exclude issuer-rejected candidates (score <= -5e5, matching exact_key_issuer.py:2541)
         union_keys: list[str] = []
         seen_k: set[str] = set()
         per_member_prob: list[dict[str, float]] = []
@@ -2148,7 +2112,6 @@ def blend_multi_issuer_log_posteriors(
 
         if not union_keys:
             continue
-        # Renormalize member weights strictly over members with non-empty eligible support
         active_w = [float(w) if p_map else 0.0 for w, p_map in zip(ws, per_member_prob, strict=True)]
         w_sum = sum(active_w)
         if w_sum <= 0.0:
@@ -2276,7 +2239,6 @@ def score_v15_shard_live(
     amp_dtype = torch.float16 if (cfg.use_fp16 and device.type == "cuda") else None
     telemetry: dict[str, Any] = {}
 
-    # Shared per-run MolStore + PackedSpectra (RDKit runs at most once per distinct SMILES!).
     t_prep = time.monotonic()
     mc_dir = work_dir / "mol_cache"
     mc = mol_cache(mc_dir)
@@ -2302,7 +2264,6 @@ def score_v15_shard_live(
     )
     telemetry["prep_mol_and_spec"] = {"wall_s": round(time.monotonic() - t_prep, 2), "n_unique_smiles": len(uniq_smis)}
 
-    # 1. Engine 1: Forward-v6b-v2-AliasClean
     t1 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -2320,8 +2281,6 @@ def score_v15_shard_live(
     )
     peak_f6 = _clear_cuda(device)
     fwd6_expl = np.clip(1.0 - np.asarray(unm6, dtype=np.float64), 0.0, 1.0)
-    # Write Forward-v6b-v2 into dedicated `fwd6v2_*` columns; preserve existing base `fwd6_*`
-    # columns untouched (`substitute_fwd6v2: false` parity), coalescing ONLY when absent on live test.
     scored = slate.with_columns(
         pl.Series("fwd6v2_lce_bilat", np.asarray(lce6, dtype=np.float64), dtype=pl.Float64),
         pl.Series("fwd6v2_explained", fwd6_expl, dtype=pl.Float64),
@@ -2345,7 +2304,6 @@ def score_v15_shard_live(
         "detail": rep6,
     }
 
-    # 2. Engine 2: SpecUni v33/v34 (`cap120k + chunk_k=24` + intact Top-32 duel)
     su_pref = _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix)
     su33_df, su33_tel = _score_specuni_v33_live(
         cfg.specuni_v33_ckpt,
@@ -2373,7 +2331,6 @@ def score_v15_shard_live(
     )
     telemetry[su_tel_key] = su33_tel
 
-    # 2b. Optional v17 Engine 2b: SpecUni v35.1-Full (`su35p1_*`, PeakAtomCrossAttnV2)
     if cfg.specuni_v35p1_ckpt is not None:
         su35_df, su35_tel = _score_specuni_v33_live(
             cfg.specuni_v35p1_ckpt,
@@ -2392,7 +2349,6 @@ def score_v15_shard_live(
         scored = scored.join(su35_df, on=["qid", "ik14"], how="left")
         telemetry["specuni_v35p1"] = su35_tel
 
-    # 3. Engine 3: SpecDelta v2 + SpecEmbed-v3 open-library analogs
     sd_df, sd_tel = _score_specdelta_v2_and_se3_live(
         cfg.specdelta_v2_ckpt,
         cfg.se3_ckpt,
@@ -2412,7 +2368,6 @@ def score_v15_shard_live(
     scored = scored.join(sd_df, on=["qid", "ik14"], how="left")
     telemetry["specdelta_v2_and_se3"] = sd_tel
 
-    # 4. Engine 4: E2E-v10.2 + E2E-v2 Equal-Evidence (`max_scans=16`, `coalesce_sawri`)
     e2e_df, e2e_tel = _score_e2e_equal_live(
         cfg.e2e_v10_ckpt,
         cfg.e2e_v2_ckpt,
@@ -2429,7 +2384,6 @@ def score_v15_shard_live(
     scored = scored.join(e2e_df, on=["qid", "ik14"], how="left")
     telemetry["e2e_v10_v2"] = e2e_tel
 
-    # 5. Engine 5: C1BagGraphMatcher v6 against pinned `library_open_v2` (with packed_dir graph store + canonical metric_key join!)
     t5 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -2468,7 +2422,6 @@ def score_v15_shard_live(
         "detail": c1_tel,
     }
 
-    # 5b. Optional v17 Engine 5b: C1BagGraphMatcher v7 (GeMS-20M SSL) -> exact 50/50 calibrated logit blend
     if cfg.c1_v7_ckpt is not None:
         t5b = time.monotonic()
         if device.type == "cuda":
@@ -2527,11 +2480,9 @@ def score_v15_shard_live(
             "detail": c1_v7_tel,
         }
 
-    # Reclaim /tmp disk space from e2e_pack immediately after C1 finishes (before s1u_v5 / formula_head).
     del c1_packed_dir, c1_mat_slate
     shutil.rmtree(work_dir / "e2e_pack", ignore_errors=True)
 
-    # 6a. Aux: Stage1-Unified v5 (`s1u_v5`)
     s1u_df, s1u_tel = _score_s1u_v5_live(
         cfg.s1u_v5_ckpt,
         slate,
@@ -2547,7 +2498,6 @@ def score_v15_shard_live(
     scored = scored.join(s1u_df, on=["qid", "ik14"], how="left")
     telemetry["s1u_v5"] = s1u_tel
 
-    # 6b. Aux: FormulaHead (`fh_logp`, `fh_prob`, `fh_rank`, `abs_ppm`)
     fh_df, fh_tel = _score_formula_head_live(
         cfg.fh_writer_ckpt,
         cfg.fh_index_dir,
@@ -2559,7 +2509,6 @@ def score_v15_shard_live(
     scored = scored.join(fh_df, on=["qid", "ik14"], how="left")
     telemetry["formula_head"] = fh_tel
 
-    # 7. Optional Engine 6: Live IsoDiff-v3-Fwd6v2 Top-16 finalist arbitrator (v16 full-stack)
     if cfg.isodiff_v3_ckpt is not None:
         iso_df, iso_tel = _score_isodiff_v3_live(
             cfg.isodiff_v3_ckpt,
@@ -2719,12 +2668,10 @@ def issue_v15_top25_and_submission(
     if n_nan > 0:
         raise RuntimeError(f"[issue_v15_top25] FAIL-CLOSED: {n_nan} non-finite issuer scores!")
 
-    # Verify zero duplicate metric_keys per query in Top-25.
     n_dup = int(top25_df.select("qid", "metric_key").is_duplicated().sum()) if top25_df.height > 0 else 0
     if n_dup > 0:
         raise RuntimeError(f"[issue_v15_top25] FAIL-CLOSED: {n_dup} duplicate (qid, metric_key) rows in Top-25!")
 
-    # Map qid -> ordered list of Top-25 SMILES.
     mol_to_smiles: dict[str, list[str]] = {}
     if top25_df.height > 0:
         for (qv,), grp in top25_df.sort(["qid", "rank"]).group_by("qid", maintain_order=True):
@@ -2734,7 +2681,6 @@ def issue_v15_top25_and_submission(
             smis = [str(s) for s in grp["smiles"].to_list() if s]
             mol_to_smiles[mid] = smis[:MAX_RANK]
 
-    # Read sample_submission.csv to preserve exact molecule_id order & competition 2-column header.
     with check_unsealed(sample_submission_path).open("r", newline="") as fh:
         reader = csv.reader(fh)
         header = next(reader)
@@ -2754,7 +2700,6 @@ def issue_v15_top25_and_submission(
             raw_preds = list(mol_to_smiles.get(mid, ()))
             if not raw_preds:
                 n_fallback_rows += 1
-            # Deduplicate predictions and pad to 25 using distinct canonical fallback SMILES (ZERO post-padding dupes!).
             preds: list[str] = []
             seen: set[str] = set()
             for s in raw_preds:

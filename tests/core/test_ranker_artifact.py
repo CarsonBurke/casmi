@@ -42,12 +42,11 @@ def store(path, *, rounds=600, folds=3):
 def test_interrupt_resume_and_complete_keep_exact_predictions(tmp_path):
     fit = store(tmp_path)
     original = [Booster(value=f + 0.123456789) for f in range(3)]
-    fit.save_fold(1, original[1])  # completion order differs from fold order
+    fit.save_fold(1, original[1])
     assert fit.load_fold(0) is None
     assert not (tmp_path / artifact.MANIFEST).exists()
     with pytest.raises(ValueError, match="metadata"):
         artifact.load_boosters(tmp_path)
-    # Resume reuses the saved fold and publishes the others concurrently.
     fit = store(tmp_path)
     assert fit.load_fold(1).value == original[1].value
     with ThreadPoolExecutor(2) as pool:
@@ -134,7 +133,6 @@ def test_inference_rechecks_integrity_of_complete_artifact(tmp_path, change):
         value = json.loads(path.read_text())
         value["injected"] = True
         path.write_text(json.dumps(value))
-    # An arbitrary extra manifest field is harmless; all contract and fold bytes remain bound.
     if change == "manifest":
         assert len(artifact.load_boosters(tmp_path)) == 1
     else:
@@ -188,8 +186,8 @@ def test_publication_syncs_contract_model_record_and_manifest(tmp_path, monkeypa
     synced = []
     monkeypatch.setattr(artifact.os, "fsync", lambda fd: synced.append(fd))
     fit = store(tmp_path, folds=1)
-    assert len(synced) == 2  # contract bytes and directory
+    assert len(synced) == 2
     fit.save_fold(0, Booster())
-    assert len(synced) == 5  # staged model, sidecar and directory
+    assert len(synced) == 5
     fit.complete()
-    assert len(synced) == 7  # completion manifest and directory
+    assert len(synced) == 7

@@ -24,7 +24,6 @@ ELECTRON = chem.ELECTRON
 UNIT = 1e-5
 MIN_DA = 0.020
 RELATIVE = 50e-6
-# Hashing only narrows the search. Final inclusion uses double precision.
 BINS = 8192
 SCALE = 8
 TRANSFER = 3
@@ -79,9 +78,6 @@ def _index(peaks, table, heads, links, metadata, keys):
         for carrier in range(2):
             if carrier and pdelta == z * H:
                 continue
-            # Pure-H differences between declared and proton carriers can
-            # denote the same product. Suppress the alias only where the
-            # proton channel's H shift also fits this particular cut.
             h_only = carrier and pdelta == parent[1] * H
             atom_delta = pdelta if carrier else z * H
             for h in range(-TRANSFER, TRANSFER + 1):
@@ -110,7 +106,6 @@ def _index(peaks, table, heads, links, metadata, keys):
 
 @njit(cache=True, inline="always")
 def _feasible(whole, side, adduct, direction, carrier, h):
-    # Test the product and lost atom counts only on the rare mass hit.
     for k in range(16):
         total = np.int32(whole[8 + k])
         part = np.int32(side[8 + k])

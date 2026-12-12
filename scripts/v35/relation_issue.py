@@ -102,8 +102,6 @@ def canonical(data):
     def scan(i):
         return tuple((g[k].tobytes(), ions(k)) for k in slots[start[i] : start[i + 1]])
 
-    # Held permutations also scramble scans. Their padded batches must see
-    # identical reduction shapes even where two first rivals share globals.
     first = start[:-1]
     scans = _order(g[slots[first]], (sizes[first], width), scan)
     ordered = np.r_[0, width[scans].cumsum()]
@@ -136,7 +134,6 @@ def _proof(first, second):
     require(digest == repeated, "physical grid changed after canonicalization")
     errors = {}
     for name in relational.ARMS:
-        # Exact equality implies every tie and adjacent comparison is preserved.
         require(np.array_equal(scores[name], other[name]), f"permutation changed {name} logits")
         errors[name] = 0.0
     return dict(canonical=CANONICAL, canonical_sha256=digest, max_permutation=errors, weak_order=True)

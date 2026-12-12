@@ -104,7 +104,6 @@ class EditorRollout:
     seed_indices: torch.Tensor
 
 
-
 def supervised_edit_loss(
     logits: torch.Tensor, actions: EditorActions, truth_keys: Sequence[str],
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -118,7 +117,6 @@ def supervised_edit_loss(
         matching[b, :len(row)] = torch.tensor([action.key == truth for action in row], dtype=torch.bool)
     hits = matching.to(logits.device) & actions.valid & logits.isfinite()
     covered = hits.any(dim=-1)
-    # Mask unsupported rows before logsumexp to give them exactly zero gradient.
     supported = covered[:, None]
     all_logits = logits.float().masked_fill(~actions.valid, -torch.inf).masked_fill(~supported, 0)
     truth_logits = all_logits.masked_fill(~hits & supported, -torch.inf)
@@ -259,8 +257,6 @@ class SpecWorldGenerator(nn.Module):
             action = block(action, context)
         graft_score = (context * action).float().sum(-1) * self.scale
         ok = ok & graft_score.isfinite()
-        # Normalize substituent logits within each site so adding an enumerable
-        # graft cannot increase the site's prior probability by itself.
         segment = i * a + j
         maximum = graft_score.new_full((b, k * a), -torch.inf)
         maximum.scatter_reduce_(1, segment, graft_score.detach().masked_fill(~ok, -torch.inf),
@@ -337,8 +333,6 @@ class SpecWorldGenerator(nn.Module):
         logits = logits.float().masked_fill(~actions.valid, -torch.inf)
         noise = -torch.empty_like(logits).exponential_(generator=generator).log()
         races = logits + noise
-        # The max of the latent-action races for a key has that key's total
-        # mass, and the winning action supplies its drawn representation.
         group = torch.full_like(races, -torch.inf).scatter_reduce_(1, actions.key_index, races, reduce="amax")
         position = torch.arange(width, device=logits.device).expand(b, -1)
         winner = position.masked_fill(races != group.gather(1, actions.key_index), width)

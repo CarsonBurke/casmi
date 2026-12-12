@@ -42,7 +42,6 @@ def moments(z, x, ok, target, amount=0.0):
     r = np.arange(len(z))
     q = z + x * amount if amount != 0 else z
     high = np.max(q, axis=1, where=ok, initial=-np.inf)
-    # Invalid padded prices can be extremely far above the best legal price.
     w = np.exp(np.where(ok, q - high[:, None], -np.inf))
     norm = w.sum(1)
     p = w / norm[:, None]
@@ -70,7 +69,6 @@ def standalone(prices, target, width, family):
     f = family[kept]
     score, grad, var, norm = moments(z, z, live, t)
 
-    # Only descriptive inverse temperatures. No return path to scoring.
     def slope(beta):
         x = np.exp(np.where(live, z * beta, -np.inf))
         return float((z[r, t] - np.einsum("ij,ij->i", x, z) / x.sum(1)).mean())

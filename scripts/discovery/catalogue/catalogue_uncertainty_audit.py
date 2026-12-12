@@ -68,7 +68,6 @@ def normalizers(exact, weights, size, counts):
     k = counts.sum(axis=1)
     if np.any((k > size) | ((k < 2) & (k != size))):
         raise ValueError("unsupported sample size")
-    # An empty population gives exactly the ordinary normalizer.
     expansion = size / np.maximum(k, 1)
     sampled = np.where(counts > 0, weights * expansion[:, None], 0.0)
     z = exact + (counts * sampled).sum(axis=1)
@@ -101,9 +100,6 @@ def summarize(case, *, head=8, draws=32):
     if not np.allclose(aggregate.sum(axis=2), 1.0, atol=2e-14, rtol=0):
         raise ValueError("lost translation equivariance")
     exp = np.einsum("i,ijk->jk", prob, aggregate)
-    # A group with count c and population n contributes c observed errors
-    # plus n-c individual omitted logit errors. Squaring a group total would
-    # incorrectly cancel the negative correlation from fixed-size sampling.
     residual = (deriv - desired) ** 2 * counts[:, None, :]
     residual += ((sizes - counts) * desired**2)[:, None, :]
     return dict(

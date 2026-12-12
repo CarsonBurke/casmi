@@ -51,8 +51,6 @@ def slate_peak_context(log_signal, slate_peak, n_slate_peaks):
 def pool_packed_rates(logits, pair_row, n_rows):
     """Sum path intensities per legal-table row and charged state."""
     rate = torch.exp(12 * torch.tanh(logits.float() / 12))
-    # The packed tail is all the same dummy row. Spread unused work over
-    # disjoint sinks and give the dummy one finite, nonphysical item.
     tail = torch.arange(len(pair_row), device=pair_row.device) % 256 + n_rows
     group = torch.where(pair_row < n_rows - 1, pair_row, tail)
     pooled = rate.new_zeros((n_rows + 256, logits.shape[1])).index_add(0, group, rate)[:n_rows]

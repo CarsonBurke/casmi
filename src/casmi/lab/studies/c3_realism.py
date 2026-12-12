@@ -59,8 +59,6 @@ def main() -> None:
     truth_fp = morgan_fingerprints(queries["smiles"].to_list(), workers=8)
     seed_fp = morgan_fingerprints(seeds["smiles"].to_list(), workers=12)
     seed_row = dict(zip(seeds["ik14"].to_list(), range(seeds.height), strict=True))
-    # The truth itself (under its standard or tautomer-canonical ik14; stereoisomers share both) is not
-    # a relative of itself.
     own = zip(queries["smiles"].map_elements(_ik14, return_dtype=pl.String).to_list(),
               queries["key"].str.slice(0, 14).to_list(), strict=True)
     exclude = [np.array([seed_row[k] for k in {a, b} if k in seed_row], np.int64) for a, b in own]

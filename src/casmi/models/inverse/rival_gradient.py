@@ -59,7 +59,6 @@ class _Common(torch.autograd.Function):
     @staticmethod
     def backward(ctx, ordinary, uniform, hard):
         query, candidates, mean, local = ctx.saved_tensors
-        # The catalogues differ only in their last two gradient terms.
         gradient = ordinary + uniform + contrast(hard - uniform, mean)
 
         def expand(g):
@@ -71,9 +70,6 @@ class _Common(torch.autograd.Function):
 
         dq_weights = expand(gradient)
         dc_weights = expand(ordinary + uniform) if ctx.query_only else dq_weights
-        # The measured tower uses the full native contraction. Taking the
-        # slice before this product can change its rounding (40481). The
-        # much larger public block uses the original frozen-bits contraction.
         dc = (dc_weights.T @ query)[:, ctx.first :] if local is None else dc_weights.T @ query[:, ctx.first :]
         return dq_weights @ candidates, None, dc, None, None, None
 
@@ -116,8 +112,6 @@ def prices(model, query, positive, negative, shared, local, composition, live, a
     mean = projection(composition, live, query.dtype)
     only = arm == "query"
     bits, code = model._structure_parts(positive)
-    # Match the separate autocasts of the measured and sampled contractions.
-    # Their gradients accumulate on the FP32 query, as in the original model.
     regular = _Common.apply(query.to(dtype), bits.to(dtype), code.to(dtype), mean, None, only)
     q = query.to(dtype)
     fixed, learned = model._structure_parts(negative)
@@ -151,7 +145,6 @@ def objective(
     actual, direct, included, random, remainder, head = prices(
         model, query, bits, negative, shared, local, composition, live, arm
     )
-    # Use identical reduction shapes. Invalid slots have no price or gradient.
     hidden = torch.full_like(head, -torch.inf)
     uniform = crossfit_mass.expanded(
         direct, composition, live, random, mask, population, hidden, uncertainty=False
@@ -159,8 +152,6 @@ def objective(
     leaders = crossfit_mass.expanded(
         included, composition, live, remainder, remainder_mask, residual, head + adjustment, uncertainty=False
     )
-    # Report the exact leaders value. The uniform branch supplies derivatives
-    # to _Common, where only the prescribed directions reach the optimizer.
     catalogue = leaders + (uniform - uniform.detach())
     retrieval, conditional = refit.ranking_loss(actual, composition, live)
     conditional = conditional.masked_fill(~live, 0.0)

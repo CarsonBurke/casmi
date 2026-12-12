@@ -175,8 +175,6 @@ def _historical(data, frame):
 
 
 def _current(data, panel, frame, exact):
-    # Reuse the first two releases' complete verifier and add the independently
-    # recompiled signed study. The signed control is a distinct fit.
     root = selection.ROOT
     groups, _, cells, rr, fixed, _ = selection._inputs(data, root)
     require(np.array_equal(groups, panel["family"].to_numpy()), "different panel grouping")
@@ -207,7 +205,6 @@ def _current(data, panel, frame, exact):
 
 
 def _weighted(w, group, values):
-    # Absolute indices into the same draws preserve covariance across domains.
     ids, inverse = np.unique(group, return_inverse=True)
     sums = np.zeros((len(ids), values.shape[1] + 1))
     np.add.at(sums, inverse, np.c_[values, np.ones(len(group))])

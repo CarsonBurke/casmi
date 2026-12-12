@@ -256,17 +256,14 @@ def test_v26_frozen_head1_grads_and_stage2b_parity():
         opt.step()
         _ema_update(ema, m, decay=0.9)
 
-    # Bit-identical forward_v5 lock
     for k, v in m.forward_v5.state_dict().items():
         assert torch.equal(v, fwd_before[k]), f"forward_v5.{k} mutated despite freeze_head1!"
-    # Non-zero finite gradients in all 3 new physics upgrades
     assert "bilat_w_raw" in seen_nonzero
     assert any(n.startswith("bilat_bag_in.") for n in seen_nonzero)
     assert any(n.startswith("duel_head.scan_bilat_in.") for n in seen_nonzero)
     assert any(n.startswith("frag_tree_bias.") for n in seen_nonzero)
     assert any(n.startswith("duel_head.peak_residual_duel.") for n in seen_nonzero)
 
-    # Exact parity between forward_unified and forward_rag_from_base (library=None, including s_bilat)
     m.eval()
     raw_e, shape_e, meta_e = packer.pack(bags, c_max=3, s_max=2, perm_b=0)
     with torch.no_grad():
@@ -314,7 +311,6 @@ def test_v26_permutation_equivariance_zeroce_multice_and_bf16():
 
     cfg = _tiny_v26_cfg()
     m = SpecUni(cfg).eval()
-    # Non-zero init on zero-init projections so every pathway actively contributes to permutation test
     with torch.no_grad():
         m.frag_tree_bias.out_proj.weight.normal_(std=0.1)
         m.bilat_bag_in[-1].weight.normal_(std=0.1)
@@ -326,7 +322,6 @@ def test_v26_permutation_equivariance_zeroce_multice_and_bf16():
     raw_a, shape_a, meta_a = packer.pack(bags_a, c_max=3, s_max=2, perm_b=0)
     raw_b, shape_b, meta_b = packer.pack(bags_b, c_max=3, s_max=2, perm_b=0)
 
-    # 1. Known-CE bypass: use_zeroce_multice_head1=True matches False bit-identically on known-CE scans
     with torch.no_grad():
         out_kn_on, _ = run_unified_step_from_raw(m, raw_a, shape_a, meta_a, compute_perm=False)
         m.cfg.use_zeroce_multice_head1 = False
@@ -335,7 +330,6 @@ def test_v26_permutation_equivariance_zeroce_multice_and_bf16():
         assert torch.equal(out_kn_on.score, out_kn_off.score)
         assert torch.equal(out_kn_on.ll_fwd, out_kn_off.ll_fwd)
 
-    # 2. Permutation equivariance on Zero-CE (CE=NaN) with Multi-CE Head-1 + all 3 physics upgrades
     def _mask_ce(raw_d, meta_d, val: float):
         r = {k: (v.clone() if torch.is_tensor(v) else v) for k, v in raw_d.items()}
         mt = {k: (v.clone() if torch.is_tensor(v) else v) for k, v in meta_d.items()}
@@ -355,17 +349,14 @@ def test_v26_permutation_equivariance_zeroce_multice_and_bf16():
 
         assert torch.isfinite(out_a.score).all()
         assert torch.isfinite(out_a.s_bilat).all()
-        # Bit-identical CE=0.0 vs CE=NaN parity
         assert torch.equal(out_a.score, out_z.score)
         assert torch.equal(out_a.ll_fwd, out_z.ll_fwd)
-        # Candidate-permutation equivariance
         idx_t = torch.tensor(perm_idx, dtype=torch.long)
         assert torch.allclose(out_a.score[0, idx_t], out_b.score[0], atol=2e-4), (out_a.score[0, idx_t], out_b.score[0])
         assert torch.allclose(out_a.ll_fwd[0, idx_t], out_b.ll_fwd[0], atol=1e-4)
         assert torch.allclose(out_a.s_bilat[0, idx_t], out_b.s_bilat[0], atol=1e-5)
         assert torch.allclose(out_a.s_duel[0, idx_t], out_b.s_duel[0], atol=2e-4)
 
-        # 3. TTA + BF16 finite safety on Zero-CE
         tta_out = run_specuni_tta_from_raw(m, raw_a_nan, shape_a, meta_a_nan, chunk_k=4)
         assert torch.isfinite(tta_out.score_stock_norag).all()
         assert torch.isfinite(tta_out.score_tta_norag).all()

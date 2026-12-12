@@ -82,7 +82,7 @@ def audit() -> dict:
     both = exposures(keys | confirm, positive, forward, rivals)
     confirmed = summary([both[k] for k in confirm])
     for metric in ("train_candidate", "candidate_only"):
-        del confirmed[metric]  # prior ranker candidate audit is restricted to panel keys here
+        del confirmed[metric]
     masks = {name: sorted(k for k in keys if both[k][name]) for name in next(iter(both.values()))}
     return dict(
         masks=masks,

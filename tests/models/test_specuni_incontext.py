@@ -33,7 +33,6 @@ def _make_library(
 ) -> LibraryEvidence:
     g = torch.Generator().manual_seed(seed)
     peak = torch.rand((B_q, P, R, PEAK_FEATURES), generator=g) * 0.6 + 0.1
-    # Ensure residuals can be signed
     peak[..., 2] = (torch.rand((B_q, P, R), generator=g) - 0.5) * 0.5
     peak[..., 4] = (torch.rand((B_q, P, R), generator=g) - 0.5) * 0.5
     peak[..., 6] = (torch.rand((B_q, P, R), generator=g) - 0.5) * 0.5
@@ -96,7 +95,6 @@ def test_norag_parity_library_none_and_donor_valid_false():
 
     assert torch.allclose(out_none.r_cross, out_dv_false.r_cross, atol=1e-6)
     assert torch.allclose(out_none.score, out_dv_false.score, atol=1e-6)
-    # Active library with non-zero weights MUST change r_cross!
     assert (out_dv_true.r_cross - out_none.r_cross).abs().max().item() > 1e-4
 
 
@@ -112,9 +110,8 @@ def test_step0_zero_init_parity_and_gradient_flow():
 
     inp = _make_synthetic_inputs(cfg, B_q=2, C=4, P=12)
     lib = _make_library(B_q=2, C=4, P=12, R=4)
-    lib.same_key[0, 0, 0] = True  # authorize one exact hit to test direct_value grad
+    lib.same_key[0, 0, 0] = True
 
-    # 1. Step-0 exact parity (out.weight == 0 and in_ctx_cov_proj.weight == 0)
     model.eval()
     with torch.no_grad():
         out_nr = model.forward_unified(**inp, library=None)
@@ -122,7 +119,6 @@ def test_step0_zero_init_parity_and_gradient_flow():
     assert torch.allclose(out_nr.r_cross, out_rg.r_cross, atol=1e-6)
     assert torch.allclose(out_nr.score, out_rg.score, atol=1e-6)
 
-    # 2. Step-0 gradient into zero-init projections
     model.train()
     out_s0 = model.forward_unified(**inp, library=lib)
     (out_s0.r_cross.square().sum()).backward()
@@ -131,7 +127,6 @@ def test_step0_zero_init_parity_and_gradient_flow():
     assert model.in_ctx_cov_proj.weight.grad is not None
     assert model.in_ctx_cov_proj.weight.grad.abs().max().item() > 0.0
 
-    # 3. After one step (non-zero out.weight), gradient flows through all fusion sub-params
     model.zero_grad()
     nn.init.normal_(model.in_ctx_fusion.out.weight, std=0.1)
     nn.init.normal_(model.in_ctx_cov_proj.weight, std=0.1)
@@ -208,7 +203,6 @@ def test_strict_same_metric_key_masking_and_conditioning_dropout():
 
     inp = _make_synthetic_inputs(cfg, B_q=2, C=4, P=12)
     lib1 = _make_library(B_q=2, C=4, P=12, R=4)
-    # Mark (b=0, c=0, r=0) as unauthorized literal self-match (same_metric_key=True, same_key=False)
     lib1.same_metric_key[0, 0, 0] = True
     lib1.same_key[0, 0, 0] = False
 
@@ -222,7 +216,6 @@ def test_strict_same_metric_key_masking_and_conditioning_dropout():
         donor_valid=lib1.donor_valid.clone(),
         same_metric_key=lib1.same_metric_key.clone(),
     )
-    # Perturb pair features on the masked (b=0, c=0, r=0) cell wildly!
     lib2.pair[0, 0, 0, :] = 999.0
 
     model.eval()
@@ -231,7 +224,6 @@ def test_strict_same_metric_key_masking_and_conditioning_dropout():
         out2 = model.forward_unified(**inp, library=lib2)
     assert torch.allclose(out1.r_cross, out2.r_cross, atol=1e-6), "same_metric_key leaked into analog branch!"
 
-    # Now verify that authorized exact hit (same_key=True) DOES change output via direct branch
     lib3 = LibraryEvidence(
         peak=lib1.peak.clone(),
         peak_valid=lib1.peak_valid.clone(),
@@ -247,7 +239,6 @@ def test_strict_same_metric_key_masking_and_conditioning_dropout():
         out3 = model.forward_unified(**inp, library=lib3)
     assert (out3.r_cross[0, 0] - out1.r_cross[0, 0]).abs().item() > 1e-4
 
-    # Conditioning dropout p=1.0 in train mode -> exact NoRAG parity!
     model.train()
     with torch.no_grad():
         out_nr_tr = model.forward_unified(**inp, library=None)
@@ -263,14 +254,12 @@ def test_assemble_perm_library_evidence():
     lib_all = assemble_perm_library_evidence(lib_r, b_p=4)
 
     assert lib_all.peak.shape[0] == 8
-    # Perm bag 0 (even -> shifted bag 1 peak/donor + bag 0 pair, same_key=False)
     assert torch.equal(lib_all.peak[4], lib_r.peak[1])
     assert torch.equal(lib_all.donor[4], lib_r.donor[1])
     assert torch.equal(lib_all.pair[4], lib_r.pair[0])
     assert not lib_all.same_key[4].any()
     assert not lib_all.same_metric_key[4].any()
     assert lib_all.donor_valid[4].all()
-    # Perm bag 1 (odd -> zeroed NoRAG)
     assert not lib_all.peak_valid[5].any()
     assert not lib_all.donor_valid[5].any()
     assert (lib_all.pair[5] == 0).all()

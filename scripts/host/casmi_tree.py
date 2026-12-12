@@ -32,7 +32,7 @@ from __future__ import annotations
 import os
 import sys
 
-SHARED = ("data", "runs")  # a tree's links to the shared stores: scripts under them belong to no tree
+SHARED = ("data", "runs")
 
 
 def tree_of(path: str) -> str | None:
@@ -56,7 +56,7 @@ def _script_tree() -> str | None:
     script = sys.argv[0] if sys.argv else ""
     if not script or script.startswith("-") or not os.path.isfile(script):
         return None
-    script = os.path.realpath(script)  # Python puts the resolved script's directory first on sys.path
+    script = os.path.realpath(script)
     if any(_within(script, os.path.realpath(p)) for p in {sys.prefix, sys.base_prefix}):
         return None
     tree = tree_of(os.path.dirname(script))
@@ -109,12 +109,12 @@ def _start() -> tuple[tuple[str, ...], str, str]:
     if src and src not in sys.path:
         sys.path.append(src)
     if imported := _imported_from():
-        os.environ["CASMI_PARENT_SRC"] = imported  # for this process's children: rule 3
+        os.environ["CASMI_PARENT_SRC"] = imported
     return pythonpath, src, why
 
 
 try:
-    PYTHONPATH, SRC, WHY = _start()  # PYTHONPATH: its entries as Python resolved them at start
+    PYTHONPATH, SRC, WHY = _start()
 except Exception as error:  # noqa: BLE001 (a hook must not stop the interpreter: fall back to the venv's tree)
     _venv = tree_of(os.path.dirname(sys.prefix))
     PYTHONPATH, SRC, WHY = (), os.path.join(_venv, "src") if _venv else "", f"venv (hook failed: {error!r})"

@@ -176,7 +176,6 @@ def read():
             del arrays, menus, ids, menu, output
             continue
 
-        # Only the custodian's verified prospective identifiers reach the judge.
         from scripts.discovery import prospective_judge
 
         origin = prospective_judge.attach(ids, prospective_judge.PIN)["source"].to_numpy()

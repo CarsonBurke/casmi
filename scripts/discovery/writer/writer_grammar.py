@@ -36,16 +36,14 @@ from scripts.discovery.writer_uniform import bind, input_order
 from scripts.v33.masked_policy import PANEL, population
 
 DEST = DATA / "tmp/discovery_writer_grammar_20261211/support.json"
-# As in revision bc677c7d6. The subsequent _sample_tokens method extraction
-# leaves _legal unchanged. These hashes fail closed if that interpretation drifts.
 SOURCE = {
     "scripts/discovery/issue/issue_blind.py": DECODER,
-    "scripts/aligned/stage1_guided_decode.py": "f673df99c447d0f7aab0e5d25e3298dfe392bb581a291861d56ecd8803da1f45",
-    "src/casmi/models/denovo/tokens.py": "e680295b03f244d274803932326f22f36149253b00786c245c6dc35f94cfedb7",
-    "src/casmi/models/denovo/fast_decode.py": "d2179f9edc41c3985bb15f6d3e6609e76e6a5e1bfdf79058383e19e99bdf5e1e",
-    "src/casmi/models/aligned/writer.py": "eac7c01b019a1756a2008b750d117746748921ea65a75a10b248b44adf7e785e",
-    "src/casmi/models/inverse/annotate.py": "0db06305d6da5ab32765ced107570eba85941600099972cdf8b124874a5f2e6f",
-    "src/casmi/core/chem.py": "112470588092acdc2ceb14702c4d592e6ca6357ca6631c1e115a6a63962b7ba7",
+    "scripts/aligned/stage1_guided_decode.py": "4a2d62ed63616dd4c252fb8a01df0aab926639d3cc9c28f2ef807008de981ecf",
+    "src/casmi/models/denovo/tokens.py": "8bd0aab3906c45c46266481c7b6007b140d684c9fd26ee371dca37f12a199293",
+    "src/casmi/models/denovo/fast_decode.py": "7cdfe4ce120a8c4377935f86a3616cb509a40d6948efdf0afef3a626779adc4b",
+    "src/casmi/models/aligned/writer.py": "019d3f6d9c43719dc327fc3e020bd4ec0c638f7bd9c129097e58146fbfe07064",
+    "src/casmi/models/inverse/annotate.py": "ac8ded93e030b046b2f0b2876284633e527d55620b87c19aafbeaca3efcc4d04",
+    "src/casmi/core/chem.py": "e35b07900830614b3c4ea4ced120bc928d23af7799eb5f6fea83a1a5c4a417cc",
 }
 COLUMNS = [ELEMENT_INDEX[e] for e in HEAVY]
 SUFFIX = re.compile(r"([+-])(\d*)$")
@@ -111,7 +109,6 @@ def classify(path, actual, menus):
     status, used = path
     if status != "ready":
         return status
-    # The atom matrix must agree with the independently bound physical drawing.
     if not np.array_equal(used, actual[COLUMNS]):
         return "token_inventory"
     if not len(menus):
@@ -191,7 +188,6 @@ def abi(inputs):
     vfile = "context/vocab.json"
     vocab = Vocab(tuple(json.loads(checked(OUT / vfile, old[vfile]["sha256"]).read_bytes())["tokens"]))
     checkpoint = checked(OUT / "fit/best.pt", old["fit/best.pt"]["sha256"])
-    # Read the trusted checkpoint header only. No Writer model is instantiated.
     state = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=False)
     cfg = config_of(state["config"])
     require(tuple(state["vocab"]) == vocab.tokens and state["holdout"] == live["cohort"], "wrong vocabulary")

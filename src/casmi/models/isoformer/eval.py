@@ -224,14 +224,12 @@ def _pack_read_batches(
     b_uspec = cs_sp[rs.ends] - cs_sp[starts]
     b_upeaks = cs_up[rs.ends] - cs_up[starts]
 
-    # Assign each batch to a tight quantile bucket by combined cost (edges + 20 * inst + 2 * pairs)
     eff_k = min(max(1, n_buckets), n_batches)
     if eff_k == 1 or n_batches < 16:
         bucket = np.zeros(n_batches, dtype=np.int64)
     else:
         score_cost = b_edges + 20 * b_inst + 2 * b_pairs
         qs = np.linspace(0.0, 1.0, eff_k + 1)[1:-1]
-        # Bias splits toward smaller buckets (e.g., 55% / 88% for k=3) so the vast majority of small batches stay tiny
         if eff_k == 3:
             qs = np.array([0.55, 0.88])
         cuts = np.unique(np.quantile(score_cost, qs))
@@ -395,8 +393,6 @@ def _select_fixed_context(df: pl.DataFrame, anchors: pl.DataFrame, ctx_k: int = 
 
 def _prepare_table_units(table_dir, sel, queries, store, spectra, ct, cands, max_units):
     """Pack the selected physical cells using the same geometry on CPU and in native scoring."""
-    # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1).
-    # Sort `unit_q` by (n_spectra, n_cands) so tiny 1-scan units pack together into tight small-bucket batches!
     sel = sel.with_row_index("sel_cell")
     q_nonempty = queries.filter(pl.col("spectra").list.len() > 0).select("qid", "spectra")
     uq_stats = (
@@ -412,8 +408,6 @@ def _prepare_table_units(table_dir, sel, queries, store, spectra, ct, cands, max
     cells = odata.QueryCells.of_terms(
         terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
     )
-    # Keep eval VRAM bounded (<8 GiB): cap `max_units=1` and `eval_pairs=750_000` whenever `cands > 64` so
-    # `kinetics.py:edge_table` never balloons past the job's VRAM declaration on shared GPU runs.
     eff_units = 1 if cands > 64 else max_units
     eff_pairs = 750_000 if cands > 64 else 1_100_000
     rs = odata.QueryReadSet(table_dir.name, store, spectra, cells, cands=cands)
@@ -530,7 +524,6 @@ def score_table(
         raise FileNotFoundError(f"Missing {edges_path}")
     ct = CostTables(store, spectra, edges_path if edges_path.exists() else None)
 
-    # Filter table rows according to pool & mode
     df = t.with_row_index("orig_idx")
     if pool and "pool" in df.columns:
         df = df.filter(pl.col("pool") == pool)
@@ -548,11 +541,6 @@ def score_table(
         df = df.join(prop, on=["qid", "ik14"], how="left", maintain_order="left")
         df = df.with_columns(pl.col("prop_score").fill_nan(-1e9).fill_null(-1e9))
         if mode == "union-topk":
-            # Leak-free cross-table nomination: either a precomputed multi-reader provenance-free `--nomination` parquet
-            # of `(qid, ik14)` (e.g. K=128 covering 95.3% of truths) OR union top-k across `proposal U partner_proposal`.
-            # Within every `(qid, formula)` group, rows are ranked by uniform `prop_score` and chunked into <=64-wide
-            # `[top-32 ctx + tail]` units when a group exceeds 64 rows so VRAM stays bounded and truth/non-truth formulas
-            # share identical same-formula context. Emits clean `null` outside the nomination set (no -10 cliff).
             if nomination_path is not None:
                 nom = pl.read_parquet(nomination_path, columns=["qid", "ik14"]).unique(subset=["qid", "ik14"])
                 sel_base = df.join(nom, on=["qid", "ik14"], how="semi").filter(pl.col("ok"))
@@ -571,7 +559,6 @@ def score_table(
                 sel_base = df.join(u_prop, on=["qid", "ik14"], how="left", maintain_order="left").filter(
                     (pl.col("_urk") <= topk) & pl.col("ok")
                 )
-            # Chunk each `(qid, formula)` group at cands<=64 (1 chunk for <=64 rows, 2 chunks [ctx32+tail] for 65..128)
             qf_map = sel_base.select("qid", "formula").unique(maintain_order=True).with_row_index("_qf_id")
             sel_qf = (
                 sel_base.join(qf_map, on=["qid", "formula"], how="left", maintain_order="left")
@@ -584,7 +571,6 @@ def score_table(
             )
             cands = 64
         else:
-            # Always rank per `qid` (never splitting multi-formula queries into mismatched chunks!)
             df = df.with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_rk"))
             if mode == "full-ctx":
                 cands = 64
@@ -597,7 +583,6 @@ def score_table(
                 )
                 cands = topk
             else:
-                # Top-k + extra_random random tail rows per qid (tail-decoy stability check!)
                 rng = np.random.default_rng(seed)
                 df = df.with_columns(pl.Series("_rnd", rng.random(df.height)))
                 top_part = df.filter((pl.col("_rk") <= topk) & pl.col("ok"))
@@ -643,7 +628,6 @@ def score_table(
     fixed_context = sel["ctx_anchor"].to_numpy() if mode in FIXED_CONTEXT_MODES else None
     overflow = torch.zeros((), dtype=torch.int64, device=device) if fixed_context is not None else None
 
-    # Prefetch CPU collation + PeakBag/Numba annotation 4 batches ahead on 2 threads to overlap CPU work with GPU scoring
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
     eff_p_max = p_max_override if p_max_override > 0 else mcfg.p_max
     if mcfg.mol_contrastive_fp and fp_sidecar_path is None:
@@ -725,7 +709,6 @@ def score_table(
         .drop("is_primary")
     )
 
-    # For topk modes, merge back 1:1 on `orig_idx`; keep NaN on `ok=False` (never emit `-1e9`!).
     if mode in ("topk", "topk-plus-random"):
         base_all = df.select("orig_idx", "qid", "ik14", "ok", "prop_score").join(
             scored_df, on="orig_idx", how="left", maintain_order="left"
@@ -924,7 +907,6 @@ def score_bags(
         if sub_l.height == 0:
             continue
 
-        # Assign compact formula IDs per row for Stage 3 `same_formula_bias`
         if "formula" in sub_l.columns:
             f_vocab = sub_l.select("formula").unique().with_row_index("_fid")
             sub_l = sub_l.join(f_vocab, on="formula", how="left", maintain_order="left")
@@ -941,7 +923,6 @@ def score_bags(
         )
         sel = _build_full_ctx_selection(sub_for_chunk, ctx_k=ctx_k, cands=cands).rename({"qid": "bag_id"})
         bag_n_chunks = sel.group_by("bag_id").agg(pl.col("unit_q").n_unique().alias("_nchk"))
-        # Track chunk 0 per bag_id for `z_absent` and whether a bag was chunked (pin ctx_mask to anchor prefix!)
         first_uq = sel.group_by("bag_id").agg(pl.col("unit_q").min().alias("_first_uq"))
         sel = sel.join(first_uq, on="bag_id", how="left").join(bag_n_chunks, on="bag_id", how="left").with_columns(
             (pl.col("unit_q") == pl.col("_first_uq")).alias("_is_first_chunk"),
@@ -973,7 +954,6 @@ def score_bags(
             terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
         )
 
-        # Build per-sel_cell metadata lookup arrays for `cand_formula_id` and `cand_ev`
         row_meta = sel.select("sel_cell", "orig_idx").join(
             sub_l.select(
                 pl.col("_row_id").alias("orig_idx"),
@@ -1093,8 +1073,6 @@ def score_bags(
                         pre=pre,
                     )
                     bag = bag._replace(cand_formula_id=fid_t, cand_ev=ev_t, cand_ev_valid=ev_v_t)
-                    # For chunked >cands bags, pin ctx_mask strictly to the repeated top-ctx_k anchor prefix so tail rows
-                    # cannot displace global anchors across chunks.
                     u_a, u_e = int(starts_u[b]), int(rs.ends[b])
                     if anchor_slots is not None:
                         bag = bag._replace(ctx_mask=bag.cand_valid & anchor_slots[None, :])
@@ -1280,7 +1258,6 @@ def _eval_rr_per_query(df: pl.DataFrame, score_col: str) -> tuple[np.ndarray, np
     keys = d["ik14"].to_numpy().astype(str)
     starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
     rr = np.nan_to_num(grouped_rr(starts, is_true, scores, keys=keys), nan=0.0)
-    # Exact expected rank for bands
     ranks = np.where(rr > 0, np.round(1.0 / np.maximum(rr, 1e-12)), 999.0)
     return qids[starts], rr, ranks
 
@@ -1303,7 +1280,6 @@ def _calibration_metrics(df: pl.DataFrame, score_col: str, n_bins: int = 10) -> 
     from scipy.optimize import minimize_scalar
     from sklearn.metrics import roc_auc_score
 
-    # Pre-extract per-query arrays (deduped by metric_key `ik14` taking max score per key, matching scorer)
     queries_s: list[np.ndarray] = []
     queries_y: list[np.ndarray] = []
     for _, grp in df.sort("qid").group_by("qid", maintain_order=True):
@@ -1347,7 +1323,6 @@ def _calibration_metrics(df: pl.DataFrame, score_col: str, n_bins: int = 10) -> 
             oof_p[i] = float(p[top])
             oof_hit[i] = float(queries_y[i][top])
 
-    # Expected Calibration Error (equal-width bins on [0, 1]) + Brier + selective accuracy
     edges = np.linspace(0.0, 1.0, n_bins + 1)
     ece = 0.0
     for lo, hi in zip(edges[:-1], edges[1:], strict=True):
@@ -1398,7 +1373,6 @@ def report_np500(
     _, rr_k2, rk_k2 = _eval_rr_per_query(df, "k2_score")
     _, rr_r_only, _ = _eval_rr_per_query(df, "r_iso")
 
-    # Join query-level attributes (nn_db tan, heavy, n_scans)
     q_meta = (
         rows.filter(pl.col("is_true"))
         .select("qid", "heavy")
@@ -1445,7 +1419,6 @@ def report_np500(
         "scans_5p": _stats(qdf.filter(pl.col("n_scans") >= 5)),
     }
 
-    # Seen-vs-unseen DB rival leak audit (red-team P0 check against training list keys)
     audit_lp = lists_audit_path if lists_audit_path is not None else (KMINE2 / "lists_r0.parquet")
     r0_keys = set(pl.read_parquet(audit_lp, columns=["key"])["key"].drop_nulls().unique().to_list())
     neg = df.filter((~pl.col("is_true")) & pl.col("r_iso").is_not_null())
@@ -1460,7 +1433,6 @@ def report_np500(
         "diff_in_sd": round(float((r_vals[seen_flag].mean() - r_vals[~seen_flag].mean()) / r_sd), 4) if seen_flag.any() else None,
     }
 
-    # Permuted spectrum control (rho_perm & spectrum_info)
     if perm_path is not None and perm_path.exists():
         psc = pl.read_parquet(perm_path)
         if "r_iso" not in psc.columns:
@@ -1480,7 +1452,6 @@ def report_np500(
             okr = np.isfinite(r1) & np.isfinite(r2)
             if okr.sum() >= 5 and np.std(r1[okr]) > 1e-8 and np.std(r2[okr]) > 1e-8:
                 rhos_r.append(float(spearmanr(r1[okr], r2[okr]).statistic))
-            # Softmax log-prob of truth under right vs perm (unit temperature)
             tr = grp["is_true"].to_numpy().astype(bool)
             if tr.any() and ok.sum() >= 2:
                 x1 = s1[ok] - np.max(s1[ok])
@@ -1520,7 +1491,6 @@ def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
     if "r_iso" not in sc.columns:
         sc = sc.with_columns(pl.col("score").alias("r_iso"))
 
-    # Query metadata (pool, cls, member, truth_formula -> exact monoisotopic mass) from ranker lab queries table
     from casmi.chem import formula_mass, parse_formula
 
     q_meta = pl.read_parquet(
@@ -1530,7 +1500,6 @@ def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
     masses = [formula_mass(parse_formula(f)) if f else float("nan") for f in q_meta["truth_formula"].to_list()]
     q_meta = q_meta.with_columns(pl.Series("query_mass", masses, dtype=pl.Float64))
 
-    # Dedup per (qid, ik14) and evaluate within truth-present formula groups (t already holds truth-present formula rows!)
     df = t.join(k2, on=["qid", "ik14"], how="left").join(
         sc.select("qid", "ik14", "score", "r_iso"), on=["qid", "ik14"], how="left"
     )

@@ -41,7 +41,6 @@ def measure(pin):
         require(np.max(np.abs(z[2] - (z[0] + z[1]) * 0.5)) < 2.0e-5, "unexpected composite")
         report = grade.measure(emit.recipe, role, z, pos, *result)
         rows = pos >= 0
-        # Remove the unidentifiable constant offset of each question.
         diff = (z[5] - z[6]) * rows
         diff -= diff.sum(1, keepdims=True) / rows.sum(1, keepdims=True).clip(min=1)
         report["tree_rms"] = float(np.sqrt(np.mean(diff[rows] ** 2)))

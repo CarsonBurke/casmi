@@ -24,8 +24,8 @@ from scripts.discovery.far_proposer_grammar import require, sha
 
 PATH = Path("data/tmp/discovery_attachment_rank_20261211/odds.npz")
 WEIGHTS = "d7ef5d194949812d69eb250ca37890eddc3333446326219e83be0045ac7532a6"
-GRAPH = "f2e3674c999511b0a02194f4393a162ad1eb79dca1f9e9f4038b8f30fff6e66e"
-ION = "181aebfc7683a791a3c4ddb1afe30d212c65f2f442c4cbd82a3f84682b359751"
+GRAPH = "c47c4dca6745e58b3c44a32be6b7851f5db2b953a46c861f7bb827e948e9e6b8"
+ION = "6c896b33992e44f99b0d30bead29fed1644f7a788a4089c58425e827a3eefd01"
 
 
 @dataclass(frozen=True)

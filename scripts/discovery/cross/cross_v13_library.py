@@ -34,8 +34,6 @@ def verify_rankers():
 
 
 def analog_columns(c, a, cache, workers, chunk=24576):
-    # Exact native kernel. Resolve the reference structures in the same CSR as the
-    # candidates and bound temporary unpacking even for one exceptionally large owner.
     rows = cache.rows(pl.concat([c["smiles"], a["smiles"]]), workers)
     idx, _, off = cache.arrays()
     fp = pack_morgan(idx, off, rows[len(c) :])

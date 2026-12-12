@@ -135,7 +135,6 @@ class Layout:
         self.route_off = np.r_[np.int64(0), np.bincount(owner, minlength=n).cumsum()]
         self.offsets = self.slot[self.route_off]
         self.rows = len(bank.sid)
-        # Adjacent physical groups from one query need a single score copy.
         if len(owner):
             start = np.flatnonzero(
                 np.r_[True, (owner[1:] != owner[:-1]) | (self.starts[1:] != self.ends[:-1])]
@@ -182,7 +181,6 @@ class Layout:
         plan = []
         for t, tasks in enumerate(pieces):
             require(tasks, "unrequested bank tile")
-            # Tasks were visited in owner order, so insertion order is stable.
             lookup = {}
             copies = tuple((lookup.setdefault(i, len(lookup)), a, b, n) for i, a, b, n in tasks)
             a = lo + t * block
@@ -272,7 +270,6 @@ def _projection(q, model, packed, shifts, verify):
     explicit = q[:, :width] @ code[:, :width].T
     learned = q[:, width:] @ code[:, width:].T
     if verify:
-        # The live single-drawing scorer uses pointwise reduction instead of a matrix product.
         positions = torch.arange(len(q), device=q.device).remainder(len(code))
         product = q * code[positions]
         rows = torch.arange(len(q), device=q.device)
@@ -440,7 +437,6 @@ def tape(role, search, pin):
     if layout.rows:
         z = round_grade_issue.open_prices(root, pin, proof)
     else:
-        # NumPy cannot memory-map an empty file. All unsupported owners stay in the roster.
         doc = read_receipt(root / "scores.json", pin)
         path = root / "scores.f32"
         require(

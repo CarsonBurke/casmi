@@ -99,7 +99,6 @@ def test_distinct_parents_and_conditional_nll():
     z = h["native"][a.row]
     positive = np.array([True, False, True, False, False])
     ranks, out = trial.parent_metrics(h, a, positive, z)
-    # First donor's lower shift id wins, so with one shift only the second donor is correct.
     np.testing.assert_array_equal(ranks, [[1, 2, 1], [0, 0, 0]])
     np.testing.assert_allclose(out[0], [1, 0.5, 1, np.log(1.5), np.log(1.5), 0], atol=1e-14)
     np.testing.assert_array_equal(out[1], 0)

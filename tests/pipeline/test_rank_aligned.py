@@ -22,7 +22,7 @@ def test_a_sparse_score_table_aligns_as_the_left_join_does():
     got = rank.aligned(cands, scores.sample(fraction=1.0, shuffle=True, seed=1))
     assert got.equals(_join(cands, scores))
     none = scores.filter(pl.col("qid") == 999)
-    assert rank.aligned(cands, none).equals(_join(cands, none))  # nothing covered: all missing
+    assert rank.aligned(cands, none).equals(_join(cands, none))
 
 
 def test_dense_or_duplicated_tables_keep_the_join():
@@ -84,7 +84,7 @@ def test_same_keys_is_the_keys_equals_block_by_block():
     late = b.with_columns(ik14=pl.when(pl.int_range(35) == 33).then(pl.lit("Z")).otherwise("ik14"))
     assert not rank.same_keys(a, late, block=4)
     assert not rank.same_keys(a, b.head(34))
-    assert rank.same_keys(a, b.cast({"qid": pl.Int64}), block=4)  # as DataFrame.equals: values, not dtypes
+    assert rank.same_keys(a, b.cast({"qid": pl.Int64}), block=4)
 
 
 def test_tables_read_whole_or_in_part_come_back_in_one_chunk(tmp_path):
@@ -104,6 +104,6 @@ def test_file_has_keys_streams_the_tables_keys_and_stops_at_a_difference(tmp_pat
     path = tmp_path / "scores.parquet"
     keys.with_columns(pl.Series("s", [1.0, 2, 3, 4, 5])).write_parquet(path, row_group_size=2)
     assert rank.file_has_keys(path, keys, block=2)
-    assert not rank.file_has_keys(path, keys.head(4), block=2)  # another length
+    assert not rank.file_has_keys(path, keys.head(4), block=2)
     swapped = keys.with_columns(pl.Series("ik14", ["A", "B", "A", "D", "C"]))
-    assert not rank.file_has_keys(path, swapped, block=2)  # a difference in the last batch
+    assert not rank.file_has_keys(path, swapped, block=2)

@@ -144,7 +144,6 @@ def build(data, selection, split_path, protected, guard_receipt, out, cohort_rol
             if not len(queries) or (cohort_role == "first128" and len(queries) != 128):
                 raise ValueError("unexpected registered cohort size")
             blocked = pl.read_parquet(protected, columns=["key"]).rename({"key": "metric_key"})
-            # frozen_row is the physical original parquet offset, before exclusions. erow is a different store.
             rows = (
                 pl.scan_parquet(corpus, row_index_name="frozen_row")
                 .filter(~pl.col("excluded"))

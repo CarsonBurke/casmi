@@ -26,9 +26,9 @@ PINS = {
     "assets/config.json": "545185cdbf6deda6c6d452c8158ea4e3bf5ff2cd8647760eafb338e459d33a3c",
     "assets/conditional.json": "8d2e6058e087109b12288aee2828f25e2f21108cc7d82df99022190f010eb2a7",
     "scripts/v33/physical_grid.py": "57e7028ec5c7c51c2fbd2f1bbbd47c02d1dbf8f06b144625122bf677895868b3",
-    "scripts/v33/issue_physical.py": "2cd4d2e33557b34489200b027e5bc2e21cf15769b75855883eae1cf81caba4a4",
-    "scripts/v34/slate_model.py": "204cb10326a5fd092a7b2026e73b586ee417b0359c645ba586461a0e5b6a3c38",
-    "casmi/v34/physical_grid.py": "3bce61c2d94917aff37328fdae785dc4a605e1ff0960d414388e3c59c5fbedd5",
+    "scripts/v33/issue_physical.py": "e19021c741c0e9f603c68f421d40d61c9824563b5b9ccb0d89ea0ab78ed08649",
+    "scripts/v34/slate_model.py": "3b3482db3b29e89ac03cd1db82fc8ebf7fec29b977c24e006006a8e5c2660a41",
+    "casmi/v34/physical_grid.py": "c2d3897d22e45d9775647827da5797a2bdb9c4ef2444a8493cfdcb77b9fc6da0",
 }
 SCORES = ("raw", "conditional", "shared")
 OBSERVATIONS = (
@@ -108,8 +108,6 @@ def _load_forward(root, device):
     return model.requires_grad_(False).eval().to(device), config["adducts"]
 
 
-# Compatibility for callers of the original packed-axis helpers. Keep all
-# local imports lazy so the standalone entry verifies its package first.
 def _indices(values, upper):
     from casmi.v34.serving import indices
 

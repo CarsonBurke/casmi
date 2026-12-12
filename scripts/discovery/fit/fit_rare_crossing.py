@@ -139,7 +139,6 @@ def formula_addresses(old, new, projection):
     require(np.array_equal(grid.off[known], first), "unresolved true inventories")
     require(projection == fit_routes_tiles.SOURCE, "different raw incidence")
     columns = mapping.inputs()
-    # Binary-search a disjoint sorted interval per owner without enumerating all route IDs.
     end = columns["counts"].cumsum(dtype=np.int64)
     start = end - columns["counts"]
     lo, hi = start.copy(), end.copy()
@@ -215,7 +214,6 @@ def bounds(scores, codes, logz, price, code, shifts, current):
     outside = np.arange(k) != current
     lo = 1 + int((outside & (moved > answer + tolerance)).sum())
     hi = 1 + int((outside & (moved >= answer - tolerance)).sum())
-    # Smallest original weight capable of overtaking, separately for each 6-bit pattern.
     need = low * np.exp(shifts[code] - shifts)
     budgets = np.column_stack((upper[0, 0] - lower[0, 1:], upper[0, 1:]))
     allowed = need <= min(w[-1], upper[0, 0])

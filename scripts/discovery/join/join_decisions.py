@@ -101,7 +101,6 @@ def exposures(bank, answers, labels, query):
     truth = refit_structure.load()
     require(np.array_equal(truth.owners, labels.owners), "unmatched target features")
     bits = truth.bits[receiver]
-    # The non-torsion prefix survives the known torsion ring ordering discrepancy.
     common = bit_contacts(bits, negatives.bits)
     return receiver, times[query], common
 
@@ -175,8 +174,6 @@ def duplicates(menus, bank, query, audit, columns):
         width = bank.off[group + 1] - bank.off[group]
         a, b = fixed["off"][k : k + 2]
         physical = np.arange(start, start + width)
-        # Match against the same digest store as 38298. Every owner must recover
-        # exactly the certified number of repeats, with no ambiguous addresses.
         existing = np.sort(identity[start : start + width])
         lo = np.searchsorted(existing, codes[a:b])
         hi = np.searchsorted(existing, codes[a:b], side="right")
@@ -495,7 +492,6 @@ def describe(rows, baseline, absent):
             )
 
         idx = MODELS.index(label.split("_", 1)[1])
-        # Keep the exact population database mean and estimate only the incremental effect.
         ref = baseline[:, idx]
         delta = values[:, i] - values[:, i, :1]
 

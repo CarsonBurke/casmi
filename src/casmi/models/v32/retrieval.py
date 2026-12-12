@@ -379,11 +379,6 @@ def bipartite_modcos_entropy_sim(
     return float(max(0.0, min(1.0, 0.5 * modcos + 0.5 * ent)))
 
 
-# ---------------------------------------------------------------------------
-# Reflib v2 Scan Adapter (works with casmi.retrieval.reflib_v2.Reflib)
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class _DuckScan:
     """Fallback Scan dataclass matching ``casmi.retrieval.reflib_v2.Scan``."""
@@ -413,11 +408,6 @@ def bag_to_reflib_scans(bag: CleanQueryBag) -> list[Any]:
             )
         )
     return out
-
-
-# ---------------------------------------------------------------------------
-# Compact DualSourceAnalogStore Fallback (when --reflib-v2 is omitted)
-# ---------------------------------------------------------------------------
 
 
 class _FastPeakBinIndex:
@@ -804,11 +794,6 @@ class DualSourceAnalogStore:
         return pairs
 
 
-# ---------------------------------------------------------------------------
-# Matched-sigma_ppm Batch Precursor Calibration
-# ---------------------------------------------------------------------------
-
-
 def estimate_batch_ppm_offset(
     bags: Sequence[CleanQueryBag],
     *,
@@ -849,7 +834,6 @@ def estimate_batch_ppm_offset(
             ref_mass = float(top_r.get("neutral_mass", 0.0))
             if not math.isfinite(ref_mass) or ref_mass <= 0.0:
                 continue
-            # Match against the bag's primary scan precursor m/z
             pmz = bag.precursor_mz
             if pmz is None or not math.isfinite(pmz) or pmz <= 0.0:
                 continue
@@ -917,11 +901,6 @@ def estimate_batch_ppm_offset(
     cap = abs(float(clip_ppm))
     off_clean = float(np.clip(float(center), -cap, cap))
     return off_clean, n_matches, sigma_clean
-
-
-# ---------------------------------------------------------------------------
-# Curated Prior & Missing-Structures Index
-# ---------------------------------------------------------------------------
 
 
 def _excluded_ordinals(rows: Sequence[int] | np.ndarray, size: int) -> np.ndarray:
@@ -1147,17 +1126,11 @@ class CuratedCatalogue:
         return hit if hit is not None else (False, 0.0)
 
 
-# ---------------------------------------------------------------------------
-# Whole-DB Stage-1 Retriever with Precursor-Hypothesis Union
-# ---------------------------------------------------------------------------
-
-
 class _RowDeletion:
     """Sparse coordinate transform for a stable deletion from a sorted table."""
 
     def __init__(self, removed: np.ndarray):
         self.removed = removed
-        # Adjacent deletions have the same insertion point in the compact view.
         self.breaks = removed - np.arange(removed.size, dtype=np.int64)
 
     def source(self, index):
@@ -1343,8 +1316,6 @@ class WholeDBRetriever:
                     raise ValueError(f"Wrong catalogue row count for {name}")
                 setattr(view, name, _CompactColumn(column, deletion))
 
-        # Drop empty formula groups as well. Even an empty group would alter the
-        # formula posterior, top formula budget and the normalization of ppm.
         groups, counts = np.unique(self.group_off.searchsorted(removed, side="right") - 1, return_counts=True)
         empty = groups[self.group_off[groups + 1] - self.group_off[groups] == counts]
         group_deletion = _RowDeletion(empty)
@@ -1353,7 +1324,6 @@ class WholeDBRetriever:
             view.group_formula = _CompactColumn(self.group_formula, group_deletion)
         view.group_off = _CompactColumn(self.group_off, group_deletion, deletion)
 
-        # key_rows is a sparse sorted map of *original* row ordinals to keys.
         if (self.key_rows is None) != (self.key_vals is None):
             raise ValueError("Incomplete isomer key index")
         if self.key_rows is not None:
@@ -1573,8 +1543,6 @@ class WholeDBRetriever:
                 )
                 out_all.extend(alt_sub)
 
-        # Assembly canonicalizes every selected drawing after proposal selection.
-        # Prime only the exact lookup. Custom resolvers and row hints stay untouched.
         if type(mk_fn) is CachedMetricKeys:
             mk_fn.prefetch(row["smiles"] for row in out_all)
         return out_all
@@ -1755,8 +1723,6 @@ class WholeDBRetriever:
             return out
         ids = np.fromiter((row[0] for row in all_items), dtype=np.int64, count=len(all_items))
         hints = window_key_hints(ids, self.key_rows, self.key_vals)
-        # Transform compact to physical ordinals once. Keep the heap mapped,
-        # touching only the byte ranges for the selected literal spellings.
         physical = self._deletion.source(ids) if self._deletion is not None else ids
         starts, ends = self.smiles_off[physical].tolist(), self.smiles_off[physical + 1].tolist()
         heap = memoryview(self.smiles_heap)

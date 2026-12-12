@@ -159,7 +159,6 @@ def bootstrap(families, views, arms):
         valid = total[:, -1] > 0
         if not valid[0]:
             continue
-        # Sparse diagnostic cells get point estimates only.
         distribution[name] = total[:, :-1] / np.maximum(1, total[:, -1:])
         if not valid.all():
             distribution[name] = distribution[name][:1]

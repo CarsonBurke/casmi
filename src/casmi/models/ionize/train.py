@@ -83,12 +83,12 @@ def _load_csr(path: Path, n_mols: int, arm: str, cols: dict[str, np.dtype]) -> C
 
 
 def _adduct_ce_term_torch(
-    alpha_full: torch.Tensor,  # (N, 6)
-    ce_p: torch.Tensor,        # (N, 6)
-    add_idx: torch.Tensor,     # (N,) int64
-    ce_val: torch.Tensor,      # (N,) fp32
-    is_step: torch.Tensor,     # (N,) bool
-    pol_table: torch.Tensor,   # (6,) int64 (0=pos, 1=neg)
+    alpha_full: torch.Tensor,
+    ce_p: torch.Tensor,
+    add_idx: torch.Tensor,
+    ce_val: torch.Tensor,
+    is_step: torch.Tensor,
+    pol_table: torch.Tensor,
 ) -> torch.Tensor:
     n = add_idx.shape[0]
     ar = torch.arange(n, device=alpha_full.device)
@@ -120,7 +120,6 @@ def _within_formula_pair_nll(
     n = y.shape[0]
     if n < 2:
         return None
-    # Sort by (lib_id, form_id) so adjacent elements sharing both form & lib form clean same-formula pairs!
     key = lib_id.long() * 1_000_000 + form_id.long()
     order = torch.argsort(key)
     k_s = key[order]
@@ -175,10 +174,8 @@ def compute_batch_loss(
     losses = {}
     total = torch.zeros((), device=device, dtype=torch.float32)
 
-    # Channel weights: balance BPI ratios (primary physical breakthroughs!) alongside CE decay, prec_surv, presence
     w_ch = {"pol": 2.0, "adduct": 1.5, "ce": 1.5, "step": 0.5, "prec": 0.75, "pbpi": 0.75, "pres": 1.0}
 
-    # 1. Dual-polarity BPI log-ratio
     lm, d = obs["pol"]
     if len(lm) > 0:
         lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -204,7 +201,6 @@ def compute_batch_loss(
             if pl_nll is not None:
                 total = total + pair_weight * pl_nll
 
-    # 2. Same-polarity adduct BPI log-ratios
     lm, d = obs["adduct"]
     if len(lm) > 0:
         lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -226,7 +222,6 @@ def compute_batch_loss(
         losses["adduct"] = float(lv.detach().item())
         total = total + w_ch["adduct"] * lv
 
-    # 3. Within-adduct single-CE BPI decay
     lm, d = obs["ce"]
     if len(lm) > 0:
         lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -245,13 +240,11 @@ def compute_batch_loss(
         losses["ce"] = float(lv.detach().item())
         total = total + w_ch["ce"] * lv
         if pair_weight > 0.0 and batch_form_id is not None:
-            # Match same (formula, pol, ce_lo, ce_hi) pairs
             ce_key = batch_form_id[lm_t] * 100 + pol * 50 + (chi - clo).round().long().clamp(0, 49)
             pl_nll = _within_formula_pair_nll(y, mu, ce_key, lib_t, lsb[2], nu[2])
             if pl_nll is not None:
                 total = total + 0.5 * pair_weight * pl_nll
 
-    # 4. Stepped-vs-single CE BPI ratio
     lm, d = obs["step"]
     if len(lm) > 0:
         lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -268,7 +261,6 @@ def compute_batch_loss(
         losses["step"] = float(lv.detach().item())
         total = total + w_ch["step"] * lv
 
-    # 5. Precursor survival logit (BPI-free!)
     lm, d = obs["prec"]
     if len(lm) > 0:
         lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -288,7 +280,6 @@ def compute_batch_loss(
         losses["prec"] = float(lv.detach().item())
         total = total + w_ch["prec"] * lv
 
-    # 6. BPI-weighted precursor survival ratio
     lm, d = obs["pbpi"]
     if len(lm) > 0:
         lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -305,7 +296,6 @@ def compute_batch_loss(
         losses["pbpi"] = float(lv.detach().item())
         total = total + w_ch["pbpi"] * lv
 
-    # 7. Systematic dual-polarity & adduct presence
     lm, d = obs["pres"]
     if len(lm) > 0:
         lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -318,7 +308,6 @@ def compute_batch_loss(
         losses["pres"] = float(lv.detach().item())
         total = total + w_ch["pres"] * lv
 
-    # Gentle L2 regularization on heteroscedastic delta_log_sigma & coupled-latent residuals
     total = total + 0.05 * (dls * dls).mean()
     if getattr(model, "_last_res_reg", None) is not None:
         total = total + model._last_res_reg
@@ -348,7 +337,6 @@ def predict_molecules_batched(
         af, ab, es, ed, ef = collate_graphs_numba(
             graphs.atom_feat, graphs.atom_off, graphs.bonds, graphs.bond_feat, graphs.bond_off, sub_rows
         )
-        # Slice CSR WL arrays for [s:e]
         w0 = int(wl_off[s])
         w1 = int(wl_off[e])
         sub_wo = (wl_off[s:e] - w0).astype(np.int64)
@@ -384,11 +372,9 @@ def eval_calibration_split(
     p_val = torch.as_tensor(params_all[val_indices], device=device, dtype=torch.float32)
     pol_table = torch.tensor([0 if p > 0 else 1 for p in ADDUCT_POLARITY], device=device, dtype=torch.long)
 
-    # Gather val observations
     obs = {k: c.gather(val_indices) for k, c in csrs.items()}
     with torch.no_grad():
         val_loss, ch_losses = compute_batch_loss(model, p_val, obs, device, np_weight=1.0)
-        # Also compute R^2 and Spearman r for pol, adduct, ce_bpi, prec_logit
         B = p_val.shape[0]
         alpha_full = torch.cat([torch.zeros((B, 1), device=device), p_val[:, SLICE_ALPHA]], dim=-1)
         ce_p = p_val[:, SLICE_CE_BPI]
@@ -398,7 +384,6 @@ def eval_calibration_split(
         for k, v in ch_losses.items():
             metrics[f"nll_{k}"] = v
 
-        # Pol R^2 & Spearman
         lm, d = obs["pol"]
         if len(lm) >= 10:
             lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -426,7 +411,6 @@ def eval_calibration_split(
             metrics["pol_r2"] = 1.0 - ss_res / max(ss_tot, 1e-8)
             metrics["pol_spearman"] = float(spearmanr(y, mu).statistic)
 
-        # CE decay R^2 & Spearman
         lm, d = obs["ce"]
         if len(lm) >= 10:
             lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -443,7 +427,6 @@ def eval_calibration_split(
             metrics["ce_r2"] = 1.0 - ss_res / max(ss_tot, 1e-8)
             metrics["ce_spearman"] = float(spearmanr(y, mu).statistic)
 
-        # Adduct R^2 & Spearman
         lm, d = obs["adduct"]
         if len(lm) >= 10:
             lm_t = torch.as_tensor(lm, device=device, dtype=torch.long)
@@ -512,7 +495,6 @@ def train(
     wl_idx = np.load(sidecar_dir / "wl_idx.npy")
     wl_val = np.load(sidecar_dir / "wl_val.npy")
 
-    # Preload corpus molstore graph arrays into RAM (~113 MB) for zero-stall collation
     graphs = PackedGraphs.open(CORPUS_MOLSTORE)
     graphs_ram = PackedGraphs(
         atom_feat=np.array(graphs.atom_feat, copy=True),
@@ -550,7 +532,6 @@ def train(
             {"lib_idx": np.int8, "pol": np.int8, "ce_lo": np.float32, "ce_hi": np.float32, "y_pbpi": np.float32},
         ),
     }
-    # Presence CSR packs 6 binary cols into a single (N, 6) uint8 array
     pres_df = pl.read_parquet(sidecar_dir / "presence.parquet")
     if arm == "e180-only" and len(pres_df) > 0:
         pres_df = pres_df.filter(pl.col("lib_idx") == TRAIN_LIB_TO_IDX["enveda-180"])
@@ -569,7 +550,6 @@ def train(
             n_mols, np.zeros(0, np.int64), {"lib_idx": np.zeros(0, np.int8), "y_bits": np.zeros((0, 6), np.float32)}
         )
 
-    # Active molecules: have at least one observation in this arm
     has_obs = np.zeros(n_mols, dtype=bool)
     for c in csrs.values():
         has_obs |= (c.off[1:] - c.off[:-1]) > 0
@@ -606,7 +586,6 @@ def train(
     t0 = time.perf_counter()
     step = 0
 
-    # Precompute packed val slice arrays once for fast end-of-epoch validation
     val_mol_ids = mol_ids[val_idx]
     val_phys = physchem[val_idx]
     val_wo_lens = wl_off[val_idx + 1] - wl_off[val_idx]
@@ -617,7 +596,6 @@ def train(
     val_wi = wl_idx[val_w_pos]
     val_wv = wl_val[val_w_pos]
 
-    # Pre-group train_idx by formula so formula-grouped batching exposes rich same-formula pairs when pair_weight > 0!
     form_groups: list[np.ndarray] = []
     if pair_weight > 0.0:
         tf = form_ids[train_idx]
@@ -631,7 +609,6 @@ def train(
     for ep in range(1, epochs + 1):
         model.train()
         if pair_weight > 0.0:
-            # Shuffle formulas AND molecules within each formula -> batches contain full same-formula groups!
             g_ord = rng.permutation(len(form_groups))
             perm = np.concatenate([rng.permutation(form_groups[g]) if len(form_groups[g]) > 1 else form_groups[g] for g in g_ord])
         else:
@@ -646,7 +623,6 @@ def train(
             af, ab, es, ed, ef = collate_graphs_numba(
                 graphs_ram.atom_feat, graphs_ram.atom_off, graphs_ram.bonds, graphs_ram.bond_feat, graphs_ram.bond_off, batch_mids
             )
-            # Gather WL entries for batch_idx
             b_starts = wl_off[batch_idx]
             b_lens = wl_off[batch_idx + 1] - b_starts
             b_off = np.concatenate([[0], np.cumsum(b_lens)]).astype(np.int64)
@@ -684,7 +660,6 @@ def train(
             sched.step()
             step += 1
 
-            # EMA update
             d_eff = min(ema_decay, (1.0 + step) / (10.0 + step))
             with torch.no_grad():
                 for pe, pm in zip(ema.parameters(), model.parameters()):
@@ -693,11 +668,9 @@ def train(
             ep_loss += float(loss.detach().item())
             ep_batches += 1
 
-        # Evaluate EMA on formula-disjoint internal validation split
         val_pred = predict_molecules_batched(
             ema, graphs_ram, val_mol_ids, val_phys, val_wo, val_wi, val_wv, device, batch_size=1024, amp_dtype=amp_dtype
         )
-        # Map into full-sized placeholder for eval_calibration_split
         p_full = np.zeros((n_mols, 33), dtype=np.float32)
         p_full[val_idx] = val_pred
         vm = eval_calibration_split(ema, p_full, val_idx, csrs, device)

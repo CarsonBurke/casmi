@@ -25,7 +25,6 @@ from scripts.v33.ion_direction_compare import differences
 
 TRANSFORMER = Path("data/tmp/v34_model_20261211/predictions.npz")
 TAPE = "9ec33169921d9ce39de8d97afc398d63ebe2aff7b9339b11ea7c717fb291ecaa"
-# Group 0 is deliberately blind to sites. The final group requires both masses.
 GROUPS = ("global", "retained", "lost", "cleaved", "companion")
 
 
@@ -67,7 +66,6 @@ def relative(obs, paths, companions):
     if confidence.sum() <= 0:
         return result, 0
 
-    # Peak support is symmetric in the candidates, the residual contrast odd.
     anchor = confidence @ residual / confidence.sum()
     score = _preference(residual - anchor, confidence)
     depth = np.array([1.0, 0.5, 0.125])

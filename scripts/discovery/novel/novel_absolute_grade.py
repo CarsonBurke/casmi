@@ -36,7 +36,6 @@ def evaluate(q, a, x, y):
         start, end = ptr[0], ptr[-1]
         scores = energy.law.direct(a, x, q["degree"], q["reference"], start, end)
         ptr = ptr - start
-        # Only reached rows require candidate ranks.
         for j in np.flatnonzero(assigned[rows] >= 0):
             sl = slice(*ptr[j : j + 2])
             scores[sl] -= logsumexp(scores[sl], axis=0)

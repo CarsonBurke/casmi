@@ -41,7 +41,6 @@ def split(model, obs, g, bounds, code):
     def total(x):
         return np.bincount(scan, weights=x, minlength=len(g))
 
-    # Only these two shared coordinates depend nonlinearly on other peaks.
     w = obs[:, :, 7].astype(float).mean(1)
     shared = ((obs[:, :, 0] > 0) & (obs[:, :, 6] == 0)).all(1) & (w > 0)
     res = obs[:, :, 9].astype(float)

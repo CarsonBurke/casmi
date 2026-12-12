@@ -64,13 +64,12 @@ def main():
         ends = pack_instances(costs, shape)
         starts = np.r_[0, ends[:-1]]
         r = {"batches": len(ends), "instances_per_batch": len(keys) / len(ends)}
-        # Device rate: pinned pre-collated buffers, replayed.
         collate = RaggedCollator(store, spectra, shape)
         nb = min(args.gpu_batches, len(ends))
         bufs = [collate(i_mol[a:e], i_spec[a:e])["buf"].pin_memory() for a, e in zip(starts[:nb], ends[:nb], strict=True)]
         torch.cuda.reset_peak_memory_stats()
         counter = EdgeCount(shape, dev, lambda v: iso)
-        for buf in bufs[:3]:  # warm-up and capture
+        for buf in bufs[:3]:
             counter(buf)
         torch.cuda.synchronize()
         t = time.perf_counter()
@@ -81,12 +80,12 @@ def main():
         r["gpu"] = {"ms_per_batch": 1e3 * dt / nb, "instances_per_s": (ends[nb - 1]) / dt,
                     "peak_gib": torch.cuda.max_memory_allocated() / 2**30}
         with torch.no_grad(), profile(activities=[ProfilerActivity.CUDA]) as prof:
-            counter.fn(counter.batch.views)  # the compiled body, uncaptured: kernel by kernel
+            counter.fn(counter.batch.views)
             torch.cuda.synchronize()
         ks = sorted((e for e in prof.key_averages() if e.device_time_total > 0), key=lambda e: -e.device_time_total)
         r["kernels_ms"] = {e.key[:100]: round(e.device_time_total / 1e3, 3) for e in ks[:15]}
         r["kernels_ms"]["total"] = round(sum(e.device_time_total for e in ks) / 1e3, 3)
-        if pairs <= 500_000:  # the old form holds a (peaks, items, 32) gather: out of memory far above that
+        if pairs <= 500_000:
             t0 = time.perf_counter()
             with torch.no_grad():
                 for buf in bufs:
@@ -99,14 +98,12 @@ def main():
             dt = time.perf_counter() - t0
             r["eager_gather"] = {"ms_per_batch": 1e3 * dt / nb, "instances_per_s": ends[nb - 1] / dt}
         del bufs, counter
-        # Host rate: the loader alone.
         t = time.perf_counter()
         n = 0
         for _, e, _ in loader_of(i_mol, i_spec, ends, store, spectra, shape, args.workers):
             n = int(e)
         dt = time.perf_counter() - t
         r["loader"] = {"instances_per_s": n / dt, "seconds": dt}
-        # End to end, checked against the reference counts.
         torch.cuda.reset_peak_memory_stats()
         t = time.perf_counter()
         edges, widest = ktrain.count_pass(shape, loader_of(i_mol, i_spec, ends, store, spectra, shape, args.workers),

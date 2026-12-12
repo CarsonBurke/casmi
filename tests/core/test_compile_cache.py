@@ -46,7 +46,7 @@ def test_prune_deletes_the_least_recently_used_down_to_the_budget_and_spares_rec
     old = put(tmp_path, "fxgraph/ab/fold/e", 40_000, 100)
     mid = put(tmp_path, "triton/0/MID/k.cubin", 40_000, 50)
     new = put(tmp_path, "aotautograd/anew/e", 40_000, 30)
-    recent = put(tmp_path, "b3/crecent.py", 400_000, 2)  # over the budget alone, but used within `keep`
+    recent = put(tmp_path, "b3/crecent.py", 400_000, 2)
     lock = tmp_path / "locks" / "x.lock"
     lock.parent.mkdir()
     lock.write_text("")
@@ -54,12 +54,12 @@ def test_prune_deletes_the_least_recently_used_down_to_the_budget_and_spares_rec
     found = {p for _, _, p in cc.entries(tmp_path)}
     assert found == {str(p) for p in (old, mid, new, recent)}
     sizes = {p: b for _, b, p in cc.entries(tmp_path)}
-    budget = sum(sizes.values()) - sizes[str(old)] - 1  # one entry too many: the oldest goes, then the next
+    budget = sum(sizes.values()) - sizes[str(old)] - 1
     dry = cc.prune(tmp_path, budget, keep=24 * 3600, dry_run=True)
     assert dry["deleted"] == 2 and old.exists() and mid.exists()
     report = cc.prune(tmp_path, budget, keep=24 * 3600)
     assert report["deleted"] == 2 and not old.exists() and not mid.exists() and new.exists()
-    report = cc.prune(tmp_path, 0, keep=24 * 3600)  # nothing left but recent use stays
+    report = cc.prune(tmp_path, 0, keep=24 * 3600)
     assert report["deleted"] == 1 and not new.exists() and recent.exists() and lock.exists()
     assert report["after_gib"] == report["recent_gib"]
 
@@ -73,7 +73,7 @@ def tracked(tmp_path, monkeypatch):
     monkeypatch.setattr(cc, "_checked", set())
     offers = []
     monkeypatch.setattr(cc, "maybe_prune", lambda base=None, every=cc.EVERY: offers.append(base) or False)
-    cc.track()  # idempotent: one hook a process
+    cc.track()
     return offers
 
 
@@ -85,7 +85,7 @@ def test_the_root_is_inductors(tmp_path, monkeypatch):
     cc._default_root.cache_clear()
     try:
         want = cc.root()
-        assert str(want) == cache_dir()  # sets the variable, as Inductor does on its first compile
+        assert str(want) == cache_dir()
         assert cc.root() == want
     finally:
         cc._default_root.cache_clear()
@@ -98,7 +98,7 @@ def test_a_use_stamps_its_entry(tmp_path, tracked):
     entry = put(tmp_path, "fxgraph/ab/fkey/e", 10, 72)
     kernel = put(tmp_path, "triton/0/HASH/k.cubin", 10, 72)
     stale = put(tmp_path, "triton/0/OTHER/k", 10, 72)
-    cc._stamped.clear()  # `put`'s own writes were uses
+    cc._stamped.clear()
     before = entry.stat().st_mtime
     (entry / "e").read_bytes()
     os.listdir(kernel)
@@ -125,7 +125,7 @@ def test_prune_spares_an_entry_used_since_its_scan(tmp_path, monkeypatch):
 
     def scan_then_use(base):
         found = scan(base)
-        os.utime(used)  # a job's hit between the scan and the delete
+        os.utime(used)
         return found
 
     monkeypatch.setattr(cc, "entries", scan_then_use)
@@ -146,15 +146,15 @@ def test_a_prune_starts_once_a_period(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("cpus", "mlq", "want"), [
-    ({0, 1, 2, 3}, None, 4),  # the affinity alone: Kaggle's 4, a cpuset
-    (set(range(24)), "2.5", 2),  # mlq's fractional grant is a quota over a wider cpuset
-    (set(range(24)), "0.5", 1),  # at least one
-    ({0, 1}, "8", 2),  # the cpuset bounds a larger declaration
-    (set(range(6)), "junk", 6),  # an unreadable value is no grant
+    ({0, 1, 2, 3}, None, 4),
+    (set(range(24)), "2.5", 2),
+    (set(range(24)), "0.5", 1),
+    ({0, 1}, "8", 2),
+    (set(range(6)), "junk", 6),
 ])
 def test_the_grant_is_the_tighter_of_affinity_and_mlqs(monkeypatch, cpus, mlq, want):
     monkeypatch.setattr(cc.os, "sched_getaffinity", lambda pid: cpus)
-    monkeypatch.setenv("CASMI_THREADS", "1")  # a native pool's size, not a grant
+    monkeypatch.setenv("CASMI_THREADS", "1")
     if mlq is None:
         monkeypatch.delenv("MLQ_CPUS", raising=False)
     else:
@@ -194,10 +194,10 @@ def test_importing_casmi_sizes_inductors_pool_to_mlqs_grant(torch_first):
 
 
 @pytest.mark.parametrize(("asked", "most", "approved", "want"), [
-    (8, None, False, 4),  # the grant bounds an explicit --workers 8
+    (8, None, False, 4),
     (2, None, False, 2),
-    (6, 2, False, 2),  # an omni.serve: 2 without the lead's approval
-    (6, 2, True, 4),  # approved: the grant still bounds it
+    (6, 2, False, 2),
+    (6, 2, True, 4),
     (0, None, False, 1),
 ])
 def test_a_pool_is_at_most_the_grant_and_the_unapproved_limit(monkeypatch, capsys, asked, most, approved, want):
@@ -209,7 +209,6 @@ def test_a_pool_is_at_most_the_grant_and_the_unapproved_limit(monkeypatch, capsy
         monkeypatch.delenv(cc.APPROVAL, raising=False)
     assert cc.pool_size(asked, most) == want
     assert ("workers asked" in capsys.readouterr().err) == (want < asked)
-
 
 
 def test_outside_mlq_a_pool_is_bounded_by_the_grant_only(monkeypatch):

@@ -54,10 +54,10 @@ from casmi.generate.edits import _GROUP, EDITS, Edit, attach, detach, redox
 
 ROOT = Path(__file__).resolve().parents[4]
 RADII = (1, 2)
-PRIOR_WEIGHT = 10.0  # pseudo-products a site's precision is shrunk with toward the coarser level's
+PRIOR_WEIGHT = 10.0
 EDIT_INDEX = {e.name: i for i, e in enumerate(EDITS)}
-ROUTES = ("np", "g")  # the NP-seeded and the guided provenance of a pool row
-EDIT_SCORES = tuple(f"{s}_{r}" for r in ROUTES for s in ("edit_prec", "site_prec"))  # larger: more plausible
+ROUTES = ("np", "g")
+EDIT_SCORES = tuple(f"{s}_{r}" for r in ROUTES for s in ("edit_prec", "site_prec"))
 
 
 def _hash(values: list[int] | tuple[int, ...]) -> int:
@@ -115,8 +115,6 @@ def _changed_atoms(seed: Chem.Mol, product: Chem.Mol) -> tuple[list[int], list[i
             pb = product.GetBondBetweenAtoms(present[i].GetIdx(), present[j].GetIdx())
             if pb is not None and pb.GetBondType() != b.GetBondType() and not b.GetIsAromatic():
                 changed += [i, j]
-    # Sanitization can aromatize a ring after one redox bond edit, changing several bond labels.
-    # Its two reaction atoms still carry the actual hydrogen change; recover the edited bond there.
     hydrogen_changed = sorted(i for i, atom in present.items()
                               if seed.GetAtomWithIdx(i).GetTotalNumHs() != atom.GetTotalNumHs())
     return lost, gained, hydrogen_changed if len(hydrogen_changed) == 2 else sorted(set(changed))
@@ -146,7 +144,6 @@ def site_products(seed_smiles: str, edit: Edit) -> dict[str, tuple[int, ...]]:
     own = Chem.MolToSmiles(seed, isomericSmiles=False)
     env = atom_environments(seed)
     mapped = _mapped(seed)
-    # (product SMILES, the stripped intermediate of a move and the new host's index in it)
     made: Iterator[tuple[str, Chem.Mol | None]]
     if edit.kind == "attach":
         made = ((s, None) for s in attach(mapped, _GROUP[edit.target]))
@@ -171,7 +168,6 @@ def site_products(seed_smiles: str, edit: Edit) -> dict[str, tuple[int, ...]]:
         lost, gained, changed = _changed_atoms(seed, product)
         stripped_env = to_host = None
         if stripped is not None:
-            # The new host: the stripped molecule's atom bonded to the new (unmapped) group atoms.
             at = {a.GetAtomMapNum(): a.GetIdx() for a in stripped.GetAtoms()}
             hosts = [at[a.GetAtomMapNum()] for a in product.GetAtoms()
                      if a.GetAtomMapNum() and any(not nb.GetAtomMapNum() for nb in a.GetNeighbors())]
@@ -213,7 +209,7 @@ def _route_chunk(tasks: list[tuple[str, str]]) -> list[tuple[str, int, str, int,
     for seed, name in tasks:
         try:
             products = site_products(seed, EDITS[EDIT_INDEX[name]])
-        except (RuntimeError, ValueError):  # RDKit rejects a few seeds' edits, as `casmi.generate.pipeline` counts
+        except (RuntimeError, ValueError):
             continue
         for p, keys in products.items():
             rows.append((seed, EDIT_INDEX[name], flat_smiles(p), *keys))
@@ -256,9 +252,9 @@ class EditPrior:
     """Products and real products per cell (`level` 0: the edit, keyed by its index; 1, 2: the radius-1 and
     radius-2 site), and the counted real routes and sampled seeds (flat SMILES), for leaving a route out."""
 
-    cells: pl.DataFrame  # level, key, real, gen
-    real_routes: pl.DataFrame  # seed, edit, product
-    seeds: pl.DataFrame  # seed
+    cells: pl.DataFrame
+    real_routes: pl.DataFrame
+    seeds: pl.DataFrame
 
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
@@ -358,7 +354,6 @@ def edit_scores(routes: pl.DataFrame, prior: EditPrior, workers: int = 1) -> pl.
          .with_columns(edit=pl.col("edit_name").replace_strict(EDIT_INDEX, default=None, return_dtype=pl.Int32))
          .join(sites, on=["seed", "edit", "product"], how="left")
          .with_columns(key0=pl.col("edit").cast(pl.Int64)))
-    # The route's own contribution, when it was counted: one product, and one real one if it is a corpus member.
     sampled = pl.col("seed").is_in(prior.seeds["seed"].implode()) & pl.col("key1").is_not_null()
     r = r.join(prior.real_routes.with_columns(own_real=pl.lit(1, pl.Int32)), on=["seed", "edit", "product"], how="left")
     r = r.with_columns(own_gen=sampled.cast(pl.Int32), own_real=pl.col("own_real").fill_null(0))
@@ -395,8 +390,6 @@ def pool_routes(pool: pl.DataFrame, generated: pl.DataFrame | None, guided: pl.D
     if generated is not None:
         retained = generated.join(keys, on=["qid", "ik14"], how="semi")
         if "edit_name" in pool.columns:
-            # The merged pool keeps the selected edit but not the seed identity. Recomputing its
-            # unstable equal-popularity sort can choose another edit; honor the recorded edit.
             provenance = [c for c in ("edit_name", "seed_organisms", "seed_literature", "seed_np_likeness")
                           if c in pool.columns and c in generated.columns]
             retained = retained.join(pool.select("qid", "ik14", *(pl.col(c).alias(f"_retained_{c}") for c in provenance)),
@@ -455,8 +448,6 @@ def corpus(structures: Path, exclude: set[str], queries: Path | None = None, wor
     if queries is not None:
         from casmi.eval.candidates import metric_keys
         q = pl.read_parquet(queries, columns=["key", "smiles"])
-        # Hydrogen counts, isotopes, and even heavy connectivity (metal disconnection) can differ
-        # between records with the same metric key. Prune only by heavy-element composition.
         all_smiles = pl.concat([nat["smiles"], q["smiles"]]).drop_nulls().unique()
         hashes = pl.DataFrame({"smiles": all_smiles,
                                "_composition": _map_chunks(_identity_composition_chunk, all_smiles.to_list(), workers, 4096)})
@@ -465,7 +456,6 @@ def corpus(structures: Path, exclude: set[str], queries: Path | None = None, wor
         keys = metric_keys(possible["smiles"].unique().to_list(), workers)
         joined = possible.join(keys, on="smiles")
         failed = joined.filter(pl.col("key").is_null()).height
-        # An unverifiable identity is not safe to retain as a prior member in a held-out experiment.
         remove = joined.filter(pl.col("key").is_null() | pl.col("key").is_in(q["key"].drop_nulls().unique().implode()))
         print(f"metric leave-out: {possible.height} heavy-composition-matched NP records, {keys.height} SMILES checked; "
               f"{failed} records with nullable metric key conservatively excluded; "

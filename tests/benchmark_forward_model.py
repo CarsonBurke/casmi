@@ -161,8 +161,6 @@ def main():
     if args.ranking_manifest:
         from casmi.forward.ranking import RankingEvaluator
 
-        # Likelihood validation shares the training graph pool in the actual trainer.
-        # Keep it and the independent ranking graph resident to expose coexistence OOMs.
         validation = None
         torch.cuda.reset_peak_memory_stats()
         if args.mode == "train":
@@ -184,8 +182,6 @@ def main():
         result["ranking_coexist_peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
         result["ranking_coexist_peak_reserved_bytes"] = torch.cuda.max_memory_reserved()
         result["ranking_manifest_sha256"] = hashlib.sha256(args.ranking_manifest.read_bytes()).hexdigest()
-        # Replay training after validation/ranking and EMA weight swaps, with every
-        # graph still alive, then repeat the throughput measurement in this state.
         resident_events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True))
                            for _ in range(args.iterations)]
         start = time.monotonic()

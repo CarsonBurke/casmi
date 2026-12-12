@@ -59,7 +59,6 @@ def reader_check(grid, data, obs, params, device):
     ids, rows, off, q = (data[k] for k in ("scan_ids", "rows", "off", "q"))
     n = 2 * fit.BATCH if device.type == "cpu" else len(ids)
     backend = pg.PhysicalResponse(grid, reader, norm, ids, off, q)
-    # The published expanded projection and padded input path are independent of our indexer.
     length = off[n]
     tape = fit.Evidence(
         torch.as_tensor(off[: n + 1], device=device),
@@ -76,7 +75,6 @@ def reader_check(grid, data, obs, params, device):
             inputs, _ = tape.inputs(take)
             reference.append(tuple(x[:width] for x in reader(*inputs)))
     expected = Response(*(torch.cat(x) for x in zip(*reference, strict=True)))
-    # Issue every requested vote simultaneously with a reversed twin and an exact duplicate.
     requested = np.concatenate((rows[:n], rows[:n, ::-1], rows[:n]))
     seen = []
     with reader.register_forward_pre_hook(lambda module, inputs: seen.append(len(inputs[0]))):
@@ -126,9 +124,6 @@ def direct_check(data, desc):
         and np.array_equal(slots, legacy.source.peak_slots(spectra, ids, peaks)),
         "Different measured slots",
     )
-    # Capture the actual direct output once. The old extractor expects the two
-    # columns of each vote as separate instances. Recreate only its tiny global
-    # table, indexing the same unpadded measured rows for all ion quantities.
     captured = []
     score = live.score_bag_candidates_differentiable
 

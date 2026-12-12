@@ -118,7 +118,6 @@ def paired_scans(protocol, rows):
 
 def observations(pool):
     raw = inputs.Raw.from_role("receiver", pool.owners)
-    # Physical row order, owner correspondence and metadata bytes are checked by Raw.
     frame = (
         pl.scan_parquet(panel_spectra.CORPUS / "meta.parquet")
         .with_row_index("scan")

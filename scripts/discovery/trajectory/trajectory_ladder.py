@@ -24,10 +24,8 @@ PEAKS = 96
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Inventory:
-    # An offer contains k native cuts at code[start:start+k].
     start: np.ndarray
     code: np.ndarray
-    # Each record contains cut (24), parent (24), both roots (8).
     signature: np.ndarray
 
 
@@ -39,8 +37,6 @@ class Mark:
 
 @njit(cache=True, inline="always")
 def _address(key, mask):
-    # Probe with a cheap hash over all fields. Always compare all seven
-    # words before merging two rows, even if their hash is the same.
     h = np.uint64(0)
     for k in range(7):
         h ^= key[k]
@@ -51,8 +47,6 @@ def _address(key, mask):
 
 @njit(cache=True, inline="always")
 def _write(row, whole, side, sites):
-    # First four bytes (the drawing-specific atom addresses) are never
-    # passed into the feature decoder. Replace them by a shared zero.
     for k in range(4, 24):
         row[k] = side[k]
     for k in range(5, 24):
@@ -216,7 +210,6 @@ def _pairs(sig, peaks):
         if not 1 <= order <= match.TRANSFER:
             raise ValueError("invalid physical bridge order")
         for d in range(2):
-            # Direction 1 retains the complement, hence loses part.
             lost = part if d else total - part
             count_h = np.int32(row[9]) if d else np.int32(row[33]) - row[9]
             for h in range(-order, order + 1):

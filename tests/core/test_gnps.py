@@ -63,9 +63,9 @@ def test_records_and_refusals(release):
         "suspect M+H": "library_not_admitted",
         "new M+H": "library_not_admitted",
     }
-    assert by_name["Spectral Match to coumarate from NIST14 M+H"]["admissible"]  # the library whose NIST labels are allowed
+    assert by_name["Spectral Match to coumarate from NIST14 M+H"]["admissible"]
     assert release.filter(pl.col("library") == "SOMETHING-NEW")["library_decision"].item() == "unreviewed"
-    assert release.filter(pl.col("library") == "GNPS-SUSPECTLIST")["ms2_mzs"].item().to_list() == []  # not kept
+    assert release.filter(pl.col("library") == "GNPS-SUSPECTLIST")["ms2_mzs"].item().to_list() == []
     assert by_name["candidate M+H"]["ms2_mzs"] == [] and by_name["candidate M+H"]["ms2_normalized_intensities"] == []
 
 
@@ -78,7 +78,7 @@ def test_fields(release):
     assert r["instrument_type"] == "LC-ESI-Orbitrap" and r["collision_energy_ev"] is None and r["quality"] == 1
     assert by_name["deprotonated M-H"]["adduct"] == "[M-H]-"
     assert by_name["methyl coumarate M+Na"]["adduct"] == "[M+Na]+"
-    assert by_name["from inchi M+H"]["inchikey14"] == "NITWSHWHQAQBAW"  # SMILES from the InChI
+    assert by_name["from inchi M+H"]["inchikey14"] == "NITWSHWHQAQBAW"
     assert by_name["from inchi M+H"]["admissible"]
 
 
@@ -87,7 +87,7 @@ def test_multiplex_records(release):
     assert rows["isomers"].to_list() == [2, 0] and rows["isobaric"].to_list() == [1, 0]
     assert rows["adduct"].to_list() == ["[M+H]+", "[M+NH4]+"]
     assert rows["collision_energy_orig_units"].unique().to_list() == ["NCE"]
-    assert rows["collision_energy_ev"][0].to_list() == [9.0, 14.4, 21.6]  # NCE 25/40/60 at m/z 180
+    assert rows["collision_energy_ev"][0].to_list() == [9.0, 14.4, 21.6]
 
 
 def test_admissibility_counts(release):

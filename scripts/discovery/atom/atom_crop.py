@@ -12,7 +12,6 @@ model = atom_race.base.model.AtomIon
 
 
 def addresses(counts, start, width, view, strata):
-    # Invert the interleaved assignment in atom_quadrature.addresses.
     size = q.VIEWS * q.POINTS
     offset = (view[:, None] - 3 * strata) % q.VIEWS
     r = strata * q.VIEWS + offset

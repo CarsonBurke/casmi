@@ -138,7 +138,6 @@ def test_role_denominators_and_deleting_rivals():
 
 
 def test_pair_probability_with_decoys_only():
-    # No generated decoys on owner 2, no catalogue decoys on owner 3.
     scores = np.array([1.0, 3.0, 3.0 + 1.0e-6, 4.0, -1.0, 3.0, 3.0, 1.0, np.nan])
     generated = np.array([0, 0, 1, 1, 1, 0, 1, 1, 0], bool)
     valid = np.isfinite(scores)
@@ -148,7 +147,6 @@ def test_pair_probability_with_decoys_only():
 
 
 def test_censoring_and_original_grade_do_not_change_the_implicit_controls(monkeypatch):
-    # Build 24 paired groups, one crossing the receiving library boundary and one purged.
     group = np.repeat(np.arange(25), 2)
     q = np.arange(len(group))
     active = group < 24
@@ -201,7 +199,6 @@ def test_routes_bind_primary_aliases_and_upstream_coverage(monkeypatch):
     search = [
         (uid, "w" if 760 <= i < 792 or i >= 816 else "x", int(i >= 569), 0) for i, uid in enumerate(ids)
     ]
-    # Duplicate generated spelling of a catalogue key, and an off-policy alternate hit.
     search += [("q0", "x", 1, 0), ("q844", "x", 0, 1)]
     frame = pl.DataFrame(search, schema=["uid", "mk", "is_c3", "is_alt_precursor_hyp"], orient="row")
     monkeypatch.setattr(judge, "checked", lambda p, s: p)

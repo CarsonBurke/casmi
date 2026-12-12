@@ -85,7 +85,6 @@ class CompetitiveData(Stage1Data):
                             break
             left, right = self.mass_rank[owner] - 1, self.mass_rank[owner] + 1
             while len(selected) < k and (left >= 0 or right < len(self.mass_order)):
-                # Merge the two monotone sides of the signed mass index.
                 lo = self.mass_order[left] if left >= 0 else -1
                 hi = self.mass_order[right] if right < len(self.mass_order) else -1
                 if hi < 0 or (lo >= 0 and self.masses[owner] - self.masses[lo] <= self.masses[hi] - self.masses[owner]):

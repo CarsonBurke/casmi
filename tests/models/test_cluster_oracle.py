@@ -84,7 +84,6 @@ def test_tree_reversal_preserves_directed_law_and_vjp():
         return poly_transfer_oracle.polynomial(z[None], c[None], k[None], parent[None], rates[None], h)[0]
 
     def reroot(z, c, p, src, dst, ab, h):
-        # Root moves from vertex 3 to vertex 0. Reverse 0-2 and 2-3, then reorder edges.
         reverse = torch.tensor([True, False, True])
         u = torch.where(reverse, dst, src)
         v = torch.where(reverse, src, dst)

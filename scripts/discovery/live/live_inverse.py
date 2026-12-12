@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class SearchHit:
-    key: str  # canonical metric key of the issued drawing
-    metric_key: str  # original v32 row key, including spelling before canonicalization
+    key: str
+    metric_key: str
     smiles: str
     fp: bytes | np.ndarray
     score: float
@@ -52,8 +52,6 @@ def _string(s):
 
 
 def _fp(x):
-    # The catalogue uses 32 uint64 words, the writer uses exactly 256 bytes.
-    # Preserve byte order on the host. Never unpack and then repack the bits.
     if isinstance(x, np.ndarray) and x.shape == (32,) and x.dtype == np.uint64:
         x = np.ascontiguousarray(x).view(np.uint8)
     return direct._packed(x)
@@ -117,8 +115,6 @@ def _anonymous(rows):
         ):
             raise ValueError("expected one query with unique scan IDs")
         ids.add(sid)
-        # group_rows_to_bags tests list truthiness. Array inputs must retain
-        # their values without NumPy's ambiguous boolean or a float downcast.
         output.append(
             dict(
                 row,

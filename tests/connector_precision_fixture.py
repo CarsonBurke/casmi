@@ -45,7 +45,6 @@ def build_packet(tmp_path, trial, parent, diagnostics):
         np.savez_compressed(path, **values)
         return {"path": path.name, "sha256": trial.sha(path), "tensors": metadata}
 
-    # Exact declared input geometry, generated zeros rather than model exports.
     dtypes = {"torch.float32": np.float32, "torch.int64": np.int64, "torch.bool": np.bool_}
     condition = {name: np.zeros(shape, dtypes[dtype]) for name, (dtype, shape) in trial.INPUTS.items()}
     features = {key: condition[key] for key in ("u", "raw_condition", "peak_states", "peak_mask")}
@@ -75,8 +74,6 @@ def build_packet(tmp_path, trial, parent, diagnostics):
     unmodified_path.write_text(json.dumps(unmodified))
 
     parent_source, diagnostics_source = ref(Path(parent.__file__)), ref(Path(diagnostics.__file__))
-    # These bound files are deliberately inert; qualification never loads models,
-    # planners, checkpoints or generated kernels.
     inert = {}
     for name in ("original_runtime", "model", "planner", "generator_checkpoint", "inverse_checkpoint",
                  "inductor_config", "inductor_triton"):

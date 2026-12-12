@@ -50,7 +50,7 @@ def projection(n):
     atoms[:, 0] = 10 + (owner % 29)
     atoms[:, 1] = 5 + slot % 3
     atoms[length == 0] = 0
-    atoms[0, 0] = 7  # Unsupported spelling, known composition
+    atoms[0, 0] = 7
     tape = {
         k: np.where(length, -rng.gamma(3.0, 1.0, len(owner)) * length * 0.06, np.nan).astype(np.float32)
         for k in ("native", "free", "prior")

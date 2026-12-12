@@ -88,21 +88,15 @@ SKETCH_FULL_DIM: int = 32
 _COUNT_SKETCH_DIM: int = 16
 _MASK34 = (1 << 34) - 1
 _MASK33 = (1 << 33) - 1
-_K_MUL1 = 0x2545F4914F6CDD1D  # odd 64-bit multiplier (fits signed int64 via two's complement)
+_K_MUL1 = 0x2545F4914F6CDD1D
 _K_MUL2 = 0x369DEA0F31A53F85
 _K_BOND = 0x1B873593E1B24A37
 _K_R1 = 0x517CC1B727220A95
 _K_R2 = 0x4CF5AD432745937F
 
 
-# ---------------------------------------------------------------------------
-# 1. Basis-Invariant 32-dim Fragment & Complement Atom-Env + Provenance Sketch
-# ---------------------------------------------------------------------------
-
-
 def _mix64_torch(x: torch.Tensor) -> torch.Tensor:
     """Deterministic unsigned-equivalent 64-bit integer mixer in PyTorch (CPU & CUDA identical)."""
-    # Keep shifts unsigned-equivalent by masking off sign-extended top bits.
     z = x ^ ((x >> 30) & _MASK34)
     z = z * _K_MUL1
     z = z ^ ((z >> 31) & _MASK33)
@@ -113,9 +107,9 @@ def _mix64_torch(x: torch.Tensor) -> torch.Tensor:
 
 @torch.no_grad()
 def compute_token_sketch_basis_torch(
-    tok_feat: torch.Tensor,   # (T, 9) int/long
-    bond_tok: torch.Tensor,   # (B, 2) int/long
-    bond_feat: torch.Tensor,  # (B, 3) int/long
+    tok_feat: torch.Tensor,
+    bond_tok: torch.Tensor,
+    bond_feat: torch.Tensor,
 ) -> torch.Tensor:
     """Compute strictly basis-invariant, permutation-invariant per-token 32-dim sketch basis `(T, 32)` fp32.
 
@@ -134,13 +128,11 @@ def compute_token_sketch_basis_torch(
         return basis
 
     tf = tok_feat.to(dtype=torch.int64)
-    # Radius-0 hash over the 9 integer atom features.
     h0 = torch.full((T,), 0x243F6A8885A308D, device=dev, dtype=torch.int64)
     for col in range(min(9, int(tf.shape[1]))):
         v = (tf[:, col] + 16) + (col + 1) * 0x1000001B3
         h0 = _mix64_torch(h0 ^ v)
 
-    # Commutative (neighbor-order invariant) message-passing WL hashes at radii 1 and 2.
     B_bonds = int(bond_tok.shape[0]) if bond_tok.ndim == 2 else 0
     if B_bonds > 0:
         bt = bond_tok.to(dtype=torch.int64)
@@ -170,32 +162,29 @@ def compute_token_sketch_basis_torch(
         h1 = _mix64_torch(h0 ^ _K_R1)
         h2 = _mix64_torch(h1 ^ _K_R2)
 
-    # Fold r1+r2 WL hashes (Track 245 optimal basis; r0 elemental/atom info lives in dims 16..31) into 16-dim signed CountSketch.
     for hr in (h1, h2):
         b_idx = (hr & 15).long().unsqueeze(-1)
         sgn = torch.where(((hr >> 4) & 1) == 0, 1.0, -1.0).to(dtype=torch.float32).unsqueeze(-1)
         basis.scatter_add_(1, b_idx, sgn)
 
-    # Substructure provenance [16..23]
     el = tf[:, 0]
-    basis[:, 16] = (tf[:, 4] > 0).float()                           # aromatic
-    basis[:, 17] = (tf[:, 5] > 0).float()                           # in-ring
-    basis[:, 18] = (el != 0).float()                                # heteroatom (non-C)
-    basis[:, 19] = (tf[:, 7] == 2).float()                          # sp2
-    basis[:, 20] = (tf[:, 7] == 3).float()                          # sp3
-    basis[:, 21] = (tf[:, 5] >= 2).float()                          # fused/junction ring
-    basis[:, 22] = (tf[:, 1].float() / 4.0).clamp(0.0, 1.5)         # degree / 4
-    basis[:, 23] = 1.0                                              # atom counter
+    basis[:, 16] = (tf[:, 4] > 0).float()
+    basis[:, 17] = (tf[:, 5] > 0).float()
+    basis[:, 18] = (el != 0).float()
+    basis[:, 19] = (tf[:, 7] == 2).float()
+    basis[:, 20] = (tf[:, 7] == 3).float()
+    basis[:, 21] = (tf[:, 5] >= 2).float()
+    basis[:, 22] = (tf[:, 1].float() / 4.0).clamp(0.0, 1.5)
+    basis[:, 23] = 1.0
 
-    # Elemental composition [24..31] (ELEMENTS: 0=C, 1=H, 2=N, 3=O, 4=P, 5=S, 6..9=F/Cl/Br/I)
-    basis[:, 24] = (el == 0).float()                                # C
-    basis[:, 25] = (el == 2).float()                                # N
-    basis[:, 26] = (el == 3).float()                                # O
-    basis[:, 27] = (el == 5).float()                                # S
-    basis[:, 28] = (el == 4).float()                                # P
-    basis[:, 29] = ((el >= 6) & (el <= 9)).float()                  # Halogens
-    basis[:, 30] = (tf[:, 2].float() / 4.0).clamp(0.0, 1.0)         # attached H / 4
-    basis[:, 31] = ((el >= 10) | (tf[:, 3] != 2)).float()           # other heavy or formal charge != 0
+    basis[:, 24] = (el == 0).float()
+    basis[:, 25] = (el == 2).float()
+    basis[:, 26] = (el == 3).float()
+    basis[:, 27] = (el == 5).float()
+    basis[:, 28] = (el == 4).float()
+    basis[:, 29] = ((el >= 6) & (el <= 9)).float()
+    basis[:, 30] = (tf[:, 2].float() / 4.0).clamp(0.0, 1.0)
+    basis[:, 31] = ((el >= 10) | (tf[:, 3] != 2)).float()
     return basis
 
 
@@ -216,9 +205,9 @@ def _mix64_i64(x: np.int64) -> np.int64:
 
 @njit(cache=False, nogil=True)
 def compute_mol_atom_sketch_basis_numba(
-    atom_feat: np.ndarray,  # (N, 9) int8
-    bonds: np.ndarray,      # (B, 2) int16
-    bond_feat: np.ndarray,  # (B, 3) int8
+    atom_feat: np.ndarray,
+    bonds: np.ndarray,
+    bond_feat: np.ndarray,
 ) -> np.ndarray:
     """Numba CPU implementation bit-for-bit matching ``compute_token_sketch_basis_torch`` (r1+r2 WL + prov + elem)."""
     n = atom_feat.shape[0]
@@ -336,17 +325,17 @@ def _popcnt64_u64(x: np.uint64) -> int:
 
 @njit(cache=False, nogil=True)
 def compute_peak_q_unif_sketches_numba(
-    peak_mz: np.ndarray,        # (P,) float64
-    atom_basis: np.ndarray,     # (N_atoms, 32) float32
-    frag_lo: np.ndarray,        # (Nf,) uint64
-    frag_hi: np.ndarray,        # (Nf,) uint64
-    frag_cuts: np.ndarray,      # (Nf,) int8
-    u_frag_off: np.ndarray,     # (U+1,) int32
-    u_frag_idx: np.ndarray,     # (Nf,) int32
-    formula_mass: np.ndarray,   # (U,) float64
-    formula_order: np.ndarray,  # (U,) int64
-    item_mz: np.ndarray,        # (U, n_items) float64
-    item_valid: np.ndarray,     # (U, n_items) bool
+    peak_mz: np.ndarray,
+    atom_basis: np.ndarray,
+    frag_lo: np.ndarray,
+    frag_hi: np.ndarray,
+    frag_cuts: np.ndarray,
+    u_frag_off: np.ndarray,
+    u_frag_idx: np.ndarray,
+    formula_mass: np.ndarray,
+    formula_order: np.ndarray,
+    item_mz: np.ndarray,
+    item_valid: np.ndarray,
     ppm: float = 15.0,
     abs_tol: float = 0.005,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -430,7 +419,6 @@ def compute_peak_q_unif_sketches_numba(
                         continue
                     if c_f < min_cut:
                         min_cut = c_f
-                    # Deduplicate f
                     dup = False
                     for k in range(n_hit):
                         if cand_f[k] == f:
@@ -489,7 +477,6 @@ def compute_peak_q_unif_sketches_numba(
             raw_f[d] = rf
             raw_c[d] = mol_sum[d] - rf
 
-        # Normalize fragment and complement sketches identically to normalize_subset_sketch_torch!
         for is_comp in range(2):
             src = raw_c if is_comp == 1 else raw_f
             dst = comp_out if is_comp == 1 else frag_out
@@ -561,8 +548,8 @@ def retrieve_top_templates_pure_sim(
 
 @torch.no_grad()
 def normalize_subset_sketch_torch(
-    raw_sum: torch.Tensor,      # (..., 32) float32
-    n_mol_atoms: torch.Tensor,  # (...) float32
+    raw_sum: torch.Tensor,
+    n_mol_atoms: torch.Tensor,
 ) -> torch.Tensor:
     """Convert raw summed atom-basis vector into bounded scale-free 32-dim sketch in `[-1, 1]`."""
     out = torch.zeros_like(raw_sum, dtype=torch.float32)
@@ -603,12 +590,10 @@ def _fold_32_to_16_np(sk32: np.ndarray) -> np.ndarray:
     cs8 = (s[..., 0:8] + s[..., 8:16]) * (1.0 / math.sqrt(2.0))
     nrm = np.linalg.norm(cs8, axis=-1, keepdims=True)
     out[..., 0:8] = np.where(nrm > 1e-6, cs8 / np.maximum(nrm, 1e-6), 0.0)
-    # 4 key substructure channels: arom, ring, hetero, atom_frac
     out[..., 8] = s[..., 16]
     out[..., 9] = s[..., 17]
     out[..., 10] = s[..., 18]
     out[..., 11] = s[..., 23]
-    # 4 key elemental channels: C, N, O, S+P+Hal
     out[..., 12] = s[..., 24]
     out[..., 13] = s[..., 25]
     out[..., 14] = s[..., 26]
@@ -665,17 +650,17 @@ def _compute_slot_frag_comp_sketches(
         z = torch.zeros((SL, SKETCH_FULL_DIM), device=dev, dtype=torch.float32)
         return z, z.clone()
 
-    tok_basis = compute_token_sketch_basis_torch(tok_feat, bond_tok, bond_feat)  # (T, 32)
+    tok_basis = compute_token_sketch_basis_torch(tok_feat, bond_tok, bond_feat)
     j128 = torch.arange(128, device=dev, dtype=torch.int64)
     mol_na = indexed["mol_atoms"].long()
-    atom_in_mol = j128[None, :] < mol_na[:, None]  # (M_mols, 128)
+    atom_in_mol = j128[None, :] < mol_na[:, None]
     atom_tok_idx = (indexed["mol_tok"].long()[:, None] + 1 + j128[None, :]).clamp(0, T - 1)
     mol_atom_basis = torch.where(
         atom_in_mol.unsqueeze(-1),
         tok_basis[atom_tok_idx],
         torch.zeros((1, 1, SKETCH_FULL_DIM), device=dev, dtype=torch.float32),
-    )  # (M_mols, 128, 32)
-    mol_sum_basis = mol_atom_basis.sum(dim=1)  # (M_mols, 32)
+    )
+    mol_sum_basis = mol_atom_basis.sum(dim=1)
 
     frag_lo = indexed["frag_lo"]
     frag_hi = indexed["frag_hi"]
@@ -693,7 +678,7 @@ def _compute_slot_frag_comp_sketches(
         flo = frag_lo[c0:c1]
         fhi = frag_hi[c0:c1]
         word = torch.where(is_lo[None, :], flo[:, None], fhi[:, None])
-        in_f = ((((word >> shift[None, :]) & 1) == 1) & atom_in_mol[fm]).float()  # (nc, 128)
+        in_f = ((((word >> shift[None, :]) & 1) == 1) & atom_in_mol[fm]).float()
         raw_f = torch.einsum("na,nad->nd", in_f, mol_atom_basis[fm])
         raw_c = mol_sum_basis[fm] - raw_f
         na_f = mol_na[fm].float()
@@ -704,11 +689,6 @@ def _compute_slot_frag_comp_sketches(
         comp_sk[c0:c1] = torch.where(rm, c_norm, torch.zeros_like(c_norm))
 
     return frag_sk, comp_sk
-
-
-# ---------------------------------------------------------------------------
-# 2. Exact GPU Ion m/z + Per-Peak Posterior Sketches + Sparse Predicted Peaks
-# ---------------------------------------------------------------------------
 
 
 def _lane_mz_tables(n_items: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -730,7 +710,7 @@ def _lane_mz_tables(n_items: int, device: torch.device) -> tuple[torch.Tensor, t
         base_delta[j] = float(LANE64_NL_MASS_DELTA[j])
         is_c1[j] = False
         is_nl64[j] = 1.0
-        if j == 60:  # -3H2O lane
+        if j == 60:
             is_h2o[j] = 1.0
     return (
         torch.as_tensor(base_delta, device=device, dtype=torch.float64),
@@ -742,12 +722,12 @@ def _lane_mz_tables(n_items: int, device: torch.device) -> tuple[torch.Tensor, t
 
 @torch.no_grad()
 def _compute_row_sketches_and_cuts(
-    pair_salience: torch.Tensor,  # (P_pairs,) float32
-    pair_row: torch.Tensor,       # (P_pairs,) long
-    pair_frag: torch.Tensor,      # (P_pairs,) long
-    frag_cuts: torch.Tensor,      # (SL,) int/long
-    slot_frag_sk: torch.Tensor | None,  # (SL, 32) float32 or None
-    slot_comp_sk: torch.Tensor | None,  # (SL, 32) float32 or None
+    pair_salience: torch.Tensor,
+    pair_row: torch.Tensor,
+    pair_frag: torch.Tensor,
+    frag_cuts: torch.Tensor,
+    slot_frag_sk: torch.Tensor | None,
+    slot_comp_sk: torch.Tensor | None,
     n_rows: int,
 ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
     """Aggregate fragment-level sketches (salience-softmax within each formula row) and min-cuts `(R,)`."""
@@ -868,7 +848,6 @@ def _compute_obs_p_pred_and_sketches(
 
         if obs_frag is not None and row_frag_sk is not None:
             obs_frag.index_add_(0, ep_r, q_edge[:, None] * row_frag_sk[e_row])
-            # Re-normalize CountSketch half so posterior blend keeps unit norm on dims 0..15.
             f_cs = obs_frag[:, :_COUNT_SKETCH_DIM]
             f_n = torch.linalg.vector_norm(f_cs, dim=-1, keepdim=True)
             obs_frag[:, :_COUNT_SKETCH_DIM] = torch.where(
@@ -889,15 +868,15 @@ def _compute_obs_p_pred_and_sketches(
 
 @torch.no_grad()
 def _extract_sparse_predicted_peaks_gpu(
-    p_rj_nd: torch.Tensor,          # (R, n_items, D_dom) float32 (D_dom = 1 or 3)
-    item_valid: torch.Tensor,       # (R, n_items) bool
-    row_spec: torch.Tensor,         # (R,) long
-    row_mass: torch.Tensor,         # (R,) float64/float32
-    spec_charge: torch.Tensor,      # (S,) int
-    spec_carrier_mass: torch.Tensor,  # (S,) float64/float32
-    row_cuts: torch.Tensor,         # (R,) float32
-    row_frag_sk: torch.Tensor | None,  # (R, 32) float32
-    row_comp_sk: torch.Tensor | None,  # (R, 32) float32
+    p_rj_nd: torch.Tensor,
+    item_valid: torch.Tensor,
+    row_spec: torch.Tensor,
+    row_mass: torch.Tensor,
+    spec_charge: torch.Tensor,
+    spec_carrier_mass: torch.Tensor,
+    row_cuts: torch.Tensor,
+    row_frag_sk: torch.Tensor | None,
+    row_comp_sk: torch.Tensor | None,
     n_valid_specs: int,
     *,
     min_p_pred: float = 1e-3,
@@ -925,18 +904,17 @@ def _extract_sparse_predicted_peaks_gpu(
     with torch.autocast(dev.type, enabled=False):
         rs = row_spec.long()
         valid_r = (rs >= 0) & (rs < S_v)
-        p_max_d = p_rj_nd.max(dim=-1).values  # (R, n_items)
+        p_max_d = p_rj_nd.max(dim=-1).values
         keep_mask = item_valid & valid_r[:, None] & (p_max_d >= float(min_p_pred))
-        nz = torch.nonzero(keep_mask, as_tuple=False)  # (N_nz, 2)
+        nz = torch.nonzero(keep_mask, as_tuple=False)
         if nz.numel() == 0:
             return empty_out
 
         r_idx = nz[:, 0]
         j_idx = nz[:, 1]
         s_idx = rs[r_idx]
-        p_score = p_rj_nd[r_idx, j_idx].mean(dim=-1)  # (N_nz,)
+        p_score = p_rj_nd[r_idx, j_idx].mean(dim=-1)
 
-        # Sort by (s_idx asc, p_score desc) and keep top_k_per_spec per spectrum (fully vectorized!).
         ord_p = torch.argsort(p_score, descending=True, stable=True)
         ord_all = ord_p[torch.argsort(s_idx[ord_p], descending=False, stable=True)]
         s_sorted = s_idx[ord_all]
@@ -949,16 +927,14 @@ def _extract_sparse_predicted_peaks_gpu(
         r_sel = r_idx[sel]
         j_sel = j_idx[sel]
         s_sel = rs[r_sel]
-        p_dom = p_rj_nd[r_sel, j_sel].float()  # (N_k, D_dom)
+        p_dom = p_rj_nd[r_sel, j_sel].float()
 
-        # Exact ion m/z matching item_table_v10 bit-for-bit.
         lane_delta, lane_c1, lane_h2o, lane_nl64 = _lane_mz_tables(n_items, dev)
         chg = spec_charge[s_sel].double()
         proton_delta = torch.where(chg > 0, float(M_H), float(-M_H))
         carrier = torch.where(lane_c1[j_sel], spec_carrier_mass[s_sel].double(), proton_delta)
         mz_sel = (row_mass[r_sel].double() + lane_delta[j_sel] + carrier - chg * float(ELECTRON)).float()
 
-        # Matching 6-ch attribution for predicted-absent peaks: [0, 0, is_h2o, is_nl64, row_cuts, 0]
         N_k = int(r_sel.shape[0])
         attr_sel = torch.zeros((N_k, N_POST_ATTR), device=dev, dtype=torch.float32)
         attr_sel[:, 2] = lane_h2o[j_sel]
@@ -980,11 +956,6 @@ def _extract_sparse_predicted_peaks_gpu(
             ),
         }
         return out
-
-
-# ---------------------------------------------------------------------------
-# 3. Unified Single-Pass GPU Scorer (Reusing serve_scorer.py primitives)
-# ---------------------------------------------------------------------------
 
 
 @torch.no_grad()
@@ -1096,10 +1067,8 @@ def _forward_v33_batch(
         if (e_ov > 0 or h_ov > 0) and not allow_overflow:
             return {"edge_overflow": e_ov, "hit_overflow": h_ov}
 
-    # Trunk ONCE per unique molecule in batch!
     h_in, cond_base, pair_spec_l, pair_row_l, fg_pair_bias = trunk_fn(indexed)
 
-    # Per-slot basis-invariant 32-dim (frag, comp) sketches computed ONCE per unique molecule!
     slot_frag_sk: torch.Tensor | None = None
     slot_comp_sk: torch.Tensor | None = None
     if need_sketches:
@@ -1173,7 +1142,6 @@ def _forward_v33_batch(
 
         with torch.autocast(dev.type, enabled=False):
             capped_all = per_k[0] if K_e == 1 else torch.cat(per_k, dim=-1)
-            # Compute row-level salience-weighted sketches & min-cuts on the first domain pass (reused for all domains).
             if row_cuts is None and (need_sketches or need_pred_absent):
                 pair_sal = torch.logsumexp(capped_all.float(), dim=-1)
                 row_cuts, row_frag_sk, row_comp_sk = _compute_row_sketches_and_cuts(
@@ -1456,7 +1424,6 @@ def score_bags_v33_single_pass(
     if n_cands == 0:
         return ll_sum, {"wall_s": 0.0, "n_cands": 0, "n_scored": 0, "n_inst": 0, "per_peak": None}
 
-    # Build flat scan records with per-candidate adduct preservation (NEVER overwrite with [M+H]+!).
     flat_scans: list[ServeScanRecord] = []
     q_scan_ranges: list[tuple[int, int]] = []
     q_kept_scans: list[list[ServeScanRecord]] = []
@@ -1644,7 +1611,6 @@ def score_bags_v33_single_pass(
     pp_frag_nd = np.empty((tot_pk, D_dom, SKETCH_FULL_DIM), dtype=np.float16) if need_sketches else None
     pp_comp_nd = np.empty((tot_pk, D_dom, SKETCH_FULL_DIM), dtype=np.float16) if need_sketches else None
 
-    # Sparse predicted peaks collected per batch and concatenated once.
     pred_inst_mz: list[np.ndarray] = []
     pred_inst_p_dom: list[np.ndarray] = []
     pred_inst_attr: list[np.ndarray] = []
@@ -1825,7 +1791,6 @@ def score_bags_v33_single_pass(
         if pool is not None:
             pool.shutdown(wait=True)
 
-    # Combine across domains (exact 3-domain query-shared EM when use_domain_em=True, else identity).
     inst_bilat = np.empty(tot_inst, dtype=np.float64)
     inst_ll_obs = np.empty(tot_inst, dtype=np.float64) if need_per_peak else None
     inst_unm = np.empty(tot_inst, dtype=np.float64) if need_per_peak else None
@@ -1870,7 +1835,7 @@ def score_bags_v33_single_pass(
                 inst_unm[grp] = inst_unm_nd[grp].astype(np.float64) @ alpha_q
                 inst_slm[grp] = inst_slm_nd[grp].astype(np.float64) @ alpha_q
 
-        pk_alpha = np.repeat(alpha_by_q[inst_q], np.diff(inst_pk_off), axis=0)  # (tot_pk, 3)
+        pk_alpha = np.repeat(alpha_by_q[inst_q], np.diff(inst_pk_off), axis=0)
         pp_ll = (pp_ll_nd * pk_alpha).sum(axis=1, dtype=np.float32) if pp_ll_nd is not None else None
         pp_exp = (pp_exp_nd * pk_alpha).sum(axis=1, dtype=np.float32) if pp_exp_nd is not None else None
         pp_llr = (pp_llr_nd * pk_alpha).sum(axis=1, dtype=np.float32) if pp_llr_nd is not None else None
@@ -1908,7 +1873,6 @@ def score_bags_v33_single_pass(
         pp_frag = pp_frag_nd[:, 0, :] if pp_frag_nd is not None else None
         pp_comp = pp_comp_nd[:, 0, :] if pp_comp_nd is not None else None
 
-    # Finalize sparse predicted peaks with domain-EM weighting.
     pred_out: dict[str, Any] | None = None
     if need_pred_absent:
         pred_off_all = np.concatenate(([0], np.cumsum(pred_inst_lens))).astype(np.int64)
@@ -1996,11 +1960,6 @@ def score_bags_v33_single_pass(
     return ll_sum, stats
 
 
-# ---------------------------------------------------------------------------
-# 4. Fail-Closed 2-Fold OOF Checkpoint Verification
-# ---------------------------------------------------------------------------
-
-
 def _extract_excluded_folds_from_cfg(raw_cfg: Mapping[str, Any], *, source_label: str) -> set[int]:
     """Extract & audit OOF excluded skeleton folds from a Forward config dict (fail-closed on overlap)."""
     found: set[int] = set()
@@ -2083,11 +2042,6 @@ def route_fold_to_group(fold_id: int) -> str:
     raise ValueError(f"Expected canonical 4-fold ID in {{0,1,2,3}}, got {fold_id!r}")
 
 
-# ---------------------------------------------------------------------------
-# 5. Mmap-Backed Persistent Reflib-v2 Forward-v10 Sketch Store Reader
-# ---------------------------------------------------------------------------
-
-
 class ReflibV10SketchStore:
     """Memory-mapped reader for ``data/cache/reflib_v2_v10_sketches/``."""
 
@@ -2135,11 +2089,6 @@ class ReflibV10SketchStore:
             dpmz=dpmz,
             sketch=sk,
         )
-
-
-# ---------------------------------------------------------------------------
-# 6. Sparse-Indexed Compact `.npz` v33 Pack Writer & Loader (~10x smaller!)
-# ---------------------------------------------------------------------------
 
 
 def _same_formula_to_ids(sf: np.ndarray, cv: np.ndarray) -> tuple[np.ndarray | None, bool]:

@@ -61,7 +61,6 @@ def test_verify_before_decoding_and_reject_invalid_fitted_state(weights, monkeyp
 
 
 def _evidence(scan, row):
-    # 24 and 25 tie everywhere. 8 and 9 have identical globals but distinct ions.
     j = 24 if row == 25 else row
     k = 8 if j == 9 else j
     g = np.array([-k / 2 - scan, -k / 4, (k % 4) / 5, -scan / 2], dtype="f")
@@ -123,7 +122,6 @@ def _roster():
 
 
 def _reference(groups, owners, rows):
-    # Intentionally reverse within each scan and construct the lookup by pairs.
     votes = [[(s, r) for s in groups[o]] for o, r in zip(owners, rows, strict=True)]
     pairs = sorted({v for slot in votes for v in slot}, key=lambda p: (p[0], -p[1]))
     off, ions, g = _arrays(pairs)
@@ -194,7 +192,6 @@ def test_shared_blocks_registered_means_and_exact_tie_at_cutoff(weights, reader,
         assert rows[rank.order[24]] == 25 and 24 not in rows[rank.order[:25]]
         for a, b in zip(rank, _rank(owners, keys, direct, expected), strict=True):
             np.testing.assert_array_equal(a, b)
-    # A repeated drawing shares the original votes even when the slot order flips.
     repeat = np.r_[np.flatnonzero(rows == 24), np.arange(len(rows))[::-1]]
     again, rank = reader.score_packed(store, packed, groups, owners[repeat], rows[repeat])
     assert rank is None
@@ -217,7 +214,6 @@ def test_bad_roster_and_conflicting_keys_fail_before_forward(reader):
 def test_raw_table_scores_are_outside_the_csv_contract(reader):
     reader.raw.adducts = ["[M+H]+", "[M-H]-"]
     observations, roster = raw_reader_check.fixtures()
-    # Omit the repeated last drawing for a ranked call.
     rows = np.array([2, 1, 1, 2, 0, 0, 2])
     keys = [chr(65 + row) * 14 for row in rows]
     direct = np.ones(len(rows))

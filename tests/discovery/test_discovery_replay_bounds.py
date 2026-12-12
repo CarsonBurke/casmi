@@ -7,7 +7,6 @@ from scripts.discovery.replay_bounds import intervals
 
 
 def test_stationary_bounds_enclose_full_permutation_enumeration_and_partial_wraps():
-    # Six non-target rows. Two fresh observations per pass, followed by exact repeats.
     x = np.array([5.0, 2.0, 1.0, 0.5, 0.2, 0.1])
     t = 3.0
     visits = 5

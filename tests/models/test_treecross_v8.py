@@ -133,7 +133,6 @@ def test_v8_perm_anti_prior_gradients_and_fragment_dropout():
     model = TreeCrossFormer(cfg).train()
     _activate_residuals(model)
     batch = _batch()
-    # Spectrum donors have a different layout. The target slate owns the perm grouping.
     formula = torch.tensor([[1, 1, 2, 2], [1, 1, 2, 2], [3, 4, 3, 4], [3, 4, 3, 4]])
     out = model(batch, cand_formula_id=formula, compute_perm=True)
     changed = model(batch, cand_formula_id=formula[[0, 1, 0, 1]], compute_perm=True)

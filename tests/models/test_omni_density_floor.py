@@ -40,7 +40,7 @@ def test_density_weights_are_hats_over_log2_counts():
     peaks = torch.tensor([0, 1, 2, 3, 4, 300, 512, 5000])
     w = a.density_weights(peaks)
     torch.testing.assert_close(w.sum(-1), torch.ones(len(peaks)))
-    onehot = {0: 0, 1: 0, 2: 1, 4: 2, 512: 9, 5000: 9}  # below 1 and past 512: the end knots
+    onehot = {0: 0, 1: 0, 2: 1, 4: 2, 512: 9, 5000: 9}
     for i, p in enumerate(peaks.tolist()):
         if p in onehot:
             assert w[i, onehot[p]] == 1, p
@@ -58,7 +58,6 @@ def test_the_density_floor_is_the_domain_row_plus_the_counts_offset():
     row = a.floor[dom, cut.long()]
     torch.testing.assert_close(terms.floor_shift, row + (w * a.floor_density[cut.long()]).sum(-1))
     torch.testing.assert_close(terms.log_detect, a.log_detect[dom] + w @ a.detect_density)
-    # Without the raw counts it reads the kept ones (u_peaks, capped at 128 here): 400 reads as 128.
     kept = a(batch(peaks, dom), cut)
     torch.testing.assert_close(kept.floor_shift[3] - a.floor[3, 1], terms.floor_shift[2] - a.floor[2, 1])
     terms.floor_shift.sum().backward()
@@ -75,7 +74,7 @@ def test_at_zero_offsets_the_density_floor_is_rung_2s():
     missing, unexpected = grown.load_state_dict(plain.state_dict(), strict=False)
     assert sorted(missing) == ["detect_density", "floor_density"] and not unexpected
     peaks, dom = torch.tensor([5, 128, 900]), torch.tensor([1, 2, 0])
-    for p in (None, torch.tensor([7, 300, 900])):  # the domain form reads no count
+    for p in (None, torch.tensor([7, 300, 900])):
         x, y = plain(batch(peaks, dom), None, p), grown(batch(peaks, dom), None, p)
         assert torch.equal(x.floor_shift, y.floor_shift) and torch.equal(x.log_detect, y.log_detect)
     with pytest.raises(ValueError, match="floor in"):
@@ -101,7 +100,7 @@ def test_load_kinetics_leaves_the_offsets_fresh_and_loads_the_rest(tmp_path, kin
     for k, t in ref.state_dict().items():
         assert torch.equal(acq.state_dict()[k], t), k
     with pytest.raises(ValueError, match="floor in"):
-        OmniConfig(cfg, floor="density")  # the pair emission has no detection floor
+        OmniConfig(cfg, floor="density")
 
 
 def test_a_run_recorded_before_a_network_field_resumes_at_its_default():
@@ -114,7 +113,7 @@ def test_a_run_recorded_before_a_network_field_resumes_at_its_default():
     old = {k: v for k, v in _omni_record(oc).items() if k != "floor"}
     assert recorded_omni(old) == _omni_record(oc)
     assert recorded_omni(old | {"floor": "density"}) != _omni_record(oc)
-    assert recorded_omni(old | {"gone": 1}) != _omni_record(oc)  # a removed field still differs
+    assert recorded_omni(old | {"gone": 1}) != _omni_record(oc)
 
 
 def test_drop_domain_raises_the_domain_bit_alone():
@@ -123,14 +122,13 @@ def test_drop_domain_raises_the_domain_bit_alone():
     from casmi.omni.contracts import DROP_BITS
     from casmi.omni.train import drop_rates
 
-    def rates(**kw):  # the two fields `drop_rates` reads
+    def rates(**kw):
         return drop_rates(SimpleNamespace(**({"cond_dropout": 0.0, "drop_domain": 0.0} | kw)))
 
     assert list(DROP_BITS) == ["domain", "adduct"]
     assert rates(cond_dropout=0.2) == (0.2, 0.2)
     assert rates(cond_dropout=0.2, drop_domain=0.5) == (0.5, 0.2)
     assert rates(cond_dropout=0.6, drop_domain=0.5) == (0.6, 0.6)
-    # One draw per (slot, bit) against each bit's rate (`OmniCollator`): the adduct bits do not move.
     u = np.random.default_rng(0).random((1000, 2))
     low, high = u < np.asarray((0.2, 0.2)), u < np.asarray((0.5, 0.2))
     assert np.array_equal(low[:, 1], high[:, 1]) and (high[:, 0] >= low[:, 0]).all()

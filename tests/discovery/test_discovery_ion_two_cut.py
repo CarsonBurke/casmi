@@ -39,7 +39,6 @@ def connected_parts(n, edge, i, j):
 
 
 def drawing(n=12):
-    # A fused cycle, another triangle, and bridge substituents.
     atom = np.zeros((n, 9), np.int8)
     atom[:, 2] = 1
     atom[0, [0, 3]] = 2, 1
@@ -151,7 +150,6 @@ def test_independent_fused_graph_boundary_oracle():
         assert len(actual) == ring.exposure[1, 1]
         assert len(expected) == ring.exposure[1].sum()
         assert all(expected[k] == counts for k, counts in actual.items())
-        # Exact cached membership including nontrivial, nonsorted bond pairs.
         _, cached = inventory(atoms, edges, feat, use=True)
         for name in ("ring", "group", "ring_off", "exposure"):
             np.testing.assert_array_equal(getattr(ring, name), getattr(cached, name))
@@ -208,8 +206,6 @@ def test_every_charge_and_transfer_against_independent_oracle():
         all_marks = dict(compositions(body, ring, adduct))
         masses = np.array(list(all_marks.values()))
         if not len(masses):
-            # The precursor itself cannot contain the atoms lost by
-            # the declared adduct. Reject the entire channel.
             assert (body.whole[1, 8:].astype(int) + adduct[:16] < 0).any()
             continue
         n = len(masses)
@@ -278,7 +274,6 @@ def decode(mark, body, ring):
 def test_oracle_symmetric_orientations_disjoint_bridges_and_complement(reverse):
     atoms, edges, feat = drawing()
     if reverse:
-        # Root (atom zero) is now in the middle, giving disjoint K1 branches.
         order = np.roll(np.arange(len(atoms)), -4)
         atoms = atoms[order]
         edges = np.argsort(order)[edges[::-1, ::-1]].astype(np.uint8)
@@ -288,7 +283,6 @@ def test_oracle_symmetric_orientations_disjoint_bridges_and_complement(reverse):
     code = 6
     oracle = products(atoms, edges, feat, table[code])
     chemistry = np.unique(np.array(list(oracle.values())), axis=0)
-    # Include witnesses where only the complementary mass matches.
     n = len(chemistry)
     rows = (n + 95) // 96
     values = np.zeros((rows, 96, 16), np.float32)
@@ -327,8 +321,6 @@ def test_disconnected_and_monoisotopic_only():
     values = np.zeros((1, 96, 16), np.float32)
     values[0, :2, :3] = mass
     values[0, :2, 6:8] = code, 1
-    # A resolved carbon isotope shifts the ion and hence also the loss.
-    # The original nominal assignment is unavailable at this mass.
     values[0, 1, 0] += 1.003355
     values[0, 1, 1] -= 1.003355
     _, hits = match.block(np.ones((1, 1), np.int32), values, body, ring, table)

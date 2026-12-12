@@ -16,7 +16,7 @@ from scripts.discovery.far_proposer_grammar import FIT, OWNER_SHA, require, sha
 ROOT = Path("data/tmp/discovery_generated_competition_20261211")
 PROOF = ROOT / "split.json"
 ARRAYS = PROOF.with_suffix(".npz")
-CUSTODY = "648b78c58c3909f85ad75035012f8a7f2fbb334a9903ef2919e14d4cab2c9a85"
+CUSTODY = "e7d3fa7be62247cfed542126080ad6f9b3383d116537c6958ce0f6a5ec5262d5"
 FOLD = 3
 BUDGET = 840
 

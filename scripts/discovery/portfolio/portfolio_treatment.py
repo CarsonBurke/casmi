@@ -92,8 +92,6 @@ def alignment():
     match = key[at, None] == key[leaders[own[at]]]
     require((match.sum(1) == 1).all(), "unmapped alias")
     index = match.argmax(1)
-    # A shifted row above the floor can only be overtaken by another such row.
-    # Later aliases stay below the floor, including when their representative is demoted.
     return SimpleNamespace(
         valid=valid,
         anchor=anchor,

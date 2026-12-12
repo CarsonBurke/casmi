@@ -110,7 +110,6 @@ def build_corpus_negatives(
     n_add = len(CORPUS_ADDUCT_ORDER)
     shift_lut = np.array([ADDUCT_MASS_SHIFT[nm] for nm in CORPUS_ADDUCT_ORDER], dtype=np.float64)
 
-    # Compute exact neutral mass per owner from its clean scans (median over up to 5 scans)
     owner_mass = np.zeros(n_owners, dtype=np.float64)
     for oid in range(n_owners):
         s0, s1 = int(owner_spec_off[oid]), int(owner_spec_off[oid + 1])
@@ -356,10 +355,8 @@ class UnifiedScanDataset(IterableDataset):
         P = self.p_max
 
         while True:
-            # 1. Sample B distinct owners (weighted by public/NP, heavy, minor-adduct boosts)
             oids = rng.choice(n_owners, size=B, replace=False, p=owner_w)
 
-            # Pick 1 scan per owner (weighted by sp_add_w)
             p_rows = np.empty(B, dtype=np.int64)
             batch_pmz = np.empty(B, dtype=np.float64)
             for bi, oid in enumerate(oids.tolist()):
@@ -377,14 +374,12 @@ class UnifiedScanDataset(IterableDataset):
                 p_rows[bi] = pr
                 batch_pmz[bi] = float(sp_pmz[pr])
 
-            # With prob mass_sort_prob, sort batch by precursor_mz so roll(1) is mass-local and roll(B//2) is far-mass!
             if rng.random() < self.mass_sort_prob:
                 ord_m = np.argsort(batch_pmz, kind="mergesort")
                 oids = oids[ord_m]
                 p_rows = p_rows[ord_m]
                 batch_pmz = batch_pmz[ord_m]
 
-            # 2. Build per-scan peak arrays (B, P)
             mz = np.zeros((B, P), dtype=np.float64)
             w = np.zeros((B, P), dtype=np.float32)
             valid = np.zeros((B, P), dtype=np.bool_)
@@ -400,7 +395,6 @@ class UnifiedScanDataset(IterableDataset):
                 lo, hi = int(sp_off[pr]), int(sp_off[pr + 1])
                 if hi > lo:
                     p_mz = np.asarray(sp_mz_arr[lo:hi], dtype=np.float64)
-                    # SpectrumPart.inten is ALREADY sqrt(I / I_max); do NOT sqrt again!
                     p_w = np.maximum(np.asarray(sp_int_arr[lo:hi], dtype=np.float32), 0.0)
                     if self.peak_dropout > 0.0 and len(p_w) > 4:
                         keep = rng.random(len(p_w)) >= self.peak_dropout
@@ -426,7 +420,6 @@ class UnifiedScanDataset(IterableDataset):
                 if not drop_ce[bi]:
                     ce[bi] = sp_ce[pr]
 
-            # 3. Assemble unique molecule table: indices 0..B-1 are truths, B..N-1 are deduplicated 10-ppm DB decoys
             truth_uids = owner_uid[oids].astype(np.int64)
             truth_hashes = owner_hash[oids].astype(np.int64)
 
@@ -486,7 +479,6 @@ class UnifiedScanDataset(IterableDataset):
                 graph_rows=self.graph_rows,
                 graph_row_len=self.graph_row_len,
             )
-            # Mask any decoy whose graph didn't fit graph_rows (rare very large batch)
             if not fitted.all():
                 cand_valid[:, 1:] &= fitted[cand_slot[:, 1:]]
 

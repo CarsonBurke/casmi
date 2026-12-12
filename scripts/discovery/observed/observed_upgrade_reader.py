@@ -104,8 +104,6 @@ def read(exposure, reader, *, native_bf16=None):
     neighbors = yield_reader.cache(peaks)
     if not native:
         reader = _portable(reader)
-        # The original endpoint-pair kernel emits native BF16 instructions.
-        # Use its two-index tensor equivalent on Turing.
         reader.secondary_events = MethodType(path_fast.Reader.secondary_events, reader)
     cost, sentinel, (c, h, r, e) = path_reader_fit.budget(first.cost, extra.cost, 1)
     rows, valid, cap = cleavage_fit.schedule(cost, 1, path_reader_fit.BATCH)

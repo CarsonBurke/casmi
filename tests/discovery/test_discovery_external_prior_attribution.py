@@ -14,7 +14,6 @@ def test_alias_neighbour_and_transitive_bridge_are_distinct():
             train_ik14s=[["A"], ["A"], ["C"], ["D"], ["X"], ["Y"], ["Z"]],
         )
     )
-    # 0 denied, 1 touches by raw alias, 2 shares a core with 1, 3 and 4 are direct.
     canonical = np.array(list("ABCDXYZ"), dtype="S14")
     cert = np.array([1, 2, 3, 1, 4, 5, 6])
     core = pl.Series(["p", "q", "q", "", "p", "", ""])

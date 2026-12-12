@@ -65,7 +65,6 @@ def test_param_budget_and_fp16_finiteness() -> None:
     n_params = sum(p.numel() for p in model.parameters())
     assert 900_000 <= n_params <= 1_600_000, f"Unexpected param count: {n_params}"
 
-    # Verify FP16/BF16 finiteness including empty scan & zero-match candidate
     bs = 4
     p = cfg.p_max
     q_feat = torch.randn(bs, p, cfg.peak_in_dim)
@@ -78,7 +77,6 @@ def test_param_budget_and_fp16_finiteness() -> None:
     r_mask = torch.zeros(bs, p, dtype=torch.bool)
     q_mask[:3, :10] = True
     r_mask[:3, :12] = True
-    # Row 3 has 0 valid peaks in both Q and R (empty scan edge case)
     delta_car = torch.zeros(bs)
     has_car = torch.zeros(bs, dtype=torch.bool)
     pair_ctx = torch.randn(bs, cfg.pair_ctx_dim)
@@ -93,7 +91,6 @@ def test_param_budget_and_fp16_finiteness() -> None:
         assert torch.isfinite(plog).all()
         assert float(qe[3].abs().max()) == 0.0
 
-        # BF16 check on CPU (always available)
         with torch.amp.autocast("cpu", dtype=torch.bfloat16):
             qe_b = model.encode_scans(q_feat, q_mask)
             re_b = model.encode_scans(r_feat, r_mask)
@@ -105,13 +102,6 @@ def test_param_budget_and_fp16_finiteness() -> None:
 
 
 def test_specdenoise_abc_filtering_and_precursor_token(tmp_path: Path) -> None:
-    # pmz = 301.107:
-    #  - 100.050: valid fragment
-    #  - 150.080: valid fragment
-    #  - 150.500: forbidden mass-defect electronic noise (frac=0.50, max_pos=0.208, 1-max_neg=0.802) -> Filter C drops!
-    #  - 300.900: precursor ringing (|mz - pmz| = 0.207 in (0.05, 0.55)) -> Filter A drops!
-    #  - 301.107: true precursor survival peak (|mz - pmz| = 0.0 <= 0.05) -> KEPT as is_precursor=1.0!
-    #  - 302.110: C13 above-precursor isotope (mz > pmz + 0.45) -> Filter B drops!
     store = _make_tiny_store(
         tmp_path,
         [
@@ -126,7 +116,6 @@ def test_specdenoise_abc_filtering_and_precursor_token(tmp_path: Path) -> None:
     kept_mzs = np.sort(mz[0, mask[0]])
     assert len(kept_mzs) == 3, f"Expected 3 kept peaks, got {kept_mzs}"
     assert np.allclose(kept_mzs, [100.050, 150.080, 301.107], atol=1e-3)
-    # Exactly 1 precursor token with is_precursor=1.0 and nl=0.0
     is_prec = feat[0, mask[0], 4]
     assert int((is_prec > 0.5).sum()) == 1
     prec_pos = int(np.flatnonzero(is_prec > 0.5)[0])
@@ -173,7 +162,6 @@ def test_peak_set_and_bag_permutation_invariance() -> None:
     assert torch.allclose(pe1, pe2, atol=1e-4)
     assert torch.allclose(pl1, pl2, atol=1e-4)
 
-    # Candidate-bag PMA permutation invariance over M scan pairs
     m = 5
     emb_m = torch.randn(2, m, cfg.d_model)
     log_m = torch.randn(2, m)
@@ -209,9 +197,7 @@ def test_within_bag_competition_equivariance_and_zero_match_floor() -> None:
             cand_emb[:, perm_c], marg_logit[:, perm_c], max_pl[:, perm_c], cand_mask[:, perm_c], has_any_peak_match=has_pk[:, perm_c]
         )
 
-    # Exact permutation equivariance (including exact tie 0.4 == 0.4 and M=1 active row)
     assert torch.allclose(out1[:, perm_c], out2, atol=1e-4)
-    # Zero-match floor strictly enforced
     assert float(out1[0, 3]) == ZERO_MATCH_FLOOR
     assert float(out1[0, 4]) == ZERO_MATCH_FLOOR
     assert float(out1[1, 1]) == ZERO_MATCH_FLOOR
@@ -224,7 +210,6 @@ def test_pure_competitive_suppression_invariants_and_v1_compat() -> None:
     cfg = C1PeakFormerConfig(d_model=64, n_heads=4, d_ff=128, dropout=0.0, p_max=16, suppress_only=True)
     model = C1PeakFormer(cfg).eval()
 
-    # Force strongly positive bias in comp_head to verify suppression can never inflate marg_logit
     with torch.no_grad():
         model.comp_head[-1].bias.fill_(5.0)
 
@@ -232,9 +217,9 @@ def test_pure_competitive_suppression_invariants_and_v1_compat() -> None:
     cand_emb = torch.randn(bq, c, cfg.d_model)
     marg_logit = torch.tensor(
         [
-            [2.5, 0.4, -1.2, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],  # M=3 active
-            [1.2, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],  # M=1 active + 1 zero-match
-            [-0.8, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],  # M=1 active solo
+            [2.5, 0.4, -1.2, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],
+            [1.2, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],
+            [-0.8, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],
         ]
     )
     max_pl = marg_logit.clone()
@@ -256,25 +241,19 @@ def test_pure_competitive_suppression_invariants_and_v1_compat() -> None:
     with torch.no_grad():
         comp = model.compete_query_bags(cand_emb, marg_logit, max_pl, cand_mask, has_any_peak_match=has_pk)
 
-    # Pure suppression invariant: comp_logit <= marg_logit + 1e-6 for EVERY candidate
     assert bool((comp <= marg_logit + 1e-6).all()), f"Found inflation: max diff={(comp - marg_logit).max().item()}"
-    # Multi-candidate bag actually suppresses (comp < marg) when comp_head outputs > 0
     assert bool((comp[0, :3] < marg_logit[0, :3] - 1e-3).all())
-    # Exact equality when M=1 active candidate (rows 1 and 2)
     assert float(comp[1, 0]) == pytest.approx(float(marg_logit[1, 0]), abs=0.0)
     assert float(comp[2, 0]) == pytest.approx(float(marg_logit[2, 0]), abs=0.0)
-    # Zero-match floor preserved
     assert float(comp[0, 3]) == ZERO_MATCH_FLOOR
     assert float(comp[1, 1]) == ZERO_MATCH_FLOOR
 
-    # Single-column C=1 bag exact equality
     with torch.no_grad():
         comp_c1 = model.compete_query_bags(
             cand_emb[:, :1], marg_logit[:, :1], max_pl[:, :1], cand_mask[:, :1], has_any_peak_match=has_pk[:, :1]
         )
     assert torch.equal(comp_c1, marg_logit[:, :1])
 
-    # Backward compatibility: v1 checkpoint dict without `suppress_only` loads with suppress_only=False
     v1_dict = cfg.to_dict()
     del v1_dict["suppress_only"]
     cfg_v1 = C1PeakFormerConfig.from_dict(v1_dict)
@@ -287,11 +266,6 @@ def test_pure_competitive_suppression_invariants_and_v1_compat() -> None:
 
 
 def test_cross_adduct_neutral_loss_and_cross_ce_subset_features() -> None:
-    # [M+Na]+ (pmz=323.089) vs [M+H]+ (pmz=301.107), delta_carrier = +21.982 Da
-    # Neutral loss 162.053 Da (hexose loss):
-    #   Q ([M+Na]+): mz = 161.036, nl = 162.053
-    #   R ([M+H]+):  mz = 139.054, nl = 162.053
-    # Note: |mz_q - mz_r| = 21.982 (NO direct mz match!), but |nl_q - nl_r| = 0.000 AND |(mz_q - delta_car) - mz_r| = 0.000!
     q_mz = torch.tensor([[161.036, 200.050]])
     q_nl = torch.tensor([[162.053, 123.039]])
     r_mz = torch.tensor([[139.054, 178.068]])
@@ -300,19 +274,13 @@ def test_cross_adduct_neutral_loss_and_cross_ce_subset_features() -> None:
     hc = torch.tensor([True])
 
     f_qr, f_rq = _compute_pairwise_mass_features(q_mz, q_nl, r_mz, r_nl, dc, hc)
-    # Direct mz RBF at (0, 0) is ~0, while NL RBF (idx 6) and carrier RBF (idx 12) are ~1.0!
     assert float(f_qr[0, 0, 0, 0]) < 1e-4
     assert float(f_qr[0, 0, 0, 6]) > 0.99
     assert float(f_qr[0, 0, 0, 12]) > 0.99
-    # Exact symmetry in unsigned channels between Q->R and R->Q
     assert torch.allclose(f_qr[0, 0, 0, 6], f_rq[0, 0, 0, 6], atol=1e-5)
 
 
 def test_end_to_end_scoring_and_compat_fracs(tmp_path: Path) -> None:
-    # Scan 0: query [M+H]+ 10 eV (subset of 40 eV)
-    # Scan 1: ref [M+H]+ 40 eV (same molecule, superset of fragments)
-    # Scan 2: ref [M+Na]+ 20 eV (same molecule, cross-adduct sharing neutral losses)
-    # Scan 3: unrelated molecule with 0 matching fragment peaks (only shares precursor!)
     store = _make_tiny_store(
         tmp_path,
         [
@@ -351,17 +319,12 @@ def test_end_to_end_scoring_and_compat_fracs(tmp_path: Path) -> None:
         np.array([0.2, 0.8, 0.1]),
         np.array([1.0, 1.0, 1.0]),
     )
-    # Same-pol pairs: indices 0 (hit) and 1 (miss) -> 0.5; CE-compat same-pol: index 0 (hit, ce_diff=0.2<=0.4) -> 1.0!
     assert pol_mf == pytest.approx(0.5)
     assert add_mf == pytest.approx(0.5)
     assert ce_mf == pytest.approx(1.0)
 
 
 def test_cross_polarity_and_min_rel_001_diagnostic_ions(tmp_path: Path) -> None:
-    # Verify:
-    # 1. min_rel=0.001 retains low-intensity (0.15% of base peak) diagnostic fragments while dropping <0.1% noise.
-    # 2. Cross-polarity [M+H]+ (pmz=301.107) vs [M-H]- (pmz=299.092, delta_carrier=+2.01455 Da) aligns both
-    #    neutral losses and carrier-shifted fragments and scores cleanly without zero-match flooring.
     store = _make_tiny_store(
         tmp_path,
         [
@@ -385,7 +348,6 @@ def test_cross_polarity_and_min_rel_001_diagnostic_ions(tmp_path: Path) -> None:
     )
     _, mz_t, _, mask_t = extract_denoised_scan_peaks(np.array([0], dtype=np.int64), store, p_max=16, min_rel=0.001)
     kept = np.sort(mz_t[0, mask_t[0]])
-    # 211.0750 (rel=0.0015 >= 0.001) MUST be retained; 225.0900 (rel=0.0004 < 0.001) MUST be dropped
     assert any(abs(float(x) - 211.0750) < 1e-3 for x in kept), f"Low-int diagnostic ion dropped: {kept}"
     assert not any(abs(float(x) - 225.0900) < 1e-3 for x in kept), f"Below min_rel noise retained: {kept}"
 

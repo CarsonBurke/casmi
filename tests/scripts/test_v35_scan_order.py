@@ -28,8 +28,6 @@ def fixture():
 def test_mean_logits_vs_uniform_acquisition_and_misses():
     d, c = fixture()
     left, right = order.scan_pairs(d["scan_owner"], 2)
-    # Physical order by scan then graph. The first owner's true row (22)
-    # wins one scan for raw and both scans for conditional.
     values = np.array([[0, 0], [1, 1], [3, 3], [2, 2], [1, 1], [2, 2], [0, 3]], dtype=float)
     scan, single, pair, joint = order.acquisition_views(d, values, left, right)
     keep = np.ones(5, dtype=bool)
@@ -42,7 +40,6 @@ def test_mean_logits_vs_uniform_acquisition_and_misses():
     np.testing.assert_array_equal(pooled, [[0.5, 1]])
     effects = order.decompose(uniform[:1], pooled)
     np.testing.assert_array_equal(effects[0], [0.75, 1, 0.5, 1, 0.25, 0.25, -0.25, 0, 0.5])
-    # If classes differ, a score is fixed or the challenger ties, Direct retains its first slot.
     for eligible, formula, proposal in [
         (keep, np.arange(5), joint),
         (~c.truth, None, joint),

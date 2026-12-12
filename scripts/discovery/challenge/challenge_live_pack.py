@@ -24,8 +24,8 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = challenge_live.ROOT / "perturb"
 PACK = ROOT / "pack"
-RAW_READER = "9508e7f7a9c37d0e54b78f6448523f6f7b62b7799cfca9d4e554e513ab7801b0"
-SCORER = "a3595fc8bcf687610fa7837c17346248fb7b1b5b3aea403753b5afd60a7c0a4a"
+RAW_READER = "88b3164f0b9f21cdef07ed701f0c3af5e79c79449f0586a4697e33f81253679c"
+SCORER = "2e60fe50621da4def868aa5796e68461cdc4a549b355b0a2595238ab4fcf8d8a"
 
 
 def binding():

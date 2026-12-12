@@ -42,7 +42,6 @@ def reader_code(path):
     )
     for name in ("observed_geometry_novel", "observed_product_runtime"):
         files[D + name + ".py"] = Path(__file__).with_name(name + ".py").read_bytes()
-    # Keep previous primitives but remove the obsolete entry point and scoring hooks.
     del files[D + "observed_upgrade_runtime.py"]
     files[D + "observed_upgrade_reader.py"] = previous.source.selected(
         previous.source.source_file(D + "observed_upgrade_reader"),

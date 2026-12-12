@@ -74,7 +74,6 @@ def test_analog_mean_penalty_and_leakfree_sg_perm_grads() -> None:
     model = SpecUni(cfg)
     model.enable_library_rag()
     assert model.lib_readout is not None
-    # Open direct_gate slightly so r_lib_analog is non-zero at step 0
     with torch.no_grad():
         for p in model.lib_readout.direct_gate.parameters():
             p.fill_(0.25)
@@ -134,7 +133,6 @@ def test_analog_mean_penalty_and_leakfree_sg_perm_grads() -> None:
     )
     assert out.lib_out is not None and out.lib_out.r_lib_analog is not None
 
-    # 1. Zero-mean L2 penalty on r_lib_analog
     a_mask = cv & out.lib_out.has_analog[:, None]
     cnt_a = a_mask.float().sum(dim=-1)
     r_la = out.lib_out.r_lib_analog.float()
@@ -142,7 +140,6 @@ def test_analog_mean_penalty_and_leakfree_sg_perm_grads() -> None:
     l_analog_mean = (mean_a.square() * (cnt_a > 0.5).float()).sum() / (cnt_a > 0.5).float().sum().clamp(min=1.0)
     assert torch.isfinite(l_analog_mean) and l_analog_mean.item() > 0.0
 
-    # 2. Leak-free cross-bag pair construction (handles heterogeneous valid counts cleanly!)
     pb = 3
     sh = (torch.arange(pb) + 1) % B
     pair_sh = lib_ev.pair[sh]
@@ -155,7 +152,6 @@ def test_analog_mean_penalty_and_leakfree_sg_perm_grads() -> None:
     pair_perm = pair_sh.gather(1, k_src[:, :, None, None].expand(-1, -1, R_d, PAIR_FEATURES)).masked_fill(
         ~cv[:pb, :, None, None], 0.0
     )
-    # Invalid slots in bag i must be zeroed; valid slots must come strictly from valid slots of sh
     assert (pair_perm[~cv[:pb]] == 0.0).all()
     for i in range(pb):
         valid_src = cv_sh[i, k_src[i, cv[i]]]

@@ -48,8 +48,6 @@ def main() -> None:
         expected = Path(directory) / "expected.csv"
         settled = Path(directory) / "settled.csv"
         write_submission(answers, read_queries(queries), sample, expected)
-        # The outer kernel's secure writer normalizes valid rows to csv.writer's
-        # line endings after the candidate process writes them through Polars.
         with expected.open(newline="") as src, settled.open("w", newline="") as dst:
             csv.writer(dst).writerows(csv.reader(src))
         if settled.read_bytes() != actual.read_bytes():

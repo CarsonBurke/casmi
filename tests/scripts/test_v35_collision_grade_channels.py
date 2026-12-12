@@ -7,9 +7,6 @@ from scripts.v35.collision_grade_channels import attribution, permutations
 
 
 def test_channel_switches_keep_interleaved_formulas_and_unshared_keys_in_place():
-    # Group 0 positions 0,2,4,6 carry AA BB. Donor queue 6,2,4,0 gives BABA.
-    # Group 1 positions 1,3 have the same channel. 5 has no donor observation.
-    # Position 7 belongs to a separate owner with the same formula.
     owner = np.array([0] * 7 + [1])
     generated = np.array([0, 1, 0, 1, 1, 0, 1, 0], bool)
     fid = np.array([0, 1, 0, 1, 0, 0, 0, 0])

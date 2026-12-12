@@ -10,8 +10,6 @@ def test_fragments_and_complements_use_the_correct_carrier_balance():
     def vec(name):
         return formula_vector(parse_formula(name)).astype(np.int64)
 
-    # A dehydrated precursor ion has already lost an oxygen. The C2H5O
-    # protonated peak can fit the bare formula but cannot arise from C4H8O-H2O.
     charge, precursor, carriers = ion_channels("[M-H2O+H]+")
     mz = parse_adduct("[M+H]+").ion_mz(formula_mass(parse_formula("C2H4O")))
     formulas = np.stack([vec("C4H8O"), vec("C4H8O2")])

@@ -188,8 +188,6 @@ def grade(role, pin):
     m = menus["products"]
     values = scores["products"]
     t = slots["products"]
-    # Existing matched competition calls every increment above the frozen
-    # prior "physical". Here it includes native removal. Name this explicitly.
     rivals = matched.competition(m, values, t, y.family, issued.PAIRS)
     for level in rivals.values():
         for comparison in level["contrasts"].values():

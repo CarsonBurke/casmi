@@ -25,7 +25,6 @@ BANK = ROOT / "moments"
 N = 18_957
 BITS = 9216
 BLOCK = 16384
-# Two certificate-v1 alias pairs present in the FIT owner formula universe.
 ALIASES = ((37_652_557, 37_652_610), (37_652_676, 37_653_091))
 
 
@@ -70,7 +69,6 @@ def exceptions(bank):
 
 @njit(cache=True, nogil=True)
 def count_bits(rows, offsets, out):
-    # MSB-first fingerprint bytes in little-endian u64 words.
     for g in range(len(out)):
         for i in range(offsets[g], offsets[g + 1]):
             for j in range(rows.shape[1]):
@@ -108,7 +106,6 @@ def census(bank, profile):
     inflight = deque()
     read = wait = 0.0
     total = 0
-    # Compile once before parallel counting.
     count_bits(buffers[0, :0].view(np.uint64), np.zeros(2, np.int64), counts[:1])
     started = perf_counter()
     with rel_bank_io.open_readers(bank.bits) as sources, ThreadPoolExecutor(max_workers=workers) as pool:

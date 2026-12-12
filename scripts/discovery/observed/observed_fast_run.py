@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 PIN = "a3cb0b6978fe1f0d41323aaed539a3156ce8b0749395fd4df87c5a85d79c7f42"
 ADDONS = {
     "observed_fast.py": "7324ad9a9d41af2e0fd918ab03c481f9326c22bea846042c54ff566d8a05e52d",
-    "observed_fast_order.py": "28a4b4f8cd890f331555273157ddcd81dd9444429523e326a2b5713f34e0579c",
+    "observed_fast_order.py": "909edfb63b68e8bce0d544a2347895ed50ac4e31cc419a95017702e522e1caf2",
     "observed_bundle_kaggle.py": "fcd245fdf2ab716bc0905924b040e7172dde61d835db4a47537f3120079f5d66",
 }
 EMBEDDED = {}

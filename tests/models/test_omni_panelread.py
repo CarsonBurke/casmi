@@ -34,16 +34,13 @@ def test_rows_join_scores_and_incumbents_and_drop_keyless_rows(tmp_path):
                  ).write_parquet(work / "shortlist/stage1.parquet")
     t, found = pr.rows(out, panel, work, ["omni"])
     assert found == ["stage1"]
-    assert t["ik14"].to_list() == ["b", "c", "a"]  # by qid, keyless "d" dropped
+    assert t["ik14"].to_list() == ["b", "c", "a"]
     assert t["truth_formula"].to_list() == ["FB", "FB", "FA"]
     assert t["in_formula"].to_list() == [True, False, True]
     assert t["omni"].to_list() == [2.0, 3.0, 1.0] and t["stage1"].to_list() == [8.0, 7.0, 9.0]
 
 
-
-
 def test_a_roster_build_keeps_its_sample_weights_and_needs_no_incumbents(tmp_path):
-    # A served-roster build: no bench work directory, and per_query must see n_formula to read the whole roster.
     out, panel = tmp_path / "out", tmp_path / "panel"
     (out / "scores").mkdir(parents=True)
     _panel(panel)
@@ -53,7 +50,6 @@ def test_a_roster_build_keeps_its_sample_weights_and_needs_no_incumbents(tmp_pat
     pl.DataFrame(keys | {"score": [2.0, 3.0, 1.0]}).write_parquet(out / "scores/omni.parquet")
     t, found = pr.rows(out, panel, None, ["omni"])
     assert found == [] and t["n_formula"].to_list() == [11] * 3
-    # The rival above stands for 5 of the formula's 10 other identities: the truth ranks 6th.
     np.testing.assert_allclose(pr.per_query(t, t["omni"].to_numpy()), pr.roster_rr(t, t["omni"].to_numpy()))
     np.testing.assert_allclose(pr.per_query(t, t["omni"].to_numpy()), [1 / 6])
 
@@ -134,25 +130,24 @@ def _roster(n_formula, scores, hard=None):
 
 
 def test_an_exhaustive_roster_sample_reads_as_the_list_itself():
-    t, s = _roster(5, [1.0, -1.0, 2.0, -3.0])  # every identity of the formula: weights 1
+    t, s = _roster(5, [1.0, -1.0, 2.0, -3.0])
     assert pr.roster_rr(t, s) == pytest.approx(pr.grouped_rr(np.array([0]), t["is_true"].to_numpy(), s))
     assert pr.roster_rr(t, s)[0] == pytest.approx(1 / 3)
 
 
 def test_uniform_rows_stand_for_their_share_of_the_formula():
-    t, s = _roster(201, [1.0] + [-1.0] * 99)  # 1 of 100 draws above, of 200 others: 2 identities above
+    t, s = _roster(201, [1.0] + [-1.0] * 99)
     assert pr.roster_rr(t, s)[0] == pytest.approx(1 / 3)
-    t, s = _roster(1001, [1.0, -1.0, -1.0, -1.0])  # 1 of 4 above, of 1000: 250 above, past rank 25
+    t, s = _roster(1001, [1.0, -1.0, -1.0, -1.0])
     assert pr.roster_rr(t, s)[0] == 0.0
 
 
 def test_hard_rows_count_once_and_leave_the_uniform_share_of_the_rest():
-    # 2 hard rows (1 above), 4 uniform outside them (1 above) of the 101 - 1 - 2 = 98 others: 1 + 98 / 4 above.
     t, s = _roster(101, [5.0, -5.0, 1.0, -1.0, -1.0, -1.0], hard=[True, True, False, False, False, False])
     h = lambda x: sum(1 / r for r in range(1, int(x) + 1))  # noqa: E731
     assert pr.roster_weights(t).tolist() == [0.0, 1.0, 1.0, 24.5, 24.5, 24.5, 24.5]
-    assert pr.roster_rr(t, s)[0] == pytest.approx(0.0)  # 25.5 identities above: past rank 25
-    t, s = _roster(9, [5.0, -5.0, 1.0, -1.0], hard=[True, True, False, False])  # 1 + 6 / 2 = 4 above
+    assert pr.roster_rr(t, s)[0] == pytest.approx(0.0)
+    t, s = _roster(9, [5.0, -5.0, 1.0, -1.0], hard=[True, True, False, False])
     assert pr.roster_rr(t, s)[0] == pytest.approx(h(5) - h(4))
 
 

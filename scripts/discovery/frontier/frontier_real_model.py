@@ -43,7 +43,6 @@ def read(columns, row):
     g = np.zeros((len(atoms), len(atoms)), np.int8)
     u, v = ends.T
     g[u, v] = g[v, u] = columns["bond_feat"][bonds, 0]
-    # Explicit H atoms are outside this heavy-graph grammar.
     if not np.isin(atoms[:, 0], (0, 2, 3)).all():
         return None
     z = np.array([0, -1, 1, 2], np.int32)[atoms[:, 0]]
@@ -99,7 +98,6 @@ def key(z, g, h=None, charge=None, *, skeleton=False):
     code = certificate(labels, *csr_of(len(z), ends, bonds))
     if not len(code):
         raise ValueError("certificate limit exceeded")
-    # The terminal byte survives NumPy S padding removal.
     return code.astype("<i4").tobytes() + b"!"
 
 

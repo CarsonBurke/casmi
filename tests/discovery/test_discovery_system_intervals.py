@@ -10,8 +10,6 @@ from scripts.discovery.system_grade import intervals
 
 
 def _case():
-    # Twenty families with both classes, three with just catalogue members,
-    # two with just masked answers. Class frequencies also vary inside families.
     rows = []
     for f in range(25):
         if f < 23:
@@ -44,8 +42,6 @@ def _literal(indices, cells, values):
     for name, mask in cells.items():
         selected = [values[i] for i in indices if mask[i]]
         grade[name] = fsum(selected) / len(selected)
-    # These denominators must be recomputed after each draw. Families can
-    # contribute to both numerators and have different weights in each one.
     grade["exact"] = (17 * grade["v13_C1C2"] + 3 * grade["c3"]) / 20
     return grade
 
@@ -60,7 +56,6 @@ def _quantile(values, q):
 def _copies(family, draws):
     rosters = [[i for i, k in enumerate(family) if k == name] for name in sorted(set(family))]
     n = len(rosters)
-    # Only the registered random sequence is shared with the implementation.
     samples = np.random.default_rng(20261211).multinomial(n, [1 / n] * n, size=draws)
     return [
         [i for rows, count in zip(rosters, sample, strict=True) for i in rows * count] for sample in samples
@@ -80,9 +75,6 @@ def test_literal_mixed_family_bootstrap_and_joint_maximum():
         for cell, expected in _literal(range(len(family)), cells, values).items():
             assert result["scores"][cell][name] == pytest.approx(expected, abs=1e-13)
 
-    # Compute the paired difference directly on the repeated owner indices.
-    # Use all exact contrasts in the same draw, including aliased controls
-    # and nonzero constants whose sampling errors must be identically zero.
     expected_se, joint = {}, [0.0] * len(copies)
     for a, b in pairs:
         key = f"{a} - {b}"

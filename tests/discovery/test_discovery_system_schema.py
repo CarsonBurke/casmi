@@ -56,8 +56,6 @@ def test_donor_custody_rejects_per_target_eligibility(tmp_path, monkeypatch):
     old = np.array([[True, False], [False, True]])
     load = donor_fixture(tmp_path, monkeypatch, cases, refs, old)
     axes = dict(queries=np.array(["q0", "q1"]), owners=np.array(["r0", "r1"]))
-    # Both source sets are disjoint from both references. A global mask
-    # therefore permits both donors for both queries in this release.
     original = system_donors.masks
     valid = original(cases["source"], refs["source"], old, np.ones(2, bool))
     np.testing.assert_array_equal(valid["matched"], np.ones((2, 2), bool))
@@ -70,8 +68,6 @@ def test_donor_custody_rejects_per_target_eligibility(tmp_path, monkeypatch):
     admitted = load({**axes, **valid})
     assert all(not a.flags.writeable for a in admitted.values())
     np.testing.assert_array_equal(admitted["matched"], valid["matched"])
-    # A broadcast identity matrix instead implies two internally consistent
-    # deployments with apparent historical matches. Never expose either.
     forged = dict(
         **axes,
         matched=np.eye(2, dtype=bool),

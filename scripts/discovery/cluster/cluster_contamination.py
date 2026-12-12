@@ -19,7 +19,6 @@ def binding():
 
 
 def reduce(ll, valid):
-    # scan x candidates x two detectors x empirical ion quadrature
     active = valid[:, :, None, None]
     pool = (ll.exp() * active).sum(1, keepdim=True) / active.sum(1, keepdim=True).clamp_min(1)
     z = ll - pool.clamp_min(1e-12).log()
@@ -80,7 +79,6 @@ def predict(net, role, scans, graph, positions, head=None):
         ll = law[block]
         parts.append(reduce(ll, v) if head is None else head(ll, v))
     z = torch.cat(parts, 1)
-    # Segment reduction avoids subtracting distant FP32 prefix sums.
     scores = (
         torch.segment_reduce(z.transpose(0, 1).contiguous(), "sum", lengths=ns).transpose(0, 1)
         / ns.clamp_min(1)[None, :, None]

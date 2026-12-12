@@ -37,15 +37,15 @@ from casmi.chem import hill, parse_formula
 from casmi.generate.cuts import couple, emitted, single_cuts, standardise
 
 RDLogger.DisableLog("rdApp.*")
-MIN_CORES = 5  # distinct world cores a substituent is found on to be in the vocabulary (`mmp_reach.THRESHOLDS`)
+MIN_CORES = 5
 SOURCE = "exchange"
-ORDER = ("seed_rank", "cores", "smiles")  # a product budget keeps the best seeds' products, common groups first
+ORDER = ("seed_rank", "cores", "smiles")
 DESCENDING = (False, True, False)
 CANDIDATES = {"qid": pl.UInt32, "ik14": pl.String, "smiles": pl.String, "formula": pl.String, "seed": pl.String, "seed_rank": pl.UInt32,
             "sub": pl.String, "cores": pl.UInt32, "n_routes": pl.UInt32}
 
-Vocabulary = dict[str, list[tuple[str, int, int]]]  # per substituent formula: (substituent, heavy atoms, count)
-SeedCut = tuple[str, str, int, str]  # core, the substituent on it, the core's heavy atoms, the core's formula
+Vocabulary = dict[str, list[tuple[str, int, int]]]
+SeedCut = tuple[str, str, int, str]
 
 
 def normal(formula: str) -> str:
@@ -91,8 +91,8 @@ def exchange(seeds: Iterable[tuple[int, str, str]], formulas: Sequence[str], voc
     """One row per distinct product SMILES of the `seeds` (rank, name, SMILES) with one of `formulas`: (smiles,
     formula, seed, seed_rank, sub, cores, n_routes), the provenance that of the first route in `ORDER`. A product
     that is a seed's own structure is still a row: the caller knows what the query's pool holds."""
-    routes = {}  # product SMILES -> [formula, seed, rank, substituent, count, routes]
-    made = {}  # (core, substituent) -> product SMILES; seeds share cores
+    routes = {}
+    made = {}
     for rank, name, smiles in sorted(seeds, key=lambda seed: seed[0]):
         cuts = seed_cuts(smiles)
         for formula in formulas:
@@ -100,7 +100,7 @@ def exchange(seeds: Iterable[tuple[int, str, str]], formulas: Sequence[str], voc
                 if (core, sub) not in made:
                     made[core, sub] = couple(core, (sub,))
                 product = made[core, sub]
-                if product is None:  # the pair is no molecule RDKit sanitises
+                if product is None:
                     continue
                 best = routes.setdefault(product, [formula, name, rank, sub, count, 0])
                 best[5] += 1
@@ -153,7 +153,6 @@ def candidates(seeds: pl.DataFrame, formulas: pl.DataFrame, vocab: Vocabulary, w
     tasks = (seeds.group_by("qid").agg(pl.struct("rank", "seed_ik14", "seed_smiles").alias("seeds"))
              .join(wanted, on="qid").sort("qid"))
     tasks = [(qid, sorted(f), [tuple(s.values()) for s in seeds_], budget) for qid, seeds_, f in tasks.iter_rows()]
-    # Workers are replaced now and then: `mmp_reach` caches a formula difference per (query formula, core formula).
     with mp.get_context("forkserver").Pool(workers, _use, (vocab,), maxtasksperchild=64) as pool:
         parts = list(pool.imap_unordered(_query, tasks, chunksize=1))
     out = pl.concat(parts) if parts else pl.DataFrame(schema=CANDIDATES)

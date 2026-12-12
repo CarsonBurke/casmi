@@ -43,10 +43,10 @@ SOURCES = {
     ),
     Path(
         "scripts/discovery/prospective/prospective_custody.py"
-    ): "9ff95fea9993d5bea6a7d05e55f88981f14b05323593d11cdd4848dc08252d4f",
+    ): "13079f1125a3ca373eeec31880eb08cc0ad6dbae8ac82b37b47648125f6cc510",
     Path(
         "scripts/discovery/panel/panel_allowlist.py"
-    ): "15de5bdd8de7a1d22293b34c203094e980f05d88c20c8f046270246fb4632323",
+    ): "1cdc9338ba92d543c932e36dd1c4681a7a293d37a9331a04f9b11f26c4c9b57c",
 }
 
 

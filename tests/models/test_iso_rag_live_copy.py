@@ -69,13 +69,7 @@ class SpectraWithMeta(Spectra):
 
 def test_subset_copy_gates_precursor_and_polarity_and_blocks_rr_snowball():
     base = np.arange(40, 48, dtype=np.float64)
-    # Hidden scan at prec=200.0 positive
     q = SpectraWithMeta("hidden", [(base, [1] * 8)], [200.0], ["positive"])
-    # Ref 0: genuine subset copy (same prec 200.01, positive) -> MUST veto
-    # Ref 1: unrelated precursor (prec=432.0, positive) containing base peaks -> MUST NOT veto
-    # Ref 2: opposite polarity (prec=200.0, negative) containing base peaks -> MUST NOT veto
-    # Ref 3: larger ref spectrum at prec=200.02 containing ref 0 + extra peaks -> MUST NOT snowball via asymmetric R-R!
-    # Ref 4: exact equal-length shifted copy of ref 0 (same prec 200.01, positive) -> closes copy group!
     r = SpectraWithMeta(
         "library",
         [
@@ -88,16 +82,12 @@ def test_subset_copy_gates_precursor_and_polarity_and_blocks_rr_snowball():
         [200.01, 432.0, 200.0, 200.02, 200.01],
         ["positive", "positive", "negative", "positive", "positive"],
     )
-    # Ref 0 is direct subset copy of q[0]; ref 3 is ALSO direct subset copy of q[0] (8 peaks <= 11 peaks at dprec=0.02),
-    # whereas ref 1 (dprec=232) and ref 2 (negative) are NOT vetoed, and ref 4 closes equal-length copy with ref 0.
     vetoed = quarantine_donors(q, r, [0], range(len(r)))
     assert 0 in vetoed
     assert 4 in vetoed
     assert 1 not in vetoed
     assert 2 not in vetoed
 
-    # Now test pure asymmetric R-R snowball prevention: r[0] matches q[0] at prec=200,
-    # r[1] does NOT match q[0] directly (base shifted 0.0014 > TOL) AND has more peaks than r[0] (11 > 9).
     r_snow = SpectraWithMeta(
         "library_snow",
         [

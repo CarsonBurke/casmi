@@ -105,7 +105,6 @@ def test_signed_alternate_append_preserves_physical_prefix(tmp_path, monkeypatch
 
     from scripts.iso_unified import pack_w1
 
-    # Pytest's tmpfs has no reflinks. Only this small fixture uses a regular clone.
     def copy_fixture(src, dst, **_):
         (shutil.copytree if src.is_dir() else shutil.copyfile)(src, dst)
 

@@ -65,7 +65,6 @@ def verify():
             and np.all(np.diff(off[1:]) > 0),
             "bad CSR extension",
         )
-    # Every supplemental target, including every positive outside the original offers.
     address = index[split + np.arange(len(menu.owners)), labels.target]
     counts, charge = composition(merged, address)
     truth = inputs.targets.load()

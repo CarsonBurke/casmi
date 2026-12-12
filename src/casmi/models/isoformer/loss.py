@@ -55,23 +55,23 @@ def offdiag_gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
     `casmi.omni.objective.gauge`).
     """
     U, K, C = r.shape
-    cols = u.live.any(1)  # (U, C)
+    cols = u.live.any(1)
     pos = torch.arange(C, device=r.device)[None, None, :]
     is_truth = u.member[:, :, None] & (pos == u.truth[:, :, None])
-    off = u.live & ~is_truth  # (U, K, C)
-    n_off = off.sum(1).to(r.dtype)  # (U, C)
+    off = u.live & ~is_truth
+    n_off = off.sum(1).to(r.dtype)
     has_off = cols & (n_off > 0)
     m_off = torch.where(has_off, torch.where(off, r, 0.0).sum(1) / n_off.clamp(min=1.0), 0.0)
-    k = u.k.to(r.dtype)  # (U,)
-    col_w = torch.where(has_off, n_off / k.clamp(min=1.0)[:, None], 0.0)  # (U, C)
-    w_sum = col_w.sum(-1).clamp(min=1e-12)  # (U,)
+    k = u.k.to(r.dtype)
+    col_w = torch.where(has_off, n_off / k.clamp(min=1.0)[:, None], 0.0)
+    w_sum = col_w.sum(-1).clamp(min=1e-12)
     sq = (col_w * m_off * m_off).sum(-1) / w_sum
 
     md = m_off.detach()
     mu = (col_w * md).sum(-1, keepdim=True) / w_sum[:, None]
     var = (col_w * (md - mu) ** 2).sum(-1) / w_sum
     two = u.k >= 2
-    is_truth_col = is_truth.any(1)  # (U, C): columns belonging to a real unit member's truth
+    is_truth_col = is_truth.any(1)
     t_has_off = is_truth_col & has_off
     t_cnt = t_has_off.sum(-1).to(r.dtype).clamp(min=1.0)
     t_sq = torch.where(t_has_off, m_off * m_off, 0.0).sum(-1) / t_cnt
@@ -133,17 +133,15 @@ def isoformer_loss(
     if truth_gauge_weight > 0.0:
         total = total + truth_gauge_weight * truth_gauge
     if hard_cols is not None and hard_aux_weight > 0.0:
-        # Ensure every real member's truth column is always included in the unit-shared hard column set
         U, K, C = u.live.shape
         pos = torch.arange(C, device=u.live.device)[None, None, :]
-        any_truth = (u.member[:, :, None] & (pos == u.truth[:, :, None])).any(dim=1)  # (U, C)
+        any_truth = (u.member[:, :, None] & (pos == u.truth[:, :, None])).any(dim=1)
         cols_h = (hard_cols.bool() | any_truth) & u.live.any(dim=1)
         u_hard = u._replace(live=u.live & cols_h[:, None, :])
         mh = objective.matching(sc, u_hard)
         hard_ce = mh["ce"] / denom
         total = total + hard_aux_weight * hard_ce
     if r_only_weight > 0.0:
-        # Use ll=0, w=1 so `_per_weight` is identically 0 (no 0/0) and donor-centring cancels any b(c) on r_iso.
         sc_r = Scores(torch.zeros_like(sc.ll), torch.ones_like(sc.w), sc.r)
         mr = objective.matching(sc_r, u)
         r_only_ce = mr["ce"] / denom
@@ -266,27 +264,24 @@ def stage3_bag_loss(
     zf = z_absent.float()
     K = sf.shape[1]
     s_mask = sf.masked_fill(~cand_valid, -1e9)
-    logits = torch.cat([s_mask, zf[:, None]], dim=-1)  # (B_q, K+1)
+    logits = torch.cat([s_mask, zf[:, None]], dim=-1)
 
     act = active.bool() & cand_valid.any(dim=-1)
     has_t = act & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
     is_abs = act & (~bag_has_truth.bool())
     tgt = torch.where(has_t, truth_idx.clamp(0, K - 1), torch.full_like(truth_idx, K))
 
-    # (K+1)-way unified CE
     ce_per = torch.nn.functional.cross_entropy(logits, tgt, reduction="none")
     n_bags = act.float().sum()
     denom = n_bags.clamp(min=1.0)
     bag_ce = (ce_per * act.float()).sum() / denom
 
-    # Explicit binary calibration BCE on P(ABSENT | q) = sigmoid(z_absent - logsumexp(score))
     lse_all = torch.logsumexp(s_mask, dim=-1)
     logit_abs = zf - lse_all
     y_abs = is_abs.float()
     bce_per = torch.nn.functional.binary_cross_entropy_with_logits(logit_abs, y_abs, reduction="none")
     absent_bce = (bce_per * act.float()).sum() / denom
 
-    # Conditional K-way ranking CE & Top-1 on truth-present bags (diagnostic + extra ranking sharpness)
     n_pres = has_t.float().sum()
     n_abs = is_abs.float().sum()
     r_only_rank_ce = None
@@ -301,8 +296,6 @@ def stage3_bag_loss(
             r_ce_per = torch.nn.functional.cross_entropy(r_mask, truth_idx.clamp(0, K - 1), reduction="none")
             r_only_rank_ce = (r_ce_per * has_t.float()).sum() / n_pres.clamp(min=1.0)
         if ll_weighted is not None and r_iso is not None and ll_att_weight > 0.0:
-            # Soft ll_weighted attenuation: wrong-formula rivals remain suppressed by `ll_att_scale * ll_weighted`
-            # (preventing NP structure-prior shortcuts), while close same-formula isomers receive strong trunk gradients!
             att_logits = (ll_att_scale * ll_weighted.detach().float() + r_iso.float()).masked_fill(~cand_valid, -1e9)
             att_ce_per = torch.nn.functional.cross_entropy(att_logits, truth_idx.clamp(0, K - 1), reduction="none")
             ll_att_rank_ce = (att_ce_per * has_t.float()).sum() / n_pres.clamp(min=1.0)
@@ -327,8 +320,6 @@ def stage3_bag_loss(
     if ll_att_rank_ce is not None and ll_att_weight > 0.0:
         total = total + ll_att_weight * ll_att_rank_ce
     if r_iso is not None and s3_gauge_weight > 0.0:
-        # Off-diagonal & absent-bag gauge on S3 r_iso: pins all non-truth decoy cells (and all cells of absent bags)
-        # toward 0 with zero downward shrinkage on true (spectrum, truth) cells.
         rf = r_iso.float()
         pos = torch.arange(K, device=sf.device)[None, :]
         is_truth_cell = has_t[:, None] & (pos == truth_idx.clamp(0, K - 1)[:, None])
@@ -447,10 +438,9 @@ def s3_con_perm_gauge_loss(
     dev = s_con_perm.device
     has_t = act & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
     tgt = truth_idx.clamp(0, K - 1)
-    # Guard: exclude any candidate whose molecule ID is the truth molecule of another active bag in the batch.
     b_idx = torch.arange(B_q, device=dev)
     t_mol = torch.where(has_t, cand_mol[b_idx, tgt], torch.full((B_q,), -1, device=dev, dtype=cand_mol.dtype))
-    other_bag = b_idx[:, None, None] != b_idx[None, None, :]  # (B_q, 1, B_q)
+    other_bag = b_idx[:, None, None] != b_idx[None, None, :]
     matches_other_truth = (cand_mol[:, :, None] == t_mol[None, None, :]) & has_t[None, None, :] & other_bag
     safe_perm = act[:, None] & cand_valid & (~matches_other_truth.any(dim=-1))
 
@@ -509,7 +499,6 @@ def s3_r_iso_perm_loss(
     cv_p = cand_valid.gather(1, perm_cols)
     cm_p = cand_mol.gather(1, perm_cols)
 
-    # Guard: exclude any candidate whose molecule ID is another active bag's truth molecule.
     b_idx = torch.arange(B_q, device=dev)
     t_mol = torch.where(has_t, cand_mol[b_idx, tgt], torch.full((B_q,), -1, device=dev, dtype=cand_mol.dtype))
     other_bag = b_idx[:, None, None] != b_idx[None, None, :]
@@ -527,13 +516,11 @@ def s3_r_iso_perm_loss(
     p_var = (torch.where(safe, (r_p - p_mean).square(), 0.0).sum(dim=-1, keepdim=True) / cnt_c).clamp(min=0.0)
     p_sd = torch.sqrt(p_var + 1e-8).detach().clamp(min=float(p_sd_floor))
 
-    # 1. Scale-normalized variance & offset (against detached real scale)
     dev_sq = torch.where(safe, ((r_p - p_mean) / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
     off_sq = torch.where(safe, (r_p / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
     has_any = cnt.squeeze(-1) > 0
     l_var = torch.where(has_any, dev_sq + 0.25 * off_sq, 0.0).sum() / has_any.float().sum().clamp(min=1.0)
 
-    # 2. Scale-normalized truth-vs-decoy contrast under wrong spectrum
     is_t_p = has_t[:, None] & (perm_cols == tgt[:, None]) & safe
     is_d_p = safe & (~is_t_p)
     d_cnt = is_d_p.float().sum(dim=-1)
@@ -545,7 +532,6 @@ def s3_r_iso_perm_loss(
         z_t = float(z_clip) * torch.tanh(z_t / float(z_clip))
     l_truth = torch.where(has_td, z_t.square(), 0.0).sum() / has_td.float().sum().clamp(min=1.0)
 
-    # 3. Squared correlation between normalized right (detached) and normalized permuted r_iso
     r_z = torch.where(safe, (r_r - r_mean) / row_scale, 0.0)
     p_z = torch.where(safe, (r_p - p_mean) / p_sd, 0.0)
     corr = (r_z * p_z).sum(dim=-1) / cnt_c.squeeze(-1)

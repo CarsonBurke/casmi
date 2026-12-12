@@ -108,7 +108,6 @@ def test_closed_and_nested_routes_stable_order_held_negatives_and_rejected_recor
         "N": ("E" * 14, "N", "NH3"),
         "O": ("F" * 14, "O", "H2O"),
     }
-    # A held key can outlive a rejected spelling. Its presence alone must never admit it.
     held = {"N": "", "C(": "Z" * 14, "CCO": "B" * 14, "OCC": "B" * 14, "O": "S" * 14}
     for q, j, literal, score in (
         (0, 0, "C", 15),
@@ -132,7 +131,7 @@ def test_closed_and_nested_routes_stable_order_held_negatives_and_rejected_recor
     ):
         row = vocab.encode(literal)
         raw.ids[q, j, : len(row)] = row
-        raw.ids[q, j, -1] = 255  # ignored after EOS
+        raw.ids[q, j, -1] = 255
         raw.done[q, j] = True
         raw.scores[q, j] = score
     out = _resolve(monkeypatch, dict.fromkeys(paired.ARMS, raw), vocab, records, held)

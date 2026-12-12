@@ -67,10 +67,8 @@ def test_transform_table_exact_and_non_overlapping() -> None:
     assert len(CHEMICAL_TRANSFORMS) == 12
     assert len(TRANSFORM_NAMES) == 12
     masses = np.sort(TRANSFORM_MASSES)
-    # Every transform pair must be separated by > 2 * 0.015 Da = 0.030 Da
     diffs = np.diff(masses)
     assert float(diffs.min()) > 0.031, f"Overlapping transforms: min diff {diffs.min():.5f} Da"
-    # Verify canonical CH2 and hexose masses
     ch2_idx = TRANSFORM_NAMES.index("CH2")
     hex_idx = TRANSFORM_NAMES.index("hexose")
     assert abs(TRANSFORM_MASSES[ch2_idx] - 14.01565) < 1e-4
@@ -79,7 +77,6 @@ def test_transform_table_exact_and_non_overlapping() -> None:
 
 def test_bp_zero_sum_and_k_zero_identity() -> None:
     """Verify exact zero-sum update and exact 0.0 identity when K == 0 (wrong formula or Tan <= 0.50)."""
-    # Two queries (bag 10, bag 20) linked by +CH2 Type B edge with weight 1.0
     cands = pl.DataFrame(
         {
             "bag_id": [10, 10, 10, 20, 20],
@@ -88,7 +85,6 @@ def test_bp_zero_sum_and_k_zero_identity() -> None:
             "score": [-14.0, -13.5, -14.2, -10.0, -15.0],
         }
     )
-    # All candidates have disjoint fingerprints (Tan == 0.0 <= 0.50 -> K == 0)
     fps = np.zeros((5, 32), dtype=np.uint64)
     pops = np.zeros(5, dtype=np.int32)
     for i in range(5):
@@ -122,22 +118,18 @@ def test_bp_zero_sum_and_k_zero_identity() -> None:
     np.testing.assert_allclose(new_s, cands["score"].to_numpy(), atol=1e-12)
     assert diag["n_queries_modified"] == 0
 
-    # Now make A1 (C9H12O2) and B1 (C10H14O2) share 85% Tanimoto -> K > 0!
-    # Also make A3 (wrong formula C9H10O3) share 95% Tanimoto with B1 -> MUST still get K == 0!
     fps[0], pops[0] = _make_fp(list(range(0, 100)))
-    fps[3], pops[3] = _make_fp(list(range(0, 92)) + list(range(200, 208)))  # Tan = 92/108 = 0.852
-    fps[2], pops[2] = _make_fp(list(range(0, 96)) + list(range(200, 204)))  # High Tan but WRONG formula!
+    fps[3], pops[3] = _make_fp(list(range(0, 92)) + list(range(200, 208)))
+    fps[2], pops[2] = _make_fp(list(range(0, 96)) + list(range(200, 204)))
     assert _tanimoto_u64(fps[0], int(pops[0]), fps[3], int(pops[3])) > 0.80
 
     new_s2, diag2 = propagate_querynet_scores(cands, net, score_col="score", fp_u64=fps, fp_pop=pops)
     delta2 = new_s2 - cands["score"].to_numpy()
-    # Strict zero-sum per query
     assert abs(float(delta2[:3].sum())) < 1e-11
     assert abs(float(delta2[3:].sum())) < 1e-11
-    # A1 (true transform match) is strictly boosted above A2 and A3 (wrong formula)
     assert delta2[0] > 0.0
     assert delta2[0] > delta2[1]
-    assert abs(delta2[1] - delta2[2]) < 1e-12  # A3 got identical K==0 treatment as A2
+    assert abs(delta2[1] - delta2[2]) < 1e-12
     assert diag2["n_queries_modified_type_b"] == 2
 
 
@@ -148,7 +140,6 @@ def test_type_a_replicate_pooling_offset_invariant_and_zero_sum() -> None:
             "bag_id": [1, 1, 1, 2, 2, 2],
             "ik14": ["K_TRUE", "K_DEC1", "K_ONLY1", "K_TRUE", "K_DEC1", "K_ONLY2"],
             "formula": ["C10H12O2"] * 6,
-            # Note large negative mean (-14.0); bag 2 strongly prefers K_TRUE
             "score": [-14.2, -14.0, -14.1, -10.0, -16.0, -16.0],
         }
     )
@@ -174,11 +165,9 @@ def test_type_a_replicate_pooling_offset_invariant_and_zero_sum() -> None:
     delta = new_s - cands["score"].to_numpy()
     assert abs(float(delta[:3].sum())) < 1e-11
     assert abs(float(delta[3:].sum())) < 1e-11
-    # Bag 1 should now rank K_TRUE #1 (boosted above K_DEC1 and K_ONLY1)
     assert new_s[0] > new_s[1] and new_s[0] > new_s[2]
     assert diag["n_queries_modified_type_a"] == 2
 
-    # Disjoint keys -> exact 0.0 change
     cands_disj = cands.with_columns(pl.Series("ik14", ["X1", "X2", "X3", "Y1", "Y2", "Y3"]))
     new_sd, diag_d = propagate_querynet_scores(cands_disj, net, score_col="score", fp_u64=fps, fp_pop=pops)
     np.testing.assert_allclose(new_sd, cands_disj["score"].to_numpy(), atol=1e-12)
@@ -188,7 +177,6 @@ def test_type_a_replicate_pooling_offset_invariant_and_zero_sum() -> None:
 def test_type_b_physics_gates_high_mz_and_shifted() -> None:
     """Verify Type B gate accepts true homologue and rejects low-m/z-only and unshifted decoys."""
     ch2 = float(TRANSFORM_MASSES[TRANSFORM_NAMES.index("CH2")])
-    # Scan 0: base molecule pmz=300.100
     base_peaks = [
         (85.05, 0.4),
         (105.07, 0.5),
@@ -198,7 +186,6 @@ def test_type_b_physics_gates_high_mz_and_shifted() -> None:
         (225.14, 0.7),
         (255.15, 0.6),
     ]
-    # Scan 1: true +CH2 homologue pmz=300.100 + CH2 (4 direct conserved + 3 shifted high-m/z)
     hom_peaks = [
         (85.05, 0.4),
         (105.07, 0.5),
@@ -208,9 +195,7 @@ def test_type_b_physics_gates_high_mz_and_shifted() -> None:
         (225.14 + ch2, 0.7),
         (255.15 + ch2, 0.6),
     ]
-    # Scan 2: decoy with ONLY direct peaks (0 shifted peaks!)
     unshifted_peaks = list(base_peaks)
-    # Scan 3: decoy with ONLY low-m/z peaks (< 120 Da, fails high-m/z >= 3 gate)
     low_mz_base = [(55.0 + 8.0 * k, 0.8) for k in range(7)]
     low_mz_shift = [(55.0 + 8.0 * k + (ch2 if k >= 4 else 0.0), 0.8) for k in range(7)]
 
@@ -230,14 +215,10 @@ def test_type_b_physics_gates_high_mz_and_shifted() -> None:
         sa, sb, store.mz, store.intensity, store.peak_off, store.precursor_mz,
         64, 0.002, 0.015, 15.0, 0.010, 120.0,
     )
-    # Pair (0, 1): true homologue passes all 4 gates
     assert cos[0] >= 0.95 and nm[0] >= 6 and nhigh[0] >= 3 and nshift[0] >= 2
-    # Pair (0, 2): unshifted decoy has 0 shifted peaks -> fails nshift >= 2
     assert nshift[1] == 0
-    # Pair (3, 4): low-m/z decoy has 0 high-m/z peaks -> fails nhigh >= 3
     assert nhigh[2] < 3
 
-    # Verify shifted feature extraction produces finite features with high direct cosine after shifting
     car = np.array([1.007276], dtype=np.float64)
     pol = np.array([1], dtype=np.int8)
     pf, pm, pc, nm_f = _extract_shifted_pair_features_kernel(
@@ -248,7 +229,7 @@ def test_type_b_physics_gates_high_mz_and_shifted() -> None:
     )
     assert np.isfinite(pf).all() and np.isfinite(pc).all()
     assert int(nm_f[0]) == 7
-    assert float(pc[0, 2]) > 0.95  # shifted spectrum aligns nearly perfectly
+    assert float(pc[0, 2]) > 0.95
 
 
 def test_swapguard_zero_fp_end_to_end() -> None:
@@ -256,7 +237,6 @@ def test_swapguard_zero_fp_end_to_end() -> None:
     ch2 = float(TRANSFORM_MASSES[TRANSFORM_NAMES.index("CH2")])
     base_peaks = [(85.05, 0.4), (105.07, 0.5), (135.08, 0.9), (163.10, 1.0), (191.12, 0.8), (225.14, 0.7), (255.15, 0.6)]
     hom_peaks = [(85.05, 0.4), (105.07, 0.5), (135.08, 0.9), (163.10, 1.0), (191.12 + ch2, 0.8), (225.14 + ch2, 0.7), (255.15 + ch2, 0.6)]
-    # 4 queries: spectra 0 & 1 are a +CH2 pair, spectra 2 & 3 are unrelated higher masses
     store = _DummyStore(
         [
             (300.100, "[M+H]+", 20.0, base_peaks),
@@ -265,15 +245,12 @@ def test_swapguard_zero_fp_end_to_end() -> None:
             (615.300, "[M+H]+", 20.0, [(155.1, 1.0), (265.2, 0.8), (375.3, 0.7), (485.4, 0.6)]),
         ]
     )
-    # Use a deterministic C1NeuralMatcher with high bias so edges pass easily if gates pass
     torch.manual_seed(0)
     model = C1NeuralMatcher(C1MatcherConfig(d_model=32, n_heads=2, n_layers=1, d_ff=64, dropout=0.0))
     with torch.no_grad():
         model.cal_bias.fill_(5.0)
     model.eval()
 
-    # Permute spectra: bag 0 gets scan 2, bag 1 gets scan 3, bag 2 gets scan 0, bag 3 gets scan 1
-    # Now bags 2 and 3 have a +CH2 spectral edge, while their candidates have formulas for 510 Da and 615 Da (Δ != CH2)!
     net = build_query_network(
         bag_ids=np.array([0, 1, 2, 3], dtype=np.int64),
         bag_spectra=[np.array([2]), np.array([3]), np.array([0]), np.array([1])],
@@ -282,7 +259,7 @@ def test_swapguard_zero_fp_end_to_end() -> None:
         device=torch.device("cpu"),
         cfg=QueryNetConfig(type_b_c1_floor=0.0, type_b_c1_scale=1.0),
     )
-    assert net.edges_b.height == 2  # directed (2->3) and (3->2)
+    assert net.edges_b.height == 2
 
     cands = pl.DataFrame(
         {
@@ -292,7 +269,6 @@ def test_swapguard_zero_fp_end_to_end() -> None:
             "score": [-10.0, -12.0, -10.0, -12.0, -10.0, -12.0, -10.0, -12.0],
         }
     )
-    # Even with identical fingerprints across all candidates, formula mismatch K == 0 gives 0 FP!
     fps = np.zeros((8, 32), dtype=np.uint64)
     pops = np.zeros(8, dtype=np.int32)
     for i in range(8):

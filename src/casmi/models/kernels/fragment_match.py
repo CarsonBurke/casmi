@@ -24,9 +24,9 @@ import triton.language as tl
 from casmi.inverse.fragments import M_H, MAX_DH, MAX_FRAGMENTS, N_DH
 from casmi.molgraph import MAX_ATOMS
 
-SEARCH_STEPS = int(np.ceil(np.log2(MAX_FRAGMENTS + 1)))  # binary search steps over at most MAX_FRAGMENTS masses
-MAX_MATCHES = 2 * N_DH * MAX_FRAGMENTS  # a query's matches: every fragment in every window
-_DH_MASS = tuple(float(dh) * M_H for dh in range(-MAX_DH, MAX_DH + 1))  # as the host's `dh * M_H`
+SEARCH_STEPS = int(np.ceil(np.log2(MAX_FRAGMENTS + 1)))
+MAX_MATCHES = 2 * N_DH * MAX_FRAGMENTS
+_DH_MASS = tuple(float(dh) * M_H for dh in range(-MAX_DH, MAX_DH + 1))
 
 
 def log1p_table(device) -> torch.Tensor:
@@ -58,7 +58,6 @@ def _masses_kernel(lo_words, hi_words, frag_src, frag_hi, frag_mol, atom_mass, o
     for a in tl.static_range(ATOMS):
         word = lo if a < 64 else hi
         bit = ((word >> (a % 64)) & 1) != 0
-        # A clear bit adds 0.0, which leaves a nonnegative float64 sum unchanged.
         mass = mass + tl.where(bit, tl.load(row + a, mask=ok & bit, other=0.0), 0.0)
     tl.store(out + f, mass, mask=ok)
 
@@ -84,7 +83,7 @@ def _match_kernel(pair_mol, pair_spec, pair_dest, mol_start, mol_count, mol_src,
     if (nf > 0) & (nq > 0):
         wide = hsrc >= 0
         last_hi = tl.load(hi_words + tl.maximum(hsrc, 0) + nf - 1, mask=wide, other=0)
-        atoms = _popcount(tl.load(lo_words + src + nf - 1)) + _popcount(last_hi)  # the heaviest: the molecule
+        atoms = _popcount(tl.load(lo_words + src + nf - 1)) + _popcount(last_hi)
         q = tl.arange(0, BLOCK_Q)
         qok = q < nq
         mz = tl.load(query_mz + s * QUERIES + q, mask=qok, other=0.0)
@@ -97,12 +96,11 @@ def _match_kernel(pair_mol, pair_spec, pair_dest, mol_start, mol_count, mol_src,
         u1 = tl.zeros([BLOCK_Q], tl.int64)
         for k in tl.static_range(2):
             d = tl.load(deltas + s * 2 + k)
-            if d == d:  # NaN: the adduct has no carrier
+            if d == d:
                 for t in tl.static_range(2 * MAX_DH + 1):
                     target = mz - d - tl.load(consts + 2 + t)
                     lower = target - tol
                     upper = target + tol
-                    # searchsorted(masses, lower, side="left"): the first mass >= lower.
                     a = tl.zeros([BLOCK_Q], tl.int64)
                     b = tl.zeros([BLOCK_Q], tl.int64) + nf
                     for _ in tl.static_range(STEPS):

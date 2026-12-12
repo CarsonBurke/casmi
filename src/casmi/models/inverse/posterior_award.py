@@ -31,14 +31,8 @@ def _segments(p: Tensor, k: Tensor, tau: float) -> tuple[Tensor, Tensor, Tensor]
     sign = torch.where(enters, 1, -1)
     active = sign.cumsum(1)
     full = (~enters).cumsum(1)
-    # Stable partition of sorted events into entries then exits. The first
-    # n entries give the ordering of the *masked* scores. Sorting the
-    # zero-filled probabilities again would interleave padding with valid
-    # exact zeros and send part of the local gradient to padding instead.
     slots = torch.where(enters, active + full, full + n) - 1
     order = torch.empty_like(indices).scatter_(1, slots, indices)[:, :n]
-    # Allocated mass times tau equals the sum of all signed distances
-    # to events already crossed.
     intercept = (values * sign).cumsum(1)
     allocated = (intercept - values * active).cummax(1).values
     j = torch.searchsorted(allocated, k * tau).sub(1).clamp_min(0)
@@ -46,8 +40,6 @@ def _segments(p: Tensor, k: Tensor, tau: float) -> tuple[Tensor, Tensor, Tensor]
 
 
 def _fractional_sums(x: Tensor, start: Tensor, size: Tensor) -> Tensor:
-    # Sum from the smallest terms to avoid cancellation against saturated
-    # high-probability items. x is descending.
     suffix = F.pad(x.flip(1).cumsum(1).flip(1), (0, 1))
     return suffix.gather(1, start) - suffix.gather(1, start + size)
 
@@ -78,14 +70,11 @@ def award_loss(
     if available.shape != p.shape or available.dtype != torch.bool:
         raise ValueError("availability must be a boolean candidate mask")
     p = p.masked_fill(~available, 0.0)
-    # Padded probabilities sort after every valid item. Their events start
-    # after all valid slots saturate, including a zero-probability slot.
     marked = p.masked_fill(~available, -2.0)
     length = available.sum(1, keepdim=True)
     ranks = torch.arange(1, min(cutoff, n) + 1, device=p.device, dtype=p.dtype)
     k = ranks.repeat(batch, 1)
     full, count, order = _segments(marked, k, tau)
-    # At a complete menu or a plateau, all selected items have unit mass.
     fixed = (k >= length) | (k <= full) | (k >= full + count)
     ranked = p.gather(1, order)
     total = _fractional_sums(ranked, full, count)
@@ -93,15 +82,12 @@ def award_loss(
     m = count.clamp_min(1).to(p.dtype)
     residual = k - full
     mean = total / m
-    # Accumulate the already-scaled penalty. Avoid a division by tau²
-    # followed by a multiplication by tau when the active set nearly ties.
     penalty = 0.5 * (tau * (full + residual.square() / m) + (total_sq - total * mean) / tau)
     truth = F.pad(marked, (0, 1), value=-2.0).gather(1, target[:, None])
     action = ((truth - mean) / tau + residual / m).clamp(0.0, 1.0)
     capacity = torch.minimum(k, length)
     hard = ((marked > truth).sum(1, keepdim=True) < capacity) & (truth >= 0)
     value = torch.where(fixed, (tau * 0.5) * capacity, penalty) - torch.where(fixed, hard, action)
-    # If cutoff exceeds n, subsequent actions are identical to capacity n.
     utility = ranks.reciprocal()
     gaps = utility - F.pad(utility[1:], (0, 1))
     return 1.0 + (value * gaps).sum(1)

@@ -50,7 +50,6 @@ def partner(folds, n):
 
 
 def labels(ids, indexed, valid, fixed):
-    # Identity and availability only as training responses. Never alter held features.
     target = (ids[:, fixed : fixed + valid.shape[1]] == ids[:, :1]) & ~indexed[:, None]
     require(not (target & ~valid).any(), "unlisted answer collided with native catalogue")
     weights = target / np.maximum(1, target.sum(1, keepdims=True))
@@ -110,7 +109,6 @@ def train(x, base, y, verify=False):
         decrement = (direction * grad).sum(-1) / n
         if i == 80 or (i % 4 == 0 and bool((decrement < 1e-6).all())):
             break
-        # Candidate scores reused along the whole line search.
         trial = theta[None] - rates[:, None, None] * direction[None]
         z = (theta.float() @ x.T).view(-1, *base.shape) + base
         dz = (direction.float() @ x.T).view_as(z)

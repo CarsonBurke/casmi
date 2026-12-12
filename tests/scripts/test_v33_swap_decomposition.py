@@ -43,8 +43,6 @@ def test_same_formula_is_not_same_source_or_an_exchangeable_slate():
     result = decompose(bags, keys)
     assert result["counts"]["swaps"] == result["counts"]["both_answers_on_both_slates"] == 6
     assert result["counts"]["same_answer"] == result["counts"]["same_slate"] == 0
-    # Each true key beats two unique rivals and ties the other catalogue key
-    # without ever looking at the replacement acquisition.
     for probe in ("catalogue", "in_donor_slate"):
         assert result["all"][probe]["auroc"] == 0.8333
         assert result["same_source"][probe]["auroc"] == 0.5
@@ -60,7 +58,6 @@ def test_seed_input_alone_keeps_destination_information_inside_generated_source(
     result = decompose(bags, keys)
     assert result["all"]["catalogue"]["auroc"] == 0.5
     assert result["same_source"]["seed_similarity"]["auroc"] == 1.0
-    # Changing the destination seed evidence leaves donor spectra untouched.
     for bag in bags:
         bag.ctx_feat[:, 22] = 0
     assert decompose(bags, keys)["all"]["seed_similarity"]["auroc"] == 0.5
@@ -77,8 +74,6 @@ def test_incomplete_swap_and_duplicate_acquisition_fail():
 
 def test_seen_rival_bias_can_be_negative_without_using_membership():
     bags, _ = _pair()
-    # A graph-specific nuisance value that happens to be correlated with
-    # exposure. No model and no score ever consult the supplied seen set.
     scores = [np.array([-0.3, -0.3, 0.0, 0.0])] * 2
     stub = SimpleNamespace(training=False, eval=lambda: None, joint_cfg=SimpleNamespace(k_total=128))
     report = audit_train_truth_rival_bias(

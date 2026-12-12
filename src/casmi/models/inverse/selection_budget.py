@@ -76,10 +76,8 @@ def _option(price, threshold, sigma):
     s = 0.5 * math.erfc(z / math.sqrt(2.0))
     weight = 0.5 * math.erfc((z - sigma) / math.sqrt(2.0))
     if z < 32:
-        # threshold = price + sigma*z - .5*sigma² <= price + 512.
         offset = math.exp(threshold) * s
     else:
-        # For extreme tails avoid evaluating exp(threshold) independently.
         y = 1 / (z * z)
         mills = (1 + y * (-1 + y * (3 + y * (-15 + y * (105 - y * 945))))) / z
         offset = math.exp(price - 0.5 * (z - sigma) ** 2) * mills / math.sqrt(2 * math.pi)
@@ -145,8 +143,6 @@ def values(prior, evidence, tail, *, subdivisions=2):
         raise ValueError("invalid additional candidates")
     pilot, shift, sigma = moments(prior[:PAID], evidence, tail)
     mean = prior[PAID:] + shift
-    # Include all pilot discontinuities. Additional knots span both tails of
-    # the next candidate's likelihood-weighted and unweighted response.
     steps = np.arange(-8 * subdivisions, 8 * subdivisions + 1) / subdivisions
     grid = np.unique(
         np.r_[pilot, mean[0] + sigma * (steps + sigma / 2), mean[0] + sigma * (steps - sigma / 2), np.inf]
@@ -160,8 +156,6 @@ def values(prior, evidence, tail, *, subdivisions=2):
         or np.max(np.diff(result[:, 0]), initial=0) > 1e-12
     ):
         raise ValueError("invalid marginal utility")
-    # A costlier unseen competitor with lower prior can never contribute
-    # more. Tighten bounds using monotonicity before apportionment.
     result[:, 0] = np.minimum.accumulate(result[:, 0])
     result[:, 1] = np.maximum.accumulate(result[::-1, 1])[::-1]
     result[:, 2] = np.minimum.accumulate(result[:, 2])

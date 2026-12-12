@@ -23,7 +23,6 @@ BLOCK = 8192
 def screen(graphs):
     """Necessary first-color invariant. Include multiplicity and omit every padded atom."""
     require(sys.byteorder == "little" and graphs.dtype == torch.uint8, "unsupported site layout")
-    # The four bytes are exactly the bit shifts in relational.rooted.
     offset, width = relational.RADII[0]
     color = relational._mix(graphs.view(torch.int32)[..., 0])
     emitted = (color.remainder(width) + offset).masked_fill(graphs[..., 0] == 0, 0)
@@ -40,7 +39,6 @@ def compare(left, right):
         mask = np.uint64((1 << (16 * (k + 1))) - 1)
         keep = keep[(np.sort(x[keep] & mask) == np.sort(y[keep] & mask)).all(1)]
         equal[keep, k] = True
-    # Independent histograms through radius 3 may agree even when the sites do not.
     keep = np.flatnonzero(equal[:, 0])
     equal[keep, 4] = (np.sort(left[keep], axis=1) == np.sort(right[keep], axis=1)).all((1, 2))
     require((equal[:, 4] | ~equal[:, 3]).all(), "site equality changed marginal counts")
@@ -188,7 +186,6 @@ def run():
         for name, mask in zip(("site0", "site1", "site2", "site3", "marginals"), eq.T, strict=True)
     }
     i, j = i[eq[:, 3]], j[eq[:, 3]]
-    # The reader receives the query-wide best price and a per-position FP32 difference.
     best = np.where(menu.valid, menu.scores, -np.inf).max(1)[i]
     x, y = menu.scores[i, target[i]], menu.scores[i, j]
     levels["site3_gap"] = ceiling(hit, i[(x - best) == (y - best)])

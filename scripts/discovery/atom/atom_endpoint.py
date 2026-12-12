@@ -94,7 +94,6 @@ class Reader(nn.Module):
         support = physics.marks(z.table, z.ids, s.query, n)
         joint = read(partition(physics.Bias.apply(dots, support, d**0.5)))
         if controls:
-            # Log expected partition under a uniform permutation of atom identity.
             plain = partition(dots)
             count = partition(physics.Bias.apply(torch.zeros_like(dots), support, d**0.5))
             swapped = physics.marks(z.table, z.ids, s.query, n, True)

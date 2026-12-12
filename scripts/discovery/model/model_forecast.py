@@ -29,7 +29,6 @@ def forecast(view):
     damage = DAMAGE * dev.score
     if not isclose(dev.score_if(r), dev.score + fsum(order.values()) + fsum(search.values()) - damage):
         raise ValueError("Double counted recovery")
-    # Two subjective anchors, with no parameter fitted to a new public result.
     legacy = 0.529 + 0.25 * (dev.score - view["scores"]["v13_oracle"])
     modern = (0.494 + 0.488) / 2
     public = Budget((legacy + modern) / 2, 0.79)
@@ -59,7 +58,6 @@ def after_challenge(original, direct_development):
     slope = 0.25
     scale = 0.05286
     center = original["direct_public"] + slope * (original["development"] - direct_development)
-    # The t4 scale is a judgment informed by historical prediction errors.
     return dict(
         direct_public=original["direct_public"],
         redesign_public=center,

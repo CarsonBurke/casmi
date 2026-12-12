@@ -27,8 +27,6 @@ def test_exact_intersection_keeps_prefix_and_independent_support():
             pa.compress(words, codec="zstd", asbytes=True),
         )
 
-    # 5 is a narrow-only offer. 7 is offered by two parents of the same query.
-    # 9 has a matching digest only across queries and cannot supply a vote.
     chunks = [chunk([5, 7], 2), chunk([7, 8, 9], 6), chunk([9], 4)]
     width, legal, size, keys, raw = analog_parent._accepted(rows, chunks)
     assert np.array_equal(width, [2, 1, 0])

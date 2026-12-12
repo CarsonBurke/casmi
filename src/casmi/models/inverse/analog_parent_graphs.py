@@ -41,8 +41,6 @@ def _native(i, ao, labels, bo, bond, kind):
 
 @njit(cache=True, inline="always")
 def _proxy(labels, ends, order, current, next_state):
-    # An unordered multiset sum remains invariant to every parent labelling,
-    # bond orientation and order. Ignore derived ring flags, as in law.code.
     salt = np.uint64(0x9E3779B97F4A7C15)
     for i, label in enumerate(labels):
         current[i] = certify._mix(np.uint64(label & (law.RING - 1)))
@@ -114,8 +112,6 @@ def common(ptr, eq, narrow_ptr, narrow_eq, access, signature):
                     which[j] = e
                 elif which[j] != e:
                     which[j] = -1
-        # Mark every site in a collision group, including equal signatures
-        # for distinct products of a single equation.
         for e in candidates:
             for i in range(access[e], access[e + 1]):
                 key = signature[i]

@@ -30,7 +30,6 @@ def pivot(before, shifts):
     membership = (masks[:, None] >> np.arange(n)) & 1
     margins = before + membership @ shifts.T
     require((margins[0] < 0).all() and (margins[-1] > 0).all(), "not a strict pair reversal")
-    # Reject ambiguous near ties from cancellation. Exact ties preserve incumbent order.
     require(not ((margins != 0) & (np.abs(margins) < 1e-11)).any(), "unstable marginal tie")
     good = (margins > 0).astype(float)
     weights = np.array([1 / (n * comb(n - 1, k)) for k in range(n)])

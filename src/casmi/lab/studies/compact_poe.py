@@ -122,7 +122,6 @@ def correlation_geometry(frame: pl.DataFrame, rows: np.ndarray, clip: bool) -> d
     correlations = train.select([pl.corr(a, b).alias(f"c{i}_{j}")
                                   for i, a in enumerate(names) for j, b in enumerate(names)]).row(0)
     matrix = np.asarray(correlations, dtype=np.float64).reshape(len(names), len(names))
-    # Constants have undefined correlation, not evidence of a correlated direction.
     variable = np.isfinite(np.diag(matrix))
     sub = matrix[np.ix_(variable, variable)]
     if not np.isfinite(sub).all():

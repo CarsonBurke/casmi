@@ -49,8 +49,6 @@ class Packed:
             and shared.dtype == extra.dtype == self.dtype,
             "inconsistent feature ranges",
         )
-        # Coalesce adjacent extents in each source once. Slicing a run can then
-        # lend a read-only view directly to the pinned transfer buffer.
         first = np.r_[True, (reuse[1:] != reuse[:-1]) | (np.diff(start) != widths[:-1])]
         self._off = np.r_[off[:-1][first], off[-1]]
         self._delta = (start - off[:-1])[first]

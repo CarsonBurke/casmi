@@ -13,8 +13,6 @@ import math
 from itertools import combinations
 from pathlib import Path
 
-# Byte digests from discovery_system-{grade,policy,assembly}, board_loss-atlas
-# (render_atlas), casmi.eval.transfer and board_paired-forecast. No "latest".
 POLICY = "dee0fa4d0497753febba4977177fad46e74d021b06cc0f2c07aee16ab0423ef9"
 ASSEMBLY = "discovery_system_assembly_20261211"
 REPORTS = {
@@ -332,7 +330,6 @@ def release_pairs(rows: list[dict]) -> dict:
         if (a["family"], a["condition"]) == (b["family"], b["condition"]):
             matched += 1
             right += int(gap * (b["local"] - a["local"]) > 0)
-        # Any coordinatewise nondecreasing map must predict a >= b.
         if gap > 0 and all(x >= y for x, y in zip(a["cells"], b["cells"], strict=True)):
             inversions += 1
             if gap / 2 > floor:
@@ -347,7 +344,6 @@ def release_pairs(rows: list[dict]) -> dict:
 
 
 def public_archive(table: dict, forecast: dict) -> dict:
-    # The registry is code only. Never call history(), which would reopen the input.
     from casmi.eval.transfer import FAMILIES, registered_conditions
 
     conditions = registered_conditions()
@@ -376,7 +372,6 @@ def public_archive(table: dict, forecast: dict) -> dict:
     return dict(releases=len(rows), legacy_held_rmse=rmse, **release_pairs(rows))
 
 
-# Source records are historical claims, separate from the authenticated JSONs.
 INHERITED = (
     "Assembly custody audit 37395 reports 496 Enveda and 6 MS-DIAL assignments to fresh masks. "
     "Collision checks are inherited from the builder.",

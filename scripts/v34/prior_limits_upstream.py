@@ -77,8 +77,6 @@ def _features(active, start, key, owner_start, raw_start, intercept, catalogue, 
             sx[k], sy[k] = catalogue[win], likelihood[win]
             guard[k] = 64 * np.finfo(np.float64).eps * (1.0 + max_scale)
             radius[k] = rx * abs(sx[k]) + ry * abs(sy[k])
-            # How far an alternate drawing can beat the center-winning
-            # drawing anywhere in this box, after allowing for slope changes.
             extra[k] = 0.0
             for j in range(lo, hi):
                 if j != win:
@@ -87,7 +85,6 @@ def _features(active, start, key, owner_start, raw_start, intercept, catalogue, 
                         and (catalogue[j] == sx[k] or cx == rx == 0.0)
                         and (likelihood[j] == sy[k] or cy == ry == 0.0)
                     ):
-                        # Duplicate affine drawings never overtake one another.
                         continue
                     possible = intercept[j] + cx * catalogue[j] + cy * likelihood[j] - best
                     possible += rx * abs(catalogue[j] - sx[k]) + ry * abs(likelihood[j] - sy[k])
@@ -99,7 +96,6 @@ def _features(active, start, key, owner_start, raw_start, intercept, catalogue, 
             if key[slot] < 0:
                 continue
             j = key[slot] - a
-            # Doubled average rank includes one unit from the key itself.
             mid, low, high = 2, 2, 2
             gap, small, big = 0.0, 0.0, 0.0
             for k in range(b - a):
@@ -198,7 +194,6 @@ class Search:
             "pij,vij->vpj", self.coeff[:, :, slots], values[:cols]
         )
         if cols > 1:
-            # A near rounding tie must widen the certified output interval.
             wiggle = (
                 128
                 * np.finfo(float).eps
@@ -315,8 +310,6 @@ def rr_bounds(truth, offsets, scores):
         "wrong truth positions",
     )
     index = np.repeat(hits, np.diff(np.r_[offsets, len(truth)]))
-    # Both truth + eps*scale and truth - eps*scale are monotone in truth.
-    # Worst RR uses every rival at its upper bound and truth at its lower bound.
     out = []
     for i, j in ((0, 0), (2, 1), (1, 2)):
         answer = scores[j][:, index]
@@ -330,7 +323,6 @@ def rr_bounds(truth, offsets, scores):
 
 
 def optimize(search, truth, weights, axes, initial, tolerance=5e-5, budget=1000, min_width=0.0):
-    # One tree and shared feature extrema for both external coefficient packets.
     active = np.flatnonzero(np.logical_or.reduceat(truth, search.start[:-1]))
     best = initial.copy()
     retired = best.copy()
@@ -368,10 +360,8 @@ def optimize(search, truth, weights, axes, initial, tolerance=5e-5, budget=1000,
     while queue and steps < budget:
         _, serial, use, fixed, c, w, upper = heapq.heappop(queue)
         if (upper <= best + tolerance).all() or w.max() <= min_width:
-            # Keep residual upper bound of discarded nodes until final reporting.
             retired = np.maximum(retired, upper)
             continue
-        # Reprice lazily after either packet finds a stronger witness.
         priority = -float(np.max(upper - best))
         if queue and priority > queue[0][0]:
             heapq.heappush(queue, (priority, serial, use, fixed, c, w, upper))

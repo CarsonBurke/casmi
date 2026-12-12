@@ -66,8 +66,6 @@ def factors(d):
 
     prior_given_route, z = normalize(proposal)
     posterior_given_route, log_marg = normalize(prior_given_route + evidence)
-    # Relative route odds update uses only the *relative* marginal likelihood
-    # of available search branches. No implied measurement on writer-only keys.
     search_mass = np.where(active[:, :2], log_marg[:, :2], -np.inf)
     search_norm = np.logaddexp.reduce(search_mass, axis=1)
     available = active[:, :2].sum(1)
@@ -268,7 +266,6 @@ def evaluate(d, common, c, r, layout, suffix):
 
 
 def analyze():
-    # Freeze the entire predictive projection before opening the development census.
     d, common, meta = projection()
     from scripts.v34.slate_judge_reference import JUDGE, reference
 

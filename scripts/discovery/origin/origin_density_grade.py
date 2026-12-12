@@ -31,12 +31,12 @@ from scripts.v34 import slate_prior
 TAPE = "26ac702d98adb0474d953ea8f2e906ec199273a9e0742df03211f688d0014d5c"
 DENSITY_GRADE = "edd9c5683cae1cd5c57272232f2ca7f39c6dde5459cf59beca39b76b42b9156a"
 PINS_CODE = {
-    origin_density: "e9c906d60f64b5ae72f82fdfb14bb944b64ba7a9a5eda2c7706e94c84a0b89b9",
-    density_grade: "3af2df41343a857e794f056f828f5c0d714bc61962d818b06828e86daf5a24bd",
-    origin_tilt: "73fb602135a2d17ce925c433376ea75c5c75db06262c0a14b10bc8d80d0631a6",
-    system_grade: "bc072138c944e7847e92fd76646083fedbbaf3d12161bfb9c942c454b444138e",
+    origin_density: "b12cc88c1983f8715069e3091fcb561aeb188aeba979513b1f2278bd312f5410",
+    density_grade: "d73d2711d5e6cf3ac6c1e2cfb4459371e27ec006dc237baf4dcd77a17abc4cbf",
+    origin_tilt: "34a3194defee03d57ba327cb55f28d85b41e1815c5d6afc1b75610d82e979d31",
+    system_grade: "d6e63c69103c8b70d1c3b845f7820b0f55baea01ccbc9ee5a0a99f59828336b1",
     free_pricing: density_grade.POPULATION,
-    free_grade: "e080c9a72e8ecfb480f60eb2ae6eff06794fabcafea207698f3f884bef317051",
+    free_grade: "4f62703f3d15183f1694ecfa618ec9660c4128982bc725698d6678a815df7921",
     slate_prior: "fd1b7b8e91a413dc0e18c70af79a892a9dcdc35481f503b9dc2c973fbb028b36",
 }
 OUT = Path("data/tmp/discovery_origin_density_20261211/receipt.json")
@@ -69,8 +69,6 @@ def prepare(sha):
         and np.array_equal(menu.x["direct"][:, :6], prior["origin"]),
         "prior and Direct source mismatch",
     )
-    # The signed 36301 metadata includes multiple primary spellings on some
-    # canonical keys. Bind the disjunction rather than the best spelling only.
     path = choice.base.DATA / "tmp/reach_vs_order_20261211/v32_rows.parquet"
     metadata = (
         pl.scan_parquet(checked(path, PINS["issued_keys"]))
@@ -121,8 +119,6 @@ def movements(menu, keys, target, truth, d, scores, active, group, cells, expect
             right = paid == target[active, None]
             rank[arm] = np.where(right.any(axis=1), right.argmax(axis=1) + 1, 0)
             orders[arm] = system_grade.sha(paid.astype("S14").tobytes())
-            # Conservation makes this the NLL change under the full posterior
-            # including any fixed outside alternative and inside the true origin.
             loss[arm] = np.add.reduceat(np.where(truth, direct - z, 0.0), menu.start)[active]
     views = {k: m[active] for k, m in cells.items() if m[active].any()}
     points = free_pricing.summary(group[active], views, full, rank)
@@ -169,7 +165,6 @@ def judge(menu, keys, target, truth, d, group, cells, axes, active, previous, is
 
 def run(sha):
     ids, keys, menu, d, support, proof, supported = prepare(sha)
-    # The observer has finished. Open the historical controls and targets only now.
     old, _ = anchor.controls()
     path = density_grade.ROOT / f"grade_{sha}.json"
     previous = json.loads(
@@ -203,8 +198,6 @@ def run(sha):
     reports = {}
     for variant, active in variants.items():
         archived = previous["reports"][variant]["paired"]["scores"]
-        # The other reader additionally sliced repaired context. Compare every
-        # shared cell under its own original spelling-only availability rule.
         controls = {k: v for k, v in archived.items() if k == "exact" or k in cells}
         reports[variant] = judge(
             menu,

@@ -31,7 +31,6 @@ def test_likelihood_weights_exclude_held_observations_and_labels():
     reached[8:] = ~reached[8:]
     b, _ = c.held_logits(x, missing, reached, fit, ~fit)
     np.testing.assert_array_equal(a, b)
-    # Additional unlabelled recipients can change their own evidence only.
     x[-1] = 1e4
     x[-1, 8] = 0.2
     d, last = c.held_logits(x, missing, reached, fit, ~fit)

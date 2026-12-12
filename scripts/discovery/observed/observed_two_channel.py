@@ -104,8 +104,6 @@ def _filter(index, off, hits, whole, cut_off, cuts, ring_off, ring, values, tabl
 
 @njit(cache=True, inline="always")
 def _pair(x):
-    # The matcher visits the larger local id first in the outer loop. An
-    # internally nested bridge can then orient that pair either way.
     i, j = np.int32(x[2]), np.int32(x[3])
     mode = x[1] >> 5
     return ((mode >= 2) << 17) | (max(i, j) << 9) | (min(i, j) << 1) | (mode == 3)
@@ -168,7 +166,6 @@ def _events(virtual, inventory, index):
     hits = []
     heavy = virtual.heavy
     for retained in range(3):
-        # Compact across virtual rows on sparse delta and isotope passes.
         take = np.flatnonzero(active & (np.max(heavy, axis=1) >= retained))
         if not len(take):
             offsets.append(np.zeros(index.size + 1, np.int32))

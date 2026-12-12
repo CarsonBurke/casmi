@@ -580,7 +580,6 @@ def main() -> None:
         w1_cls = w1_base.owners["cls"].to_numpy()
         w1_bw = compute_board_w1_weights(w1_base.owners, proto, cfg=bcfg)
 
-        # v8-release (0.526 LB)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_df = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         rr_w1_v8 = (
@@ -606,7 +605,6 @@ def main() -> None:
         del h1_v8_p, np_v8_p
         gc.collect()
 
-        # Acquisition features + query metadata
         w1_qdf = pl.read_parquet(
             check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"), columns=["qid", "spectra"]
         ).with_columns(pl.col("qid").cast(pl.Int64))
@@ -631,7 +629,6 @@ def main() -> None:
         h1_qmeta = extract_query_meta_from_store(h1_qdf, h1_st)
         np_qmeta = extract_query_meta_from_store(np_qdf, np_st)
 
-        # SpecUni 5m+v28
         w1_keys, w1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "w1")
         h1_keys, h1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "h1")
         np_keys, np_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "np500")
@@ -679,7 +676,6 @@ def main() -> None:
         sg_r_v3, sg_p_v3 = _build_sg_tables(V11_CACHE / "tcv3_sg_right.parquet", V11_CACHE / "tcv3_sg_perm.parquet")
         sg_r_42, sg_p_42 = _build_sg_tables(tc42_sgr_p, tc42_sgp_p)
 
-        # Build TC-v3 panels (baselines)
         w1_s_v3 = _attach_fwd5_lce(_attach_fh_su_basin(_attach_acq_features(apply_plugins(w1_base.slots, _exact_k96_w1_plugins(V11_CACHE))[0], w1_acq), V11_CACHE / "fh_w1.parquet", su_w1), V12_CACHE / "fwd5_lce_w1_k96.parquet")
         h1_s_v3 = _attach_fwd5_lce(_attach_fh_su_basin(_attach_acq_features(apply_plugins(h1_base.slots, _v11_plugins(V11_CACHE, "h1"))[0], h1_acq), V11_CACHE / "fh_h1.parquet", su_h1), V12_CACHE / "fwd5_lce_h1.parquet")
         np_s_v3 = _attach_fwd5_lce(_attach_fh_su_basin(_attach_acq_features(apply_plugins(np_base.slots, _v11_plugins(V11_CACHE, "np500"))[0], np_acq), V11_CACHE / "fh_np500.parquet", su_np), V12_CACHE / "fwd5_lce_np500.parquet")
@@ -690,7 +686,6 @@ def main() -> None:
         w1_truth, km = _build_truth_mask(w1_c_v3, w1_base.owners, km, args.workers)
         row_folds = np.array([q_to_fold[int(q)] for q in w1_c_v3["qid"].to_list()], dtype=np.int32)
 
-        # Fit v12-Grand baseline
         v12_bnd, v12_lps, v12_qpreds, _ = _fit_ck_oof_and_full(
             w1_c_v3, w1_truth, w1_base.owners, w1_folds, row_folds, w1_qmeta,
             h1_c_v3, h1_qmeta, np_c_v3, np_qmeta, sf_w, proto, bcfg,
@@ -723,7 +718,6 @@ def main() -> None:
             rr_store=rr_store, km=km, n_boot=args.n_boot,
         )
 
-        # Fit v13_hyb_ep1 baseline (TC-v3)
         w1_iso_v3, _ = _attach_isodiff_scores(w1_c_v3, ev_ep1_dir / "w1_isodiff.parquet")
         h1_iso_v3, _ = _attach_isodiff_scores(h1_c_v3, ev_ep1_dir / "h1_isodiff.parquet")
         np_iso_v3, _ = _attach_isodiff_scores(np_c_v3, ev_ep1_dir / "np500_isodiff.parquet")
@@ -742,7 +736,6 @@ def main() -> None:
         del w1_s_v3, h1_s_v3, np_s_v3, w1_iso_v3, h1_iso_v3, np_iso_v3
         gc.collect()
 
-        # Build TC-v4.2c panels (pure isolated swap of tc_v3_norag & tc_v3_rag only; c1_prob preserved!)
         print("\n[2/4] Attaching TreeCross-v4.2c (W1 K=96, H1, NP500, SwapGuard)...", flush=True)
         w1_plugins_42 = _exact_k96_w1_plugins(V11_CACHE) + [
             EnginePlugin("tcv42c_w1", (tc42_w1_p,), {"tc_v3_norag": "tc_v3_norag", "tc_v3_rag": "tc_v3_rag"}, replace_existing=True),
@@ -773,7 +766,6 @@ def main() -> None:
         np_iso_42, _ = _attach_isodiff_scores(np_c_42, ev_ep1_dir / "np500_isodiff.parquet")
 
         print("\n[3/4] Running strict 5-fold OOF fits for TreeCross-v4.2c arms...", flush=True)
-        # Arms 1-4: 4-engine with SpecUni 5m+v28 + TC-v4.2c (w_tc=0.10 and w_tc=0.15, with & without hyb_ep1)
         for tag, wts in (("w10", WEIGHTS_W10), ("w15", WEIGHTS_W15)):
             base_nm = f"v13_tc42_base_{tag}"
             bnd_b, lps_b, qpreds_b, fmeta_b = _fit_ck_oof_and_full(
@@ -815,7 +807,6 @@ def main() -> None:
                 rr_store=rr_store, km=km, n_boot=args.n_boot, extra={"fit_meta": fmeta_b, **ex_h},
             )
 
-        # Arms 5-7: Strictly Zero-SpecUni with TC-v4.2c
         zerosu_fits: dict[str, tuple[CommonKeyBundle, dict[str, np.ndarray], dict[str, pl.DataFrame], dict]] = {}
         for tag, wts in (("w15", WEIGHTS_NOSU_3), ("w22", WEIGHTS_NOSU_W22)):
             z_nm = f"v13_tc42_zerosu_{tag}"
@@ -861,7 +852,6 @@ def main() -> None:
             rr_store=rr_store, km=km, n_boot=args.n_boot, extra={"fit_meta": fmeta_zb, **ex_zh},
         )
 
-        # Arms 8-11: 50/50 blend of TC-v3 + TC-v4.2c (orthogonal rho=0.773; passes SwapGuard!)
         print("\n[3b/4] Evaluating 50/50 TC-v3 + TC-v4.2c blend arms (strict 5-fold OOF)...", flush=True)
         def _blend_tc(df_v3: pl.DataFrame, df_42: pl.DataFrame, lam: float = 0.50) -> pl.DataFrame:
             rhs = df_42.select("qid", "metric_key", pl.col("tc_v3_norag").alias("__tc42_nr"), pl.col("tc_v3_rag").alias("__tc42_rg"))
@@ -941,7 +931,6 @@ def main() -> None:
                 rr_store=rr_store, km=km, n_boot=args.n_boot, extra={"fit_meta": fmeta_bl, **ex_blh},
             )
 
-        # Select winning SwapGuard-PASS arm (including v13_hyb_ep1 baseline for honest gating!)
         pass_tc42_pure = [nm for nm in bundles if nm.startswith("v13_tc42_") and results[nm]["swapguard"]["gate_pass"]]
         pass_all_new = [nm for nm in bundles if results[nm]["swapguard"]["gate_pass"]]
         best_arm: str | None = None

@@ -204,8 +204,6 @@ def run(tape=None, digest=None, physics=False, global_scans=(), verify=None):
         require(not out.exists(), "already graded")
     votes = dict(local_query=aggregate(prior, off, duel_off, fixed["sign"]))
     for key, raw in inputs.items():
-        # Global Forward terms use every raw peak, including precursor-region
-        # evidence when the response model's fragment selector returns nothing.
         margin = aggregate(raw, off, duel_off, fixed["sign"], global_scan=key in global_scans)
         if key == "local_query":
             require(np.allclose(margin, votes[key], atol=1e-6, rtol=0), "checkpoint control drift")

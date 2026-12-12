@@ -68,7 +68,6 @@ def test_nonadjacent_groups_do_not_exchange_and_identity_is_exact():
 def test_interaction_cancels_additive_ion_and_graph_priors():
     from scripts.discovery import rel_switch_grade as judge
 
-    # Same +4 site prior at both ion observations, +1 in direct response.
     x = np.array([11, 10, 7, 6, 8, 4], float)[None, :, None]
     np.testing.assert_array_equal(judge.effects(x)[0, :, 0], [1, 1, 0, 4, 4, 4, 0, 3])
     x[0, 0] += 3

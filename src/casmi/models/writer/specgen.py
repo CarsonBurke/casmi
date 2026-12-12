@@ -55,20 +55,17 @@ def collect_specgen_forbidden_keys(
     """Collect all V4-embargoed and held-out evaluation keys (NEVER touching sealed H2)."""
     sources = collect_v4_forbidden_keys(data_root, pack, an_store_dir)
 
-    # All evaluation queries in data/splits/queries.parquet (W1, z_np, z_other, etc.)
     q_path = data_root / "data/splits/queries.parquet"
     if q_path.is_file():
         qdf = pl.read_parquet(q_path, columns=["key"])
         sources["splits_queries"] = set(qdf["key"].drop_nulls().to_list())
 
-    # H1 panel (both key and strict_family)
     h1_path = data_root / "data/splits/panel_policy_fresh.parquet"
     if h1_path.is_file():
         h1 = pl.read_parquet(h1_path, columns=["key", "strict_family"])
         h1_keys = set(h1["key"].drop_nulls().to_list()) | set(h1["strict_family"].drop_nulls().to_list())
         sources["h1_panel"] = h1_keys
 
-    # Standard casmi.holdout held_out_keys()
     try:
         ho = casmi.holdout.held_out_keys()
         if ho:
@@ -76,14 +73,12 @@ def collect_specgen_forbidden_keys(
     except Exception:
         pass
 
-    # WFSR/Tuebingen V4 source-wide embargo keys (never touches H2)
     wfsr_path = data_root / "data/bench/series-guard/wfsr-tuebingen-v2/held-keys.parquet"
     if wfsr_path.is_file():
         sources["wfsr_tuebingen_v2"] = set(
             pl.read_parquet(wfsr_path, columns=["key"])["key"].drop_nulls().to_list()
         )
 
-    # NP500 queries directly from verifier dir
     np500_q = data_root / "data/tmp/verifier_20261122/np500/queries.parquet"
     if np500_q.is_file():
         cols = pl.scan_parquet(np500_q).collect_schema().names()
@@ -109,7 +104,6 @@ class OpenNPCorpus:
         self.build = json.loads((self.path / "build.json").read_text())
         self.n = len(self.length)
 
-        # Precompute bucket row indices for O(1) length-bucketed sampling
         self.buckets: dict[int, np.ndarray] = {
             56: np.flatnonzero(self.length <= 56).astype(np.int64),
             88: np.flatnonzero((self.length > 56) & (self.length <= 88)).astype(np.int64),
@@ -213,7 +207,6 @@ def apply_spec_denoise_abc_torch(
             in_env = in_env | (abs_charge != 1)
         keep = keep & in_env
 
-    # Per-scan safety fallback: if a scan drops below `min_peaks_keep` or 0 total weight, keep original peaks
     B = p_mz.shape[0]
     scan_cnt = torch.zeros((B, n_scans), dtype=torch.int32, device=p_mz.device)
     scan_cnt.scatter_add_(1, scan_idx, keep.to(torch.int32))
@@ -224,7 +217,6 @@ def apply_spec_denoise_abc_torch(
     peak_scan_ok = scan_ok.gather(1, scan_idx)
     pv_out = torch.where(peak_scan_ok, keep, peak_valid)
 
-    # Renormalize per-scan weights to sum to 1.0 (preserving zero for invalid peaks)
     w_kept = torch.where(pv_out, w_in.float(), torch.zeros_like(w_in, dtype=torch.float32))
     final_wsum = torch.zeros((B, n_scans), dtype=torch.float32, device=p_mz.device)
     final_wsum.scatter_add_(1, scan_idx, w_kept)
@@ -249,7 +241,6 @@ class SpecUniTrunkWrapper(nn.Module):
         raw = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         cfg_d = dict(raw["config"])
         self.adducts: tuple[str, ...] = tuple(cfg_d["adducts"])
-        # Polarity encoding matching casmi.specuni.data: 0=pad, 1=neg (-), 2=pos (+)
         pol = [2 if a.endswith("+") else 1 for a in self.adducts]
         self.register_buffer("adduct_pol", torch.tensor(pol, dtype=torch.long), persistent=False)
         abs_z = [_adduct_abs_charge(a) for a in self.adducts]
@@ -258,7 +249,6 @@ class SpecUniTrunkWrapper(nn.Module):
         resolved_denoise = denoise_mode if denoise_mode is not None else str(cfg_d.get("denoise_mode") or "raw")
         self.denoise_cfg = DenoiseConfig.from_mode(resolved_denoise)
 
-        # Extract ONLY `spec.*` weights from the SpecUni checkpoint
         sd = raw["model"]
         spec_sd = {k[len("spec.") :]: v for k, v in sd.items() if k.startswith("spec.")}
         n_adducts_sd = int(spec_sd["adduct_emb.weight"].shape[0]) - 2
@@ -343,7 +333,6 @@ class SpecUniTrunkWrapper(nn.Module):
         peak_valid = p_slot != ABSENT
         w_raw = torch.where(peak_valid, p_w.clamp(min=0.0), torch.zeros_like(p_w))
 
-        # Apply SpecDenoise ABC BEFORE top-P selection (exact SpecUni parity)
         if self.denoise_cfg.enabled:
             full_scan_idx = torch.where(peak_valid, p_slot.clamp(0, S - 1), torch.zeros_like(p_slot))
             full_pmz = s_pmz.gather(1, full_scan_idx)
@@ -359,7 +348,6 @@ class SpecUniTrunkWrapper(nn.Module):
                 abs_charge=full_abs_z,
             )
 
-        # Select top-P valid peaks by weight (preserving m/z order via stable sort on masked weight)
         if T > P:
             score = torch.where(peak_valid, w_raw, torch.full_like(w_raw, -1.0))
             _, top_idx = torch.topk(score, k=P, dim=1, largest=True, sorted=False)
@@ -379,7 +367,6 @@ class SpecUniTrunkWrapper(nn.Module):
         ce = s_ce.gather(1, scan_idx[..., None].expand(B, P, s_ce.shape[-1]))
         ce = torch.where(peak_valid[..., None], ce, torch.full_like(ce, float("nan")))
 
-        # Soft grass + scan energy profile (exact SpecUni logic)
         w_in, s_energy = _apply_soft_grass_and_energy(
             p_mz, pmz, w_raw, peak_valid, scan_idx, s_valid, self.tc_cfg.cross_grass_tau
         )
@@ -387,7 +374,6 @@ class SpecUniTrunkWrapper(nn.Module):
         sv_in = s_valid
         se_in = s_energy
         if self.tc_cfg.use_dead_scan_veto and p_n is not None:
-            # Populate A_MATCHED channel from p_n > 0 for exact _apply_dead_scan_veto compatibility
             ann_proxy = torch.zeros((*pv_in.shape, A_MATCHED + 1), dtype=torch.float32, device=dev)
             ann_proxy[..., A_MATCHED] = ((p_n > 0) & pv_in).float()
             pv_in, sv_in, se_in = _apply_dead_scan_veto(
@@ -506,7 +492,6 @@ class SpecGenWriter(Writer):
         vocab = Vocab(tuple(state["vocab"]))
         model = cls(cfg, vocab, d_specuni=int(state.get("d_specuni", d_specuni)))
         missing, unexpected = model.load_state_dict(state["model"], strict=False)
-        # Only specuni_adapter keys are allowed to be missing (when warm-starting from Writer)
         bad_missing = [k for k in missing if not k.startswith("specuni_adapter.")]
         if bad_missing or unexpected:
             raise ValueError(f"Checkpoint mismatch loading {ckpt_path}: {bad_missing=} {unexpected=}")
@@ -576,7 +561,6 @@ def build_v4_clean_wpack_filter(
     clean_off = np.concatenate([starts, [len(order)]]).astype(np.int64)
     clean_mols = clean_mols.astype(np.int64, copy=False)
 
-    # Strict zero-exposure assertion across EVERY forbidden source
     clean_keys = [m_keys[int(m)] for m in clean_mols.tolist()]
     overlap_counts = assert_zero_exposure(clean_keys, forb_sources)
 

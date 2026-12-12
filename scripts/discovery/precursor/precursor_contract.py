@@ -68,9 +68,6 @@ def hypotheses(
     if not math.isfinite(primary) or primary <= 1.0:
         return declared
 
-    # The generator takes the first center as the isotope origin. Supply the
-    # declared centers too, so it can suppress already covered alternatives.
-    # Only return the original declared windows in their original order.
     channels = generate_precursor_hypotheses(
         neutral_mass=primary,
         precursor_mz=mz,
@@ -78,8 +75,6 @@ def hypotheses(
         neutral_mass_clusters=(primary, *(h.neutral_mass for h in declared)),
         cfg=cfg,
     )
-    # The catalogue filter sees only the neutral formula. A chloride adduct
-    # already supplies a halogen to the measured ion, even for a neutral sugar.
     halogen = any(e in {"Cl", "Br"} and n > 0 for e, n in carrier.delta)
     return declared + [
         replace(h, elem_filter=None) if halogen and h.elem_filter == "hal" else h

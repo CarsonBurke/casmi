@@ -155,7 +155,6 @@ def plan_frag_bounded_pass0_units(
         if bf > max_frags and len(rows_l) > 1:
             if i_b > s0:
                 units.append({"kind": "range", "i0": s0, "i1": i_b})
-            # Split oversized singleton bag into candidate sub-bags <= max_frags each
             fids_l = b_d["formula_ids"]
             t_orig = int(b_d.get("truth_idx", -1))
             sub_slots: list[int] = []
@@ -254,17 +253,14 @@ def _load_s3_bags(
             l_df = l_df.filter(~pl.col(k_col).is_in(drop_l))
             if l_df.filter(pl.col(k_col).is_in(drop_l)).height != 0:
                 raise RuntimeError("S3 candidate key embargo check failed")
-    # Assign integer formula IDs
     f_vocab = l_df.select("formula").unique(maintain_order=True).with_row_index("_fid")
     l_df = l_df.join(f_vocab, on="formula", how="left")
-    # Cap candidates per bag keeping truth + top-ranked rivals
     l_df = (
         l_df.sort(["bag_id", "is_true", "rank"], descending=[False, True, False])
         .with_columns(pl.cum_count("row").over("bag_id").alias("_pos"))
         .filter(pl.col("_pos") <= max_cands)
         .drop("_pos")
     )
-    # Group candidate lists by bag_id
     b_cols = ["bag_id", "spectra", "bag_has_truth", "qid"]
     if "adduct" in b_df.columns:
         b_cols.append("adduct")
@@ -290,7 +286,6 @@ def _load_s3_bags(
         fids_l = list(row["fids"])
         true_l = list(row["is_true"])
         keys_l = list(row["keys"]) if "keys" in row and row["keys"] is not None else None
-        # Shuffle candidate order so truth is never fixed at slot 0!
         perm = rng.permutation(len(rows_l))
         rows_s = [rows_l[i] for i in perm]
         fids_s = [fids_l[i] for i in perm]
@@ -684,7 +679,6 @@ class _PrefetchBatches:
                 import contextlib
 
                 self._stop.set()
-                # Ensure consumer wakes immediately with the worker exception instead of deadlocking
                 while True:
                     try:
                         self._q.put_nowait((self._err_sentinel, exc))
@@ -741,7 +735,6 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
     model.forward_v5.noise_logits = torch.compile(model.forward_v5.noise_logits, dynamic=True)  # type: ignore[method-assign]
     model.ionize_head.forward_dense = torch.compile(model.ionize_head.forward_dense, dynamic=True)  # type: ignore[method-assign]
     model.spec = torch.compile(model.spec, dynamic=True)  # type: ignore[assignment]
-    # Compile Head-2 pre-loop (inlines mist_bias, peak_comp, _cleaved_bond_features) & post-loop (_intensity_budget)
     model._head2_pre = torch.compile(model._head2_pre, dynamic=True)  # type: ignore[method-assign]
     if model.grammar_free_nl is not None:
         model.grammar_free_nl = torch.compile(model.grammar_free_nl, dynamic=True)  # type: ignore[assignment]
@@ -758,7 +751,6 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
         model.recycle_layer = torch.compile(model.recycle_layer, dynamic=True)  # type: ignore[assignment]
     if model.post_cand is not None:
         model.post_cand = torch.compile(model.post_cand, dynamic=True)  # type: ignore[assignment]
-    # Compile SpecUniDuelHead heavy inner blocks (avoids Inductor CantSplit on symbolic (G-s)*K*d_duel across all d_cross/seeds)
     for i in range(len(model.duel_head.obs_axial)):
         model.duel_head.obs_axial[i] = torch.compile(model.duel_head.obs_axial[i], dynamic=True)  # type: ignore[assignment]
     for i in range(len(model.duel_head.abs_axial)):
@@ -962,7 +954,6 @@ def run_profile(args: argparse.Namespace) -> None:
     eq4_ms = steady_ms * (4.0 / B)
     mean_w = float(np.mean(watts)) if watts else 0.0
 
-    # 2. K=128, S=12, P=160 FP16 inference VRAM & latency check
     del opt, anchors
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -1031,7 +1022,6 @@ def run_stage1(args: argparse.Namespace) -> None:
     model = SpecUni(cfg).to(device)
     model.load_forward_v5_warm_start(V5_CKPT)
 
-    # Freeze everything except shared Graphormer (`forward_v5.mol`), `atom_ln`, and `ionize_head`
     for name, p in model.named_parameters():
         keep = name.startswith(("forward_v5.mol.", "atom_ln.", "ionize_head."))
         p.requires_grad_(keep)
@@ -1043,7 +1033,6 @@ def run_stage1(args: argparse.Namespace) -> None:
     )
     ema = copy.deepcopy(model).eval()
 
-    # Load sealed V4 IonizeBayes sidecar + corpus molstore
     mols_df = pl.read_parquet(IONIZE_SIDECAR / "molecules.parquet")
     n_mols = mols_df.height
     mol_ids = mols_df["mol_id"].to_numpy().astype(np.int64)
@@ -1061,7 +1050,6 @@ def run_stage1(args: argparse.Namespace) -> None:
     prec_csr = _load_csr(IONIZE_SIDECAR / "prec_obs.parquet", n_mols, arm, {"y_logit": np.float32, "pol": np.int64, "ce": np.float32, "lib_idx": np.int64})
     pres_csr = _load_csr(IONIZE_SIDECAR / "presence.parquet", n_mols, arm, {"has_pos": np.float32, "has_neg": np.float32, "has_Na": np.float32, "has_NH4": np.float32, "has_Form": np.float32, "has_Cl": np.float32, "lib_idx": np.int64})
 
-    # Active molecules with at least one observation
     has_obs = np.zeros(n_mols, dtype=bool)
     for csr in (pol_csr, add_csr, ce_csr, step_csr, prec_csr, pres_csr):
         has_obs |= (csr.off[1:] - csr.off[:-1]) > 0
@@ -1108,7 +1096,6 @@ def run_stage1(args: argparse.Namespace) -> None:
 
         losses: list[torch.Tensor] = []
 
-        # 1. Pol ratio
         lm, arr = pol_csr.gather(batch_ordinals)
         if len(lm) > 0:
             lm_t = torch.from_numpy(lm).to(device)
@@ -1123,7 +1110,6 @@ def run_stage1(args: argparse.Namespace) -> None:
             if pw is not None:
                 losses.append(0.5 * pw)
 
-        # 2. Adduct ratio
         lm, arr = add_csr.gather(batch_ordinals)
         if len(lm) > 0:
             lm_t = torch.from_numpy(lm).to(device)
@@ -1137,7 +1123,6 @@ def run_stage1(args: argparse.Namespace) -> None:
             ls = ls_base[1] + dls[lm_t, 1]
             losses.append(-student_t_log_prob(y, mu, ls, nu[1]).mean())
 
-        # 3. CE decay
         lm, arr = ce_csr.gather(batch_ordinals)
         if len(lm) > 0:
             lm_t = torch.from_numpy(lm).to(device)
@@ -1149,7 +1134,6 @@ def run_stage1(args: argparse.Namespace) -> None:
             ls = ls_base[2] + dls[lm_t, 2]
             losses.append(0.5 * (-student_t_log_prob(y, mu, ls, nu[2]).mean()))
 
-        # 4. Step decay
         lm, arr = step_csr.gather(batch_ordinals)
         if len(lm) > 0:
             lm_t = torch.from_numpy(lm).to(device)
@@ -1162,7 +1146,6 @@ def run_stage1(args: argparse.Namespace) -> None:
             ls = ls_base[3] + dls[lm_t, 3]
             losses.append(0.5 * (-student_t_log_prob(y, mu, ls, nu[3]).mean()))
 
-        # 5. Precursor survival
         lm, arr = prec_csr.gather(batch_ordinals)
         if len(lm) > 0:
             lm_t = torch.from_numpy(lm).to(device)
@@ -1178,7 +1161,6 @@ def run_stage1(args: argparse.Namespace) -> None:
             ls = ls_base[4] + dls[lm_t, 4]
             losses.append(0.5 * (-student_t_log_prob(y, mu, ls, nu[4]).mean()))
 
-        # 6. Presence Bernoulli
         lm, arr = pres_csr.gather(batch_ordinals)
         if len(lm) > 0:
             lm_t = torch.from_numpy(lm).to(device)
@@ -1220,7 +1202,6 @@ def run_stage1(args: argparse.Namespace) -> None:
             ep_loss += float(loss.item())
             n_b += 1
 
-        # Quick val Spearman on pol_obs & prec_obs
         ema.eval()
         pol_y_all, pol_p_all = [], []
         prec_y_all, prec_p_all = [], []
@@ -1246,7 +1227,6 @@ def run_stage1(args: argparse.Namespace) -> None:
             flush=True,
         )
 
-    # Restore requires_grad on all params before saving clean Stage 1 checkpoint
     for p in ema.parameters():
         p.requires_grad_(True)
     save_atomic({"config": asdict(cfg), "step": step, "model": ema.state_dict(), "val_rho_pol": rho_pol, "val_rho_prec": rho_prec}, out_dir / "ema_stage1.pt")
@@ -1361,7 +1341,6 @@ def run_stage2a(args: argparse.Namespace) -> None:
                 sd = ck.get("model", ck)
                 src_free = bool((ck.get("config") or {}).get("free_score_scales", False)) if isinstance(ck, dict) else False
                 if cfg.free_score_scales and not src_free and "beta_fwd_raw" in sd:
-                    # Do NOT inherit legacy -15.0 floor value (dead gradient ~3e-7) when unlocking free_score_scales!
                     sd = {k: v for k, v in sd.items() if k != "beta_fwd_raw"}
                 cur_sd = model.state_dict()
                 skipped = [k for k, v in sd.items() if k in cur_sd and cur_sd[k].shape != v.shape]
@@ -1687,7 +1666,6 @@ def run_stage2a(args: argparse.Namespace) -> None:
             raw, shape, meta = pf.next_batch()
 
             opt.zero_grad(set_to_none=True)
-            # Ramp s3_perm_weight smoothly after r_cross builds healthy amplitude so SwapGuard never collapses r_cross
             p_start = int(args.perm_ramp_start)
             p_span = max(1, int(args.perm_ramp_steps))
             perm_ramp = min(1.0, max(0.05, (step - p_start) / float(p_span))) if step > p_start else 0.05
@@ -1822,8 +1800,6 @@ def run_stage2b(args: argparse.Namespace) -> None:
     model.enable_library_rag()
     model.to(device)
 
-    # Freeze entire shared trunk + Head 1 + Head 2 base + Head 3; train ONLY Flash v3 RAG (+ FormulaDonorDiffRefiner) + absent head!
-    # Keeping post_cand & cross_score_head frozen guarantees 100% bit-exact norag & SwapGuard preservation.
     for name, p in model.named_parameters():
         train_p = name.startswith(("lib_readout.", "regio_refiner.", "absent_"))
         p.requires_grad_(train_p)
@@ -1862,7 +1838,6 @@ def run_stage2b(args: argparse.Namespace) -> None:
     )
     ema = copy.deepcopy(model).eval()
 
-    # Fail-closed V4 (+ optional opaque-H2) embargo on fit bags, candidates, AND donor sidecar!
     from casmi.specuni.expanded_data import load_h2_embargo_keys, load_v4_h2_blocked_keys
 
     v4_veto_ids_2b = _load_v4_fit_veto_ids(ROOT)
@@ -1945,7 +1920,6 @@ def run_stage2b(args: argparse.Namespace) -> None:
     P = int(cfg.p_max)
     print(f"[stage2b] V4-embargoed fit-r25 bags: {N_bags:,} (C={C}, P={P}, epochs={args.epochs})", flush=True)
 
-    # Pass 0: Precompute frozen trunk + Head 1 + Head 2 base (`h_base`) + Head 3 (`s_duel`) ONCE (with optional disk cache)!
     t0 = time.monotonic()
     cache_path_arg = getattr(args, "cache_path", None)
     cache_file = Path(cache_path_arg) if cache_path_arg is not None else None
@@ -2016,7 +1990,6 @@ def run_stage2b(args: argparse.Namespace) -> None:
         packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=P, denoise_cfg=denoise_cfg_2b)
         B_cache = int(args.cache_batch_bags)
         use_cuda = device.type == "cuda"
-        # Cap BOTH multi-bag Pass-0 slices AND oversized singleton bags to <= 160k fragments under d_pair=256.
         units = plan_frag_bounded_pass0_units(
             bags,
             store.frag_off if hasattr(store, "frag_off") else None,
@@ -2188,7 +2161,6 @@ def run_stage2b(args: argparse.Namespace) -> None:
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    # Pass 1: Train ONLY lib_readout + absent_* for full `args.epochs` epochs!
     from casmi.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
     from casmi.isoformer.library import LibraryEvidence
     from casmi.specuni.losses import listwise_present_loss, r_cross_swapguard_loss
@@ -2232,7 +2204,6 @@ def run_stage2b(args: argparse.Namespace) -> None:
         flush=True,
     )
 
-    # Keep frozen trunk/post_cand in eval mode; ONLY lib_readout + regio_refiner + absent_* in train mode!
     model.eval()
     if model.lib_readout is not None:
         model.lib_readout.train()
@@ -2381,9 +2352,6 @@ def run_stage2b(args: argparse.Namespace) -> None:
             ) = pack_dev
 
             opt.zero_grad(set_to_none=True)
-            # Simulate realistic full-span out-of-sample score_0 uncertainty (matching W1's ~16.8-nat span & ~50% Top-1)
-            # so c1_readout_net learns the true Bayesian log-odds scale (+15..+25 nats) without in-sample starvation!
-            # Pass clean frozen `score0_b` to FormulaDonorDiffRefiner and OOS-noised `score0_c1_ctx` strictly to C1 readout.
             s0_mean = torch.where(cv_b, score0_b, torch.zeros_like(score0_b)).sum(dim=-1, keepdim=True) / cv_b.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
             score0_oos = torch.where(cv_b, 0.60 * (score0_b - s0_mean) + 4.5 * torch.randn_like(score0_b), torch.zeros_like(score0_b))
             score0_c1_ctx = score0_oos if c1_oos_weight > 0.0 else score0_b
@@ -2472,8 +2440,6 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 if sg_perm_bags > 0 and sg_perm_weight > 0.0 and B >= 2:
                     pb = min(sg_perm_bags, B)
                     sh = (torch.arange(pb, device=device) + 1) % B
-                    # Leak-free cross-bag pair: randomly assign valid candidate-donor pairs from bag `sh`
-                    # so bag `i`'s true-donor Tanimotos never leak into `_neighbor_aggregates` under SwapGuard.
                     pair_sh = lib_ev.pair[sh]
                     cv_sh = cv_b[sh]
                     k_p = pair_sh.shape[1]
@@ -2546,7 +2512,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
                     and out.lib_out.has_analog is not None
                 ):
                     t_safe = truth_b.clamp(0, C - 1)
-                    t_fid = cfid_b.gather(1, t_safe[:, None])  # (B, 1)
+                    t_fid = cfid_b.gather(1, t_safe[:, None])
                     sf_t = cv_b & (cfid_b == t_fid) & (t_fid >= 0)
                     ok_reg = has_t_b & (truth_b >= 0) & out.lib_out.has_analog & (sf_t.sum(dim=-1) >= 2)
                     if ok_reg.any():

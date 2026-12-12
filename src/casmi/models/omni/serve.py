@@ -46,8 +46,6 @@ import torch
 from casmi import compile_cache
 from casmi.omni import evaluate as ev
 
-# fwd-v2's spectrum handling (`casmi.e2s.kgroups.FWD_V2`'s config), which every omni network was trained and
-# evaluated under.
 FWD_V2_PACKING = {"max_peaks": 128, "intensity_power": 0.5, "high_res_only": True}
 NAME = "omni"
 
@@ -98,14 +96,14 @@ class Pool:
     between calls, they pin no memory. `source`: each packed row's row of the cache it was copied from, where the
     store says (`kpack.source_of`), else None."""
 
-    SAMPLE = 64  # records compared byte for byte with the cache's on each call (`rows`)
-    GRAPH_CHUNK = 1 << 14  # records whose graphs `rows` reads ahead and compares at once
+    SAMPLE = 64
+    GRAPH_CHUNK = 1 << 14
 
     def __init__(self, path: Path):
         from casmi.e2s.kpack import PackedStore, rows_id, source_of
 
         path = Path(path)
-        self.path, self.stamp = path, Pool.stamp_of(path)  # before any read: a rewrite during it reopens the pool
+        self.path, self.stamp = path, Pool.stamp_of(path)
         packed = path / "packed"
         if json.loads((packed / "packed.json").read_text()).get("compact"):
             raise ValueError("its packed store is compact: a gather reads a full store's columns")
@@ -150,15 +148,11 @@ class Pool:
         at[r] = got
         if (at < 0).any() or not np.array_equal(at[r], got):
             raise ValueError("a record of the call is two of the pool's (its keys name other molecules)")
-        check = np.arange(len(rows))  # the records whose graphs are compared
+        check = np.arange(len(rows))
         how = "graphs"
-        if is_source(self.source, mols):  # the same cache, its row numbers unchanged since the pack
+        if is_source(self.source, mols):
             check = np.flatnonzero(self.source[2][at] != rows)
-            # Another cache row may hold the same record (an enantiomer's graph arrays are its mirror's): its
-            # graphs decide it, as for a pool that names no rows.
             how = "source rows" + (f", {len(check)} by graphs" if len(check) else "")
-        # In cache row order, a chunk at a time: each chunk's graph columns asked for ahead, then compared, so what
-        # was read is compared before a tight cap's reclaim takes it back.
         check = check[np.argsort(rows[check], kind="stable")]
         bad = 0
         for c0 in range(0, len(check), Pool.GRAPH_CHUNK):
@@ -192,8 +186,6 @@ class OmniServer:
     def __init__(self, ckpt: Path, store: Path, amp: torch.dtype = torch.float16, shapes: Path | None = None,
                  workers: int = compile_cache.SERVE_WORKERS, device: torch.device | None = None, log=None,
                  table: bool = True):
-        # The host's rule: at most the CPU grant, and `SERVE_WORKERS` in an mlq job without the lead's approval (each
-        # worker maps the molecule store and collates on its own: gen's 6 took 18.8 GiB across 7 processes).
         workers = compile_cache.pool_size(workers, most=compile_cache.SERVE_WORKERS)
         from casmi.omni import shapes as oshapes
         from casmi.omni import train as otrain
@@ -203,12 +195,12 @@ class OmniServer:
         self.adducts = check_vocabulary(ckpt, self.spectra)
         self.device = device or torch.device("cuda")
         self.amp, self.shapes_file, self.workers = amp, shapes, workers
-        self.table = table  # the call's graph records read into memory first (`graphtable`); else from the map
+        self.table = table
         t0 = time.monotonic()
         self.log = log or (lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True))
         if amp == torch.float32:
             ev.require_fp32_matmul(self.device)
-        otrain._Bypasses.installed()  # before any compile
+        otrain._Bypasses.installed()
         self.cfg, net, self.record = ev.network(ckpt, None)
         if self.cfg.emission != "kinetics":
             raise ValueError("a table's edges are counted under the kinetics emission's rows")
@@ -217,11 +209,11 @@ class OmniServer:
         self.family = oshapes.load(self.cfg, shapes)
         self.saved = self.family
         self.pool = torch.cuda.graph_pool_handle()
-        self.rows = otrain.isotope_counter(self.device, self.net.cfg.adducts)  # the count's isotope rows
-        self.counter = None  # the edge count's graph, held while the family's count shape stands
+        self.rows = otrain.isotope_counter(self.device, self.net.cfg.adducts)
+        self.counter = None
         self.reader = None
         self.calls = 0
-        self.pools: dict[Path, Pool] = {}  # the pools calls named, held open (`pool_of`)
+        self.pools: dict[Path, Pool] = {}
 
     def pool_of(self, path: Path) -> Pool:
         """The pool at `path` (`Pool`), held from the call that first named it until its files change."""
@@ -295,7 +287,7 @@ class OmniServer:
             s0 = time.monotonic()
 
         t, q = checked(table, queries, self.spectra)
-        self.last = None  # set when the call returns
+        self.last = None
         work.mkdir(parents=True, exist_ok=True)
         layout, waited, pinned, served, refused, check = None, 0.0, 0, None, None, None
         c0 = otrain.compile_record()
@@ -308,7 +300,7 @@ class OmniServer:
             counted_pack = None
         lap("prepare")
         cells = ev.read_cells(p.t, p.q)
-        if not len(cells.cell):  # no cell to read: every row unscored
+        if not len(cells.cell):
             channels = ev.channels(p.t, np.zeros(0, np.int64), ev.nothing_read())
         else:
             store, pinned, served, refused, check = self.records(p, pool)
@@ -353,7 +345,7 @@ class OmniServer:
                     except (OSError, ValueError) as error:
                         self.log(f"could not retain Omni's counted pack: {error}")
                     lap("retain")
-            finally:  # a failed call leaves no stale count behind, and no table held until the next
+            finally:
                 edges.unlink(missing_ok=True)
                 if self.reader is not None:
                     self.reader.release()

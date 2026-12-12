@@ -47,11 +47,9 @@ from casmi.molstore import MolStore
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
-# Odd 64-bit multipliers per element (fixed): a formula's key is its count vector's dot product with them,
-# modulo 2^64. Linear, so shifts by a formula difference are exact; collisions are ~2^-64 per pair.
 FORMULA_MULT = (np.random.default_rng(0x5EEDF0E7).integers(0, 1 << 63, len(ELEMENTS), dtype=np.uint64) << np.uint64(1)) | np.uint64(1)
 WL_RADIUS = 3
-MAPPED_RADIUS = 2  # an atom is "mapped" when its radius-2 environment occurs in the reference
+MAPPED_RADIUS = 2
 
 
 def formula_keys(formulas: np.ndarray) -> np.ndarray:
@@ -62,7 +60,6 @@ def formula_keys(formulas: np.ndarray) -> np.ndarray:
 
 @njit(cache=True)
 def _mix(x):
-    # splitmix64 finaliser
     x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
     return x ^ (x >> np.uint64(31))
@@ -120,30 +117,26 @@ def molecule_formula(store: MolStore, i: int) -> np.ndarray:
     return np.asarray(fv[int(np.argmax(fm))])
 
 
-# ---------------------------------------------------------------------------------------------- pool
-
-
 @dataclass
 class Pool:
     """Reference spectra grouped by corpus molecule (CSR over molecule ids) with what assignment reads,
     and their annotations (CSR over pool positions)."""
 
-    spec: np.ndarray       # (P,) store rows, grouped by molecule
-    mol_off: np.ndarray    # (n_corpus + 1,) pool positions of molecule m: mol_off[m]:mol_off[m + 1]
-    adduct: np.ndarray     # (P,) int16
-    mode: np.ndarray       # (P,) int8, 1 positive
-    domain: np.ndarray     # (P,) int8
-    lib: np.ndarray        # (P,) int8
-    ce: np.ndarray         # (P,) float32 mean collision energy, NaN unknown
-    ann_off: np.ndarray    # (P + 1,)
-    ann_formula: np.ndarray  # (A,) int16 formula index local to the molecule's formula table (< MAX_FRAGMENTS)
-    ann_item: np.ndarray   # (A,) uint8
-    ann_w: np.ndarray      # (A,) float16 weight of the strongest peak matching the item
-    explained: np.ndarray  # (P,) float32 weight share of peaks matching any item
+    spec: np.ndarray
+    mol_off: np.ndarray
+    adduct: np.ndarray
+    mode: np.ndarray
+    domain: np.ndarray
+    lib: np.ndarray
+    ce: np.ndarray
+    ann_off: np.ndarray
+    ann_formula: np.ndarray
+    ann_item: np.ndarray
+    ann_w: np.ndarray
+    explained: np.ndarray
 
     @classmethod
     def load(cls, root: Path) -> Pool:
-        # Plain views of the maps: `np.memmap` slicing costs microseconds a call (`casmi.molstore.MolStore`).
         return cls(**{k: np.asarray(np.load(root / f"pool_{k}.npy", mmap_mode="r")) for k in cls.__dataclass_fields__})
 
     def save(self, root: Path) -> None:
@@ -183,7 +176,6 @@ class _Annotator:
             w = it.astype(np.float64) ** self.power
             w = w / w.sum()
             pw = w[pk]
-            # Strongest peak per (formula, item); flat = formula * ITEMS + item.
             order = np.lexsort((-pw, flat))
             flat, pw = flat[order], pw[order]
             first = np.r_[True, flat[1:] != flat[:-1]] if len(flat) else np.zeros(0, bool)
@@ -251,9 +243,6 @@ def assemble_pool(spectra: SpectrumStore, n_mols: int, specs: np.ndarray, parts:
                 ann_w=np.concatenate([p[3] for p in parts]), explained=np.concatenate([p[4] for p in parts]))
 
 
-# ------------------------------------------------------------------------------------------ neighbours
-
-
 def _key_codes(*key_lists: list[str | None]) -> list[np.ndarray]:
     """Shared integer codes of metric keys (-1 for none), so equality is an integer compare on the GPU."""
     vocab: dict[str, int] = {}
@@ -299,9 +288,9 @@ class Neighbours:
     similarities, best first. Targets are rows of their molecule store: `rows` (sorted) when the table covers
     some of them, every row when None."""
 
-    mol: np.ndarray  # (n, K) int32
-    sim: np.ndarray  # (n, K) float32
-    rows: np.ndarray | None = None  # (n,) int64 sorted store rows, or None: row i is store row i
+    mol: np.ndarray
+    sim: np.ndarray
+    rows: np.ndarray | None = None
 
     def of(self, i: int) -> int | None:
         """The table row of store row `i`, None if the table does not cover it."""

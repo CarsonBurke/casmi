@@ -31,7 +31,6 @@ class Reader(triad.Reader):
         q[..., 3] = 0.0
         empty = score(z, s._replace(query=q))[2]
         b = len(s.vector)
-        # Remove only the physical contribution, then add back the external price.
         ext = (z.prior - unpriced).view(b, -1)
         residual = base[2] - empty + ext
         if not controls:

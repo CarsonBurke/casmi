@@ -49,7 +49,6 @@ MODULES = [
         )
     ),
 ]
-# Source definitions, copied literally. Omit offline score tapes, label helpers and training imports.
 SLICES = {
     "casmi/compile_cache": ("grant", "import os, contextlib"),
     "casmi/spectra": (

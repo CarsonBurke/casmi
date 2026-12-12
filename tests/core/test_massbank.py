@@ -44,8 +44,8 @@ def record(accession: str, **fields) -> dict:
     ("10-40 eV", 200.0, "qtof", ([10.0, 40.0], "eV")),
     ("35 (nominal)", 500.0, "orbitrap", ([35.0], "NCE")),
     ("30%", 250.0, "qtof", ([15.0], "NCE")),
-    ("HCD 45 NCE", None, "orbitrap", (None, "NCE")),  # a normalized energy needs the precursor
-    ("50", 1000.0, "orbitrap", ([100.0], "NCE")),  # bare numbers are normalized on Orbitrap-family instruments
+    ("HCD 45 NCE", None, "orbitrap", (None, "NCE")),
+    ("50", 1000.0, "orbitrap", ([100.0], "NCE")),
     ("50", 1000.0, "qtof", ([50.0], "eV")),
     ("40 V", 300.0, "qqq", ([40.0], "V")),
     ("2 kV", 300.0, "qtof", (None, "unknown")),
@@ -82,7 +82,7 @@ def test_release_rows_and_refusals(tmp_path):
     assert rows["ionization_mode"].to_list()[:2] == ["negative", "positive"]
     assert rows["inchikey14"].to_list() == ["NITWSHWHQAQBAW"] * 4 + [None]
     assert rows["collision_energy_ev"].to_list()[:2] == [[20.0], [round(35 * 179.0703 / 500, 1)]]
-    assert rows["ms2_normalized_intensities"][1].to_list() == [0.25, 1.0]  # normalised to the base peak
+    assert rows["ms2_normalized_intensities"][1].to_list() == [0.25, 1.0]
     assert rows["refusal"].to_list() == [None, None, "nist_origin", "unlicensed", "license_not_open"]
     assert rows["admissible"].to_list() == [True, True, False, False, False]
     counts = admissibility(rows)

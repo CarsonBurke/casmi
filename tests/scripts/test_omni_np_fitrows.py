@@ -53,7 +53,6 @@ def test_exact_cut_cores_fill_and_reuse_missing_drawings(tmp_path, monkeypatch):
 def test_final_owner_copies_use_physical_rows_and_frozen_policy(tmp_path, monkeypatch):
     from scripts.omni_np import fitrows
 
-    # Owner 2 is embargoed. Its two acquisitions have a registered copy under unheld owner 1.
     meta = pl.DataFrame({"spec_id": [27, 38, 19, 11], "mol_id": [2, 1, 3, 2]})
     held = np.array([False, False, True, False])
     mirror = np.array([True, True, False, True])

@@ -25,7 +25,6 @@ RIDGE = 16.0
 
 
 def project(archive, words):
-    # 91M physical IK14s, no masked answer list and no target labels.
     source = pub.index()
     idx, rows = join.matches(words, source.keys)
     require(len(idx) == len(np.unique(idx)), "duplicate physical key")

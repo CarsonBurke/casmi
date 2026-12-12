@@ -10,7 +10,6 @@ from torch.nn.functional import linear
 
 from casmi.eval.replay import require
 
-# Ordered as in fit_response. Last two physical inputs are ll_obs, ll_fwd.
 GROUPS = {
     "paths": tuple(range(78)),
     "links": tuple(range(60, 78)),

@@ -86,8 +86,6 @@ def unique_sites():
 
 
 def _reorder(groups, n):
-    # Source reads keep physical cache row order. Reindex each variable-length
-    # span into the immutable sorted literal axis before incidence matching.
     whole = np.zeros((n + 1, 24), np.uint8)
     lengths = np.zeros(n + 1, np.int32)
     require(
@@ -127,7 +125,6 @@ def _inventory(names, table):
         order = np.argsort(source)
         physical = source[order]
         originals = ids[order]
-        # Verify every historical attachment, including contraction order.
         checked = rel_sites.read(physical) if graph is None else rel_sites.encode(graph, physical)
         require(np.array_equal(checked, table[originals + 1]), "changed native site ordering")
         local = {}

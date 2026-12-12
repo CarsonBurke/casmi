@@ -26,8 +26,6 @@ def test_pivotal_credit_matches_all_orders_including_suppression_and_exact_ties(
 
 
 def test_direct_and_physical_terms_close_only_with_normalization():
-    # C×G is a joint -4 logit contribution. The two order-averaged effects
-    # are -2 each. Shared spectral evidence suppresses the raw effect.
     mask = np.arange(16)
     corners = np.where((mask & 3) == 3, -4.0, 0.0)[:, None] + 2.0
     direct = np.zeros((1, 16))
@@ -48,7 +46,6 @@ def test_search_active_subset_uses_global_slot_indices():
         start = np.array([0, 2, 5, 9, 11])
 
         def issue(self, active, raw):
-            # Owners 1 and 3 cover 3 then 2 slots, including a writer-only key.
             np.testing.assert_array_equal(active, [1, 3])
             scores = np.array([[np.zeros(5), np.array([raw[0], -2.0, 0.0, -1.0, raw[1]])]])
             return None, np.array([0, 3]), scores
@@ -93,7 +90,6 @@ def test_alternative_uses_matched_incumbent_and_tracks_third_candidate():
 def test_rescaling_changes_attribution_but_retains_the_pair():
     from scripts.v35.pooled_terms_summary import necessary
 
-    # D=-2, P=3, zero normalization. Pool=+0.5 on its own scale.
     event = dict(direct=-2.0, pool=0.5, changes={"C": 1.0, "shared_correction": 1.5})
     assert necessary(event, 1) == {"C", "shared_correction"}
     assert necessary(event, 2) == {"shared_correction"}

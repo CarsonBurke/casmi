@@ -94,7 +94,6 @@ class Update(adaptive_fit.Update):
         self.net.structure = torch.nn.Sequential(self.view, self.net.structure)
 
     def __call__(self, width):
-        # The draw belongs inside capture so each replay sees a fresh view.
         self.view.sample(self.table.owners.weights, base.refit.BITS)
         super().__call__(width)
 
@@ -105,8 +104,6 @@ def optimize(arm, table, epochs):
     steps = 0
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
-    # Graphs keep no outputs between invocations. Model, optimizer and per-owner
-    # history were allocated before capture and all bucket replays are serial.
     pool = torch.cuda.graph_pool_handle()
     with torch.cuda.stream(stream):
         for epoch in range(epochs):

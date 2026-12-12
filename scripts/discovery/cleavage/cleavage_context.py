@@ -81,7 +81,6 @@ def roots(bridge, sites):
     raw = sites[drawing, atom, :4].copy()
     require((raw[:, 0] > 0).all(), "root not live")
     exact = raw.view("<u4").ravel().copy()
-    # Match the root fields of cleavage_features.sides_reference.
     element = raw[:, 0]
     element[(element >= 7) & (element <= 10)] = 7
     element[element > 10] = 2
@@ -125,8 +124,6 @@ def compare(bridge, sites, left, right, kinds):
     prior = {"original": kinds}
     for name, tag in roots(b, g):
         if name == "all_sites":
-            # Test equality of the radius-1/2 tuple multiset at every atom,
-            # in addition to the exact r12 bridge assignments.
             code = (tag[..., 1].astype(np.int32) << 16) + tag[..., 2]
             code.sort(axis=1)
             same = (code[a] == code[z]).all(axis=1)

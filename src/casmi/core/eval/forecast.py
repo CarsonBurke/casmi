@@ -110,7 +110,6 @@ def condition(train, mean, cov):
     """Universal kriging with an unknown common offset and known covariance."""
     require(train.dtype == bool and train.shape == mean.shape and train.any(), "empty or invalid fit")
     block = cov[np.ix_(train, train)]
-    # Condition on training labels, then integrate out the common intercept.
     ones = np.ones(train.sum())
     solution = np.linalg.solve(block, np.column_stack((cov[train], ones)))
     shared = solution[:, :-1].T
@@ -146,7 +145,6 @@ class Design:
         )
         full = trend + self.sampling + self.projection
         primary = condition(train, mean, full)
-        # This sensitivity requires the DB-only reference to be in calibration.
         adjusted = condition(train, mean - self.adjustment, full) if train[self.reference] else primary
         return {
             "primary": primary,
@@ -467,7 +465,6 @@ def main():
     data = Path("data")
     h, design, rank = load(data)
     report = evaluate(h, design)
-    # Preserve exact reproduction of the previous affine benchmark as a canary.
     baseline = transfer.backtest(transfer.history(data, ("BoardClassMix_v13cond",)))
     np.testing.assert_allclose(
         report["predictions"]["held"]["legacy"],

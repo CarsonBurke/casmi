@@ -48,7 +48,6 @@ class Fit(amp.Fit):
         if draw is None:
             positions = self.grid.table[ids, 0]
         else:
-            # Independent uniform draws from each owner's stored equal-scan quadrature.
             bank = self.grid.table.flatten(1, 2)
             positions = bank[ids[:, None], (draw[0, :, :POINTS] * bank.size(1)).long()]
         p = base.quadrature.select(self.grid.x, positions)

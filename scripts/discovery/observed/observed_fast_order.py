@@ -32,7 +32,6 @@ class Offers:
         order = order[:, :k]
         old = order.clamp_max(k - 1)
         new = (order - k).clamp_min(0)
-        # Gather old values before replacing anything, including reordered ties.
         previous = self.positions.index_select(0, ids).gather(1, old)
         pos = torch.where(order < k, previous, new + first)
         carried = self.bits.index_select(0, ids).gather(1, old[..., None].expand(-1, -1, WIDTH))
@@ -135,7 +134,6 @@ def reprice(rt, model, q, plan, bits, position):
         for start in range(0, len(subset), rows):
             batch = subset[start : start + rows]
             idx = x[batch] * position.shape[1] + y[batch]
-            # Preserve the model's original row count, including tail blocks.
             use = torch.as_tensor(np.resize(idx, rows), device=q.device)
             code = model.candidate(rt.unpack(raw.index_select(0, use), shifts).float())
             owner, begin, inverse = np.unique(x[batch], return_index=True, return_inverse=True)

@@ -9,7 +9,6 @@ from scripts.discovery.atom_context_store import GraphBatch
 
 
 def test_quadrature_equal_scans_and_empty():
-    # Three physical peak rows, one scan twice as intense, equal exposure.
     args = (
         np.array([0, 2, 2, 3], np.int32),
         np.array([0, 2, 3, 4], np.int32),
@@ -44,7 +43,6 @@ def test_renumbering_and_learning():
     net = m.AtomIon(d=64, graph_layers=2, scan_layers=1)
     g = _graph()
     z = net.molecules(g)
-    # Exchange vertices 0,2 and reverse every edge.
     order = torch.tensor([2, 1, 0, 3])
     perm = net.molecules(GraphBatch(g.atom[:, order], g.valid[:, order], order[g.dst], order[g.src], g.bond))
     x = SimpleNamespace(

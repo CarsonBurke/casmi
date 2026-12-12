@@ -54,12 +54,11 @@ def test_a_group_is_bound_to_its_plan(cache, tmp_path, monkeypatch):
 
 def test_warm_steps_are_each_buckets_first_step():
     plan = SimpleNamespace(comb_bucket=np.array([2, 0, 2, 1, 0, 1]))
-    # Before staging: np.unique over the phase's buckets, each at its first step in the phase.
     for start, stop in ((0, 6), (2, 6), (4, 5)):
         buckets = plan.comb_bucket[start:stop]
         expect = [(b, start + int(np.flatnonzero(buckets == b)[0])) for b in np.unique(buckets).tolist()]
         assert list(startup.warm_steps(plan, start, stop, True)) == expect
-    assert list(startup.warm_steps(plan, 3, 6, False)) == [(0, 3)]  # no rank: one shape, the phase's first step
+    assert list(startup.warm_steps(plan, 3, 6, False)) == [(0, 3)]
 
 
 def test_phases_start_at_the_cursor():
@@ -102,7 +101,7 @@ def test_a_setting_naming_a_file_binds_its_identity(tmp_path, monkeypatch):
             return []
 
     before = startup.binding(Cfg())
-    assert startup.binding(Cfg(cull_reads=2)) == before  # where the cull reads changes no staged input
+    assert startup.binding(Cfg(cull_reads=2)) == before
     assert str((tmp_path / "hold.parquet").resolve()) in before["data"]
     (tmp_path / "hold.parquet").write_text("1")
     assert startup.binding(Cfg())["data"] != before["data"]
@@ -141,7 +140,7 @@ def test_a_warmup_group_is_staged_per_source(cache):
     cache.save_batches("readers", make(2), cfg=None, source={"a.py": "2"})
     assert torch.equal(first.load("r", 4), torch.full((4,), 1, dtype=torch.uint8))
     assert torch.equal(cache.open_batches("readers", {"a.py": "2"}).load("r", 4), torch.full((4,), 2, dtype=torch.uint8))
-    cache.save_batches("readers", make(3), cfg=None, source={"a.py": "1"})  # staged already: kept
+    cache.save_batches("readers", make(3), cfg=None, source={"a.py": "1"})
     assert torch.equal(cache.open_batches("readers", {"a.py": "1"}).load("r", 4), torch.full((4,), 1, dtype=torch.uint8))
     with pytest.raises(FileNotFoundError):
         cache.open_batches("readers")
@@ -180,17 +179,17 @@ def _same_plan(a, b) -> None:
 class _Cfg:
     seed: int = 0
     cands: int = 8
-    lr: float = 1.0  # never read by the build below
+    lr: float = 1.0
     groups: str = "g"
-    init: str = ""  # a file the build never reads
+    init: str = ""
 
-    def scaled(self) -> int:  # a field read through a method is a read too
+    def scaled(self) -> int:
         return 2 * self.cands
 
 
 @pytest.fixture
 def plans(tmp_path, monkeypatch):
-    data = {"groups": [1, 2]}  # the inputs' identities (`binding`'s "data"): a test rewrites them
+    data = {"groups": [1, 2]}
     monkeypatch.setattr(startup, "binding", lambda cfg, setting_files=True: {"format": 2, "config": dataclasses.asdict(cfg),
                                                           "data": dict(data), "source": {"omni/data.py": "s"}})
     built = []

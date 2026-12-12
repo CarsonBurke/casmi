@@ -105,7 +105,6 @@ def publish():
         for filename, meta in index["files"].items():
             disk.clone(data / filename, public / filename, keep_times=True)
             require(digest(public / filename) == meta["sha256"], "changed measurement content")
-        # The custody paths and all training and diagnostic IDs stay off-package.
         export = dict(
             schema=index["schema"],
             files=index["files"],

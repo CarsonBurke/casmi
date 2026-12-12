@@ -56,7 +56,7 @@ class Inverse(nn.Module):
         nq = q.query_h.shape[0]
         H, d = self.heads, self.d
         h = q.peak_h.float()
-        pq = torch.where(q.peak_valid, q.peak_query, nq)  # invalid peaks fall in the dropped slot
+        pq = torch.where(q.peak_valid, q.peak_query, nq)
         a = self.attn(h)
         top = torch.full((nq + 1, H), -torch.inf, device=h.device).scatter_reduce(
             0, pq[:, None].expand(-1, H), a.detach(), "amax")
@@ -72,11 +72,9 @@ class Inverse(nn.Module):
         """(U * K * C,) float32 j(i, c) of cell (u * K + i) * C + c, 0 on dead cells."""
         if u.query is None:
             raise ValueError("J pairs a member's query with a column's molecule: the shape needs queries")
-        # fp32 throughout, as R's head (`readout.py`): the logit is summed with log-likelihoods, where bf16's error
-        # (~.1 at their scale) would rank, and the segment softmax scatters into fp32 buffers.
         with torch.autocast(glob.device.type, enabled=False):
             uq = self.embed_queries(q)
             m = self.mol(glob.float() if self.grad else glob.detach().float())
-            x = uq[u.query][:, :, None, :] * m[u.mol][:, None, :, :]  # (U, K, C, d)
+            x = uq[u.query][:, :, None, :] * m[u.mol][:, None, :, :]
             j = self.out(F.gelu(self.hidden(x)))[..., 0]
         return torch.where(u.live, j, 0.0).reshape(-1)

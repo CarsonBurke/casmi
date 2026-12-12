@@ -60,7 +60,6 @@ def test_v13_no_fwd5_fanout(tmp_path):
             (replay / path.name).symlink_to(path.resolve())
         (replay / "telemetry.json").write_text(json.dumps(part))
 
-    # Avoid inheriting the repository's already imported casmi modules.
     src = str(BASE / "src")
     env = dict(os.environ, PYTHONPATH=src, CASMI_SRC=src, CUDA_VISIBLE_DEVICES="")
     subprocess.run([sys.executable, "-B", __file__, str(tmp_path)], env=env, check=True)
@@ -151,8 +150,6 @@ def _exercise(root):
     def check_scores(slots, bundle, weights, *, arm):
         assert arm == "arm2" and len(slots) == 4166
         assert not any(col.startswith(("fwd5", "fwd_v5", "fwd_v13_family")) for col in slots.columns)
-        # The packaged validator accepts one finite observation globally.
-        # Prove that both physical columns reached every co-scored H1 slot.
         support = slots.filter(pl.col("fwd45_tta_ll").is_finite() & pl.col("fwd6_lce_bilat").is_finite())
         assert support.height == 863
         for i in range(2):
@@ -168,8 +165,6 @@ def _exercise(root):
             ):
                 with pytest.raises(ValueError, match="fwd_v13_family"):
                     dual.validate_required_physics_engines(invalid, bundle.pure_physics)
-        # Load both bundles with their own reader classes. Reusing the same
-        # object would dispatch both calls through the patched methods.
         baseline = original.load_bundle(local / "model_bundle.json")
         expected, _ = original.score_bundle(slots, baseline, weights, arm=arm)
         actual, _ = dual.score_bundle(slots, bundle, weights, arm=arm)

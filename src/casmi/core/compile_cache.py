@@ -53,21 +53,17 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-BUDGET = 48 * 2**30  # the cache's bytes after a prune: about two days of writes beside the reused working set
-KEEP = 24 * 3600  # an entry used this recently is never pruned
-EVERY = 6 * 3600  # seconds between prunes
-STAMP = ".pruned"  # in the cache directory: its mtime the last prune's start or end, its text the last report
-# The path components below the cache directory that name one entry, by its first component: an FX graph entry is
-# fxgraph/<prefix>/<key>, a Triton kernel triton/<device>/<hash>, an AOTAutograd entry aotautograd/<key>, a kernel
-# module, C++ kernel or autotune result <2-character prefix>/<file>.
+BUDGET = 48 * 2**30
+KEEP = 24 * 3600
+EVERY = 6 * 3600
+STAMP = ".pruned"
 DEPTH = {"fxgraph": 3, "triton": 3, "aotautograd": 2, "precompiled_headers": 2}
-# The audit events (PEP 578) whose first argument is a path a cache hit reads.
 EVENTS = frozenset({"open", "os.listdir", "os.scandir", "ctypes.dlopen"})
 
-_stamped: set[str] = set()  # the entries this process has stamped
-_checked: set[str] = set()  # the cache directories this process has offered a prune
+_stamped: set[str] = set()
+_checked: set[str] = set()
 _installed = False
-_inside = threading.local()  # .busy inside the hook (this thread): its own opens (the prune lock) are not uses
+_inside = threading.local()
 
 
 def root() -> Path:
@@ -99,8 +95,6 @@ def grant() -> int:
     return max(1, n)
 
 
-# scripts/host/casmi_admission.py's: the lead's approval for more workers than the host's limit, and an omni.serve's
-# limit without it (the lead's brief of 2026-11-23: none of more than 2 workers while other jobs run).
 APPROVAL = "CASMI_LEAD_APPROVED"
 SERVE_WORKERS = 2
 
@@ -110,7 +104,7 @@ def pool_size(asked: int, most: int | None = None) -> int:
     limit without the lead's approval) and, in an mlq job without that approval, at most `most`; at least 1. Says on stderr when it
     is fewer than asked: a pool wider than its CPUs only multiplies the job's memory, all of it under one cap."""
     n = min(asked, grant())
-    if most is not None and "MLQ_JOB_ID" in os.environ and not os.environ.get(APPROVAL):  # the host's rule, not Kaggle's
+    if most is not None and "MLQ_JOB_ID" in os.environ and not os.environ.get(APPROVAL):
         n = min(n, most)
     n = max(1, n)
     if n < asked:
@@ -154,8 +148,6 @@ def entry(parts: tuple[str, ...]) -> int:
 
 
 def _hook(event: str, args: tuple, _finalizing=sys.is_finalizing) -> None:
-    # An audit hook outlives the module: from interpreter shutdown on, this module's globals may already be None, so
-    # the check is bound at definition and comes first (the cache needs no stamps once the process is exiting).
     if _finalizing():
         return
     if event not in EVENTS or getattr(_inside, "busy", False) or not args or not isinstance(path := args[0], (str, bytes, os.PathLike)):
@@ -169,13 +161,12 @@ def _hook(event: str, args: tuple, _finalizing=sys.is_finalizing) -> None:
             _checked.add(base)
             try:
                 maybe_prune(Path(base))
-            except OSError as e:  # housekeeping never fails a compile
+            except OSError as e:
                 log.warning("compile cache prune not started: %s", e)
         parts = Path(path[len(base) + 1:]).parts
         if not (n := entry(parts)) or len(parts) < n or (key := os.path.join(base, *parts[:n])) in _stamped:
             return
         _stamped.add(key)
-        # Not there: this open creates it (its mtime is now anyway), or a prune took it meanwhile.
         with contextlib.suppress(OSError):
             os.utime(key)
     finally:
@@ -206,7 +197,7 @@ def maybe_prune(base: Path | None = None, every: float = EVERY) -> bool:
     with open(base / f"{STAMP}.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:  # another process is deciding
+        except BlockingIOError:
             return False
         if stamp.exists() and time.time() - stamp.stat().st_mtime < every:
             return False
@@ -241,7 +232,7 @@ def entries(base: Path) -> list[tuple[float, int, str]]:
                 if not (n := entry(sub)):
                     continue
                 if n == len(sub):
-                    with contextlib.suppress(FileNotFoundError):  # pruned or renamed meanwhile
+                    with contextlib.suppress(FileNotFoundError):
                         out.append((e.stat(follow_symlinks=False).st_mtime, _bytes(e.path), e.path))
                 elif e.is_dir(follow_symlinks=False):
                     walk(e.path, sub)
@@ -265,12 +256,12 @@ def prune(base: Path, budget: int = BUDGET, keep: float = KEEP, dry_run: bool = 
             if total <= budget or now - used < keep:
                 break
             try:
-                if now - os.lstat(path).st_mtime < keep:  # used since the scan
+                if now - os.lstat(path).st_mtime < keep:
                     continue
-                if not dry_run:  # out of the cache whole, then deleted: no reader sees half an entry
+                if not dry_run:
                     trash = trash or tempfile.mkdtemp(prefix=".trash-", dir=base)
                     os.rename(path, os.path.join(trash, str(len(gone))))
-            except FileNotFoundError:  # deleted meanwhile (a concurrent manual prune): its bytes are gone all the same
+            except FileNotFoundError:
                 pass
             total -= size
             freed += size

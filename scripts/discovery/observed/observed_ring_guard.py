@@ -8,8 +8,8 @@ import io
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-RAW = "23b88d728c33a7f93e659564ff37e27b1489c8058ab53baf47f3b9364cf1bf19"
-INVENTORY = "391af4450989616d4a2292c3aed4a5c8a153d57d1f249e50695de24e0938ce17"
+RAW = "4c7899859987352b177d7f150106f6d0542a4e254ed1a3e9904f505eafd7c563"
+INVENTORY = "72e4c78ed349ff349a5a4700c960e9caa654a2e2c49e906e0157557770dacd52"
 MODULE = "scripts/discovery/observed_native_inventory.py"
 PATHS = "scripts/discovery/observed_geometry_paths.py"
 

@@ -47,8 +47,6 @@ def objective(beta, a, b, r0, v0, w, arm):
         loss += np.logaddexp(0, -2 * r)
         dr -= 2 * expit(-2 * r)
     if arm in ("balance", "joint", "retain", "graph"):
-        # Freeze the response at the reference value in this term so a wrong
-        # response cannot evade the penalty by increasing its own magnitude.
         q = -np.abs(r0)
         loss += np.logaddexp(0, q + v) + np.logaddexp(0, q - v) - 2 * np.logaddexp(0, q)
         dv += expit(q + v) - expit(q - v)
@@ -202,7 +200,6 @@ def run():
     artifact.write_text(json.dumps(model, allow_nan=False, indent=2) + "\n")
     frozen = base.digest(artifact)
     model = json.loads(checked(artifact, frozen).read_bytes())
-    # All coefficients and scales are fixed before either cohort is projected.
     _, idx = base.split(pairs, True)
     diagnostic = issue(ROOT, model, control, diff[idx // 2], obs, g, off, idx, "diagnostic")
     other = graph_differences(counts, "transfer.npy", 9212)

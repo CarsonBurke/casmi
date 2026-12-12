@@ -89,7 +89,6 @@ def test_complete_matrix_then_fresh_ranker_with_all_teachers_as_parents(select):
         for m in matrices.values():
             assert not m.values[:, 0].any() and not m.values.flags.writeable
         views[i] = matrices
-    # Use actual step alignment and selection ancestry, including every teacher.
     rankers, pins = {}, {}
     for split in splits:
         matrices = views[split.receiver]
@@ -119,7 +118,6 @@ def test_complete_matrix_then_fresh_ranker_with_all_teachers_as_parents(select):
 def test_global_oof_looks_valid_per_target_and_leaks_every_ranker_receiver():
     plan = nested.Plan()
     scorer, issued, _ = _pipeline(plan)
-    # Each diagonal teacher is legal under the earlier single-fold consumer.
     global_models = {inner.Split(i): scorer.teachers.models[i,] for i in nested.FOLDS}
     global_pins = {
         s: inner._pin(s, json.loads(model.receipt.read_bytes())["producer"]["sha256"])
@@ -133,7 +131,6 @@ def test_global_oof_looks_valid_per_target_and_leaks_every_ranker_receiver():
         for t in kwargs["parts"]:
             global_part = issued[(t,), t]
             assert not global_part.values[:, 0].any()
-            # A second read of the synthetic table recovers all outer categories.
             outer = plan.rows(receiver)
             outer.flags.writeable = False
             assert score(global_models[inner.Split(t)], outer)[1][:, 0].all()
@@ -272,7 +269,6 @@ def test_selector_is_in_the_exclusions_of_all_teacher_roles():
     assert stats["naive_fit_pairs"] == allowed.SCANS * 12
 
 
-# Exercise the legacy in-place header mutation while NumPy still permits it.
 @pytest.mark.filterwarnings(
     "ignore:Setting the shape on a NumPy array has been deprecated:DeprecationWarning"
 )
@@ -280,8 +276,6 @@ def test_after_verification_a_cell_cannot_be_redirected_to_a_legal_global_teache
     plan = nested.Plan()
     scorer, issued, _ = _pipeline(plan)
     kwargs = _arguments(plan, issued, 0, "fit")
-    # Previously, writing plan.cells here convinced the assembler to accept
-    # the signed (1,) diagonal tape instead of the required (0, 1) tape.
     replacement = tuple(
         replace(c, teacher=(1,)) if (c.receiver, c.target) == (0, 1) else c for c in plan.cells
     )
@@ -300,7 +294,6 @@ def test_after_verification_a_cell_cannot_be_redirected_to_a_legal_global_teache
         shape = array.shape
         array.shape = (1, -1)
         assert getattr(plan._a, axis).shape == shape
-    # Public rows and dictionaries are detached copies.
     plan.targets(0, "fit")[1] = (1,)
     plan.rows(1)[:] = 0
     assert plan.targets(0, "fit")[1] == (0, 1)

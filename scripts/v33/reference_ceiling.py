@@ -51,8 +51,6 @@ def groups(raw, labels=None):
 
 
 def observable(lib, q, hits):
-    # Max entropy at the matching ion is an observation. It cannot establish
-    # the identity of a new query or prove the presence of a catalogue answer.
     r = np.asarray([h["spec"] for h in hits], dtype=np.int64)
     observed = [h["sim"] for h in hits]
     window = r[index._window(lib, q, r)]
@@ -89,8 +87,6 @@ def issue(lib, scans, *, excluded=None):
         copies += int([h["spec"] for h in proposed] != [h["spec"] for h in hits])
         if excluded is not None:
             require(not np.isin([h["spec"] for h in hits], excluded).any(), "blocked reference surfaced")
-        # Optional reference metadata (neutral mass) may be absent. The
-        # identity and score are the only fields entering either vote.
         payload = [{name: h[name] for name in ("spec", "mol", "sim")} for h in hits]
         digest.update(json.dumps(payload, sort_keys=True, allow_nan=False).encode())
         templates.append(payload)
@@ -173,7 +169,6 @@ def evaluate(inv, scans, templates, ids):
     seq = np.flatnonzero(eligible)
     alternatives = np.repeat(keys[seq], 2, axis=0)
     nominated, _ = inv.nearest(bits[seq].reshape(-1, 32), np.repeat(np.asarray(modes)[seq], 2), alternatives)
-    # Sole dependence of analogue inference on the baseline is the choice of which two to compare.
     votes = {name: np.zeros(len(idx)) for name in ("spectrum", "typed", "density", "support")}
     for j, i in enumerate(seq):
         pair = keys[i]
@@ -181,7 +176,6 @@ def evaluate(inv, scans, templates, ids):
         evidence = model.contrast(inv, scans[i], nominated[2 * j : 2 * j + 2], pair, bits[i])
         for name, value in evidence.items():
             votes[name][i] = value
-    # Answers are consulted here for the availability ceiling and the external decision tally.
     oracle = bits_for(words, names)
     distinct, strengths = inv.nearest(oracle, modes, np.stack([truth, truth], axis=1), k=1)
     require((oracle.any(axis=1) == (distinct[:, 0] >= 0)).all(), "no eligible neighbours")

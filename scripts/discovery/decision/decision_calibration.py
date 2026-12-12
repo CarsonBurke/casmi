@@ -20,8 +20,6 @@ from scripts.discovery import direct_issue as direct
 
 SEARCH, WRITER, PRUNED, ABSENT = range(4)
 ROUTES = ("search", "writer", "pruned", "absent")
-# Fixed units of the Direct inverse, mass and physical inputs. All records
-# share these scales, including queries where one measurement is unavailable.
 SCALE = np.array([4.0, 0.10, 55.0, 0.12, 3.0, 4.0, 5.0])
 EVIDENCE = direct.Evidence._fields
 LOCAL = (
@@ -63,8 +61,6 @@ def _block(score, data):
     n = len(score)
     if not n:
         return np.zeros(len(SUMMARY)), np.empty((0, 2 * len(EVIDENCE)))
-    # log(mean(exp(x - best))) describes concentration independently of width.
-    # No missing row contributes to a maximum or denominator.
     values = np.column_stack((score, data / SCALE))
     valid = np.isfinite(values)
     counts = valid.sum(0)
@@ -139,7 +135,6 @@ def prepare(
     widths = h, w, len(tail)
     score = np.array([best[k] for k in search], np.float64)
     if tail:
-        # Midranks include every primary key, also shared keys below the cutoff.
         edge = np.r_[0, 1 + np.flatnonzero(score[1:] != score[:-1]), len(score)]
         mid = np.repeat((edge[1:] + edge[:-1] + 1) * 0.5, np.diff(edge))
         rank = dict(zip(search, mid, strict=True))
@@ -208,8 +203,6 @@ def batch(menus: Mapping[str, Menu], *, tail_context: bool) -> Batch:
         raise ValueError("Expected nonempty owner mapping of menus")
     context = np.stack([m.context for m in menus.values()])
     if not tail_context:
-        # Identical keys and structurally possible events. Remove only the
-        # statistics of discarded competitors from the owner-level design.
         context[:, -len(SUMMARY) :] = 0
     widths = np.array([m.widths for m in menus.values()], np.int64)
     offsets = np.r_[0, widths.sum(1).cumsum()]
@@ -229,8 +222,8 @@ def ragged_logsoftmax(values, sizes):
 class Forecast:
     keys: tuple[str, ...]
     widths: tuple[int, int, int]
-    log_event: np.ndarray  # Search, writer-exclusive, pruned and nowhere
-    log_given: np.ndarray  # Key conditional on its event
+    log_event: np.ndarray
+    log_given: np.ndarray
 
     @property
     def log_source(self):
@@ -252,9 +245,9 @@ class Forecast:
 
 @dataclass(frozen=True, slots=True)
 class Calibrator:
-    source: np.ndarray  # two coefficient rows relative to outside
-    censored: np.ndarray  # pruned versus absent, conditional on outside
-    identity: np.ndarray  # one conditional logit model per source
+    source: np.ndarray
+    censored: np.ndarray
+    identity: np.ndarray
     tail_context: bool = True
 
     def __post_init__(self):
@@ -322,8 +315,6 @@ def load_weights(payload: bytes, sha256: str) -> Calibrator:
         result = Calibrator(*weights, tail_context=doc["tail_context"])
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("Malformed calibration weights") from exc
-    # Requiring the canonical representation rejects stale schema, extra keys
-    # and duplicate fields even when the supplied digest matches those bytes.
     if pack_weights(result) != payload:
         raise ValueError("Different calibration contract")
     return result

@@ -118,8 +118,6 @@ def held_choices(groups, cells, candidates):
     blocks = _group_sums(groups, {k: cells[k] for k in (MEMBER, MASKED)}, candidates)
 
     def leave_one(block):
-        # Exclude the held values from arithmetic too. Total minus held can
-        # encode held rounding noise when the other arms are genuinely tied.
         lhs = np.zeros_like(block)
         rhs = np.zeros_like(block)
         lhs[1:] = block[:-1].cumsum(0)
@@ -164,7 +162,6 @@ def _contrasts(estimates, names):
     noise = arr[1:] - arr[0]
     d = noise[:, left] - noise[:, right]
     sd = d.std(axis=0, ddof=1)
-    # Deterministic contrasts have no sampling error in this empirical distribution.
     sd[sd < 1e-14] = 0.0
     z = np.divide(d, sd, where=sd > 0, out=np.zeros_like(d))
     critical = float(np.quantile(np.max(np.abs(z), axis=1), 0.95))

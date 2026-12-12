@@ -14,7 +14,6 @@ from casmi.treecross.model import TreeCrossConfig
 class SpecUniConfig:
     """Complete configuration for SpecUni v1 (~27.8M params, 100% domain-free chemistry)."""
 
-    # Shared pure-graph MoleculeEncoder + FragmentCascade (matches Forward-v5-Physics-v3)
     d_mol: int = 256
     mol_layers: int = 6
     mol_heads: int = 8
@@ -39,7 +38,6 @@ class SpecUniConfig:
     energy_before_hidden: bool = True
     checkpoint_energies: bool = True
 
-    # IonizeBayes sub-head on shared A_states + 54 zero-RDKit physchem descriptors
     n_physchem: int = 54
     d_ion_phys: int = 128
     d_ion_trunk: int = 256
@@ -49,7 +47,6 @@ class SpecUniConfig:
     ion_dropout: float = 0.10
     n_train_libs: int = 10
 
-    # Shared Multi-Scan Spectrum Trunk (O(B_q))
     d_spec: int = 384
     spec_layers: int = 6
     spec_heads: int = 8
@@ -64,7 +61,6 @@ class SpecUniConfig:
     dead_scan_good_thresh: float = 0.25
     cross_grass_tau: float = 0.01
 
-    # Head 2: TreeCross-v8-phys Bidirectional Cross-Attention + Flash v3 RAG
     d_cross: int = 256
     cross_layers: int = 3
     cross_heads: int = 8
@@ -85,57 +81,47 @@ class SpecUniConfig:
     use_c1_readout: bool = False
     c1_dropout: float = 0.35
     c1_gate_scale: float = 5.0
-    use_regio_donor_refiner: bool = False  # Same-formula FormulaDonorDiffRefiner (default False for 100% compat)
+    use_regio_donor_refiner: bool = False
     regio_refiner_dim: int = 64
     regio_refiner_heads: int = 4
     use_in_context_library: bool = False
     in_ctx_drop_prob: float = 0.45
     grad_checkpoint_layers: bool = True
     dropout: float = 0.10
-    layerscale_init: float = 0.0  # >0 enables per-channel learnable LayerScale in TreeCrossAxialLayer & SpecDuel
+    layerscale_init: float = 0.0
 
-    # SpecUni v7-arch upgrades (all default False for 100% v1..v6 checkpoint backward compatibility)
-    use_real_frag_atoms: bool = False  # Upgrade 0: project real Head-1 fragment atom bitmasks onto (B, C, P, A)
-    use_nl_pair_bias: bool = False  # Upgrade 1: FP64 neutral-loss bank + Fourier + complementarity pair bias
-    use_nl_triangle: bool = False  # Upgrade 1b: Rank-8 soft triangle update inside NeutralLossPairBias
-    use_attn_pooling: bool = False  # Upgrade 2: Cross-Scan Transformer + 2-slot PMA + 4-head obs/abs/atom + 4-slot peak PMA + emission-weighted form_emb
+    use_real_frag_atoms: bool = False
+    use_nl_pair_bias: bool = False
+    use_nl_triangle: bool = False
+    use_attn_pooling: bool = False
 
-    # SpecUni v8-recycle: 1-Step Analysis-by-Synthesis Recycling (default False for 100% v1..v7 backward compat)
     use_recycle: bool = False
     recycle_eval_k: int = 16
     recycle_temp: float = 1.0
     recycle_aux_w: float = 0.25
 
-    # SpecUni v10-graphformer: Global Atom Graph-Transformer on top of local MPNN atom states (O(N_mol))
     use_mol_graphormer: bool = False
     mol_graphormer_layers: int = 2
 
-    # SpecUni v9-obs upgrades (all default False for 100% v1..v7 checkpoint backward compatibility)
-    use_latent_ce: bool = False  # Amortized latent CE_eff inference from per-scan observable breakdown statistics
-    use_prec_iso_obs: bool = False  # Zero-init Precursor & M+1/M+2 Isotope + BPI summary in spec trunk & duel head
-    ce_drop_prob: float = 0.0  # Training-only CE=NaN dropout probability on known-CE scans
-    bag_ce_drop_prob: float = 0.0  # Training-only whole-bag 0%-CE dropout probability (masks ALL scans in dropped bags)
-    ce_drop_head1_only: bool = False  # Apply CE dropout only to Head-1 (keep MultiScanBagEncoder s_ce intact)
-    ce_aux_weight: float = 0.0  # Auxiliary Huber loss weight supervising latent CE_hat against calibrated CE_eff
-    # SpecUni v34-ZeroCE-PeakDiff: training-only cross-instrument power-law intensity warp (gamma in [lo, hi])
+    use_latent_ce: bool = False
+    use_prec_iso_obs: bool = False
+    ce_drop_prob: float = 0.0
+    bag_ce_drop_prob: float = 0.0
+    ce_drop_head1_only: bool = False
+    ce_aux_weight: float = 0.0
     intensity_warp_prob: float = 0.0
     intensity_warp_gamma_lo: float = 0.6
     intensity_warp_gamma_hi: float = 1.6
-    # SpecUni v34-ZeroCE-PeakDiff: remove >=1.0 beta_fwd floor & add learnable beta_duel so s_duel is never drowned
     free_score_scales: bool = False
-    # SpecUni v36-RegimeAware: 4-regime acquisition-conditioned (has_ce, is_multiscan) beta_fwd & beta_duel
     use_regime_score_scales: bool = False
 
-    # SpecUni v11-grammarfree: Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel (default False for 100% compat)
     use_grammar_free_nl: bool = False
     grammar_free_dim: int = 128
     grammar_free_heads: int = 4
-    gf_unexplained_only: bool = False  # Gate delta_ll_gf onto 2-cut-unexplained peaks ((1 - supported) * w_norm_p)
+    gf_unexplained_only: bool = False
 
-    # SpecUni v14-masscal: Per-Scan Signed-PPM Mass-Error Self-Calibration (default False for 100% compat)
     use_mass_self_cal: bool = False
 
-    # SpecUni v18-stepchange: AtomPeak cross-attention + PeakDuel per-peak competitive differential (default False for 100% compat)
     use_atom_peak: bool = False
     atom_peak_dim: int = 128
     atom_peak_heads: int = 4
@@ -143,7 +129,6 @@ class SpecUniConfig:
     use_peak_duel: bool = False
     peak_duel_dim: int = 64
 
-    # SpecUni v35-Unfrozen-PeakXAttn: 2-Layer Peak-to-Atom Cross-Attention over Top-K peaks (m/z, log_int, neutral_loss, unexplained residual)
     use_peak_atom_xattn: bool = False
     peak_atom_xattn_layers: int = 2
     peak_atom_xattn_dim: int = 128
@@ -151,27 +136,17 @@ class SpecUniConfig:
     peak_atom_xattn_topk: int = 48
     peak_atom_xattn_gate_init: float = 0.05
 
-    # SpecUni v26-PhysicsUpgrade (all default False for 100% v1..v25 checkpoint backward compatibility)
-    use_bilat_unmatched: bool = False  # Explicit bilateral unexplained-peak penalty log(1 - unmatched_obs + eps)
-    use_zeroce_multice_head1: bool = False  # Eval-only Head-1 Multi-CE {10,20,40,60} eV Bayesian TTA when CE=NaN/0
-    use_frag_tree_pair_bias: bool = False  # Candidate-specific FragTree parent-child + NL-cascade pairwise peak edges
-    use_peak_residual_duel: bool = False  # PeakDuel v2: O(K x P) per-peak explanation-residual cross-candidate attention
+    use_bilat_unmatched: bool = False
+    use_zeroce_multice_head1: bool = False
+    use_frag_tree_pair_bias: bool = False
+    use_peak_residual_duel: bool = False
 
-    # SpecUni v29-CleanMath (default False for exact 0.0 ULP v1..v28 checkpoint backward compatibility):
-    #   1. Exact `item_valid` (`iv`) energy combination BEFORE `match_likelihood` (removes `all_bits` mixture warp).
-    #   2. Per-row `(spec, formula)` emission-weighted `row_emb` pooling over strictly real pairs, live energies,
-    #      and valid items (eliminates `slot_max_logit` cross-bag/perm leak and padding/dead-slot pollution).
-    #   3. Keep `_head1_post`'s trainable `duel_frag_proj` outside `freeze_head1()`'s `torch.no_grad()`.
     clean_head1_math: bool = False
 
-    # Pure-physics MS/MS spectrum denoising mode ("raw", "A", "B", "C", "AB", "AC", "BC", "ABC")
-    # Persisted in checkpoint config so Stage-2a, Stage-2b, and Eval always maintain exact parity!
     denoise_mode: str = "raw"
 
-    # C1 exact-eligible gate policy persisted in checkpoint config so eval/serve enforce it fail-closed.
     c1_gate_exact_eligible: bool = False
 
-    # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32
     d_h_proj: int = 64
@@ -185,10 +160,8 @@ class SpecUniConfig:
     max_absent_channels: int = 32
     duel_bound: float = 3.0
 
-    # Head 4: Calibrated p_absent null-candidate head
     use_absent_head: bool = True
 
-    # Adduct vocabulary (matches Forward-v5-Physics-v3)
     adducts: list[str] = field(default_factory=list)
 
     def to_physics_v5_config(self) -> PhysicsV5Config:

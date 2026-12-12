@@ -56,10 +56,10 @@ from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
 MODES = ("positive", "negative")
-TOL_DA = 0.02  # fragment / neutral-loss match tolerance
-MAX_TOL_DA = 0.024  # index build parameter; cleaned peaks are >= 0.05 Da apart, as the index requires
-K_SPECTRA = 2000  # best library spectra per query spectrum reduced to structures (~7.5 spectra each)
-K_ANALOGS = 25  # analog structures kept per query
+TOL_DA = 0.02
+MAX_TOL_DA = 0.024
+K_SPECTRA = 2000
+K_ANALOGS = 25
 FEATURES = ("ana_max", "ana_wmean", "ana_t1", "ana_tmax5", "ana_s1")
 
 
@@ -84,7 +84,6 @@ def _store(path: Path) -> SpectrumStore:
 
 
 def _pool(workers: int, *, initializer=None, initargs=()) -> ProcessPoolExecutor:
-    # Workers only touch numpy and memory-mapped files; forkserver avoids forking polars' thread pool.
     return ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver"), initializer=initializer,
                                initargs=initargs)
 
@@ -178,7 +177,6 @@ def index_ready(out: Path, usable: np.ndarray, store: SpectrumStore) -> bool:
         manifest, _ = _published(out)
     except (OSError, ValueError, KeyError, TypeError):
         return False
-    # JSON represents mode tuples as lists.
     expected = json.loads(json.dumps(_definition(store, usable)))
     return manifest.get("definition") == expected
 
@@ -212,7 +210,6 @@ def build_index(store: SpectrumStore, usable: np.ndarray, out: Path, workers: in
                 print(f"analog index {m}: {len(rows)} spectra, {core.total_peaks_num} peaks", flush=True)
                 del core, peaks
             files = {str(p.relative_to(staging)): p.stat().st_size for p in sorted(staging.rglob("*")) if p.is_file()}
-            # An empty library has no polarity files but is still a completed, reusable generation.
             (staging / "complete").write_text("1\n")
             files["complete"] = 2
             generation = uuid.uuid4().hex
@@ -227,8 +224,6 @@ class _IndexedEntropySearch(FlashEntropySearchCore):
     _thread = local()
 
     def _remove_duplicate_with_cpu(self, array_1, array_2, max_element):
-        # Cleaned index peaks are farther apart than the two-sided match window,
-        # so each set contains any spectrum ID at most once.
         stamp = getattr(self._thread, "stamp", None)
         epoch = getattr(self._thread, "epoch", 0)
         if stamp is None or len(stamp) != max_element:
@@ -274,7 +269,7 @@ def _init_search(molecule_groups: tuple | None, excluded_pos: dict[Path, tuple])
 
 def _rank_spectra(top: np.ndarray, sim: np.ndarray, mols: np.ndarray, exclude_mols: np.ndarray,
                   k_spectra: int, k: int) -> np.ndarray:
-    if len(top) > k_spectra:  # retain ties through the partition so the sort breaks them by library order
+    if len(top) > k_spectra:
         scores = sim[top]
         top = top[scores >= -np.partition(-scores, k_spectra - 1)[k_spectra - 1]]
     top = top[np.lexsort((top, -sim[top]))][:k_spectra]
@@ -308,7 +303,7 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
             sim[blocked] = 0
         if exclude_pos is not None and len(exclude_pos):
             sim[exclude_pos] = 0
-        top = np.flatnonzero(sim > 0)  # nearly all library spectra share nothing with the query
+        top = np.flatnonzero(sim > 0)
         if len(exclude_rows[i]):
             top = top[~np.isin(rows[top], exclude_rows[i])]
         channels = [_rank_spectra(top, sim, mols, exclude_mols[i], k_spectra, k)]
@@ -402,7 +397,7 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
                              [k_analogs] * len(chunks), [None] * len(chunks),
                              [None if allowed is None else allowed[c] for c in chunks])
             mol, sim, pos = (np.concatenate(x) for x in zip(*results, strict=True))
-            lib_row = index_rows[pos.ravel()]  # padding (-1) reads any row; dropped below
+            lib_row = index_rows[pos.ravel()]
             channels = 2 if grouped else 1
             per_query = channels * k_analogs
             flags = np.repeat(np.arange(channels, dtype=bool), k_analogs)
@@ -444,16 +439,16 @@ def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, 
         if lo == hi:
             continue
         s = a_sim[lo:hi].astype(np.float64)
-        for c in range(a, b, block):  # bounds the (rows, analogs, words) intermediate
+        for c in range(a, b, block):
             e = min(c + block, b)
             t = tanimoto(fp[c:e], a_fp[lo:hi])
             out[c:e] = _block_features(t, s)
             if keys is None:
                 continue
-            for r in np.flatnonzero(np.isin(keys[c:e], a_key[lo:hi])):  # rows that are one of the analogs
+            for r in np.flatnonzero(np.isin(keys[c:e], a_key[lo:hi])):
                 other = a_key[lo:hi] != keys[c + r]
                 out[c + r] = _block_features(t[r : r + 1, other], s[other])[0] if other.any() else np.nan
-                out[c + r, 4] = s[0]  # ana_s1 stays the query's: withheld, it would mark the row that is the top analog
+                out[c + r, 4] = s[0]
     return out
 
 
@@ -483,7 +478,6 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
         row_key = lf.select("key").collect()["key"].to_numpy()
     elif withhold_own:
         row_key = own_keys(qid, smiles, a["qid"], a["smiles"], workers)
-    # Tasks are runs of whole queries of about `rows_per_task` rows.
     starts = np.flatnonzero(np.r_[True, qid.to_numpy()[1:] != qid.to_numpy()[:-1]])
     cuts = np.unique(starts[np.minimum(np.searchsorted(starts, np.arange(0, len(qid), rows_per_task)), len(starts) - 1)])
     spans = list(zip(cuts, np.r_[cuts[1:], len(qid)], strict=True))
@@ -497,7 +491,7 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
             own = {"keys": row_key[lo:hi], "a_key": a_key[sel]} if withhold_own else {}
             pending.append((part.select("qid", "ik14"),
                             ex.submit(_feature_chunk, q, fps, fp_rows[lo:hi], a_qid[sel], a_fp[sel], a_sim[sel], **own)))
-            while len(pending) > 2 * workers:  # bound what is held in memory
+            while len(pending) > 2 * workers:
                 keys, f = pending.popleft()
                 out.append(keys.with_columns(pl.DataFrame(f.result(), schema=list(FEATURES)).fill_nan(None)))
         for keys, f in pending:
@@ -533,13 +527,12 @@ def main() -> None:
         print(f"analog features: {feats.height} candidate rows", flush=True)
         return
 
-    reference = reference_store()  # query spectra index its first rows, the corpus
+    reference = reference_store()
     queries = read_queries(args.queries)
     usable = eval_library(reference, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"), None)
     index = build_index(reference, usable, args.index, args.workers)
     queries = queries.with_columns(
         exclude_mol=pl.when(pl.col("cls") != "C1").then(pl.col("mol_id").cast(pl.Int64)).otherwise(-1))
-    # With each analog's best spectrum (`lib_row`), which the per-peak analog evidence reads (`casmi.peaks`).
     analogs = search_analogs(queries.select("qid", "spectra", "exclude_mol"), reference, index, args.workers, rows=True)
     args.analogs.parent.mkdir(parents=True, exist_ok=True)
     analogs.write_parquet(args.analogs)

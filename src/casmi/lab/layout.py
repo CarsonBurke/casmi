@@ -60,7 +60,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
                  "stage1_unified", "stage2_v5", "submit", "v10_native", "v15_clean", "v8_unify", "xgbrank"),
     "lab": ("ideas", "layout", "records", "studies"),
 }
-RANK = {"core": 0, "nn": 1, "models": 2, "pipeline": 2, "lab": 3}  # equal ranks are peers
+RANK = {"core": 0, "nn": 1, "models": 2, "pipeline": 2, "lab": 3}
 LAYER_DOCS = {
     "core": "The domain and its data: chemistry, spectra, structures, stores, caches, the metric, evaluation panels.",
     "nn": "Training machinery shared by the models: blocks, optimisers, CUDA graphs, batch buffers, checkpoints.",
@@ -68,21 +68,17 @@ LAYER_DOCS = {
     "pipeline": "Models composed into a ranking and a submission: retrieval stages, rankers, fusion, serving engines.",
     "lab": "The research harness: studies, experiment records and ideas, the repository's layout.",
 }
-SRC_KEEP = frozenset({"__init__.py", "_moved.py", *LAYERS})  # what src/casmi/ itself holds
+SRC_KEEP = frozenset({"__init__.py", "_moved.py", *LAYERS})
 OWNER = {name: layer for layer, names in LAYERS.items() for name in names}
 
 DISCOVERY = "scripts/discovery"
-TESTS_KEEP = frozenset({"conftest.py"})  # tests/ itself: the shared conftest, and helpers tests import by bare name
+TESTS_KEEP = frozenset({"conftest.py"})
 TEST_AREAS = (*LAYERS, "discovery", "scripts", "kaggle")
 DATED = re.compile(r"-20\d\d-\d\d-\d\d\.md$")
 DOCS_KEEP = frozenset({"README.md", "STATE.md"})
 
-# Text never rewritten: records and ideas are append-only, history and the Kaggle trees are frozen snapshots (a
-# kernel runs against the layout of the source it was staged with), and the rest is generated or external.
 FROZEN = ("docs/experiments/", "docs/ideas/", "docs/history/", "docs/papers/", "docs/reports/", "kaggle/",
           "research_notes/", "reports/", "explainer/", "uv.lock")
-# Files whose digests pin artifacts of their day (a frozen snapshot, a receipt's recorded code), not the tree's files:
-# `repin` leaves them, as a pin moved to today's bytes would refuse the artifact it names.
 PINNED = frozenset({"scripts/discovery/v13/v13_portable.py", "scripts/kaggle/v13_no_fwd5.py",
                     "scripts/v33/response_source_judge.py"})
 TEXT = frozenset({".py", ".md", ".sh", ".json", ".yaml", ".yml", ".toml", ".txt", ".service", ".slice", ".cfg",
@@ -96,8 +92,6 @@ def git(*args: str, cwd: Path = ROOT) -> str:
 def tracked(root: Path = ROOT) -> list[str]:
     return [p for p in git("ls-files", "-z", cwd=root).split("\0") if p and (root / p).exists()]
 
-
-# --- placement ----------------------------------------------------------------------------------------------------
 
 def layer_of(module: str) -> str | None:
     """The layer of a `casmi` module named either way (`casmi.chem`, `casmi.core.chem`), else None."""
@@ -170,7 +164,7 @@ def place_test(path: str, root: Path = ROOT) -> str | None:
     return f"tests/{test_area(path, (root / path).read_text(errors='replace'))}/{parts[1]}"
 
 
-ENTRY = ("AGENTS.md", "ABLATIONS.md", "docs/README.md", "docs/STATE.md")  # the maintained documents' entry points
+ENTRY = ("AGENTS.md", "ABLATIONS.md", "docs/README.md", "docs/STATE.md")
 
 
 def current_docs(root: Path = ROOT) -> frozenset[str]:
@@ -203,8 +197,6 @@ def plan(root: Path = ROOT) -> dict[str, str]:
     return out
 
 
-# --- what a move edits ----------------------------------------------------------------------------------------------
-
 def _unit(old: str) -> str:
     """The unit a file moved with: its src package (moved whole), else the file itself."""
     parts = old.split("/")
@@ -236,7 +228,7 @@ def file_chains(source: str) -> Iterator[Chain]:
     parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     wraps = {"Path", "PurePath", "PosixPath", "PurePosixPath", "abspath", "realpath", "normpath", "fspath", "str"}
     wraps |= {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "pathlib"
-              for a in n.names if a.asname}  # `from pathlib import Path as _P`
+              for a in n.names if a.asname}
 
     def climb(leaf: ast.AST) -> tuple[ast.AST, tuple | None, int]:
         node, levels, last = leaf, 0, None
@@ -322,7 +314,7 @@ def fix_file_chains(source: str, old: str, new: str, moves: dict[str, str] | Non
     for c in file_chains(source):
         reached = PurePosixPath(old).parents[c.levels - 1] if c.levels <= len(PurePosixPath(old).parents) else None
         if reached is None or reached == unit or unit in reached.parents or delta == 0:
-            continue  # inside the unit (a moved package keeps its inside), or nothing moved
+            continue
         node = c.node
         if discovery and str(reached) == DISCOVERY:
             o = c.outer
@@ -335,12 +327,11 @@ def fix_file_chains(source: str, old: str, new: str, moves: dict[str, str] | Non
                     todo.append(f"{new}:{node.lineno}: a computed name beside a discovery script: check its group")
                     continue
                 beside = str(PurePosixPath(old).with_name(arg.value))
-                # with the whole move's map, only a file it moved (not a payload whose name looks like one)
                 moved = moves.get(beside) if moves is not None else place_discovery(beside)
                 if arg.value == "__init__.py":
                     moved = beside
                 if moved is None or PurePosixPath(moved) == PurePosixPath(new).with_name(arg.value):
-                    continue  # moved into its group too, or a payload it keeps beside itself
+                    continue
                 name = json.dumps(PurePosixPath(moved).relative_to(DISCOVERY).as_posix())
                 if c.kind == "with_name":
                     f = node.func
@@ -369,14 +360,14 @@ def fix_file_chains(source: str, old: str, new: str, moves: dict[str, str] | Non
                 moved = (moves or {}).get(beside) or place_discovery(beside) or place_src(beside) or place_doc(beside)
                 if moved is not None:
                     if PurePosixPath(moved).parent == PurePosixPath(new).parent:
-                        continue  # the sibling moved alongside it
+                        continue
                     name = PurePosixPath(moved).relative_to(PurePosixPath(old).parent).as_posix()
             else:
                 todo.append(f"{new}:{node.lineno}: .with_name(<computed>) of a moved file: check its sibling")
-            f = node.func  # `.with_name(x)` -> `.parents[delta].joinpath(x)`: the same directory and precedence
+            f = node.func
             edits.append((f.end_lineno, f.end_col_offset - len("with_name"), f.end_lineno, f.end_col_offset,
                           f"parents[{delta}].joinpath"))
-            if name is not None and name != arg.value:  # and to where that sibling is now
+            if name is not None and name != arg.value:
                 edits.append(_span(arg, json.dumps(name)))
     return _apply(lines, edits), todo
 
@@ -434,7 +425,7 @@ def relocate_text(text: str, moves: dict[str, str], bundle: bool = False) -> str
             return token
         return relocate(token, moves) or token
 
-    def dotted(m: re.Match) -> str:  # a test module imported by package (`tests.test_x`), in its area now
+    def dotted(m: re.Match) -> str:
         new = moves.get(f"tests/{m.group(1)}.py")
         return new.removesuffix(".py").replace("/", ".") if new else m.group(0)
     return _TEST_DOTTED.sub(dotted, _TOKEN.sub(sub, text))
@@ -584,8 +575,6 @@ def move(root: Path = ROOT, dry_run: bool = False) -> dict[str, str]:
     return moves
 
 
-# --- the layer contract -----------------------------------------------------------------------------------------------
-
 def imports(root: Path = ROOT, screen: Callable[[str, bytes], bool] | None = None) -> Iterator[tuple[str, str, int]]:
     """(importer, imported, line) for every import of a `casmi` module by a `casmi` module, at any depth,
     both named by their current names. `screen(importer, source)`, if given, skips the files it is false for
@@ -643,11 +632,11 @@ def violations(root: Path = ROOT) -> list[str]:
     return sorted(out)
 
 
-ALLOWED = ROOT / "src/casmi/lab/layout_allowed.json"  # the violations that predate the contract; it only shrinks
+ALLOWED = ROOT / "src/casmi/lab/layout_allowed.json"
 
 
 _IMPORT = re.compile(rb"(?:^|[;:])[ \t]*(?:from[ \t]+(\.?)[ \t]*(\w*)|import[ \t]+([\w., \t]+))", re.M)
-_BESIDE = re.compile(rb"parents\[1\] / \"(\w+)\"")  # `Path(__file__).resolve().parents[1] / "<group>"`: a group beside
+_BESIDE = re.compile(rb"parents\[1\] / \"(\w+)\"")
 
 
 def strays(root: Path = ROOT) -> Iterator[str]:
@@ -661,11 +650,11 @@ def strays(root: Path = ROOT) -> Iterator[str]:
     for path in base.glob("*/*.py"):
         group_of.setdefault(path.parent.name if path.name == "__init__.py" else path.stem, path.parent.name)
 
-    def suspect(source: bytes, group: str) -> bool:  # an import statement that might be one: then parse
+    def suspect(source: bytes, group: str) -> bool:
         for dot, module, names in _IMPORT.findall(source):
             heads = [module] if not names else [n.strip().split(b".")[0] for n in names.split(b",")]
             if dot and not module:
-                return True  # `from . import ...`: its names may be on later lines
+                return True
             if any(group_of.get(h.decode(), group) != group for h in heads if h):
                 return True
         return False
@@ -679,7 +668,7 @@ def strays(root: Path = ROOT) -> Iterator[str]:
             tree = ast.parse(source)
         except SyntaxError:
             continue
-        beside = {m.decode() for m in _BESIDE.findall(source)}  # groups this script puts on sys.path
+        beside = {m.decode() for m in _BESIDE.findall(source)}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
@@ -719,15 +708,13 @@ def check(root: Path = ROOT) -> list[str]:
     return errors
 
 
-# --- phase two: current names in code -------------------------------------------------------------------------------
-
 _DOTTED = re.compile(r"(?<![\w.])(?:casmi|scripts\.discovery)(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 
 
 def _canonical_dotted(m: re.Match) -> str:
     name = m.group(0)
     parts = name.split(".")
-    for i in range(len(parts), 1, -1):  # the longest prefix that is a former module name (the rest is attributes)
+    for i in range(len(parts), 1, -1):
         if (new := _moved.target(".".join(parts[:i]))) is not None:
             return ".".join((new, *parts[i:]))
     return name
@@ -818,7 +805,7 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
             if code == "M":
                 former[status[i + 1]] = status[i + 1]
             i += 2
-    old_of: dict[str, tuple[set[str], int]] = {}  # path -> (digests it had: at base, and earlier repins), base size
+    old_of: dict[str, tuple[set[str], int]] = {}
     for new, old in former.items():
         if not (root / new).is_file() or (root / new).is_symlink():
             continue
@@ -843,7 +830,7 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
             if out != text:
                 f.write_text(out, errors="surrogateescape")
                 changed = True
-                if path not in old_of:  # its own pins follow
+                if path not in old_of:
                     was = subprocess.run(["git", "show", f"{base}:{former.get(path, path)}"], cwd=root,
                                          capture_output=True).stdout
                     old_of[path] = ({_sha(was), _sha(text.encode(errors="surrogateescape"))}, len(was))
@@ -851,7 +838,7 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
                     old_of[path][0].add(_sha(text.encode(errors="surrogateescape")))
         if not changed:
             break
-    for path in sorted(old_of):  # an entry keeps its first base, and the digests it had since in `earlier`
+    for path in sorted(old_of):
         data = (root / path).read_bytes()
         if (entry := ledger.get(path)) is not None:
             if entry["sha256"] != _sha(data):

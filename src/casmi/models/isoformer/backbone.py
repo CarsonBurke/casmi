@@ -38,8 +38,6 @@ from casmi.omni.contracts import (
 from casmi.omni.model import OmniModel
 from casmi.omni.pathways import FragmentEnergyPathways
 
-# The extractor supplies explicit formula validity, including molecule zero's
-# real rows. Keep this checkpoint contract tied to the padding-safe path.
 ROW_CONTEXT_FORMAT = 1
 
 BACKBONE_MODES = ("none", "heads", "top-gnn", "full")
@@ -48,54 +46,50 @@ BACKBONE_MODES = ("none", "heads", "top-gnn", "full")
 class BackboneOut(NamedTuple):
     """Everything IsoFormer reads from one forward pass of the omni backbone."""
 
-    # Per-token Graphormer states (rows * L, d_model) before zeroing global tokens:
-    # token `mol_tok[m]` is molecule m's global token, `mol_tok[m] + 1 .. + mol_atoms[m]` its heavy atoms.
     tok_h: torch.Tensor
-    glob: torch.Tensor  # (M, d_model)
-    pair_code: torch.Tensor  # (rows, L, L) uint8
-    mol_tok: torch.Tensor  # (M,) int64
-    mol_atoms: torch.Tensor  # (M,) int64
-    n_mols: torch.Tensor  # () int64
-    row_state: torch.Tensor  # (F, d_row)
-    spec_ll: torch.Tensor  # (S,) float32 exact kinetic log-likelihood per (candidate, scan) instance
-    gate: torch.Tensor  # (Pu,) float32 per distinct peak noise gate from Q
-    log_rho: torch.Tensor  # (Su,) float32 per distinct spectrum slot log_rho from Q
-    table: EdgeTable  # matched (row, peak) kinetic edges
-    # Expanded batch index mappings needed to gather edges and instances into IsoFormer's (B_q, K, P) grid.
-    peak_u: torch.Tensor  # (P_inst,) int64 instance peak -> distinct peak index
-    peak_w: torch.Tensor  # (P_inst,) float32
-    peak_spec: torch.Tensor  # (P_inst,) int64 instance peak -> instance index
-    inst_spec: torch.Tensor  # (S,) int64 instance -> distinct spectrum slot index
-    u_valid: torch.Tensor  # (Su,) bool
-    up_spec: torch.Tensor  # (Pu,) int64 distinct peak -> distinct spectrum slot index
-    up_valid: torch.Tensor  # (Pu,) bool
-    # Stage 2 optional structure/fragment metadata (default None for Stage 1 test/checkpoint compatibility)
-    formula_mol: torch.Tensor | None = None  # (F,) int64 molecule index of each formula row
-    formula_vec: torch.Tensor | None = None  # (F, 16) float32 element counts of each formula row
-    mol_formula_vec: torch.Tensor | None = None  # (M, 16) int16 each batch molecule's neutral formula
-    slot_formula: torch.Tensor | None = None  # (SL,) int64 formula row index of each fragment slot
-    frag_lo: torch.Tensor | None = None  # (SL,) int64 lower 64-bit atom mask per fragment
-    frag_hi: torch.Tensor | None = None  # (SL,) int64 upper 64-bit atom mask per fragment
-    frag_base: torch.Tensor | None = None  # (SL,) int64 base token offset within row
-    chunk_row: torch.Tensor | None = None  # (C_chk,) int64 token row of each fragment chunk
-    frag_mol: torch.Tensor | None = None  # (SL,) int64 molecule of each fragment slot
-    tok_mol: torch.Tensor | None = None  # (T,) int64 molecule of each token
-    tok_kind: torch.Tensor | None = None  # (T,) int64 token kind (0 pad, 1 global, 2 heavy atom)
-    edge_overflow: torch.Tensor | None = None  # () int64 edge overflow count
-    adduct_carrier: torch.Tensor | None = None  # (n_adducts,) float64 carrier mass (NaN if none)
-    formula_valid: torch.Tensor | None = None  # (F,) bool live formula-row mask (padding rows have formula_mol == 0!)
-    carrier_scan: torch.Tensor | None = None  # (Su, 8) float32; physical scan conditions
-    carrier_adduct: torch.Tensor | None = None  # (Su,) int64; actual adduct ID
-    carrier_enabled: torch.Tensor | None = None  # (Su,) bool; distinct added-heavy-atom carrier
-    cut_counts: torch.Tensor | None = None  # (F, MAX_K + 1) float32; fraction of slots at each cut depth
-    peak_evidence_offset: torch.Tensor | None = None  # (Pu,) float32; native signal versus uniform noise offset
-    peak_mz: torch.Tensor | None = None  # (P_inst,) float64; exact batch["peak_mz"] (zeroed on padding peaks)
-    spec_valid: torch.Tensor | None = None  # (S,) bool; exact batch["spec_valid"] (False on padding instances)
-    native_gen_loss: torch.Tensor | None = None  # () averaged exact truth-only native physics loss
+    glob: torch.Tensor
+    pair_code: torch.Tensor
+    mol_tok: torch.Tensor
+    mol_atoms: torch.Tensor
+    n_mols: torch.Tensor
+    row_state: torch.Tensor
+    spec_ll: torch.Tensor
+    gate: torch.Tensor
+    log_rho: torch.Tensor
+    table: EdgeTable
+    peak_u: torch.Tensor
+    peak_w: torch.Tensor
+    peak_spec: torch.Tensor
+    inst_spec: torch.Tensor
+    u_valid: torch.Tensor
+    up_spec: torch.Tensor
+    up_valid: torch.Tensor
+    formula_mol: torch.Tensor | None = None
+    formula_vec: torch.Tensor | None = None
+    mol_formula_vec: torch.Tensor | None = None
+    slot_formula: torch.Tensor | None = None
+    frag_lo: torch.Tensor | None = None
+    frag_hi: torch.Tensor | None = None
+    frag_base: torch.Tensor | None = None
+    chunk_row: torch.Tensor | None = None
+    frag_mol: torch.Tensor | None = None
+    tok_mol: torch.Tensor | None = None
+    tok_kind: torch.Tensor | None = None
+    edge_overflow: torch.Tensor | None = None
+    adduct_carrier: torch.Tensor | None = None
+    formula_valid: torch.Tensor | None = None
+    carrier_scan: torch.Tensor | None = None
+    carrier_adduct: torch.Tensor | None = None
+    carrier_enabled: torch.Tensor | None = None
+    cut_counts: torch.Tensor | None = None
+    peak_evidence_offset: torch.Tensor | None = None
+    peak_mz: torch.Tensor | None = None
+    spec_valid: torch.Tensor | None = None
+    native_gen_loss: torch.Tensor | None = None
 
-    fragment_routes: NativeRouteIndex | None = None  # native instance formula -> drawn fragment slots
-    omni_r_cell: torch.Tensor | None = None  # optional (cells,) float32 native Omni Readout R_cell score
-    instance_ordered_peaks: bool = False  # native expansion groups peaks by instance and puts padding last
+    fragment_routes: NativeRouteIndex | None = None
+    omni_r_cell: torch.Tensor | None = None
+    instance_ordered_peaks: bool = False
 
 
 def native_fragment_routes(batch: dict[str, torch.Tensor], views: dict[str, torch.Tensor]) -> NativeRouteIndex:
@@ -143,8 +137,6 @@ def backbone_trainable_parameters(net: OmniModel, mode: str) -> list[tuple[str, 
         raise ValueError("unfreezing requires Omni kinetics, query, and the native edge table")
     structure = net.structure
     encoder = structure.encoder
-    # Kinetics reads the row heads and acquisition/emission. Directed-cut features and any
-    # cascade fragment blocks in the fragment encoder are the bond-cleavage contribution to each formula row.
     modules = [
         structure.rows, structure.lattice, encoder.cut_mlp, encoder.bond_feat_emb,
         encoder.frag_proj, encoder.frag_set, net.emission,
@@ -154,8 +146,6 @@ def backbone_trainable_parameters(net: OmniModel, mode: str) -> list[tuple[str, 
     elif mode == "full":
         modules = [structure, net.query, net.emission]
     opened = {id(p) for module in modules if module is not None for p in module.parameters()}
-    # IsoFormer reads Q's gate, reliability and kinetic offsets. The native R-only
-    # peak-state projection never enters the extracted output.
     if mode == "full" and net.query.state_out is not None:
         opened.difference_update(id(p) for p in net.query.state_out.parameters())
     return [(name, p) for name, p in net.named_parameters() if id(p) in opened]
@@ -229,8 +219,6 @@ def carrier_product_metadata(
     cls = adduct_class[adduct]
     charge = batch["u_charge"]
     carrier_mass = v["s_carrier_mass"].float()
-    # Kinetics classes 1 (metal), 2 (solvent) and 4 (anion) are the added-heavy-atom carriers.
-    # The native second item column also allows radical [M]+/- and atom losses, which lack that carrier.
     enabled = live & known_adduct & (charge.abs() == 1) & torch.isfinite(carrier_mass)
     enabled &= (cls == 1) | (cls == 2) | (cls == 4)
     pmz = batch["u_pmz"].float()
@@ -269,7 +257,6 @@ def _structure_with_atoms(net: OmniModel, batch: dict[str, torch.Tensor], v: dic
     def capture(_module, _args, output):
         captured.append(output[0])
 
-    # Bind the hook to this call, including when checkpoint runs it again in backward.
     with net.structure.encoder.mol.register_forward_hook(capture):
         structure = net.structure(batch, v, shape, s_index)
     if len(captured) != 1:
@@ -331,7 +318,6 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
             )
             omni_r_cell = omni_r_cell.detach().float()
 
-    # Derive each batch molecule's neutral formula vector `(M, 16)` int16 from its 0-cut max over formula rows.
     fmol = s_index["formula_mol"].long()
     fvalid = x["formula_valid"].bool()
     fvec = batch["formula_vec"]
@@ -342,7 +328,6 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
     mol_fvec.scatter_reduce_(0, fmol.clamp(0, M - 1)[:, None].expand(-1, E_el),
                              torch.where(valid_f[:, None], fvec.to(torch.int16), 0), reduce="amax")
 
-    # Cache 1D scalar adduct carrier masses on the network instance once (tiny float64 CPU tensor)
     carrier = getattr(net, "_iso_adduct_carrier", None)
     if carrier is None:
         tabs = adduct_tables(cfg.adducts)

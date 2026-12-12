@@ -42,12 +42,12 @@ ROOT = Path("data/tmp/discovery_round_grade_20261211")
 ISSUE = ROOT / "issue"
 CONTROL = "562a17e0bb62d6205f2d82cabbc74d66d275b031cde732ae318f74182cf40b9b"
 SUPPORT = "051f5810cd5e4b4c9ac1ff97534977357de1b8cbe3e67307376103fc319a1fb1"
-ENCODER = "2c36e167b937a74d721c5c0d66b2a3532c7775970b9af851a599dc79868a98b6"
-KERNEL = "a14c66f0a74094f2eb0f5108f9411559472a984b286a53cd7062b16b5c967c3e"
+ENCODER = "fe9e4a0a355ea818c55c8d5efa8f2c74fdc794621964d86ac27218b9b3ac8ee6"
+KERNEL = "1961f516a1095c8f05327467d9592a0f1245ccf10890fe582e558b49060ae9b8"
 
 
 REPLAY = "33268276a66df33b98e283f19b29999506d3af3554f9ca21d461ed12c0fdf1b4"
-LOADER = "3df68dc8db9c8bdfec195a75c2cbc1c72cacf030a86bb32c0f25735fef8f0e55"
+LOADER = "4da337e279da254d1fa93debebb0015b19f8169c6cc48953305e16dbf3ade97f"
 
 
 def arms():
@@ -147,8 +147,6 @@ def restore(states, names, factory, device):
         )
         model.load_state_dict(state, strict=True, assign=True)
         models[name] = model.eval().requires_grad_(False).to(device)
-    # One synchronization covers all parameters. Check after upload so CPU
-    # validation never creates a second dense parameter working set.
     ok = [torch.isfinite(v).all() for m in models.values() for v in m.state_dict().values()]
     require(ok and torch.stack(ok).all().item(), "nonfinite weights")
     return models
@@ -193,8 +191,6 @@ def load(plan, fit):
 
 
 def _observations(axis, x):
-    # Distinct feature representations may change CSR tokens, never the
-    # physical acquisition axis. Only .spectra crosses the scoring boundary.
     require(
         np.array_equal(axis.owners, x.owners)
         and np.array_equal(axis.owner_offsets, x.owner_offsets)
@@ -305,8 +301,6 @@ def score(models, pairs, bank, layout, *, profile):
     require(
         np.array_equal(x.owners, bank.owners) and len(x.scan) == 106004, "changed physical receiver order"
     )
-    # Both smooth-input arms use this same authenticated column set. Cache
-    # only for the current physical projection, never across separate sweeps.
     smooth = None
 
     def adapter(name, plain):

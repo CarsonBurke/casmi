@@ -25,7 +25,6 @@ def _train_once(head, question, measured, labels):
 
 
 def test_unmarked_pieces_hide_both_sites_and_atom_classes_under_every_atom_order():
-    # The partial drawing is C-C-O plus N-C. Neither endpoint's element is supplied.
     z = [6, 6, 8, 7, 6]
     partial = [(0, 1, 1), (1, 2, 1), (3, 4, 1)]
     q = bridge(z, partial)
@@ -37,8 +36,6 @@ def test_unmarked_pieces_hide_both_sites_and_atom_classes_under_every_atom_order
         labels.add(label)
         assert ref == q
         for order in permutations(range(5)):
-            # Move the original bond to the beginning, reverse every bond,
-            # and permute the hidden endpoints along with all other atoms.
             moved = [(order.index(j), order.index(i), k) for i, j, k in reversed(edges)]
             assert hide_bond([z[j] for j in order], moved, moved[0][:2]) == (q, label)
     assert len(labels) == 3
@@ -61,8 +58,6 @@ def test_same_product_action_gradients_and_parameter_cancellation():
         assert loss.item() == pytest.approx(nll)
         (grad,) = torch.autograd.grad(loss, z)
         torch.testing.assert_close(grad[order], z.new_tensor(deriv))
-    # Inside a model tying the correct aliases, the action gradient change
-    # can cancel, leaving identical update directions for the first two losses.
     model = EndpointHead(2).double()
 
     def gradient(name):
@@ -98,7 +93,6 @@ def test_label_marginal_and_derivatives_with_asymmetric_alias_scores(balanced):
     assert bond_nll(values[swap], q, target, objective="single") != bond_nll(
         values, q, target, objective="single"
     )
-    # A global softmax followed by a probability sum would underflow here.
     extreme = torch.full((3,), -1200.0, dtype=torch.double)
     extreme[wrong] = 1600.0
     severe = bond_nll(extreme, q, target, objective=objective)
@@ -123,8 +117,6 @@ def test_identical_hole_exchange_and_erasure_after_one_gradient_step(n):
     torch.testing.assert_close(odds(channels), desired)
     torch.testing.assert_close(odds(channels.flip(0)), -desired)
     torch.testing.assert_close(odds(channels.mean(0).expand(2, -1)), torch.zeros_like(desired))
-    # Poison the class mapping in a fabricated example. Even deliberately
-    # wrong labels cannot change the prediction path.
     poison = replace(hole, classes=(9,) * len(hole.pairs))
     torch.testing.assert_close(head(hole, channels), head(poison, channels), atol=0, rtol=0)
 
@@ -168,7 +160,7 @@ def test_no_false_distinction_if_every_action_is_correct():
         ([6], []),
         ([6] * 3, []),
         ([6, 8], [(0, 1, 1)]),
-        ([7, 7, 8], [(0, 1, 3)]),  # no spare valence on the nitrogen pair
+        ([7, 7, 8], [(0, 1, 3)]),
         ([6, 8, 6], [(0, 1, 3)]),
         ([6, 7, 6], [(0, 1, 0)]),
         ([6, 6, 6], [(0, 1, 1), (1, 0, 1)]),
@@ -177,8 +169,8 @@ def test_no_false_distinction_if_every_action_is_correct():
         ([8, 6], [(1, 1, 1)]),
         ([6.0, 8.0], []),
         ([6, 206], []),
-        ([[6, 3], [8, 1]], []),  # hidden H counts or atom-map IDs
-        ([6, 8, 6], [(0, 1, 1, 99)]),  # ring or source feature
+        ([[6, 3], [8, 1]], []),
+        ([6, 8, 6], [(0, 1, 1, 99)]),
         ([6, 8, 6], np.array([[0.0, 1.0, 1.0]])),
     ],
 )
@@ -219,8 +211,6 @@ def test_loss_rejects_wrong_shape_class_or_unknown_objective():
 
 def test_a_broadcast_target_can_be_satisfied_while_the_bond_is_undetermined():
     q, terminal = _alcohol(3, 0)
-    # A toy scalar similarity copied to every action. At the exact optimum of
-    # that task the balanced product probabilities remain 1/2 for each site.
     z = torch.full((3,), log(3), dtype=torch.double, requires_grad=True)
     loss = torch.nn.functional.binary_cross_entropy_with_logits(z, torch.full_like(z, 0.75))
     (broadcast,) = torch.autograd.grad(loss, z)

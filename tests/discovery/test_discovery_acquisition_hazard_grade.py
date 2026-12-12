@@ -71,7 +71,6 @@ def test_energy_only_selector_changes_only_for_swapped_energy():
     for name in ("carrier", "precursor", "ions"):
         assert not z[name].any()
     np.testing.assert_array_equal(z["next_scan"], z["energy"])
-    # At 25/50 the two channels tie and argmax selects the first.
     assert z["switch"].tolist() == [False, True, True, False, False, False]
     assert z["within"][1] == pytest.approx(z["next_scan"][1] * 4 / 9, abs=1e-7)
     assert z["within"][0] == 0

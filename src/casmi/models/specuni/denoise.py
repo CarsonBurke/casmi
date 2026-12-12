@@ -34,18 +34,13 @@ import numpy as np
 
 from casmi.e2s.kpack import PackedSpectra
 
-# Filter A: Precursor ringing / saturation sidelobe band (Da)
 RINGING_MIN_DA: float = 0.05
 RINGING_MAX_DA: float = 0.55
 
-# Filter B: Above-precursor cutoff (Da)
 ABOVE_PMZ_DA: float = 0.45
 
-# Filter C: Conservative pure-physics mass-defect envelope for C,H,N,O,P,S,F,Cl,Br,I,Na,K (|z| == 1)
-# Max positive defect slope: saturated alkane CH2 (+0.01565 / 14.01565 = +0.0011166 Da/Da) + margin
 DEFECT_POS_SLOPE: float = 0.00112
 DEFECT_POS_INTERCEPT: float = 0.04
-# Max negative defect slope: Br (-0.08166 / 78.9183 = -0.001035 Da/Da), Cl, S, P, K, I + margin
 DEFECT_NEG_SLOPE: float = 0.00105
 DEFECT_NEG_INTERCEPT: float = 0.04
 
@@ -203,7 +198,6 @@ def denoise_scan(
     n_keep = int(keep.sum())
     w_keep_sum = float(w_arr[keep].sum()) if n_keep > 0 else 0.0
 
-    # Safety guard: never drop a scan below min_peaks_keep (or zero weight)
     if n_keep < min(int(cfg.min_peaks_keep), n) or w_keep_sum <= 0.0:
         w_sum = float(w_arr.sum())
         w_out = (w_arr / w_sum).astype(np.float32) if w_sum > 0.0 else w_arr.copy()

@@ -7,9 +7,6 @@ from casmi.compile_cache import grant
 
 
 def replay_buffers(steps, count, workers, *, order=None):
-    # Process loaders accumulate shared-memory tensor transports on W1's
-    # 5,737-buffer tape. Zstd decode is native and releases the GIL. Bound
-    # this replay to two futures and copy only pinned local buffers.
     workers = max(1, min(2, workers, grant()))
     if order is not None and len(order) != count:
         raise ValueError("replay schedule width differs from the sealed tape")

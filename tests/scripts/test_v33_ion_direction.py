@@ -17,7 +17,6 @@ def test_witness_excludes_self_and_uses_both_orientations():
     _links.py_func(p, w, out)
     np.testing.assert_allclose(np.expm1(out[0, LOCAL : LOCAL + 2]) / 48, [0.15, 0.05], atol=1e-6)
     np.testing.assert_allclose(out[0, LOCAL + 2 : LOCAL + 6], 0, atol=1e-6)
-    # Tensor views for refitting drop every witness to or from a censored depth.
     keep = columns((0, 2))
     assert all(t not in keep for t in list(range(WIDTH, 2 * WIDTH)) + [LOCAL + 2, LOCAL + 6])
 

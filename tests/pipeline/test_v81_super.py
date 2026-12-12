@@ -31,13 +31,11 @@ def test_centered_z_upgrade_exact_replace_blend_and_zero_partial_bias() -> None:
     z_base = z_within_group(df, "tc_rag", group=("qid", "formula"), clip_val=4.5)
     z_new = z_within_group(df, "tc_v8_phys_rag", group=("qid", "formula"), clip_val=4.5)
 
-    # Full coverage: weight=1.0 -> exact replacement; weight=0.5 -> exact 50/50 blend
     rep = add_bilat_forward_column(df, group=("qid", "formula"), tc_v8_phys_weight=1.0)
     b50 = add_bilat_forward_column(df, group=("qid", "formula"), tc_v8_phys_weight=0.5)
     np.testing.assert_allclose(rep["tc_rag"].to_numpy(), z_new, atol=1e-12)
     np.testing.assert_allclose(b50["tc_rag"].to_numpy(), 0.5 * z_base + 0.5 * z_new, atol=1e-12)
 
-    # Partial coverage (only top-3 rows scored by tc_v8_phys): exact 0.000-sigma mean shift on covered subset
     df_part = df.with_columns(
         pl.Series("tc_v8_phys_rag", [2.0, 5.0, 4.0, None, None, None], dtype=pl.Float64)
     )
@@ -45,7 +43,6 @@ def test_centered_z_upgrade_exact_replace_blend_and_zero_partial_bias() -> None:
     out = part["tc_rag"].to_numpy()
     np.testing.assert_allclose(out[:3].mean(), z_base[:3].mean(), atol=1e-12)
     np.testing.assert_allclose(out[3:], z_base[3:], atol=1e-12)
-    # Within the covered subset, ordering matches tc_v8_phys_rag ([5.0, 4.0, 2.0] -> idx 1 > 2 > 0)
     assert out[1] > out[2] > out[0]
 
 
@@ -76,7 +73,6 @@ def test_treecross_v8_phys_swapguard_norag_mapping(tmp_path: Path) -> None:
     assert "tc_v8_phys_rag" in attached_df.columns
     np.testing.assert_allclose(attached_df["tc_v8_phys_rag"].to_numpy(), [0.1, 0.9, 0.5])
 
-    # With tc_v8_phys_weight=1.0, PurePhysicsModel follows tc_v8_phys_norag (B > C > A)
     pm = PurePhysicsModel(
         engine_cols=("tc_rag",),
         weights=(1.0,),
@@ -87,7 +83,6 @@ def test_treecross_v8_phys_swapguard_norag_mapping(tmp_path: Path) -> None:
 
 
 def test_specduel_phys_resid_preserves_gate_and_zero_partial_bias() -> None:
-    # Two queries: qid=1 has high bag_spec_gate (right spectrum), qid=2 has 10x smaller amplitude (foreign/perm)
     df = pl.DataFrame(
         {
             "qid": [1, 1, 1, 1, 2, 2, 2, 2],
@@ -104,12 +99,10 @@ def test_specduel_phys_resid_preserves_gate_and_zero_partial_bias() -> None:
         w_specduel_resid=0.5,
     )
     sc = pm.score(df, group=("qid",))
-    # Unscored rows get exact 0.0 shift; covered rows have exact zero mean shift
     np.testing.assert_allclose(sc[3], 0.0, atol=1e-12)
     np.testing.assert_allclose(sc[7], 0.0, atol=1e-12)
     np.testing.assert_allclose(sc[:3].mean(), 0.0, atol=1e-12)
     np.testing.assert_allclose(sc[4:7].mean(), 0.0, atol=1e-12)
-    # Gate amplitude is preserved (10x ratio between qid=1 and qid=2, NOT washed out by std division!)
     np.testing.assert_allclose(sc[0] / sc[4], 10.0, atol=1e-12)
 
 
@@ -134,7 +127,6 @@ def test_specduel_arm1_native_resid_and_copeland_no_s2_subtraction() -> None:
         ("sd_neural_resid",), (1.0,), pm,
     )
     d_nr = m_nr._design_listed(listed)
-    # Native centered residual: [-0.5, +0.5, 0.0, 0.0] (no z_s2 subtraction, no std division)
     np.testing.assert_allclose(d_nr["P_extra"][:, 0], [-0.5, 0.5, 0.0, 0.0], atol=1e-12)
 
     m_cop = Arm1WithinFormulaModel(
@@ -142,7 +134,6 @@ def test_specduel_arm1_native_resid_and_copeland_no_s2_subtraction() -> None:
         ("sd_copeland",), (1.0,), pm,
     )
     d_cop = m_cop._design_listed(listed)
-    # Standardized copeland on finite rows, 0.0 on unscored rows
     assert d_cop["P_extra"][1, 0] > 0.0 > d_cop["P_extra"][0, 0]
     np.testing.assert_allclose(d_cop["P_extra"][2:, 0], [0.0, 0.0], atol=1e-12)
 
@@ -162,7 +153,6 @@ def test_e2e_v11_dropin_and_legacy_bundle_backward_compat(tmp_path: Path) -> Non
     sc = pm.score(df, group=("qid",))
     assert sc[2] > sc[1] > sc[0]
 
-    # Legacy v8-release PurePhysicsModel dict loads cleanly with 0.0 defaults
     legacy = PurePhysicsModel.from_dict(
         {
             "engine_cols": ["e2e_score", "tc_rag", "fwd_family"],

@@ -142,8 +142,6 @@ def contacts(owner, local, starts, raw, clean, peaks, full, trimmed, reference):
         for j in range(starts[owner[i]], starts[owner[i] + 1]):
             u, v = raw[0][j], raw[0][j + 1]
             w, z = clean[0][j], clean[0][j + 1]
-            # No additional mass gate. Reject processed copies even with revised
-            # precursor, polarity or adduct after an identity is nominated.
             flag = match.processed(raw[1][u:v], mz, raw[2][u:v], power, 0.0)
             flag |= match.processed(clean[1][w:z], mz, clean[2][w:z], power, 0.0)
             if flag:
@@ -170,8 +168,6 @@ def nominations(index, q, allowed):
     qi, ri = match.windows(index, q, allowed, False)
     code, link = np.unique(q.owner[qi] * len(index.key) + index.identity[ri], return_inverse=True)
     owner, key = np.divmod(code, len(index.key))
-    # Search every public acquisition of each nominated key, including other
-    # instruments and carriers outside the precursor window.
     by_key = index.by_key[allowed[index.by_key]]
     grouped = index.identity[by_key]
     start = np.searchsorted(grouped, key)

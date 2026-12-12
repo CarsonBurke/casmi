@@ -136,8 +136,6 @@ def produce(root, pin, pilot):
         old, stats, cache_rows = previous(layout)
         np.savez(plan, **layout)
         plan_digest = grammar.digest(plan)
-        # A deterministic census over mass-ordered blocks, leaving all remaining
-        # operator rosters completely disjoint from this projection.
         selected = (layout["sid"] // 1024) % STRIDE == 17
         selected[old] = False
     else:

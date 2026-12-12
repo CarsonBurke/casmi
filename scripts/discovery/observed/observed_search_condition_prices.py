@@ -44,7 +44,6 @@ def evaluate(x, weights, folds):
         and np.array_equal(x["rows"][indices], x["owner"][at]),
         "unverified fold or context",
     )
-    # The products-only head has no inventory size or evidence input.
     formula = upload(x["formula"][at])
     context = upload(x["context"][indices])
     evidence = upload(x["response"])

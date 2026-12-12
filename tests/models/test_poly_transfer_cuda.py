@@ -12,7 +12,6 @@ pytestmark = pytest.mark.gpu
 @pytest.mark.parametrize("length,nf", [(6, 3), (24, 128), (64, 2050), (128, 34)])
 def test_register_stack(length, nf):
 
-    # Five simultaneous leaves, then a unary chain. Another tree has nested siblings.
     parent = torch.full((3, length), -1, dtype=torch.int32)
     parent[0, :5] = 5
     parent[0, 5:-1] = torch.arange(6, length)

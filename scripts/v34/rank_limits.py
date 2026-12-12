@@ -20,8 +20,6 @@ READ = "5136a97046ba293923c41608f7f3fa72cad19d7a38e4eb3464c9c6d8f35eb5e7"
 
 
 def value(fixed, pairs):
-    # Disjoint swaps exchange scores. A tied truth key may occur twice on an
-    # owner, which would make the grouped-RR change non-additive.
     idx, x, y = pairs.T
     require(((idx >= 0) & (idx < len(fixed["start"]))).all(), "invalid owner")
     answer = fixed["truth"]

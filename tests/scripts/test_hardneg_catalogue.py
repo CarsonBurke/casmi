@@ -22,7 +22,6 @@ def test_issuer_ignores_labels_keeps_all_eligible_and_signed_non_nominations():
     assert set(eligible["metric_key"]) == {a, b, c}
     assert set(issued["metric_key"]) == {b, c}
     assert issued["bag_id"].n_unique() == 2
-    # Flip labels, reorder physical inputs. Both complete rosters and actual nominations must be identical.
     alt = q.with_columns(truth_key=pl.col("truth_key").reverse())
     changed = catalogue.issue(alt, db.reverse(), excluded, limit=2)
     assert all(left.equals(right) for left, right in zip((eligible, issued), changed, strict=True))

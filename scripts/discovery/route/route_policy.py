@@ -41,11 +41,8 @@ def select(
                 raise ValueError("missing neighborhood for offered spelling")
             group = neighborhoods[spelling]
         counts[group] += 1
-        # Later members cannot enter the first LIMIT. The common multiple
-        # makes division exact for all remaining positions, including ties.
         if counts[group] <= LIMIT:
             score = sum(w * v for w, v in zip(weights, support, strict=True))
             gains[spelling] = score * (DENOMINATOR // counts[group])
 
-    # Stable ties retain union precedence.
     return pad(sorted(gains, key=gains.get, reverse=True)[:LIMIT])

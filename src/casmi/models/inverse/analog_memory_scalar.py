@@ -61,7 +61,6 @@ class Posterior:
         self.cross = Classes.build(alias, 2 * k)
         self.within = self.cross.conditioned(groups[:, width:])
         self.mixed = self.cross is not self.within
-        # Each owner uses its own measured composition inventory.
         cap = max(int(groups.max()) + 1, 1)
         code = np.arange(n, dtype=np.int64)[:, None] * cap + groups
         measured = code[:, :width][self.active[:, :width]]
@@ -118,8 +117,6 @@ class Posterior:
                 raw[:] = corroboration(raw, self.gain, preserved, self.free)
             if mode in ("external", "missing"):
                 y &= self.support if mode == "external" else ~self.covered
-        # Collapse identical keys at the same composition using the corrected
-        # conditional energy, then expose distinct charged forms together.
         within = before[:, w:] + self.within_effect[:, w:]
         keep = self.within.distinct(np.where(stock[:, w:], within, -np.inf))
         stock[:, w:] &= np.isfinite(keep)

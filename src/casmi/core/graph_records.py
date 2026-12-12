@@ -16,9 +16,7 @@ from casmi.cache import CACHE, CSRCache, FingerprintCache
 from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
 MAX_ATOMS = 128
-HEADER = 3  # atoms (uint8), bonds (uint16, little-endian)
-# Bond slots per token of a row. A row overflows only if its molecules' bonds exceed 3 per token (global tokens
-# included), an average heavy-atom degree above 6: none in chemistry (ferrocene's iron has 10 bonds, its average 3.6).
+HEADER = 3
 BONDS_PER_TOKEN = 3
 EMPTY = np.zeros(HEADER, np.uint8)
 

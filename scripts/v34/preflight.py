@@ -25,7 +25,7 @@ FORWARD = "be0e1c8a9b0a58de0ed3f034be82b719be4074365afb7b87b069c2c030103bee"
 CONFIG = "545185cdbf6deda6c6d452c8158ea4e3bf5ff2cd8647760eafb338e459d33a3c"
 CALIBRATION = "82065f5997e7d04b5d74f5dca0d0a2ab6b3efaaccbb64a328a7fe96e2bf727eb"
 ISSUE = "b35f36adcdb1962c768e3950420b917f24d5271dadffca4391751ed4beaee8b7"
-GRID = "3bce61c2d94917aff37328fdae785dc4a605e1ff0960d414388e3c59c5fbedd5"
+GRID = "c2d3897d22e45d9775647827da5797a2bdb9c4ef2444a8493cfdcb77b9fc6da0"
 BACKEND = "57e7028ec5c7c51c2fbd2f1bbbd47c02d1dbf8f06b144625122bf677895868b3"
 MODEL_DIR = "data/tmp/v34_model_20261211"
 ISSUE_DIR = "data/tmp/v34_issue_physical_20261211"
@@ -178,7 +178,6 @@ def stage(root, directory):
         for name, (path, _) in inputs.items():
             _reflink_copy(root / path, package / "assets" / name)
         _reflink_copy(root / "scripts/v33/issue_physical.py", package / "issue_physical.py")
-        # The separately pinned backend and grid may come from a later revision.
         grid = "src/casmi/models/v34/physical_grid.py"
         backend = "scripts/v33/physical_grid.py"
         _reflink_copy(root / grid, snap / grid)
@@ -364,8 +363,6 @@ def check_ranks(candidate, data):
         and audit["owner_overlap"] == audit["ik14_overlap"] == audit["skeleton_overlap"] == 0,
         "missing OOF coverage or detected overlap",
     )
-    # The digest-bound chemical key validation comes from the issuer. Separately
-    # verify the actual row count, ordering, nonempty slots and distinct strings.
     with issued.open(encoding="utf-8", newline="") as stream:
         rows = csv.reader(stream)
         require(next(rows, None) == ["molecule_id", "smiles"], "wrong rank columns")

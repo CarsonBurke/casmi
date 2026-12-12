@@ -129,7 +129,6 @@ def build_acquired_from_bags(
             ints = ints[valid]
             if mzs.size == 0:
                 continue
-            # Keep top `max_peaks_per_scan` peaks by intensity (matching pack.kept_peaks)
             if mzs.size > max_peaks_per_scan:
                 top_i = np.argpartition(ints, -max_peaks_per_scan)[-max_peaks_per_scan:]
                 top_i = top_i[np.argsort(mzs[top_i])]
@@ -230,10 +229,8 @@ class _AcquisitionWorkspace(GuidedDecodeWorkspace):
         self._draws = torch.zeros((self.length, self.total), device=self.token.device, dtype=torch.float32)
 
     def _sample_tokens(self, probs: torch.Tensor) -> torch.Tensor:
-        # step() advanced the device cursor from BOS 0 to the next output position.
         u = self._draws.index_select(0, self.cond_cache.position.reshape(1)).T
         cdf = probs.float().cumsum(-1)
-        # u is in [0, 1). Including ties skips leading and interior forbidden tokens.
         return (cdf / cdf[:, -1:] <= u).sum(-1)
 
     def _enough_finished(self, frac: float) -> bool:
@@ -301,7 +298,6 @@ class IsoRefineServeRunner:
     ) -> IsoRefineServeRunner:
         from casmi.treecross.model import MultiScanBagEncoder
 
-        # Compatibility shim for SpecUni trunks predating `use_v8_peak_phys`
         orig_init = MultiScanBagEncoder.__init__
         if not getattr(orig_init, "_isorefine_patched", False):
             def _patched_init(self_m, cfg, *a, **kw):
@@ -369,7 +365,6 @@ class IsoRefineServeRunner:
         if n == 0:
             return []
 
-        # Filter to valid queries (non-empty formula with >= 1 heavy atom, >= 1 scan, >= 1 seed)
         valid_idxs: list[int] = []
         norm_seeds_all: list[list[str]] = []
         seed_mk_excl: list[set[str]] = []
@@ -451,7 +446,6 @@ class IsoRefineServeRunner:
         ctx_mem = torch.cat(cm_all, 0) if cm_all else None
         ctx_mask = torch.cat(cmk_all, 0) if cmk_all else None
 
-        # Size-sorted batching for fast decode
         row_order = np.argsort(formulas.sum(axis=1) - formulas[:, ELEMENT_INDEX["H"]], kind="mergesort")
         gather = torch.as_tensor(row_order, device=self.device)
         restore = np.argsort(row_order)
@@ -538,7 +532,6 @@ class IsoRefineServeRunner:
         sc_cat = np.concatenate(all_sc, axis=1)
         dn_cat = np.concatenate(all_dn, axis=1)
 
-        # Decode unique valid canonical SMILES per query
         for vi, orig_i in enumerate(valid_idxs):
             f_str = str(blind_formulas[orig_i]).strip()
             try:
@@ -546,7 +539,7 @@ class IsoRefineServeRunner:
             except Exception:
                 f_mass = 0.0
             excl_set = seed_mk_excl[vi]
-            best_by_mk: dict[str, tuple[float, int, str, str]] = {}  # mk -> (best_score, count, smi, ik14)
+            best_by_mk: dict[str, tuple[float, int, str, str]] = {}
             for d_i in range(ids_cat.shape[1]):
                 if not bool(dn_cat[vi, d_i]):
                     continue

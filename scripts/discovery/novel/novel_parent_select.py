@@ -60,7 +60,6 @@ def choices(raw, table, score, flags):
             continue
         measure = np.repeat(table["evidence"][a:b], width[a:b])
         value = score[ptr[a] : ptr[b]] + measure
-        # Native addresses are kept even if a parent admits multiple different equations.
         sl = np.arange(len(value))
         position = sl + np.repeat(off[groups[a:b]] - ptr[a:b] + ptr[a], width[a:b])
         primary = top(value, sl, BEAM)
@@ -89,7 +88,6 @@ def select(role, base, anchor_base, raw, grid, table, price, flags):
     options = analog.edits(anchors, raw)
     a, c = options.owner, options.column
     shift = parent.INDEX.ravel()[options.rule]
-    # A mass displacement can have several legal rules. Materialize its graph family once.
     _, k = np.unique((a * anchors.sid.shape[1] + c) * len(parent.SHIFT) + shift, return_index=True)
     a, c = a[k], c[k]
     require(
@@ -142,7 +140,6 @@ def run():
         start, base, anchor_base = end, base + meta["n"], anchor_base + len(aux["site"])
     rows = {k: np.concatenate([v[k] for v in selected]) for k in selected[0]}
     extra = {k: np.concatenate([v[k] for v in anchors]) for k in anchors[0]}
-    # Sort one time by (graph, edit shift). Atom order alignment belongs to that graph.
     order = np.lexsort((rows["owner"], rows["shift"], rows["sid"]))
     kept = {k: value[order] for k, value in rows.items()}
     changes = (np.diff(kept["sid"]) != 0) | (np.diff(kept["shift"]) != 0)

@@ -79,7 +79,7 @@ class Primary(NamedTuple):
 class Proposals(NamedTuple):
     group: Group
     primary: tuple[Primary, ...]
-    writer: tuple  # ordered LiveWriter Proposal objects
+    writer: tuple
     projection: direct_issue.InverseProjection
     encoding: object
 
@@ -158,7 +158,7 @@ class Issue:
     keys: np.ndarray
     drawings: tuple[str, ...]
     formulas: tuple[str, ...]
-    origin: np.ndarray  # 0 primary, 1 shared, 2 Writer only
+    origin: np.ndarray
     n_scans: np.ndarray
     conditional: np.ndarray
     supported: np.ndarray

@@ -42,17 +42,12 @@ def encode(link, scan, donor, measurements, n_query, n_reference):
         code = link * (int(index.max()) + 1) + index
         return np.bincount(np.unique(code) // (int(index.max()) + 1), minlength=n)
 
-    # Full entropy can consist almost entirely of the precursor. Treat a high
-    # score on few peaks differently from many independent fragment agreements.
     strength = frag * np.log1p(minor)
     hi = maximum(strength)
     f, g = maximum(full), maximum(frag)
     qhit = count / np.maximum(n_query, 1)
     rhit = count / np.maximum(n_reference, 1)
     paired = np.sqrt(qhit * rhit)
-    # Best bottleneck of two edges with disjoint query and donor scans.
-    # The winning pair may share one end with each of two disjoint runners.
-    # Thus we need both alternatives in addition to pairs disjoint from it.
     best = np.full(n, len(link), np.int64)
     np.minimum.at(best, link, np.where(strength == hi[link], np.arange(len(link)), len(link)))
     different_q = scan != scan[best[link]]

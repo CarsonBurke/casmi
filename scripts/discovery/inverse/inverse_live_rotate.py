@@ -17,7 +17,7 @@ from scripts.discovery import rotation_grade_issue as rotation
 ROOT = fixed.ROOT
 FIT = "00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc"
 TAIL = "50b75d4ea47991c78535992a0f7112e5d0118e9c59dc8abf03057173ce1f0f2d"
-LOADER = "0a48d22d0ef97ebed7d4462d1ca44596076e05c1bed525f47062a19984e59d7d"
+LOADER = "aec9e4acfb9849f7d8ad29fd0c99f786da9f90a9b4916cf19aed9851fa50d829"
 NAMES = ("catalogue", "pair")
 
 

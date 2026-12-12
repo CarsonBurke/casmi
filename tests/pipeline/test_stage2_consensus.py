@@ -55,7 +55,6 @@ def query():
 def test_centered_consensus_matches_reference_and_candidate_permutation(query, same_formula):
     logits, fps = query
     formulas = np.array([0, 0, 1, 1, 1, 1, 1, -1, 1]) if same_formula else None
-    # Sidecar's atom-pair/torsion blocks must be ignored, even on a Morgan-missing row.
     sidecar_rows = [fp | {4200, 7000} for fp in fps]
     result = centered_consensus(logits, *_csr(sidecar_rows), formula_ids=formulas)
     assert result.shape[1] == len(consensus_names(("e2e", "fwd", "writer")))

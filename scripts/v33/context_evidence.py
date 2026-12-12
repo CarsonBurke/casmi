@@ -26,8 +26,6 @@ from scripts.v33.context_separation import _rank_rows
 
 
 def _rank(scores, data, target):
-    # Unsupported truths use a valid dummy index only for tensor gathers. They
-    # always contribute zero to full-roster reciprocal rank.
     hits = target < scores.shape[1]
     t = torch.where(hits, target, 0)
     i = torch.arange(len(t))

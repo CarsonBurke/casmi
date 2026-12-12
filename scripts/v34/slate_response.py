@@ -27,7 +27,6 @@ class Partition:
 
     def __init__(self, valid, *fields):
         self.valid = valid
-        # Sort only the grouping keys. Log masses must accumulate in input order.
         keys = [field[valid] for field in fields]
         order = np.lexsort(keys[::-1])
         starts = np.zeros(len(order), dtype=bool)

@@ -79,7 +79,6 @@ def by_scan(rate: Tensor, mixture: Tensor, owner: Tensor, ion: Tensor) -> Tensor
 
 def conditional(signal: Tensor, integral: Tensor, mix: Tensor, reliability: Tensor, scans: Tensor):
     """Exact normalizer for each acquisition at every candidate."""
-    # A single rounded sum after marginalization, even under AMP.
     with torch.autocast(integral.device.type, enabled=False):
         normalizer = torch.bmm(integral.float(), mix.float().transpose(1, 2))
     mass = signal.reshape_as(normalizer)
@@ -112,8 +111,6 @@ class Reader(yield_reader.Reader):
         scores = self.select(context.to(peaks.dtype)).float()
         weights = scores.softmax(-1)
         if self.arm == "bundle":
-            # Collapse scan variation while preserving the mean regime mix
-            # over observed ions. A bundle with no marks contributes zero.
             live = (peaks[:, :, 2:3] > 0).float()
             average = (weights * live).sum(1, keepdim=True) / live.sum(1, keepdim=True).clamp_min(1)
             weights = average.expand_as(weights).contiguous()

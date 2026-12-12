@@ -126,7 +126,6 @@ def _balance(start, generated, logits):
     width = np.diff(np.r_[start, len(logits)])
     group = np.repeat(2 * np.arange(len(start)), width) + generated
     z = np.full(2 * len(width), -np.inf)
-    # A common summation order for every permutation within an owner.
     order = np.argsort(logits)
     np.logaddexp.at(z, group[order], logits[order])
     present = np.isfinite(z).reshape(-1, 2).sum(1)
@@ -134,8 +133,6 @@ def _balance(start, generated, logits):
 
 
 def _dot(x, weights):
-    # A fixed reduction order avoids position-dependent last-bit ties in
-    # the tail of a BLAS batch and uses only one temporary column.
     score = np.zeros(len(x))
     for j in np.flatnonzero(weights):
         score += x[:, j] * weights[j]

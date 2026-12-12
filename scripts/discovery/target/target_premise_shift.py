@@ -75,7 +75,6 @@ def min_tv(histograms, low, high):
     require(n > 0 and k == MAX_RANK - 1 and np.all(hist >= 0), "invalid conditional histogram")
     np.testing.assert_allclose(hist.sum(axis=1), 1, atol=1e-10, rtol=0)
     require(0 <= low <= high <= 1, "incompatible interval")
-    # x = [hidden tail law, mixture weights, absolute deviations].
     mean = np.r_[1 / RANK[1:], np.zeros(n + k)]
     change = np.column_stack([np.eye(k), -hist.T])
     out = linprog(
@@ -106,7 +105,6 @@ def composition(prob, masks, intervals, public, detailed=False):
         mixes["four"] = cells
     laws = {"fixed": weight @ prob}
     laws.update({k: prob[m].mean(axis=0) for k, m in classes.items()})
-    # Empty classes supply no conditional tail distribution.
     hist = {k: p[1:] / p[1:].sum() for k, p in laws.items() if p[1:].sum() > 0}
     return {
         "summary": {

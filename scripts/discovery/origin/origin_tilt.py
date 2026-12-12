@@ -120,8 +120,6 @@ def _groups(start, origin, logits, evidence, valid):
     boundary = (owner[ix[1:]] != owner[ix[:-1]]) | (origin[ix[1:]] != origin[ix[:-1]])
     first = np.flatnonzero(np.r_[True, boundary]) if len(ix) else np.empty(0, int)
     row = _index(first, len(ix))
-    # Center within each group before multiplication. Offsets cannot act as
-    # information about frequency, even when the raw evidence has a large mean.
     x = evidence[ix] - evidence[ix[first[row]]]
     base = logits[ix]
     if len(ix):
@@ -164,8 +162,6 @@ def apply(model, start, origin, logits, evidence, available=None, *, unseen="ide
         if code in offsets or unseen == "shared":
             delta[a:b] = g.x[a:b] @ (shared + offsets.get(code, 0.0))
     _check(np.isfinite(delta).all(), "invalid tilt")
-    # Leave entire constant, singleton and untargeted segments bit-for-bit
-    # unchanged. Compute both log-partitions in a common numerical frame.
     changed = np.logical_or.reduceat(delta != 0, g.start)[g.row]
     if changed.any():
         old = logits[g.index]

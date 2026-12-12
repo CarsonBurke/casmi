@@ -60,7 +60,6 @@ def test_directional_transfer_and_padding(bf16):
         assert not torch.allclose(broken, z)
         moments[-1].zero_()
         torch.testing.assert_close(z, net(b, sides, marks, *rest, moments))
-        # Candidate 3 has a real cut with no direct assignment.
         baseline = net(b, sides, marks, *rest, torch.zeros_like(moments))
         assert z[1, 1] > baseline[1, 1]
         assert z[1, 0] == 0

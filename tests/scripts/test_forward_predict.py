@@ -44,7 +44,6 @@ def test_arbitrary_qids_and_input_order_and_complete_unit_chunks():
     assert units == [(0, 9, [2, 0]), (0, 9, [1]), (1, 3, [1]), (2, 5, [2, 0]), (2, 5, [1])]
     assert [x.tolist() for x in bases] == [[0, 2], [5], [5], [5, 7], [10]]
     assert [x.tolist() for x in positions] == [[0, 1], [2], [3], [4, 5], [6]]
-    # Unsupported and genuine zero-peak rows keep integer (never Null) layout columns.
     table = cands.select("qid", "ik14").with_columns(
         pl.Series("peak_off", offsets[:-1]), pl.Series("n_peaks", counts)
     )
@@ -272,7 +271,6 @@ def test_leased_live_collation_covers_every_acquisition_once(tmp_path, shuffle_s
         plan, loader = host_inputs(out, cands, qids, queries, spectra, cfg, records, 0, shuffle_seed=seed, lease=lease)
         batches = list(loader)
         positions = np.concatenate([b["spectrum_position"].numpy() for b in batches])
-        # where each acquisition's peaks land in the candidate-local export
         bases = dict(zip(positions.tolist(), np.concatenate([b["base"].numpy() for b in batches]).tolist(),
                          strict=True))
         return plan, positions, bases
@@ -344,9 +342,6 @@ def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architec
     assert np.load(target / "w.npy").dtype == np.float64
     density = np.load(target / "dens.npy")
     assert density.dtype == np.float16
-    # Re-run the identical packing through a compiled same-current-model diagnostic. The density
-    # is checked at its F16 storage resolution, and its learned-gate reconstruction against the
-    # scalar outputs of this very forward pass (not against an archived checkpoint/source).
     cache, mol_rows = candidate_store(cands["smiles"].to_list(), workers=1)
     supported = cache.status[mol_rows] != 2
     plan = acquisition_plan(
@@ -392,7 +387,6 @@ def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architec
             np.abs(expected[finite].astype(np.float32) - observed[finite].astype(np.float32)) <= ulp
         )
         torch.testing.assert_close(out["raw_ll"], out["reconstructed_ll"], atol=2e-4, rtol=2e-5)
-    # All unsupported is a valid cache, with no model execution and typed-null candidate layout.
     rejected = forward_scores_with_peaks(
         checkpoint, cands.tail(1), queries, spectra, workers=1, peaks=tmp_path / "unsupported"
     )
@@ -439,13 +433,10 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatc
     started = partial / "started.json"
     record = json.loads(started.read_text())
     assert record["done"] == [0, 1] and record["running"] is None
-    # a record marking another lease running (it died part way) is refused by the next, up front
     started.write_text(json.dumps(record | {"running": 1}))
     with pytest.raises(ValueError, match="lease 2 of 3 has no matching export"):
         forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                   shuffle_seed=0, lease=(2, 3))
-    # lease 2 died part way: its record marks it running and some positions carry its mark and garbage. Its retry
-    # clears them and scores its slice again, keeping leases 0 and 1's
     started.write_text(json.dumps(record | {"running": 2}))
     written = np.load(partial / "written.npy", mmap_mode="r+")
     density = np.load(partial / "dens.npy", mmap_mode="r+")
@@ -455,7 +446,6 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatc
     written[stale], density[stale] = 3, np.float16(7.0)
     written.flush(), density.flush()
     del written, density
-    # the retry scores its slice, then dies validating: it stays running with its slice marked scored
     summed = predict._sum_acquisitions
     monkeypatch.setattr(predict, "_sum_acquisitions", lambda *_: (_ for _ in ()).throw(RuntimeError("time limit")))
     with pytest.raises(RuntimeError, match="time limit"):
@@ -463,24 +453,19 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatc
                                   shuffle_seed=0, lease=(2, 3))
     record = json.loads(started.read_text())
     assert record["done"] == [0, 1] and record["running"] == 2 and record["scored"] == 2
-    # its next retry goes straight to the validation, scoring nothing again
     monkeypatch.setattr(predict, "_sum_acquisitions", summed)
     monkeypatch.setattr(predict, "GraphedForward", lambda *_: pytest.fail("a scored slice was scored again"))
     leased = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                        shuffle_seed=0, lease=(2, 3))
-    # Blocks of other compositions round alike only up to the device's reduction order (about 1e-7 relative: the
-    # plain-vs-shuffled comparison failed 3 of 6 runs before this protocol changed too), so the model's outputs are
-    # compared to that, the host's exactly
     from polars.testing import assert_frame_equal
 
     assert_frame_equal(leased, plain, check_exact=False, rel_tol=1e-6, abs_tol=0)
     dens = [np.load(root / "dens.npy").astype(np.float32) for root in (target, tmp_path / "plain")]
-    assert np.allclose(*dens, rtol=1e-2, atol=1e-3)  # F16: a rounding step apart at most
+    assert np.allclose(*dens, rtol=1e-2, atol=1e-3)
     for name in ("desc.npy", "w.npy", "cands.parquet", "queries.parquet"):
         assert _file_hash(target / name) == _file_hash(tmp_path / "plain" / name), name
     manifest = json.loads((target / "complete.json").read_text())
     assert manifest["shuffle_seed"] == 0 and len(manifest["timing"]) == 3
-    # a lease 0 that dies before it scores leaves a record naming it running, never one that looks finished
     first = tmp_path / "first"
     monkeypatch.setattr(predict, "load_model", lambda *_: (_ for _ in ()).throw(RuntimeError("killed")))
     with pytest.raises(RuntimeError, match="killed"):
@@ -490,7 +475,6 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatc
     assert left["done"] == [] and left["running"] == 0
     assert sum(t["blocks"] for t in manifest["timing"]) >= 3
     assert not (target.with_name("leased.partial")).exists()
-    # an export that died between its receipt and its rename is published by the next call, its hashes checked
     target.rename(partial)
     again = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                       shuffle_seed=0, lease=(2, 3))

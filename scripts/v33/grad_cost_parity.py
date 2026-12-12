@@ -64,7 +64,6 @@ def main():
         raise ValueError("Unexpected training case")
     p._emit("case", **p._describe(index, packed))
     first = _check(model, ms, spectra, bags, packed)
-    # The non-Flex reference charges all padded slots for dense attention.
     model.joint_cfg = replace(jc, grad_reuse_bytes=8192 << 20)
     second_pack = p.prepack_joint_batch_host(
         bags, ms, spectra, model.joint_cfg, pc, training=True, batch_seed=110

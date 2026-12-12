@@ -36,7 +36,7 @@ def _synth_batch(B: int = 2, K: int = 8, G_per_bag: int = 3, P_per_g: int = 6, d
     G = B * G_per_bag
     group_bag = torch.arange(B).repeat_interleave(G_per_bag)
     group_valid = torch.ones((G, K), dtype=torch.bool)
-    group_valid[:, -1] = False  # test padding slot
+    group_valid[:, -1] = False
     group_real = torch.ones(G, dtype=torch.bool)
     bag_cand_valid = torch.ones((B, K), dtype=torch.bool)
     bag_cand_valid[:, -1] = False
@@ -58,7 +58,7 @@ def _synth_batch(B: int = 2, K: int = 8, G_per_bag: int = 3, P_per_g: int = 6, d
     prec_mz = torch.full((G,), 350.0)
 
     gpeak_valid = torch.ones((G, P_per_g), dtype=torch.bool)
-    gpeak_valid[:, -1] = False  # test all-masked padded peaks!
+    gpeak_valid[:, -1] = False
     gain = torch.rand((G, P_per_g, K), generator=gen) * 3.0
     resp = torch.rand((G, P_per_g, K), generator=gen)
     supported = torch.rand((G, P_per_g, K), generator=gen)
@@ -128,19 +128,16 @@ def test_antisymmetry_and_candidate_permutation_invariance(K: int):
     torch.manual_seed(123)
     cfg = IsoDiffV3Fwd6v2Config(d_model=32, d_frag_emb=16, n_heads=4, n_axial_layers=2, top_ions=8, dropout=0.0)
     arb = IsoDiffV3Fwd6v2Arbitrator(cfg).eval()
-    # Non-zero readout weights so A_neural is non-trivial
     with torch.no_grad():
         arb.readout[-1].weight.normal_(0.0, 0.5)
 
     inp = _synth_batch(B=2, K=K, G_per_bag=3, P_per_g=5, de=16, T=8, seed=7)
     out1 = arb(**inp)
 
-    # 1. Exact antisymmetry A + A^T == 0 and zero-sum delta_score
     A1 = out1["A_neural"].detach()
     assert float((A1 + A1.transpose(1, 2)).abs().max()) < 1e-6
     assert float(out1["delta_score"].detach().sum(dim=-1).abs().max()) < 1e-5
 
-    # 2. Candidate-permutation equivariance
     perm = torch.randperm(K, generator=torch.Generator().manual_seed(99))
     inv_perm = torch.argsort(perm)
     inp_p = dict(inp)
@@ -165,7 +162,6 @@ def test_zero_spectrum_and_identical_prediction_vanishing():
     with torch.no_grad():
         arb.readout[-1].weight.normal_(0.0, 0.5)
 
-    # Empty spectrum (peak_w == 0)
     inp_zero = _synth_batch(B=2, K=8, de=16, T=8)
     inp_zero["peak_w"] = torch.zeros_like(inp_zero["peak_w"])
     out_z = arb(**inp_zero)
@@ -173,7 +169,6 @@ def test_zero_spectrum_and_identical_prediction_vanishing():
     assert float(out_z["delta_score"].detach().abs().max()) == 0.0
     assert float(out_z["bag_spec_gate"].detach().abs().max()) == 0.0
 
-    # Identical predictions across all K candidates -> exact 0.0 differential
     inp_id = _synth_batch(B=2, K=8, de=16, T=8)
     for key in ("spec_ll", "bilateral_ll", "lce_bilat", "lce_resid", "explained", "top_mz", "top_p", "top_valid", "top_e"):
         t = inp_id[key]
@@ -211,7 +206,6 @@ def test_non_dormant_gradients_and_loss():
 
 
 def test_fail_closed_h2_provenance(tmp_path: Path):
-    # 1. Refuses epoch_v1
     fake_ckpt = tmp_path / "ema_best.pt"
     fake_ckpt.write_bytes(b"abc")
     (tmp_path / "config.json").write_text(json.dumps({
@@ -223,14 +217,12 @@ def test_fail_closed_h2_provenance(tmp_path: Path):
     with pytest.raises(RuntimeError, match="epoch_v1"):
         verify_fwd6v2_provenance(fake_ckpt, tmp_path / "forward_v6_libopen2_epoch_v1", expected_sha256="")
 
-    # 2. Refuses non-zero h2_alias_closure_leak_check
     (tmp_path / "config.json").write_text(json.dumps({
         "audit": {"h2_alias_closure_leak_check": 1, "h2_mask_leak_check": 0, "v4_leak_check": 0}
     }))
     with pytest.raises(RuntimeError, match="h2_alias_closure_leak_check"):
         verify_fwd6v2_provenance(fake_ckpt, expected_sha256="")
 
-    # 3. Verify real Forward-v6b-v2 + epoch_v2 if present in repo
     repo_root = Path(__file__).resolve().parents[2]
     data_root = repo_root if (repo_root / "runs").is_dir() else repo_root.parents[1]
     real_ckpt = data_root / DEFAULT_FWD6V2_REL
@@ -270,7 +262,6 @@ def test_ragged_scatter_padding_zero_ulp_on_index0():
 
     torch.manual_seed(77)
     cfg = IsoDiffV3Fwd6v2Config(d_model=32, d_frag_emb=16, n_heads=4, n_axial_layers=1, top_ions=4, max_peaks_per_scan=8, dropout=0.0)
-    # Minimal mock forward_v6 with cfg attributes only
     mock_fwd = torch.nn.Module()
     mock_fwd.cfg = SimpleNamespace(d_pair=32, d_model=32)
     model = IsoDiffV3Fwd6v2(mock_fwd, cfg).eval()
@@ -278,14 +269,12 @@ def test_ragged_scatter_padding_zero_ulp_on_index0():
         model.arbitrator.readout[-1].weight.normal_(0.0, 0.5)
 
     def _run(n_pad: int):
-        # 1 bag, K=3 candidates, G=1 group, 3 real instances + n_pad invalid padded instances
         S = 3 + n_pad
         P_per_inst = 3
         P = S * P_per_inst
         T = cfg.top_ions
         de = cfg.d_frag_emb
         spec_valid = torch.tensor([True, True, True] + [False] * n_pad, dtype=torch.bool)
-        # Put distinctive non-zero values at instance 0 (cand 0) and zeros/garbage in padded slots!
         spec_ll = torch.tensor([3.0, 1.0, -1.0] + [99.0] * n_pad, dtype=torch.float32)
         bilat = torch.tensor([2.5, 0.8, -1.2] + [-99.0] * n_pad, dtype=torch.float32)
         bilat_5 = bilat[:, None].expand(S, 5).clone()
@@ -293,7 +282,7 @@ def test_ragged_scatter_padding_zero_ulp_on_index0():
         pk_spec = torch.arange(S, dtype=torch.long).repeat_interleave(P_per_inst)
         pk_gain = torch.zeros(P, dtype=torch.float32)
         pk_gain[:9] = torch.tensor([4.5, 2.0, 1.0, 1.0, 3.0, 0.5, 0.2, 0.5, 2.5])
-        pk_gain[9:] = 77.0  # garbage in padded instances!
+        pk_gain[9:] = 77.0
         pk_resp = torch.where(pk_gain > 0, torch.full_like(pk_gain, 0.7), torch.zeros_like(pk_gain))
         pk_supp = (pk_gain > 0).float()
         pk_keep = torch.ones(P, dtype=torch.bool)
@@ -357,7 +346,6 @@ def test_ragged_scatter_padding_zero_ulp_on_index0():
 
     out_nopad = _run(0)
     out_padded = _run(5)
-    # Exact 0.0 ULP parity on cand 0, all scores, LL, and bag_spec_gate!
     assert torch.equal(out_nopad["LL"], out_padded["LL"])
     assert torch.equal(out_nopad["delta_score"], out_padded["delta_score"])
     assert torch.equal(out_nopad["scores"], out_padded["scores"])
@@ -391,7 +379,6 @@ def test_reject_frozen_backbone_keys_in_ckpt(tmp_path: Path):
     with pytest.raises(RuntimeError, match="must not contain frozen backbone keys"):
         load_isodiff_v3_fwd6v2(bad_ckpt, real_ckpt, torch.device("cpu"))
 
-    # Also verify legacy checkpoint missing wrong_scans donor embargo audit fails closed!
     legacy_ckpt = tmp_path / "legacy_no_wrong_donor_audit.pt"
     torch.save(
         {
@@ -429,10 +416,6 @@ def test_canonical_first_3owner_tautomer_chain_closure():
 
     from casmi.isodiff_v3.fwd6v2 import _expand_h2_alias_closure
 
-    # Owner 0 (dropped by h2_drop) has stored key K0, canonical key C01
-    # Owner 1 (NOT dropped) has stored key K1, alias A12, canonical key C01 (links to Owner 0 ONLY via C01!)
-    # Owner 2 (NOT dropped) has stored key K2, canonical key A12 (links to Owner 1 ONLY via A12!)
-    # Owner 3 (unrelated clean owner) has stored key K3, canonical key C3
     keys_col = ["K0", "K1", "K2", "K3"]
     aliases_col = [[], ["A12"], [], []]
     canon_col = ["C01", "C01", "A12", "C3"]
@@ -465,7 +448,6 @@ def test_reuse_from_rejects_stale_checkpoint_or_params():
         "max_scans": 16,
         "fwd6v2_input_sha256": {"w1": "b" * 64, "h1": "c" * 64},
     }
-    # Valid match passes
     _validate_reuse_report(
         base_rep,
         ckpt_sha256="a" * 64,
@@ -473,7 +455,6 @@ def test_reuse_from_rejects_stale_checkpoint_or_params():
         max_scans=16,
         fwd6_input_sha256={"w1": "b" * 64, "h1": "c" * 64},
     )
-    # Stale checkpoint SHA rejected
     with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):
         _validate_reuse_report(
             base_rep,
@@ -482,7 +463,6 @@ def test_reuse_from_rejects_stale_checkpoint_or_params():
             max_scans=16,
             fwd6_input_sha256={"w1": "b" * 64, "h1": "c" * 64},
         )
-    # Changed max_scans rejected
     with pytest.raises(RuntimeError, match="max_scans mismatch"):
         _validate_reuse_report(
             base_rep,
@@ -491,7 +471,6 @@ def test_reuse_from_rejects_stale_checkpoint_or_params():
             max_scans=8,
             fwd6_input_sha256={"w1": "b" * 64, "h1": "c" * 64},
         )
-    # Changed fwd6 input digest rejected
     with pytest.raises(RuntimeError, match="fwd6v2 input SHA-256 mismatch"):
         _validate_reuse_report(
             base_rep,
@@ -509,7 +488,6 @@ def test_filter_blocked_wrong_scans_csr_preserves_neighbors():
     mod = _load_script_module("scripts/isodiff_v3/train_isodiff_v3_fwd6v2.py", "_train_isodiff_v3_fwd6v2_test")
     _filter_blocked_wrong_scans = mod._filter_blocked_wrong_scans
 
-    # 4 owners: owner 0 clean [10, 11], owner 1 H2-blocked [20, 21, 22], owner 2 held-val donor [25], owner 3 clean [30]
     wo = np.array([0, 2, 5, 6, 7], dtype=np.int64)
     ws = np.array([10, 11, 20, 21, 22, 25, 30], dtype=np.int64)
     dq = np.array([100, 200, 250, 300], dtype=np.int64)
@@ -532,12 +510,10 @@ def test_clear_stale_provenance_fail_closed_and_unlinks(tmp_path: Path):
     cert_dir = tmp_path / "cert"
     cert_dir.mkdir()
     (cert_dir / "provenance.json").write_text('{"swapguard_passed": true}\n')
-    # In-place --reuse-from targeting a certified dir fails closed and preserves it
     with pytest.raises(RuntimeError, match="cannot target an out_dir"):
         _clear_stale_provenance(cert_dir, reuse_from=cert_dir)
     assert (cert_dir / "provenance.json").is_file()
 
-    # Separate diagnostic/rerun dir unlinks any pre-existing stale provenance.json
     diag_dir = tmp_path / "diag"
     diag_dir.mkdir()
     (diag_dir / "provenance.json").write_text('{"swapguard_passed": true}\n')

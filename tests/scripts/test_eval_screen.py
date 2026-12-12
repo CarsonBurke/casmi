@@ -257,7 +257,6 @@ def test_packed_drawing_ids_require_actual_feature_rows(tmp_path, monkeypatch):
         screen.panel_protocol(m, dict(report, scoring_mode=dict(m["scoring_mode"], swap_seed=1)))
     with pytest.raises(ValueError, match="generation"):
         screen.panel_protocol(dict(m, molecule_store=None), report)
-    # Appending rows preserves the earlier identities. A rebuild must fail.
     pl.DataFrame(dict(smiles=["CC"], row=[2])).write_parquet(root / "index/000000000002.parquet")
     inputs.verify()
     screen.panel_protocol(m, report)

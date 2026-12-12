@@ -8,8 +8,6 @@ from scripts.discovery import tail_bound as bound
 
 
 def test_log_upper_bound_against_exhaustive_subsets():
-    # Independently enumerate possible passed sets, and solve for c by
-    # interval bisection on the derivative of the squared norm.
     for r in range(2, 9):
         for t in range(2, r + 1):
             costs = []

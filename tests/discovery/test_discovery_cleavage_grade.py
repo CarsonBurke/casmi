@@ -9,7 +9,6 @@ from scripts.discovery import cleavage_grade as g
 
 
 def physical():
-    # Each row is a candidate and each triple is (physical peak, cut, direction).
     events = [
         [(0, 0, 0), (0, 0, 1), (31, 1, 1), (32, 2, 0), (63, 2, 1), (64, 3, 0), (95, 3, 0)],
         [(0, 0, 0), (31, 1, 0), (32, 2, 0), (63, 3, 0), (64, 4, 0), (95, 5, 0)],

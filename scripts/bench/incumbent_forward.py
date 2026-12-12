@@ -50,7 +50,6 @@ def stage(out: Path, checkpoint: Path, candidates, spectra, query_spectra: dict,
 
     def record(model, store, spectra, items, cfg, workers, fingerprints, fp_row, peaks):
         start = time.monotonic()
-        # Keep the native host constructor and skip all CUDA graph construction in this phase.
         scorer = score.ItemScorer(model, None, store, spectra, items, cfg, score.amp_dtype(),
                                   workers, fingerprints, fp_row, peaks=peaks)
         collator = scorer.ds.collator
@@ -180,7 +179,6 @@ def bind(root: Path) -> dict:
         return (*result, scorer)
 
     score.candidate_store = candidate_store
-    # Fingerprints, where needed, are already in the staged model buffers.
     score.reads_fingerprints = lambda _model: False
     score.score_items = score_items
 
@@ -192,7 +190,6 @@ def bind(root: Path) -> dict:
     return profile
 
 
-# Dead: casmi.forward.readout no longer defines peak_rows, PeakTable or predict; kept as bench's incumbent reference.
 def prepare_readout(out: Path, source: Path, packed: Path | None = None) -> dict:
     from casmi.forward.readout import KEYS, peak_rows
 
@@ -215,7 +212,6 @@ def prepare_readout(out: Path, source: Path, packed: Path | None = None) -> dict
     return {"rows": len(cands), "scored": len(scored), "queries": len(qids)}
 
 
-# Dead: casmi.forward.readout no longer defines peak_rows, PeakTable or predict; kept as bench's incumbent reference.
 def readout(out: Path, source: Path, packed: Path, model: Path, device_name: str = "cuda") -> dict:
     import torch
 

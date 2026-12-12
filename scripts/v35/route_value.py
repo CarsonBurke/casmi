@@ -28,20 +28,20 @@ H = tuple(accumulate((Fraction(1, i) for i in range(1, MAX_RANK + 1)), initial=Z
 @dataclass(frozen=True, slots=True)
 class Candidate:
     key: str
-    score: float | None  # None only for an old key deliberately dropped after the search.
+    score: float | None
     probability: Mass
 
 
 @dataclass(frozen=True, slots=True)
 class Slate:
     candidates: tuple[Candidate, ...]
-    missing: Mass  # The answer is absent from the named union. A dropped key keeps its own mass.
+    missing: Mass
 
 
 @dataclass(frozen=True, slots=True)
 class Event:
     probability: Mass
-    after: Slate  # Answer probabilities conditional on this forecasted search outcome.
+    after: Slate
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,10 +72,10 @@ class Value:
 
 @dataclass(frozen=True, slots=True)
 class Selection:
-    actions: tuple[int, ...]  # 0 keeps the visible list, j > 0 selects actions[j-1].
+    actions: tuple[int, ...]
     spend: int
     expected_rr: Fraction
-    gain: Fraction  # Change in the all-query mean, including every missed answer.
+    gain: Fraction
 
 
 def _mass(value):
@@ -176,8 +176,6 @@ def _optimize(menus, budgets):
     without a dense question × budget table. Never combine two actions for one
     question. Equal reward favors lower spend, then lower actions from the end.
     """
-    # Avoid constructing a high-cost frontier when the independently best
-    # options already fit. The second component breaks spend ties at source.
     free = tuple(max(range(len(m)), key=lambda j, m=m: (m[j].delta, -m[j].cost)) for m in menus)
     free_cost = sum(m[j].cost for m, j in zip(menus, free, strict=True))
     free_gain = sum(m[j].delta for m, j in zip(menus, free, strict=True))

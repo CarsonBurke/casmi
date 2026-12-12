@@ -31,12 +31,10 @@ from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 from casmi.generate.edits import EDITS, _terminal_group_atoms, apply_edit
 
-MAX_GROUP = 64  # heavy atoms of the smaller side of a `move:any` bond (callers cap lower through `span`)
-RING_REACH = 3  # bonds from b to the new partner c of a `rewire:ring`
+MAX_GROUP = 64
+RING_REACH = 3
 HOSTS = frozenset({"C", "N", "O", "S"})
-# Atoms a `move:any` may carry on its moved end: organic, so no metal or explicit hydrogen is re-attached.
 ROOTS = frozenset({"C", "N", "O", "S", "P", "F", "Cl", "Br", "I"})
-# The vocabulary's own isomerising edits (its moves); its other edits change the formula.
 NEUTRAL_EDITS = tuple(e for e in EDITS if not e.delta_counts)
 OPS = ("move:any", "rewire:ring", "shift:CC", "move:oxo", *(e.name for e in NEUTRAL_EDITS))
 
@@ -50,7 +48,7 @@ def _gives_bond(atom: Chem.Atom) -> bool:
     """Can `atom` lose a single bond to a heavy atom and take a hydrogen instead (at its usual valence)?"""
     if atom.GetFormalCharge() != 0 or atom.GetSymbol() not in HOSTS:
         return False
-    return atom.GetSymbol() != "S" or atom.GetExplicitValence() == 2  # not a sulfoxide, sulfone or sulfonate
+    return atom.GetSymbol() != "S" or atom.GetExplicitValence() == 2
 
 
 def _joinable(x: Chem.Atom, y: Chem.Atom) -> bool:
@@ -88,7 +86,7 @@ def _rewired(mol: Chem.Mol, a: int, b: int, c: int, formula: str) -> str | None:
     if host.GetNumExplicitHs() > 0:
         host.SetNumExplicitHs(host.GetNumExplicitHs() - 1)
     left = rw.GetAtomWithIdx(b)
-    if left.GetIsAromatic() and left.GetSymbol() != "C":  # aromatic [n], [o+]...: its hydrogen is explicit
+    if left.GetIsAromatic() and left.GetSymbol() != "C":
         left.SetNumExplicitHs(left.GetNumExplicitHs() + 1)
     return _product(rw, (a, b, c), formula)
 

@@ -61,7 +61,6 @@ def test_step0_parity_when_enabled() -> None:
     ), f"Unexpected missing keys: {missing}"
 
     batch = _make_synthetic_batch(cfg_v7)
-    # Add non-zero s_prec_iso and scan_obs_feat to confirm zero-init yields exact step-0 parity
     batch["spec_batch"]["s_prec_iso"] = torch.randn(2, cfg_v7.s_max, 6)
     batch["fwd_ev"]["scan_obs_feat"] = torch.randn(batch["fwd_ev"]["scan_feat"].shape[0], 6)
 
@@ -74,7 +73,6 @@ def test_step0_parity_when_enabled() -> None:
     assert (out_v9.s_duel - out_v7.s_duel).abs().max().item() < 1e-6
     assert (out_v9.z_spec - out_v7.z_spec).abs().max().item() < 1e-6
 
-    # Also verify LatentCEEstimator step-0 exact parity on NaN-CE quadrature nodes
     base_ce = torch.tensor([[15.0, 35.0, 65.0], [15.0, 35.0, 65.0]])
     base_lp = torch.log_softmax(torch.zeros(2, 3), dim=-1)
     bf = torch.randn(2, 9)
@@ -89,10 +87,6 @@ def test_compute_scan_obs_stats_exact_isotopes() -> None:
     """Verify exact precursor survival, M+1/M+2 isotope ratios, breakdown stats, and empty-scan safety."""
     pmz = torch.tensor([300.1000, 400.2000, 250.0000], dtype=torch.float64)
     charge = torch.tensor([1, -1, 1], dtype=torch.long)
-    # Scan 0: frag at 100.05 (w=0.2), frag at 200.08 (w=0.2), M+0 at 300.100 (w=0.4),
-    #         M+1 at 301.1033 (w=0.1), M+2 (37Cl) at 302.0970 (w=0.1)
-    # Scan 1: pure fragments below pmz/2 (0% precursor survival)
-    # Scan 2: empty scan (0 valid peaks)
     peak_mz = torch.tensor([100.05, 200.08, 300.100, 301.1033, 302.0970, 120.0, 150.0], dtype=torch.float64)
     peak_w = torch.tensor([0.2, 0.2, 0.4, 0.1, 0.1, 0.6, 0.4], dtype=torch.float32)
     peak_valid = torch.ones(7, dtype=torch.bool)
@@ -104,22 +98,19 @@ def test_compute_scan_obs_stats_exact_isotopes() -> None:
     assert torch.isfinite(bf).all()
     assert torch.isfinite(pi).all()
 
-    # Scan 0 checks
-    assert abs(pi[0, 0].item() - 0.4) < 1e-5  # precursor_survival_frac
-    assert pi[0, 1].item() == 1.0  # has_m1_iso
-    assert abs(pi[0, 2].item() - (0.1 / 0.4) ** 2) < 1e-5  # m1_ratio = (w_m1/w_m0)^2
-    assert pi[0, 3].item() == 1.0  # has_m2_iso (37Cl at +1.9970 Da)
-    assert abs(pi[0, 4].item() - (0.1 / 0.4) ** 2) < 1e-5  # m2_ratio
-    assert abs(bf[0, 2].item() - (200.08 / 300.10)) < 1e-4  # max_frag_mz / pmz
-    assert abs(bf[0, 5].item() - 0.2) < 1e-5  # frac_below_half_pmz (100.05 < 150.05)
+    assert abs(pi[0, 0].item() - 0.4) < 1e-5
+    assert pi[0, 1].item() == 1.0
+    assert abs(pi[0, 2].item() - (0.1 / 0.4) ** 2) < 1e-5
+    assert pi[0, 3].item() == 1.0
+    assert abs(pi[0, 4].item() - (0.1 / 0.4) ** 2) < 1e-5
+    assert abs(bf[0, 2].item() - (200.08 / 300.10)) < 1e-4
+    assert abs(bf[0, 5].item() - 0.2) < 1e-5
 
-    # Scan 1 checks: zero precursor, 100% below half pmz
     assert pi[1, 0].item() == 0.0
     assert pi[1, 1].item() == 0.0
     assert pi[1, 3].item() == 0.0
     assert abs(bf[1, 5].item() - 1.0) < 1e-5
 
-    # Scan 2 (empty) checks: all zeros except pmz/500 & charge
     assert pi[2].abs().max().item() == 0.0
     assert bf[2, :7].abs().max().item() == 0.0
 
@@ -129,7 +120,6 @@ def test_latent_ce_aux_loss_and_grad_flow() -> None:
     torch.manual_seed(7)
     cfg = _v7_cfg(use_latent_ce=True, use_prec_iso_obs=True, ce_drop_prob=0.40, ce_aux_weight=0.15)
     m = SpecUni(cfg).train()
-    # Simulate warm-started v7-arch where Head-2 / Head-3 output heads are non-zero
     with torch.no_grad():
         m.cross_score_head.weight.normal_(std=0.05)
         m.duel_head.duel_mlp[-1].weight.normal_(std=0.05)
@@ -138,7 +128,6 @@ def test_latent_ce_aux_loss_and_grad_flow() -> None:
     batch["spec_batch"]["s_prec_iso"] = torch.randn(2, cfg.s_max, 6)
     batch["fwd_ev"]["scan_obs_feat"] = torch.randn(S_inst, 6)
 
-    # Simulate LatentCEEstimator forward with known-CE target on CE-dropped scans
     base_ce = torch.tensor([[15.0, 35.0, 65.0]]).expand(S_inst, 3)
     base_lp = torch.log_softmax(torch.zeros(S_inst, 3), dim=-1)
     bf = torch.randn(S_inst, 9)
@@ -151,7 +140,6 @@ def test_latent_ce_aux_loss_and_grad_flow() -> None:
     batch["fwd_ev"]["ce_has_true"] = ce_has_true
 
     out = m.forward_unified(**batch)
-    # Include ce_lat & lp_lat in a synthetic forward LL check as well as compute_specuni_loss
     loss_out = compute_specuni_loss(
         out,
         truth_idx=torch.tensor([0, 1]),
@@ -178,7 +166,6 @@ def test_fp16_finiteness_and_p_max_agnostic() -> None:
     torch.manual_seed(13)
     cfg = _v7_cfg(use_latent_ce=True, use_prec_iso_obs=True, p_max=16)
     m = SpecUni(cfg).eval()
-    # Non-zero perturbation on new heads to exercise active paths
     with torch.no_grad():
         m.latent_ce_est.delta_ce_head.weight.fill_(0.05)
         m.latent_ce_est.delta_pi_head.weight.fill_(0.05)

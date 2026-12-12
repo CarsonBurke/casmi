@@ -109,7 +109,6 @@ def specialize(table, batches):
     table.router.order = torch.arange(maximum, dtype=torch.int32, device="cuda")
     table.context.extra = hidden
     table.cap = cap
-    # The caller passes the same capacity proof on every update and held replay.
     table.sentinel = cap
     return dict(cap=list(cap), virtual=maximum, hidden=hidden, useful=useful)
 
@@ -163,7 +162,6 @@ def held(net, table, schedule, part):
 
 
 def train(table, batch, part, target, name, profile):
-    # Keep the actual model trained in the profile for the subsequent forward check.
     networks = []
 
     def make(arm):
@@ -181,7 +179,6 @@ def train(table, batch, part, target, name, profile):
     require(
         len(networks) == 1 and all(torch.isfinite(v).all().item() for v in state.values()), "invalid reader"
     )
-    # Match the deterministic reductions of the deployment reader on every held batch.
     torch.use_deterministic_algorithms(True)
     try:
         values, quality = held(networks.pop(), table, batch[-1], part)

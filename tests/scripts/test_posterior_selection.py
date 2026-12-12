@@ -19,7 +19,6 @@ from scripts.posterior.selection import (
 
 @pytest.fixture
 def competition():
-    # Multiple views, including views outside the selection estimand.
     family = np.repeat(np.arange(32), 4)
     position = np.arange(len(family)) % 4
     cells = {
@@ -45,7 +44,6 @@ def test_hold_entire_families_out_including_nonprimary_views(competition):
         m = rr[selected & cells[MEMBER]].mean(0)
         c = rr[selected & cells[MASKED]].mean(0)
         assert choice == np.argmax(0.85 * m + 0.15 * c)
-        # Alter the entire held family, including unsupported views.
         changed = rr.copy()
         changed[~selected] = 1 - rr[~selected]
         assert held_choices(family, cells, changed)[i] == choice
@@ -71,7 +69,6 @@ def test_no_anchor_selection_and_same_paired_draws_as_independent_grader(competi
             actual = report["contrasts"][pair][cell]
             np.testing.assert_allclose(actual["delta"], old["delta"])
             np.testing.assert_allclose(actual["ci95"], old["ci95"])
-    # Replacing a perfect anchor with a complete failure cannot change any selection.
     alt = selection_report(family, folds, cells, arms, {"z": 1 - anchor["z"]}, control="a", draws=539)
     assert report["stability"] == alt["stability"]
     assert report["held"]["family"]["exact"] == alt["held"]["family"]["exact"]

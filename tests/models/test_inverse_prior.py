@@ -81,7 +81,7 @@ def test_folded_prior_offsets_each_logit_by_the_prior_of_its_molecules_fold():
     assert not folded.training and not any(p.requires_grad for p in folded.parameters())
     S, C = 6, 2
     batch = _batch(np.random.default_rng(2), S, C)
-    batch["mol_hash"][torch.arange(S) * C] = batch["target_hash"]  # each spectrum's positive in its first slot
+    batch["mol_hash"][torch.arange(S) * C] = batch["target_hash"]
     fold = structure_fold(batch["mol_hash"].numpy(), 2)
     assert set(fold.tolist()) == {0, 1}, "the test needs molecules of both folds"
     with torch.no_grad():

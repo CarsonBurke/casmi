@@ -20,7 +20,7 @@ ROOT = writer.ROOT.parent / "discovery_observed_duplex_20261212"
 RELEASE = ROOT / "release"
 PARENT = "9445d4ee7d958250b2a535186e04d0e0e27571ed827f93bb946b1a3afaa1fae1"
 MARKER = "cbffd69e1be0b2ab4ae10d0fe64374cbc7be4d7732e549b7ebce6536b7336f77"
-CERTIFICATE = "6d097969e87f22d196221a8ac47afebfbad2eaa71487b0f1990aec535ead7528"
+CERTIFICATE = "b01e4da50a16659cb476163e99779f704bbe12d90165424955a65058b3f9c950"
 FIT = "ee3aa6a5294897c51b74cb4c816eca518c7ad5d42693435ec8abe81684f3eeeb"
 delivery = writer.delivery
 

@@ -46,7 +46,6 @@ def test_gradients_match_finite_difference_and_flip(arm):
         < 1e-4
     )
     if arm == "graph":
-        # Pure graph updates can only change the shared offset.
         param = rb.fit_arm(arm, raw, dv, w)["beta"]
         shifted = raw + np.repeat(dv @ param, 2)
         np.testing.assert_allclose(rb.coordinates(shifted)[0], rb.coordinates(raw)[0], atol=1e-12)

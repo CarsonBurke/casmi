@@ -223,7 +223,6 @@ def main() -> None:
         h1_fams = h1_p.owners["family"].to_numpy()
         np_fams = np_p.owners["family"].to_numpy()
 
-        # Arm 0: Exact deployed v8-release (0.526 LB)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_arch = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         rr_w1_v8 = (
@@ -277,7 +276,6 @@ def main() -> None:
             flush=True,
         )
 
-        # Attach upgraded engines ALONGSIDE v8 clean-corpus engines
         ev_ep1 = check_unsealed(ISODIFF_DIR / "eval_ep1_full")
         w1_sl = _attach_extra_upgraded(
             w1_p.slots,
@@ -307,7 +305,6 @@ def main() -> None:
             iso_path=ev_ep1 / "np500_isodiff.parquet",
         )
 
-        # SpecUni 5m NoRAG ONLY (100% RAG-free, NEVER specuni_p_absent!)
         w1_keys, w1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "w1")
         h1_keys, h1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "h1")
         np_keys, np_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "np500")
@@ -326,7 +323,6 @@ def main() -> None:
         del w1_keys, w1_pm, h1_keys, h1_pm, np_keys, np_pm, su_w1, su_h1, su_np
         gc.collect()
 
-        # SwapGuard tables with BOTH v8 clean engines AND upgraded pure-physics engines!
         e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
         e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
         sg_r, sg_p, _ = load_swapguard_tables(
@@ -360,7 +356,6 @@ def main() -> None:
         sg_p = sg_p.join(sg_su_p, on=["qid", "ik14"], how="left", maintain_order="left")
 
         arms: list[R2ArmSpec] = [
-            # R1: Ultra-lean ZeroSU — v8 clean-corpus E2E-v10.2 + TC-v7b + upgraded Dual-Forward (Fwd5-LCE + Fwd6b-LCE + Fwd4.5)
             R2ArmSpec(
                 name="r1a_v8clean_fwd13",
                 desc="ZeroSU Ultra-Lean: v8 clean-corpus E2E-v10.2 + TC-v7b + Dual-Forward (50/50 Fwd5+Fwd6b + Fwd4.5), resid",
@@ -387,7 +382,6 @@ def main() -> None:
                 additive_phys=True,
                 min_weight_share=0.15,
             ),
-            # R2: Dual-E2E ZeroSU — add ZeroCE E2E-v2 stepped-CE alongside v8 clean-corpus E2E-v10.2 + TC-v7b + Dual-Forward
             R2ArmSpec(
                 name="r2a_duale2e_fwd13",
                 desc="ZeroSU Dual-E2E: E2E-v10.2 + E2E-v2 stepped + TC-v7b + Dual-Forward (Fwd5+Fwd6b+Fwd4.5), resid",
@@ -408,7 +402,6 @@ def main() -> None:
                 additive_phys=True,
                 min_weight_share=0.12,
             ),
-            # R3: Dual-E2E + TC-v3 NoRAG ZeroSU
             R2ArmSpec(
                 name="r3a_duale2e_tcv3nr_fwd13_add",
                 desc="ZeroSU Full-PurePhys: E2E-v10.2 + E2E-v2 stepped + TC-v7b + TC-v3 NoRAG + Dual-Forward, additive_phys",
@@ -416,7 +409,6 @@ def main() -> None:
                 additive_phys=True,
                 min_weight_share=0.08,
             ),
-            # R4: v8 clean-corpus + Dual-Forward + SpecUni 5m NoRAG (100% RAG-free SpecUni!)
             R2ArmSpec(
                 name="r4a_v8clean_fwd13_su5nr",
                 desc="CleanLib + SpecUni 5m NoRAG: E2E-v10.2 + TC-v7b + Dual-Forward + SpecUni 5m NoRAG (+w_su_inv=0.05), resid",
@@ -443,7 +435,6 @@ def main() -> None:
                 use_su=True,
                 min_weight_share=0.10,
             ),
-            # R5: Full CleanLib + Dual-E2E + Dual-Forward + SpecUni 5m NoRAG
             R2ArmSpec(
                 name="r5a_duale2e_fwd13_su5nr_add",
                 desc="Full CleanLib + SpecUni 5m NoRAG: E2E-v10.2 + E2E-v2 stepped + TC-v7b + Dual-Fwd + SpecUni 5m NoRAG, additive_phys",
@@ -453,7 +444,6 @@ def main() -> None:
                 use_su=True,
                 min_weight_share=0.08,
             ),
-            # R6: IsoDiff-v2 ep1 strictly within-channel on top of ZeroSU and +SU5m NoRAG
             R2ArmSpec(
                 name="r6a_v8clean_fwd13_add_iso",
                 desc="ZeroSU Ultra-Lean (r1b) + IsoDiff-v2 ep1 strictly within-channel Top-8 (OOF alpha)",
@@ -701,7 +691,6 @@ def main() -> None:
             iso_alphas[spec.name] = iso_a
             gc.collect()
 
-        # Arm 4: Union(Top-64 release, Top-64 s2) live slate parity on best ZeroSU and best +SU
         print("\n[3/4] Arm 4 — Exact `Union(Top-64 release, Top-64 s2)` Live Slate Parity Check...", flush=True)
         stage_b_cols = [
             "e2e_score", "e2e_tta_score", "e2e_tta_stock", "e2e_p_absent", "e2e_v2_score",
@@ -733,7 +722,6 @@ def main() -> None:
             del w1_u64, h1_u64, np_u64
             gc.collect()
 
-        # Save all candidate bundles cleanly (convert Path -> str!)
         print("\n[4/4] Saving bundles & full Round-2 report...", flush=True)
         bnd_dir = args.out_dir / "bundles"
         bnd_dir.mkdir(parents=True, exist_ok=True)

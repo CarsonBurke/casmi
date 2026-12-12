@@ -51,7 +51,6 @@ def reference(table: Tensor, codes: Tensor) -> Tensor:
 
 @triton.jit
 def _partition(scores, live, BACKWARD: tl.constexpr):
-    # The background has logit zero and no learned embedding.
     peak = tl.maximum(0.0, tl.max(scores, 0))
     weight = tl.where(live[:, None], tl.exp(scores - peak[None, :]), 0.0)
     normalizer = tl.exp(-peak) + tl.sum(weight, 0)
@@ -73,7 +72,6 @@ def _fused(
     BLOCK: tl.constexpr,
     BACKWARD: tl.constexpr,
 ):
-    # One programme owns all channels and sites of the same candidate.
     row = tl.program_id(0)
     site = tl.arange(0, BLOCK)
     channel = tl.arange(0, 16)
@@ -109,7 +107,6 @@ def _fused(
             addr = GRAD + offset[None, :] + index[:, None] * 16
             tl.atomic_add(addr, dx * 0.5, mask=live[:, None], sem="relaxed")
     else:
-        # Signal malformed producers without a host sync or an invalid load.
         invalid = tl.max((~live & ((i0 | i1 | i2 | i3) != 0)).to(tl.int32), 0)
         norm = tl.log(count + 1.0)
         mean = tl.sum(x, 0) / tl.maximum(count, 1.0)

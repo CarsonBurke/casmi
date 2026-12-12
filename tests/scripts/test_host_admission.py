@@ -37,7 +37,7 @@ def test_a_younger_job_waits_while_the_oldest_fits_and_a_dead_pid_frees_its_plac
         lambda n, _w: got.append(n), poll=0.02)))
     waiter.start()
     time.sleep(0.3)
-    assert got and set(got) == {2}  # it fits, but so does the older job, which goes first
+    assert got and set(got) == {2}
     older.kill()
     older.wait()
     waiter.join(5)
@@ -57,16 +57,15 @@ NOW = 10_000.0
 
 
 @pytest.mark.parametrize(("head_waited", "head_fits", "starts"), [
-    (60, False, "main"),  # backfill: the head can't start, so the younger job that fits does
-    (60, True, None),  # the head fits: it goes first
-    (admission.STARVE_S, False, None),  # the head has waited past the bound: nothing overtakes it
+    (60, False, "main"),
+    (60, True, None),
+    (admission.STARVE_S, False, None),
 ])
 def test_backfill_is_bounded_by_the_heads_wait(head_waited, head_fits, starts):
     state = queue({"name": "head", "since": NOW - head_waited}, {"name": "small", "since": NOW})
     place = lambda j: "main" if j["name"] == "small" or head_fits else None  # noqa: E731
     assert admission.may_start(state, "000000001", place, NOW) == starts
     assert admission.may_start(state, "000000000", place, NOW) == ("main" if head_fits else None)
-
 
 
 BUDGETS = {"mem": 18.0, "vram": 30.0}
@@ -85,11 +84,11 @@ def fits(new: dict, running: list[dict], seen: dict) -> bool:
 
 
 @pytest.mark.parametrize(("running", "seen", "largest", "too_big"), [
-    ([job(10, unit="a")], readings(), 8, 8.5),  # declarations sum
-    ([job(4, unit="a")], readings(mem=(9.0, {"a": 9.0})), 9, 9.5),  # a job over its declaration counts its use
-    ([job(8, unit="a")], readings(mem=(5.0, {"a": 5.0})), 10, 10.5),  # under it, its declaration, counted once
-    ([], readings(mem=(12.0, {})), 6, 6.5),  # memory the ledger cannot see (an old snapshot's job) counts
-    ([job(5, unit="a")], readings(mem=(9.0, {"a": 3.0})), 7, 7.5),  # both together: 5 declared + 6 unseen
+    ([job(10, unit="a")], readings(), 8, 8.5),
+    ([job(4, unit="a")], readings(mem=(9.0, {"a": 9.0})), 9, 9.5),
+    ([job(8, unit="a")], readings(mem=(5.0, {"a": 5.0})), 10, 10.5),
+    ([], readings(mem=(12.0, {})), 6, 6.5),
+    ([job(5, unit="a")], readings(mem=(9.0, {"a": 3.0})), 7, 7.5),
 ])
 def test_host_admission_counts_declared_measured_and_unseen(running, seen, largest, too_big):
     assert fits(job(largest), running, seen) and not fits(job(too_big), running, seen)
@@ -97,20 +96,20 @@ def test_host_admission_counts_declared_measured_and_unseen(running, seen, large
 
 def test_vram_binds_on_its_own_and_counts_other_processes():
     running = [job(2, vram=12, unit="a")]
-    seen = readings(vram=(16.0, {"a": 10.0}))  # 6 GiB of the desktop and an agent's GPU test
+    seen = readings(vram=(16.0, {"a": 10.0}))
     assert fits(job(2, vram=12), running, seen) and not fits(job(2, vram=12.5), running, seen)
 
 
 def test_a_job_that_cannot_fit_runs_alone_once_only_what_never_leaves_remains():
     big = job(20)
-    assert not fits(big, [job(1, unit="a")], readings())  # it waits for every admitted job
-    assert not fits(big, [], readings(mem=(5.0, {})))  # and for jobs the ledger cannot see (an old snapshot's)
+    assert not fits(big, [job(1, unit="a")], readings())
+    assert not fits(big, [], readings(mem=(5.0, {})))
     assert fits(big, [], readings(mem=(0.1, {})))
-    assert not fits(job(1), [job(20, unit="a")], readings())  # and nothing joins it
-    display = readings(vram=(2.2, {}), fixed_vram=2.2)  # VRAM no job holds, which never leaves
-    for vram in (29.0, 30.0, 40.0):  # under the budget but not beside the display, at it, and over it
+    assert not fits(job(1), [job(20, unit="a")], readings())
+    display = readings(vram=(2.2, {}), fixed_vram=2.2)
+    for vram in (29.0, 30.0, 40.0):
         assert fits(job(1, vram=vram), [], display)
-    assert not fits(job(1, vram=29), [], readings(vram=(6.0, {}), fixed_vram=2.2))  # an agent's GPU test holds 3.8
+    assert not fits(job(1, vram=29), [], readings(vram=(6.0, {}), fixed_vram=2.2))
     assert not fits(job(15, vram=40), [], readings(mem=(4.0, {}), vram=(2.2, {}), fixed_vram=2.2))
 
 
@@ -126,15 +125,12 @@ def test_the_card_reading_splits_what_never_leaves_from_other_jobs(monkeypatch):
     monkeypatch.setattr(gpuscope.admission, "gpu_memory", lambda: (16.2, 31.8, by))
     used, mine, fixed = gpuscope.measure([job(4, vram=8, unit="casmi-gpu-7-1")])["vram"]
     assert (used, mine) == (16.2, {"casmi-gpu-7-1": 6.0})
-    assert fixed == pytest.approx(16.2 - 14.4 + 0.4)  # what no process holds, and the desktop's
+    assert fixed == pytest.approx(16.2 - 14.4 + 0.4)
 
 
 def test_unmeasured_resources_count_declarations_only():
     assert fits(job(8, vram=20), [job(10, vram=10, unit="a")], {"mem": None, "vram": None})
     assert not fits(job(9, vram=20), [job(10, vram=10, unit="a")], {"mem": None, "vram": None})
-
-
-
 
 
 def test_more_workers_than_the_hosts_limit_need_the_leads_approval():
@@ -153,10 +149,10 @@ def test_a_job_granted_more_cpus_than_the_limit_runs_on_the_limit():
                                    setaffinity=lambda pid, cpus: set_to.append(list(cpus)))
     assert granted == "8 CPUs, grant 8" and set_to == [[0, 1, 2, 3]]
     assert env == {"MLQ_CPUS": "4", "OMP_NUM_THREADS": "4", "POLARS_MAX_THREADS": "2", "OTHER": "8"}
-    within = {"MLQ_CPUS": "2.5"}  # a fractional quota over a wide cpuset: narrowed CPUs, the quota kept
+    within = {"MLQ_CPUS": "2.5"}
     assert admission.clamp_cpus(within, getaffinity=lambda pid: set(range(24)), setaffinity=lambda *a: None)
     assert within == {"MLQ_CPUS": "2.5"}
-    wide = {"MLQ_CPUS": "8"}  # a grant above the limit on a narrower cpuset still says the limit
+    wide = {"MLQ_CPUS": "8"}
     assert admission.clamp_cpus(wide, getaffinity=lambda pid: {0}, setaffinity=lambda *a: 1 / 0) == "1 CPUs, grant 8"
     assert wide == {"MLQ_CPUS": "4"}
     small = {"MLQ_CPUS": "4"}
@@ -191,7 +187,7 @@ def test_no_script_submits_more_cpus_than_the_hosts_limit():
     assert not wide, f"--cpus above {admission.MAX_WORKERS}: use cpujob or snap_submit, or get the lead's OK: {wide}"
 
 
-CPUS_BOUNDED = {  # an mlq --cpus from a variable, and where it is held to the host's limit
+CPUS_BOUNDED = {
     "scripts/host/cpujob": "--threads over MAX_WORKERS is refused (admission.over_limit)",
     "scripts/omni/snap_submit.py": "--cpus over MAX_WORKERS is refused (admission.over_limit)",
     "scripts/bench/refit_evidence_run.py": "--workers choices 1-4",
@@ -204,7 +200,7 @@ def test_an_mlq_cpus_from_a_variable_is_bounded_where_it_is_set():
     job()'s argument until 2026-11-23. Each one must be bounded, and listed here with how."""
     root = HOST.parents[1]
     literal = re.compile(r"""--cpus['"]?(?:,|\s|=)\s*['"]?\d""")
-    named = re.compile(r"""--cpus(?:['"],|\s|=)\s*['"]?(?:\$|f["']|str\(|[A-Za-z_])""")  # a list item, or a flag
+    named = re.compile(r"""--cpus(?:['"],|\s|=)\s*['"]?(?:\$|f["']|str\(|[A-Za-z_])""")
     found = {str(p.relative_to(root)) for d in ("scripts", "src") for p in sorted((root / d).rglob("*"))
              if p.is_file() and p.suffix in ("", ".py", ".sh") and p.name != "casmi_admission.py"
              and any(named.search(line) and not literal.search(line) and "mlq" in text
@@ -213,14 +209,13 @@ def test_an_mlq_cpus_from_a_variable_is_bounded_where_it_is_set():
     assert found - CPUS_BOUNDED.keys() == set(), "bound each variable --cpus to MAX_WORKERS and list it in CPUS_BOUNDED"
 
 
-
 def test_a_job_queued_without_mlqs_memory_is_refused_at_its_start(tmp_path):
     """23741's family queued `mlq submit -- gpuscope --mem 4G ...`: gpuscope's --mem was no admission, and mlqd capped
     and charged the job its 24G default."""
     assert admission.undeclared(4096, 4 * 2 ** 30) is None
-    assert admission.undeclared(4096, int(4.5 * 2 ** 30)) is None  # a margin over the command's own cap
-    assert admission.undeclared(4096, 20 * 2 ** 30) is None  # declared to mlq, if generously: mlq's to charge
-    assert admission.undeclared(24 * 1024, 24 * 2 ** 30) is None  # a job that declares mlq's default itself
+    assert admission.undeclared(4096, int(4.5 * 2 ** 30)) is None
+    assert admission.undeclared(4096, 20 * 2 ** 30) is None
+    assert admission.undeclared(24 * 1024, 24 * 2 ** 30) is None
     assert "--memory" in admission.undeclared(4096, 24 * 2 ** 30)
     assert "--memory" in admission.undeclared(4096, None)
     (tmp_path / "memory.max").write_text("max\n")
@@ -229,7 +224,7 @@ def test_a_job_queued_without_mlqs_memory_is_refused_at_its_start(tmp_path):
     assert admission.own_cap(tmp_path) == 2 ** 30
 
 
-SUBMIT_PASSES_THROUGH = {  # their mlq options come from the caller, who must declare --memory (checked there)
+SUBMIT_PASSES_THROUGH = {
     "scripts/bench/incumbent_budget.py": "refuses a submit command without --memory",
     "scripts/omni/snap_submit.py": "--memory-max is required and becomes --memory",
     "scripts/e2s/submit.sh": "refuses options without --memory",

@@ -81,7 +81,6 @@ def clean_payload(work: Path, phase: str) -> None:
 def lease_receipt(job: int) -> dict:
     saved = json.loads(subprocess.check_output(["mlq", "show", str(job), "--json"]))
     seconds = sum(attempt["finishedAt"] - attempt["createdAt"] for attempt in saved["attempts"] if "finishedAt" in attempt) / 1000
-    # mlq's measured peaks over the attempts (absent for jobs from before it measured them)
     used = [attempt.get("resources", {}).get("usage", {}) for attempt in saved["attempts"]]
     peaks = {f"{name}_peak_bytes": max((u[key] for u in used if key in u), default=None)
              for name, key in (("anon", "anonPeak"), ("memory", "memoryPeak"))}

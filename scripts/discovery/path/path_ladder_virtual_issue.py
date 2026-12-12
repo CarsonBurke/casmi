@@ -222,7 +222,6 @@ def _part(old, b, owners, profile):
 
 
 def _profile(a, b, pool):
-    # Include every tail carrier group plus a systematic ordinary sample.
     lengths = np.diff(b.start)
     ordinary = np.arange(0, len(lengths), 48)
     tail = np.flatnonzero(lengths >= 6)[:512]
@@ -249,7 +248,6 @@ def _issue(a, b, pool, scope):
         stage = Path(tmp) / "issue"
         stage.mkdir()
         with (stage / "alias").open("xb") as fa, (stage / "moments").open("xb") as fm:
-            # Preserve owner order at the writer. Bound outstanding tasks.
             ids = np.arange(len(a.index))
             block = 64
             window = 4 * grant() * block

@@ -17,7 +17,7 @@ from scripts.discovery.refit_model_data import require
 
 REFERENCE = "9405efa699d54fcb74957fc16f79668eea98468e4f4fed76fe0bdbee19a5f95f"
 PARENTS = ("catalogue", "pair")
-PARENT_JUDGE = "1a1561cdb39c50681a49ebbd096153133d8eaebc696a881db4a48b088e584fa5"
+PARENT_JUDGE = "74948f8773ec9ff16e3014df6d88255b7deba4947446ab378a2b8d7276aad4c9"
 
 
 def comparisons(arms):

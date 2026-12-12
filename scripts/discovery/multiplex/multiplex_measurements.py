@@ -78,7 +78,6 @@ def provenance():
         )
         .collect()
     )
-    # Project only public, eligible ALL accession metadata.
     source = (
         pl.scan_parquet(CENSUS)
         .filter(pl.col("library").str.starts_with(SOURCE), pl.col("admissible"), pl.col("ingest_lib") == LIB)
@@ -119,8 +118,6 @@ def events(frame, peaks):
         (last >= first).all() and np.array_equal(last - first + 1, frame["n_peaks"].to_numpy()),
         "misaligned measurements",
     )
-    # Compare native lists directly after grouping by four necessary keys.
-    # A signature bucket containing any unequal lists contributes no targets.
     slot = frame.select("scan", "n_peaks").with_columns(
         m1=pl.Series(peaks.mz[first]),
         m2=pl.Series(peaks.mz[last]),
@@ -130,7 +127,6 @@ def events(frame, peaks):
     origin = slot.select(pl.col("scan").min().over("n_peaks", "m1", "m2", "y1", "y2"))["scan"].to_numpy()
     check = _exact(scan, origin, offset, peaks.mz, peaks.intensity)
     unequal = np.isin(origin, np.unique(origin[~check]))
-    # Split even same-owner rows in a collision bucket for the copy screen.
     return frame.with_columns(event=pl.Series(np.where(unequal, scan, origin)), exact=pl.Series(~unequal))
 
 
@@ -206,8 +202,6 @@ def gather(groups):
     marked = rows.join(
         info.select("event", "verified", "groups", "one_carrier"), on="event", how="left", validate="m:1"
     )
-    # Never allow an unverified coincidence between distinct custody groups to
-    # bypass the subsequent full copy screen.
     marked = marked.with_columns(
         event=pl.when((pl.col("groups") > 1) | ~pl.col("one_carrier"))
         .then(pl.col("scan"))
@@ -216,8 +210,6 @@ def gather(groups):
     accepted = marked.filter(pl.col("verified"))
     keep = marked.filter(pl.col("group").is_in(accepted["group"].unique().implode()))
     require(not keep["verified"].null_count(), "unclassified event")
-    # Repeated spectra with unmatched controls are never allowed to disappear
-    # just because one of their names was not issued.
     summary = dict(
         scans=len(eligible),
         siblings=len(rows),

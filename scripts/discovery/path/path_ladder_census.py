@@ -15,7 +15,6 @@ SOURCE = "fb9360dea0375b7357742843886fab455dfde8a7d02ee90c195be60ef7c4b551"
 
 
 def owners(ions):
-    # All fields except the carrier, which cancels from every same-scan pair.
     fields = np.r_[0:6, 7:16]
     return [sha(a[:, fields]) for a in ions]
 

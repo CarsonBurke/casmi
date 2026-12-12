@@ -137,7 +137,7 @@ def _separations(atoms, ends, kinds, ring):
 
 
 class Cut(NamedTuple):
-    order: int  # 1, 2, 11, 12 or 22. Other bond types enter only the skeleton bound.
+    order: int
     x: bytes
     y: bytes
     sx: bytes
@@ -346,7 +346,6 @@ def evaluate(mask, slates, menus, graphs):
             for k in (1, 4, 16):
                 starts = [s for arm, rows in offers.items() if name in (arm, "both") for s in rows[:k]]
                 frontier = propose(starts, graphs)
-                # Use all prefixes as issued, including any correct answers. No truth-conditioned redraws.
                 if reached and (top or k != 1):
                     continue
                 require(truth not in frontier.keys, "unexpected correct start")

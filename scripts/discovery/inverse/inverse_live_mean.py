@@ -64,7 +64,6 @@ def substitute(menu, energy):
         ),
         "invalid input or covariate order",
     )
-    # The old retrieval scalar uses the same arcsinh scale and two source interactions.
     v = energy.astype(float)
     relative = 0.5 * np.arcsinh((v - np.maximum.reduceat(v, menu.start)[menu.owner]) / 4.0)
     terms = np.column_stack((relative, relative[:, None] * x[:, [2, 4]]))

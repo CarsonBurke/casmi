@@ -19,8 +19,6 @@ def writer(bundle):
 
 
 def _nonuniform(writer):
-    # Exercise every position and attention block. Native initialization has
-    # a zero output layer, which is useful only for checking exact ties.
     w = writer.model.formula_head.output.weight
     w.copy_(0.13 * torch.sin(torch.arange(w.numel()).reshape(w.shape) * 0.261))
 
@@ -119,7 +117,6 @@ def test_open_window_scores_past_512_with_one_blind_and_one_memory_projection(wr
 def test_native_slots_keep_original_bank_tie_order_and_repeated_last_route(writer):
     row, index = _wide()
     candidates = np.concatenate(list(index.writer_window(650.0)))
-    # Duplicate literal records and an unselected in-bank formula can both occur.
     counts = candidates[[2, 2, 1, 3, 4]]
     order = np.argsort(counts @ ELEMENT_MASSES)
     writer.bank.formula_counts = counts[order]
@@ -131,8 +128,6 @@ def test_native_slots_keep_original_bank_tie_order_and_repeated_last_route(write
     [(_, control)] = score_stream(writer, [row], index, extra=0)
     np.testing.assert_array_equal(control.routes, baseline)
     assert control.extra_scored == 0
-    # Offer exactly the fourth distinct composition as an extra. Its count
-    # vector remains in the bank even though native routing skipped it.
     missing = next(x for x in counts if not np.any((baseline == x).all(axis=1)))
     box = dict(zip(ELEMENTS, missing, strict=True))
     [(_, extended)] = score_stream(writer, [row], FormulaIndex(box, lower=box), extra=1)

@@ -50,7 +50,6 @@ def _plan(a, other, canonical, *, group_batch=128, batch=64):
     diff_ac = valid & (original != third).any(1)
     diff_bc = valid & (second != third).any(1)
     fresh = diff_ab | diff_ac
-    # Targets count EOS and exclude BOS. Unsupported rows abstain in all three arms.
     targets = np.where(valid[:, None], length - 1, 0)
     distinct = np.column_stack([fresh, diff_ab, diff_ac & diff_bc])
     gather = np.column_stack([np.zeros(len(valid), int), diff_ab, np.where(diff_ac, 1 + diff_bc, 0)])

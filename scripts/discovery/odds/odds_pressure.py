@@ -71,12 +71,10 @@ def _allocations(z, order, n, target):
                 d = (z[i, y] - a) + 0.5 * (a - b) - t / r
                 v = -r * abs(d)
                 prize = 1 / k - (1 / (k + 1) if k < 25 else 0.0)
-                # The integral constant cancels against the derivative normalization.
                 slope = 8 * prize * math.exp(v - d) / (1 + math.exp(v)) ** 2
                 for j in range(count):
                     col = order[i, j]
                     result[arm, i, col] += slope * (sensitivity[j] / (dx + du) - (1.0 if col == y else 0.0))
-                # Rank k=1 already has exactly the winner's stand-alone scaling.
                 if arm == 0 and k == 1:
                     for j in range(count):
                         col = order[i, j]
@@ -142,8 +140,6 @@ class Formula:
         return self.softmax(combined - b * native) - self.softmax(combined - a * native)
 
     def physical_gradient(self, gradient, correction):
-        # For each formula, every output logit sees the same difference
-        # of log partitions. Sum the cotangents before multiplying.
         return gradient + self.total(gradient) * correction
 
 

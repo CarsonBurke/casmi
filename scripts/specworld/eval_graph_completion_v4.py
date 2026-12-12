@@ -465,7 +465,6 @@ def build_prep_receipt(
         else:
             raise ValueError(f"Inconsistent job provenance/donor_subgraph pair: prov={prov!r}, has_donor={d_sub is not None}")
     if plan_entries is None:
-        # Derive plan_entries from records + formula_entries when called directly in fixtures
         plan_entries = []
         for rec, (qid_e, forms_e, unres_e) in zip(records, formula_entries, strict=True):
             has_inc = record_has_db_incumbents(rec)
@@ -655,7 +654,6 @@ def validate_prebuilt_arm_cache(
         if str(receipt.get("planner_config_sha256") or "") != exp_p_sha:
             raise ValueError(f"Prebuilt cache planner_config_sha256 mismatch vs current serve config for {ctx}")
 
-    # Recompute CURRENT guarded formulas + DB-incumbent state + resolved quotas and verify exact match!
     cur_f_entries, cur_plan_entries, cur_unres_qids, cur_expected_plan = _resolve_panel_formula_state(
         records, fh_top2_map=fh_top2_map, serve_cfg=serve_cfg
     )
@@ -1039,8 +1037,6 @@ def _build_v4_jobs_worker(item: dict[str, Any]) -> dict[str, Any]:
         if item.get("k_cap") is not None
         else resolve_gc_query_cap(has_db_incumbents=has_db_incumbents, cfg=serve_cfg)
     )
-    # NEVER treat raw `seed_mks` as canonical `metric_key`s: pass strictly as `raw_key_map` so
-    # `_smiles_exclusion_keys` ALWAYS runs canonical tautomerization (`metric_key(smi)`)!
     raw_key_map = dict(zip(seed_smiles, seed_mks, strict=False)) if seed_mks else None
 
     f_menu_use, quotas, planned = plan_gc_query_jobs(
@@ -1311,7 +1307,6 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                             admitted_by_qi,
                             global_embargo_keys=forbid_base,
                         )
-                        # FAIL CLOSED immediately on any truth-copy or v4clean embargo violation!
                         validate_donor_copy_audit(
                             copy_audit,
                             expected_n_queries=len(recs),
@@ -1351,7 +1346,6 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                             flush=True,
                         )
 
-                # Measure real single-threaded live donor construction via the EXACT SAME `plan_gc_query_jobs`!
                 t_probe_don = time.monotonic()
                 (
                     probe_items,
@@ -1383,7 +1377,6 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                     fail_on_embargo_leak=(regime == "v4clean"),
                     context=f"{regime}/timing_probe_heavy16",
                 )
-                # Remap probe job `qi` to local `0..len(probe_recs)-1` when signing `jobs_payload_sha256`
                 qi_to_local = {int(it["qi"]): loc_i for loc_i, it in enumerate(probe_items)}
                 probe_jobs_local = [
                     (qi_to_local[j[0]], j[1], j[2], j[3], j[4], j[5], j[6]) for j in probe_jobs
@@ -1579,8 +1572,6 @@ def _decode_v4_arm(
                     sub_qids = [int(records[jobs_meta[ji][0]]["qid"]) for ji in cur_idxs]
                     sub_dons = [jobs_meta[ji][5] for ji in cur_idxs]
 
-                    # ZERO bucket/batch-sequence RNG salt: per-draw identity seed depends ONLY on
-                    # (seed + pass_i * 1000003, qid, formula, donor_identity, abs_draw_idx)!
                     with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
                         out_g = model.sample_complete_graphs(
                             sub_forms,
@@ -1820,7 +1811,6 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
             pre_reg = v4_pre["prebuilt"][args.regime]
             mcs_per_panel = _load_mcs_summary_optional(args.stage1_dir, args.regime)
 
-        # FAIL CLOSED on legacy / unaudited / mismatched caches BEFORE running ANY GPU decode!
         expected_policy_tag = UNIFIED_DONOR_POLICY_TAG if args.donor_mode == "v4_rewrite" else "v3_exact"
         validated_receipts: dict[str, dict[str, Any]] = {}
         for panel, recs, fh_map, spec_field in (
@@ -2156,7 +2146,6 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
         t0 = time.monotonic()
         with (out_dir / "v4_phase_b.pkl").open("rb") as fh:
             bdata = pickle.load(fh)
-        # FAIL CLOSED if ANY mandatory donor_copy_audit pool or field is missing (zero default-to-0!)
         audits = validate_regime_donor_audits(bdata.get("regime_donor_audits"), regime=args.regime)
 
         sp_store = SpectrumStore(check_unsealed(DATA_ROOT / DEFAULT_SPECTRA_STORE))

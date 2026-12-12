@@ -25,23 +25,9 @@ from casmi.molstore import MAX_FRAGMENTS
 from casmi.transformer import ReLU2
 
 BLOCK = 128
-# Flex attention is only a fused kernel compiled (eager it materialises the scores and cannot be captured in a
-# CUDA graph); inside an already compiled model this is inlined. No backward on the CPU: the blocks run on CUDA.
-# Called on its own only from an eager forward (a diagnostic pass over one of the process's static batches), so its
-# shapes are those batches' fragment slots: a trainer's step shapes and its read shapes, each in up to two dtypes.
 _flex = compiled(flex_attention, variants=16, fullgraph=True)
-# How fragment `k` relates to fragment `q` (atom sets): itself, a proper subset of it (a further fragment of
-# `q`), a proper superset (a precursor of `q`), its complement in the molecule (the other side of the same
-# cleavage), disjoint otherwise, or overlapping. Each, besides itself, also when the two share a formula
-# (isomeric fragments, which compete for the same peaks).
 RELATIONS = ("self", "child", "parent", "complement", "disjoint", "overlap")
 N_RELATIONS = 2 * len(RELATIONS)
-# Flex attention accumulates the gradient of a captured bias with one atomic add per score element, into the
-# few (head, relation) entries a tile reads: heavily contended. Each (query, key) pair reads one of
-# BIAS_COPIES ** 2 copies of the table instead, by the low bits of both indices (autograd sums them back), so
-# the elements of a BLOCK x BLOCK tile that share an address are (BLOCK / BIAS_COPIES) ** 2 per relation. Keyed
-# by the key's bits alone (64 copies, 128 elements an address) the backward was 16 times the forward and the
-# step 9 times fwd-v2's. The sum is still atomic, so the bias's gradient is not bitwise reproducible.
 BIAS_COPIES = 64
 
 
@@ -51,7 +37,6 @@ def runs(frag_mol: torch.Tensor, n_in: torch.Tensor, chunk_len: int, mols: int) 
     (padding: 0)."""
     chunk = torch.arange(frag_mol.shape[0], device=frag_mol.device) // chunk_len
     key = torch.where(n_in > 0, frag_mol, mols + chunk)
-    # The first slot is not counted as a start, so the scan itself is the run index (see FragmentContext).
     start = torch.zeros_like(key, dtype=torch.bool)
     start[1:] = key[1:] != key[:-1]
     return torch.cumsum(start, 0, dtype=torch.int32)
@@ -197,10 +182,10 @@ class FragmentSetBlock(nn.Module):
             def score_mod(score, b, h, qi, ki):
                 copy = (qi & (BIAS_COPIES - 1)) * BIAS_COPIES + (ki & (BIAS_COPIES - 1))
                 return score + bias[h, copy, ctx.relation(qi, ki)]
-        else:  # no gradient, no contention: the table itself
+        else:
             def score_mod(score, b, h, qi, ki):
                 return score + self.rel_bias[h, ctx.relation(qi, ki)]
 
-        a = _flex(q, k, v, score_mod=score_mod, block_mask=ctx.mask)  # (1, heads, N, d / heads)
+        a = _flex(q, k, v, score_mod=score_mod, block_mask=ctx.mask)
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d))
         return x + self.ffn(self.ln2(x))

@@ -12,7 +12,6 @@ from scripts.v34 import slate_prior_inputs as builder
 
 
 def census():
-    # Raw a and aa share A. Unretained C and alias aa beat a after prior removal.
     primary = pl.DataFrame(
         dict(
             uid=["u"] * 4,

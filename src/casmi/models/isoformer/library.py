@@ -14,7 +14,7 @@ PEAK_FIELDS = (
     "query_sqrt_i", "direct_sqrt_i", "direct_residual", "shifted_sqrt_i",
     "shifted_residual", "neutral_loss_sqrt_i", "neutral_loss_residual",
 )
-N_ALIGNMENTS = 3  # invariant m/z, carrier-corrected neutral mass shift, observed precursor shift
+N_ALIGNMENTS = 3
 DONOR_FIELDS = (
     "cosine", "modified_cosine", "log_matched_ions", "precursor_delta", "same_adduct", "ce_delta",
 )
@@ -43,27 +43,27 @@ class LibraryEvidence(NamedTuple):
     acquisitions and supplies exact identity only for independent references.
     """
 
-    peak: torch.Tensor        # (B, P, R_peak, PEAK_FEATURES)
-    peak_valid: torch.Tensor  # (B, P, R_peak), measured match on at least one channel
-    direct: torch.Tensor      # (B, P, R_peak), measured m/z match
-    donor: torch.Tensor       # (B, R_donor, DONOR_FEATURES), R_donor >= R_peak
-    pair: torch.Tensor        # (B, K, R_donor, PAIR_FEATURES)
-    same_key: torch.Tensor    # (B, K, R_donor), authorized exact-key observation
-    donor_valid: torch.Tensor | None = None  # optional (B, R_donor) guarded presence mask for donor-only tail (R_donor > R_peak)
-    flash_entropy: torch.Tensor | None = None  # (B, R_donor), raw retrieval score, zero if unavailable
-    same_metric_key: torch.Tensor | None = None  # (B, K, R_donor), literal identity before exact-use eligibility
+    peak: torch.Tensor
+    peak_valid: torch.Tensor
+    direct: torch.Tensor
+    donor: torch.Tensor
+    pair: torch.Tensor
+    same_key: torch.Tensor
+    donor_valid: torch.Tensor | None = None
+    flash_entropy: torch.Tensor | None = None
+    same_metric_key: torch.Tensor | None = None
 
-    loss_is_neutral_shift: torch.Tensor | None = None  # (B, P, R_peak), signed same-carrier physical match
-    neutral_delta: torch.Tensor | None = None  # (B, P, R_peak), measured carrier-corrected Da
-    mcs_core: torch.Tensor | None = None       # (B, K, R_peak, 2), signed native atom words
-    mcs_modified: torch.Tensor | None = None   # (B, K, R_peak, 2)
-    mcs_valid: torch.Tensor | None = None      # (B, K, R_peak), guarded non-own-key pair
-    exact_scan_score: torch.Tensor | None = None  # (B, K), full admissible scan comparator
-    exact_scan_valid: torch.Tensor | None = None  # (B, K), measured exact score
+    loss_is_neutral_shift: torch.Tensor | None = None
+    neutral_delta: torch.Tensor | None = None
+    mcs_core: torch.Tensor | None = None
+    mcs_modified: torch.Tensor | None = None
+    mcs_valid: torch.Tensor | None = None
+    exact_scan_score: torch.Tensor | None = None
+    exact_scan_valid: torch.Tensor | None = None
 
-    mcs_slot: torch.Tensor | None = None   # (B, K, L), native donor slot for each sparse site, -1 when absent
-    topology_ion: torch.Tensor | None = None  # (B, P, R_donor, 3), direct strength, shifted strength, neutral Da
-    c1_feat: torch.Tensor | None = None  # (B, K, C1_FEATURES), detached V4-clean C1NeuralMatcher candidate features
+    mcs_slot: torch.Tensor | None = None
+    topology_ion: torch.Tensor | None = None
+    c1_feat: torch.Tensor | None = None
 
 
 class LibraryAnalogFusion(nn.Module):
@@ -99,8 +99,6 @@ class LibraryAnalogFusion(nn.Module):
         *, analog_ok: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compete over distinct measured donor alignments, sharing token values across candidates."""
-        # Reuse the same coefficients for the shared query intensity and the two
-        # fields belonging to this alignment. Never broadcast token width over K.
         fields = peak[..., 1:].unflatten(-1, (N_ALIGNMENTS, 2))
         shared = F.linear(peak[..., :1], self.peak_kv.weight[:, :1])
         weights = self.peak_kv.weight[:, 1:].unflatten(-1, (N_ALIGNMENTS, 2))
@@ -139,7 +137,6 @@ class LibraryAnalogFusion(nn.Module):
             measured = measured & keep
         peak = evidence.peak.to(h.dtype).masked_fill(~measured[..., None], 0)
         q_i, direct_i, _, shifted_i, _, loss_i, _ = peak.unbind(-1)
-        # Simultaneous channels may identify the same ion.
         overlap = q_i * torch.maximum(direct_i, torch.maximum(shifted_i, loss_i))
         matched = measured & (overlap > 0)
         exact_overlap = (q_i * direct_i).masked_fill(~(evidence.direct & matched), 0)
@@ -169,8 +166,6 @@ class LibraryAnalogFusion(nn.Module):
             weight = F.softmax(F.pad(logits, (0, 1)), dim=-1)[..., :-1].to(value.dtype)
             analog = torch.einsum("bkpr,bprh->bkph", weight, value * overlap[..., None].to(value.dtype))
 
-        # The identity path reads only the direct alignment and cannot turn a
-        # shifted fragment into exact-reference evidence.
         exact = self.direct_value(peak[..., :3])
         if exact_ok is not None:
             e_mask = pair_valid & exact_ok[:, :, :r_peak]
@@ -191,16 +186,16 @@ class LibraryAnalogFusion(nn.Module):
 class LibraryReadoutOut(NamedTuple):
     """Detailed outputs from `LibraryDonorReadout.forward_detailed`."""
 
-    pooled: torch.Tensor  # (B, K, d_model) injected before post_cand
-    r_lib: torch.Tensor | None = None  # (B, K) direct gated scalar residual added to r_iso
-    r_lib_analog: torch.Tensor | None = None  # (B, K) analog portion of r_lib (for C1-vs-C3 absent_head)
-    r_lib_exact: torch.Tensor | None = None  # (B, K) exact portion of r_lib
-    s_analog: torch.Tensor | None = None  # (B, K) raw pre-gate analog ranking logit (for lib_aux_ce)
-    s_exact: torch.Tensor | None = None  # (B, K) raw pre-gate exact ranking logit (for lib_aux_ce)
-    has_analog: torch.Tensor | None = None  # (B,) bool post-dropout query mask with >=1 live analog pair
-    has_exact: torch.Tensor | None = None  # (B,) bool post-dropout query mask with >=1 live exact pair
-    q_conf: torch.Tensor | None = None  # (B, 2) [anb_s1_max (donor_valid), exact_cos_max (exact_ok)]
-    r_lib_c1: torch.Tensor | None = None  # (B, K) candidate-anchored C1NeuralMatcher gated scalar residual
+    pooled: torch.Tensor
+    r_lib: torch.Tensor | None = None
+    r_lib_analog: torch.Tensor | None = None
+    r_lib_exact: torch.Tensor | None = None
+    s_analog: torch.Tensor | None = None
+    s_exact: torch.Tensor | None = None
+    has_analog: torch.Tensor | None = None
+    has_exact: torch.Tensor | None = None
+    q_conf: torch.Tensor | None = None
+    r_lib_c1: torch.Tensor | None = None
 
 
 def _neighbor_aggregates(
@@ -219,9 +214,8 @@ def _neighbor_aggregates(
     """
     B, K, R = tan.shape
     sim_pos = sim.clamp(min=0.0)
-    # Query-wide top-1 donor spectral similarity over `donor_valid` (NEVER `analog_ok`, preventing identity leak!)
     sim_q = sim_pos[:, 0, :].masked_fill(~donor_valid, 0.0)
-    s1_q = sim_q.amax(dim=-1)  # (B,)
+    s1_q = sim_q.amax(dim=-1)
 
     ok = analog_ok & (sim_pos > 0.0)
     s_ok = torch.where(ok, sim_pos, torch.zeros_like(sim_pos))
@@ -231,7 +225,6 @@ def _neighbor_aggregates(
     w4 = torch.where(w4_den > 0.0, (w4_num * t_ok).sum(dim=-1) / w4_den.clamp(min=1e-8), 0.0)
     max_st = (s_ok * t_ok).amax(dim=-1)
 
-    # Top-1 and Top-5 donors ranked by similarity among `analog_ok`
     sim_for_rank = torch.where(ok, sim_pos, torch.full_like(sim_pos, -1.0))
     top1_idx = sim_for_rank.argmax(dim=-1, keepdim=True)
     has_any = ok.any(dim=-1)
@@ -242,20 +235,17 @@ def _neighbor_aggregates(
     top5_t = torch.where(top5_ok, t_ok.gather(-1, top5_idx), torch.zeros_like(top5_ok, dtype=t_ok.dtype))
     tmax5 = torch.where(has_any, top5_t.amax(dim=-1), 0.0)
 
-    core = torch.stack([w4, max_st, t1, tmax5], dim=-1)  # (B, K, 4)
-    # K-equivariant, tail-decoy-immune ctx-relative gaps
+    core = torch.stack([w4, max_st, t1, tmax5], dim=-1)
     ctx_ok = ctx_mask & cand_valid & has_any
     has_ctx = ctx_ok.any(dim=1, keepdim=True)
     ctx_best = torch.where(ctx_ok[..., None], core, torch.full_like(core, -1e9)).amax(dim=1, keepdim=True)
     ctx_gap = torch.where((cand_valid & has_any)[..., None] & has_ctx[..., None], core - ctx_best, 0.0)
 
-    # Same-formula within-ctx gaps (`fgap`) using `cand_formula_id` when available
     if cand_formula_id is not None:
         vf = cand_formula_id >= 0
         same_f = (cand_formula_id[:, :, None] == cand_formula_id[:, None, :]) & vf[:, :, None] & vf[:, None, :]
-        sf_ctx = same_f & ctx_ok[:, None, :]  # (B, K, K)
-        has_sf = sf_ctx.any(dim=2)  # (B, K)
-        # (B, 1, K, 4) masked by (B, K, K, 1) -> amax over dim=2 -> (B, K, 4)
+        sf_ctx = same_f & ctx_ok[:, None, :]
+        has_sf = sf_ctx.any(dim=2)
         sf_best = torch.where(sf_ctx[..., None], core[:, None, :, :], torch.full((1, 1, 1, 1), -1e9, device=core.device, dtype=core.dtype)).amax(dim=2)
         ctx_fgap = torch.where((cand_valid & has_any & has_sf)[..., None], core - sf_best, 0.0)
     else:
@@ -281,11 +271,11 @@ class LibraryDonorReadout(nn.Module):
         adds a bias-free projection after the analog encoder and excludes literal self-matches.
     """
 
-    ANALOG_IN = DONOR_FEATURES + 6 + PAIR_FEATURES + 4 + 5 + 3  # 41
-    EXACT_IN = DONOR_FEATURES + 6 + 3  # 15
-    AGG_DIM = 13  # w4, max_st, t1, tmax5, s1_q, ctx_gap(4), ctx_fgap(4)
-    EXACT_FLASH_DIM = 3  # flash, has_flash, flash * same_adduct
-    C1_GATE_IN = 11  # c1(6) + specuni_ctx(5)
+    ANALOG_IN = DONOR_FEATURES + 6 + PAIR_FEATURES + 4 + 5 + 3
+    EXACT_IN = DONOR_FEATURES + 6 + 3
+    AGG_DIM = 13
+    EXACT_FLASH_DIM = 3
+    C1_GATE_IN = 11
 
     def __init__(
         self, d_model: int, d_lib: int = 64, n_heads: int = 4, dropout: float = 0.20, *,
@@ -339,7 +329,6 @@ class LibraryDonorReadout(nn.Module):
 
         self.analog_flash_proj = None
         if flash_analog:
-            # Preserve existing checkpoint shapes and the initial state of shared parameters.
             with torch.random.fork_rng(devices=[]):
                 self.analog_flash_proj = nn.Linear(5, d_lib, bias=False)
                 nn.init.zeros_(self.analog_flash_proj.weight)
@@ -354,21 +343,18 @@ class LibraryDonorReadout(nn.Module):
         self.log_tau_analog = None
         self.log_tau_exact = None
         if direct_logit:
-            # Fork RNG so shared parameters stay bit-identical to legacy init
             with torch.random.fork_rng(devices=[]):
                 self.direct_mc_agg = nn.Sequential(nn.Linear(self.AGG_DIM, d_lib), nn.GELU())
                 if flash_analog:
                     self.direct_fl_agg = nn.Linear(self.AGG_DIM, d_lib, bias=False)
                     if self.direct_gate_scale <= 1.0:
                         nn.init.zeros_(self.direct_fl_agg.weight)
-                # Raw pre-gate ranking heads (nonzero init so lib_aux_ce immediately trains sharp rankings!)
                 self.direct_analog_head = nn.Sequential(
                     nn.Linear(2 * d_lib, d_lib), nn.GELU(), nn.Linear(d_lib, 1, bias=False)
                 )
                 self.direct_exact_head = nn.Sequential(
                     nn.Linear(d_lib, d_lib // 2), nn.GELU(), nn.Linear(d_lib // 2, 1, bias=False)
                 )
-                # Zero-init query-donor-confidence fusion gates (trained ONLY by bag_ce -> step-0 exact 0.0!)
                 self.direct_gate = nn.Sequential(
                     nn.Linear(4, 16), nn.GELU(), nn.Linear(16, 2)
                 )
@@ -376,11 +362,9 @@ class LibraryDonorReadout(nn.Module):
                 nn.init.zeros_(self.direct_gate[-1].bias)
                 self.direct_gate[-1].weight.scalar = True
                 self.direct_gate[-1].bias.scalar = True
-                # Zero-init C1-vs-C3 absence delta reading (top_r_lib_analog, top_r_lib_exact, anb_s1_max, exact_cos_max)
                 self.absent_lib_head = nn.Sequential(nn.Linear(4, 16), nn.GELU(), nn.Linear(16, 1))
                 nn.init.zeros_(self.absent_lib_head[-1].weight)
                 nn.init.zeros_(self.absent_lib_head[-1].bias)
-                # Learnable positive aux temperatures for lib_aux_ce (decoupled from fusion gate alpha!)
                 self.log_tau_analog = nn.Parameter(torch.zeros(()))
                 self.log_tau_exact = nn.Parameter(torch.zeros(()))
                 outs.extend((self.direct_gate[-1], self.absent_lib_head[-1]))
@@ -421,14 +405,13 @@ class LibraryDonorReadout(nn.Module):
     ) -> torch.Tensor:
         B, K, R, _ = feat.shape
         H, hd = self.n_heads, self.hd
-        h = enc(feat)  # (B, K, R, d_lib)
+        h = enc(feat)
         if flash_feat is not None:
             proj = self.analog_flash_proj if flash_proj is None else flash_proj
             h = h + proj(flash_feat)
-        logits = logit_head(h).masked_fill(~ok[..., None], -torch.inf)  # (B, K, R, H)
-        # Zero-valued null donor slot along dim=2 lets every head abstain cleanly when all donors are masked/weak.
+        logits = logit_head(h).masked_fill(~ok[..., None], -torch.inf)
         padded = F.pad(logits, (0, 0, 0, 1), value=0.0)
-        weights = F.softmax(padded, dim=2)[:, :, :-1, :] * ok[..., None].float()  # (B, K, R, H)
+        weights = F.softmax(padded, dim=2)[:, :, :-1, :] * ok[..., None].float()
         vals = val_head(h).view(B, K, R, H, hd)
         return (weights[..., None] * vals).sum(dim=2).reshape(B, K, self.d_lib)
 
@@ -458,7 +441,6 @@ class LibraryDonorReadout(nn.Module):
 
             c1_ok = cand_valid & c1_has & (c1_prob > 0.0) & keep_c1
             if self.training:
-                # Mild training-only calibration jitter to guard against fit->eval calibration drift
                 c1_prob_j = (c1_prob + 0.02 * torch.randn_like(c1_prob)).clamp(0.0, 1.0)
                 c1_logit_j = (c1_logit + 0.15 * torch.randn_like(c1_logit)).clamp(-15.0, 15.0)
             else:
@@ -466,7 +448,6 @@ class LibraryDonorReadout(nn.Module):
                 c1_logit_j = c1_logit
 
             p_eff = torch.where(c1_ok, c1_prob_j, torch.zeros_like(c1_prob_j))
-            # Exact O(K) K-equivariant within-bag margin: p_c - max_{c' != c} p_{c'}
             p_max1 = p_eff.amax(dim=1, keepdim=True)
             is_max1 = (p_eff == p_max1) & c1_ok
             n_max1 = is_max1.sum(dim=1, keepdim=True)
@@ -512,7 +493,6 @@ class LibraryDonorReadout(nn.Module):
             ) * c1_ok[..., None].float()
 
             raw_c1 = self.c1_readout_net(c1_in).squeeze(-1)
-            # Structurally 0.0 when c1_has_match=False OR c1_prob==0 (zero catalog-existence prior, SwapGuard safe!)
             return self.c1_gate_scale * raw_c1 * c1_ok.float() * p_eff
 
     def _pool_branch(
@@ -588,8 +568,8 @@ class LibraryDonorReadout(nn.Module):
             raise ValueError(f"donor width {R} cannot be smaller than peak alignment width {R_peak}")
 
         with torch.autocast(dev.type, enabled=False):
-            measured = evidence.peak_valid & peak_valid[:, :, None]  # (B, P, R_peak)
-            peak_donor_valid = measured.any(dim=1)  # (B, R_peak)
+            measured = evidence.peak_valid & peak_valid[:, :, None]
+            peak_donor_valid = measured.any(dim=1)
             if evidence.donor_valid is None:
                 if R != R_peak:
                     raise ValueError("donor-only tail (R_donor > R_peak) requires an explicit guarded donor_valid mask")
@@ -597,13 +577,12 @@ class LibraryDonorReadout(nn.Module):
             else:
                 if evidence.donor_valid.shape != (B, R):
                     raise ValueError(f"donor_valid must have shape {(B, R)}, got {tuple(evidence.donor_valid.shape)}")
-                # Columns 0..R_peak-1 keep exact peak-alignment binding; auxiliary tail R_peak..R-1 uses guarded donor_valid.
                 if R > R_peak:
                     tail_valid = evidence.donor_valid[:, R_peak:].bool() & peak_valid.any(dim=1, keepdim=True)
                     donor_valid = torch.cat((peak_donor_valid, tail_valid), dim=1)
                 else:
                     donor_valid = peak_donor_valid & evidence.donor_valid.bool()
-            pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]  # (B, K, R)
+            pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]
 
             peak = evidence.peak.float().masked_fill(~measured[..., None], 0.0)
             donor = evidence.donor.float().masked_fill(~donor_valid[..., None], 0.0)
@@ -624,7 +603,6 @@ class LibraryDonorReadout(nn.Module):
             pair_mask = analog_ok if flash_analog else pair_valid
             pair = evidence.pair.float().masked_fill(~pair_mask[..., None], 0.0)
 
-            # Per-donor intensity-weighted peak alignment summary: (B, R_peak, 6) -> zero-padded to (B, R, 6)
             if R_peak > 0:
                 q_i, d_i, _, s_i, _, l_i, _ = peak.unbind(-1)
                 direct_m = evidence.direct & measured
@@ -653,7 +631,6 @@ class LibraryDonorReadout(nn.Module):
             d_sum = peak_bkr[..., 0]
             s_sum = peak_bkr[..., 1]
 
-            # Analog branch (strictly ~same_key)
             tan = pair[..., 0]
             raw_delta = pair[..., 1:]
             log_delta = raw_delta.sign() * torch.log1p(raw_delta.abs()) / 4.0
@@ -671,7 +648,6 @@ class LibraryDonorReadout(nn.Module):
             tan_shifted = tan * s_sum
             tan2_mcos = (tan * tan) * mcos
 
-            # Context-relative features strictly over `ctx_mask & analog_ok` (100% K-equivariant & tail-decoy immune)
             ctx_analog = analog_ok & ctx_mask[:, :, None]
             has_ctx_r = ctx_analog.any(dim=1, keepdim=True)
             ctx_tan_max = torch.where(ctx_analog, tan, torch.full_like(tan, -1e9)).amax(dim=1, keepdim=True)
@@ -726,7 +702,6 @@ class LibraryDonorReadout(nn.Module):
             )
             out_analog = self.analog_out(vec_analog)
 
-            # Exact identity reads only the aligned prefix.
             exact_donor = donor_bkr[:, :, :R_peak]
             exact_peak = peak_bkr[:, :, :R_peak]
             exact_feat = torch.cat(
@@ -763,7 +738,6 @@ class LibraryDonorReadout(nn.Module):
             if not self.direct_logit:
                 return LibraryReadoutOut(pooled, r_lib=r_lib_c1, r_lib_c1=r_lib_c1)
 
-            # Direct zero-prior scalar residual path (decoupled from post_cand LayerNorm & in-sample ll starvation)
             mc_agg, s1_mc = _neighbor_aggregates(
                 mcos, tan, analog_ok, donor_valid, cand_valid, ctx_mask, cand_formula_id,
             )
@@ -777,22 +751,19 @@ class LibraryDonorReadout(nn.Module):
             else:
                 s1_fl = torch.zeros_like(s1_mc)
 
-            has_a_cell = analog_ok.any(dim=-1) & cand_valid  # (B, K)
-            has_e_cell = exact_ok.any(dim=-1) & cand_valid  # (B, K)
+            has_a_cell = analog_ok.any(dim=-1) & cand_valid
+            has_e_cell = exact_ok.any(dim=-1) & cand_valid
             s_analog = self.direct_analog_head(torch.cat([vec_analog, agg_h], dim=-1)).squeeze(-1) * has_a_cell.float()
             s_exact = self.direct_exact_head(vec_exact).squeeze(-1) * has_e_cell.float()
 
-            # Query-level donor confidence vector (strictly over donor_valid / exact_ok)
-            n_don_log = torch.log1p(donor_valid.float().sum(dim=-1)) / 3.0  # (B,)
+            n_don_log = torch.log1p(donor_valid.float().sum(dim=-1)) / 3.0
             exact_cos_max = (
                 torch.where(exact_ok, exact_donor[..., 0], torch.zeros_like(exact_donor[..., 0])).amax(dim=(1, 2))
                 if R_peak > 0
                 else torch.zeros((B,), dtype=torch.float32, device=dev)
             )
-            q_gate_in = torch.stack([s1_mc, s1_fl, n_don_log, exact_cos_max], dim=-1)  # (B, 4)
-            gates = self.direct_gate(q_gate_in)  # (B, 2), zero-init -> exact 0.0 at step 0!
-            # Scale analog gate by `max(s1_mc, s1_fl)` when direct_gate_scale > 1 so novel NPs with weak spectral
-            # analogs (s1 -> 0) receive zero flat analog noise while strong-analog W1 bags open smoothly!
+            q_gate_in = torch.stack([s1_mc, s1_fl, n_don_log, exact_cos_max], dim=-1)
+            gates = self.direct_gate(q_gate_in)
             s1_best = torch.maximum(s1_mc, s1_fl)
             a_mult = self.direct_gate_scale * s1_best if self.direct_gate_scale > 1.0 else 1.0
             e_mult = min(self.direct_gate_scale, 2.0) if self.direct_gate_scale > 1.0 else 1.0

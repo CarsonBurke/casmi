@@ -83,7 +83,6 @@ def visible(cache):
     require(raw.height == 1213 and raw["molecule_id"].n_unique() == 400, "changed release inputs")
     sp, groups, owners = raw_reader.RawReader.pack(SimpleNamespace(adducts=cfg["adducts"]), raw)
     require(len(groups) == 400 and all(len(g) for g in groups), "unscoreable visible group")
-    # test_set.convert assigns archive qids in alphabetic molecule_id order.
     scan_owner = np.empty(len(sp.kept), np.int64)
     for qid, key in enumerate(sorted(owners)):
         scan_owner[groups[owners[key]]] = qid

@@ -41,9 +41,9 @@ def binding(fit):
         and all(c in "0123456789abcdef" for c in fit)
         and mass_issue.NAMES == ARMS
         and mass_issue.PROJECTIONS == MODES
-        and common_e.sha(base.__file__) == "e2e2954c3d4d795d081a54b015314f23f67a85d23c59d19841230ce12daed369"
+        and common_e.sha(base.__file__) == "7628febbf3640fd4a3667c8a5bdda59ca42d5b3754ad2419f890a10e4e76e466"
         and common_e.sha(adapter.__file__)
-        == "e8d67673a57fb7449d9e60ff8f8829dee01bdc0a97f23071895d19d033a69fcf"
+        == "8f6139a39b835e522ffd22637c263d9eb73fdcaa50271d6c3c97304c795402db"
         and common_e.sha(inputs.__file__)
         == "b94a786ca0be5c002bf7be3e533ab61fd261e757ee18b47c906aae83514b5dbd",
         "wrong score issuer, registry or measurements",
@@ -68,8 +68,6 @@ def binding(fit):
 
 def scores(models, physical, new, restore, *, chunk=4096):
     require(tuple(models) == ARMS, "wrong fitted order")
-    # In the fixed scorer 'recurrence' names the second sparse table. Here
-    # that table contains the new fine m/z channel and the unchanged suffix.
     modes = {k: "recurrence" if mode == "mass" else "original" for k, mode in MODES.items()}
     return adapter.scores(models, physical, new, restore, modes=modes, chunk=chunk)
 

@@ -11,7 +11,6 @@ from scripts.v34.slate_response import combine
 
 
 def inputs():
-    # A linked singleton, an unsupported slot, two origins and formula IDs reused across owners.
     base = np.array([-5.0, 13.0, 0.8, 6.0, 4.0, -3.0, 2.0, 3.0])
     prior = {
         "owner": np.array([0, 0, 0, 0, 0, 1, 1, 1]),
@@ -42,7 +41,6 @@ def test_reference_matches_and_missing_rows_cannot_move_normalization():
         physical[k][~valid] = 1e100
     with pytest.raises(ValueError, match="coverage"):
         combine(prior, physical, valid)
-    # The reference independently selects supported slots before reading logits.
     checks.check_combined(prior, prior, physical, answer)
     for k in checks.MODEL:
         physical[k][:] = np.nan
@@ -116,7 +114,6 @@ def test_incorrect_combination_rejected(mistake):
 
 
 def grid():
-    # Three graph rows in two scans, one duplicate slot, both present global-only.
     return dict(
         owner=np.zeros(4, int),
         start=np.array([0]),
@@ -170,7 +167,6 @@ def test_reproject_orientation_and_global_only_scan_weight():
 def test_deleting_masked_rivals_can_reverse_retained_rank():
     data = grid()
     prior = {k: np.zeros(4) for k in ("direct", *checks.DIRECT)}
-    # A beats B directly, C beats A. C changes the A versus B ordering.
     edges = np.tile([1.0, -10.0, 0.0], 2)
     model = dict(conditional=np.array([-3.0, -1 / 3, 10 / 3, -3.0]), shared=np.zeros(4), raw=np.zeros(4))
     arrays = dict(forward=np.zeros(6), edges=edges)
@@ -234,7 +230,6 @@ def test_owner_bound_agrees_with_brute_force_hypothetical_answers(formula):
     changed = np.array([1.0, 5.0, 4.0, np.nan, 10.0, 9.0, 8.0])
 
     def brute(proposed):
-        # A fixed slot can alter the rank even though its own score never moves.
         answer = base.copy()
         labels = np.zeros_like(base) if formula is None else formula
         for key in set(labels):
@@ -257,7 +252,6 @@ def test_owner_bound_covers_cutoff_and_unresolved_tie():
     changed = base.copy()
     changed[25] = base[24] + 0.5
     assert worst_case(base, valid, base, changed) == pytest.approx(1 / 25)
-    # Sorting on (proposal, incumbent) leaves the two 1.0 keys unresolved.
     base = np.array([1.0, 1.0, 0.0])
     valid = np.ones(3, bool)
     before = np.array([2.0, 2.0, 3.0])

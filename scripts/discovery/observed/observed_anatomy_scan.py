@@ -218,7 +218,6 @@ def open_role(role, pin):
 
 
 def adjudicate(role, x, layout, price):
-    # Ground truth enters these conditional ranks only after every slot is computed.
     base = issue.ROOT / role / "issue"
     doc = issue.read_receipt(base / "scores.json", release.PINS[role][1])
     ref = issue.round_grade_issue.open_prices(base, release.PINS[role][1], doc["binding"])

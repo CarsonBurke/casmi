@@ -32,8 +32,6 @@ def collapse(raw, off, digest):
     ):
         raise ValueError("invalid certificate stream")
     _, take, inv = np.unique(digest, return_index=True, return_inverse=True)
-    # Emit in the first occurrence order, not hash order. The final scoring
-    # prefix resolves ties using complete physical identity checks.
     pos = np.argsort(take)
     reverse = np.empty(len(take), np.int32)
     reverse[pos] = np.arange(len(take), dtype=np.int32)

@@ -33,7 +33,6 @@ def support(role):
 
 
 def aliases(x, dbs):
-    # Reuse the literal dictionary and all previously computed skeletons.
     text = x.raw.tobytes()
     names = np.asarray(
         [text[i:j].decode("ascii") for i, j in zip(x.off[:-1], x.off[1:], strict=True)], object

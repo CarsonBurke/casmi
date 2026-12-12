@@ -100,7 +100,6 @@ class Fit:
         x = fit_projection.load().spectra
         require(np.array_equal(menu.owners, x.owners), "changed ion target owners")
         self.fine = round_fit.upload([x], x.owners, int(np.diff(x.indptr).max()), device)
-        # Estimate the marginal only on the actual 61,952 training molecules.
         selected = np.flatnonzero(labels.train)
         counts = np.diff(x.indptr)
         mask = np.repeat(labels.train, counts)
@@ -185,7 +184,6 @@ class Fit:
         events = []
         sequence = range(len(rows))
         if limit:
-            # Include the true high-water batches in the profile.
             sequence = sorted(set(range(limit)) | {widths.index(L) for L in set(widths)})
         with torch.cuda.stream(stream):
             for j in sequence:

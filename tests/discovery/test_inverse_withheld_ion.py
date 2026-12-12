@@ -8,8 +8,6 @@ from scripts.discovery import withheld_ion_fit as trainer
 
 
 def test_multiple_origins_cannot_confirm_their_own_peak():
-    # Four possible routes of one measured peak. Every pair touches
-    # either the queried bond or its complement.
     u = torch.randn(4, 8, requires_grad=True)
     x = torch.randn(1, 8, requires_grad=True)
     w = torch.rand(4, requires_grad=True)

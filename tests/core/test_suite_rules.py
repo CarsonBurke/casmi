@@ -20,7 +20,6 @@ TESTS = Path(__file__).resolve().parent.parent
 TEST_MODULE = re.compile(r"^(tests\.)?(test_\w+|conftest)$")
 SCRATCH = re.compile(r"data/tmp/|^/home/|^/Users/")
 
-# Each moves its borrowed fixtures and helpers (to conftest.py or a helper module) when its owner next works on it.
 IMPORTS_TEST_MODULES = {
     "test_aligned_holdout.py", "test_aligned_protocol.py", "test_aligned_serve.py", "test_e2s_kpack.py",
     "test_e2s_ktrain.py", "test_e2s_pack.py", "test_editprior.py", "test_forward_loader.py", "test_forward_local.py",

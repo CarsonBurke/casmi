@@ -268,7 +268,6 @@ def _score_df_channels(
     else:
         keys = [int(q) for q in qids]
 
-    # Group row indices by key
     groups: dict[object, list[int]] = {}
     for i, k in enumerate(keys):
         groups.setdefault(k, []).append(i)
@@ -290,15 +289,12 @@ def _score_df_channels(
         out["ll_bpi_prec"][v_idx] = sc["ll_bpi_only"] + 0.5 * sc["ll_prec_surv"]
         out["ll_bpi_pres_minor"][v_idx] = sc["ll_bpi_only"] + 0.5 * sc["ll_pres_minor"]
 
-        # Extra diagnostic 1: z_pos - z_neg presence logit polarity contrast (beat alpha on CHO-only in v1!)
         if obs.pol_obs is not None:
             pr = p[:, SLICE_PRESENCE].astype(np.float64)
             z_diff = pr[:, 0] - pr[:, 1]
-            # Student-t-like Gaussian match to observed y_pol (rough scale 2.5)
             z_ll = -0.5 * ((obs.pol_obs.y_pol - z_diff) / 2.5) ** 2
             out["ll_zpol_diff"][v_idx] = z_ll - float(z_ll.mean())
 
-        # Extra diagnostic 2: formate [M+CH2O2-H]- specific log-prob
         if obs.presence_bits[4] == 1:
             pr_f = p[:, SLICE_PRESENCE][:, 4].astype(np.float64)
             lp_f = -np.logaddexp(0.0, -pr_f)
@@ -319,7 +315,6 @@ def _within_group_auc_mrr(
     qids = df["qid"].to_numpy()
     forms = df["formula"].fill_null("").to_list() if ("formula" in df.columns and by_formula) else None
     aucs: list[float] = []
-    # Build groups
     groups: dict[object, list[int]] = {}
     if forms is not None:
         for i in range(len(qids)):
@@ -342,7 +337,6 @@ def _within_group_auc_mrr(
         sc_clean = np.nan_to_num(sc, nan=float(np.nanmean(sc)))
         aucs.append(float(roc_auc_score(yt.astype(int), sc_clean)))
 
-    # Standalone MRR@25 over active_qids (using expected ties via grouped_rr)
     order = np.argsort(qids, kind="mergesort")
     qs = qids[order]
     ts = is_true[order]
@@ -434,7 +428,6 @@ def _compute_margin_z_and_z_ion(
         pl.Series("__b", base_score).fill_nan(None),
         pl.Series("__i", ion_raw).fill_nan(None),
     )
-    # Within-group z-score of ion_raw (0 when std <= 1e-4)
     i_mean = pl.col("__i").mean().over(*grp)
     i_std = pl.col("__i").std().over(*grp).fill_null(0.0).fill_nan(0.0)
     z_ion = (
@@ -448,7 +441,6 @@ def _compute_margin_z_and_z_ion(
         .to_series()
         .to_numpy()
     )
-    # Per-query top-25 std-normalized top1-top2 margin_z on base_score
     t25 = (
         work.select("qid", "__b")
         .sort(["qid", "__b"], descending=[False, True], nulls_last=True)
@@ -477,7 +469,6 @@ def _fast_panel_rr(
     is_true: np.ndarray,
 ) -> np.ndarray:
     """Fast exact MRR@25 (deduplicated by ik14/metric_key on top-K subset) aligned to `owners["qid"]`."""
-    # Deduplicate per (qid, ik14) keeping max score (matching issue_top25_from_scores on already metric-key-mapped rows)
     df = slots_sub.select("qid", "ik14").with_columns(
         pl.Series("__sc", scores),
         pl.Series("__t", is_true),
@@ -532,7 +523,6 @@ def _miss_diagnosis(
         .unique(["qid", "ik14"], keep="first", maintain_order=True)
         .with_columns(rk=pl.int_range(1, pl.len() + 1).over("qid"))
     )
-    # Collect rank-1 and truth (rank 2..25) pairs
     r1_map: dict[int, tuple[int, str]] = {}
     tr_map: dict[int, tuple[int, int, str]] = {}
     for q, rk, ri, ist, fml in ranked.select("qid", "rk", "__row_i", "__t", "formula").iter_rows():
@@ -564,7 +554,6 @@ def _miss_diagnosis(
             pt, pr = physchem[ut], physchem[ur]
             if pt[fg_cols["n_N"]] == 0.0:
                 n_cho += 1
-            # Check if any key ionization functional group differs
             diff_any = any(abs(float(pt[ci]) - float(pr[ci])) > 1e-4 for k, ci in fg_cols.items() if k != "n_N")
             if diff_any:
                 n_fg_diff += 1
@@ -633,7 +622,6 @@ def main() -> None:
         su_np = _load_specuni_panel_df(args.cache_dir, "np500", SEV2_5M_V28_NAMES, v28_dir=v28_dir)
         np5.slots = _attach_fh_and_specuni(np5.slots, args.cache_dir / "fh_np500.parquet", su_np)
 
-        # SwapGuard exact v11/v12 tables
         e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
         e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
         sg_r, sg_p, _ = load_swapguard_tables(
@@ -671,14 +659,12 @@ def main() -> None:
             sc_v12, _ = score_bundle(sl_in, v12_bundle, sf_weights, arm="arm2")
             p_phys = v11_bundle.pure_physics.score(sl_in, group=("qid", "formula"))
 
-            # Verify exact baseline issued MRR@25
             iss11, key_map = issue_top25_from_scores(panel.slots, sc_v11, key_map, workers=args.workers)
             rr11_exact, _, key_map = eval_issued_rr(iss11, panel.owners, key_map, workers=args.workers)
             iss12, key_map = issue_top25_from_scores(panel.slots, sc_v12, key_map, workers=args.workers)
             rr12_exact, _, key_map = eval_issued_rr(iss12, panel.owners, key_map, workers=args.workers)
             print(f"  {pname.upper()} exact baseline MRR@25: v11={rr11_exact.mean():.5f} | v12={rr12_exact.mean():.5f}", flush=True)
 
-            # Keep union of Top-64 by v11, Top-64 by v12, and all truth rows (100% covers Top-25 + swap headroom!)
             rank_df = panel.slots.select("qid", "ik14", "smiles", "formula", "member", "written", "s2").with_columns(
                 pl.Series("__idx", np.arange(panel.slots.height, dtype=np.int64)),
                 pl.Series("v11_score", sc_v11),
@@ -690,7 +676,6 @@ def main() -> None:
             rk12 = rank_df.select("qid", "__idx", "v12_score").sort(["qid", "v12_score"], descending=[False, True], nulls_last=True).with_columns(r12=pl.int_range(1, pl.len() + 1).over("qid")).select("__idx", "r12")
             rank_df = rank_df.join(rk11, on="__idx", how="left").join(rk12, on="__idx", how="left")
             keep = rank_df.filter((pl.col("r11") <= 64) | (pl.col("r12") <= 64) | pl.col("is_true"))
-            # Save Top-16 finalists (union of top-16 v11, top-16 v12, and truth) for Part 2!
             top16 = rank_df.filter((pl.col("r11") <= 16) | (pl.col("r12") <= 16) | pl.col("is_true"))
             top16.write_parquet(args.out_dir / f"{pname}_top16_finalists.parquet")
             panel_info[pname] = {
@@ -700,11 +685,9 @@ def main() -> None:
                 "rr12_exact": rr12_exact,
             }
 
-        # Free giant full slot tables before IonizeBayes scoring
         del w1, h1, np5
         gc.collect()
 
-        # Also save SwapGuard right/perm physics baseline scores for Part 2
         phys_ref = v11_bundle.pure_physics
         sg_phys_r = phys_ref.score(sg_r, group=("qid",))
         sg_phys_p = phys_ref.score(sg_p, group=("qid",))
@@ -745,7 +728,6 @@ def main() -> None:
         m_v3, ckpt_v3 = load_checkpoint(check_unsealed(V3_CKPT), device)
         models = {"v1": (m_v1, ckpt_v1), "v3": (m_v3, ckpt_v3)}
 
-        # Collect all unique SMILES across W1/H1/NP500 kept slates
         all_smi_set: set[str] = set()
         for pname in ("w1", "h1", "np500"):
             all_smi_set.update(s for s in panel_info[pname]["keep"]["smiles"].to_list() if s)
@@ -753,7 +735,6 @@ def main() -> None:
         smi_to_u = {s: i for i, s in enumerate(uniq_smiles)}
         params_by_m, physchem_all = _predict_unique_smiles_both(uniq_smiles, models, device)
 
-        # Also score SwapGuard unique packed rows directly from np500/table/packed (zero SMILES/RDKit needed!)
         sg_rows_needed = np.unique(np.concatenate([sg_r["row"].to_numpy(), sg_p["row"].to_numpy()]).astype(np.int64))
         sg_pg = PackedGraphs.open(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/packed"))
         sg_phys_f, sg_wo, sg_wi, sg_wv = extract_physchem_and_wl(sg_pg, sg_rows_needed, wl_dim=WL_DIM)
@@ -768,20 +749,17 @@ def main() -> None:
         print("[5/6] Evaluating SwapGuard, Standalone AUC/MRR@25, & Live v11/v12 Paired Bootstrap Lifts...", flush=True)
         report: dict = {"swapguard": {"baseline_phys": sg_base_res}, "standalone": {}, "v11_fusion": {}, "v12_fusion": {}, "miss_diagnosis": {}}
 
-        # SwapGuard standalone & fused with PurePhysicsModel
         for mname, (_, ckpt) in models.items():
             sc_sg_r = _score_df_channels(sg_r, np_obs, sg_r_uidx, sg_params[mname], ckpt, group_by_formula=True)
             sc_sg_p = _score_df_channels(sg_p, sg_perm_obs, sg_p_uidx, sg_params[mname], ckpt, group_by_formula=True)
             report["swapguard"][mname] = {}
             for ch in ("ll_bpi_only", "ll_prec_surv", "ll_pres_minor", "ll_pres_obs", "ll_bpi_prec", "ll_bpi_pres_minor", "ll_zpol_diff", "ll_formate"):
                 st_res = _eval_swapguard_vec(sg_r, sg_p, sc_sg_r[ch], sc_sg_p[ch])
-                # Also fused onto v11/v12 PurePhysics (alpha = 0.05 on within-formula z-score)
                 _, zr = _compute_margin_z_and_z_ion(sg_r, sg_phys_r, sc_sg_r[ch], by_formula=True)
                 _, zp = _compute_margin_z_and_z_ion(sg_p, sg_phys_p, sc_sg_p[ch], by_formula=True)
                 fu_res = _eval_swapguard_vec(sg_r, sg_p, sg_phys_r + 0.05 * zr, sg_phys_p + 0.05 * zp)
                 report["swapguard"][mname][ch] = {"standalone": st_res, "fused_0p05": fu_res}
 
-        # Score W1, H1, NP500 kept slates for both models (both within-formula AND cross-formula!)
         panel_obs = {"w1": w1_obs, "h1": h1_obs, "np500": np_obs}
         panel_meta = {"w1": w1_meta, "h1": h1_meta, "np500": np_meta}
         scores_wf: dict[str, dict[str, dict[str, np.ndarray]]] = {p: {} for p in ("w1", "h1", "np500")}
@@ -796,7 +774,6 @@ def main() -> None:
                 scores_wf[pname][mname] = _score_df_channels(kdf, panel_obs[pname], uidx, params_by_m[mname], ckpt, group_by_formula=True)
                 scores_cf[pname][mname] = _score_df_channels(kdf, panel_obs[pname], uidx, params_by_m[mname], ckpt, group_by_formula=False)
 
-        # Build panel strata masks aligned to owners
         w1_own = panel_info["w1"]["owners"]
         w1_qids = w1_own["qid"].to_numpy()
         w1_fam = w1_own["family"].to_numpy()
@@ -834,7 +811,6 @@ def main() -> None:
         }
         all_strata = {"w1": (w1_qids, w1_fam, w1_strata), "h1": (h1_qids, h1_fam, h1_strata), "np500": (np_qids, np_fam, np_strata)}
 
-        # Standalone within-formula & cross-formula AUC / MRR@25
         for pname in ("w1", "h1", "np500"):
             kdf = panel_info[pname]["keep"]
             ist = kdf["is_true"].to_numpy()
@@ -853,13 +829,11 @@ def main() -> None:
                             ch_res[sname] = {"wf": wf_m, "cf_auc": cf_m["auc"], "cf_n": cf_m["n_active"]}
                     report["standalone"][pname][mname][ch] = ch_res
 
-        # Paired MRR@25 lifts on v11-Unify and v12-Unify (strict 5-fold W1 OOF weight selection + zero-shot H1/NP500)
         w1_folds = make_family_folds(w1_fam, n_folds=5, seed=20261129)
         alphas = (0.0, 0.01, 0.02, 0.04, 0.06, 0.10, 0.15, 0.25)
 
         for target_ver in ("v11", "v12"):
             sc_col = f"{target_ver}_score"
-            # Verify fast_panel_rr parity against exact issued RR
             base_rrs = {}
             for pname in ("w1", "h1", "np500"):
                 kdf = panel_info[pname]["keep"]
@@ -878,8 +852,8 @@ def main() -> None:
                 ("v1", "ll_bpi_pres_minor", True, 0.0),
                 ("v1", "ll_bpi_pres_minor", True, 1.0),
                 ("v1", "ll_bpi_pres_minor", True, 2.0),
-                ("v1", "ll_bpi_pres_minor", False, 1.0),  # cross-formula!
-                ("v1", "ll_pres_minor", False, 1.0),      # cross-formula!
+                ("v1", "ll_bpi_pres_minor", False, 1.0),
+                ("v1", "ll_pres_minor", False, 1.0),
                 ("v3", "ll_bpi_pres_minor", True, 1.0),
                 ("v3", "ll_pres_minor", True, 1.0),
                 ("v3", "ll_bpi_pres_minor", False, 1.0),
@@ -887,7 +861,6 @@ def main() -> None:
             for mname, ch, by_f, mg in configs_to_test:
                 tag = f"{mname}_{ch}_{'wf' if by_f else 'cf'}_mg{mg:.0f}"
                 src = scores_wf if by_f else scores_cf
-                # Precompute gated delta vector on W1, H1, NP500
                 delta_vec = {}
                 for pname in ("w1", "h1", "np500"):
                     kdf = panel_info[pname]["keep"]
@@ -896,7 +869,6 @@ def main() -> None:
                     gate = np.exp(-mg * mz) if mg > 0.0 else 1.0
                     delta_vec[pname] = gate * zi
 
-                # 5-fold W1 OOF alpha selection
                 w1_kdf = panel_info["w1"]["keep"]
                 w1_b = w1_kdf[sc_col].to_numpy()
                 w1_ist = w1_kdf["is_true"].to_numpy()
@@ -910,7 +882,6 @@ def main() -> None:
                     fold_as.append(best_a)
                     oof_w1[va] = grid_w1[best_a][va]
                 full_a = max(alphas, key=lambda a: float(grid_w1[a].mean()))
-                # Also test fixed canonical light weight a=0.04 so we see zero-shot H1/NP500 even if W1 OOF picks 0.0!
                 eval_a = full_a if full_a > 0.0 else 0.04
 
                 entry = {
@@ -958,7 +929,6 @@ def main() -> None:
     out_path.write_text(json.dumps(report, indent=2))
     print(f"\nSaved Part 1 audit report -> {out_path} ({report['usage']['wall_s']}s)", flush=True)
 
-    # Print crisp executive summary
     print("\n=== SWAPGUARD (v1) ===")
     for ch, r in report["swapguard"]["v1"].items():
         s, f = r["standalone"], r["fused_0p05"]

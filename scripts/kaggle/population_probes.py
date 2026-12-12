@@ -51,7 +51,6 @@ def load() -> pl.DataFrame:
                   truth_pubchem=pl.col("in_pubchem").fill_null(False).any(),
                   truth_library=pl.col("in_library").fill_null(False).any())
              .collect())
-    # Runtime formula confidence: the gap between the best fused score in W1's first formula and in its second.
     best = (rows.filter(pl.col("source") == "listed")
             .group_by("qid", "formula").agg(top=pl.col("weight2_score").max())
             .sort("qid", "top", descending=[False, True])
@@ -96,7 +95,7 @@ def demoted(rank: np.ndarray, shape: str, param: float, noise: np.ndarray) -> np
     """Draws x queries of demoted fused ranks; `noise` is a fixed Uniform(0,1) array so the fit is smooth in `param`."""
     r = rank[None, :]
     if shape == "geometric":
-        q = param / (1 + param)  # mean param
+        q = param / (1 + param)
         return r + (np.floor(np.log(noise) / np.log(q)) if q > 0 else 0.0)
     half_normal = np.sqrt(2) * erfinv(noise)
     return np.maximum(np.rint(r * np.exp(param * half_normal)), 1.0)
@@ -137,7 +136,7 @@ def absent_map(df: pl.DataFrame, rank: np.ndarray, w: np.ndarray, noise: np.ndar
     rp_eval = float(wp @ rr / wp.sum())
     ra_eval = float(wa @ rr / wa.sum())
     ratio_absent = float(wa @ hit / (wa @ rr))
-    cov = np.cov(np.stack([hit, rr, rr * ~present]), aweights=w)  # top1 given .510 and the absent credit
+    cov = np.cov(np.stack([hit, rr, rr * ~present]), aweights=w)
     sd_given = float(np.sqrt(cov[0, 0] - cov[0, 1:] @ np.linalg.solve(cov[1:, 1:], cov[1:, 0])) / np.sqrt(N_BOARD))
     out = []
     for z in present_zero:
@@ -165,8 +164,6 @@ def main() -> None:
     df = load()
     rr = df["rr510"].to_numpy()
     fused = df["fused_rank"].cast(pl.Float64).to_numpy()
-    # The truth's rank in the issued .510 list where it is there; otherwise its fused rank past the boundary (a
-    # truth inside the fused 25 that writes displaced sits just past it), or unlisted (NaN).
     rank = np.where(rr > 0, np.rint(1 / np.where(rr > 0, rr, 1)), np.where(np.isnan(fused), np.nan, np.maximum(fused, 26)))
     assert np.allclose(depth_rr(rank, 1, 25), rr)
     top = rr
@@ -185,7 +182,7 @@ def main() -> None:
     out_rows, deficit = [], {}
     for mix, w in mixes(df).items():
         e510, efused = float(w @ rr), float(w @ top)
-        c = BOARD / e510  # the board's deficit against eval, as a factor
+        c = BOARD / e510
         fitted = {shape: fit_shape(rank, w, c * efused, shape, noise) for shape in ("geometric", "multiplicative")}
         deficit[mix] = {"eval_rr510": e510, "factor": c, "zero_share_Z": 1 - c, "demotion_U": fitted,
                         "fused_top25": efused, "eval_formula_ok": float(w @ df["formula_ok"].to_numpy()),
@@ -201,14 +198,12 @@ def main() -> None:
                 hi = 1 if name == "top1" else lo + 24
                 for shape, param in fitted.items():
                     draws = depth_rr(demoted(rank, shape, param, noise), lo, hi)
-                    # Board SD under U: per-query second moment over draws, as one board of 133 sees one draw each.
                     mean_u = float(w @ draws.mean(0))
                     sd_u = float(np.sqrt(max(w @ (draws**2).mean(0) - mean_u**2, 0.0)) / np.sqrt(N_BOARD))
                     spread = max(sd_u, row["sd"] * np.sqrt(c))
                     row[f"board_U_{shape[:4]}"] = mean_u
                     row[f"z_{shape[:4]}"] = (mean_u - row["board_Z"]) / spread if spread else float("nan")
             out_rows.append(row)
-    # The fork the board leaves open: few absent truths and degraded catalogue ranking, or many and eval-like ranking.
     maps = []
     for mix in ("pub", "native_judge", "eval_uniform"):
         w = mixes(df)[mix]

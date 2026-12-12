@@ -28,7 +28,6 @@ def relay():
             )
         )
 
-    # No common identifier spans this component. Each link is necessary.
     rows[1]["owner_id"] = rows[0]["owner_id"]
     rows[1]["aliases"].append("Z" * 14)
     rows[2]["aliases"].append("Z" * 14)
@@ -37,14 +36,11 @@ def relay():
     rows[5]["truth_formula"] = rows[4]["truth_formula"]
     rows[6]["scan_ids"].append(rows[5]["scan_ids"][0])
 
-    # q7 and q8 are two views with different outgoing candidate contacts.
-    # q9 shares their fold through a component link but is a different owner.
     rows[8]["owner_id"] = rows[7]["owner_id"]
     rows[9]["component"] = rows[8]["component"]
     rows[7]["foreign_owner_ids"] = [rows[6]["owner_id"]]
     rows[8]["foreign_owner_ids"] = [rows[10]["owner_id"]]
     rows[11]["foreign_owner_ids"] = [rows[7]["owner_id"]]
-    # Scan IDs cannot link a different owner's numeric ID across namespaces.
     rows[12]["scan_ids"] = [rows[0]["owner_id"]]
     return pl.DataFrame(rows)
 
@@ -56,7 +52,6 @@ def test_transitive_relay_and_negative_contacts_use_different_graphs():
     assert len(set(folds)) == 5
     for group in range(5):
         assert len(set(folds[component == group])) == 1
-    # Removing the directed links must not change the held units.
     untouched = questions.with_columns(pl.lit([], dtype=pl.List(pl.Int64)).alias("foreign_owner_ids"))
     np.testing.assert_array_equal(split.family_folds(untouched), folds)
     np.testing.assert_array_equal(split.train_masks(untouched, folds), np.arange(5)[:, None] != folds)
@@ -64,8 +59,6 @@ def test_transitive_relay_and_negative_contacts_use_different_graphs():
 
 @pytest.mark.parametrize("order", [list(range(13)), [8, 4, 10, 6, 11, 0, 3, 12, 2, 7, 1, 9, 5]])
 def test_both_views_purged_for_either_contact_without_reciprocal_or_recursive_purge(order):
-    # The second ordering changes which duplicate view occurs last. A mask
-    # built by overwriting owner entries would lose one of the two contacts.
     questions = relay()[order]
     folds = split.family_folds(questions)
     fit = split.train_masks(questions, folds)

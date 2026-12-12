@@ -13,7 +13,6 @@ def _rotate_kernel(
     YS: tl.constexpr, BACKWARD: tl.constexpr, BLOCK: tl.constexpr,
 ):
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    # Visit in the axial projection's physical order (B, P, H, D).
     d = i % D
     h = i // D % H
     p = i // (D * H) % P
@@ -31,8 +30,6 @@ def _rotate_kernel(
 
 
 def _rotate(x, cos, sin, repeat, backward):
-    # The projection has a gap for Q/K/V in each input row but no padding
-    # inside each head. Match the eager TensorIterator result's dense order.
     b, h, p, d = x.shape
     strides = (p * h * d, d, h * d, 1)
     out = torch.empty_strided((b, h, p, d), strides, device=x.device, dtype=x.dtype)

@@ -32,7 +32,6 @@ K = 128
 
 
 def layout(n, c, v, e, a, b):
-    # section, dtype, shape, keyed by actual basename for opaque staging.
     return dict(
         sid=("axis", "<i4", (n,)),
         physical=("axis", "<i4", (N, K)),

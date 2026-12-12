@@ -87,11 +87,9 @@ class Campaigns:
         posterior = pi[fold]
         q = (likelihood * posterior).sum(1)
         fixed = likelihood @ static
-        # Score the nominal-mass holdout conditional on being in this fold.
         test = 1 - self.instrument.training[fold]
         ll = np.log(q / fixed * (test @ static) / (test * posterior).sum(1)).mean()
         primary_freq = posterior.mean(0)
-        # Ground-truth distribution over inventories, not the identities of the individual samples.
         oracle = np.zeros(len(self.names))
         oracle[primary] = 1 - (0.4 if mixed else 0.0)
         if mixed:

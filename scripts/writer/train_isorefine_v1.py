@@ -98,7 +98,6 @@ def _build_znp_val_cache(pack: WriterPack, vocab) -> dict:
                     if csmi not in db_by_q[qid]:
                         db_by_q[qid].append(csmi)
 
-    # Filter to queries that actually have >=1 same-formula DB isomer seed
     keep_idx = [i for i, q in enumerate(qids.tolist()) if len(db_by_q.get(int(q), [])) > 0]
     qids_k = qids[keep_idx]
     mols_k = mols[keep_idx]
@@ -146,7 +145,6 @@ def eval_znp_isorefine_nll(
     ev_fields = evidence_fields(model.config)
     ctx_keys = ("c_idx", "c_tok", "c_formula", "c_feat", "p_analog", "c_tok_err", "c_err_valid")
 
-    # Mass-adjacent circular shift for shuffled spectrum anti-shortcut diagnostic
     shuf_spectra = [spectra[(i + 1) % n] for i in range(n)]
 
     nll_real_seed, nll_shuf_seed, nll_real_noseed = [], [], []
@@ -257,7 +255,6 @@ def main(argv: list[str] | None = None) -> None:
     model, init_state = IsoRefineWriter.from_checkpoint(args.init_ckpt, device=device)
     trunk = SpecUniTrunkWrapper(args.specuni_ckpt).to(device).eval()
 
-    # Parameter groups: higher LR for AtomErrorAdapter + ctx_*, gentle LR for pretrained enc/dec
     err_params, ctx_params, dec_params, enc_params = [], [], [], []
     seen: set[int] = set()
     dec_prefixes = ("token.", "position.", "remaining.", "decoder.", "decoder_norm.", "output.")
@@ -312,12 +309,10 @@ def main(argv: list[str] | None = None) -> None:
             param_groups.append({"params": params, "lr": lr, "base_lr": lr})
     opt = torch.optim.AdamW(param_groups, weight_decay=args.weight_decay, betas=(0.9, 0.95), fused=True)
 
-    # Build held-out z_np validation cache (strictly blind DB seeds, real vs shuffled spectra)
     val_cache = _build_znp_val_cache(pack, vocab)
     init_metrics = eval_znp_isorefine_nll(model, trunk, pack, val_cache, device)
     print(f"[IsoRefine v1 step=0] z_np_val={json.dumps(init_metrics)}", flush=True)
 
-    # Build training dataset stream (total micro-batches = steps * grad_accum)
     total_micro = args.steps * args.grad_accum
     shapes = tuple(IsoRefineShape(b, model.config) for b in ISOREFINE_BUCKETS)
     layouts = tuple(s.layout()[0] for s in shapes)
@@ -385,12 +380,10 @@ def main(argv: list[str] | None = None) -> None:
             path,
         )
 
-    # Save step-0 baseline reference only if improved later, or save initial best
     _save_ckpt(args.out / "best.pt", ema_model, 0, init_metrics)
 
     model.train()
     opt.zero_grad(set_to_none=True)
-    # Zero-sync on-device loss accumulators!
     loss_acc = torch.zeros((), device=device, dtype=torch.float32)
     tok_acc = torch.zeros((), device=device, dtype=torch.float32)
     step = 0
@@ -442,7 +435,6 @@ def main(argv: list[str] | None = None) -> None:
             step += 1
             micro_in_step = 0
 
-            # Cosine LR schedule
             if step <= args.warmup:
                 scale = float(step) / float(max(1, args.warmup))
             else:
@@ -457,7 +449,6 @@ def main(argv: list[str] | None = None) -> None:
             opt.step()
             opt.zero_grad(set_to_none=True)
 
-            # Fast EMA update (in-place foreach, zero sync!)
             with torch.no_grad():
                 d_ema = min(args.ema_decay, 1.0 - 1.0 / float(step + 10))
                 torch._foreach_lerp_(ema_params, src_params, 1.0 - d_ema)

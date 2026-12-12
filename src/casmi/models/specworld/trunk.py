@@ -206,8 +206,6 @@ class SpecAnalogTrunk(nn.Module):
         contacts = torch.einsum("blpa,blad->blpd", attention.to(value.dtype), value)
         analog_weights = support / support.sum(1, keepdim=True).clamp_min(1)
         h = h + (contacts * analog_weights[..., None].to(contacts.dtype)).sum(1)
-        # Shift-exclusive peak attention mass per atom. A conserved match at the same
-        # intensity provides zero edit evidence even when both hypotheses coincide.
         excess = (shifted - zero).clamp_min(0) * weights[:, None, :]
         atom_shift = (attention * excess[..., None]).sum(-2) / weights.sum(-1).clamp_min(1)[:, None, None]
         return h, ev, atom_shift, donor_support
@@ -230,8 +228,6 @@ class SpecAnalogTrunk(nn.Module):
         ), dim=-1)
         adduct = (batch.scan_adduct.gather(1, scan) + 1).masked_fill(~batch.peak_valid, 0)
         h = _mask(self.peak_proj(features.to(self.peak_proj.weight.dtype)) + self.adduct(adduct), batch.peak_valid)
-        # The odd heads encode relative neutral losses, including across scans
-        # with different precursors. The even heads encode m/z differences.
         positions = self.rope.angles(torch.cat((mz, pmz - mz), dim=0))
         cos, sin = (torch.where(self.loss_heads, x[b:], x[:b]) for x in positions)
         p_len = batch.peak_valid.shape[1]

@@ -9,7 +9,6 @@ from casmi.inverse import trajectory_site_inputs as op
 
 
 def example():
-    # Carbon square 1-2-3-4, pendant O on 1 and N on 3, methyl on 4.
     a = np.zeros((7, 9), np.int8)
     a[:, 1:3] = 1, 2
     a[0, 0] = 3
@@ -41,8 +40,6 @@ def test_native_orientation_and_geometry():
     z = op.block(one, two, c, [1])
     assert z.offset.tolist() == [0, 7] and z.pairs.tolist() == [0, 3] and z.degree == 3
     assert (z.span & 127).tolist() == [2, 1, 1]
-    # One shortest 1-3 connection crosses the conjugated 2-3 bond and
-    # the other goes through 4. OR over shortest paths includes both tags.
     assert z.span[0] & (1 << 13)
     assert z.span[0] & (1 << 7)
     assert not (z.span[1] & (1 << 7))

@@ -87,7 +87,6 @@ def tape(name):
 
 @njit(cache=True)
 def price_row(left, right, slot, start, native, coeff, mass, public, graph, product):
-    # Mirror observed_early_rank.prices, including operation order and widths.
     a = slot[left]
     row = np.empty(slot[right] - a, np.float64)
     for g in range(left, right):
@@ -169,7 +168,6 @@ def prefix(i, depth, bank, layout, native, coeff, mass, local, graph, adjust, ol
         maximum = s[p[0]]
         w = np.exp(s - maximum)
         peak = -np.log(w.sum())
-        # The old physical pilot is reverified byte-for-byte after alias removal.
         observed = old.positions[i, : budget.PAID]
         selected = observed[observed >= 0] - a
         require(np.all((selected >= 0) & (selected < len(w))), "wrong pilot owner")
@@ -210,8 +208,6 @@ def allocate(rows):
     require(
         np.all(sizes.sum(1) == fixed.sum()) and np.all((sizes >= pilot) & (sizes <= width)), "unequal budget"
     )
-    # A larger prefix cannot alter an earlier marginal, except by reducing a
-    # bound on rounding noise. If selected at an open boundary, expand.
     need = np.where(sizes[2:].max(0) >= n, n * 2, n)
     need = np.minimum(np.maximum(need, roots + 1), width)
     return sizes, np.flatnonzero(need > n), need

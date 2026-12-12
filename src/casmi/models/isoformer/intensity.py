@@ -48,15 +48,9 @@ from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.contracts import EdgeTable
 from casmi.omni.readout import LOG_SHARE_MIN, Responsibilities
 
-PEAK_PHYS_DIM = 12  # per-peak continuous intensity & competitor-relative features (incl. rank_ctx)
-SCAN_DIST_METRICS = 10  # explained, missing, bhatt, jsd, tv, unexpl_sum, unexpl_max, lin_expl, lin_unexpl, lin_bhatt
-# Candidate-level continuous distribution features:
-#   10 rho-weighted means + 6 worst-scan good mins + 2 worst-scan bad maxes + 4 best-scans
-#   + 2 bias-invariant ll contrasts (veto, spread) + 9 ctx-relative gaps = 33
+PEAK_PHYS_DIM = 12
+SCAN_DIST_METRICS = 10
 CAND_DIST_DIM = 33
-# Query-level C3 absence features (computed over ctx_mask):
-#   12 top-weighted core metrics + 5 best-in-ctx (explained, bhatt, jsd, tv, lin_bhatt)
-#   + 3 min-in-ctx (missing, unexpl_max, lin_unexpl) = 20
 ABSENT_DIST_DIM = 20
 
 _LN2 = math.log(2.0)
@@ -64,15 +58,14 @@ _LN2 = math.log(2.0)
 
 @lru_cache
 def _dist_columns(device: torch.device) -> tuple[torch.Tensor, ...]:
-    # These column orders are independent of the acquisition and candidates.
     groups = ((0, 2, 3, 4, 7, 9), (1, 8), (0, 2, 3, 9), (0, 2, 3, 4, 9), (1, 6, 8))
     return tuple(torch.tensor(group, device=device) for group in groups)
 
 
 class IntensityPhysicsOut(NamedTuple):
-    stream_delta: torch.Tensor  # (B_q, K, P, d_model) zero-init additive residual into Stream A
-    pooled_delta: torch.Tensor  # (B_q, K, d_model) zero-init additive residual into pooled (peak_readout + dist)
-    absent_delta: torch.Tensor | None  # optional (B_q,) zero-init additive delta on z_absent
+    stream_delta: torch.Tensor
+    pooled_delta: torch.Tensor
+    absent_delta: torch.Tensor | None
 
 
 def _leave_one_out_max(val: torch.Tensor, in_ctx: torch.Tensor, fill: float = -1e9) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -95,23 +88,17 @@ def _ctx_fractional_rank(val: torch.Tensor, in_ctx: torch.Tensor, ok: torch.Tens
     100% K-equivariant with exact mid-rank tie handling and 100% tail-decoy immunity).
     """
     B_q, K, P = val.shape
-    # Work on (B_q * P, K) so torch.searchsorted runs natively on the last dim
     v_bp = val.permute(0, 2, 1).reshape(B_q * P, K).contiguous()
     ctx_bp = in_ctx.permute(0, 2, 1).reshape(B_q * P, K)
     ok_bp = ok.permute(0, 2, 1).reshape(B_q * P, K)
-    # Place non-ctx entries at +inf so sorted ctx entries occupy contiguous prefix [0 .. n_ctx - 1]
     ctx_sorted = torch.where(ctx_bp, v_bp, torch.full_like(v_bp, float("inf"))).sort(dim=-1).values.contiguous()
-    n_ctx = ctx_bp.sum(dim=-1, keepdim=True).float()  # (B*P, 1)
-    # For each candidate (in or out of ctx), count strictly smaller & <= entries in ctx_sorted
+    n_ctx = ctx_bp.sum(dim=-1, keepdim=True).float()
     lt = torch.searchsorted(ctx_sorted, v_bp, right=False).float()
     le = torch.searchsorted(ctx_sorted, v_bp, right=True).float()
-    # Clamp against n_ctx in case v_bp is +inf (never happens for finite d_odds)
     lt = torch.minimum(lt, n_ctx)
     le = torch.minimum(le, n_ctx)
-    # Exclude self when candidate is in ctx (reduces <= count by 1 so mid-rank is in [0, 1])
     le_other = (le - ctx_bp.float()).clamp(min=0.0)
     denom = (n_ctx - ctx_bp.float()).clamp(min=1.0)
-    # Higher val -> rank closer to 1.0
     rank = 0.5 * (lt + le_other) / denom
     has_ref = (n_ctx - ctx_bp.float()) > 0
     rank = torch.where(ok_bp & has_ref, rank.clamp(0.0, 1.0), torch.zeros_like(rank))
@@ -139,12 +126,9 @@ def compute_inst_peak_arrays(
 
     if bb.peak_evidence_offset is not None:
         pu = bb.peak_u.clamp(0, bb.peak_evidence_offset.shape[0] - 1)
-        # Every candidate reuses the same measured peaks. A row gather
-        # reduces those candidate adjoints without contending on peak rows.
         offset_inst = gather(bb.peak_evidence_offset.float(), pu)
         d_odds = torch.where(has_inst, rp.log_mass.float() + offset_inst, -30.0)
     else:
-        # Fallback when synthetic unit tests omit peak_evidence_offset: use gate-relative log_mass
         pu = bb.peak_u.clamp(0, bb.gate.shape[0] - 1)
         d_odds = torch.where(has_inst, rp.log_mass.float() - gather(bb.gate.float(), pu), -30.0)
     d_odds = d_odds.clamp(-30.0, 30.0)
@@ -163,7 +147,6 @@ def compute_conserved_peak_mass(bb: BackboneOut, t_live: EdgeTable) -> PeakMass 
     )
     safe_pk = t_live.peak.long().clamp(0, max(bb.peak_spec.shape[0] - 1, 0))
     inst_e = bb.peak_spec[safe_pk].long()
-    # Exact 63-bit injective (instance, table_row, col, iso) isotope-item identity
     item_id = (
         (((inst_e << 28) | (t_live.table_row.long() & 0xFFFFFFF)) << 8)
         | ((t_live.col.long() & 0x3F) << 2)
@@ -203,16 +186,12 @@ def compute_scan_distribution_stats(
     dev = all_scan_ll.device
     S_inst = bb.spec_ll.shape[0]
     p_spec = bb.peak_spec.long()
-    # Native expanded batches group peaks by instance and put padding last.
-    # Synthetic or legacy callers may supply an unordered peak layout.
     presorted = bb.instance_ordered_peaks
     valid_p = (p_spec >= 0) & (p_spec < S_inst)
     p_spec_safe = torch.where(valid_p, p_spec, S_inst)
     w_p = torch.where(valid_p, bb.peak_w.float().clamp(min=0.0), 0.0)
 
-    # Posterior-gated predicted mass per peak (blocks 25-ppm garbage edges from faking spectral overlap)
     p_hat_eff = torch.where(valid_p, p_expl_inst * p_hat_raw_inst, 0.0)
-    # Pass 1: total matched predicted mass & observed weight sum per instance (handles multi-peak double-counting)
     sums1 = segment_pool(torch.stack([p_hat_eff, w_p], dim=-1), p_spec_safe, S_inst, presorted=presorted)
     p_tot = sums1[:, 0]
     w_tot = sums1[:, 1].clamp(min=1e-8)
@@ -224,7 +203,6 @@ def compute_scan_distribution_stats(
     p_hat_n = p_hat_eff / p_den_peak
     w_n = w_p / w_den_peak
 
-    # Exact linear I^1.0 weights (since bb.peak_w is I^0.5, squaring recovers exact I^1.0 base-peak weighting!)
     w_sq = w_n.square()
     p_sq = p_hat_n.square()
     sq_sums = segment_pool(torch.stack([w_sq, p_sq], dim=-1), p_spec_safe, S_inst, presorted=presorted)
@@ -232,7 +210,6 @@ def compute_scan_distribution_stats(
     w_lin = w_sq / w_sq_den
     p_lin = (p_sq / p_sq_den) * p_lin_scale
 
-    # Pass 2: exact continuous distribution similarity metrics per (candidate, scan) instance
     eps = 1e-8
     m_p = 0.5 * (w_n + p_hat_n)
     jsd_term = 0.5 * (
@@ -255,7 +232,7 @@ def compute_scan_distribution_stats(
         p_spec_safe,
         S_inst,
         presorted=presorted,
-    )  # (S_inst, 8)
+    )
     explained_prob = sums2[:, 0].clamp(0.0, 1.0)
     bhattacharyya = sums2[:, 1].clamp(0.0, 1.0)
     jsd_full = (sums2[:, 2] + 0.5 * _LN2 * missing_mass).clamp(0.0, _LN2)
@@ -275,7 +252,7 @@ def compute_scan_distribution_stats(
             lin_expl, lin_unexpl, lin_bhatt,
         ],
         dim=-1,
-    )  # (S_inst, 10)
+    )
 
     if inst_for_all is not None:
         has_scan = (inst_for_all >= 0) & (inst_for_all < S_inst) & all_scan_valid[:, None, :] & cand_valid[:, :, None]
@@ -286,24 +263,20 @@ def compute_scan_distribution_stats(
         has_scan = all_scan_valid[:, None, :] & cand_valid[:, :, None]
         scan_m = torch.zeros((B_q, K, S_all, SCAN_DIST_METRICS), device=dev, dtype=torch.float32)
 
-    # Rho-weighted mean across ALL scans of the query (exact scan-weighting alignment with ll_weighted!)
-    rw = rho_all[:, None, :].float() * has_scan.float()  # (B_q, K, S_all)
+    rw = rho_all[:, None, :].float() * has_scan.float()
     rw_sum = rw.sum(dim=-1, keepdim=True).clamp(min=1e-8)
     rw_norm = rw / rw_sum
-    m_mean = (rw_norm[..., None] * scan_m).sum(dim=2)  # (B_q, K, 10)
+    m_mean = (rw_norm[..., None] * scan_m).sum(dim=2)
 
-    has_any_s = has_scan.any(dim=-1)  # (B_q, K)
-    # Worst-scan vetoes: min of (explained, bhatt, jsd_sim, tv_sim, lin_expl, lin_bhatt), max of (missing_mass, lin_unexpl)
+    has_any_s = has_scan.any(dim=-1)
     good_idx, bad_idx, best_idx, _, _ = _dist_columns(dev)
     m_good = scan_m.index_select(-1, good_idx)
     good_min = torch.where(has_scan[..., None], m_good, torch.ones_like(m_good)).amin(dim=2) * has_any_s[..., None].float()
     m_bad = scan_m.index_select(-1, bad_idx)
     bad_max = torch.where(has_scan[..., None], m_bad, torch.zeros_like(m_bad)).amax(dim=2) * has_any_s[..., None].float()
-    # Best-scan highs: max of (explained, bhatt, jsd_sim, lin_bhatt)
     m_best = scan_m.index_select(-1, best_idx)
     good_max = torch.where(has_scan[..., None], m_best, torch.zeros_like(m_best)).amax(dim=2) * has_any_s[..., None].float()
 
-    # Additive-bias-invariant intra-candidate scan LL contrasts (100% invariant to any scan-independent b(c)!)
     ll_f = all_scan_ll.float()
     ll_mean = (rw_norm * ll_f).sum(dim=-1)
     ll_min = torch.where(has_scan, ll_f, torch.full_like(ll_f, 1e9)).amin(dim=-1)
@@ -312,31 +285,30 @@ def compute_scan_distribution_stats(
     ll_veto = torch.where(has_multi, (ll_min - ll_mean).clamp(-50.0, 0.0) / 10.0, 0.0)
     ll_spread = torch.where(has_multi, (ll_max - ll_min).clamp(0.0, 50.0) / 10.0, 0.0)
 
-    # Context-relative gaps strictly over `ctx_mask` (K-equivariant, tail-decoy immune!)
     ctx_ok = ctx_mask & cand_valid & has_any_s
     has_ctx = ctx_ok.any(dim=1, keepdim=True)
     gap_src = torch.stack(
         [
-            m_mean[..., 0],   # explained_prob (I^0.5)
-            -m_mean[..., 1],  # -missing_mass
-            m_mean[..., 2],   # bhattacharyya (I^0.5)
-            m_mean[..., 3],   # jsd_sim
-            m_mean[..., 4],   # tv_sim
-            m_mean[..., 7],   # lin_expl (I^1.0)
-            m_mean[..., 9],   # lin_bhatt (I^1.0)
-            good_min[..., 1], # worst-scan bhattacharyya
-            ll_veto,          # worst-scan ll veto
+            m_mean[..., 0],
+            -m_mean[..., 1],
+            m_mean[..., 2],
+            m_mean[..., 3],
+            m_mean[..., 4],
+            m_mean[..., 7],
+            m_mean[..., 9],
+            good_min[..., 1],
+            ll_veto,
         ],
         dim=-1,
-    )  # (B_q, K, 9)
+    )
     ctx_best = torch.where(ctx_ok[..., None], gap_src, torch.full_like(gap_src, -1e9)).amax(dim=1, keepdim=True)
     ctx_gaps = torch.where((cand_valid & has_any_s)[..., None] & has_ctx[..., None], (gap_src - ctx_best).clamp(-5.0, 5.0), 0.0)
 
     cand_dist = torch.cat(
         [m_mean, good_min, bad_max, good_max, ll_veto[..., None], ll_spread[..., None], ctx_gaps],
         dim=-1,
-    ) * cand_valid[..., None].float()  # (B_q, K, 33)
-    core_for_absent = torch.cat([m_mean, ll_veto[..., None], ll_spread[..., None]], dim=-1) * cand_valid[..., None].float()  # (B_q, K, 12)
+    ) * cand_valid[..., None].float()
+    core_for_absent = torch.cat([m_mean, ll_veto[..., None], ll_spread[..., None]], dim=-1) * cand_valid[..., None].float()
     return cand_dist, core_for_absent
 
 
@@ -363,10 +335,9 @@ def compute_peak_physics_features(
     d_odds = torch.where(has_grid, d_odds, -30.0)
     p_expl = torch.where(has_grid, p_expl, 0.0)
 
-    # Normalize bag peak weights within each scan slot so delta_I compares matching distributions
-    s_oh = F.one_hot(bag_scan_idx.clamp(0, max(n_scans_bag - 1, 0)), max(n_scans_bag, 1)).float()  # (B_q, P, S_bag)
+    s_oh = F.one_hot(bag_scan_idx.clamp(0, max(n_scans_bag - 1, 0)), max(n_scans_bag, 1)).float()
     w_b = bag_w.float().clamp(min=0.0)
-    scan_w_sum = (w_b[..., None] * s_oh).sum(dim=1, keepdim=True).clamp(min=1e-8)  # (B_q, 1, S_bag)
+    scan_w_sum = (w_b[..., None] * s_oh).sum(dim=1, keepdim=True).clamp(min=1e-8)
     w_scan = (w_b / (scan_w_sum * s_oh).sum(dim=-1).clamp(min=1e-8))[:, None, :].expand(B_q, K, P)
     log_w_scan = torch.log(w_scan.clamp(min=1e-8))
 
@@ -374,17 +345,15 @@ def compute_peak_physics_features(
     abs_delta_i = delta_i.abs()
     unexpl_surp = torch.where(ok, w_scan * (1.0 - p_expl), 0.0)
 
-    # Context-relative continuous competitor features strictly over `ctx_mask & ok`
     in_ctx = ctx_mask[:, :, None] & ok
     n_ctx = in_ctx.float().sum(dim=1, keepdim=True).clamp(min=1.0)
-    soft_reach = (p_expl * in_ctx.float()).sum(dim=1, keepdim=True) / n_ctx  # (B_q, 1, P)
+    soft_reach = (p_expl * in_ctx.float()).sum(dim=1, keepdim=True) / n_ctx
 
     best_d, best_other_d, has_other = _leave_one_out_max(d_odds, in_ctx, fill=-30.0)
     rel_best_d = torch.where(ok & (in_ctx.any(dim=1, keepdim=True)), torch.tanh((d_odds - best_d) / 8.0), 0.0)
     rel_other_d = torch.where(ok & has_other, torch.tanh((d_odds - best_other_d) / 8.0), 0.0)
 
     _, best_other_pe, _ = _leave_one_out_max(p_expl, in_ctx, fill=0.0)
-    # Signed leave-one-out smoking-gun surprise: +w if unique explainer, -w if rival explains and c misses!
     comp_surp = torch.where(ok & has_other, w_scan * (p_expl - best_other_pe), 0.0)
 
     in_ctx_hit = in_ctx & has_grid
@@ -419,7 +388,6 @@ class IntensityPhysics(nn.Module):
     def __init__(self, d_model: int, d_hidden: int = 64, *, use_absent: bool = True):
         super().__init__()
         self.d_model = d_model
-        # 1. Per-peak injection into Stream A (before AxialLayer & AxialPeakAtomRefresh), zero-init
         self.peak_to_stream = nn.Sequential(
             nn.Linear(PEAK_PHYS_DIM, d_hidden),
             nn.GELU(),
@@ -427,7 +395,6 @@ class IntensityPhysics(nn.Module):
         )
         nn.init.zeros_(self.peak_to_stream[-1].weight)
 
-        # 2. Dual-scale (I^0.5 + I^1.0) intensity-weighted additive peak readout (`fwd_readout` / `R_list` bias)
         self.peak_readout = nn.Sequential(
             nn.Linear(PEAK_PHYS_DIM, d_hidden),
             nn.GELU(),
@@ -437,7 +404,6 @@ class IntensityPhysics(nn.Module):
         self.peak_readout_proj = nn.Linear(2 * d_hidden, d_model, bias=False)
         nn.init.zeros_(self.peak_readout_proj.weight)
 
-        # 3. Full-spectrum ALL-scan continuous distribution projection into `pooled`, zero-init
         self.cand_dist_proj = nn.Sequential(
             nn.Linear(CAND_DIST_DIM, d_hidden),
             nn.GELU(),
@@ -445,8 +411,6 @@ class IntensityPhysics(nn.Module):
         )
         nn.init.zeros_(self.cand_dist_proj[-1].weight)
 
-        # 4. Pure-spectral direct logit `s_int` (zero tok_h/glob/formula-prior features!) + zero-init scalar gate
-        # Breaks frozen-Omni 93.7% in-sample gradient starvation via decoupled-temperature `intensity_aux_loss`.
         self.direct_int_head = nn.Sequential(
             nn.Linear(2 * d_hidden + CAND_DIST_DIM, d_hidden),
             nn.GELU(),
@@ -457,7 +421,6 @@ class IntensityPhysics(nn.Module):
         self.log_tau_int = nn.Parameter(torch.zeros(()))
         self.log_tau_int.scalar = True
 
-        # 5. Zero-init C3 absence delta from full-spectrum continuous distribution matching
         self.absent_dist_head = (
             nn.Sequential(nn.Linear(ABSENT_DIST_DIM, d_hidden), nn.GELU(), nn.Linear(d_hidden, 1))
             if use_absent
@@ -494,8 +457,7 @@ class IntensityPhysics(nn.Module):
                 n_scans_bag, has_grid, ok, ctx_mask,
             )
             stream_delta = self.peak_to_stream(peak_phys) * ok[..., None].float()
-            # Dual-scale intensity-weighted sums over bag peaks: I^0.5 (`w_norm`) + I^1.0 (`w_lin_norm`)
-            h_pk = self.peak_readout(peak_phys)  # (B, K, P, d_hidden)
+            h_pk = self.peak_readout(peak_phys)
             w_ok = bag_w.float()[:, None, :] * ok.float()
             w_norm = w_ok / w_ok.sum(dim=-1, keepdim=True).clamp(min=1e-8)
             w_sq = w_ok.square()
@@ -503,7 +465,7 @@ class IntensityPhysics(nn.Module):
             peak_core = torch.cat(
                 [(w_norm[..., None] * h_pk).sum(dim=2), (w_lin_norm[..., None] * h_pk).sum(dim=2)],
                 dim=-1,
-            )  # (B, K, 2 * d_hidden)
+            )
         return stream_delta, peak_core, (log_p_hat_inst, p_hat_raw_inst, p_expl_inst)
 
     def readout_features(
@@ -529,7 +491,6 @@ class IntensityPhysics(nn.Module):
             cv_f = cand_valid.float()
             pooled_delta = (self.peak_readout_proj(peak_readout_core) + self.cand_dist_proj(cand_dist)) * cv_f[..., None]
             s_int = self.direct_int_head(torch.cat([peak_readout_core, cand_dist], dim=-1)).squeeze(-1) * cv_f
-            # 5x multiplier lets AdamW (3e-4) smoothly open r_int to ±1-2 nats inside fast <=15m fits while keeping step-0 = 0!
             r_int = (5.0 * self.direct_int_scale.float() * s_int) * cv_f
         return pooled_delta, core_for_absent, s_int, r_int
 
@@ -540,13 +501,13 @@ class IntensityPhysics(nn.Module):
         if self.absent_dist_head is None:
             return None
         with torch.autocast(core_for_absent.device.type, enabled=False):
-            top_core = (p_ctx[..., None] * core_for_absent).sum(dim=1)  # (B_q, 12)
+            top_core = (p_ctx[..., None] * core_for_absent).sum(dim=1)
             _, _, _, good, bad = _dist_columns(core_for_absent.device)
-            good5 = core_for_absent.index_select(-1, good)  # explained, bhatt, jsd_sim, tv_sim, lin_bhatt
-            best5 = torch.where(ref[..., None], good5, torch.zeros_like(good5)).amax(dim=1)  # (B_q, 5)
-            bad3 = core_for_absent.index_select(-1, bad)  # missing_mass, unexpl_max, lin_unexpl
-            min3 = torch.where(ref[..., None], bad3, torch.ones_like(bad3)).amin(dim=1)  # (B_q, 3)
-            abs_in = torch.cat([top_core, best5, min3], dim=-1)  # (B_q, 20)
+            good5 = core_for_absent.index_select(-1, good)
+            best5 = torch.where(ref[..., None], good5, torch.zeros_like(good5)).amax(dim=1)
+            bad3 = core_for_absent.index_select(-1, bad)
+            min3 = torch.where(ref[..., None], bad3, torch.ones_like(bad3)).amin(dim=1)
+            abs_in = torch.cat([top_core, best5, min3], dim=-1)
             has_any = ref.any(dim=1)
             return torch.where(has_any, self.absent_dist_head(abs_in).squeeze(-1), torch.zeros(core_for_absent.shape[0], device=core_for_absent.device))
 
@@ -565,9 +526,8 @@ def truth_instance_mask(
     B_q, K, S_all = inst_for_all.shape
     has_t = bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
     t_idx = truth_idx.clamp(0, K - 1)[:, None, None].expand(B_q, 1, S_all)
-    t_inst = inst_for_all.gather(1, t_idx).squeeze(1)  # (B_q, S_all)
+    t_inst = inst_for_all.gather(1, t_idx).squeeze(1)
     live = has_t[:, None] & all_scan_valid.bool() & (t_inst >= 0) & (t_inst < n_inst)
-    # Use int8 amax scatter_reduce (padded entries map to sentinel index n_inst, NEVER overwriting live instance 0!)
     idx = torch.where(live, t_inst, n_inst).reshape(-1)
     buf = torch.zeros((n_inst + 1,), device=dev, dtype=torch.int8)
     buf.scatter_reduce_(0, idx, live.to(torch.int8).reshape(-1), reduce="amax", include_self=True)
@@ -602,7 +562,6 @@ def generative_bilateral_loss(
         denom = n_t.clamp(min=1.0)
         has_any = (n_t > 0).float()
 
-        # 1. Exact kinetic NLL anchor on truth scans
         l_nll = -(bb.spec_ll.float() * t_f).sum() / denom
 
         if conserved_pm is not None:
@@ -610,7 +569,6 @@ def generative_bilateral_loss(
             l_miss = (conserved_pm.missing.float() * t_f).sum() / denom
             return has_any * (l_nll + lin_int_weight * l_jsd + missing_mass_weight * l_miss)
 
-        # 2. Linear I^1.0 cross-entropy + explicit missing-mass FP veto (live grads through `log_p_hat` & `p_hat_raw`)
         S_inst = bb.spec_ll.shape[0]
         p_spec = bb.peak_spec.long()
         valid_p = (p_spec >= 0) & (p_spec < S_inst)
@@ -626,7 +584,7 @@ def generative_bilateral_loss(
         nll_pk = -w_expl * log_p_hat_inst.float().clamp(min=-15.0)
         p_eff = p_expl_det * p_hat_raw_inst.float()
 
-        sums = segment_pool(torch.stack([nll_pk, w_expl, p_eff], dim=-1), p_spec_safe, S_inst)  # (S_inst, 3)
+        sums = segment_pool(torch.stack([nll_pk, w_expl, p_eff], dim=-1), p_spec_safe, S_inst)
         expl_w_s = sums[:, 1]
         has_expl = t_mask & (expl_w_s >= 0.05)
         n_expl = has_expl.float().sum().clamp(min=1.0)

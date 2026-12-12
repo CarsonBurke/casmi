@@ -109,7 +109,6 @@ def bounds(groups, scores, target, fresh, eps, *, nominal=None, mix=None):
     if nominal is not None:
         local, common = movement(groups, nominal, mix, fresh, eps)
         same = groups == groups[i, j, None]
-        # Common shifts cancel exactly in score differences. They still affect the tie width.
         perturbation += np.where(same, 0, local + local[i, j, None])
         radius += local[i, j, None] + common[i, j, None]
     high = metric.TIE_RTOL * np.maximum(1, np.abs(truth) + radius)

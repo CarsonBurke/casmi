@@ -115,8 +115,7 @@ def _score_stagea_panel(
     exact candidate slates), scores the exact same candidate slates for apples-to-apples SwapGuard!
     """
     t0 = time.monotonic()
-    stagea = _load_stagea_candidates(panel)  # (qid, ik14, smiles, ...)
-    # Join fwd6v2_lce_bilat to select purely physics-ranked Top-K finalists per query
+    stagea = _load_stagea_candidates(panel)
     fwd6_p = FWD6V2_SCORES_DIR / f"{panel}.parquet"
     if not fwd6_p.is_file():
         raise FileNotFoundError(f"Missing fwd6v2 scores parquet: {fwd6_p}")
@@ -131,14 +130,12 @@ def _score_stagea_panel(
             ["qid", "ik14"]
         )
     else:
-        # Select Top-K per query strictly by fwd6v2_lce_bilat (tie-broken by ik14 -> deterministic & zero-prior)
         topk_df = (
             work.sort(["qid", "fwd6v2_lce_bilat", "ik14"], descending=[False, True, False])
             .group_by("qid", maintain_order=True)
             .head(top_k)
         )
 
-    # Map unique SMILES in topk_df to MolStore indices via mol_cache (zero RDKit!)
     uniq_smis = topk_df["smiles"].drop_nulls().unique().to_list()
     found = mc.found(pl.Series("smiles", uniq_smis, dtype=pl.String))
     uniq_mc = np.sort(found["row"].unique().to_numpy().astype(np.int64))
@@ -158,7 +155,6 @@ def _score_stagea_panel(
     packed_spectra = build_full_spectra(raw_store, unique_scans)
     scan_to_slot = {int(s): i for i, s in enumerate(unique_scans.tolist())}
 
-    # Prepare bags
     bags: list[tuple[np.ndarray, np.ndarray]] = []
     bag_rids: list[np.ndarray] = []
     bag_qids: list[int] = []
@@ -189,7 +185,6 @@ def _score_stagea_panel(
     iso_gate = np.zeros(n_all, dtype=np.float64)
     fwd6_ll = work["fwd6v2_lce_bilat"].to_numpy().astype(np.float64).copy()
 
-    # Fill scored Top-K rows on the same uncentered scale as fwd6v2_lce_bilat (zero scale-jump at K=16!)
     qid_to_gate: dict[int, float] = {}
     for q_int, rids_ok, out in zip(bag_qids, bag_rids, bag_outs, strict=True):
         iso_delta[rids_ok] = out["delta_score"]
@@ -372,7 +367,6 @@ def _eval_w1_c2_all5_misses(w1_ev: pl.DataFrame, w1_own: pl.DataFrame) -> dict[s
         if not t.any() or t.all():
             continue
         ik = g["ik14"].to_numpy()
-        # Check if ALL 5 pointwise engines miss Rank 1
         all_missed = True
         for eng in engines:
             sc = g[eng].to_numpy().astype(np.float64)
@@ -489,8 +483,6 @@ def main() -> None:
                 timings[panel] = tm
                 print(f"  [{panel}] {json.dumps(tm)}", flush=True)
 
-        # Dedicated Fixed-Roster SwapGuard Control: score sg_right's EXACT Top-16 candidate roster
-        # under sg_perm's donor-permuted spectra (ZERO inner-join dropping, ZERO zero-filling!)
         sg_right_stagea = _load_stagea_candidates("sg_right").select("qid", "ik14", "smiles").unique(["qid", "ik14"])
         sg_right_roster = topk_by_panel["sg_right"].select("qid", "ik14", "isodiff_v3_delta", "isodiff_v3_gate").join(
             sg_right_stagea, on=["qid", "ik14"], how="inner"
@@ -504,7 +496,6 @@ def main() -> None:
 
         peak_vram_gib = round(torch.cuda.max_memory_reserved(device) / 2**30, 3) if device.type == "cuda" else 0.0
 
-        # Gate 1: Standalone Top-K metrics across W1, H1, NP500
         gate1: dict[str, Any] = {}
         for panel, own_name, enr_name in (
             ("w1", "w1_owners.parquet", "w1_enriched.parquet"),
@@ -526,7 +517,6 @@ def main() -> None:
                     gate1[f"w1_{cls_v.lower()}"] = _standalone_metrics(ev.filter(pl.col("qid").is_in(qset)))
                 gate1["w1_c2_all5_misses"] = _eval_w1_c2_all5_misses(ev, own_df)
 
-        # Gate 2: Standalone SwapGuard (`sg_right` vs `sg_perm`)
         sg_diff = verify_sg_perm_vs_right(full_by_panel["sg_right"], full_by_panel["sg_perm"], "isodiff_v3_score")
         np_own = pl.read_parquet(CLEAN_SLATES_DIR / "np500_owners.parquet").select("qid", "truth_key")
         np_enr = pl.read_parquet(ENRICHED_SLATES_DIR / "np500_enriched.parquet", columns=["qid", "ik14", "metric_key"]).unique(["qid", "ik14"])
@@ -543,7 +533,6 @@ def main() -> None:
             .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("is_true"))
         )
 
-        # Fail-closed finite Spearman correlation helper (NEVER turns empty set into 0.0!)
         def _pair_rho_stats(df_r: pl.DataFrame, df_p: pl.DataFrame, *, require_finite_both: bool = False) -> dict[str, Any]:
             rhos_l, r_abs_l, p_abs_l = [], [], []
             sj = df_r.select("qid", "ik14", "isodiff_v3_delta").join(
@@ -579,7 +568,6 @@ def main() -> None:
         indep_rho = _pair_rho_stats(full_by_panel["sg_right"], full_by_panel["sg_perm"], require_finite_both=False)
         fixed_rho = _pair_rho_stats(sg_right_roster, fixed_perm_df, require_finite_both=True)
 
-        # Explicit active IsoDiff coverage (queries with gate > 0 & non-zero delta)
         def _count_active_qids(df_s: pl.DataFrame) -> int:
             act = (
                 df_s.group_by("qid")
@@ -597,7 +585,6 @@ def main() -> None:
 
         sg_perm_metrics = _standalone_metrics(sg_p_ev)
 
-        # Full-slate MRR@25 across ALL 500 sg_right and ALL 500 sg_perm queries (apples-to-apples 100% coverage!)
         def _full_slate_mrr25(panel_name: str, col: str) -> tuple[float, int]:
             df_f = (
                 full_by_panel[panel_name]
@@ -662,7 +649,6 @@ def main() -> None:
             "passed": sg_passed,
         }
 
-        # Fail-closed: ONLY write raw isodiff_scores/, merged_export/, fixed-roster parquet, & provenance.json AFTER SwapGuard passes!
         merged_per_slate_sha: dict[str, str] = {}
         fixed_roster_perm_sha: str | None = None
         if sg_passed:
@@ -684,8 +670,6 @@ def main() -> None:
             fixed_perm_df.write_parquet(fixed_out)
             fixed_roster_perm_sha = _sha256_file(fixed_out)
 
-            # Fail-closed: certified provenance.json requires fresh uncached scoring (no --reuse-from)
-            # AND verified clean checkpoint data_audit (with wrong_scans donor embargo & 0 H2 leaks).
             ckpt_data_audit = prov.get("data_audit")
             if (
                 not isinstance(ckpt_data_audit, dict)

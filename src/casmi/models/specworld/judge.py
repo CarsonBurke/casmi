@@ -188,9 +188,6 @@ class ComplexJudge(nn.Module):
         peaks = peaks + self.shift(shift).to(peaks.dtype)
         predicted = physics.peak_hit_prob.float().masked_fill(~cell, 0.)
         residual = physics.peak_residual.float().masked_fill(~cell, 0.)
-        # Module 2 reports absolute ion mass and observed-minus-predicted
-        # residual in its per-scan units. Recover fractional explanation and
-        # normalize the observed mass across scans before comparing candidates.
         observed = (predicted + residual).clamp_min(0.)
         exposure = observed.sum(dim=-1, keepdim=True).clamp_min(1.e-12)
         hit = (predicted / observed.clamp_min(1.e-12)).clamp(0., 1.)
@@ -214,8 +211,6 @@ class ComplexJudge(nn.Module):
         stage_a = stage_a.masked_fill(~cand, -torch.inf)
 
         t = self.cfg.top_k_diff if k >= self.cfg.top_k_diff else k
-        # When an exact score tie straddles the cutoff, omit the whole
-        # boundary group from IsoDiff. Row order supplies no tie-break signal.
         ranked, indices = stage_a.topk(t, dim=-1)
         eligible = ranked.isfinite()
         if t < k:
@@ -233,13 +228,8 @@ class ComplexJudge(nn.Module):
         batch = torch.arange(b, device=indices.device).unsqueeze(1)
         top_atom = atom[batch, indices] & eligible.unsqueeze(-1)
         unique = _unique_motifs(mol.wl_hash[batch, indices], top_atom) & pair.unsqueeze(-1)
-        # The peak layers update each atom independently of other atom queries.
-        # Pooling only unique contextual atoms is equivalent to attending those
-        # atoms separately per rival, with the shared peak work performed once.
         motif_input = context[batch, indices]
         if self.isodiff_atom_interaction:
-            # A shared peak mixture can carry evidence while varying little by
-            # atom. Keep identity in the interaction and keep empty spectra zero.
             atom_input = mol.h_atom[batch, indices]
             signed_credit = -(atom_error[batch, indices] * top_atom.sum(dim=-1, keepdim=True).unsqueeze(-1))
             motif_input = (
@@ -276,8 +266,6 @@ class ComplexJudge(nn.Module):
 
         tanimoto = exact_match = tanimoto_residual = None
         if self.confidence is not None:
-            # Exactness is key-level. A Morgan collision or an equivalent
-            # drawing can disagree with it.
             heads = self.confidence
             logits = (hidden.float().unsqueeze(-2) * heads.weight.float()).sum(dim=-1) + heads.bias.float()
             exact_match = logits[..., -1].sigmoid().masked_fill(~cand, 0.)
@@ -343,7 +331,6 @@ def _swap_rank_covariance(right: torch.Tensor, wrong: torch.Tensor) -> torch.Ten
     """Match SwapGuard's common slots with detached midranks and soft wrong ranks."""
     valid = right.isfinite() & wrong.isfinite()
     count = valid.sum(dim=-1, keepdim=True).clamp_min(1)
-    # Exact average ties on the right, in units of the slate width.
     reference = right.detach().float().masked_fill(~valid, torch.inf)
     ordered = reference.sort(dim=-1).values
     left = torch.searchsorted(ordered, reference, out_int32=True)
@@ -351,8 +338,6 @@ def _swap_rank_covariance(right: torch.Tensor, wrong: torch.Tensor) -> torch.Ten
     rank = ((left + end - count) / count).masked_fill(~valid, 0.)
     rank_rms = (rank.square().sum(dim=-1, keepdim=True) / count).sqrt()
 
-    # Smooth ascending ranks on the wrong spectrum. The fixed floor keeps
-    # nearly identical scores nearly tied and bounds gradients.
     wrong = wrong.float().masked_fill(~valid, 0.)
     centered = (wrong - wrong.sum(dim=-1, keepdim=True) / count).masked_fill(~valid, 0.)
     scale = (centered.detach().square().sum(dim=-1, keepdim=True) / count).sqrt().clamp_min(.25)
@@ -404,8 +389,6 @@ def complex_judge_loss(
         l_pair = (pairs.sum() / (n_active * pairs.shape[-1] * pairs.shape[-2])).to(perm.diff_matrix.dtype)
         loss = loss + pair_weight * l_pair
         if swap_weight > 0.0:
-            # Replace entire inactive rows before logsumexp so all-invalid rows
-            # cannot create NaNs in its backward, even with a zero cotangent.
             scores = perm.spec_logits.float().masked_fill(~active[:, None], 0.)
             n_v = p_valid.sum(dim=-1).float().clamp_min(1)
             mean_v = scores.masked_fill(~p_valid, 0.).sum(dim=-1) / n_v
@@ -417,8 +400,6 @@ def complex_judge_loss(
         if (stage_a is None or stage_a.shape != correct.shape or perm is None
                 or perm_stage_a is None or perm_stage_a.shape != perm.spec_logits.shape):
             raise ValueError("Stage A null supervision requires aligned right and wrong Stage A logits")
-        # Fix the point head's logit origin with exactness supervision on the
-        # observed spectrum before imposing zero match probability on controls.
         loss = loss + stage_a_null_weight * (
             _confidence_error(stage_a, stage_a.sigmoid(), present)
             + _confidence_error(perm_stage_a, perm_stage_a.sigmoid(), torch.zeros_like(perm_stage_a))

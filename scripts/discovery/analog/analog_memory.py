@@ -205,8 +205,6 @@ def source(bank):
 
 
 def stream(bank, ranges):
-    # Scan into bounded, reused buffers. Yielding block i overlaps its
-    # intersections with the descriptor transfer for the following block.
     slots = min(2, grant())
     size = max(bank.off[b] - bank.off[a] for a, b in ranges)
     storage = np.empty((slots, size, model.WIDTH), np.uint8)
@@ -233,8 +231,6 @@ def stream(bank, ranges):
 
 
 def evaluate(menu, library, counts, moved, profile):
-    # Read the same monotone packed ranges as the original scorer. Bound staging
-    # by the number of structures in the physical pool, not by query count.
     root = menu.bits.bank
     role = menu.role
     neighbors = measured.load(role, NEIGHBORS[role])

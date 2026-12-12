@@ -44,8 +44,6 @@ def omit(full_scores, retained, physical, inverse, origin, j):
     fresh[j] = (0, 0, 1, origin[j, 5], 0, 0)
     margin = np.log1p(s[0] - s[min(1, len(s) - 1)])
     mass = np.log(np.exp(s[:MAX_RANK] - s[0]).sum())
-    # Recompute every relative physical feature, including the baseline when
-    # the omitted identity had the highest measurement. Preserve key evidence.
     phys = physical.copy()
     phys[j] = np.nan
     direct = choice_model.direct(inverse, phys, fresh)
@@ -56,11 +54,11 @@ def omit(full_scores, retained, physical, inverse, origin, j):
 class Views:
     """One view per original owner plus one per shared key, with no outcomes."""
 
-    owner: np.ndarray  # view -> original owner
-    removed: np.ndarray  # view -> omitted retained slot, -1 for the factual view
+    owner: np.ndarray
+    removed: np.ndarray
     weight: np.ndarray
     start: np.ndarray
-    slots: np.ndarray  # row -> retained slot
+    slots: np.ndarray
     x: np.ndarray
     outside: np.ndarray
 

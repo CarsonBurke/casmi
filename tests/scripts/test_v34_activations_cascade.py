@@ -18,7 +18,6 @@ def test_first_block_value_swap_allows_the_second_to_recompute():
     torch.testing.assert_close(table[:, 0], base.expand(2, -1))
     torch.testing.assert_close(table[:, 7], changed.expand(2, -1))
 
-    # Patch only V in the first block and record both layers independently.
     def first_values(_layer, _args, outputs):
         return torch.cat((outputs[..., :24], alt[0][1]), dim=-1)
 

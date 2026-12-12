@@ -19,8 +19,6 @@ def _weights(bits: Tensor, composition: Tensor, live: Tensor) -> Tensor:
     total weight per live spectrum. A singleton has zero weight.
     """
     members = (composition[:, None] == composition[None, :]) & live[:, None] & live[None, :]
-    # Counts in the 1,024-owner batch are exact in FP16. BF16 can collapse
-    # 256 and 257 and silently erase a rare contrast. Keep weighting in FP32.
     count_dtype = torch.float16 if bits.is_cuda and len(bits) <= 2048 else torch.float32
     dtype = torch.float64 if bits.dtype == torch.float64 else torch.float32
     with torch.autocast(device_type=bits.device.type, enabled=False):
@@ -29,8 +27,6 @@ def _weights(bits: Tensor, composition: Tensor, live: Tensor) -> Tensor:
     support = torch.where(bits.bool(), positive, size - positive)
     fixed = support == size
     varied = (~fixed).sum(1, keepdim=True, dtype=dtype)
-    # All denominators below are positive on contributing entries. Remove
-    # empty groups before the division so no zero or infinite weight leaks.
     mass = (0.5 * size) / varied.masked_fill(varied == 0, 1)
     return support.masked_fill_(fixed, 1).reciprocal_().masked_fill_(fixed, 0).mul_(mass)
 

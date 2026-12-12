@@ -24,16 +24,16 @@ from casmi.molstore import MolStore, build_store
 @pytest.fixture(scope="module")
 def toy(tmp_path_factory):
     out = tmp_path_factory.mktemp("loaderstore")
-    build_store(SMILES * 3, out, workers=1)  # nine molecules
+    build_store(SMILES * 3, out, workers=1)
     store = MolStore(out)
     spectra = ToySpectra(store, np.random.default_rng(0))
     groups = {m: np.arange(3 * m, 3 * m + 3) for m in range(len(store))}
     cfg = TrainConfig()
-    cfg.spectra_per_mol = 2  # sampling draws from the epoch's generator
+    cfg.spectra_per_mol = 2
     items = [(m, [3 * m, 3 * m + 1, 3 * m + 2]) for m in range(len(store))]
     shape = _shape(store, spectra, items)
     limits = shape.limits().copy()
-    limits[COSTS.index("mols")] = 2  # several batches per epoch
+    limits[COSTS.index("mols")] = 2
     return store, spectra, groups, cfg, shape, limits
 
 
@@ -70,7 +70,7 @@ def test_schedule_is_built_once_per_epoch(toy):
         assert list(s.batches()) == unpacked(s)
         assert s.batches()[-1] == unpacked(s)[-1] and s.batches()[1:] == unpacked(s)[1:]
     s.epoch = 0
-    assert list(s.batches()) == list(first) and s.batches() is not first  # only the current epoch is kept
+    assert list(s.batches()) == list(first) and s.batches() is not first
     assert len(first) > 2
 
 
@@ -88,7 +88,7 @@ def test_loader_batches_are_bit_identical(toy, workers):
         return build()
 
     sampler.items = items_outside_workers
-    progress = Progress(batches=1, in_epoch=1)  # resumed after the first batch
+    progress = Progress(batches=1, in_epoch=1)
     got = [part["buf"].numpy() for part, _, _ in physical_updates(loader, sampler, progress, 1 + 2 * per_epoch)]
     want = reference_buffers(toy, 0, 1) + reference_buffers(toy, 1, 0) + reference_buffers(toy, 2, 0)[:1]
     assert len(got) == len(want)

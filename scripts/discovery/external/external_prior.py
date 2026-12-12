@@ -90,7 +90,6 @@ def blocked():
 
 
 def roster():
-    # Require BOTH a clean metadata identity and physical alignment on source rows.
     meta = (
         pl.scan_parquet(LIB / "meta.parquet")
         .with_row_index("scan_id")

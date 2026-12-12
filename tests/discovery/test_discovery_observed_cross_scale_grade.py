@@ -13,8 +13,6 @@ def test_choice_by_marginal_priors_and_inversion():
     new = np.array([[2, 4, 0, 0, 0], [0, 4, 0, 0, 0], [0] * 5], float)
     menu = SimpleNamespace(groups=groups, scores=base, sid=np.where(groups >= 0, np.arange(5), -1))
     v = grade.rivals(menu, np.array([0, 1, 5]), old, new)
-    # Group 34 is the strongest incorrect group in aggregate despite 24
-    # holding the strongest single incorrect position.
     np.testing.assert_array_equal(v["formula"]["owner"], [0])
     np.testing.assert_array_equal(v["formula"]["positive"], [True])
     np.testing.assert_array_equal(v["structure"]["positive"], [True, False])

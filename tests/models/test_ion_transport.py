@@ -5,7 +5,6 @@ from casmi.inverse.ion_transport import ReactionGraph, Transport, decision, prop
 
 def test_translation_and_multihead():
     probe = torch.randn(2, 8, 4, 32)
-    # Integer multiples keep relative mass exact at a common offset.
     mass = torch.arange(8)[None, :, None].expand(2, 8, 2).float()
     net = ReactionGraph().double()
     probe = probe.double()

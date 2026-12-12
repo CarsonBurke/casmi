@@ -83,8 +83,6 @@ class DecodeWorkspace:
         self.done.logical_or_(next_token == self.vocab.eos)
 
     def _finish_beam(self, logp: torch.Tensor):
-        # A completed path was archived when EOS first became its continuation;
-        # absorbing EOS copies at later positions add no unique hypotheses.
         eos_score = (self.score + logp[:, self.vocab.eos]).masked_fill(self.done, -torch.inf)
         ended = self.ids.scatter(1, self.cache.position.expand(self.width, 1), self.vocab.eos)
         position = (self.cache.position - 1).reshape(1)
@@ -92,8 +90,6 @@ class DecodeWorkspace:
         self.archive_scores.index_copy_(0, position, eos_score[None])
         next_score, chosen = (self.score[:, None] + logp).flatten().topk(self.width)
         parent, next_token = chosen // len(self.vocab.tokens), chosen % len(self.vocab.tokens)
-        # Each gather must complete before its corresponding source is overwritten.
-        # Inductor functionalizes these operations into graph-owned temporaries.
         for k, v in zip(self.cache.keys, self.cache.values, strict=True):
             k.copy_(k.index_select(0, parent))
             v.copy_(v.index_select(0, parent))
@@ -124,7 +120,6 @@ class DecodeWorkspace:
             self.score[1:] = -torch.inf
         self.ids.fill_(self.vocab.pad)
         self.ids[:, 0] = self.vocab.bos
-        # Future KV slots are masked, so old values need not be zeroed.
 
     def _new_graph(self) -> torch.cuda.CUDAGraph:
         """A graph to capture the decode into, with the sampling generator registered: a graph advances only the
@@ -225,8 +220,6 @@ def workspace(model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.
               temperature: float = 1.0, graph_chunk: int = 1) -> DecodeWorkspace:
     """Cache graph workspaces by static shape/settings; query values are mutable buffers."""
     _validate_graph_chunk(graph_chunk, length)
-    # Keep de novo-only attention short. Retrieved contexts pad to declared
-    # capacity, so only two context classes serve relative counts 0..K.
     prefix = model.config.cond_tokens + 1
     capacity = prefix if memory.shape[1] == prefix else prefix + model.config.relatives * (model.config.rel_len + 1)
     if memory.shape[1] > capacity:
@@ -241,8 +234,6 @@ def workspace(model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.
         states = model._denovo_decode_workspaces = OrderedDict()
     result = states.get(key)
     if result is None:
-        # At most two sampling shapes (full batch and final partial batch), and
-        # one beam shape. Remove old graph pools before allocating a replacement.
         same_method = [k for k in states if k[-3] == method]
         keep = 2 if method == 'sample' else 1
         while len(same_method) >= keep:
@@ -414,7 +405,6 @@ class GuidedDecodeWorkspace:
         logp_cond = F.log_softmax(lc, -1)
         logp_prior = F.log_softmax(lp, -1)
 
-        # Safe linear combination avoiding (-inf) - (-inf) = NaN on disallowed tokens.
         safe_c = torch.where(invalid, 0.0, logp_cond)
         safe_p = torch.where(invalid, 0.0, logp_prior)
         w = self.guidance
@@ -523,7 +513,6 @@ class GuidedDecodeWorkspace:
 
     def _copy_tiled(self, dst: torch.Tensor, src: torch.Tensor, pad: int = 0) -> None:
         if pad:
-            # The added masked positions were zeroed when the workspace was built.
             dst = dst[..., :-pad, :] if dst.ndim == 4 else dst[..., :-pad]
         if self.compact_cross:
             dst.copy_(src)

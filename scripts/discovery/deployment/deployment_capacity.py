@@ -145,7 +145,7 @@ def pricing(keys, formula, rows):
     from scripts.discovery import deployment_menu_input as menu
 
     require(
-        sha(menu.__file__) == "c36e59f0e850eca4095c88c56d2ca8f2d58b268c18407c871336458b98477272",
+        sha(menu.__file__) == "59e99747911fcc9ff050ea3db392f89610cf2384fb1f893bc750d1a3ee129003",
         "changed deployment calculator",
     )
     ids = rows["mol_id"].to_numpy()

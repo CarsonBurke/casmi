@@ -42,7 +42,6 @@ def compare(role, panels, first):
                 require(
                     abs(points[run + "_" + term + k] - old["all." + term + suffix]) < 1e-12, "different grade"
                 )
-    # Map the signed local increment back from the bounded bootstrap coordinate.
     for name, fields in ci.items():
         if name.endswith("_local"):
             for key, value in fields.items():

@@ -78,8 +78,6 @@ def _acquisitions(observations):
 
 
 def _slots(raw, inverse, writer, search, issuer):
-    # Group indices, leaving peak arrays in the original frame. A Python copy
-    # of at most one acquisition is needed at a time.
     groups = raw.select("molecule_id").with_row_index().group_by("molecule_id", maintain_order=True)
     names, keys, smiles, logits = [], [], [], []
     for name, indices in groups.agg("index").iter_rows():
@@ -98,7 +96,6 @@ def _slots(raw, inverse, writer, search, issuer):
             continue
         if len(retained) > 42:
             raise ValueError("V35 cannot score more than 42 candidates without splitting the slate")
-        # Neither Observation.ranked nor DirectIssuer.rank preserves the tail.
         direct = issuer.score(slate, observed.evidence)
         if (
             not isinstance(direct, np.ndarray)

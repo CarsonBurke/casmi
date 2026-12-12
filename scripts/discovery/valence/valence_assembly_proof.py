@@ -81,7 +81,6 @@ def project(source, ptr, recipes, exposed, off, identities, lo, hi):
         code = exposed[off[g] : off[g + 1]]
         if not len(exact) or len(exact) != len(code) or not np.array_equal(exact, code):
             raise ValueError("recipe failed full certificate equality")
-        # The public native graph ignores redundant ring and aromaticity bits.
         native = labels & (io.RING - 1)
         if (native != labels).any():
             exact = certify.certificate(native, *csr)

@@ -31,7 +31,7 @@ def test_sparse_dropout_drops_bits_after_log_and_preserves_shape_padding_and_exp
     idx = torch.arange(FP_DIM).repeat(8)
     row = torch.arange(8).repeat_interleave(FP_DIM)
     count = torch.full_like(idx, 3)
-    count[-FP_DIM:] = 0  # an entire dummy row remains zero under any mask
+    count[-FP_DIM:] = 0
     rng = torch.get_rng_state()
     try:
         torch.manual_seed(0)
@@ -100,7 +100,6 @@ def test_singleton_override_needs_no_extra_group_and_missing_parameter_is_reject
 
 @pytest.mark.parametrize("graph", [False, True])
 def test_default_factory_delegates_legacy_groups_and_keeps_raw_table_out_of_muon(monkeypatch, graph):
-    # Construction on meta inspects policy and state only; no neural CPU execution.
     with torch.device("meta"):
         model = InverseModel(InverseConfig(mol_tower="graph" if graph else "fp"))
     encoder = fingerprint_encoder(model)
@@ -132,15 +131,15 @@ def test_legacy_config_only_fills_known_zero_defaults_and_retains_ws9_fields():
     assert canonical_objective_config(legacy) == canonical_objective_config(cfg)
     changed = dict(legacy, fp_weight_decay=0.1)
     assert canonical_objective_config(changed) != canonical_objective_config(cfg)
-    moved = dict(legacy, spectra_on_host=not cfg["spectra_on_host"])  # placement: a resume may change it
+    moved = dict(legacy, spectra_on_host=not cfg["spectra_on_host"])
     assert canonical_objective_config(moved) == canonical_objective_config(cfg)
     moved = dict(legacy, molecules_on_host=not cfg["molecules_on_host"])
     assert canonical_objective_config(moved) == canonical_objective_config(cfg)
     assert canonical_objective_config({k: v for k, v in legacy.items() if k != "molecules_on_host"}) == \
-        canonical_objective_config(cfg)  # a run recorded before the field
+        canonical_objective_config(cfg)
     assert canonical_objective_config(dict(legacy, unknown_legacy_field=9))["unknown_legacy_field"] == 9
     older_model = dict(legacy, model={k: v for k, v in cfg["model"].items() if k != "condition"})
-    assert canonical_objective_config(older_model) == canonical_objective_config(cfg)  # a model field added since
+    assert canonical_objective_config(older_model) == canonical_objective_config(cfg)
     physics = dict(cfg, model=dict(cfg["model"], condition="physics", lib_dropout=0.0, domain_dropout=0.0,
                                    serve_domain=""))
     assert canonical_objective_config(physics) != canonical_objective_config(cfg)
@@ -231,7 +230,7 @@ def test_compiled_bf16_train_eval_and_captured_sparse_dropout_with_fp_adamw(grap
     assert torch.equal(rng, torch.cuda.get_rng_state())
     for old, new in zip(legacy_opts, zero_opts, strict=True):
         old_state = old.state_dict()
-        new.load_state_dict(old_state)  # the old optimizer state needs no group migration
+        new.load_state_dict(old_state)
         for left, right in zip(old_state["param_groups"], new.state_dict()["param_groups"], strict=True):
             assert left.keys() == right.keys()
             for key in left:
@@ -253,7 +252,6 @@ def test_compiled_bf16_train_eval_and_captured_sparse_dropout_with_fp_adamw(grap
     assert all(p is not encoder.fp_weight for g in opts[0].param_groups for p in g["params"])
     fp_group = next(g for g in opts[1].param_groups if any(p is encoder.fp_weight for p in g["params"]))
     assert len(fp_group["params"]) == 1 and fp_group["weight_decay"] == 0.1
-    # A zero gradient isolates the actual decoupled AdamW decay; no statistical efficacy claim.
     before = encoder.fp_weight.detach().clone()
     encoder.fp_weight.grad = torch.zeros_like(encoder.fp_weight)
     opts[1].step()
@@ -313,7 +311,6 @@ def test_ema_selection_epochs_schedule_and_guards():
     validate_objective_config(staged)
     assert evaluation_steps(staged, 10, 70) == [50, 70]
     assert evaluation_steps(InverseTrainConfig(epochs=7.5, ema_selection_epochs=[5]), 10, 75) == [50, 75]
-    # ema_eval_epochs are more selection epochs: every evaluated epoch is a candidate
     logged = InverseTrainConfig(epochs=7.0, ema_selection_epochs=[5, 7], ema_eval_epochs=[1, 2, 3, 4, 5, 6, 7])
     validate_objective_config(logged)
     assert evaluation_steps(logged, 10, 70) == [10, 20, 30, 40, 50, 60, 70]
@@ -339,9 +336,9 @@ def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypa
     ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY})
     ev.cand_src = np.array([OWNER, DECOY, DECOY] * 2)
     ev.cand_spec, ev.first, ev.specs = np.repeat([0, 1], 3), np.array([0, 3]), np.arange(2)
-    ev.cand_row = np.arange(len(ev.cand_src))  # the per-spectrum ranks key each spectrum by its truth's row
-    cos = torch.tensor([0.9, 0.5, 0.95, 0.2, 0.8, 0.1])  # the cosine ranks both truths 2nd
-    cross = torch.tensor([3.0, 0.0, 0.0, 2.0, 0.0, 1.0])  # the cross head ranks both first
+    ev.cand_row = np.arange(len(ev.cand_src))
+    cos = torch.tensor([0.9, 0.5, 0.95, 0.2, 0.8, 0.1])
+    cross = torch.tensor([3.0, 0.0, 0.0, 2.0, 0.0, 1.0])
     got = {}
     for scale in (5.0, 80.0):
         monkeypatch.setattr(ev, "scores", lambda *_, s=scale: (s * cos, cross))
@@ -350,7 +347,7 @@ def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypa
     assert got[5.0]["val_sum_mrr"] != got[80.0]["val_sum_mrr"]
     assert got[5.0]["val_mix_mrr"] == got[80.0]["val_mix_mrr"] == 1.0
     w = {k: m["val_mix_cross_share"] / (1 - m["val_mix_cross_share"]) for k, m in got.items()}
-    assert w[5.0] == pytest.approx(2 ** (3 / 4)) and w[80.0] == pytest.approx(16 * w[5.0])  # first w past 0.3 scale
+    assert w[5.0] == pytest.approx(2 ** (3 / 4)) and w[80.0] == pytest.approx(16 * w[5.0])
     ce = [got[5.0][f"val_isomer_ce_x{f:g}"] for f in (0.5, 1, 2)]
     assert ce[1] == got[5.0]["val_isomer_ce"] and len(set(ce)) == 3
 
@@ -367,7 +364,7 @@ def test_validation_reports_each_librarys_mrr_and_fit_ranks_same_formula_alone(m
     ev.cand_spec, ev.first, ev.specs = np.repeat([0, 1, 2], 3), np.array([0, 3, 6]), np.arange(3)
     ev.cand_row = np.arange(len(ev.cand_src))
     ev.libs = np.array([2, 5, 2])
-    score = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 1.0, 2.0, 0.0])  # ranks 1, 3, 2
+    score = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 1.0, 2.0, 0.0])
     monkeypatch.setattr(ev, "scores", lambda *_: (score, None))
     m = ev(None, 1.0, "cpu")
     assert m[f"val_lib/{LIBS[2]}_mrr"] == pytest.approx((1 + 1 / 2) / 2)
@@ -383,7 +380,7 @@ def test_unclipped_runs_validate_and_older_runs_resume_clipped():
 
     validate_objective_config(InverseTrainConfig(max_grad_norm=float("inf")))
     recorded = asdict(InverseTrainConfig())
-    del recorded["max_grad_norm"]  # a run from before the field: it clipped at 1
+    del recorded["max_grad_norm"]
     assert canonical_objective_config(recorded) == canonical_objective_config(asdict(InverseTrainConfig()))
     assert canonical_objective_config(recorded) != canonical_objective_config(asdict(InverseTrainConfig(max_grad_norm=float("inf"))))
 
@@ -429,7 +426,6 @@ def test_muon_parity_splits_fused_projections_and_doubles_c_proj_against_c_fc():
     for m in blocks:
         assert group[id(m.qkv.weight)]["blocks"] == 3 and group[id(m.out.weight)]["blocks"] == 1
         fc, proj = m.ffn[0].weight, m.ffn[-1].weight
-        # The step's rate: the group's learning rate times Muon's shape scale.
         assert group[id(proj)]["base_lr"] * shape_scale(proj) == pytest.approx(2 * group[id(fc)]["base_lr"] * shape_scale(fc))
     assert all(group[id(m.kv.weight)]["blocks"] == 2 and group[id(m.q.weight)]["blocks"] == 1 for m in cross)
 
@@ -441,17 +437,17 @@ def test_a_stalled_run_dumps_every_threads_stack_and_progress_holds_it_off(monke
 
     monkeypatch.setenv(STALL_DUMP, "0.1")
     with watching_stalls():
-        for _ in range(6):  # progress more often than the period: no dump
+        for _ in range(6):
             time.sleep(0.03)
             progress()
         assert "most recent call first" not in capfd.readouterr().err
-        time.sleep(0.35)  # a stall: a dump, repeated
+        time.sleep(0.35)
     assert capfd.readouterr().err.count("most recent call first") >= 2
-    time.sleep(0.15)  # cancelled on leaving
+    time.sleep(0.15)
     assert capfd.readouterr().err == ""
     monkeypatch.delenv(STALL_DUMP)
     monkeypatch.delenv("MLQ_JOB_ID", raising=False)
-    with watching_stalls():  # off outside mlq by default
+    with watching_stalls():
         time.sleep(0.15)
     assert capfd.readouterr().err == ""
 

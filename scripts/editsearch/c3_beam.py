@@ -90,8 +90,6 @@ def _propose(task: tuple) -> tuple[list[dict], dict]:
             sites = _sites(parent, query, graph, data) if localize else np.zeros(0)
             options = list(neighbours(graph, target, rounds - depth + 1, refs, sites, child_cap))
             lanes.append((parent["source"], options))
-    # Spend nominations across parents in seed order before returning to any parent. Two
-    # interchangeable parents or products do not receive extra slots.
     rows = []
     seen = set(forbidden_drawings)
     for i in range(child_cap):
@@ -131,8 +129,6 @@ def _top_parents(previous: pl.DataFrame, score: pl.DataFrame, width: int, guard:
               .with_columns(beam_score=pl.when("terminal").then("joint_mean").otherwise("inv_mean"))
               .filter(pl.col("beam_score").is_finite())
               .sort(["panel", "qid", "beam_score", "ik14"], descending=[False, False, True, False]))
-    # The cross-head annotates peaks under the candidate formula. It is not comparable when
-    # some states still have to close an elemental gap. Hold a small separate frontier for them.
     selections = []
     for panel in ranked["panel"].unique().sort():
         rows = ranked.filter(pl.col("panel") == panel).rename({"beam_score": "score"})
@@ -280,7 +276,6 @@ def prepare(a) -> None:
     with tempfile.TemporaryDirectory(prefix=f".{a.out.name}-", dir=a.out.parent) as scratch:
         stage = Path(scratch)
         with usage.Scope() as scope:
-            # One pass over every new drawing for the inverse and later forward readers.
             featurise.ensure(cands["smiles"], ("fp", "molgraph", "molstore"), workers=grant())
             for panel in PANELS:
                 rows = cands.filter(panel=panel)

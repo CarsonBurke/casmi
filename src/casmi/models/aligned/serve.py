@@ -102,14 +102,14 @@ def contested(short: pl.DataFrame, also: pl.DataFrame | None = None) -> pl.DataF
 class Served:
     """A writer run on the GPU and the queries it serves, read as its pack's are."""
 
-    model: object  # casmi.aligned.writer.Writer
-    vocab: object  # casmi.denovo.tokens.Vocab
+    model: object
+    vocab: object
     device: object
     step: int
-    acquired: object  # casmi.aligned.pack.Acquired of every readable spectrum
-    own: dict[int, np.ndarray]  # per query its spectra's rows of `acquired`
-    readers: dict = field(default_factory=dict, repr=False, compare=False)  # `reader`'s, by (prior, fp32)
-    pool: object = field(default=None, repr=False, compare=False)  # their CUDA graphs' one memory pool
+    acquired: object
+    own: dict[int, np.ndarray]
+    readers: dict = field(default_factory=dict, repr=False, compare=False)
+    pool: object = field(default=None, repr=False, compare=False)
 
     def reader(self, prior: bool, fp32: bool = False):
         """The writer's `ListReader` with (or without) its formula-only pass, made once and reused by every pass: a
@@ -171,7 +171,7 @@ def likelihoods(served: Served, rows: pl.DataFrame, work: Path, workers: int, sp
     bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
     reader = served.reader(prior)
     report["precision"] = str(reader.steps[0].dtype).removeprefix("torch.")
-    tic, batches, gpu_s = time.monotonic(), reader.batches, reader.gpu_s  # the reader's counts run across passes
+    tic, batches, gpu_s = time.monotonic(), reader.batches, reader.gpu_s
     with torch.inference_mode():
         scores = reader.read(plan(served.acquired, served.model.config, store, store.rows(t["ik14"]), bounds,
                                   [served.own.get(int(q)) for q in qid[bounds[:-1]]], formula, random=False),
@@ -291,10 +291,8 @@ def fuse(short: pl.DataFrame, scores: pl.DataFrame, weight: float) -> tuple[pl.D
 class Stage:
     """What a policy takes a ranking's answers from."""
 
-    ranked: pl.DataFrame  # the ranking (`RANKING`), its shortlist fused
-    made: pl.DataFrame | None = None  # `written`'s structures; `row`: the ranking has it, `listed`: its shortlist has it
-    # (qid, ik14, writer, b, rank): the shortlist rows of each query's formula (its best row's: what it is written
-    # under), with the fused score at weight 1 and the row's place in the query before any fusion
+    ranked: pl.DataFrame
+    made: pl.DataFrame | None = None
     group: pl.DataFrame | None = None
     insert: int = 0
     bias: float = 0.0
@@ -310,16 +308,11 @@ def answers_written(stage: Stage) -> pl.DataFrame:
             .head(MAX_RANK).select(*KEYS, "smiles", score="writer"))
 
 
-# The insert rule: a written structure's score in the units of b, its group's fused score at weight 1 (z(ranking) +
-# z(writer)), from what the writer alone knows of it. Fitted listwise on c2's 512-draw lists of the evaluation
-# queries under the true formula, the bias by a rule fixed beforehand (ABLATIONS.md 2026-11-17, "a writer-only
-# insert"; data/tmp/aligned_20261116/agents/open-set/followup.py). The place, the count and the sampled score move
-# with the number of draws, so the rule is that decode's: 512 draws at temperature 1.
 INTERCEPT, BIAS = 3.7737586981521156, -0.5
 INSERT = {"wc_gap": 0.13478697270282972, "pmi": -0.01987577647756663, "wl": 0.5922097994390323, "ln_rank": -0.09615821821573287,
           "margin": -0.07138574764891861, "ln_n": -0.2615642470798772, "top_row": -0.48780848281353933, "bmax": 0.7310908970016654,
           "no_wc": -0.20862852148318814}
-WITHIN = 100  # a structure to insert is among the query's first written ones
+WITHIN = 100
 
 
 def insert_columns(made: pl.DataFrame, group: pl.DataFrame) -> pl.DataFrame:
@@ -389,7 +382,7 @@ def answers_tail(stage: Stage) -> pl.DataFrame:
     return tail.join(stage.ranked.select(*KEYS, "smiles"), on=KEYS, how="left", maintain_order="left").select(ANSWERS)
 
 
-FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # the ranking's provenance a slot fill reads
+FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")
 
 
 @dataclass(frozen=True)
@@ -515,12 +508,10 @@ def answered(ranked: pl.DataFrame, rows: pl.DataFrame, workers: int) -> pl.DataF
             .select(*KEYS, pl.col("answered").fill_null(False)))
 
 
-# What the answers are taken from, by name: `Stage` -> (qid, ik14, smiles, score), higher better. A query's answers
-# are its best rows of that table; a query absent from it has none.
 POLICIES: dict[str, Callable[[Stage], pl.DataFrame]] = {"fused": answers_fused, "written": answers_written,
                                                         "interleave": answers_insert, "tail": answers_tail,
                                                         "slot_fill": answers_insert}
-WRITES = ("written", "interleave", "slot_fill")  # the policies that read what the writer writes
+WRITES = ("written", "interleave", "slot_fill")
 ANSWERS = (*KEYS, "smiles", "score")
 
 
@@ -547,7 +538,7 @@ def served_slot_fill(fill: SlotFill, queries: pl.DataFrame, spectra: SpectrumSto
     del aprime
     if fill.f0 is None:
         raw = raw.with_columns(f0=pl.lit(None, pl.Float64))
-    else:  # every kept row: F0's gaps and ranks are to the query's best row of any kind
+    else:
         f0, report["f0"] = served_f0(fill.f0, raw, queries, spectra, device, work / "f0", workers)
         raw = raw.join(f0, on=KEYS, how="left", validate="1:1")
     raw.write_parquet(work / "slot_fill.parquet")
@@ -585,17 +576,17 @@ def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: Spectru
     if fill is not None and (missing := set(FLAGS) - set(ranked.columns)):
         raise ValueError(f"a slot fill reads the ranking's provenance; it lacks {sorted(missing)}")
     work.mkdir(parents=True, exist_ok=True)
-    plain = ranked  # as given, before any fusion
+    plain = ranked
     served = Served.load(run, queries, spectra)
     report: dict = {"policy": policy, "run": str(Path(run).resolve()), "step": served.step, "top": top}
     short = ranked.filter(shortlisted(ranked, top)).select(RANKING)
     formulas = top_formulas(ranked) if formulas is None else formulas.select(pl.col("qid").cast(ranked.schema["qid"]), "formula")
     made = group = None
-    if policy != "written":  # the probe's answers are the written structures alone
+    if policy != "written":
         asked = contested(short, None if policy == "fused" else formulas)
         if fill is None:
             scores, read = likelihoods(served, asked, work / "cands", workers)
-        else:  # the served formula's rows also under the formula alone, as the slot fill's weights were fitted
+        else:
             served_formula = asked.join(formulas, on=list(GROUP), how="semi")
             other, read = likelihoods(served, asked.join(formulas, on=list(GROUP), how="anti"), work / "cands", workers)
             own, read_prior = likelihoods(served, served_formula, work / "cands_formula", workers, prior=True)
@@ -610,7 +601,7 @@ def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: Spectru
                  .with_columns(b=z("score") + z("writer"), rank=pl.col("score").rank("ordinal", descending=True).over("qid"))
                  .join(formulas, on=list(GROUP), how="semi").select(*KEYS, "writer", "b", "rank"))
         if policy == "tail":
-            below = short.join(group.filter(pl.col("rank") > MAX_RANK), on=KEYS, how="semi")  # what the tail lists from
+            below = short.join(group.filter(pl.col("rank") > MAX_RANK), on=KEYS, how="semi")
             group = (group.join(answered(plain, below, workers), on=KEYS, how="left", maintain_order="left", validate="1:1")
                      .with_columns(pl.col("answered").fill_null(False)))
             report["tail"] = {"group_rows": group.height, "below_best": int((group["rank"] > MAX_RANK).sum()),
@@ -625,7 +616,7 @@ def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: Spectru
                                      "queries_with_new": made.filter(~pl.col("row"))["qid"].n_unique(), "insert": insert, "bias": bias}
     stage = Stage(ranked, made, group, insert, bias)
     out = POLICIES[policy](stage).select(ANSWERS)
-    del served  # c2 is read; the slot fill's readers (A', F0) get the GPU's memory
+    del served
     import torch
 
     torch.cuda.empty_cache()
@@ -682,7 +673,6 @@ def main() -> None:
     if args.policy == "slot_fill":
         if args.aprime is None or args.slot_fill is None:
             ap.error("slot_fill needs --aprime and --slot-fill")
-        # a writer release names its files relative to itself, beside its `run`
         release = Path(args.run).resolve().parent
         fill = SlotFill(*(p if p is None or p.is_absolute() else release / p for p in (args.aprime, args.slot_fill, args.f0)))
     ranked = pl.read_parquet(args.ranked, columns=[*RANKING, *(FLAGS if fill is not None else ())])

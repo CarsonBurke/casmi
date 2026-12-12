@@ -76,8 +76,6 @@ class FrozenReader:
                 return None
             if item.size > self.max_bytes:
                 return FrozenHit(item, None)
-            # Don't race close/reuse of a file descriptor. pread does not
-            # advance the append cursor shared with the main thread.
             fd = os.dup(cache.file.fileno())
         try:
             payload = os.pread(fd, item.size, item.start)
@@ -111,7 +109,6 @@ def _slate(inputs, ms, spectra) -> bytes:
             if scans is not None:
                 for a in scans:
                     append(a)
-        # The query pack can include more measured ions than the judge sees.
         for sid in sids:
             a, b = spectra.off[sid : sid + 2]
             append(spectra.mz[a:b])
@@ -128,7 +125,6 @@ def _slate(inputs, ms, spectra) -> bytes:
             "kept",
         ):
             append(getattr(spectra, name)[sids])
-    # A MolStore row is immutable within its store. Never interchange stores.
     h.update(repr((id(ms), id(spectra), hasattr(inputs, "host_all"))).encode())
     return h.digest()
 
@@ -209,13 +205,10 @@ class FrozenGrid:
         if staged is not None and staged.entry is not item:
             raise ValueError("Frozen prefetch key, precision or cache changed")
         if item is None:
-            # A changed RNG state in discovery would shift all downstream dropout.
             rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
             self.active = key, torch.get_rng_state(), rng
             return None
         if staged is not None and staged.payload is not None:
-            # Only immutable bytes cross the worker boundary after SHA-256.
-            # torch.frombuffer requires writable storage.
             payload = bytearray(staged.payload)
             self.prefetched += 1
             self.staged_bytes += item.size
@@ -274,8 +267,6 @@ class FrozenGrid:
             n = idx.numel()
             arrays.extend((idx.int().view(torch.float32), rows.index_select(0, idx).flatten()))
         if "cleavage" in grid:
-            # Few local atom positions participate in each ion. Preserve the
-            # exact FP32 payload, including sign bits, at nonzero positions.
             sites = grid["cleavage"].flatten()
             idx = sites.view(torch.int32).ne(0).nonzero().flatten()
             arrays.extend((idx.int().view(torch.float32), sites.index_select(0, idx)))

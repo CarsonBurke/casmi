@@ -306,7 +306,6 @@ def score_c2_tanimoto(
         fps = morgan_cache()
         c_smiles = slate["smiles"].cast(pl.String)
         d_smiles = d_sorted["smiles"].cast(pl.String)
-        # Single lookup per unique SMILES across candidates + donors
         all_uniq = pl.concat([c_smiles, d_smiles]).drop_nulls().unique()
         uniq_rows = fps.rows(all_uniq, workers=workers)
         idx, _, off = fps.arrays()

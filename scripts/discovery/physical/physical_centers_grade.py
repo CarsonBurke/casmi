@@ -96,8 +96,6 @@ def effects(tape, p):
         x, lx = by_name[a]
         y, ly = by_name[b]
         changes[a + "-" + b] = decompose(x, y, lx - ly)
-    # Center and width effects are averaged over the two states of their
-    # counterpart. Their total change in loss telescopes owner by owner.
     changes["center"] = (changes["physical-stationary"] + changes["unit_width-zeroed"]) / 2
     changes["width"] = (changes["physical-unit_width"] + changes["stationary-zeroed"]) / 2
     require(
@@ -119,8 +117,6 @@ def intervals(changes, family, use, draws):
 def replay(old, new, target, lexical):
     fields = ("maximum", "rms", "first_changes", "top25_sets", "top25_orders", "changed_truth_rank")
     result = {}
-    # The "zeroed" intervention name is shared, but each fit applies it
-    # to its own network. Only the frozen parent models must replay.
     for name in ("calibrated", "conditioned", "chemistry", "cross", "repeat"):
         for k in (name, name + "_joint"):
             x, y = (tape.logits[tape.arms.index(k)] for tape in (old, new))

@@ -70,7 +70,6 @@ class Emitter(poly_hydrogen.Emitter):
             carrier = torch.view_as_real(self.carriers[obs.adduct.long()]).flatten(2)
             kernel = torch.view_as_complex((paths.shift @ carrier).reshape(b, MODES, 2, BINS, 2))
             characteristic = x.view(b, MODES, 2, BINS) * kernel
-            # Positive rounding guard for tiny negative FFT residuals.
             raw = torch.fft.irfft(
                 (characteristic * paths.mix[:, 1:, None, None]).sum(1) * self.window, n=SIZE
             )

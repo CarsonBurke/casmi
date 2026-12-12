@@ -135,7 +135,6 @@ class Reader(trajectory_shift.Reader):
         source = torch.cat((context, neighbors, ion_hazard.exposure_features(peaks)), -1)
         query = self.key(source)
 
-        # Site features see the proper route under every intervention.
         def shift(keys):
             adjustment = None
             for (index, mass, chemical), field in zip(explanations, keys.chunk(2, -1), strict=True):

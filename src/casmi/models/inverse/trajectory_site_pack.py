@@ -41,8 +41,6 @@ def _scatter(TABLE, START, WORDS, ROOT, ADJ, BAD, N, S, C, R, MAX: tl.constexpr,
                 degree = (topo >> 10) & 127
                 dst = _location(j, cn, rn, left, right, extra)
                 tl.store(ROOT + dst, val.to(tl.int32), live)
-                # Replace the self direction with the last outgoing edge.
-                # If self is last, no replacement is necessary.
                 last = tl.load(WORDS + source + first + degree - 1, live, 0) >> 49
                 for k in tl.static_range(MAX):
                     legal = live & (k + 1 < degree)

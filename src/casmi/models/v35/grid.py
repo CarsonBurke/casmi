@@ -30,8 +30,6 @@ def _ions(obs, source, target):
     lengths = np.diff(target)
     live = lengths > 0
     starts = source[live]
-    # Increment by one inside each run. Jump from a run's last peak to
-    # the first peak of the next, skipping slots without measurements.
     index = np.ones(len(obs), dtype=np.int64)
     index[0] = starts[0]
     index[target[:-1][live][1:]] += np.diff(starts) - lengths[live][:-1]
@@ -54,8 +52,6 @@ def project(block: Block, grid, stride: int):
     if np.any((length < 0) | (length > MAX_PEAKS)):
         raise ValueError("Invalid measured ion count")
 
-    # restore verified strict (graph, scan) order. Stable sort on scan alone
-    # gives the archive's (scan, graph) order without recomputing keys.
     ids = grid.scan_ids
     same_order = np.all(ids[:-1] <= ids[1:])
     if not same_order:
@@ -98,7 +94,6 @@ def means(scores, off, order):
         or np.any((order < 0) | (order >= len(order)))
     ):
         raise ValueError("Invalid model roster or slot assignment")
-    # Repeated drawings share the model row, but every unique row must vote.
     coverage = np.bincount(order)
     if np.any(coverage == 0):
         raise ValueError("Missing model row in slot assignment")

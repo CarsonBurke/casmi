@@ -31,9 +31,9 @@ AXES = adapter.AXES
 def binding(fit):
     require(
         len(fit) == 64
-        and common_e.sha(base.__file__) == "e2e2954c3d4d795d081a54b015314f23f67a85d23c59d19841230ce12daed369"
+        and common_e.sha(base.__file__) == "7628febbf3640fd4a3667c8a5bdda59ca42d5b3754ad2419f890a10e4e76e466"
         and common_e.sha(adapter.__file__)
-        == "e8d67673a57fb7449d9e60ff8f8829dee01bdc0a97f23071895d19d033a69fcf",
+        == "8f6139a39b835e522ffd22637c263d9eb73fdcaa50271d6c3c97304c795402db",
         "changed historical support or reader",
     )
     return dict(
@@ -72,8 +72,6 @@ def observations(physical, basis):
         "changed historical axis",
     )
     index, value = issuer.extended(physical, ions, basis)
-    # The fixed historical adapter accepts variable-length CSR arrays.
-    # Preserve every column, including its zero-valued padding sentinel.
     return SimpleNamespace(
         owners=physical.owners,
         width=tied.WIDTH,
@@ -94,7 +92,6 @@ def run(fit):
         models = issuer.load(panel_nested.Plan(), fit)
         extra = observations(physical, models["both"].transfer)
         price_start = perf_counter()
-        # 'recurrence' is this adapter's key for its second measurement input.
         prices, stats = adapter.scores(
             models, physical, extra, restore, modes=dict.fromkeys(ARMS, "recurrence")
         )

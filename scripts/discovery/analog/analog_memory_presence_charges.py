@@ -33,7 +33,6 @@ def alternatives(p, db, delta):
     free = physical + p.anchor[:, None]
     original = physical + np.repeat(mass, w, axis=1)
     original[:, :w] = free[:, :w]
-    # Keep every legal charged spelling up to the two final transformations.
     raw = np.where(p.measured, free + p.budget[p.index[:, w:]], original)
     raw[:, 2 * w :] += p.gain
     key = p.cross.distinct(raw)

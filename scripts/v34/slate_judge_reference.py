@@ -40,8 +40,6 @@ class Census:
     slots: str
 
     def grade(self, scores):
-        # The signed census already holds exactly one candidate per metric key.
-        # Check the independent error budget against canonical competition scoring.
         result = loss_atlas.account(
             self.start, self.truth, self.generated, self.formula, scores, self.proposed, self.available
         )
@@ -65,8 +63,6 @@ def _cells(panel, masks, keep):
 
 
 def _proposals(ids):
-    # Select the generating route and formula of the same winning drawing
-    # that the original atlas uses. Retain every pre-shortlist primary key.
     search = pl.read_parquet(
         checked(loss_atlas.ROOT / "v32_rows.parquet", PINS["issued_keys"]),
         columns=["uid", "mk", "score", "metric_key", "is_alt_precursor_hyp", "formula", "is_c3"],
@@ -111,8 +107,6 @@ def reference() -> Census:
     family, cells = _cells(panel, masks, keep)
     ids = panel["uid"].filter(pl.Series(keep))
     folds = panel_folds(ids)
-    # The original fits purge all relatives of each held fold. The later
-    # merged family map can span those folds and remains the bootstrap unit.
     require(len(np.unique(family)) == 581, "changed family count")
     for i in np.unique(folds):
         cells[f"fold/{i}"] = folds == i
@@ -137,8 +131,6 @@ def reference() -> Census:
         "changed proposal reach",
     )
     proposed = history["v32_pre"].to_numpy() | writer
-    # Every writer key survives. Excluded search keys can still earn credit
-    # in the separate full primary search comparison.
     outcomes = {
         name: np.nan_to_num(grouped_rr(union.start, truth, scores))
         for name, scores in [("v32", union.base), ("writer", union.writer)]

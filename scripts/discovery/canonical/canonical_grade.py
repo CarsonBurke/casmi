@@ -24,7 +24,7 @@ from scripts.discovery import uniform_grade as paired
 
 ROOT = Path("data/tmp/discovery_canonical_20261211")
 UNIFORM = "f5fac7d74c7af97d65100ec5e306edfad50f1833feab610f8df05a2b0355aaad"
-PAIRED = "32313f3fda5fd4336ca20ad7d8d007f25c9b81e874e329fcb16da613fefe8c5e"
+PAIRED = "82908a2058666a50d3607fbc1c8d208ce40a0653f0d06023795de644350878b3"
 DRAWINGS = (*paired.SPELLINGS, "canonical")
 MIX = ("uniform", "canonical", "mixture")
 PRIMARY = "libraries/canonical/joint - libraries/direct"
@@ -40,8 +40,6 @@ def validate(ref, previous, earlier_change, triples, change):
     )
     o, u, c = triples
     fresh = change.any(1)
-    # Only all-equal rows use the exact archived scores. A newly scored row
-    # may still have one duplicated sequence. Duplicates must agree exactly.
     health = paired.validate(ref, o, c, fresh)
     paired.validate(ref, o, u, fresh)
     live = o["length"] > 0
@@ -158,7 +156,6 @@ def build(menu, triples):
     single.update({f"spelling/canonical/{k}": v for k, v in raw.items()})
     merged = mixture(common, new)
     single.update({f"spelling/mixture/{k}": v for k, v in merged.items()})
-    # No averaged token length or additional missing-state distinction.
     for side in MIX:
         p, lift = (sum_column(menu, single[f"spelling/{side}/{k}"], valid) for k in ("prior", "lift"))
         x[f"{side}/sum_lift"] = np.column_stack((base, 0.5 * ~valid, lift))
@@ -266,7 +263,6 @@ def run(sha):
         and np.array_equal(menu.x["direct"][:, :6], prior["origin"]),
         "candidate order changed",
     )
-    # No labels, library role, spelling-change flags or diagnostics enter any new evidence.
     historical, _ = anchor.controls()
     _, source_uid, order = grade.read_release(system_reach.POLICY)
     require(np.array_equal(ids, source_uid), "changed incumbent owner order")

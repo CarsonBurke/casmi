@@ -28,7 +28,6 @@ from casmi.structure.graph import DrawnCache
 from casmi.structure.skeleton import SKELETON
 
 EXPLICIT_H = ["[H]/N=C/C", "[H]/N=C(/C)C", "C/N=N/[H]", "[H]/N=C/c1ccccc1", "[H]C([H])([H])O", "[H]/C(C)=C(/[H])C", "[H]N1C=CC=C1", "C[C@H](N)C(=O)O", "[H]OC(=O)C"]
-# store rows whose certificate searches pass `certify.LEAVES`: the skeleton's only, and both
 REFUSED = {"C1CCC(CC1)C(C2CCCCC2)(C3=CC=CC=C3)C(C4CCCCC4)(C5CCCCC5)C6=CC=CC=C6": SKELETON_REFUSED,
            "CCP(CC)(CC)(CC)OP(=O)(OP(CC)(CC)(CC)CC)OP(CC)(CC)(CC)CC": SKELETON_REFUSED | IDENTITY_REFUSED}
 
@@ -65,7 +64,6 @@ def test_digests_match_products(smiles):
     assert (int(skeleton), int(ident)) == _rdkit(smiles)
 
 
-# One metric key, drawn with the metal bonded and as a salt: the InChI main layer disconnects metal bonds.
 METAL_DRAWINGS = [("CC(=O)O[Na]", "CC(=O)[O-].[Na+]"), ("CC(=O)O[K]", "CC(=O)[O-].[K+]")]
 
 
@@ -77,7 +75,7 @@ def test_skeleton_cuts_metal_bonds(bonded, salt):
     assert metric_key(bonded) == metric_key(salt) is not None
     kernel = [int(_kernel(*_pack_form(s))[0]) for s in (bonded, salt)]
     assert kernel[0] == kernel[1] == _rdkit(bonded)[0] == _rdkit(salt)[0] == skeleton_digest(bonded) == skeleton_digest(salt)
-    assert skeleton_digest(bonded) != skeleton_digest("CC(=O)O[Na].C")  # the cut keeps the metal atom
+    assert skeleton_digest(bonded) != skeleton_digest("CC(=O)O[Na].C")
 
 
 def test_skeleton_of_metal_free_graph_is_certificate_v1():
@@ -110,7 +108,7 @@ def test_a_digest_store_of_v1_is_refused_though_v1_stores_read_as_v2(tmp_path):
             with pytest.raises(ValueError, match="skeleton_v2"):
                 DigestStore(tmp_path).check()
     rdkit_v2 = rdkit_digests("CCCC[Sn](CCCC)(CCCC)c1ccccc1")[0]
-    assert rdkit_v2 == rdkit_digests("CCCC.CCCC.CCCC.c1ccccc1[Sn]")[0]  # the Sn-C bonds are cut
+    assert rdkit_v2 == rdkit_digests("CCCC.CCCC.CCCC.c1ccccc1[Sn]")[0]
 
 
 def test_kept_hydrogen_is_flagged():
@@ -158,15 +156,15 @@ def test_refused_rows_are_flagged_and_not_searched_again():
 
 def test_structure_digests_route_copy_and_match_products():
     smiles = ["CC(=O)C", "CC(O)=C", "Oc1ccccn1", "O=c1cccc[nH]1", "[CH2]C(C)C", *REFUSED, "CCO"]
-    rep = np.array([0, 0, 2, 2, 4, 5, 6, 7])  # two tautomer pairs, each one representative and one duplicate
+    rep = np.array([0, 0, 2, 2, 4, 5, 6, 7])
     heap = np.frombuffer("".join(smiles).encode(), np.uint8)
     off = np.r_[0, np.cumsum([len(s.encode()) for s in smiles])]
     radical = np.array([Descriptors.NumRadicalElectrons(Chem.MolFromSmiles(s)) > 0 for s in smiles])
     skeleton, identity, route, report = structure_digests(_graph_columns(smiles), 0, rep, radical, heap, off, chunk=3)
     want = [_rdkit(s) for s in smiles]
-    assert identity.tolist() == [i for _, i in want]  # a duplicate's identity is its own drawing's
-    assert skeleton.tolist() == [want[r][0] for r in rep]  # its skeleton its representative's
-    assert skeleton.tolist() == [s for s, _ in want]  # which is its own
+    assert identity.tolist() == [i for _, i in want]
+    assert skeleton.tolist() == [want[r][0] for r in rep]
+    assert skeleton.tolist() == [s for s, _ in want]
     assert (route[[1, 3]] & DUPLICATE).all() and route[4] & RADICAL
     assert route[5] & SKELETON_REFUSED and route[6] & IDENTITY_REFUSED
     assert report["duplicate_skeleton_disagreements"] == 0 and report["duplicate_skeletons_checked"] == 2
@@ -189,9 +187,9 @@ def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
     arrays = structure_digests(graphs.columns(), 0, np.array([0, 0, 2]), np.zeros(3, bool), heap, off)
     store._append(dict(zip(("skeleton", "identity", "route"), arrays[:3], strict=True)), arrays[3], database_rows=3,
                   skeleton=SKELETON)
-    with open(store.root / "route.bin", "ab") as f:  # an append that died before its commit
+    with open(store.root / "route.bin", "ab") as f:
         f.write(b"junk")
-    new = ["CC1(C)CC1", "[CH2]CC"]  # the graph store appends what it lacks in sorted order
+    new = ["CC1(C)CC1", "[CH2]CC"]
     assert sids([database[2], new[1], new[0], database[0]], workers=1).tolist() == [2, 4, 3, 0]
     assert len(store) == 5 and store.meta["database_rows"] == 3 and len(store.meta["appends"]) == 2
     want = [_rdkit(s) for s in [*database, *new]]
@@ -199,7 +197,6 @@ def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
     assert store.skeleton.tolist() == [want[0][0], want[0][0], *[s for s, _ in want[2:]]]
     assert store.route[4] & RADICAL and store.route[1] & DUPLICATE
     assert sids(new, workers=1).tolist() == [3, 4] and len(store) == 5
-    # Rows of another skeleton definition are not extended under this one, nor read as its skeletons.
     meta = json.loads((store.root / "meta.json").read_text())
     (store.root / "meta.json").write_text(json.dumps(meta | {"skeleton": "elementgraph"}))
     with pytest.raises(ValueError, match="rebuild it"):
@@ -225,16 +222,15 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
     arrays = structure_digests(graphs.columns(), 0, np.array([0, 0, 2]), np.zeros(3, bool), heap, off)
     store._append(dict(zip(("skeleton", "identity", "route"), arrays[:3], strict=True)), arrays[3], database_rows=3,
                   skeleton=SKELETON)
-    # another path draws structures without digesting them: the backlog
     backlog = sorted(["CC1(C)CC1", "[CH2]CC", "OCC=O", "C1COC1", "CC[N+](C)(C)C", "[2H]C(Cl)Cl", "CC=CO"])
     rows = graphs.rows(pl.Series(backlog), workers=1)
     assert rows.tolist() == list(range(3, 10))
-    assert sids([backlog[1]], workers=1).tolist() == [4] and len(store) == 5  # through id 4, not the rest
-    assert store.extend(upto=7, chunk=2, workers=1) == 2 and len(store) == 7  # an extend that stopped at 7
+    assert sids([backlog[1]], workers=1).tolist() == [4] and len(store) == 5
+    assert store.extend(upto=7, chunk=2, workers=1) == 2 and len(store) == 7
     from casmi.structure import digests
 
-    monkeypatch.setattr(digests, "PART", 1)  # radicals parsed in a pool of 2, one SMILES a task, parts concatenated
-    assert store.extend(chunk=2, workers=2) == 3 and len(store) == 10  # resumes there: chunks 7-8 and 9
+    monkeypatch.setattr(digests, "PART", 1)
+    assert store.extend(chunk=2, workers=2) == 3 and len(store) == 10
     assert [a["first"] for a in store.meta["appends"][1:]] == [3, 5, 7, 9]
     want = [_rdkit(s) for s in [*database, *backlog]]
     assert store.identity.tolist() == [i for _, i in want]
@@ -259,12 +255,11 @@ def test_skeletons_read_only_compute_what_the_stores_lack_and_add_nothing(tmp_pa
     heap = np.frombuffer("".join(database).encode(), np.uint8)
     off = np.r_[0, np.cumsum([len(s) for s in database])]
     arrays = structure_digests(graphs.columns(), 0, np.array([0, 0, 2]), np.zeros(3, bool), heap, off)
-    # A stored skeleton that is not the SMILES' own computed one shows which path gave each value.
     planted = arrays[0].copy()
     planted[2] = 12345
     store._append({"skeleton": planted, "identity": arrays[1], "route": arrays[2]}, arrays[3], database_rows=3,
                   skeleton=SKELETON)
-    graphs.rows(pl.Series(["CCCC"]), workers=1)  # drawn but not digested: it has no stored skeleton
+    graphs.rows(pl.Series(["CCCC"]), workers=1)
     asked = ["c1ccccc1O", "CC1(C)CC1", "CCCC", "not a smiles", "CC(=O)C"]
     got = skeletons(asked, workers=1, extend=False)
     assert got.tolist() == [12345, skeleton_digest("CC1(C)CC1"), skeleton_digest("CCCC"), 0, int(planted[0])]

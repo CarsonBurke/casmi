@@ -32,8 +32,6 @@ TILE = 4096
 
 
 def network(plan):
-    # The training file contains two independent fits in a signed container.
-    # Only the paired fit participates in any model call.
     return rotation_grade_issue.load(plan, FIT)["pair"]
 
 

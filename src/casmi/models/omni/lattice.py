@@ -41,7 +41,7 @@ from casmi.chem import ELECTRON, ELEMENT_MASSES, ELEMENTS
 from casmi.forward.data import H_SHIFTS, I_H, I_O, M_H, MATCH_ABS, MATCH_PPM, N_LOSS
 
 E = len(ELEMENTS)
-SLACK = 1e-7  # Da: the residue search's margin over the exact window (the exact test decides)
+SLACK = 1e-7
 GEN_MAX = np.iinfo(np.int32).max
 
 
@@ -109,7 +109,7 @@ def _tables(M, heavy, n_combo, masses, mh):
     post = np.empty((n_combo, n_post), np.float64)
     res = np.empty(n_combo, np.float64)
     d = np.zeros(nhv, np.int64)
-    for c in range(n_combo):  # in index order: an odometer over the digits, the last the fastest
+    for c in range(n_combo):
         m = 0.0
         p = 0.0
         k = 0
@@ -134,7 +134,7 @@ def _tables(M, heavy, n_combo, masses, mh):
                 break
             d[i] = 0
             i -= 1
-    b_off = np.zeros(n_combo + 1, np.int64)  # a counting sort by bucket
+    b_off = np.zeros(n_combo + 1, np.int64)
     bucket = np.empty(n_combo, np.int64)
     for c in range(n_combo):
         bucket[c] = min(int(res[c] * n_combo), n_combo - 1)
@@ -175,7 +175,6 @@ def _column(nh, b_off, rs, sc, shm, spre, spost, mz, q, delta, dh, cap, mh, h_ma
     for p in range(mz.shape[0]):
         x = mz[p]
         w = max(tol_ppm * 1e-6 * x, tol_abs)
-        # neutral masses whose ion falls in [x - w, x + w], with margin
         lo = x - w + q * ELECTRON - delta - SLACK
         hi = x + w + q * ELECTRON - delta + SLACK
         if hi < 0.0:
@@ -184,26 +183,24 @@ def _column(nh, b_off, rs, sc, shm, spre, spost, mz, q, delta, dh, cap, mh, h_ma
         r = t / mh
         f = r - np.floor(r)
         dd = 0.5 * (hi - lo) / mh
-        # residues within dd of f, circularly: [f - dd, f + dd] (dd < 1/2)
         a, b = f - dd, f + dd
         spans = ((a, b), (a + 1.0, b + 1.0)) if a < 0.0 else ((a, b), (a - 1.0, b - 1.0))
         for s in range(2):
             lo_r, hi_r = spans[s]
-            if not (hi_r >= 0.0 and lo_r < 1.0):  # also a NaN or infinite peak (no item matches it)
+            if not (hi_r >= 0.0 and lo_r < 1.0):
                 continue
             b0 = int(lo_r * nb) if lo_r > 0.0 else 0
             b1 = nb - 1 if hi_r >= 1.0 else int(hi_r * nb)
             for i in range(b_off[b0], b_off[b1 + 1]):
-                if rs[i] < lo_r or rs[i] > hi_r:  # the edge buckets' residues outside the span
+                if rs[i] < lo_r or rs[i] > hi_r:
                     continue
                 j = int(np.floor((t - shm[i]) / mh + 0.5))
                 if j < 0 or j >= nh:
                     continue
-                mu = spre[i] + j * h_mass  # `mass(u)`, term by term in its order
+                mu = spre[i] + j * h_mass
                 for k in range(n_post):
                     mu += spost[i, k]
                 m = (mu + delta) - q * ELECTRON
-                # the device's tests as it writes them (so a NaN anywhere rejects, as there)
                 if not (m >= x - w and m <= x + w and m > 1.0 and m <= cap and j + dh >= 0):
                     continue
                 bm = _grow(bm, n + 1)
@@ -218,7 +215,7 @@ def _annotate(nh, b_off, rs, sc, shm, spre, spost, mz, charge, carrier_mass, car
     """The distinct lattice indices of M annotating a peak of one spectrum (peaks `mz`), in (mass, index) order,
     written from `o` into out_L / out_m (grown as needed): (b0m, b0L, b1m, b1L, out_L, out_m, count)."""
     q = float(charge)
-    sign = 1.0 if charge > 0 else -1.0 if charge < 0 else 0.0  # torch.sign's
+    sign = 1.0 if charge > 0 else -1.0 if charge < 0 else 0.0
     cap = pmz + max(tol_ppm * 1e-6 * pmz, tol_abs)
     h_mass = masses[I_H]
     b0m, b0L, n0 = _column(nh, b_off, rs, sc, shm, spre, spost, mz, q, sign * mh, sign, cap, mh, h_mass, tol_ppm, tol_abs,
@@ -230,7 +227,7 @@ def _annotate(nh, b_off, rs, sc, shm, spre, spost, mz, charge, carrier_mass, car
     out_L = _grow(out_L, o + n0 + n1)
     out_m = _grow(out_m, o + n0 + n1)
     i = j = n = 0
-    while i < n0 or j < n1:  # merge the columns: one copy of a u both hit
+    while i < n0 or j < n1:
         if j >= n1 or (i < n0 and (b0m[i] < b1m[j] or (b0m[i] == b1m[j] and b0L[i] <= b1L[j]))):
             if j < n1 and b0m[i] == b1m[j] and b0L[i] == b1L[j]:
                 j += 1
@@ -260,7 +257,7 @@ def _interval(c, nh, jmin, hm_c, pre_c, post_c, h_mass, mh, delta, q, cap):
     whole H decides), else decided by the exact tests."""
     if jmin > nh - 1:
         return 1, 0
-    est = (cap + q * ELECTRON - delta - hm_c) / mh  # the cap's H count
+    est = (cap + q * ELECTRON - delta - hm_c) / mh
     if est < jmin - 1:
         return 1, 0
     if est >= nh:
@@ -271,7 +268,7 @@ def _interval(c, nh, jmin, hm_c, pre_c, post_c, h_mass, mh, delta, q, cap):
             hi -= 1
         while hi + 1 <= nh - 1 and _ion(c, hi + 1, pre_c, post_c, h_mass, delta, q) <= cap:
             hi += 1
-    est = (1.0 + q * ELECTRON - delta - hm_c) / mh  # the m > 1 bound's H count
+    est = (1.0 + q * ELECTRON - delta - hm_c) / mh
     if est < jmin - 1:
         lo = jmin
     else:
@@ -300,11 +297,11 @@ def _union_has(a0, a1, b0, b1, j):
 @njit(cache=True)
 def _union_kth(a0, a1, b0, b1, k):
     """The k-th (from 0) element of [a0, a1] u [b0, b1] in ascending order (k < `_union_len`)."""
-    if a1 < a0 or (b1 >= b0 and b0 < a0):  # the earlier-starting nonempty interval first
+    if a1 < a0 or (b1 >= b0 and b0 < a0):
         a0, a1, b0, b1 = b0, b1, a0, a1
-    if b1 < b0 or b0 > a1 + 1:  # disjoint (or b empty): a's elements, then b's
+    if b1 < b0 or b0 > a1 + 1:
         return a0 + k if k < a1 - a0 + 1 else b0 + k - (a1 - a0 + 1)
-    return a0 + k  # overlapping or adjacent: one interval from a0
+    return a0 + k
 
 
 @njit(cache=True)
@@ -354,16 +351,15 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
     write = cap >= 0
     h_mass = masses[I_H]
     st = np.zeros(1, np.uint64)
-    # pass 1, in `order`: with `write` each instance's rows into a scratch, copied in instance order after
     start = np.zeros(n_inst, np.int64)
     sc_rows = np.empty((1024 if write else 0, Ee), np.int16)
     sc_m = np.empty(1024 if write else 0, np.float64)
     n_sc = 0
     b0m, b1m, a_m = np.empty(256, np.float64), np.empty(256, np.float64), np.empty(1024, np.float64)
     b0L, b1L, a_L = np.empty(256, np.int64), np.empty(256, np.int64), np.empty(1024, np.int64)
-    rz = np.empty(64, np.int64)  # the molecule's distinct reached indices of combination 0 (no heavy atom): H counts
-    low = np.zeros(8, np.int64)  # ... those of another combination, by H count below 8
-    pick_L = np.empty(64, np.int64)  # an instance's unselected candidates (the scan) and its draws
+    rz = np.empty(64, np.int64)
+    low = np.zeros(8, np.int64)
+    pick_L = np.empty(64, np.int64)
     dL = np.empty(max(n_sample, 1), np.int64)
     order_m = np.empty(max(n_sample, 1), np.float64)
     order_L = np.empty(max(n_sample, 1), np.int64)
@@ -385,15 +381,13 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
             gen = 0
             sgen = 0
         digits, b_off, rs, sc, shm, spre, spost, hm_c, pre_c, post_c = _tables(M, heavy, n_combo, masses, mh)
-        stride_o = 0  # a water loss's step in the heavy index (M without O: f has none to lose)
+        stride_o = 0
         for h in range(heavy.shape[0]):
             if heavy[h] == I_O:
                 stride_o = stride[h]
-        # the formula's block of instances
         b_end = i
         while b_end < n_inst and inst_fid[order[b_end]] == fid:
             b_end += 1
-        # annotation once per distinct spectrum of the block
         specs = np.unique(inst_spec[order[i:b_end]])
         a_off = np.zeros(specs.shape[0] + 1, np.int64)
         for si in range(specs.shape[0]):
@@ -403,7 +397,6 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
                 sp_carrier_mass[s], sp_carrier_h[s], sp_pmz[s], masses, mh, tol_ppm, tol_abs, b0m, b0L, b1m, b1L,
                 a_L, a_m, a_off[si])
             a_off[si + 1] = a_off[si] + nc
-        # per molecule: stamp its reach with a new generation, filter its instances' candidates
         j = i
         while j < b_end:
             mol = inst_mol[order[j]]
@@ -411,17 +404,17 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
                 stamp[:] = 0
                 gen = 0
             gen += 1
-            n_rl = 0  # its distinct reached indices
+            n_rl = 0
             n_rz = 0
             low[:] = 0
             for r in range(formula_off[mol], formula_off[mol + 1]):
-                ch = 0  # f's heavy combination index (f <= M: the store's fragments are subformulas)
+                ch = 0
                 for h in range(heavy.shape[0]):
                     ch += formulas[r, heavy[h]] * stride[h]
                 fh, fo = formulas[r, I_H], formulas[r, I_O]
                 for loss in range(min(n_loss, fo + 1)):
                     co = ch - loss * stride_o
-                    if co < 0 or co >= n_combo:  # never for subformulas; keeps a bad store in bounds
+                    if co < 0 or co >= n_combo:
                         continue
                     for k in range(h_shifts.shape[0]):
                         uh = fh + h_shifts[k] - 2 * loss
@@ -459,20 +452,17 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
                     n_sc += 1
                 n_sel = n_sc - start[t]
                 out_n[t] = n_sel
-                # the valid plain items' lattice, per column (proton; carrier where there is one): its H intervals
                 charge = sp_charge[s]
                 q = float(charge)
                 sign = 1.0 if charge > 0 else -1.0 if charge < 0 else 0.0
                 cap_s = sp_pmz[s] + max(tol_ppm * 1e-6 * sp_pmz[s], tol_abs)
                 n_col = 0
-                if cap_s == cap_s:  # a NaN precursor: no valid item
+                if cap_s == cap_s:
                     c_delta[0], c_jmin[0] = sign * mh, max(0, -int(sign))
                     n_col = 1
                     if not np.isnan(sp_carrier_mass[s]):
                         c_delta[1], c_jmin[1] = sp_carrier_mass[s], max(0, -int(sp_carrier_h[s]))
                         n_col = 2
-                # simple: every combination but 0 valid exactly at j >= jmin (M's ion under the cap; the lightest
-                # one-atom combinations' ions above 1); else per combination intervals
                 simple = True
                 jmin_u = nh
                 for k in range(n_col):
@@ -485,7 +475,6 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
                                 simple = False
                 if jmin_u > 7:
                     simple = False
-                # combination 0's intervals, per column
                 z[0], z[1], z[2], z[3] = 1, 0, 1, 0
                 for k in range(n_col):
                     lo, hi = _interval(0, nh, c_jmin[k], hm_c[0], pre_c, post_c, h_mass, mh, c_delta[k], q, cap_s)
@@ -515,7 +504,6 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
                             cols_lo[k, c], cols_hi[k, c] = lo, hi
                         cum[c + 1] = cum[c] + _union_len(cols_lo[0, c], cols_hi[0, c], cols_lo[1, c], cols_hi[1, c])
                     valid = cum[n_combo]
-                    # the reached ones valid here: the reach again, each index once (a visit generation of `sel`)
                     if sgen == GEN_MAX:
                         sel[:] = 0
                         sgen = 0
@@ -547,14 +535,14 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
                         sel[:] = 0
                         sgen = 0
                     sgen += 1
-                    for a in range(start[t], start[t] + n_sel):  # the selected: their rows are in the scratch
+                    for a in range(start[t], start[t] + n_sel):
                         L = 0
                         for h in range(heavy.shape[0]):
                             L += sc_rows[a, heavy[h]] * stride[h]
                         sel[L * nh + sc_rows[a, I_H]] = sgen
                     st[0] = seeds[t]
                     got = 0
-                    if unseen <= n_sample or 2 * unseen < valid:  # scan the valid lattice for the unselected
+                    if unseen <= n_sample or 2 * unseen < valid:
                         n_pick = 0
                         for c in range(n_combo):
                             if simple:
@@ -572,13 +560,13 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
                                     n_pick += 1
                         if n_pick != unseen:
                             raise AssertionError("lattice: the scan disagrees with the unselected count")
-                        for a in range(rest):  # a partial Fisher-Yates draw (all of them when rest == unseen)
+                        for a in range(rest):
                             b = a + _below(st, n_pick - a) if rest < n_pick else a
                             pick_L[a], pick_L[b] = pick_L[b], pick_L[a]
                         for a in range(rest):
                             dL[a] = pick_L[a]
                         got = rest
-                    else:  # rejection: at least half the valid lattice is unselected
+                    else:
                         while got < rest:
                             kq = _below(st, valid)
                             if simple:
@@ -597,7 +585,7 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
                             sel[L] = sgen
                             dL[got] = L
                             got += 1
-                    nd = 0  # the draws in (mass, index) order
+                    nd = 0
                     for a in range(got):
                         c = dL[a] // nh
                         mu = pre_c[c] + (dL[a] - c * nh) * h_mass
@@ -621,7 +609,6 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
     total = n_sc
     if not write or total > cap:
         return total, stamp, sel, gen, sgen
-    # pass 2: rows in instance order
     pos = 0
     for t in range(n_inst):
         for a in range(start[t], start[t] + out_n[t] + out_rest[t]):
@@ -642,7 +629,7 @@ class Lattice:
 
     def __init__(self, store, spectra, sample: int, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS):
         self.formula_off = np.asarray(store.formula_off, np.int64)
-        self.formulas = np.asarray(store.formula_counts())  # a compact store's narrower dtype: the kernel widens
+        self.formulas = np.asarray(store.formula_counts())
         self.sp_off = np.asarray(spectra.off, np.int64)
         self.sp_mz = np.asarray(spectra.mz, np.float64)
         self.charge = np.asarray(spectra.charge, np.int64)

@@ -135,7 +135,7 @@ class GraphRecords:
     def __init__(self, cols: dict[str, np.ndarray]):
         self.cols = cols
         self._i, self._r = -1, None
-        self.status = _Status(self)  # `fdata.record` indexes `store.status[i]`
+        self.status = _Status(self)
 
     def _rec(self, i: int):
         if i != self._i:
@@ -213,9 +213,6 @@ class RegisteredRecords:
         return self.formulas, self.masses
 
 
-# --------------------------------------------------------------------------------------------------- prepare
-
-
 def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int, only: Path | None = None) -> None:
     """The read's inputs at `out` (module docstring). `only`: a parquet of ik14, the table's rows restricted to those
     candidates (a read that fills another's unscored rows, `fill`)."""
@@ -232,7 +229,7 @@ def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int
         from casmi.one.ftrain import HOLDOUT_V3
 
         build = json.loads((cands / "build.json").read_text())
-        if build["lists"] in ("holdout", "proposals"):  # a hold-out read (its bucket or its proposals) binds the hold-out F's recipe names
+        if build["lists"] in ("holdout", "proposals"):
             assert build["lists_sha256"] == HOLDOUT_V3, f"{cands} was built from lists {build['lists_sha256']}, not the bound hold-out"
         table = pl.read_parquet(cands / "table.parquet", columns=["qid", "ik14", "is_true", "row"])
         q = pl.read_parquet(queries).select(pl.col("qid").cast(pl.UInt32), "spec_id")
@@ -278,9 +275,6 @@ def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int
     print(json.dumps(report, indent=1))
 
 
-# ------------------------------------------------------------------------------------------------------ read
-
-
 def chunks(rows: np.ndarray, atom_off: np.ndarray) -> list[tuple[int, np.ndarray]]:
     """Instances (sorted by row) as (bucket, instance indices) chunks of at most a bucket's rows structures."""
     urow, start = np.unique(rows, return_index=True)
@@ -306,7 +300,6 @@ class Stream(torch.utils.data.IterableDataset):
     view_cache = 4096
     profile_batches = False
     read_ahead_fragments = True
-    # Custom streams pass their shape table to _out when emitting the wire.
     shapes = fdata.SHAPES
 
     def __init__(self, out: Path, jobs: list[tuple[int, np.ndarray]], wire: bool = False):
@@ -439,7 +432,6 @@ def frozen_cache_dir() -> Path:
     from torch._inductor.runtime.cache_dir_utils import default_cache_dir
 
     cache = (ROOT / "data/cache/torchinductor_f0_step4737").resolve()
-    # An earlier ftrain import can populate the environment with Torch's general default.
     configured = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
     if configured is None or Path(configured).resolve() == Path(default_cache_dir()).resolve():
         os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(cache)
@@ -572,7 +564,7 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
             functions, packaged = raw_functions(model, buckets, device, package_root)
             graphed = wire_graphs(functions, device)
         else:
-            compiled = {k: compile_fn(read_fn, variants=2) for k in buckets}  # a region per bucket shape
+            compiled = {k: compile_fn(read_fn, variants=2) for k in buckets}
 
             def read_plain(bucket, batch):
                 inst = batch.pop("inst").to(device, non_blocking=True)
@@ -596,9 +588,6 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
               "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30, "main": usage.process(), "scope": scope.report()}
     (out / f"read_{shard}.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
-
-
-# ---------------------------------------------------------------------------------------------------- finish
 
 
 def row_scores(t: pl.DataFrame, rows: np.ndarray, specs: np.ndarray, ll: np.ndarray) -> pl.Series:
@@ -651,7 +640,6 @@ def fill(out: Path, part: Path) -> None:
     restricted to them (`prepare --only`): each filled row must be null in `out` and scored in `part`; scores/f.json
     records the fill."""
     main_rec, part_rec = (json.loads((d / "scores" / "f.json").read_text()) for d in (out, part))
-    # Steps, not paths: a run's last.pt moves on, so a fill may read a frozen copy of the same checkpoint.
     assert main_rec["step"] == part_rec["step"], "the fill read another checkpoint"
     assert main_rec["prepare"]["cands"] == part_rec["prepare"]["cands"], "the fill read another table"
     s = pl.read_parquet(out / "scores" / "f_ll.parquet")

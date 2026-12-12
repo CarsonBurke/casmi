@@ -12,7 +12,6 @@ def test_original_and_reversed_bond_aliases():
     bo = np.array([0, 0, 1, 2, 3, 5, 7], np.int32)
     a, b, c = (1 << 16) + 256, (1 << 16) + 1, (1 << 16) + 513
     bond = np.array([a, a, a, b, c, b, c], np.int32)
-    # Both saved IDs alias the same ordered drawing. Prefer their own order.
     old = orders.Graphs(
         np.arange(2, dtype=np.int32),
         np.array([0, 2, 4]),

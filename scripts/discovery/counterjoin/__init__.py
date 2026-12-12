@@ -75,7 +75,6 @@ def validate(s):
         and len(np.unique(u * n + v)) == len(u),
         "repeated or reflexive exchange",
     )
-    # Compare every directed edge to both orientations of the recorded pair.
     directed = np.column_stack((u, v, a, b))
     expected = np.concatenate((s.pairs, s.pairs[:, [1, 0, 3, 2]])).astype(np.int64)
 

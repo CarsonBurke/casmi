@@ -118,7 +118,6 @@ def _offline_ranking(g: pl.DataFrame, meta: dict[str, Any]) -> dict[str, Any]:
     lt, lp = g["ll_total"].to_numpy(), g["ll_phys"].to_numpy()
     if not (np.isfinite(lt).all() and np.isfinite(lp).all()):
         raise ValueError(f"Non-finite reference scores for {uid}")
-    # Independent tie-break and key deduplication, without invoking the serving ranker.
     order = sorted(range(len(mks)), key=lambda i: (-float(lt[i]), -float(lp[i]), mks[i]))
     top = list(dict.fromkeys(mks[i] for i in order))[:25]
     return {"eval_top25": top, "eval_all_mks": sorted(set(mks)), "eval_slots": mks}
@@ -239,8 +238,6 @@ def main(argv=None) -> int:
     dev = torch.device(args.device)
     amp_dtype = resolve_serve_amp_dtype(args.amp_dtype, dev)
     model, _, _ = load_joint_v33_checkpoint(args.joint_ckpt, device=dev, fast_eval_kernels=True)
-    # Historical diagnostics deliberately replay archived proposals. They have
-    # no producer receipt and are never substituted for the current policy.
     if receipt and model.joint_cfg.precursor_physics and model.joint_cfg.precursor_physics != receipt.get("precursor_physics"):
         raise ValueError("Precursor physics differs between scoring inputs and checkpoint")
     if model.joint_cfg.a1_context != (receipt or {}).get("a1_context"):
@@ -259,7 +256,6 @@ def main(argv=None) -> int:
         if receipt is not None:
             _check_shard(bags, metas, cache, spectra, receipt)
         else:
-            # The legacy archive includes targets. Erase them before any historical inference.
             keep = [j for j, m in enumerate(metas) if m["query_id"] in requested]
             bags = [replace(bags[j], target=-1, bag_formula="") for j in keep]
             metas = [dict(metas[j], is_true=np.zeros_like(metas[j]["is_true"])) for j in keep]

@@ -15,8 +15,6 @@ import numpy as np
 from scripts.discovery import observed_tail_contrast_audit as raw
 from scripts.discovery.refit_model_data import require
 
-# Aggregate parity from 39916. Number of components and joint memberships at
-# the three matched windows prior to stricter shoulder eligibility.
 COUNTS = {
     "history": (52758, 273274, 133950, 123212),
     "prospective": (402498, 1477736, 780524, 724571),

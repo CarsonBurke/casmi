@@ -102,7 +102,6 @@ def allocate(width, priority, *, depth=128, floor=32, cap=1024):
     remain = target - int(answer.sum())
     require(0 <= remain <= len(width), "unstable allocation")
     if remain:
-        # Stable on deterministic owner order, including exact priority ties.
         residue = np.where(answer < upper, continuous - answer, -1)
         answer[np.argsort(-residue, kind="stable")[:remain]] += 1
     require(
@@ -233,7 +232,6 @@ def summarize(width, rank, inverse, nitrogen, oxygen, groups, acquisition, rotat
                 for policy, paid in policies.items()
             },
         )
-    # Check rank efficiency as well as fixed-depth access. No data-dependent cut points.
     size = np.floor(np.log2(width[indexed])).astype(int)
     b = {k: v[indexed] for k, v in acquisition.items()}
     starts = [size, b["precursor"], b["polarity"], b["scans"]]

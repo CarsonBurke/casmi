@@ -36,7 +36,6 @@ def test_moment_neighborhood():
     a, _ = study.resp.projection(w, x, y)
     np.testing.assert_allclose(a, [0.2, 0.4, 0.4])
     np.testing.assert_allclose(study.resp.bounds(a, x, y, np.array([0.0, 1.0, 1.0])), [0.75, 0.8, 0.85])
-    # This impossible target deliberately sends the unbounded dual to infinity.
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         a, e = study.resp.projection(w, x, np.array([1.1]))
     assert a is None and abs(e - 0.1) < 1e-7

@@ -112,8 +112,6 @@ def test_reject_missing_channels_and_ambiguous_rows():
 
 @pytest.fixture
 def native(monkeypatch):
-    # These frozen producer files are absent from a main-only checkout.
-    # No real inputs or weights are needed when the old source is available.
     modules = []
     for name in ("retrieval.compact_c1", "bayesian.v31_factorised_serve", "v32.pipeline"):
         path = LEGACY / (name.replace(".", "/") + ".py")
@@ -310,7 +308,6 @@ def test_native_serving_handoff_from_fresh_anonymous_bag(native, prepared, monke
     assert calls == ["encode", "retrieve", "forward"]
     assert result.drawings == dict(zip(keys[:3], fps, strict=False))
 
-    # The same native finalizer packet, captured directly.
     for c, key in zip(cands, keys, strict=True):
         c["metric_key"] = key
     expected = capture.V32Search(lambda *args: (payload, fps))(bag, scorer, z)

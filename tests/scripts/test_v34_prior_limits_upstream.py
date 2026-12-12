@@ -9,8 +9,6 @@ from scripts.v34.prior_limits_upstream import Search, optimize, rr_bounds
 
 
 def sample():
-    # Slot 0 has two aliased drawings. An unretained fourth search key sets
-    # some ranks. Slot 2 is writer exclusive. The second owner is fallback.
     return Search(
         start=np.array([0, 3, 5]),
         key=np.array([0, 1, -1, 4, 5]),

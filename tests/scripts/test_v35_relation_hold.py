@@ -10,7 +10,6 @@ from scripts.v35 import relation_hold as judge
 
 
 def decisions():
-    # Subtracting the first truth would round its distinct challengers into a tie.
     h = np.nextafter(1.0, 2.0)
     baseline = np.array([[-4, 1, h, 0], [3, 2, 1, 0], [1, 3, 0, 0], [2, 2, 0, 0], [2, 0, 2, 0]])
     recycled = np.array([[-4, h, 1, 0], [1, 3, 2, 0], [4, 3, 1, 0], [2, 0, 2, 0], [2, 1, 0, 0]])

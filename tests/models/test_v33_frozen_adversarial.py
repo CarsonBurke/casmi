@@ -39,7 +39,6 @@ def _inputs(model, sp, bag, seed=1):
 
 def test_epoch_replay_keeps_ema_dropout_bridge_context_and_new_truth_live(toy_world, tmp_path, monkeypatch):
     model = _frozen(toy_world)
-    # Split a candidate's scans across chunks. Require a real absent axis.
     model.joint_cfg = replace(model.joint_cfg, eval_max_pairs=1, absent_min_p_pred=0.001)
     ms, sp = toy_world["ms"], toy_world["packed"]
     bag = joint.take_bag_candidates(toy_world["bags"][0], np.array([0, 1]))
@@ -86,8 +85,6 @@ def test_epoch_replay_keeps_ema_dropout_bridge_context_and_new_truth_live(toy_wo
         with torch.no_grad():
             model.frag_post_proj[1].bias.add_(0.33)
         ema.update(model)
-        # Only the physical calculation is reusable. These changed fields must
-        # feed the current judge even though none affects the absent axis.
         updated = replace(
             bag,
             target=1,
@@ -105,8 +102,6 @@ def test_epoch_replay_keeps_ema_dropout_bridge_context_and_new_truth_live(toy_wo
         assert fresh.keys() == replay.keys()
         for k in fresh:
             assert torch.equal(fresh[k], replay[k]), k
-        # EMA validation writes and restores Forward. Even restoring the
-        # same values invalidates this per-model, training-only cache.
         model.frozen_grid = cache
         with ema.average_parameters(model):
             model.eval()
@@ -150,8 +145,6 @@ def test_key_binds_truncated_order_censoring_scan_bytes_and_precision(toy_world,
     other = _inputs(model, sp, bag, seed=2)
     assert not np.array_equal(first.bag_cands[0], other.bag_cands[0])
     device = torch.device("cpu")
-    # Verify transport of signed zero and the indices of selected posterior
-    # rows. Numeric equality alone would miss signed-zero loss.
     moments = torch.zeros(1, 3, 4, 3)
     moments[0, 1, 1, 0] = -0.0
     moments[0, 2, 3, 1] = -0.25

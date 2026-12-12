@@ -114,8 +114,6 @@ def thread_safe_lookup_with_status(
         st_u = np.asarray(cache.ms.status[u_miss], dtype=np.int32)
         fetched = np.stack((na_u, nb_u, nu_u, nf_u, st_u), axis=1)
         with lock:
-            # Other workers can compact the overlay while sizes are fetched.
-            # Do not put those keys into the overlay a second time.
             if keys is not cache._keys:
                 slot = np.searchsorted(cache._keys, u_miss).clip(max=cache._keys.size - 1)
                 fresh = cache._keys[slot] != u_miss
@@ -205,9 +203,6 @@ class JointBatchInputs:
 
 
 def _slate_signature(bags: Sequence[JointBagSpec]) -> tuple:
-    # Bind to the caller's bag objects and snapshot the ordered row identities.
-    # The producer and consumer live in one process. A subset, shuffled slate,
-    # changed scan assignment or target must never borrow a neighbour's buffers.
     return tuple(
         (id(b), b.owner_id, b.target, b.cand_mc_rows.tobytes(), b.scan_ids.tobytes(), b.formula_ids.tobytes())
         for b in bags
@@ -237,9 +232,6 @@ class PrepackedHostBatch(JointBatchInputs):
             raise ValueError("prepacked_all configuration mismatch")
         if self.store is not ms or self.spectra is not spectra or self.source != _slate_signature(bags):
             raise ValueError("prepacked_all slate or source store mismatch")
-        # Truncating candidates retains acquisition fields by reference. A
-        # replacement on the original bag would otherwise be invisible to
-        # the physical digest of its truncated copy at consumption.
         if self.frozen_hit is not None and any(
             raw.fold_id != eff.fold_id
             or raw.scan_instrument_ids is not eff.scan_instrument_ids
@@ -276,8 +268,6 @@ def pack_mol_scan_host(
     host, gv = prepare_instance_buffer(
         spectra, mols, im, unique_sids, isp, na, nb, nu, nf, edge_mult=edge_mult
     )
-    # Direct single-threaded gather for ANY nm (no redundant group_sizes re-read or nested threadpool
-    # even on full-slate K~565 batches where nm > 1024; byte-for-byte identical to gather_into).
     _fast_gather_into_with_sizes(ms, mols, gv, na, nb, nu, nf, statuses=st_m, sort_formulas=True)
 
     group_offs = {
@@ -447,7 +437,6 @@ def prepare_joint_inputs(
 
     inst_mc_rows = np.asarray(all_mc_l, dtype=np.int64)
     inst_scan_ids = np.asarray(all_sid_l, dtype=np.int64)
-    # Pre-pack templates on CPU too so forward() does zero template matching on the GPU thread.
     has_any_tmpl = any(bag.templates for bag in eff_bags) and pc.use_template_track
     M_t = int(jc.max_templates)
     Pt_t = int(jc.max_tmpl_peaks)
@@ -535,8 +524,6 @@ def prepack_joint_batch_host(
         if packed.frozen_hit is not None:
             return packed
     if read_ahead:
-        # Announce the selected rows once per molecule, even for multi-scan
-        # questions. The payload ranges depend on both offsets of every row.
         rows = np.concatenate(inputs.bag_cands)
         if (rows < 0).any() or (rows >= len(ms)).any():
             raise ValueError("Cannot prefetch a row outside the molecule store")
@@ -631,8 +618,6 @@ class AsyncJointBatchPrefetcher:
         self._size_cache = size_cache if size_cache is not None else get_mol_group_size_cache(ms)
         self._read_ahead = read_ahead
         if read_ahead:
-            # MolGroupSizeCache sets MADV_RANDOM on payload columns. Offset
-            # tables can also trigger megabytes of speculation for one row.
             for group in ms._groups:
                 random_access(ms._mapped[group if group is not None else "status"])
 

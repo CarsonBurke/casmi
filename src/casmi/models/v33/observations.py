@@ -15,12 +15,10 @@ from pathlib import Path
 import numpy as np
 
 PROFILE = "fresh-v1"
-# 36167 quarantined fold-1 aliases. 36198/36211 issued the paired global masks.
 TRAIN_SCORER = "2452db5be85373324a692ae71cc788ea10ec91e28557dea600ccdc72896af95f"
 SERVE_SCORER = "a602b816e79ea2bdfee2b03e4d7af2331ad67fdd062c1b425e644ab7b4eede6c"
 REFERENCE = "63c3858e74e3d31f1113f78da06537cc88247782e4504d54e232a1697492154a"
 TRAIN_INPUTS = {
-    # Original signed roster, including coverage-v1 and declared-only variants.
     "d5dc0b00caba327c6b0b5c6feb4a3e30c389fc8cba7862ee6fc73050f7b2f091",
     "c9dcfc6a8bed66f73559a1878bbe63c24b9a8c5dbb885099b097e6a64a5f80da",
     "ffdfbe512b8ae284c6b2d5a5782ba2b6f027c08d987d6f1c47099fe0613aaca5",
@@ -305,8 +303,6 @@ def candidate_inputs(bag):
     validate(bag)
     extra = bag.cand_phys_extra[:, :9].copy()
     ret = extra[:, 8]
-    # Leave-one-out comparisons clamp before subtraction. Center first to retain
-    # useful differences even when the absolute inverse gauge is far outside +/-10.
     extra[:, 8] = np.arcsinh((ret - ret.max()) / 4.0)
     ctx = bag.ctx_feat.copy()
     ctx[:, 15:19] = 0

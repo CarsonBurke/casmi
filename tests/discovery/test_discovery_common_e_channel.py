@@ -14,7 +14,6 @@ def test_shared_head_matches_neutral_native_call(scorer):
     assert c.verify_neutral(scorer, [x, b]) < 2e-6
     original, delta = c.projected(scorer, [b, x])
     np.testing.assert_allclose(delta[-1], original["delta_ll_E"], atol=2e-6)
-    # The different-formula bag has no within-formula rival to remove.
     np.testing.assert_array_equal(delta[0, 2:], delta[4, 2:])
     neutral = c.intervention(original, delta[0])
     np.testing.assert_array_equal(neutral["ll_fwd"], original["ll_fwd"])

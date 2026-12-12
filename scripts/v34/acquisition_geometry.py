@@ -145,7 +145,6 @@ def quota_summary(sp, ids):
         obs = select(bag, True)
         base = select(bag, False) if any(obs["per_scan_surv"]) else obs
         tic = np.square(sp.w[a:z].astype(np.float64))
-        # Each scan has equal total TIC before conditioning on being a fragment.
         totals = np.add.reduceat(tic, sp.off[b] - a)
         tic /= np.repeat(totals, lengths)
         tic[~fragment] = 0
@@ -174,8 +173,6 @@ def mixtures(x, y, weights, *, controls_by_weight=None):
     x, y = x[:, active], y[active]
     require(len(x) == len(weights) and np.isclose(weights.sum(), 1), "invalid parent weights")
     sx, sy = np.sqrt(x), np.sqrt(y)
-    # Forward combines normalized per-energy probabilities. One controlled proxy for each
-    # emission is its measured square-root spectrum, L1 normalized across all observed peaks.
     px = sx / sx.sum(axis=1, keepdims=True)
     controls = {
         "learned": weights @ px,

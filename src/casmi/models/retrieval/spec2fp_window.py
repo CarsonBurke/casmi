@@ -60,7 +60,7 @@ _SPEC2FP_V4_ADDUCTS: tuple[str, ...] = (
     "[M]-",
 )
 _SPEC2FP_V4_ADDUCT_TO_ID: dict[str, int] = {name: i for i, name in enumerate(_SPEC2FP_V4_ADDUCTS)}
-_SPEC2FP_V4_UNK_ADDUCT_ID: int = len(_SPEC2FP_V4_ADDUCTS)  # 22: dedicated UNK slot in 32-entry adduct_emb (never 0=[M+2Na-H]+)
+_SPEC2FP_V4_UNK_ADDUCT_ID: int = len(_SPEC2FP_V4_ADDUCTS)
 _SPEC2FP_V4_DOMAIN_TO_ID: dict[str, int] = {
     "timstof": 0,
     "qtof": 1,
@@ -698,8 +698,8 @@ else:  # pragma: no cover
 class QuerySpec2FPEncoding:
     """Cached per-query ``Spec2FP-v4`` vectors (256 + 2048 float32 = 9 KB/query)."""
 
-    z_spec: np.ndarray  # (256,) float32 L2-normalized
-    z_rank: np.ndarray  # (2048,) float32 clamped fp_logits
+    z_spec: np.ndarray
+    z_rank: np.ndarray
 
 
 class Spec2FPv4WindowScorer:
@@ -708,10 +708,10 @@ class Spec2FPv4WindowScorer:
     def __init__(
         self,
         *,
-        mol_m2_weight_t: np.ndarray,  # (2048, 256) float32 contiguous
-        mol_bias: np.ndarray,  # (256,) float32 contiguous
+        mol_m2_weight_t: np.ndarray,
+        mol_bias: np.ndarray,
         tau_joint: float,
-        nb_coeff: float,  # alpha_nb * nb_scale
+        nb_coeff: float,
         model: Spec2FPv4Retriever | None = None,
         device: torch.device | None = None,
         p_max: int = 128,
@@ -861,7 +861,6 @@ class Spec2FPv4WindowScorer:
             return np.zeros(0, dtype=np.float32)
         fp_u8_c = np.ascontiguousarray(fp_u8, dtype=np.uint8)
 
-        # Fast GPU path (for Kaggle T4 / 5090 serving when M >= 256)
         if self._w_gpu is not None and self._b_gpu is not None and self._shifts_gpu is not None and m >= 256:
             with torch.no_grad():
                 z_spec_g = torch.from_numpy(enc.z_spec).to(self.device)
@@ -880,7 +879,6 @@ class Spec2FPv4WindowScorer:
                     out[s:e] = scores.cpu().numpy()
                 return out
 
-        # Fast CPU sparse active-bit Numba path (zero temp buffer, ~3-5 ms/q across 8 workers)
         if _score_fp_u8_numba is not None:
             return _score_fp_u8_numba(
                 fp_u8_c,
@@ -892,7 +890,6 @@ class Spec2FPv4WindowScorer:
                 np.float32(self.nb_coeff),
             )
 
-        # Fallback: PyTorch EmbeddingBag on CPU
         bits_u8 = np.unpackbits(fp_u8_c, axis=1, bitorder="big")
         rows_idx, cols_idx = np.nonzero(bits_u8)
         counts = np.bincount(rows_idx, minlength=m)
@@ -1017,11 +1014,11 @@ def hybrid_union_select(
     *,
     r_start: int,
     r_end: int,
-    group_off_window: np.ndarray,  # (n_groups + 1,) absolute row offsets for g_lo..g_hi
-    curated_items: Sequence[tuple[int, int, bool, float]],  # (r_abs, g_local, is_np, n_cur)
-    noncur_ranked_items: Sequence[tuple[int, int]],  # (r_abs, g_local) sorted desc by a1_prior + 15*s_analog
-    s_ret_window: np.ndarray,  # (r_end - r_start,) float32 Spec2FP-v4 scores over ENTIRE contiguous slice
-    a1_prior_window: np.ndarray,  # (r_end - r_start,) float64 raw a1_prior over ENTIRE contiguous slice
+    group_off_window: np.ndarray,
+    curated_items: Sequence[tuple[int, int, bool, float]],
+    noncur_ranked_items: Sequence[tuple[int, int]],
+    s_ret_window: np.ndarray,
+    a1_prior_window: np.ndarray,
     curated_meta_by_row: dict[int, tuple[bool, float]],
     excluded_row_set: set[int] | None = None,
     max_db_candidates: int = 256,
@@ -1044,7 +1041,6 @@ def hybrid_union_select(
         return []
     excl = excluded_row_set or set()
 
-    # Half A ranked stream: curated rows first (ordered by a1_prior_window desc), then non-curated
     cur_filtered = [item for item in curated_items if item[0] not in excl]
     if len(cur_filtered) > 1:
         cur_filtered.sort(
@@ -1059,7 +1055,6 @@ def hybrid_union_select(
     k_max = int(max_db_candidates)
     k_half = max(1, k_max // 2)
 
-    # Half A Top-128 (curated-first, filled with non-curated up to k_half)
     half_a_top: list[tuple[int, int, bool, float]] = []
     half_a_cur_overflow: list[tuple[int, int, bool, float]] = []
     half_a_noncur_overflow: list[tuple[int, int, bool, float]] = []
@@ -1076,7 +1071,6 @@ def hybrid_union_select(
         else:
             half_a_noncur_overflow.append(item)
 
-    # Half B: Spec2FP-v4 evidence + 0.5 * a1_prior_norm over ENTIRE contiguous ±20 ppm slice
     a1_prior_norm = np.clip(np.asarray(a1_prior_window, dtype=np.float64) / 5.0, 0.0, 1.0)
     ev_score = np.asarray(s_ret_window, dtype=np.float64) + float(prior_weight) * a1_prior_norm
     if excl:
@@ -1084,7 +1078,6 @@ def hybrid_union_select(
             if r_start <= r_ex < r_end:
                 ev_score[r_ex - r_start] = -np.inf
 
-    # Extract top min(m, k_max * 2) candidates from Half B (enough for Top-128 + overlap padding)
     k_b_fetch = min(m, max(k_max * 2, k_half + 64))
     if m > k_b_fetch:
         top_b_loc = np.argpartition(ev_score, -k_b_fetch)[-k_b_fetch:]
@@ -1092,7 +1085,6 @@ def hybrid_union_select(
     else:
         top_b_loc = np.argsort(-ev_score)
 
-    # Map local offset -> g_local via searchsorted on group_off_window (O(log n_groups) vectorized)
     valid_b_mask = np.isfinite(ev_score[top_b_loc])
     top_b_loc = top_b_loc[valid_b_mask]
     top_b_abs = top_b_loc.astype(np.int64) + int(r_start)
@@ -1111,10 +1103,6 @@ def hybrid_union_select(
         else:
             half_b_overflow.append(item)
 
-    # Union + deduplicate by r_abs:
-    # 1. All Half A Top-128
-    # 2. All Half B Top-128 (guaranteed in pool since k_half + k_half <= k_max!)
-    # 3. Pad overlap-freed slots up to k_max: curated overflow -> Half B overflow -> Half A non-curated overflow
     selected: list[tuple[int, int, bool, float, float]] = []
     seen_rows: set[int] = set()
 
@@ -1168,9 +1156,6 @@ def compute_dynamic_stage1_k(
     return min(k_cap, max(k_base, k_base + max(0, extra)))
 
 
-# Sign-constrained monotone logistic weights fitted via 5-fold G1-family-disjoint OOF
-# listwise softmax (L2=1e-3) over the 774 DB-eligible queries in the 1,012q clean-gate panel
-# (Mode-B: 745/745 = 100.0% of ±20 ppm window ceiling across pub/low_lit/np250/heavy550/e180).
 STAGE1_MONOTONE_WEIGHTS: dict[str, float] = {
     "s_ret": 0.0039,
     "s_ret_z": 1.3739,

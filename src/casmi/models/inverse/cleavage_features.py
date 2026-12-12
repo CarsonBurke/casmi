@@ -96,7 +96,6 @@ def sides_reference(b: Batch) -> Tensor:
     n, q, aromatic, c, h, nitrogen, o, p, s, f, cl, br, i, si, boron, se, na, k, arsenic = side.unbind(-1)
     het = nitrogen + p + boron + arsenic
     mono = h + f + cl + br + i + na + k
-    # Formal valence budget, a proxy when uncommon or multivalent atoms occur.
     delta = 2 + 2 * (c + si) + het - mono + q
     elem, hc, shape, ring = b.roots.int().unbind(-1)
     halogen = (elem >= 7) & (elem <= 10)
@@ -164,7 +163,6 @@ def marks_reference(b: Batch, peaks: Tensor, width: int) -> Tensor:
     spread = torch.where(nce > 0, high - low, 0.0)
     code = b.hit[:, 3].int()
     h = (code & 7) - 4
-    # Adduct ordinals refer to the authenticated rel_ions vocab.
     values = [
         h / 2,
         h.abs() / 2,
@@ -195,8 +193,6 @@ def marks_reference(b: Batch, peaks: Tensor, width: int) -> Tensor:
     parent = direct + complement
     product_var = 10000 + 0.25 * mz.square()
     parent_var = 10000 + 0.25 * pmz.square()
-    # If precursor and product have a common fractional drift, subtract its
-    # estimate before evaluating the remaining deviation of the product.
     for error, var in (
         (direct, product_var),
         (complement, product_var + parent_var),
@@ -217,7 +213,6 @@ def _four(a, b, c, d):
 
 @triton.jit
 def _write(OUT, row, n, live, x, BLOCK: tl.constexpr):
-    # Interleave the fixed channel axis in registers before writing whole rows.
     a = _four(x[0], x[8], x[16], x[24])
     b = _four(x[1], x[9], x[17], x[25])
     c = _four(x[2], x[10], x[18], x[26])

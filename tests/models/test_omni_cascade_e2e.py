@@ -80,14 +80,13 @@ def test_kinetics_cascade_load_forward_strict_and_normuon():
     with pytest.raises(ValueError, match="neither"):
         omni.load_forward(ref | {"stray.weight": torch.zeros(1)})
 
-    # NorMuon must cover every 2D matrix in frag_proj and frag_set
     psets = omni.param_sets()
     hidden_ids = {id(p) for ps in psets.values() for p in ps.hidden}
     cascade_2d = [
         (n, p) for n, p in enc.named_parameters()
         if n.startswith(("frag_proj.", "frag_set.")) and p.ndim == 2 and min(p.shape) >= 16
     ]
-    assert len(cascade_2d) == 17  # frag_proj + 2 * (local_in, local_out, qkv, geo_q, geo_k, out, ffn.0, ffn.2)
+    assert len(cascade_2d) == 17
     for n, p in cascade_2d:
         assert id(p) in hidden_ids, f"NorMuon missed {n}"
 
@@ -100,15 +99,12 @@ def test_kinetics_cascade_load_forward_strict_and_normuon():
                 for p in g["params"]:
                     lrs[id(p)] = (type(opt).__name__, float(g["base_lr"]))
 
-    # Cascade hidden matrix -> Muon at 0.15 * 4e-3
     fp_opt, fp_lr = lrs[id(enc.frag_proj.weight)]
     assert "Muon" in fp_opt and abs(fp_lr - 0.15 * 4e-3) < 1e-9
-    # Fresh RowHead pool_v -> Muon at 1.0 * 4e-3; RowHead.out -> AdamW at 1.0 * 4e-4
     rv_opt, rv_lr = lrs[id(omni.structure.rows.pool_v.weight)]
     ro_opt, ro_lr = lrs[id(omni.structure.rows.out.weight)]
     assert "Muon" in rv_opt and abs(rv_lr - 4e-3) < 1e-9
     assert "AdamW" in ro_opt and abs(ro_lr - 4e-4) < 1e-9
-    # Warm Query/Emission/Readout -> 0.50 scale
     em_opt, em_lr = lrs[id(omni.emission.offset_ppm)]
     assert "AdamW" in em_opt and abs(em_lr - 0.50 * 4e-4) < 1e-9
 
@@ -212,11 +208,9 @@ def test_ce_missing_and_coupled_isoformer_ce_dropout(units_case):  # noqa: F811
     """`mask_ce_by_query` drops whole queries cleanly; `OmniLoss(ce_missing=1.0)` and coupled
     `_slice_forward(..., apply_ce_dropout=True)` match explicit all-NaN `s_ce` bit-identically."""
     names, shape, views = units_case
-    # Ensure at least one finite CE exists in views
     v_fin = views | {"s_ce": torch.where(torch.isfinite(views["s_ce"]), views["s_ce"], torch.full_like(views["s_ce"], 30.0))}
     v_nan = v_fin | {"s_ce": torch.full_like(v_fin["s_ce"], float("nan"))}
 
-    # mask_ce_by_query invariants
     torch.testing.assert_close(mask_ce_by_query(v_fin, 0.0, shape.queries)["s_ce"], v_fin["s_ce"])
     assert torch.isnan(mask_ce_by_query(v_fin, 1.0, shape.queries)["s_ce"]).all()
     torch.manual_seed(123)
@@ -228,7 +222,6 @@ def test_ce_missing_and_coupled_isoformer_ce_dropout(units_case):  # noqa: F811
             nan_flags = torch.isnan(v_half["s_ce"][slots]).all(dim=-1)
             assert bool((nan_flags == nan_flags[0]).all()), "scans of one query must drop CE together"
 
-    # OmniLoss(ce_missing=1.0) train vs eval
     net = _cascade_omni(names, frag_layers=1, frag_cascade=True).eval()
     perturb(net)
     with torch.no_grad():
@@ -240,7 +233,6 @@ def test_ce_missing_and_coupled_isoformer_ce_dropout(units_case):  # noqa: F811
     torch.testing.assert_close(lo_drop["ce"], lo_nan["ce"], rtol=0, atol=0)
     torch.testing.assert_close(lo_eval["nll"], lo_fin["nll"], rtol=0, atol=0)
 
-    # Coupled _slice_forward(apply_ce_dropout=True) masks v["s_ce"] BEFORE extract_backbone & sets bag.ce_dropped=True
     mcfg = IsoFormerConfig(
         d_model=32, n_heads=4, cross_heads=4, q_layers=1, ax_layers=1,
         d_mol=32, d_row=net.cfg.d_row, n_adducts=len(names), comparative=True,
@@ -380,7 +372,6 @@ def test_kaggle_serve_forwards_tuned_backbone_and_p_max_eval(tmp_path, monkeypat
     assert captured["p_max_eval"] == 256
     assert captured["compile_iso"] is False
 
-    # Reject non-bool allow_tuned_backbone and bool p_max_eval.
     manifest["isoformer"]["allow_tuned_backbone"] = "yes"
     (release / "omni.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="allow_tuned_backbone"):
@@ -412,10 +403,10 @@ def test_s3_offdiag_gauge_pins_decoys_and_absent_without_shrinking_truth():
     diff = lo1.total - lo0.total
     assert diff.item() > 0.0
     (g,) = torch.autograd.grad(diff, r1)
-    assert g[0, 1].item() == 0.0  # present-bag truth cell untouched
-    assert g[0, 3].item() == 0.0  # invalid padding cell untouched
-    assert g[0, 0].item() > 0.0 and g[0, 2].item() < 0.0  # present-bag decoys pushed toward 0
-    assert g[1, 0].item() > 0.0 and g[1, 1].item() < 0.0 and g[1, 2].item() > 0.0  # absent-bag cells pushed toward 0
+    assert g[0, 1].item() == 0.0
+    assert g[0, 3].item() == 0.0
+    assert g[0, 0].item() > 0.0 and g[0, 2].item() < 0.0
+    assert g[1, 0].item() > 0.0 and g[1, 1].item() < 0.0 and g[1, 2].item() > 0.0
 
 
 def test_s3_con_perm_gauge_kills_np_prior_and_guards_shared_truth_mol():
@@ -440,18 +431,17 @@ def test_s3_con_perm_gauge_kills_np_prior_and_guards_shared_truth_mol():
     out = head(q_peak, q_sum, p_valid, mol_tok, mol_val, cand_mol, cand_valid, ctx_mask)
     assert out.s_con_perm is not None and out.s_con_perm.shape == (3, 3)
 
-    # Check shared-truth guard: bag 0's truth is mol 0, which also appears at bag 1 col 2 -> col 2 must be masked out!
     s_perm = torch.tensor([[0.4, 0.1, -0.2], [0.3, -0.1, 9.0], [0.2, 0.0, 0.1]], requires_grad=True)
     tau = torch.tensor(10.0, requires_grad=True)
-    truth_idx = torch.tensor([0, 1, -1])  # bag 0 truth=mol 0, bag 1 truth=mol 4, bag 2 absent
+    truth_idx = torch.tensor([0, 1, -1])
     bag_has_truth = torch.tensor([True, True, False])
     active = torch.tensor([True, True, True])
     loss = s3_con_perm_gauge_loss(s_perm, tau, cand_mol, cand_valid, truth_idx, bag_has_truth, active)
     gs, gt = torch.autograd.grad(loss, (s_perm, tau), allow_unused=True)
-    assert gt is None  # tau_c must be detached
-    assert gs[1, 2].item() == 0.0  # mol 0 in bag 1 equals bag 0's truth -> safely excluded!
-    assert gs[0, 0].item() > gs[0, 1].item() > 0.0  # present-bag truth gets extra truth_mult weight
-    assert gs[2, 0].item() > 0.0  # absent-bag candidate pinned to 0
+    assert gt is None
+    assert gs[1, 2].item() == 0.0
+    assert gs[0, 0].item() > gs[0, 1].item() > 0.0
+    assert gs[2, 0].item() > 0.0
 
 
 def test_s3_r_iso_perm_end_to_end_and_loss(units_case):  # noqa: F811
@@ -463,11 +453,9 @@ def test_s3_r_iso_perm_end_to_end_and_loss(units_case):  # noqa: F811
        `bb.tok_h` detached (zero grad), and sends live gradients into `IsoFormer` + `MolContrastiveHead`."""
     from casmi.isoformer.loss import s3_r_iso_perm_loss
 
-    # 1. Pure loss invariants
     r_right = torch.tensor([[2.0, -0.5, -0.3, -0.4], [-0.2, 2.5, -0.6, -0.1]], requires_grad=True)
     r_perm = torch.tensor([[0.8, -0.2, -0.1, -0.1], [-0.1, 0.9, 5.0, -0.1]], requires_grad=True)
     perm_cols = torch.tensor([[0, 1, 2, 3], [0, 1, 2, 3]])
-    # Bag 0 truth = mol 10 (col 0), Bag 1 truth = mol 20 (col 1); bag 1 col 2 ALSO has mol 10 -> must be masked out!
     cand_mol = torch.tensor([[10, 11, 12, 13], [21, 20, 10, 23]])
     cand_valid = torch.ones(2, 4, dtype=torch.bool)
     truth_idx = torch.tensor([0, 1])
@@ -477,12 +465,11 @@ def test_s3_r_iso_perm_end_to_end_and_loss(units_case):  # noqa: F811
     lo_p = s3_r_iso_perm_loss(r_right, r_perm, perm_cols, cand_mol, cand_valid, truth_idx, bag_has_truth, active)
     assert torch.isfinite(lo_p) and lo_p.item() > 0.0
     gr_r, gr_p = torch.autograd.grad(lo_p, (r_right, r_perm), allow_unused=True)
-    assert gr_r is None  # zero shrinkage on true right-spectrum r_iso
+    assert gr_r is None
     assert gr_p is not None and torch.isfinite(gr_p).all()
-    assert gr_p[1, 2].item() == 0.0  # shared-truth mol 10 in bag 1 strictly excluded
-    assert gr_p[0, 0].item() > 0.0 and gr_p[1, 1].item() > 0.0  # positive wrong-spectrum truth pushed down
+    assert gr_p[1, 2].item() == 0.0
+    assert gr_p[0, 0].item() > 0.0 and gr_p[1, 1].item() > 0.0
 
-    # 2. End-to-end IsoFormer forward/backward (uncompacted + compacted active_rows)
     names, shape, views = units_case
     net = _cascade_omni(names, frag_layers=1, frag_cascade=True)
     perturb(net)
@@ -502,7 +489,6 @@ def test_s3_r_iso_perm_end_to_end_and_loss(units_case):  # noqa: F811
     with torch.no_grad():
         axial.readout_head[-1].weight.fill_(0.05)
 
-    # Eval mode or compute_s3_perm=False -> None
     axial.eval()
     assert axial(bb, bag, compute_s3_perm=True).r_iso_perm is None
     axial.train()
@@ -513,7 +499,6 @@ def test_s3_r_iso_perm_end_to_end_and_loss(units_case):  # noqa: F811
     active_bag = bag.cand_valid.any(dim=1)
     perm_t = torch.where(bag_has_truth_bag & active_bag, truth_idx_bag, torch.full_like(truth_idx_bag, -1))
 
-    # Full uncompacted path
     bb_tok = bb.tok_h.detach().clone().requires_grad_(True)
     bb_probe = bb._replace(tok_h=bb_tok)
     out = axial(bb_probe, bag, compute_s3_perm=True, perm_truth_idx=perm_t)
@@ -531,13 +516,12 @@ def test_s3_r_iso_perm_end_to_end_and_loss(units_case):  # noqa: F811
     assert torch.isfinite(lo) and lo.item() > 0.0
     axial.zero_grad(set_to_none=True)
     lo.backward()
-    assert bb_tok.grad is None or float(bb_tok.grad.abs().max()) == 0.0  # backbone detached
+    assert bb_tok.grad is None or float(bb_tok.grad.abs().max()) == 0.0
     for prefix in ("q_blocks.", "peak_atom.", "ax_layers.", "mol_contrastive.", "readout_head."):
         grads = [p.grad for n, p in axial.named_parameters() if n.startswith(prefix) and p.grad is not None]
         assert grads and any(g.abs().sum() > 0 for g in grads), f"missing grad in {prefix}"
         assert all(torch.isfinite(g).all() for g in grads), f"nonfinite grad in {prefix}"
 
-    # Compacted active_rows path (drop last row if B_q > 2, else keep first 2)
     act_rows = torch.arange(min(B_q, 2), dtype=torch.long)
     out_c = axial(bb_probe, bag, active_rows=act_rows, compute_s3_perm=True, perm_truth_idx=perm_t)
     assert out_c.r_iso_perm is not None and out_c.r_iso_perm.shape == (B_q, min(K, 32))

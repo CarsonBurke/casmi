@@ -21,7 +21,6 @@ ARMS = ("count", "incidence", *SUBSETS)
 
 
 def corrected(events):
-    # Compute width on the complete dated article before any shelf restriction.
     x = events.with_columns(
         width=pl.len().over("doi").cast(pl.Float64), peer=pl.len().over("doi", "formula").cast(pl.Float64)
     )

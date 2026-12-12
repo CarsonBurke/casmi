@@ -52,9 +52,6 @@ def aggregate(g, obs, q, n, graph):
     w = np.exp(4 * q[:, 4].astype(float))
     mass = total(w)
     w /= np.repeat(mass, n)
-    # Posterior path expectation is defined for matched peaks. Set the
-    # intensity mismatch penalty to zero when no prediction is available,
-    # keeping missingness as its own term.
     matched, posterior, llr, peak_ll, prob = np.moveaxis(obs[..., :5], -1, 0)
     missing = obs[..., 6]
     error = np.abs(obs[..., 9]) * (1 - missing)
@@ -86,8 +83,6 @@ def aggregate(g, obs, q, n, graph):
             total(w[:, None] * d),
         ]
     )
-    # All controls are even under candidate exchange. Their only route into
-    # logits is to modulate bilateral and observed likelihood evidence.
     symmetric = np.column_stack(
         [
             g.mean(axis=1),
@@ -121,8 +116,6 @@ def scale(evidence):
 def design(evidence, ref):
     raw = evidence.contrast / ref["rms"]
     controls = np.clip((evidence.reliability - ref["center"]) / ref["std"], -3.0, 3.0)
-    # Compress very strong votes and allow a separate slope around ambiguous
-    # decisions. The temperature-only column is kept exactly linear.
     evidence_log = np.arcsinh(4 * raw)
     mod = (controls[:, :, None] * evidence_log[:, None, :2]).reshape(len(raw), -1)
     graph = evidence.graph / ref["graph_rms"]

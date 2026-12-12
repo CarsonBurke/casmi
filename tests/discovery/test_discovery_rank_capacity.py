@@ -13,7 +13,6 @@ from scripts.discovery.rank_capacity_witness import line
 
 
 def test_positive_circuit_is_exact_in_original_coordinates():
-    # Separate every owner, but one linear head cannot satisfy all three.
     x = np.array([[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0], [1.0, 1.0]])
     d = cap.Differences(x, np.array([0, 2, 4]), np.array([1, 3, 5]), signs=())
     assert all(d.feasible(np.array([j])) for j in range(3))
@@ -25,8 +24,6 @@ def test_positive_circuit_is_exact_in_original_coordinates():
 
 
 def test_reject_numerical_zero_that_is_not_exact():
-    # The two rounded differences look opposite, but subtracting the
-    # original observations as dyadics leaves a nonzero second component.
     x = np.array([[1.0, 1.0], [0.0, 0.0], [0.0, 2.0**-70], [1.0, 1.0]])
     d = cap.Differences(x, np.array([0, 2]), np.array([1, 3]), signs=())
     np.testing.assert_array_equal(d.search[0], -d.search[1])
@@ -89,8 +86,6 @@ def test_integral_round_up_of_fractional_owner_cover():
 
 
 def test_tie_aware_cell_search_respects_cutoff_and_simultaneous_events():
-    # The first group crosses a 25-way tie and the second loses its lead
-    # at t=0.4. The best interior is just before that second change.
     owner = np.repeat([0, 1], [26, 2])
     s = np.r_[0.0, np.zeros(25), 0.4, 0.0]
     d = np.r_[1.0, np.zeros(25), 0.0, 1.0]

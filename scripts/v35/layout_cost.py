@@ -42,7 +42,6 @@ def schedule(ids, rows, fragments, atoms, *, cap=FRAGMENTS, instances=INSTANCES,
     mass = fragments[distinct]
     if (mass <= 0).any() or (mass > cap).any():
         raise ValueError("unpackable drawing")
-    # The slot budget equals the pair budget, so the latter always binds first.
     available = np.minimum(cap // mass, instances)
     copies = (sizes + available - 1) // available
     group = np.repeat(np.arange(len(sizes)), copies)
@@ -52,8 +51,6 @@ def schedule(ids, rows, fragments, atoms, *, cap=FRAGMENTS, instances=INSTANCES,
     begin = starts[group] + position
     cost = mass[group] * length
     if policy == "coherent":
-        # Isolate high token lengths so a single 63+ atom drawing rarely forces
-        # every other molecule and fragment in its batch to use double-width rows.
         row_class = np.searchsorted([63, 127, 255], atoms[distinct[group]], side="right")
         order = np.lexsort((begin, -cost, length, row_class))
     elif policy == "stable":

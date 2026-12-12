@@ -50,7 +50,6 @@ def test_lock_menu_uses_native_rows_and_stereo_free_tokens_after_metric_veto():
     })
     raw = ["CCCO", "COCC", "C(C)OC", "C[C@@H](O)C", "CC(O)C", "CC(C)=O"]
     drawings = pl.DataFrame({"row": [10, 11, 12, 13, 14, 15], "graph_smiles": raw})
-    # Veto the owner drawing itself. Bidirectional spellings of the ether collapse into one identity.
     vocab = Vocab.build({"C", "O", "(", ")"})
     admitted, candidates, tokens, _ = lock_menu(
         queries, menu, drawings, pl.Series([metric_key("CCCO")]), vocab, 12, 2, 3, 1,
@@ -131,7 +130,6 @@ def test_analog_evidence_uses_partner_native_slot_adapter(monkeypatch, tmp_path)
 
 
 def test_fit_dev_reserves_transitive_copy_components_before_rewards():
-    # The second query shares one copy component with each of its neighbors.
     queries = pl.DataFrame({"qid": list(range(20, 30)), "spectra": [[0], [1, 2], [3], *[[i] for i in range(4, 11)]]})
     copies = np.array([11, 11, 12, 12, 14, 15, 16, 17, 18, 19, 20])
     staged = split_fit(queries.reverse(), copies)

@@ -293,8 +293,6 @@ def build_plugin_manifest(
         for panel_key, path in treecross_v8_phys.items():
             if panel_key not in out:
                 raise ValueError(f"unknown panel key {panel_key!r} for plugin treecross_v8_phys")
-            # SwapGuard tables have no RAG (only tc_v8_phys_norag & tc_v8_phys_bi); map norag -> tc_v8_phys_rag
-            # when tc_v8_phys_rag is absent so PurePhysicsModel scores TreeCross-v8-phys directly on SwapGuard!
             if panel_key in ("sg_right", "sg_perm"):
                 tc8_map = {
                     "tc_v8_phys_rag": "tc_v8_phys_rag",
@@ -345,7 +343,7 @@ def build_plugin_manifest(
             elif specduel_mode == "phys_resid":
                 sd_map = {"neural_resid": "sd_phys_resid"}
                 is_phys = True
-            else:  # phys_and_arm1
+            else:
                 out[panel_key].append(
                     EnginePlugin(
                         name="specduel_v5_phys",
@@ -369,8 +367,6 @@ def build_plugin_manifest(
         for panel_key, path in specuni.items():
             if panel_key not in out:
                 raise ValueError(f"unknown panel key {panel_key!r} for plugin specuni")
-            # SwapGuard tables have no RAG (only *_norag & *_fwd); map norag -> specuni_score on SG
-            # and rag -> specuni_score (fallback norag) on W1/H1/NP500 so PurePhysicsModel scores SpecUni uniformly.
             if panel_key in ("sg_right", "sg_perm"):
                 su_map = {
                     "specuni_v3_norag": "specuni_score",

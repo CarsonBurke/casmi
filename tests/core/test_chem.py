@@ -48,19 +48,17 @@ def test_metric_keys_equal_metric_key_computed_or_read(tmp_path, monkeypatch):
     store = chem.MetricKeys(tmp_path / "keys")
     store.COMMIT_ROWS = 2
     assert (store.keys(query[:4], workers=1) == want[:4]).all()
-    assert (store.keys(query, workers=2, chunk=1) == want).all()  # a pool, committing as tasks finish
-    assert len(store) == len(SMILES)  # each distinct SMILES once; nulls are not stored
+    assert (store.keys(query, workers=2, chunk=1) == want).all()
+    assert len(store) == len(SMILES)
 
     def unreachable(smiles):
         raise AssertionError(f"recomputed {smiles}")
 
     monkeypatch.setattr(chem.MetricKeys, "column", staticmethod(unreachable))
-    assert (store.keys(query[::-1], workers=2) == want[::-1]).all()  # read from the store
+    assert (store.keys(query[::-1], workers=2) == want[::-1]).all()
     assert store.keys([], workers=1).shape == (0,)
 
 
-# Drawings around a few compounds: tautomers, stereoisomers, charge states, an isotope label, a metal bonded and as a
-# salt, isomers of one formula on other skeletons, and rows RDKit cannot key.
 SHARING = ["OC1=CC=CC=N1", "O=c1cccc[nH]1", "Oc1ccccn1", "Oc1ccncc1", "O=c1cc[nH]cc1", "C[C@H](N)C(=O)O",
            "C[C@@H](N)C(=O)O", "CC(N)C(=O)O", "[NH3+]C(C)C(=O)[O-]", "NCCC(=O)O", "CC(=O)O[Na]", "CC(=O)[O-].[Na+]",
            "CC(=O)O", "[13CH3]C(=O)O", "OCC=O", "CC(C)=O", "CC(O)=C", "CCC=O", "[H]OC(=O)C", "[2H]OC(C)=O",
@@ -82,8 +80,7 @@ def test_keys_sharing_compares_with_targets_as_every_key_does():
         got = chem.keys_sharing(SHARING, targets, workers=1)
         for s, g, f in zip(SHARING, got, full, strict=True):
             assert (g in want) == (f in want), s
-            assert g in (f, b""), s  # a key given is the key
-    # within groups: a row matches only its own group's targets
+            assert g in (f, b""), s
     groups = np.arange(len(SHARING)) % 2
     targets = ["O=c1cccc[nH]1", "O=c1cccc[nH]1"]
     got = chem.keys_sharing(SHARING, targets, groups=groups, target_groups=[0, 1])
@@ -95,12 +92,12 @@ def test_keys_sharing_compares_with_targets_as_every_key_does():
 def test_keys_sharing_reads_stored_keys_and_keys_only_what_can_match(monkeypatch):
     from casmi import chem
 
-    chem.metric_keys(["NCCC(=O)O"])  # stored: read back although nothing can match it
+    chem.metric_keys(["NCCC(=O)O"])
     asked = []
     real = chem.MetricKeys.column
     monkeypatch.setattr(chem.MetricKeys, "column", staticmethod(lambda s: asked.extend(s) or real(s)))
     got = chem.keys_sharing(SHARING, ["Oc1ccccn1"])
-    assert sorted(asked) == sorted({"OC1=CC=CC=N1", "O=c1cccc[nH]1", "Oc1ccccn1"})  # the rows on the target's skeleton
+    assert sorted(asked) == sorted({"OC1=CC=CC=N1", "O=c1cccc[nH]1", "Oc1ccccn1"})
     assert got[SHARING.index("NCCC(=O)O")] == _full(["NCCC(=O)O"])[0]
     assert got[SHARING.index("Oc1ccncc1")] == b""
 
@@ -112,7 +109,6 @@ def test_keys_sharing_draws_skeletons_only_where_the_text_can_match(monkeypatch)
     real = chem.Skeletons.column
     monkeypatch.setattr(chem.Skeletons, "column", staticmethod(lambda s: drawn.extend(s) or real(s)))
     chem.keys_sharing(["CCO", "OCC", "c1ccccc1", "CC(=O)O", "C1.C1", "C~C"], ["C(O)C", "[H]C", "CC"])
-    # benzene and acetic acid differ in composition; ethane spelled across a dot and unread text pass to the skeleton
     assert "c1ccccc1" not in drawn and "CC(=O)O" not in drawn
     assert {"C1.C1", "C~C", "CCO", "OCC"} <= set(drawn)
 
@@ -143,10 +139,10 @@ def test_a_drawing_is_of_the_structure_whatever_its_spelling():
     from casmi.chem import drawing_smiles, structure_smiles
 
     assert structure_smiles("OCC") == structure_smiles("C(O)C") == "CCO"
-    assert drawing_smiles("Oc1ccccn1") == drawing_smiles("n1c(O)cccc1") == "O=c1cccc[nH]1"  # the canonical tautomer
-    assert drawing_smiles("CN(=O)=O") == "C[N+](=O)[O-]" and drawing_smiles("CS(C)=O") == "C[S+](C)[O-]"  # normalised
-    assert drawing_smiles("C[C@H](O)CCN") == "C[C@H](O)CCN"  # stereo kept, but where a tautomer moves a hydrogen:
-    assert drawing_smiles("C[C@H](N)C(=O)O") == "CC(N)C(=O)O"  # RDKit's enumerator drops it there
+    assert drawing_smiles("Oc1ccccn1") == drawing_smiles("n1c(O)cccc1") == "O=c1cccc[nH]1"
+    assert drawing_smiles("CN(=O)=O") == "C[N+](=O)[O-]" and drawing_smiles("CS(C)=O") == "C[S+](C)[O-]"
+    assert drawing_smiles("C[C@H](O)CCN") == "C[C@H](O)CCN"
+    assert drawing_smiles("C[C@H](N)C(=O)O") == "CC(N)C(=O)O"
     assert drawing_smiles("not a smiles") is None and drawing_smiles("") is None and drawing_smiles(None) is None
 
 
@@ -158,15 +154,15 @@ def test_canonical_drawings_equal_drawing_smiles_computed_or_read_and_draw_a_str
     store = chem.CanonicalDrawings(256, tmp_path / "drawings")
     store.COMMIT_ROWS = 2
     assert store.drawings(query[:4], workers=1) == want[:4]
-    assert store.drawings(query, workers=2, chunk=1) == want  # a pool, committing as tasks finish
+    assert store.drawings(query, workers=2, chunk=1) == want
     structures = {chem.structure_smiles(s) for s in query} - {None}
-    assert len(store) == len(structures) < len(set(query) - {None})  # one row a structure, however it was spelled
+    assert len(store) == len(structures) < len(set(query) - {None})
 
     def unreachable(*task):
         raise AssertionError(f"redrew {task}")
 
     monkeypatch.setattr(chem, "_drawing_task", unreachable)
-    assert store.drawings(query[::-1], workers=2) == want[::-1]  # read from the store
+    assert store.drawings(query[::-1], workers=2) == want[::-1]
     assert store.drawings([], workers=1) == []
     assert chem.CanonicalDrawings(None, tmp_path / "full").root.name == "full"
     assert chem.CanonicalDrawings(256).root.name == "canonical_drawings_t256"

@@ -79,7 +79,6 @@ def _bounds(scores, budget):
 
 
 def _budgets(allowed, h, totals, parts):
-    # Bit v means that summed valence v exists at the indicated net charge.
     by_q = {0: 1}
     for options in allowed:
         updated = {}
@@ -91,8 +90,6 @@ def _budgets(allowed, h, totals, parts):
     for q in totals:
         bits |= by_q.get(q, 0)
     n = len(allowed)
-    # B = (total valence - total H)/2. Even cycles and charged states need
-    # no special case. Leave exact valence matching until the degrees are known.
     largest = min(3 * n * (n - 1) // 2, (bits.bit_length() - 1 - h) // 2)
     return [b for b in range(n - max(parts), largest + 1) if bits & (1 << (2 * b + h))]
 
@@ -102,7 +99,6 @@ def _sites(degree, allowed, h_scores, h):
         tuple((q, v - d, score + h_scores[i, v - d]) for q, v, score in states if d <= v <= d + h)
         for i, (states, d) in enumerate(zip(allowed, degree, strict=True))
     )
-    # suffix[i][q,h] bounds the best charges of all atoms from i onward.
     suffix = [{} for _ in range(len(degree) + 1)]
     suffix[-1][0, 0] = 0.0
     for i in reversed(range(len(degree))):
@@ -331,8 +327,6 @@ def decode(
         and np.all(scores == scores[0])
         and all(np.all(x == x[0]) for x in (charges, valence, h_scores))
     )
-    # Order changes only search speed and tie resolution. Absent edges keep
-    # their actual score. The DP considers all four orders even after sorting.
     perm = np.argsort(scores[:, 0] - scores[:, 1:].max(1), kind="stable")
     ends = tuple(zip(i[perm].tolist(), j[perm].tolist(), strict=True))
     scores = scores[perm]
@@ -380,8 +374,6 @@ def decode(
         if state.left == 0:
             if state.components not in parts:
                 continue
-            # Remaining pair orders must all be zero and are already charged
-            # in the bound. The atom and H totals are now exact subproblems.
             topology_score = -neg_upper
             if relation is not None:
                 topology_score += sum(relation[state.degree[i], state.degree[j]] for i, j, _ in state.edges)
@@ -412,9 +404,6 @@ def decode(
         max_d = min(3, state.left, capacity[u] - degrees[u], capacity[v] - degrees[v])
         if exchangeable and max_d:
             max_d = min(max_d, _row_ceiling(state.edges, u, v))
-        # Favor a link over an absence only when the admissible score
-        # bounds tie. Prune isolated vertices as soon as their last option
-        # disappears under the connected-only contract.
         isolated = most == 1 and (
             (degrees[u] == 0 and last_pair[u] == k) or (degrees[v] == 0 and last_pair[v] == k)
         )

@@ -169,7 +169,6 @@ def issue(dst, pin):
     eligible = supported[match]
     genuine = np.full(len(keys), -1, np.int32)
     genuine[physical[eligible]] = external[eligible]
-    # Catalogue descriptor reuse is orientation-safe except for triangle closures.
     reusable = np.full(len(keys), -1, np.int32)
     safe = ~prior.triangle(external, graph[0], graph[1])
     reusable[physical[safe]] = compact[match][safe]

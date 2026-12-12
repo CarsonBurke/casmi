@@ -39,7 +39,6 @@ def fitted_owners():
     pins = meta["input_hashes"]
     require(pins[str(blind.FORWARD)] == FORWARD, "wrong Forward")
     checked(blind.FORWARD, FORWARD)
-    # An empty receiver avoids reading other splits, including any hidden owner roster.
     signed = {}
     _, aliases, formulas = blind._forward_population(
         pl.DataFrame(schema={"key": pl.String, "fold_id": pl.Int32}), signed

@@ -318,7 +318,7 @@ def _verified(live):
     from scripts.v33 import eval_joint_v33_panel as panel
 
     for module, sha in (
-        (swap, "501ceac75a287b7f32e57dde6db6cbfcab7dc1394f1cbfbc5c0bfcb095d1418a"),
+        (swap, "fc2e5b2b4ff56ef1bc67dfa0d0f045ce4568614aafa21bcd09b8bffa07e74510"),
         (swap.joint, "b2fa504511ecdb0b7b457c413f582502d8629de014ed3b79bbb1fcb5c0a71991"),
         (pair, "9f27863324c0868995b16f2e6b88cc100aa99b430a2099bed61742fd856f2023"),
         (panel, "ca85bf21e36873ba98e12e4e21add1066658fe5c39b47379f04c2a3a15123d9c"),
@@ -342,8 +342,8 @@ def _verified(live):
 
         for module, sha in (
             (async_pack, "c28961963a3bece6b00efe5b2d8ecefb250306f8dfcbf9fb5dbb5f3fda8f2653"),
-            (molstore, "e986e22dd892817f65487b9e83a8883b91b48c7045da14708fba691dbae38cd7"),
-            (physics_v5, "5084292e9bc330cdc3433d5620a8108d8d176de78670fb47d7e1ecad1dd8a610"),
+            (molstore, "d9ffe9fcea81f2c369d33573d01bd24f252bc7e58e7261c10e7c2faa8604f6e2"),
+            (physics_v5, "c80c9314c6f80b362a3d8f66b51d099627926ef5c517a3daa67ead9136ff1829"),
         ):
             _check_hash(Path(module.__file__), sha)
         expected = {
@@ -492,7 +492,6 @@ def live_score(model, ms, spectra, original, bag, swapped):
         masked[..., PRIOR] = 0
     if not torch.equal(state.ctx, masked):
         raise ValueError("Unexpected physical context mask")
-    # Restore original priors only for the additional off-policy intervention.
     scores, gate = replay(model.pairformer.stream_b, replace(state, ctx=fixed.ctx))
     if not torch.equal(scores["cleared" if swapped else "full"], out["ll_total"]):
         raise ValueError("Changed native total score")

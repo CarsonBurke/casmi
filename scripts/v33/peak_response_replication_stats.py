@@ -93,7 +93,6 @@ def pool(prior, new, unchanged):
 
 
 def summarize(results, grading, prior, unchanged):
-    # Original grader enforces direct-call parity, metric-key uniqueness and complete scoring.
     new = grade.summarize(results, grading)
     formulas, keys, truth = zip(*grading, strict=True)
     starts = np.cumsum([0] + list(map(len, keys[:-1])))

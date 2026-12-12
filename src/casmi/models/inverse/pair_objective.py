@@ -18,7 +18,6 @@ def paired_loss(scores: Tensor, composition: Tensor, live: Tensor) -> Tensor:
     All live diagonal entries must be distinct keys.
     """
     error = scores - scores.diagonal()[:, None]
-    # torch.maximum splits the subgradient at a tie across both endpoints.
     worst = torch.maximum(error, error.T)
     same = (composition[:, None] == composition[None, :]) & live[:, None] & live[None, :]
     same.fill_diagonal_(True)

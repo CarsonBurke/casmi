@@ -38,7 +38,6 @@ def scalar_table(models, ions):
 
 @njit(cache=True, inline="always")
 def _mix(value):
-    # Arithmetic is in Z/(2**32). The final remainder is that of *signed* int32.
     v = np.uint32(value)
     v = np.uint32((v ^ (v >> 16)) * 0x45D9F3B)
     v = np.uint32((v ^ (v >> 16)) * 0x45D9F3B)

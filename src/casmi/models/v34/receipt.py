@@ -34,7 +34,6 @@ SIGN = "column0-minus-column1"
 SCANS, PEAKS, DUELS = 9212, 355434, 3499
 FRAGMENT = ("full", "no_intensity", "independent", "paths", "no_edit", "physics")
 PHYSICAL = ("raw", "conditional", "shared")
-# All policies are explicit. The diagnostic is not a new scoring default.
 ARMS = (*FRAGMENT, "forward", "observed", *PHYSICAL, "shared-consensus")
 
 
@@ -66,7 +65,6 @@ class _Layout:
     rows: np.ndarray
 
     def check(self):
-        # Rows are in canonical metric-key order, not sorted by store row number.
         n = len(self.scan_ids)
         _require(
             self.off.shape == (n + 1,)
@@ -164,8 +162,6 @@ def _check_scores(values, is_v34, layout, global_terms):
         ),
         "Incomplete or unexpected producer scores",
     )
-    # V34 subtracts in fp32. The correction subtracts after promotion to
-    # fp64. These witnesses recover orientation even on empty fragment slots.
     delta = global_terms[:, 0].astype(dtype) - global_terms[:, 1].astype(dtype)
     controls = ("forward", "observed") if is_v34 else ("raw",)
     for i, key in enumerate(controls):

@@ -76,7 +76,7 @@ def time_paths(args) -> None:
     g = torch.Generator(device=dev).manual_seed(1)
     terms = (0.3 * torch.randn(shape.formulas, ROW_TERMS, device=dev, generator=g)).requires_grad_()
     spec = type(spec)(*(t.detach().clone().requires_grad_() for t in spec))
-    paths = {"reference": False, "fused": True}  # `Emission.fused`: the dense path, the fused kernels
+    paths = {"reference": False, "fused": True}
     R3 = 3 * batch["row_spec"].shape[0]
     up = torch.randn(R3, 42, device=dev, generator=g)
     leaves = [terms, *spec]
@@ -120,7 +120,7 @@ def time_paths(args) -> None:
         rec = {"ms_median": float(np.median(ms)), "ms_min": float(np.min(ms)),
                "peak_gib": torch.cuda.max_memory_allocated() / 2**30}
         got = [None if r is None else r.detach().clone() for r in res]
-        torch.cuda.synchronize()  # the copies read the graph's pool, which the empty_cache below may unmap
+        torch.cuda.synchronize()
         if first is None:
             first = got
         else:

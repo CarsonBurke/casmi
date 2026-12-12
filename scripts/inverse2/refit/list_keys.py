@@ -52,7 +52,6 @@ def main() -> None:
         target_smiles = targets["smiles"].drop_nulls().unique().sort().to_list()
         keys = keys_sharing(smiles, target_smiles, a.workers)
         gated = int((keys != b"").sum())
-        # Protected keys the gate cannot see: no SMILES. Key every drawing of their heavy compositions.
         blind = targets.group_by("key").agg(pl.col("smiles").drop_nulls().len().alias("n"), pl.col("formula"))
         blind = blind.filter(pl.col("n") == 0)
         unformulated = sorted(blind.filter(pl.col("formula").list.drop_nulls().list.len() == 0)["key"].to_list())

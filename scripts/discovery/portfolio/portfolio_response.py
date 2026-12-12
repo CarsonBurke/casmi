@@ -120,7 +120,6 @@ def bounds(a, x, y, h, radius=0.05):
     """Move at most radius probability, preserving each release moment."""
     n = len(a)
     eq = sp.hstack([sp.csr_matrix(np.vstack((np.ones(n), x.T))), sp.csr_matrix((len(y) + 1, n))])
-    # b - a <= d with d nonnegative; sum of the positive differences is TV.
     ub = sp.vstack([sp.hstack([sp.eye(n), -sp.eye(n)]), sp.csr_matrix(np.r_[np.zeros(n), np.ones(n)])])
 
     def extreme(v):

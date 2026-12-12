@@ -74,7 +74,6 @@ class FormulaDonorDiffRefiner(nn.Module):
         self.out_ln = nn.LayerNorm(self.d_reg)
         self.out_head = nn.Linear(self.d_reg, 1, bias=False)
 
-        # Zero-init residual branches & final scalar head so step-0 refinement is bit-exact 0.0!
         nn.init.zeros_(self.attn_out.weight)
         nn.init.zeros_(self.attn_out.bias)
         nn.init.zeros_(self.ffn[-1].weight)
@@ -96,13 +95,13 @@ class FormulaDonorDiffRefiner(nn.Module):
 
     def forward(
         self,
-        h_base: torch.Tensor,  # (B, K, d_model)
-        score_0: torch.Tensor,  # (B, K)
+        h_base: torch.Tensor,
+        score_0: torch.Tensor,
         lib_out: LibraryReadoutOut,
         evidence: LibraryEvidence,
-        peak_valid: torch.Tensor,  # (B, P)
-        cand_valid: torch.Tensor,  # (B, K)
-        cand_formula_id: torch.Tensor | None = None,  # (B, K)
+        peak_valid: torch.Tensor,
+        cand_valid: torch.Tensor,
+        cand_formula_id: torch.Tensor | None = None,
     ) -> torch.Tensor:
         B, K = cand_valid.shape
         dev = cand_valid.device
@@ -111,21 +110,20 @@ class FormulaDonorDiffRefiner(nn.Module):
             return torch.zeros((B, K), dtype=torch.float32, device=dev)
 
         with torch.autocast(dev.type, enabled=False):
-            donor_valid = self._donor_valid_mask(evidence, peak_valid)  # (B, R)
-            pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]  # (B, K, R)
+            donor_valid = self._donor_valid_mask(evidence, peak_valid)
+            pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]
             analog_ok = pair_valid & (~evidence.same_key) & lib_out.has_analog[:, None, None]
             if evidence.same_metric_key is not None:
                 analog_ok = analog_ok & (~evidence.same_metric_key)
 
-            mcos = evidence.donor[:, :, 1].float().clamp(min=0.0).masked_fill(~donor_valid, 0.0)  # (B, R)
+            mcos = evidence.donor[:, :, 1].float().clamp(min=0.0).masked_fill(~donor_valid, 0.0)
             if evidence.flash_entropy is not None:
                 fl = evidence.flash_entropy.float().clamp(min=0.0).masked_fill(~donor_valid, 0.0)
                 sim_q = torch.maximum(mcos, fl)
             else:
                 sim_q = mcos
-            s1_best = sim_q.amax(dim=-1)  # (B,) strictly over donor_valid (zero self-key leak!)
+            s1_best = sim_q.amax(dim=-1)
 
-            # Same-formula peer matrix `(B, K, K)` & compact formula-group leader index `(B, K)`
             if cand_formula_id is not None:
                 vf = cand_valid & (cand_formula_id >= 0)
                 sf = (cand_formula_id[:, :, None] == cand_formula_id[:, None, :]) & vf[:, :, None] & vf[:, None, :]
@@ -134,23 +132,22 @@ class FormulaDonorDiffRefiner(nn.Module):
 
             sim_bkr = sim_q[:, None, :].expand(B, K, R)
             ok = analog_ok & (sim_bkr > 0.0)
-            has_a_cell = ok.any(dim=-1) & cand_valid  # (B, K)
+            has_a_cell = ok.any(dim=-1) & cand_valid
             sf_a = sf & has_a_cell[:, :, None] & has_a_cell[:, None, :]
-            n_sf_a = sf_a.sum(dim=2)  # (B, K)
+            n_sf_a = sf_a.sum(dim=2)
             active = has_a_cell & (n_sf_a >= 2) & (s1_best[:, None] > 1e-6)
             if not bool(active.any()):
                 return torch.zeros((B, K), dtype=torch.float32, device=dev)
 
             sf_f = sf.float()
-            tan = torch.where(ok, evidence.pair[..., 0].float().clamp(0.0, 1.0), 0.0)  # (B, K, R)
+            tan = torch.where(ok, evidence.pair[..., 0].float().clamp(0.0, 1.0), 0.0)
             ok_f = ok.float()
 
-            # O(B*K*R) within-formula mean & max Tanimoto per donor r (zero 4D K*K*R allocation!)
             f_ok_cnt = torch.bmm(sf_f, ok_f).clamp(min=1.0)
             f_tan_mean = torch.bmm(sf_f, tan) / f_ok_cnt
 
             slots = torch.arange(K, device=dev)
-            grp = torch.where(sf, slots, K).amin(dim=-1).clamp_max(K - 1)  # (B, K)
+            grp = torch.where(sf, slots, K).amin(dim=-1).clamp_max(K - 1)
             grp_r = grp[..., None].expand(B, K, R)
             neg_big = torch.full((B, K, R), -1e9, device=dev, dtype=torch.float32)
             f_tan_max = neg_big.scatter_reduce(
@@ -176,7 +173,6 @@ class FormulaDonorDiffRefiner(nn.Module):
             top1_idx = torch.where(ok, sim_bkr, torch.full_like(sim_bkr, -1.0)).argmax(dim=-1, keepdim=True)
             top1_f_diff = torch.where(has_a_cell, tan_f_diff.gather(-1, top1_idx).squeeze(-1), 0.0)
 
-            # Within-formula spread of w4_tan (indicates whether donors actually separate this formula's isomers)
             w4_tan = (w4 * tan).sum(dim=-1) / w4_den
             w4_f_mean = torch.bmm(sf_a.float(), (w4_tan * active.float())[..., None]).squeeze(-1) / n_sf_a.clamp(min=1).float()
             w4_f_var = (
@@ -185,7 +181,6 @@ class FormulaDonorDiffRefiner(nn.Module):
             )
             f_tan_sd = torch.sqrt(w4_f_var.clamp(min=0.0) + 1e-8) * active.float()
 
-            # Within-formula TreeCross base score gap & top1-top2 margin (tells refiner where regioisomers are tied!)
             s0 = score_0.detach().float()
             neg_1d = torch.full((B, K), -1e9, device=dev, dtype=torch.float32)
             s0_fmax = neg_1d.scatter_reduce(1, grp, torch.where(cand_valid, s0, neg_1d), reduce="amax").gather(1, grp)
@@ -198,7 +193,6 @@ class FormulaDonorDiffRefiner(nn.Module):
             s0_fgap = torch.where(cand_valid, (s0 - s0_fmax).clamp(-20.0, 0.0) / 5.0, 0.0)
             s0_fmargin = torch.where(cand_valid, (s0_fmax - s0_fsec).clamp(0.0, 20.0) / 5.0, 0.0)
 
-            # Within-formula raw analog gap from LibraryDonorReadout
             if lib_out.s_analog is not None:
                 sa = lib_out.s_analog.float()
                 sa_fmax = neg_1d.scatter_reduce(1, grp, torch.where(has_a_cell, sa, neg_1d), reduce="amax").gather(1, grp)
@@ -228,7 +222,6 @@ class FormulaDonorDiffRefiner(nn.Module):
                 + self.fdiff_proj(f_diff_feat)
             ) * active[..., None].float()
 
-            # 1 same-formula QK-RMSNorm multi-head comparative self-attention + ReLU2 FFN block
             h_in = self.attn_ln(u)
             q, k, v = self.qkv(h_in).view(B, K, 3, self.n_heads, self.hd).permute(2, 0, 3, 1, 4).unbind(0)
             q = F.rms_norm(q, (self.hd,))
@@ -243,7 +236,6 @@ class FormulaDonorDiffRefiner(nn.Module):
             u = u + self.ffn(self.ffn_ln(u)) * active[..., None].float()
 
             raw = self.out_head(self.out_ln(u)).squeeze(-1) * active.float()
-            # Exact within-formula zero-mean centering -> mathematically ZERO cross-formula offset!
             sf_act_f = (sf & active[:, :, None] & active[:, None, :]).float()
             act_cnt = sf_act_f.sum(dim=-1).clamp(min=1.0)
             f_mean = torch.bmm(sf_act_f, raw[..., None]).squeeze(-1) / act_cnt
@@ -301,7 +293,6 @@ def assemble_sidecar_for_treecross(
     pb, pp = np.nonzero(peak_valid & (peak_sid >= 0) & (peak_local_pos >= 0))
     if len(pb) > 0:
         scan_q = np.column_stack((bag_ids[pb], peak_sid[pb, pp]))
-        # Authorize every referenced physical acquisition against the signed sidecar manifest!
         _lookup(sidecar.scan_keys, scan_q, required="query scan")
         p_idx, hit = _lookup(sidecar.peak_keys, np.column_stack((scan_q, peak_local_pos[pb, pp])))
         if hit.any():

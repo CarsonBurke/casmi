@@ -8,8 +8,6 @@ from scripts.discovery import rank_capacity_extension as ext
 
 
 def toy():
-    # Keeping firsts A and B requires positive prices on coordinates 6 and 22.
-    # Two distinct rivals on C dominate C in both. The product can change this.
     x = np.zeros((7, 29))
     x[:, [6, 22]] = [[1, 0], [0, 0], [0, 1], [0, 0], [0, 0], [1, 1], [2, 2]]
     y = np.array([0, 2, 4, 4])
@@ -68,7 +66,6 @@ def test_incomplete_search_does_not_charge_an_error():
 
 
 def test_exact_coefficients_and_alias_matching():
-    # A float dot of these numbers can lose small differences.
     x = np.array([[1.0, 2.0**-70], [1.0, 0.0], [1.0, -0.0]])
     d = cap.Differences(x, np.array([0]), np.array([1]), signs=())
     assert ext.verified(d, [0], np.ones(2))

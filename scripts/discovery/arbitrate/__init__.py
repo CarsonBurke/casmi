@@ -161,8 +161,6 @@ def design(ids, search, writer):
     shared = offered & np.isfinite(s)
     novel = offered & ~shared
     retain = offered | (rows["exclusive"].to_numpy() <= MAX_RANK)
-    # Score concentration is invariant to query-specific logit offsets. The
-    # runner-up of a singleton is set to the same score, yielding no margin.
     runner = s[start + (np.add.reduceat(np.isfinite(s).astype(int), start) > 1)]
     margin = np.log1p(s[start] - runner)
     gap = np.where(np.isfinite(s), s[start][owner] - s, 0)
@@ -209,7 +207,6 @@ def fit(x, outside, start, y):
         grad = np.r_[x.T @ (p / z[g]), outside.T @ (q / z)] - design_y + beta
         return loss, grad
 
-    # Strict search order for exclusive keys, monotone decay with writer rank.
     lower = {0: 1e-3, 1: 0.0, 3: 0.0, 5: 0.0}
     result = minimize(
         objective,

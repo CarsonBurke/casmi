@@ -29,7 +29,7 @@ def fake_workspace(monkeypatch, length, chunk, dtype=torch.bfloat16):
     """Simulate capture/replay state transitions without CUDA or model computation."""
     state = object.__new__(fast_decode.DecodeWorkspace)
     state.length, state.graph_chunk, state.method = length, chunk, 'sample'
-    state.dtype = dtype  # None is the FP32 reference read; the default reads under bf16 autocast
+    state.dtype = dtype
     state.graph = state.remainder_graph = None
     state.rng = FakeRng(17)
     state.token = SimpleNamespace(device=SimpleNamespace(type='cuda', index=0))
@@ -97,9 +97,7 @@ def test_capture_replay_preserves_position_count_and_rng(monkeypatch, length, ch
     assert state.rng.state == 17
     assert state.position == 0
     assert [g.steps for g in captures] == list(dict.fromkeys(expected))
-    # Every graph advances the sampling generator on replay: torch 2.10 refuses to capture an unregistered one.
     assert [g.generators for g in captures] == [[state.rng]] * len(captures)
-    # Repeated capture must keep graph buffers and must not consume RNG.
     graphs = tuple(captures)
     state.capture(None)
     assert tuple(captures) == graphs

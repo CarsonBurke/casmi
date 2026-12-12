@@ -65,16 +65,12 @@ class Reader(cleavage.Reader):
             raise ValueError("unbound transition moments")
         y = moments.flip(1) if reverse else moments
         x = y.to(dtype=sides.dtype) * (1.0 / 255.0)
-        # Full orientation/context transfer to the direct hypothesis. The
-        # initial map is zero, so all direct rates start at the control.
         direct = super().forward(b, sides + self.condition(x), marks, exposure, width, peaks)
         left, right = self.chemical(sides).chunk(2, dim=-1)
         chemistry = left + right.flip(1)
         rate_logit = self.hazard(F.silu(chemistry)).squeeze(-1).float()
         strength = self.support(F.silu(chemistry + self.spacing(x))).squeeze(-1).float()
         rate = 0.035 * torch.exp(3.0 * torch.tanh(rate_logit / 3.0))
-        # A measured step directly from the parent can already be charged
-        # by the primary branch. Only secondary support has its own ratio.
         witness = x[..., 3:28:4].float().sum(-1)
         ratio = witness * (8.0 * torch.exp(5.0 * torch.tanh(strength / 5.0)))
         z = torch.stack(((ratio * rate).log1p().sum(1), rate.sum(1)), -1)

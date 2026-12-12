@@ -66,7 +66,6 @@ def marginal_site_fractions(
     core_mask = ((core[..., word] >> bit) & 1).bool() & pair_valid[..., None]
     modified_mask = ((modified[..., word] >> bit) & 1).bool() & pair_valid[..., None]
     channels = torch.cat((core_mask, modified_mask), dim=-2).to(p.dtype)
-    # One contraction over atoms, without a [bag, candidate, peak, donor, atom] allocation.
     counts = (p @ channels.transpose(-2, -1)).float()
     expected_size = p.sum(dim=-1, keepdim=True, dtype=torch.float32)
     fractions = counts / torch.where(expected_size > 0, expected_size, 1.0)
@@ -82,7 +81,6 @@ def _prefix_ions(evidence: LibraryEvidence, peak_valid: torch.Tensor) -> tuple[t
     q, direct, neutral, loss = (evidence.peak[..., i].float() for i in (0, 1, 3, 5))
     shifted = torch.where(loss_shift, loss, neutral)
     q = torch.where(measured, q, 0.0)
-    # Direct and displacement matches at the same query ion are ambiguous.
     direct_only = measured & evidence.direct & (direct > 0) & (shifted == 0)
     shift_only = measured & (direct == 0) & (shifted > 0)
     return (
@@ -121,7 +119,6 @@ def aligned_site_weights(
         peak = torch.arange(ion.shape[1], device=ion.device)
         candidate = torch.arange(slot.shape[1], device=ion.device)
         pair_elements = evidence.pair[batch[:, None, None], candidate[None, :, None], indices, 1:]
-        # Gather only L certified slots into each candidate's peak slab.
         measured = ion[batch[:, None, None, None], peak[None, None, :, None], indices[:, :, None, :]]
         measured = torch.where(peak_valid[:, None, :, None, None], measured, 0.0)
         direct, shifted, observed_delta = measured.unbind(-1)

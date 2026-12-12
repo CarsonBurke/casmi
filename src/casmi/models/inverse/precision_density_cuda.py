@@ -56,7 +56,6 @@ def support(one, two, peaks, width, *, surviving=False):
 
 @triton.jit
 def _kernel(d, e, r, center, q, GRAD: tl.constexpr):
-    # q = twice variance. Split at the first interval's upper endpoint.
     left = tl.minimum(e, 0.0) - center
     right = tl.maximum(e, 0.0) - center
     a, b = left - r, left + r
@@ -67,8 +66,6 @@ def _kernel(d, e, r, center, q, GRAD: tl.constexpr):
     w = tl.rsqrt(y * y + q)
     density = (span * q) * (w * w * w) / z
     if GRAD:
-        # Primitive x/sqrt(x²+q). Its endpoint derivatives are
-        # q/(x²+q)^(3/2) and -q*x/(x²+q)^(3/2) under d/dx and d/dlog(scale).
         u = tl.rsqrt(a * a + q)
         v = tl.rsqrt(b * b + q)
         h = tl.rsqrt(c * c + q)

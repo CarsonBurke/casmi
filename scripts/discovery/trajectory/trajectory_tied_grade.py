@@ -28,7 +28,7 @@ from scripts.discovery.refit_model_data import require
 
 ARMS = ("structure", *issuer.NAMES)
 SLOTS = (challenge_grade.CONTROL, *issuer.NAMES)
-PRIOR = "c806b33711fc058dd803de5f7668b4f584b7aac3f392f3518241b61262641559"
+PRIOR = "7cbaf2512838c05522bc443dce46335416b8e54e85675416f261cdab4a8a8ffc"
 
 
 def release(pin, fit):
@@ -39,7 +39,7 @@ def release(pin, fit):
         and lab.data.digest(challenge_grade.__file__) == adaptive_grade.GRADER
         and lab.data.digest(adaptive_grade.__file__) == join_grade.GRADER
         and lab.data.digest(join_grade.__file__)
-        == "b18862665ded42672c8d7ac5c607506b84997312953ce7f72bde44e7c81deca4"
+        == "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
         and lab.data.digest(previous.rel_reader_grade.__file__)
         == "4cee1ab7a6e2d27c8ffcf45e6e6a42ca77e06629647ce9a2378e522e44398735"
         and lab.data.digest(verify_pair_decisions.__file__) == join_grade.VERIFIER,

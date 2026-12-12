@@ -105,8 +105,6 @@ def main() -> None:
 
     verify_snapshot()
 
-    # An interrupted orchestrator resumes its already-submitted session rather
-    # than submitting a second process against the same checkpoint.
     pending = [entry for entry in journal["jobs"] if "exit_code" not in entry]
     for entry in pending:
         entry["exit_code"] = follow(entry["job_id"])

@@ -156,7 +156,7 @@ def main() -> None:
     import casmi
     if Path(casmi.__file__).resolve().parents[1] != TOOL_SRC:
         raise ValueError(f"run with PYTHONPATH={TOOL_SRC} first")
-    base.WORKTREE = TOOL_SRC.parent  # prepare() copies WORKTREE/src as the runtime: bench's sealed source
+    base.WORKTREE = TOOL_SRC.parent
     global ARM
     ARM = a.arm
     if a.arm == "split-only":
@@ -165,7 +165,6 @@ def main() -> None:
         base.split_arrays = novel_z_arrays
         base.protected_population = novel_z_population
     base.prepare = prepare_split_only
-    # Bench's base preparation recorded delivery workers=1; the loader-proof variant sets 2 as bench's did.
     sys.argv = [sys.argv[0], "prepare", "--data", str(DATA), "--recipe", str(RECIPE), "--run", str(a.run),
                 "--out", str(a.out), "--workers", str(a.workers), "--loader-workers", "1"]
     base.main()

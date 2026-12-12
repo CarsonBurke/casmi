@@ -54,8 +54,6 @@ class Slots:
             proposed.shape == self.incumbent.shape and np.isfinite(proposed[self.index]).all(),
             "missing challenger score on eligible slot",
         )
-        # Stable sort preserves incumbent order on equal challengers. Reuse
-        # the actual slot scores so the metric sees the original Direct ties.
         dest = self.index[np.lexsort((-proposed[self.index], self.groups))]
         result = self.incumbent.copy()
         result[dest] = self.incumbent[self.index]
@@ -160,8 +158,6 @@ def _contrast_stats(estimates, left, right, *, joint):
     ci = np.empty((2, len(left)))
     se = np.empty(len(left)) if joint else None
     extreme = np.zeros(len(estimates) - 1) if joint else None
-    # At 8192 draws a block is 2 MiB. The growing menu need not allocate a
-    # draws-by-contrasts matrix or retain every difference for the joint interval.
     for start in range(0, len(left), 32):
         sl = slice(start, start + 32)
         diff = estimates[:, left[sl]] - estimates[:, right[sl]]
@@ -169,8 +165,6 @@ def _contrast_stats(estimates, left, right, *, joint):
         error = diff[1:]
         ci[:, sl] = np.quantile(error.T, [0.025, 0.975], axis=1, overwrite_input=not joint)
         if joint:
-            # Preserve bootstrap draw order across blocks for the centered
-            # maximum standardized error statistic. Constant comparisons add zero.
             error -= diff[0]
             scale = error.std(axis=0, ddof=1)
             scale[scale < 1e-14] = 0
@@ -212,8 +206,6 @@ def intervals(family, cells, scores, pairs, *, draws=8192):
 
     def evaluate(key, estimates, column):
         point[key] = dict(zip(names, estimates[0, column].tolist(), strict=True))
-        # On a whole clean owner or an unmodified instrument, several
-        # policies yield identical observations. Compute each contrast once.
         a, b = column[left], column[right]
         code = np.where(a == b, 0, a * len(column) + b)
         _, keep, back = np.unique(code, return_index=True, return_inverse=True)
@@ -325,7 +317,6 @@ def judge(c, d, masks, predictions, prior):
                 pairs.append((key, baseline))
                 pairs.extend((key, prefix + ref) for ref in comparisons(name, treatments))
     grade = intervals(c.family, cells, outcomes, pairs)
-    # A small difference can mean similar orders or large offsetting errors.
     retained = np.logical_or.reduceat(c.truth, c.start)
     grade["gross"] = {f"{a} - {b}": changes(outcomes[a], outcomes[b], c.weight, retained) for a, b in pairs}
     for contrast, gross in grade["gross"].items():

@@ -39,7 +39,7 @@ CORPUS_SPECTRA = ROOT / "data/corpus/spectra_store"
 
 MAX_CC_PEAKS = 64
 BIN_DA = 0.01
-MAX_BIN = 250000  # up to 2500 Da at 0.01 Da bins
+MAX_BIN = 250000
 
 
 @njit(cache=True, nogil=True)
@@ -87,7 +87,6 @@ def _build_cc_chunk(
 ):
     n_mols = len(mols)
     counts = np.zeros(n_mols * N_CARRIERS, np.int64)
-    # Two-pass per chunk: first collect merged peaks into flat lists via pre-allocated max buffer.
     max_total = n_mols * N_CARRIERS * cap
     out_mz = np.empty(max_total, np.float32)
     out_w = np.empty(max_total, np.float32)
@@ -96,7 +95,6 @@ def _build_cc_chunk(
         m = int(mols[ii])
         sa, sb = int(mol_sp_off[m]), int(mol_sp_off[m + 1])
         for cc in range(N_CARRIERS):
-            # Count raw peaks in this (mol, carrier)
             cnt = 0
             for si in range(sa, sb):
                 r = int(mol_sp_rows[si])
@@ -170,9 +168,9 @@ def _query_hybrid_batch(
     q_l_off: np.ndarray, q_l_mz: np.ndarray, q_l_w: np.ndarray, q_l_norm: np.ndarray,
     f_bin_off: np.ndarray, f_mol: np.ndarray, f_mz: np.ndarray, f_w: np.ndarray,
     l_bin_off: np.ndarray, l_mol: np.ndarray, l_mz: np.ndarray, l_w: np.ndarray,
-    lib_norm: np.ndarray,  # (N_mols, 2) = [frag_norm, loss_norm]
+    lib_norm: np.ndarray,
     m_key: np.ndarray,
-    q_excl_key: np.ndarray,  # (N_q,) uint64 (0 = none)
+    q_excl_key: np.ndarray,
     m_e180: np.ndarray,
     drop_e180: bool,
     k_top: int,
@@ -189,7 +187,6 @@ def _query_hybrid_batch(
         touched = np.empty(n_mols, np.int32)
         seen = np.zeros(n_mols, np.uint8)
         n_t = 0
-        # Fragments
         fn = float(q_f_norm[qi])
         if fn > 0.0:
             fa, fb = int(q_f_off[qi]), int(q_f_off[qi + 1])
@@ -207,7 +204,6 @@ def _query_hybrid_batch(
                                 seen[m] = 1
                                 touched[n_t] = m
                                 n_t += 1
-        # Neutral losses
         ln = float(q_l_norm[qi])
         if ln > 0.0:
             la, lb = int(q_l_off[qi]), int(q_l_off[qi + 1])
@@ -228,7 +224,6 @@ def _query_hybrid_batch(
         if n_t == 0:
             continue
         ek = q_excl_key[qi]
-        # Score touched molecules & keep top k_top
         top_m = np.full(k_top, -1, np.int32)
         top_s = np.full(k_top, -1.0, np.float32)
         top_f = np.zeros(k_top, np.float32)
@@ -253,7 +248,6 @@ def _query_hybrid_batch(
                 top_s[min_pos] = sc
                 top_f[min_pos] = sf
                 top_l[min_pos] = sl
-                # Recompute min slot
                 min_pos = 0
                 min_val = top_s[0]
                 for k in range(1, k_top):
@@ -289,7 +283,7 @@ def _pack_query_spectra_for_hybrid(spectra_list: list[tuple[np.ndarray, np.ndarr
             m = mz[ok].astype(np.float32)
             ww = w[ok].astype(np.float32)
             ww = ww / max(float(ww.max()), 1e-12)
-            ww = np.sqrt(ww)  # matches neighbours sqrt-weight cosine
+            ww = np.sqrt(ww)
             fm_all.append(m)
             fw_all.append(ww)
             lm_all.append((pmz - m).astype(np.float32))
@@ -334,18 +328,15 @@ def main() -> None:
         m_key = np.load(args.pack / "m_key.npy")
         m_e180 = pack.molecules["e180"].to_numpy().astype(bool)
         m_mass = (pack.m_formula.astype(np.float64) @ np.asarray(ELEMENT_MASSES, np.float64)).astype(np.float64)
-        # Canonical spelling length of each molecule (0 if none)
         has_sp = pack.molecules["spellings"].to_numpy() > 0
         m_canon_len = np.zeros(n_mols, np.int16)
         m_idx = np.flatnonzero(has_sp)
         sp0 = pack.m_sp[m_idx]
         m_canon_len[m_idx] = (pack.sp_off[sp0 + 1] - pack.sp_off[sp0]).astype(np.int16)
 
-        # Adduct carrier classes from SpectrumStore vocab
         st_corpus = SpectrumStore(CORPUS_SPECTRA)
         adduct_carrier = adduct_carrier_table(st_corpus.adducts.names)
 
-        # Strict forbidden key set: holdout.prior (structure + twin + prior_variant) U eval U s1 U H1
         h = Holdout.read(args.holdout)
         ev_keys = key_ids(pack.molecules.filter(pl.col("mol_id").is_in(pack.queries["mol_id"].to_list()))["key"])
         h1_tbl = pl.read_parquet(ROOT / "data/tmp/writer_lossless_20261123/cands/h1/table.parquet")
@@ -357,7 +348,6 @@ def main() -> None:
         assert not np.isin(m_key[clean_lib], forbidden).any(), "leakage detected in clean_lib!"
         print(f"[lib] total={n_mols} orig_lib={orig_lib.sum()} forbidden_keys={len(forbidden)} clean_lib={clean_lib.sum()}", flush=True)
 
-        # 1. Build carrier-class merged peak store for clean_lib molecules (ROLE_TRAIN spectra only!)
         t1 = time.monotonic()
         train_sp = np.flatnonzero((pack.s_role == ROLE_TRAIN) & clean_lib[pack.s_mol])
         order_m = np.argsort(pack.s_mol[train_sp], kind="mergesort")
@@ -385,7 +375,6 @@ def main() -> None:
         cc_w = np.concatenate(w_parts)
         print(f"[cc_peaks] built {len(cc_mz):,} merged carrier peaks ({len(cc_mz)*8/1e6:.1f} MB) in {time.monotonic()-t1:.1f}s", flush=True)
 
-        # 2. Clean training neighbor table (filter nb.npy strictly to clean_lib & m_key[r] != m_key[m])
         t2 = time.monotonic()
         orig_nb = np.load(NB_DIR / "nb.npy")
         orig_sim = np.load(NB_DIR / "nb_sim.npy")
@@ -403,7 +392,6 @@ def main() -> None:
                     pos += 1
         print(f"[train_nb] filtered in {time.monotonic()-t2:.1f}s; ge4 share on clean_lib={(train_nb[clean_lib, 3] >= 0).mean():.4f}", flush=True)
 
-        # Save core arrays
         np.save(args.out / "adduct_carrier.npy", adduct_carrier)
         np.save(args.out / "clean_lib.npy", clean_lib)
         np.save(args.out / "forbidden_keys.npy", forbidden)
@@ -416,7 +404,6 @@ def main() -> None:
         np.save(args.out / "m_e180.npy", m_e180)
         np.save(args.out / "m_canon_len.npy", m_canon_len)
 
-        # 3. Build clean inverted index over neighbours/{frag_key,loss_key} strictly on clean_lib for query-level eval!
         t3 = time.monotonic()
         fk = np.load(NB_DIR / "frag_key.npy")
         fo = np.load(NB_DIR / "frag_off.npy")
@@ -424,8 +411,6 @@ def main() -> None:
         lk = np.load(NB_DIR / "loss_key.npy")
         lo = np.load(NB_DIR / "loss_off.npy")
         lw = np.load(NB_DIR / "loss_w.npy")
-        # norm.npy is (N_mols, 2, 2): take combined norm (col 0 = frag, col 1 = loss; max over polarities or L2!)
-        # Actually compute exact L2 norm directly from fw/lw so it's 100% consistent with our query vectors!
         lib_norm = np.zeros((n_mols, 2), np.float32)
         for m in np.flatnonzero(clean_lib):
             lib_norm[m, 0] = float(np.linalg.norm(fw[fo[m] : fo[m + 1]]))
@@ -445,7 +430,6 @@ def main() -> None:
                 *q_vecs, f_bo, f_pm, f_pmz, f_pw, l_bo, l_pm, l_pmz, l_pw,
                 lib_norm, m_key, excl_keys, m_e180, drop_e180, K_EVAL,
             )
-            # Double check ZERO forbidden keys returned!
             found = mols_out[mols_out >= 0]
             assert clean_lib[found].all(), f"leak in {name}!"
             if drop_e180:
@@ -485,26 +469,22 @@ def main() -> None:
                 out.append(scans)
             return out
 
-        # Panel 1: S1 (clean S1 queries)
         s1_q = pack.queries.filter(set="s1").sort("qid")
         s1_mol = np.searchsorted(pack.molecules["mol_id"].to_numpy(), s1_q["mol_id"].to_numpy())
         run_query_panel("s1", s1_q["qid"].to_numpy(), pack_scans([np.asarray(x, np.int64) for x in s1_q["spectra"].to_list()]), m_key[s1_mol], False)
 
-        # Panel 2: eval (2,750 W1 dev queries) — both mixed and non-e180!
         ev_q = pack.queries.filter(set="eval").sort("qid")
         ev_mol = np.searchsorted(pack.molecules["mol_id"].to_numpy(), ev_q["mol_id"].to_numpy())
         ev_scans = pack_scans([np.asarray(x, np.int64) for x in ev_q["spectra"].to_list()])
         run_query_panel("eval", ev_q["qid"].to_numpy(), ev_scans, m_key[ev_mol], False)
         run_query_panel("eval_noe180", ev_q["qid"].to_numpy(), ev_scans, m_key[ev_mol], True)
 
-        # Panel 3: clean_z (738 novel_z queries, ONLY their exposed <=9 spectra!)
         hq = holdout_queries(pack, NOVEL_Z).filter(pl.col("pool").is_in(["z_np", "z_other"])).sort("qid")
         cz_scans = pack_scans([np.asarray(x, np.int64) for x in hq["spectra"].to_list()])
         cz_ek = m_key[hq["mol"].to_numpy()]
         cz_mixed, _ = run_query_panel("clean_z", hq["qid"].to_numpy(), cz_scans, cz_ek, False)
         cz_no180, _ = run_query_panel("clean_z_noe180", hq["qid"].to_numpy(), cz_scans, cz_ek, True)
 
-        # Panel 4: np500 (500 external NP-series queries)
         np_q = pl.read_parquet(NP500_DIR / "queries.parquet").sort("qid")
         np_t = (
             pl.read_parquet(NP500_DIR / "rows.parquet", columns=["qid", "ik14", "key_truth", "is_true"])
@@ -520,16 +500,13 @@ def main() -> None:
         run_query_panel("np500", np_q["qid"].to_numpy(), np_scans, np_ek, False)
         run_query_panel("np500_noe180", np_q["qid"].to_numpy(), np_scans, np_ek, True)
 
-        # Panel 5: H1 (CASMI 2022)
         h1_q = read_queries(H1_DIR / "input/test/queries.parquet").sort("qid")
         h1_store = SpectrumStore(H1_DIR / "input/test/spectra_store")
         h1_scans = ext_scans(h1_store, [np.asarray(x, np.int64) for x in h1_q["spectra"].to_list()])
-        h1_ek = np.zeros(h1_q.height, np.uint64)  # H1 keys already in forbidden_keys!
+        h1_ek = np.zeros(h1_q.height, np.uint64)
         run_query_panel("h1", h1_q["qid"].to_numpy(), h1_scans, h1_ek, False)
         run_query_panel("h1_noe180", h1_q["qid"].to_numpy(), h1_scans, h1_ek, True)
 
-        # Quick diagnostic: top-4 max Tanimoto on clean_z (z_np vs z_other) WITH vs WITHOUT e180 suppression!
-        # Use anchors/fp.npy (indexed by corpus mol_id!)
         anchor_fp = np.load(ROOT / "data/e2s/isomers/anchors/fp.npy", mmap_mode="r")
         pack_mol_id = pack.molecules["mol_id"].to_numpy()
         cz_diag = {}

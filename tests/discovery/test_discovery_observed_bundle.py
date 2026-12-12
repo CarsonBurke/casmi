@@ -11,7 +11,6 @@ from scripts.discovery import observed_bundle_build as build
 
 
 def test_certificate_sparse_partition():
-    # The last row of each group is a nonrepresentative tail, deliberately colliding.
     skel = np.array([0, 8, 8, 16, 0, 8, 16, 1, 1], np.uint64)
     rows, first = build.ambiguous(skel, np.array([0, 3, 9]), np.array([2, 5]), 8)
     assert rows.tolist() == [4, 5, 6]

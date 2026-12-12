@@ -36,8 +36,6 @@ def repeated(slot, route, meta):
         and np.all(np.abs(polarity) <= 1),
         "invalid acquisition",
     )
-    # Signed int64 offers sufficient room for 8-bit adduct, 2-bit
-    # polarity and the exact three path bytes after the peak ordinal.
     key = (slot << 2) + polarity.astype(np.int64) + 1
     for v in (adduct, *route.T):
         key = (key << 8) + v.astype(np.int64)
@@ -110,8 +108,6 @@ def margins(pool, ref, pin):
 
 def compare(pool, obs, counts, scores):
     groups = previous.populations(pool, obs)
-    # Count each measured direction once. Retain a stratum for both directions
-    # to avoid assigning differences on a non-alias observation to an alias.
     split = counts.any((2, 3))
     for label in ("shared", "complete"):
         same = groups[label]

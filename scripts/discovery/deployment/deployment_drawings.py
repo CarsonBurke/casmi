@@ -71,8 +71,6 @@ def fit_geometry():
 
 @njit(cache=True, nogil=True)
 def _limits(rows, bonds, features):
-    # Cached mask order is parent, then 2 per bridge, 1 per bridge-pair
-    # and at most 2 per ring-pair. No K2 words are needed on trees.
     lengths = np.empty(len(rows), np.int64)
     for i, row in enumerate(rows):
         a, b = bonds[row], bonds[row + 1]

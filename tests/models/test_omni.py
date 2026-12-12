@@ -36,8 +36,6 @@ from casmi.omni.contracts import (
 from casmi.omni.model import OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.spectra import LIBS
 
-# ------------------------------------------------------------------------------------------------ reduction
-
 
 def rung1_name(name: str) -> str:
     """An omni parameter's `KNet` name: S's encoder and E's pair head are `KNet.f` split in two, same names."""
@@ -114,7 +112,7 @@ def test_all_off_read_is_rung1_read(packed, frag_layers, one_thread):  # noqa: F
     assert int(a["edges"]) > 0 and set(b) == set(a)
     for k in a:
         torch.testing.assert_close(b[k], a[k], rtol=0, atol=0, msg=k)
-    with torch.no_grad():  # and reads no library: the control is rung 1 without it
+    with torch.no_grad():
         c = OmniRead(omni, as_omni(rs), 4)(v | {"s_lib": (v["s_lib"] + 1) % len(LIBS)})
     for k in a:
         torch.testing.assert_close(c[k], a[k], rtol=0, atol=0, msg=k)
@@ -167,7 +165,7 @@ def test_config_refuses_inconsistent_switches():
     cfg = ForwardConfig(n_adducts=2)
     for bad in ({"lattice": True}, {"emission": "kinetics"}, {"matching": "raw"}, {"prior": "head", "prior_hidden": 0},
                 {"gate_detach": True, "query": True}, {"readout": True}, {"edit": True},
-                {"emission": "kinetics", "adducts": ("[M+H]+", "[M-H]-")}):  # the molecule gate
+                {"emission": "kinetics", "adducts": ("[M+H]+", "[M-H]-")}):
         with pytest.raises(ValueError):
             OmniConfig(cfg, **bad)
     assert not OmniConfig(cfg, matching="donor").rung1 and OmniConfig(cfg, prior="none").rung1
@@ -200,7 +198,7 @@ def test_kinetics_model_has_no_pair_head_and_loads_the_encoder(query):
     assert any(n.startswith("emission.peak_noise.") for n in names) != query
     assert not any(n.startswith("structure.encoder.cond.") for n in names)
     fwd = ForwardModel(cfg.model)
-    for p in fwd.parameters():  # off the init (PeakNoise's output starts at zero), so a load is visible
+    for p in fwd.parameters():
         p.data.normal_()
     omni.load_forward(fwd.state_dict())
     ref = fwd.state_dict()
@@ -215,8 +213,8 @@ def test_kinetics_model_has_no_pair_head_and_loads_the_encoder(query):
     assert set(sets) == {"core"} and sorted(trained) == sorted(id(p) for p in omni.parameters())
 
 
-CFG = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=2, library=False)  # the arms' (`OmniConfig`)
-KIN = dataclasses.replace(CFG, noise_gate="peak")  # the kinetics emission's gate (`OmniConfig`)
+CFG = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=2, library=False)
+KIN = dataclasses.replace(CFG, noise_gate="peak")
 
 
 @pytest.mark.parametrize("prior_hidden", [0, 16])
@@ -273,14 +271,14 @@ def test_param_sets_partition_by_the_losses_that_reach_them(cfg):
     readout = cfg.get("readout", False)
     expect = {"core": {"nll", "units", "edit"}, "prior": {"units"}}
     if cfg["emission"] == "pair":
-        expect["q_rho"] = {"units"}  # Q's latent and spectrum heads: only log rho, in the matching
+        expect["q_rho"] = {"units"}
     if readout or edit:
         expect["q_state"] = ({"units"} if readout else set()) | edit
     s_state = ({"units"} if readout and cfg.get("readout_grad") else set()) | edit
     if s_state and cfg["emission"] == "pair":
-        expect["s_state"] = s_state  # the pair emission's row head; the kinetics rows are core (no lattice here)
+        expect["s_state"] = s_state
     assert {k: set(s.losses) for k, s in sets.items() if k not in ("readout", "edit")} == expect
-    assert not any("noise_head" in n or "peak_noise" in n for n, _ in omni.named_parameters())  # Q's gate is E's
+    assert not any("noise_head" in n or "peak_noise" in n for n, _ in omni.named_parameters())
 
 
 def test_lattice_rows_decode_to_their_instances():
@@ -290,7 +288,6 @@ def test_lattice_rows_decode_to_their_instances():
     lay = shape.layout()[0]
     assert lay["i_lattice"][1] == lay["i_lattice_rest"][1] == lay["i_lattice_unseen"][1] == (5,) and lay["lattice"][1] == (8, len(ELEMENTS)) and "m_lattice" not in lay
     i32 = lambda x: torch.tensor(x, dtype=torch.int32)  # noqa: E731
-    # instance 0: 1 selected + 1 sampled of 9 unseen; instance 2: 2 selected + 1 sampled of 1 (all shipped)
     v = {"i_lattice": i32([1, 0, 2, 0, 0]), "i_lattice_rest": i32([1, 0, 1, 0, 0]),
          "i_lattice_unseen": i32([9, 0, 1, 0, 0]), "i_mol": i32([4, 1, 6, 0, 0])}
     ix = lattice_index(v, shape)
@@ -318,10 +315,10 @@ def test_spectrum_index_is_what_expand_computes(packed):  # noqa: F811
 def test_check_units_refuses_what_the_objective_cannot_read():
     ok = (np.array([5, 4, 0]), np.array([2, 3, 0]), np.array([[0, 4, 0], [3, 1, 2], [0, 0, 0]]))
     check_units(*ok, members=3)
-    for n, k, t in (([5, 4, 0], [1, 3, 0], ok[2]),  # a one-member unit
-                    ([5, 4, 0], [2, 3, 1], ok[2]),  # members on a padding unit
-                    ([5, 4, 0], [2, 3, 0], [[0, 5, 0], [3, 1, 2], [0, 0, 0]]),  # truth >= n
-                    ([5, 4, 0], [2, 3, 0], [[0, 4, 0], [3, 3, 2], [0, 0, 0]])):  # duplicate truths
+    for n, k, t in (([5, 4, 0], [1, 3, 0], ok[2]),
+                    ([5, 4, 0], [2, 3, 1], ok[2]),
+                    ([5, 4, 0], [2, 3, 0], [[0, 5, 0], [3, 1, 2], [0, 0, 0]]),
+                    ([5, 4, 0], [2, 3, 0], [[0, 4, 0], [3, 3, 2], [0, 0, 0]])):
         with pytest.raises(ValueError):
             check_units(np.array(n), np.array(k), np.array(t), members=3)
 
@@ -334,9 +331,6 @@ def test_row_terms_layout():
     r = RowTerms.of(t)
     assert r.alpha.shape == (3, 5, ITEMS) and r.barrier.shape == (3, 5) and r.w.shape == (3, 8)
     assert r.kappa[1, 2, 0] == t[1, 2 * (2 * ITEMS + 1) + ITEMS] and r.eta[2] == t[2, 5 * (2 * ITEMS + 1)]
-
-
-# ------------------------------------------------------------------------------------------ loss contract
 
 
 def grid(seed: int, U: int = 6, K: int = 4, C: int = 9, weighted: bool = True, readout: bool = True):
@@ -422,7 +416,7 @@ def test_any_f_of_c_leaves_both_matching_directions_unchanged(readout):
         for x, y in zip(gb, ga, strict=True):
             torch.testing.assert_close(x, y, rtol=1e-10, atol=1e-10)
         assert (objective.list_ce(moved.raw, u)["ce"] - objective.list_ce(sc.raw, u)["ce"]).abs() > 1e-3
-        assert (b["raw_ce"] - a["raw_ce"]).abs() > 1e-3 and not a["raw_ce"].requires_grad  # the diagnostic sees f
+        assert (b["raw_ce"] - a["raw_ce"]).abs() > 1e-3 and not a["raw_ce"].requires_grad
 
 
 def test_plain_donor_centring_misses_a_per_spectrum_f():
@@ -515,7 +509,7 @@ def test_list_ce_is_per_member_rung1_and_finite_on_padding():
 def test_edit_ce_against_a_brute_force_reference():
     rng = np.random.default_rng(0)
     n = np.array([3, 0, 5, 1])
-    P, Op = len(n), int(n.sum()) + 3  # three padding options
+    P, Op = len(n), int(n.sum()) + 3
     pair = np.r_[np.repeat(np.arange(P), n), np.full(3, P)]
     target = np.array([2, 0, 4, 0])
     logits = torch.tensor(rng.normal(size=Op), dtype=torch.float32)
@@ -548,7 +542,7 @@ def test_all_off_on_the_gpu_is_rung1_compiled_and_captured(toy):  # noqa: F811
     graphed = GraphedForward(read, compile_static(read), StaticBatch(rs, torch.device("cuda")), torch.float32)
     with torch.no_grad():
         ref = KRead(net, rs, 4)(rs.views(buf))
-    for _ in range(2):  # the warm-up call, then the replay
+    for _ in range(2):
         got = {k: t.clone() for k, t in graphed(buf).items()}
         for k in ref:
             torch.testing.assert_close(got[k].float(), ref[k].float(), rtol=1e-4, atol=1e-4, msg=k)

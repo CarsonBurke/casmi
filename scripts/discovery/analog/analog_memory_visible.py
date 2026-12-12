@@ -17,7 +17,7 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 
 ROOT = Path("data/tmp/discovery_analog_visible_20261212")
 RAW = release.PINS["test"][0]
-MASK = "prospective"  # reuse inventory addresses, never receiver-dependent inputs
+MASK = "prospective"
 issue = projection.issue
 
 

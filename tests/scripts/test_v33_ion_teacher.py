@@ -20,7 +20,6 @@ from scripts.v33.ion_teacher_features import EVIDENCE, MAX_IONS, _block, _peaks,
 
 @pytest.mark.slow(reason="Numba compiles the two ragged joins on the first invocation")
 def test_physical_support_and_candidate_swap():
-    # Check every eligible lane and a set of decoys against Forward's actual CPU implementation.
     mass = np.array([85.0, 76.0, 150.1])
     fm = np.zeros((3, 16), np.int16)
     fm[:, [I_C, I_H, I_N, I_O]] = [[5, 8, 1, 3], [0, 0, 1, 0], [4, 4, 0, 1]]
@@ -165,8 +164,6 @@ def test_shared_targets_include_no_other_query_amplitude():
 
 @pytest.mark.slow(reason="Numba compiles the bounded selector on first use")
 def test_peak_selection_matches_stable_sort_at_cap_and_ties():
-    # In every overflowing row the strongest peaks include both late arrivals
-    # and ties at the boundary. Test full order, counts and normalization.
     sizes = np.array([0, 1, 47, 48, 49, 97, 127, 512])
     off = np.r_[0, np.cumsum(sizes)]
     mz = np.concatenate([np.arange(size) * 0.125 + 10 for size in sizes])

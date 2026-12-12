@@ -11,8 +11,6 @@ from casmi.inverse import charge_tree
 
 
 def fixture():
-    # Two non-bridge arcs appear as omitted extra bonds. The drawing recurs
-    # after an empty slot, a depth-127 chain, and a single atom.
     a = np.array([[5, 3], [1, 0], [6, 4], [2, 1], [2, 3], [3, 4], [4, 1]])
     b = np.array([[i, i + 1] for i in range(127)])
     trees = [charge_tree.drawing(words(x))[0] for x in (a, b)]
@@ -61,11 +59,9 @@ def test_all_rotations_keep_site_mass_and_flux_changes_sign():
     rev = flow.integrate(z, tree, displaced=True)
     for result in (out, rev):
         assert torch.equal(result[::2, :4], -result[1::2, :4])
-        # Representatives in the first drawing, one per vertex.
         location = [3, 2, tree.cuts * 2, 1, 5, 0, 4]
         p = (2 * result[location, 4:].exp() - 1) / 7
         torch.testing.assert_close(p.sum(0), torch.ones(4, dtype=p.dtype))
-        # First bridge cuts the terminal vertex 5 alone.
         torch.testing.assert_close(result[0, :4] + 1 / 7, p[5])
     assert not torch.equal(out, rev)
     value = torch.randn_like(out)

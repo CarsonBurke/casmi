@@ -248,8 +248,6 @@ def live_donors(
         .join(owners, on="mol_id", how="left", validate="m:1")
         .filter((pl.col("key").str.len_bytes() == 14) & (pl.col("formula").str.len_bytes() > 0))
     )
-    # Expand raw global + per-query exclusion sets through reference owners' canonical keys & `train_ik14s`,
-    # then filter strictly BEFORE RAG donor ranking & selection!
     n_excluded_donors = 0
     if (exclude_keys or per_qid_exclude_keys) and not eligible_donors.is_empty():
         exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols = expand_exclusions_via_structures(
@@ -319,12 +317,9 @@ def live_donors(
     exact[aligned.to_numpy()] = _same_ion(ranked.filter(aligned), query_store, library)
     raw_exact_count = int(exact.sum())
     if require_c1_gate and c1_confirmed_keys is None:
-        # Fail closed when C1 exact-donor gating is required but no confirmation set was supplied.
         c1_confirmed_keys = set()
     c1_rejected_unconfirmed = 0
     if c1_confirmed_keys is not None and raw_exact_count > 0:
-        # Permanently eliminate unconfirmed same-formula library decoys (e.g. Kaggle `enveda-np-examples`
-        # vs `enveda-180` proxy-lib flood): authorize `exact_eligible` ONLY for C1-confirmed matches!
         qids_arr = ranked["qid"].to_numpy()
         keys_list = ranked["key"].to_list()
         for idx_i in np.flatnonzero(exact):
@@ -347,7 +342,6 @@ def live_donors(
         "exact_eligible_rejected_unconfirmed": c1_rejected_unconfirmed,
         "exact_eligible_c1_gated": c1_confirmed_keys is not None,
     }
-
 
 
 def hybrid_binding(query: Path, reference: Path, hits: Path, queries: Path) -> dict:

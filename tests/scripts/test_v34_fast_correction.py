@@ -13,7 +13,6 @@ from scripts.v34 import slate_model as model
 def test_selected_nodes_equal_full_under_duplicates_empty_scans_and_sparse_requests(issuer):
     keys = sample()
     vals = model.potentials(issuer, *keys)
-    # Empty slot, duplicate aliases of a single drawing, one multi-scan slot.
     slot_instance = np.r_[3, 3, 10, np.arange(len(keys[0]))]
     slot_off = np.r_[0, 0, 1, 2, np.arange(4, len(slot_instance) + 1)]
     expected = {k: model.aggregate(v, slot_off, slot_instance) for k, v in vals.items()}

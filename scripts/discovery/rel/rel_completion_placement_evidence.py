@@ -6,8 +6,6 @@ from numba import njit
 from casmi.structure import certify, pickled
 from scripts.discovery import ion_bridge_match as match
 
-# For each depth: direct, loss, joint, zero-H, one-H, proton-only joint.
-# Each channel uses both fraction and peak-count weighting.
 N = 6
 WIDTH = 4 * N + 2
 
@@ -111,8 +109,6 @@ def assess(ref, full, side, direction, inside, outside, best):
                 continue
             if not match._feasible(full, side, table[code], direction, carrier, h):
                 continue
-            # The same broad physical tolerance as the candidate inventory,
-            # with decreasing influence for imprecise assignments.
             a = 1.0 / (1.0 + (6.0 * direct / tol) ** 2) if direct <= tol else 0.0
             b = 1.0 / (1.0 + (6.0 * loss / tol) ** 2) if loss <= tol else 0.0
             pair = np.sqrt(a * b)

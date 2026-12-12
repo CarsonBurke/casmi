@@ -32,8 +32,6 @@ def _popcount(typingctx, x):
 
 @njit(cache=True, parallel=True)
 def _score(target, other, nt, no, role, blocked, n_roles):
-    # One kernel over shared rows. Each query only needs the best observed
-    # overlap per role, a family veto for each owner and no pair matrix.
     nblocks = (len(other) + 511) // 512
     maxima = np.zeros((nblocks, n_roles, len(target)), np.float32)
     for block in prange(nblocks):

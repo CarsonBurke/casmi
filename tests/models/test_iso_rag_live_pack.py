@@ -38,7 +38,6 @@ def inputs(tmp_path):
     slate = tmp_path / "slate.parquet"
     frame.select("qid", "ik14").reverse().write_parquet(slate)
 
-    # Label and supplied key inputs cannot affect packing.
     proposals = pl.DataFrame(keys | {"smiles": ["C", "CC", "CC", "CC"],
                                     "is_true": [False, True, False, True], "mkey": ["F" * 14] * 4})
     methane, ethane = metric_key("C"), metric_key("CC")
@@ -127,7 +126,6 @@ def test_live_library_rejects_altered_acquisition_peaks(inputs):
     with pytest.raises(ValueError, match="raw measured peaks differ"):
         pack_live_library(**inputs)
     assert not inputs["output"].exists()
-
 
 
 def test_live_library_rejects_query_store_beside_native_source(inputs):

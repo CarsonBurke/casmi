@@ -81,7 +81,6 @@ def test_chemical_closure_and_masked_inventory():
     assert receipt["pairs"] >= 6
     target = np.flatnonzero(x["digest"][x["slots"]] == expected)
     assert target.shape == (1,) and target[0] < x["ptr"][1] and x["gain"][target[0]] > 0
-    # The second query can still write dimethyl ether via insertion on the same shift.
     assert np.array_equal(x["ptr"], [0, 1, 2, 2])
     other = local_transduction.digest(local_transduction.code(*inputs(_graph("COC"))))
     assert x["digest"][x["slots"][1]] == other

@@ -71,7 +71,6 @@ def test_common_calibration_changes_neutral_residual():
 
 
 def test_modular_lookup_and_exact_carbon_bounds():
-    # Shift across both sides of 12 and exercise >128 H.
     h = 180
     c = 38
     atom_masses = np.array([0.0001, 11.99997, 13.997, 23.999, 35.9968, 147.003])

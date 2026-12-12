@@ -75,7 +75,6 @@ def test_neutral_loss_static_features_exact_parity() -> None:
     """`NeutralLossPairBias.compute_static_features` + `forward(static_feat=...)` is 0.0 ULP exact."""
     torch.manual_seed(7)
     mod = NeutralLossPairBias(n_heads=4, use_triangle=False).eval()
-    # Non-zero init on final linear so bias output is non-trivial
     with torch.no_grad():
         for p in mod.parameters():
             p.normal_(std=0.1)
@@ -84,11 +83,11 @@ def test_neutral_loss_static_features_exact_parity() -> None:
     mz = torch.rand(B, P, dtype=torch.float64) * 400.0 + 40.0
     pmz = torch.tensor([450.21, 312.15, 210.08], dtype=torch.float64)[:, None].expand(B, P).contiguous()
     w1 = torch.rand(B, P, dtype=torch.float32)
-    w2 = torch.rand(B, P, dtype=torch.float32) * 0.5  # perturbed TTA weights
+    w2 = torch.rand(B, P, dtype=torch.float32) * 0.5
     pv = torch.ones(B, P, dtype=torch.bool)
     pv[0, 9:] = False
-    pv[1, 1:] = False  # single valid peak
-    pv[2, :] = False  # all invalid edge case
+    pv[1, 1:] = False
+    pv[2, :] = False
 
     with torch.no_grad():
         static_feat = NeutralLossPairBias.compute_static_features(mz, pmz, pv)
@@ -124,7 +123,7 @@ def test_treecross_layer_cache_exact_parity_and_invalidation() -> None:
     cos_n = cos_p[:, None, :, :, :].expand(B, C, H, P, -1).reshape(N, H, P, -1)
     sin_n = sin_p[:, None, :, :, :].expand(B, C, H, P, -1).reshape(N, H, P, -1)
     x_v1 = torch.randn(N, P, d)
-    x_v2 = torch.randn(N, P, d)  # different TTA peak representations
+    x_v2 = torch.randn(N, P, d)
     a_in = torch.randn(N, A, d)
     pv = torch.ones(B, P, dtype=torch.bool)
     pv[0, 6:] = False
@@ -146,7 +145,6 @@ def test_treecross_layer_cache_exact_parity_and_invalidation() -> None:
 
     layer_cache: dict[str, torch.Tensor] = {}
     with torch.no_grad():
-        # View 1: populates cache
         ref_x1, ref_a1 = layer(
             x_v1, a_in, pv_n, av, bond_adj, fmask, peak_pair_bias, rope, cos_n, sin_n,
             B, C, cv, cand_attn_mask=cand_mask, frag_mask_t=fmask_t,
@@ -160,7 +158,6 @@ def test_treecross_layer_cache_exact_parity_and_invalidation() -> None:
         assert torch.equal(got_a1, ref_a1)
         assert "p2a_bias" in layer_cache and "a2p_bias" in layer_cache and "bond_bias" in layer_cache
 
-        # View 2: reuses cache with perturbed peak tensor x_v2
         ref_x2, ref_a2 = layer(
             x_v2, a_in, pv_n, av, bond_adj, fmask, peak_pair_bias, rope, cos_n, sin_n,
             B, C, cv, cand_attn_mask=cand_mask, frag_mask_t=fmask_t,
@@ -173,7 +170,6 @@ def test_treecross_layer_cache_exact_parity_and_invalidation() -> None:
         assert torch.equal(got_x2, ref_x2)
         assert torch.equal(got_a2, ref_a2)
 
-        # Verify cache invalidation on autocast dtype change (FP32 -> BF16) without RuntimeError
         with torch.autocast("cpu", dtype=torch.bfloat16):
             got_x_bf16, got_a_bf16 = layer(
                 x_v2, a_in, pv_n, av, bond_adj, fmask, peak_pair_bias,
@@ -230,8 +226,6 @@ def test_specuni_tta_h2_cache_and_nl_static_exact_parity(tmp_path) -> None:
 
     cfg = _tiny_specuni_v3_cfg()
     model = SpecUni(cfg).eval()
-    # Perturb zero-initialized residual projections (NeutralLossPairBias, PeakCompHead, TreeCrossAxialLayer)
-    # so 0.0 ULP parity is genuinely verified on active trained-like weights!
     with torch.no_grad():
         for name, p in model.named_parameters():
             if any(k in name for k in ("nl_bias", "peak_comp", "cross_layers", "mist_bias", "frag_tree_bias")) and (
@@ -262,7 +256,6 @@ def test_specuni_tta_h2_cache_and_nl_static_exact_parity(tmp_path) -> None:
         got = run_specuni_tta_from_raw(
             model, raw, shape, meta, chunk_k=4, tta_cfg=tta_cfg, shared_ctx=sctx_cached,
         )
-        # Reference with tta_h2_cache and nl_static_feat forcefully bypassed
         orig_fu = model.forward_unified
         orig_h2 = model.run_head2_cross
 
@@ -308,11 +301,11 @@ def test_supports_triton_run_attn_gating(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.delenv("CASMI_CASCADE_TRITON_RUN", raising=False)
     cuda_dev = torch.device("cuda", 0)
     assert supports_triton_run_attn(cuda_dev, 64, torch.float16)
-    assert not supports_triton_run_attn(cuda_dev, 32, torch.bfloat16)  # SM75 has no native BF16 tensor cores
+    assert not supports_triton_run_attn(cuda_dev, 32, torch.bfloat16)
     assert not supports_triton_run_attn(cuda_dev, 64, torch.float32)
     assert not supports_triton_run_attn(cuda_dev, 48, torch.float16)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _dev: (8, 0))
-    assert supports_triton_run_attn(cuda_dev, 32, torch.bfloat16)  # SM80+ supports BF16
+    assert supports_triton_run_attn(cuda_dev, 32, torch.bfloat16)
     monkeypatch.setenv("CASMI_CASCADE_TRITON_RUN", "0")
     assert not supports_triton_run_attn(cuda_dev, 64, torch.float16)
     monkeypatch.setenv("CASMI_CASCADE_TRITON_RUN", "1")

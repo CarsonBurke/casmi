@@ -425,7 +425,6 @@ def main() -> None:
         repo_root = tree_root
         if not (repo_root / "data/corpus").is_dir() and (repo_root.parents[1] / "data/corpus").is_dir():
             repo_root = repo_root.parents[1]
-        # Ensure all V4 exclusion paths & cache roots resolve to the main repo's data/ even from a git worktree
         os.environ.setdefault("CASMI_CACHE_ROOT", str(repo_root / "data/cache"))
         _bienc.ROOT = repo_root
         _bienc.DEFAULT_V4_BLOCKED_KEYS = repo_root / "data/tmp/omni_np_v4_20261125/corpus/blocked-keys.parquet"

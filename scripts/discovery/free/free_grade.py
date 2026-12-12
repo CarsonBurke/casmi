@@ -181,7 +181,6 @@ def ledger(uid):
         "development population mismatch",
     )
     cells["v13_writer_only_c3"] = masked & p["v13_writer_only"].to_numpy().astype(bool)
-    # Use the signed W1 formulas for the exact registered qids only. Never read spectra.
     w1 = (
         pl.scan_parquet(checked(DATA / W1, PINS[W1]))
         .with_row_index("qid")
@@ -350,7 +349,6 @@ def results(proposals, menus, truth, formula, family, cells, direct_rr, hit, off
 def analyze(issued):
     uid, union, retained, direct = c3_survival.incumbent()
     proposals, routes = blind(uid, issued)
-    # Every archived writer offer survived the shortlist. Excluded keys are search-only.
     channel = np.zeros(len(union), dtype=np.uint8)
     channel[union["retain"].to_numpy()] = retained["channel"].to_numpy()
     union = union.with_columns(search=pl.Series(channel != 2), writer512=pl.Series(channel != 0))

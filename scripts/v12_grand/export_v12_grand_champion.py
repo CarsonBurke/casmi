@@ -199,7 +199,6 @@ def main() -> None:
         w1_folds = make_family_folds(w1_base.owners["family"].to_numpy(), n_folds=5, seed=20261129)
         q_to_fold = dict(zip(w1_base.owners["qid"].to_list(), w1_folds.tolist(), strict=True))
 
-        # Deployed v8-release (0.526 LB)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_df = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         rr_w1_v8 = (
@@ -225,7 +224,6 @@ def main() -> None:
         del h1_v8_p, np_v8_p
         gc.collect()
 
-        # Exact K=96 W1 + H1 + NP500 + SwapGuard with Fwd5-LCE
         w1_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
         h1_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/kaggle_v8_composition_20261128/readers/h1/shelf/pack/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
         np_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))

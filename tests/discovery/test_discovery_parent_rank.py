@@ -161,7 +161,6 @@ def test_judge_rejects_unsigned_paired_output(tmp_path):
 def test_conditional_multi_positive_rank_ties():
     from scripts.discovery.parent_rank_control import parent_rank
 
-    # Local IDs are compacted after source removal. Ties use ascending local pair index.
     ids = np.array([4, 7, 13])
     pairs = np.array([0, 1, 2, 4, 5, 8])
     truth = np.array([[4, 13], [7, 13]])

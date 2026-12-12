@@ -49,12 +49,9 @@ DEFAULT_SSH_HOST = "amd"
 DEFAULT_KAGGLE_PYTHON = Path.home() / ".local/share/pipx/venvs/kaggle/bin/python"
 SHM = Path("/dev/shm")
 
-# Digits required so the f-string in the kernel source ("PASS in {...}s") can never match.
 PASS_RE = re.compile(r"commit-stub preflight PASS in [0-9][0-9.]*s")
 FAIL_RES = (
     re.compile(r"Traceback \(most recent call last\)"),
-    # Any SystemExit, 0 included: Kaggle reruns the kernel as a notebook cell, where it is a cell error that voids the
-    # scoring rerun after the pipeline has finished (v15.1-v15.3).
     re.compile(r"SystemExit\b"),
 )
 CHECK_MARK = "KQ_SUBMISSION_CHECK"
@@ -64,9 +61,6 @@ class Abort(RuntimeError):
     """A precondition or UI step failed; message is safe to print."""
 
 
-# Set by SIGINT/SIGTERM/SIGHUP.  Raising from the signal handler itself would land at an arbitrary
-# point inside Playwright's event loop and tear down the browser connection, making it impossible
-# to stop the GPU session; instead every wait loop checks this flag and unwinds cleanly.
 _signal_received: int | None = None
 
 
@@ -87,12 +81,6 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-# --------------------------------------------------------------------------- #
-# Cookie export (Helium on the SSH host, Chromium v11 cookies, DB meta >= 24)  #
-# --------------------------------------------------------------------------- #
-
-# Runs on the remote host under a throwaway venv.  Writes the cookie JSON to
-# stdout only; diagnostics (counts, never values) go to stderr.
 _REMOTE_DECRYPT_PY = r'''
 import hashlib, json, sqlite3, sys
 import secretstorage
@@ -155,8 +143,6 @@ json.dump(out, sys.stdout)
 print(f"exported {len(out)} kaggle.com cookies (skipped {skipped}, db meta v{ver})", file=sys.stderr)
 '''
 
-# Wrapped in { ...; exit; } so bash parses the whole script before running anything: with
-# `bash -s` the script arrives on stdin, which child processes could otherwise consume.
 _REMOTE_SH = r'''
 {
 set -euo pipefail
@@ -227,11 +213,6 @@ def private_shm_dir(prefix: str) -> Iterator[Path]:
         yield d
     finally:
         shutil.rmtree(d, ignore_errors=True)
-
-
-# --------------------------------------------------------------------------- #
-# Kaggle API helpers (run under the pipx kaggle venv, which has the SDK + auth) #
-# --------------------------------------------------------------------------- #
 
 
 def kaggle_py(kaggle_python: Path, code: str, *args: str, timeout: int = 180) -> dict:
@@ -353,11 +334,6 @@ def verify_version_output(kaggle_python: Path, owner: str, slug: str, version: i
         return len(rows) - 1
 
 
-# --------------------------------------------------------------------------- #
-# Browser automation                                                           #
-# --------------------------------------------------------------------------- #
-
-
 class Editor:
     def __init__(self, page, args: argparse.Namespace):
         self.page = page
@@ -365,7 +341,6 @@ class Editor:
         self.session_maybe_running = False
         self.preexisting_session = False
 
-    # -- generic helpers --------------------------------------------------- #
 
     def pause(self, ms: int) -> None:
         check_signal()
@@ -408,13 +383,12 @@ class Editor:
     def toolbar_status(self) -> str:
         """Toolbar status chip, e.g. 'Draft Session off (run a cell to start)', 'Draft Session Running',
         'Draft Session (3m)'.  The chip's innerText starts with the 'circle' icon ligature."""
-        # has_text matches textContent, where the ligature runs straight into the label ("circleDraft").
         chip = self.page.locator("button").filter(has_text=re.compile(r"^\s*circle"))
         try:
             lines = chip.first.inner_text(timeout=2000).split("\n")[1:]
         except Exception:
             return ""
-        meters = {"HDD", "CPU", "RAM", "GPU", "TPU"}  # resource sparkline labels inside the chip
+        meters = {"HDD", "CPU", "RAM", "GPU", "TPU"}
         return " ".join(ln.strip() for ln in lines if ln.strip() and ln.strip() not in meters)
 
     def click_exact_text(self, text: str, timeout_ms: int = 15_000) -> None:
@@ -438,16 +412,12 @@ class Editor:
         if self.combobox_value(label) == option:
             return
         box.first.click()
-        # textContent glues the icon ligature to the label ("doneQuick Save"): allow a lowercase
-        # ligature prefix but otherwise require the whole label, since several Save Output
-        # options share the suffix "... Quick Save".
         opt = self.page.get_by_role("option").filter(has_text=re.compile(rf"^\s*[a-z_]*\s*{re.escape(option)}\s*$"))
         opt.first.click(timeout=10_000)
         self.pause(300)
         if (shown := self.combobox_value(label)) != option:
             raise Abort(f"{label!r} shows {shown!r} after picking {option!r}")
 
-    # -- flow steps -------------------------------------------------------- #
 
     def open(self, owner: str, slug: str) -> None:
         url = f"https://www.kaggle.com/code/{owner}/{slug}/edit"
@@ -455,23 +425,17 @@ class Editor:
         self.page.goto(url, wait_until="domcontentloaded", timeout=90_000)
         if "/account/login" in self.page.url:
             raise Abort("redirected to login: the exported Kaggle session is not valid")
-        # The editor toolbar is the readiness signal.
         try:
             self.toolbar_button("Run All", exact=False).first.wait_for(state="visible", timeout=90_000)
         except Exception:
             raise Abort(f"editor did not load (url={self.page.url}); not logged in or no edit access?") from None
         deadline = time.monotonic() + 120
-        # The toolbar status reads "Editor Loading..." until the editor is ready, then e.g.
-        # "Draft Session off (run a cell to start)" or a live session status.
         while not (chip := self.toolbar_status()) or re.search(r"\bLoading\b", chip):
             if time.monotonic() > deadline:
                 raise Abort(f"editor did not become ready within 120s (toolbar: {chip!r})")
             self.pause(1000)
         self.preexisting_session = bool(chip) and not re.search(r"\boff\b", chip)
         if self.preexisting_session:
-            # Left over from an earlier run or started by hand.  It may have been started with
-            # other settings and its console/working dir hold stale results, so a real run
-            # restarts it (see run_browser); --check-only leaves it alone.
             log(f"note: a session is already running ({chip})")
 
     def combobox_value(self, label: str) -> str | None:
@@ -487,9 +451,8 @@ class Editor:
     def check_session_options(self) -> None:
         accel = self.page.get_by_role("combobox", name=re.compile(r"^Select Accelerator\b"))
         if not (accel.count() and accel.first.is_visible()):
-            self.click_exact_text("Session options")  # it is a collapse toggle; only click when collapsed
+            self.click_exact_text("Session options")
             accel.first.wait_for(state="visible", timeout=15_000)
-        # "Loading environment..." precedes the Environment combobox.
         env_box = self.page.get_by_role("combobox", name=re.compile(r"^Select Environment\b"))
         env_box.first.wait_for(state="visible", timeout=90_000)
         accelerator = self.combobox_value("Accelerator")
@@ -516,7 +479,7 @@ class Editor:
         """
         start = self.page.get_by_role("button", name="Start session")
         if not self.session_is_off() or start.count() == 0:
-            return  # already running (or UI changed; Run All will start it)
+            return
         log("starting session")
         self.session_maybe_running = True
         start.first.click()
@@ -546,7 +509,7 @@ class Editor:
         for attempt in range(retries + 1):
             log("clicking Run All" + (f" (retry {attempt})" if attempt else ""))
             self.session_maybe_running = True
-            with contextlib.suppress(Exception):  # clear the console; counts below guard if this misses
+            with contextlib.suppress(Exception):
                 self.page.get_by_role("button", name=re.compile(r"Clear$")).first.click(timeout=3000)
             text = self.body_text()
             n_pass = len(PASS_RE.findall(text))
@@ -583,7 +546,6 @@ class Editor:
     def check_working_submission(self, timeout_s: float = 120) -> int:
         console = self.page.get_by_placeholder("Enter console command here")
         if console.count() == 0:
-            # The console pane may be collapsed; its toggle is labelled "Console".
             with contextlib.suppress(Exception):
                 self.click_exact_text("Console", timeout_ms=5000)
         console.first.wait_for(state="visible", timeout=30_000)
@@ -606,7 +568,6 @@ class Editor:
         log("Save Version -> Quick Save, Save output for this version")
         before = set(re.findall(r"Version #(\d+)", self.body_text()))
         self.toolbar_button("Save Version", exact=False).first.click()
-        # The dialog is not exposed as role=dialog; its title is "Save version".
         title = self.page.get_by_text("Save version", exact=True)
         title.first.wait_for(state="visible", timeout=30_000)
         if version_name:
@@ -617,7 +578,6 @@ class Editor:
         self.select_combobox("Save Output", "Save output for this version when creating a Quick Save")
         self.page.get_by_role("button", name="Save", exact=True).first.click()
         title.first.wait_for(state="hidden", timeout=60_000)
-        # The page announces the new version; not authoritative (the API is), just a cross-check.
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             seen = set(re.findall(r"Version #(\d+)", self.body_text())) - before
@@ -635,8 +595,6 @@ class Editor:
                 self.page.get_by_role("button", name="Cancel", exact=True).first.click(timeout=3000)
 
     def session_is_off(self) -> bool:
-        # The power button is labelled "Start session" (but disabled) while a session boots,
-        # so only an *enabled* Start button, or the chip's "off", means no session.
         if re.search(r"\boff\b", self.toolbar_status()):
             return True
         start = self.page.get_by_role("button", name="Start session")
@@ -654,10 +612,9 @@ class Editor:
                 btn = self.page.get_by_role("button", name="Stop session")
                 if btn.count() == 0:
                     btn = self.toolbar_button("power_settings_new", exact=True)
-                # The button is disabled while a session is still booting/queued: wait, don't assume.
                 if btn.count() and btn.first.is_enabled():
                     btn.first.click(timeout=15_000)
-                    with contextlib.suppress(Exception):  # in case a confirmation dialog appears
+                    with contextlib.suppress(Exception):
                         self.page.get_by_role("dialog").get_by_role(
                             "button", name=re.compile(r"^(Stop|Stop session|Yes)$", re.I)
                         ).first.click(timeout=3000)
@@ -676,7 +633,6 @@ class Editor:
     def screenshot(self, tag: str) -> Path | None:
         path = SHM / f"kq-interactive-submit-{tag}-{time.strftime('%Y%m%d-%H%M%S')}.png"
         try:
-            # The page shows notebook source and account details: keep the file private.
             path.touch(mode=0o600, exist_ok=False)
             self.page.screenshot(path=str(path), full_page=True)
             return path
@@ -685,8 +641,6 @@ class Editor:
 
 
 def launch_browser(p, executable: str | None):
-    # Keep the browser alive when a terminal Ctrl-C / SIGTERM / SIGHUP hits the whole process
-    # group: we still need it to stop the session.
     kw = {"headless": True, "handle_sigint": False, "handle_sigterm": False, "handle_sighup": False}
     if executable:
         kw["executable_path"] = executable
@@ -722,7 +676,7 @@ def run_browser(args: argparse.Namespace, cookies: list[dict], before: int | Non
             editor.open(args.owner, args.slug)
             editor.check_session_options()
             if args.check_only:
-                return None, True  # never started anything; leave a hand-started session alone
+                return None, True
             if editor.preexisting_session:
                 log("restarting the already-running session so this run starts clean")
                 editor.session_maybe_running = True
@@ -746,16 +700,11 @@ def run_browser(args: argparse.Namespace, cookies: list[dict], before: int | Non
             raise
         finally:
             if editor is not None and editor.session_maybe_running:
-                editor.stop_session()  # second attempt, or first on an error path
+                editor.stop_session()
             stopped = editor is None or not editor.session_maybe_running
             context.close()
             browser.close()
         return version, stopped
-
-
-# --------------------------------------------------------------------------- #
-# CLI                                                                          #
-# --------------------------------------------------------------------------- #
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -818,8 +767,6 @@ print(json.dumps({"descriptions": [getattr(x, "description", "") or "" for x in 
 
 
 def submit(args: argparse.Namespace, version: int) -> None:
-    # Guard against double submission (5/day) when a wrapper re-runs the script: the description
-    # is the only caller-controlled field the listing returns, so require it to be new.
     existing = kaggle_py(args.kaggle_python, _LIST_SUBMISSIONS_PY, COMPETITION)["descriptions"]
     if args.message in existing:
         raise Abort("a submission with this exact description already exists; not submitting again "
@@ -855,7 +802,7 @@ def main(argv: list[str] | None = None) -> int:
             log(f"exporting kaggle.com cookies from Helium on {args.ssh_host}")
             export_cookies_via_ssh(args.ssh_host, cfile)
             cookies = load_cookies(cfile)
-            cfile.unlink()  # the in-memory list is all we need from here on
+            cfile.unlink()
         log(f"loaded {len(cookies)} cookies")
         version, stopped = run_browser(args, cookies, before)
         del cookies
@@ -871,7 +818,6 @@ def main(argv: list[str] | None = None) -> int:
         log(f"not submitting (no --submit). To submit this version later:\n  uv run {shlex.quote(sys.argv[0])} "
             f"{args.slug} --submit-version {version} -m 'MESSAGE'")
     print(version)
-    # 3 = done (and submitted if asked) but the session may still be running: do not blindly re-run.
     return 0 if stopped else 3
 
 
@@ -881,8 +827,6 @@ _first_signal_at = 0.0
 def _on_signal(signum, _frame):
     global _signal_received, _first_signal_at
     if _signal_received is not None:
-        # `uv run` forwards the terminal's SIGINT, so one Ctrl-C arrives twice: only a signal
-        # sent well after the first one means "give up on cleanup".
         if time.monotonic() - _first_signal_at > 3:
             raise KeyboardInterrupt
         return
@@ -891,7 +835,6 @@ def _on_signal(signum, _frame):
 
 
 if __name__ == "__main__":
-    # Ctrl-C, timeout(1), a dropped ssh: unwind through the session-stopping finally.
     for _sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(_sig, _on_signal)
     try:

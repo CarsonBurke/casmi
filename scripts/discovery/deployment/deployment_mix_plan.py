@@ -93,8 +93,6 @@ def shared(left, right, picks):
     mapping[0][a] = np.arange(len(a), dtype=np.int32)
     mapping[1][b[same]] = found[same]
     mapping[1][extra] = len(a) + np.arange(len(extra), dtype=np.int32)
-    # The supplement reuses the FIT geometry by construction. Its authenticated
-    # local ordinals must still agree, including disconnected/zero-fragment rows.
     for src in np.array_split(np.flatnonzero(same), max(1, int(same.sum()) // 65536)):
         i, j = a[found[src]], b[src]
         require(
@@ -113,8 +111,6 @@ def shared(left, right, picks):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Layout:
-    # Every placement keeps its original role-local event ordinal. Only
-    # sites, boundary coordinates and per-drawing roots can be shared.
     index: np.ndarray
     picks: tuple
     draws: tuple
@@ -129,8 +125,6 @@ class Layout:
 
     def bytes(self):
         n, k = self.index.shape
-        # The store accounting includes both priors and all packer
-        # prefixes. Trainer-only data add target and population tag.
         return (
             path.capacity(
                 n,
@@ -215,8 +209,6 @@ def prepare(
 ):
     require(type(include_inactive) is bool, "invalid conditional policy")
     if grant() >= 2:
-        # Inputs are independent immutable releases. Hash both complete
-        # inventories concurrently before sharing any drawing address.
         with ThreadPoolExecutor(max_workers=1) as background:
             pending = background.submit(supplement, path_pin, label_pin)
             left, y = fit()

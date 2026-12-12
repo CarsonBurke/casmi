@@ -160,8 +160,6 @@ def test_independent_receipt_and_changed_anchor(tmp_path, monkeypatch):
 def test_likelihood_diagnostics_rescore_all_rivals_before_comparing():
     from scripts.discovery.common_e_check import compare
 
-    # The −100 offset leaves the recomputed first owner unchanged but
-    # breaks hidden-only replacement.
     owner = np.repeat([0, 1], 3)
     channel = np.tile([0, 1, 2], 2)
     old = np.array([1.0, 2.0, np.nan, 3.0, 1.0, np.nan])

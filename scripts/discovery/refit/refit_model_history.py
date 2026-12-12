@@ -26,7 +26,6 @@ class StageA(nn.Module):
     logit clamp and trainable mixture. There is no decoder or MACCS branch.
     """
 
-    # These parameter-free methods operate on the selected native members below.
     tau_joint = Spec2FPv4Retriever.tau_joint
     alpha_nb = Spec2FPv4Retriever.alpha_nb
     nb_scale = Spec2FPv4Retriever.nb_scale
@@ -38,8 +37,6 @@ class StageA(nn.Module):
         trunk = refit.Inverse("bits", width=width, bits=bits, hidden=hidden)
         self.mass, self.encoder = trunk.mass, trunk.encoder
         self.fp_bits = bits
-        # Construct just enough of the native retriever to instantiate both
-        # readouts with head_in == hidden. Retain only the trained modules.
         template = Spec2FPv4Retriever(
             dict(
                 d_model=hidden // 2,
@@ -56,8 +53,6 @@ class StageA(nn.Module):
         self.log_rank_scale = template.log_rank_scale
         self.log_tau_joint, self.raw_alpha_nb = template.log_tau_joint, template.raw_alpha_nb
         self.mol_m2_weight, self.mol_bias = template.mol_m2_weight, template.mol_bias
-        # The deployed template initializes to zero for checkpoint loading.
-        # c2c909d6c used N(0,1/64) for a fresh molecular projection.
         nn.init.normal_(self.mol_m2_weight, std=1 / 8)
 
     def spectrum(self, ids, weights):
@@ -71,8 +66,6 @@ class StageA(nn.Module):
         """Shared bank factorization of v4 score_candidates_fp_u8_components."""
         with torch.autocast(bits.device.type, enabled=False):
             if bits.dtype == torch.bfloat16:
-                # Match the training path in c2c909d6c, including the bias
-                # outside the reduced-precision product.
                 u = F.linear(bits, self.mol_m2_weight.bfloat16()).float() + self.mol_bias
                 mol = F.normalize(u, eps=1e-6)
             else:
@@ -102,8 +95,6 @@ def losses(model, ids, weights, packed, shifts, valid, columns, swap):
     cross = -rank.log_softmax(1)[:, 0]
     active = valid & present[:, 1:].any(1)
 
-    # Permute queries, never the slate or the denominator. For padding the
-    # first column is always valid and finite, with zero final weight.
     unrelated = scores[swap[:, None], ix].masked_fill(~present, -1e9)
     k = present.sum(1).float()
     flat = unrelated.log_softmax(1).masked_fill(~present, 0)

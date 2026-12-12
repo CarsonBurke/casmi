@@ -16,8 +16,6 @@ IDX = Path("data/e2s/isomers")
 def profile():
     start = perf_counter()
     shards, proof = io.shards(Path("data/kaggle/casmi-inverse-catalogue-v1"))
-    # Twelve full consecutive mass windows per region plus the final
-    # short tile. Every returned wire payload must have its original SHA.
     intervals = (0, io.COMPACT // 2 // presence.WINDOW, io.COMPACT // presence.WINDOW - 12)
     sample = [(i + j) * presence.WINDOW for i in intervals for j in range(12)]
     sample.append(io.COMPACT // presence.WINDOW * presence.WINDOW)

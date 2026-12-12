@@ -118,7 +118,6 @@ def connect(out: Path) -> sqlite3.Connection:
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA cache_size=-65536")
     db.execute("PRAGMA temp_store=FILE")
-    # SQLite's sorting/spill files must be on disk, not the workstation's RAM-backed /tmp.
     db.execute("CREATE TABLE IF NOT EXISTS target(smiles TEXT PRIMARY KEY, source INTEGER, source_row INTEGER) WITHOUT ROWID")
     db.execute("CREATE TABLE IF NOT EXISTS progress(name TEXT PRIMARY KEY, cursor INTEGER NOT NULL) WITHOUT ROWID")
     return db
@@ -389,8 +388,6 @@ class ShardWriter:
         result["files"] = {file.name: {"sha256": digest(file), **stat(file)}
                            for file in [*self.path.glob("*.npy"), self.path / "smiles.parquet"]}
         write_json(self.path / "shard.json", result)
-        # Retain every authoritative raw field until all final arrays and the
-        # completed shard manifest exist, so interrupted finalization can replay.
         for name in FIELDS:
             (self.path / f"{name}.bin").unlink()
         (self.path / "partial.json").unlink()
@@ -558,8 +555,6 @@ def merge(args) -> tuple[int, dict]:
     output = out / "molstore"
     if (output / "COMPLETED").exists() and (output / "transfer_cache.json").exists():
         if (output / "COMPLETED").read_text().strip() != digest(output / "transfer_cache.json"):
-            # Recover a legacy interrupted marker write; the payload's own bound
-            # manifest is still verified below before rewriting the marker.
             (output / "COMPLETED").unlink()
         else:
             final = json.loads((output / "transfer_cache.json").read_text())
@@ -606,8 +601,6 @@ def merge(args) -> tuple[int, dict]:
             arrays[off][begin + 1:begin + len(source) + 1] = getattr(source, off)[1:] + state["positions"][off]
             state["positions"][off] += metas[index]["totals"][off]
         arrays["status"][begin:begin + len(source)] = source.status
-        # fsync persists shared-mmap writes without scanning every mapping's
-        # entire virtual length. Drop clean pages to keep process RSS bounded.
         for name, value in arrays.items():
             with (output / f"{name}.npy").open("rb") as stream:
                 os.fsync(stream.fileno())
@@ -619,7 +612,6 @@ def merge(args) -> tuple[int, dict]:
     if state["shard"] < len(metas):
         return 75, {"status": "resume", "stage": "merge", "molecules": state["molecules"], "shards": state["shard"]}
     del arrays
-    # Sidecar streams the exact same global SQLite order used by the record shards.
     if not (output / "smiles.parquet").exists():
         with contextlib.closing(connect(out)) as db, pq.ParquetWriter(output / "smiles.parquet.pending", pa.schema([("smiles", pa.string())])) as writer:
             result = db.execute("SELECT smiles FROM target ORDER BY smiles")
@@ -627,8 +619,6 @@ def merge(args) -> tuple[int, dict]:
                 writer.write_table(pa.table({"smiles": [row[0] for row in rows]}))
         (output / "smiles.parquet.pending").replace(output / "smiles.parquet")
     validate_store(MolStore(output))
-    # File hashes are individually durable; a session resumes finalization rather
-    # than rereading already hashed multi-GB arrays.
     state.setdefault("files", {})
     for file in sorted([*output.glob("*.npy"), output / "smiles.parquet"]):
         if file.name not in state["files"]:

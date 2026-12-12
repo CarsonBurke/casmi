@@ -17,7 +17,6 @@ from casmi.eval.replay import require
 SCORES = ("s_ret", "log_p_ppm", "log_p_iso")
 KEY = ("is_c3", *SCORES)
 OUTSIDE = ("log_width", "c3_fraction", *(f"{s}_{gap}" for s in SCORES for gap in ("mean_gap", "runner_gap")))
-# Indices into KEY and OUTSIDE, with an extra intercept always fitted for outside.
 ARMS = {
     "uniform": ((), ()),
     "source": ((0,), (0, 1)),
@@ -66,7 +65,6 @@ def features(start, x, names) -> Features:
         x.ndim == 2 and x.shape[1] == len(names) and x.dtype in (np.float32, np.float64),
         "invalid measurements",
     )
-    # Keep unavailable fields entirely outside numeric transformations.
     key = np.ascontiguousarray(x[:, [names.index(k) for k in KEY]], dtype=np.float64)
     require(np.isfinite(key).all() and np.isin(key[:, 0], (0, 1)).all(), "invalid released values")
     generated = key[:, 0].astype(bool)
@@ -84,7 +82,6 @@ def features(start, x, names) -> Features:
         mean = np.zeros(len(width))
         mean[active] = np.add.reduceat(values, pos) / width[active]
         if col:
-            # Remove one maximum only. A tie at the top must have zero gap.
             runner = values.copy()
             best_ix = np.minimum.reduceat(np.where(values == 0, np.arange(len(x)), len(x)), pos)
             runner[best_ix] = -np.inf
@@ -112,7 +109,6 @@ def _choice_objective(x, start, target):
     truth = start[:-1][hits] + target[hits]
     owner = np.repeat(np.arange(len(pos)), sizes)
     diff = x[np.repeat(hits, width)]
-    # This cancels even very large common offsets from both value and gradient.
     diff -= x[truth][owner]
 
     def objective(w):
@@ -150,7 +146,6 @@ def _fit(loss, dim, n, *, intercept=False):
         cost += 0.5 * RIDGE * (slopes @ slopes)
         grad[int(intercept) :] += RIDGE * slopes
         if intercept:
-            # One pseudo-owner at the training mean, half present and half missing.
             cost += (np.logaddexp(0.0, w[0]) - 0.5 * w[0]) / n
             grad[0] += (expit(w[0]) - 0.5) / n
         return cost, grad

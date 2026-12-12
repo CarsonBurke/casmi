@@ -83,8 +83,6 @@ def _release_failures(report: Mapping[str, Any], args: Mapping[str, Any] | None)
     failures = []
 
     def valid_limit(name: str, recorded: Any) -> bool:
-        # Swap AUROCs and rival bias are rounded in the report. A relaxed run
-        # can round down to the standard boundary, even if it exceeded it.
         cap = _RELEASE_MAXIMA[name]
         if not _bounded(recorded, cap):
             return False
@@ -96,8 +94,6 @@ def _release_failures(report: Mapping[str, Any], args: Mapping[str, Any] | None)
     relative = probe.get("pre_sub_max_rel_limit")
     absolute = probe.get("pre_sub_max_abs_limit")
     if args is not None:
-        # Outside-target bags may have no issued truth. Require real scored
-        # examples without pinning release to the size of one development set.
         full = report["eval"]["full_total"]
         if not (
             _positive_count(full.get("n_bags"))
@@ -125,11 +121,9 @@ def _release_failures(report: Mapping[str, Any], args: Mapping[str, Any] | None)
         and _bounded(relative, 0.05 if bf16 else 1e-3)
         and _bounded(probe.get("pre_sub_max_rel_diff"), relative)
         and (
-            # Prior diagnostic exports may omit the absolute-error fields.
             (args is None and absolute is None and "pre_sub_max_abs_diff" not in probe)
             or (
                 _bounded(absolute, 1e-2 if bf16 else 1e-4)
-                # BF16 uses relative error here, FP32 also enforces absolute error.
                 and _bounded(probe.get("pre_sub_max_abs_diff"), math.inf if bf16 else absolute)
             )
         )

@@ -43,8 +43,6 @@ class Slice:
             self.width = 16 if field == 0 else 2
             self.unit = np.uint64 if field == 0 else np.uint16
             self.scale = 2 if field == 0 else 1
-            # Both vectors use the same immutable, contiguous, read-only
-            # convention as the fixture to avoid JIT on the GPU lease.
             self.starts = np.ascontiguousarray(spans[:, field])
             self.ends = self.starts + spans[:, field + 1]
             self.starts.setflags(write=False)

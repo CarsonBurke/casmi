@@ -23,7 +23,7 @@ from casmi.chem import ELEMENT_INDEX, ELEMENTS, parse_formula
 TOKEN = re.compile(r"(\[[^\]]+\]|Br|Cl|%\d{2}|[A-Za-z]|\d|[=#\-+\\/():.~@*$])")
 PAD, BOS, EOS = "<pad>", "<bos>", "<eos>"
 SPECIALS = (PAD, BOS, EOS)
-HEAVY = tuple(e for e in ELEMENTS if e != "H")  # the elements decoding counts
+HEAVY = tuple(e for e in ELEMENTS if e != "H")
 HEAVY_INDEX = {e: i for i, e in enumerate(HEAVY)}
 _BRACKET_ELEMENT = re.compile(r"^\[(?:\d+)?([A-Z][a-z]?|[cnospb]|se|as)")
 _AROMATIC = {"c": "C", "n": "N", "o": "O", "s": "S", "p": "P", "b": "B", "se": "Se", "as": "As"}

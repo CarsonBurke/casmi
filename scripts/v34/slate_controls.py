@@ -119,7 +119,6 @@ def support():
     require(len(ids) == len(start) == 845 and len(owner) == 34615, "changed Direct roster")
     uids = ids.gather(owner)
     slots = choice_observations.slot_hash(uids, keys[d.retain])
-    # Match the drawing used by ion_transfer_policy.direct, including its tie breaker.
     require(set(search["is_c3"].unique()) <= {0, 1}, "unknown primary provenance")
     rows = pl.DataFrame({"uid": uids, "mk": keys[d.retain]})
     witness = (

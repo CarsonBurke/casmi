@@ -261,7 +261,6 @@ class SinusoidalMassEncoder(nn.Module):
         self.register_buffer("freqs", freqs, persistent=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (...,) -> (..., 2 * n_freq)
         ang = x.unsqueeze(-1).float() * self.freqs
         return torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1).to(x.dtype)
 
@@ -315,7 +314,6 @@ class _PMAPooling(nn.Module):
         self.fc2 = nn.Linear(d_model * ffn_mult, d_model)
 
     def forward(self, x: torch.Tensor, key_bias: torch.Tensor) -> torch.Tensor:
-        # x: (B, T, D), key_bias: (B, 1, 1, T)
         b, t, d = x.shape
         q_in = self.seeds.expand(b, -1, -1)
         q = self.q_proj(self.norm_q(q_in)).view(b, self.n_slots, self.n_heads, self.head_dim).transpose(1, 2)
@@ -339,13 +337,11 @@ class SpecEmbedEncoder(nn.Module):
 
         self.mz_enc = SinusoidalMassEncoder(n_freq=nf, min_period=0.02, max_period=1000.0)
         self.nl_enc = SinusoidalMassEncoder(n_freq=nf, min_period=0.02, max_period=1000.0)
-        # Coarse-only global mass encoding (min_period=50 Da) to prevent exact-mass InfoNCE shortcut
         self.glob_mass_enc = SinusoidalMassEncoder(n_freq=nf, min_period=50.0, max_period=2000.0)
 
         self.adduct_emb = nn.Embedding(self.cfg.n_adducts, d)
         self.polarity_emb = nn.Embedding(self.cfg.n_polarities, d)
 
-        # Peak features: 2*nf (mz) + 2*nf (nl) + 7 scalars (mz, nl, log_int, rel_int, sqrt_int, is_prec, rank)
         peak_in = 4 * nf + 7
         self.peak_in_proj = nn.Sequential(
             nn.Linear(peak_in, d),
@@ -354,7 +350,6 @@ class SpecEmbedEncoder(nn.Module):
             nn.Linear(d, d),
         )
 
-        # Global token features: 2*nf (neutral_mass) + 2*nf (pmz) + 3 scalars (neutral_mass, pmz, log_n_peaks)
         glob_in = 4 * nf + 3
         self.glob_in_proj = nn.Sequential(
             nn.Linear(glob_in, d),
@@ -377,7 +372,6 @@ class SpecEmbedEncoder(nn.Module):
             nn.SiLU(),
             nn.Linear(d, d),
         )
-        # Lightweight learned scan quality gate for multi-scan bag pooling
         self.scan_gate = nn.Linear(d, 1)
         self.log_temp = nn.Parameter(torch.tensor(math.log(1.0 / self.cfg.init_temp), dtype=torch.float32))
 
@@ -433,7 +427,7 @@ class SpecEmbedEncoder(nn.Module):
             ],
             dim=-1,
         )
-        ctx = self.adduct_emb(adduct_id) + self.polarity_emb(polarity_id)  # (B, D)
+        ctx = self.adduct_emb(adduct_id) + self.polarity_emb(polarity_id)
         peak_tok = self.peak_in_proj(peak_feats) + ctx.unsqueeze(1)
         peak_tok = peak_tok * p_mask.unsqueeze(-1).to(peak_tok.dtype)
 
@@ -448,13 +442,12 @@ class SpecEmbedEncoder(nn.Module):
             ],
             dim=-1,
         )
-        glob_tok = (self.glob_in_proj(glob_feats) + ctx).unsqueeze(1)  # (B, 1, D)
+        glob_tok = (self.glob_in_proj(glob_feats) + ctx).unsqueeze(1)
 
-        x = torch.cat([glob_tok, peak_tok], dim=1)  # (B, 1 + P, D)
+        x = torch.cat([glob_tok, peak_tok], dim=1)
         valid = torch.cat([torch.ones((b, 1), device=p_mask.device, dtype=torch.bool), p_mask], dim=1)
-        # Additive float mask for fused SDPA: 0 for valid, -1e4 for padded (safe in BF16/FP16)
         key_bias = torch.where(valid, torch.zeros((), device=x.device, dtype=x.dtype), torch.full((), -1e4, device=x.device, dtype=x.dtype))
-        key_bias = key_bias[:, None, None, :]  # (B, 1, 1, 1 + P)
+        key_bias = key_bias[:, None, None, :]
 
         for blk in self.blocks:
             x = blk(x, key_bias)
@@ -489,7 +482,6 @@ class SpecEmbedEncoderV2(nn.Module):
         self.adduct_emb = nn.Embedding(self.cfg.n_adducts, d)
         self.polarity_emb = nn.Embedding(self.cfg.n_polarities, d)
 
-        # Single-channel peak features: 2*nf (mass) + 5 scalars (mass/1000, log_int, rel_int, sqrt_int, rank)
         ch_in = 2 * nf + 5
         self.frag_in_proj = nn.Sequential(
             nn.Linear(ch_in, d),
@@ -504,7 +496,6 @@ class SpecEmbedEncoderV2(nn.Module):
             nn.Linear(d, d),
         )
 
-        # Mass-free global summary tokens (only log peak count + adduct/polarity context)
         self.frag_cls = nn.Parameter(torch.randn(1, 1, d) * 0.02)
         self.nl_cls = nn.Parameter(torch.randn(1, 1, d) * 0.02)
         self.npeak_proj = nn.Linear(1, d)
@@ -554,12 +545,10 @@ class SpecEmbedEncoderV2(nn.Module):
         b, p = p_mz.shape
         dtype = p_mz.dtype
 
-        # Strip unfragmented precursor peaks (p_nl <= prec_mask_da) when >= 2 fragment peaks remain
         non_prec = p_mask & (p_nl > float(self.cfg.prec_mask_da))
         use_non_prec = non_prec.sum(dim=-1, keepdim=True) >= 2
         eff_mask = torch.where(use_non_prec, non_prec, p_mask)
 
-        # Re-normalize peak intensities over eff_mask (collision-energy invariance)
         w_eff = p_int.clamp_min(0.0) * eff_mask.to(dtype)
         w_sum = w_eff.sum(dim=-1, keepdim=True).clamp_min(1e-8)
         rel_int = w_eff / w_sum
@@ -567,12 +556,11 @@ class SpecEmbedEncoderV2(nn.Module):
         sqrt_int = torch.sqrt(rel_int.clamp_min(0.0))
         rank = torch.arange(p, device=p_mz.device, dtype=dtype).unsqueeze(0).expand(b, -1) / float(max(p, 1))
 
-        ctx = self.adduct_emb(adduct_id) + self.polarity_emb(polarity_id)  # (B, D)
+        ctx = self.adduct_emb(adduct_id) + self.polarity_emb(polarity_id)
         n_peaks_log = (torch.log1p(eff_mask.sum(dim=-1).to(dtype)) / 5.0).unsqueeze(-1)
-        npeak_emb = self.npeak_proj(n_peaks_log)  # (B, D)
+        npeak_emb = self.npeak_proj(n_peaks_log)
         eff_f = eff_mask.unsqueeze(-1).to(dtype)
 
-        # Stream A: Fragment m/z ONLY
         frag_feats = torch.cat(
             [
                 self.mz_enc(p_mz),
@@ -588,7 +576,6 @@ class SpecEmbedEncoderV2(nn.Module):
         frag_g = self.frag_cls.expand(b, -1, -1) + (ctx + npeak_emb).unsqueeze(1)
         x_frag = torch.cat([frag_g, frag_tok], dim=1)
 
-        # Stream B: Neutral loss ONLY
         nl_feats = torch.cat(
             [
                 self.nl_enc(p_nl),
@@ -736,12 +723,10 @@ class SpecEmbedEncoderV3(nn.Module):
         b, p = p_mz.shape
         dtype = p_mz.dtype
 
-        # Strip unfragmented precursor peaks (p_nl <= prec_mask_da) when >= 2 fragment peaks remain
         non_prec = p_mask & (p_nl > float(self.cfg.prec_mask_da))
         use_non_prec = non_prec.sum(dim=-1, keepdim=True) >= 2
         eff_mask = torch.where(use_non_prec, non_prec, p_mask)
 
-        # Re-normalize peak intensities over eff_mask (collision-energy invariance)
         w_eff = p_int.clamp_min(0.0) * eff_mask.to(dtype)
         w_sum = w_eff.sum(dim=-1, keepdim=True).clamp_min(1e-8)
         rel_int = w_eff / w_sum
@@ -749,7 +734,6 @@ class SpecEmbedEncoderV3(nn.Module):
         sqrt_int = torch.sqrt(rel_int.clamp_min(0.0))
         rank = torch.arange(p, device=p_mz.device, dtype=dtype).unsqueeze(0).expand(b, -1) / float(max(p, 1))
 
-        # Bit-exact missing-CE handling: ce=None, ce<=0.0, and ce=NaN produce identical embeddings
         if ce is None:
             ce_emb = self.ce_missing_emb.to(dtype).expand(b, -1)
         else:
@@ -764,12 +748,11 @@ class SpecEmbedEncoderV3(nn.Module):
             ce_known_emb = self.ce_proj(ce_feats)
             ce_emb = torch.where(has_ce.unsqueeze(-1), ce_known_emb, self.ce_missing_emb.to(dtype).expand(b, -1))
 
-        ctx = self.adduct_emb(adduct_id) + self.polarity_emb(polarity_id) + ce_emb  # (B, D)
+        ctx = self.adduct_emb(adduct_id) + self.polarity_emb(polarity_id) + ce_emb
         n_peaks_log = (torch.log1p(eff_mask.sum(dim=-1).to(dtype)) / 5.0).unsqueeze(-1)
-        npeak_emb = self.npeak_proj(n_peaks_log)  # (B, D)
+        npeak_emb = self.npeak_proj(n_peaks_log)
         eff_f = eff_mask.unsqueeze(-1).to(dtype)
 
-        # Stream A: Fragment m/z ONLY
         frag_feats = torch.cat(
             [
                 self.mz_enc(p_mz),
@@ -785,7 +768,6 @@ class SpecEmbedEncoderV3(nn.Module):
         frag_g = self.frag_cls.expand(b, -1, -1) + (ctx + npeak_emb).unsqueeze(1)
         x_frag = torch.cat([frag_g, frag_tok], dim=1)
 
-        # Stream B: Neutral loss ONLY
         nl_feats = torch.cat(
             [
                 self.nl_enc(p_nl),
@@ -830,8 +812,7 @@ def pool_bag_embeddings(
     """Attention-weighted pooling of variable-length scan embeddings per bag -> `(n_bags, D)` unit norm."""
     d = z_scans.shape[-1]
     device = z_scans.device
-    # Stabilize softmax per bag
-    w = torch.sigmoid(gate_scans.float()).clamp_min(1e-3).unsqueeze(-1)  # (N, 1)
+    w = torch.sigmoid(gate_scans.float()).clamp_min(1e-3).unsqueeze(-1)
     out = torch.zeros((n_bags, d), device=device, dtype=torch.float32)
     out.index_add_(0, bag_ids, z_scans.float() * w)
     return F.normalize(out, dim=-1, eps=1e-8)
@@ -1139,7 +1120,6 @@ def validate_specembed_index_compatibility(
         if not obs.get("ckpt_sha256"):
             with p.open("rb") as fh:
                 obs["ckpt_sha256"] = hashlib.file_digest(fh, "sha256").hexdigest()
-        # Read lightweight checkpoint metadata if arch/d_model/params are needed and not already supplied
         if (exp_arch is not None and not obs.get("arch")) or (exp_dim is not None and obs.get("d_model") is None):
             try:
                 ck = torch.load(p, map_location="cpu", weights_only=False)
@@ -1155,7 +1135,6 @@ def validate_specembed_index_compatibility(
                             int(sum(int(v.numel()) for v in sd.values() if isinstance(v, torch.Tensor))),
                         )
             except Exception:
-                # Non-torch dummy checkpoint in unit tests: SHA-256 check still runs strictly below.
                 pass
     elif se_model_meta is None:
         raise ValueError("validate_specembed_index_compatibility requires se_ckpt_path or se_model_meta")
@@ -1272,7 +1251,6 @@ def build_union_rag_hits(
         )
     search_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else torch.float32
     z_q_s = z_q.to(device=device, dtype=search_dtype)
-    # Apply `exclude_keys` BEFORE top-K ranking so excluded donors can never consume top-K slots.
     if excl:
         keep_lib_idx = np.array([i for i, lk in enumerate(lib_keys) if lk not in excl], dtype=np.int64)
     else:
@@ -1298,7 +1276,6 @@ def build_union_rag_hits(
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    # Load optional FlashHybrid hits and map mol_id -> key in reference_root
     fl_by_qid: dict[int, tuple[list[str], list[float]]] = {}
     fl_raw_rows = 0
     fl_mapped_rows = 0
@@ -1339,7 +1316,6 @@ def build_union_rag_hits(
                 fl_by_qid[qid_i] = (fk_list, fs_list)
                 fl_mapped_rows += len(fk_list)
 
-    # Merge SpecEmbed top-se_top + FlashHybrid top-fl_top via RRF into top-out_top unique keys per query
     out_qids: list[int] = []
     out_mol_ids: list[int] = []
     out_lib_rows: list[int] = []
@@ -1388,7 +1364,6 @@ def build_union_rag_hits(
                 lrow = int(lib_pos_rows[li])
             else:
                 lrow = int(lib_rep_rows[li])
-            # Strictly positive finite score in (0, 0.999] preserving exact RRF rank order
             sim_val = float(min(0.999, max(1e-4, sc * 2.0)))
             out_qids.append(qid_i)
             out_mol_ids.append(mid)
@@ -1404,7 +1379,6 @@ def build_union_rag_hits(
             else:
                 n_fl_only += 1
 
-    # Hard V4 embargo invariant check
     n_leak = sum(1 for k in out_keys if k in excl)
     if n_leak > 0:
         raise RuntimeError(f"Union RAG embargo violation: {n_leak} excluded keys leaked")

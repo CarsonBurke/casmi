@@ -22,7 +22,7 @@ from scripts.discovery.refit_catalogue_build import Projection, require, sha
 
 H = 16
 DOMAIN = b"casmi.isomer-hard-support.tail.v1/"
-BASE_CODE = "2e6f22333f55e43ff396388f09896e501c50c92c5b15c18a87f14486311e3fe6"
+BASE_CODE = "953bb158412033572eff51d9721677d7e813da97b32ee5e2862e41f84d8fe42a"
 
 
 def _inputs():
@@ -105,7 +105,6 @@ def _rank_groups(projection, bank, anchors, local, excluded, profile=False):
         and (bank.rep_start + bank.native).max() <= len(fp),
         "overlapping catalogue intervals",
     )
-    # Touch only a bounded span per work queue, then release those source pages.
     blocks = bank.rep_start[order] // 1_000_000
     todo = np.split(order, np.flatnonzero(np.diff(blocks)) + 1)
     if profile:
@@ -125,7 +124,6 @@ def _rank_groups(projection, bank, anchors, local, excluded, profile=False):
             counts,
         )
 
-    # Compile once at the first real group, before releasing work to the pool.
     first = todo[0][0]
     visit(first)
     t = process_time()
@@ -192,7 +190,6 @@ def profile():
         np.array_equal(projection.fp[bank.address[sample]].view(np.uint8), bank.bits[sample, :256]),
         "uniform fingerprint orientation",
     )
-    # Independent dense arithmetic on all eligible alternatives of several complete formulas.
     checks = 0
     for g in ids[:: max(1, len(ids) // 8)]:
         i = owners[axis[g]]

@@ -78,9 +78,6 @@ def build(formula: Tensor, visible: Tensor, observations: Tensor, product: Tenso
         raise ValueError("other physical representation")
     if observations.shape != (len(product), 10) or visible.shape != (len(product),):
         raise ValueError("unaligned measurement or inventory")
-    # Encode formula context in nonsaturating count coordinates. The conditioning
-    # population has many near-isobaric rare combinations. Explicit zeros capture
-    # qualitatively different ionization behavior at absence of a basic site.
     scans, precursors, peaks, positive, protonated, _, sodium, _, _, _ = observations.unbind(1)
     c, h, n, o, p, s, f, cl, br, iodine = formula[:, :10].unbind(1)
     other = formula[:, 10:].sum(1)
@@ -110,9 +107,6 @@ def build(formula: Tensor, visible: Tensor, observations: Tensor, product: Tenso
         torch.log1p(s) * negative,
         torch.log1p(p) * negative,
     )
-    # Product credibility should depend on observed exposure and how easy random
-    # coverage is under this candidate's composition. Product-scale terms have
-    # broader priors than interactions. Their natural units are fractions of a scan.
     direct = product[:, 1]
     broad = product[:, 2]
     paired = product[:, 4]
@@ -172,8 +166,6 @@ def moments(z: Tensor, fit: Fit):
 
 def gram(centered: Tensor):
     if centered.is_cuda and centered.dtype == torch.float32:
-        # Centering before conversion preserves close-rival contrast. The tall
-        # local covariance uses Tensor Cores with FP32 accumulation.
         compact = centered.to(torch.float16)
         return torch.mm(compact.T, compact, out_dtype=torch.float32)
     return centered.T @ centered

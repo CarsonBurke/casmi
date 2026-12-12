@@ -148,7 +148,6 @@ def test_branch_ring_and_endpoint_impossibility():
     assert not {"1", "(", ")"} & after("C", "C4", 7)
     assert "1" in after("C", "C4", 8)
     assert "<eos>" not in after("C1(CC", "C3")
-    # The parent owns the open label. Returning would strand it on itself.
     assert ")" not in after("C1(CC", "C3")
     assert "1" in after("C1(CC", "C3")
 
@@ -223,8 +222,6 @@ def test_cpu_writer_guided_workspace_mask_and_failure(prior, monkeypatch):
     assert work.cond_cache.position.item() == 0 and not work.grammar.seen.any()
     assert not work.done.any()
 
-    # Only device graph capture is substituted. Exercise the real q_batch,
-    # prefix, failed-trajectory and optional hydrogen handling in sample_rounds.
     monkeypatch.setattr(work, "capture", lambda *args: None)
     monkeypatch.setattr(work, "graph", SimpleNamespace(replay=work._body))
     ids, scores, _, done = work.sample_rounds(formula, 1)

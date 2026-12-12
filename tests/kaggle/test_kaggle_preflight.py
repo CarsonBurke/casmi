@@ -38,7 +38,6 @@ def src(tmp_path):
 
 def test_closure_follows_deferred_and_relative_imports(src):
     reach = preflight.Tree("t", (src,), ("casmi.serve",))
-    # function-level `from casmi.heavy import train` reaches optim, as fserve's ftrain import does
     assert reach.closure() == ["casmi", "casmi.base", "casmi.heavy", "casmi.heavy.train", "casmi.optim",
                                "casmi.serve", "casmi.util"]
     assert reach.chain("casmi.optim") == "casmi.optim <- casmi.heavy.train <- casmi.serve:load"
@@ -56,7 +55,7 @@ def test_off_path_cuts_only_the_reviewed_function(src, monkeypatch):
     reach = preflight.Tree("t", (src,), ("casmi.serve",))
     assert "casmi.optim" not in reach.closure()
     assert reach.cut == {("casmi.serve", "load", "casmi.heavy"), ("casmi.serve", "load", "casmi.heavy.train")}
-    tree(src, {"casmi/serve.py": "def read():\n    from casmi.heavy import train\n"})  # the import moved
+    tree(src, {"casmi/serve.py": "def read():\n    from casmi.heavy import train\n"})
     assert "casmi.optim" in preflight.Tree("t", (src,), ("casmi.serve",)).closure()
 
 
@@ -64,7 +63,6 @@ def test_seed_files_and_further_roots(src, tmp_path_factory):
     bench = tree(tmp_path_factory.mktemp("bench"), {"scripts/__init__.py": "", "scripts/run.py": "import casmi.cli\n"})
     entry = tree(tmp_path_factory.mktemp("entry"), {"w1.py": "from scripts import run\n"})
     reach = preflight.Tree("t", (src, bench), (), (entry / "w1.py",))
-    # casmi.studies is absent, so `table` may be its attribute: the missing package stays, its member doesn't
     assert reach.closure() == ["casmi.cli", "casmi.studies", "scripts", "scripts.run"]
     assert reach.chain("casmi.studies") == "casmi.studies <- casmi.cli:main <- scripts.run <- w1.py"
 
@@ -91,13 +89,11 @@ def mirror(tmp_path, monkeypatch):
 
 
 def test_the_preflight_gets_the_mirror_python_under_its_own_venv_lock(mirror):
-    # kaggle_env.sh flocks the venv again; only the inherited descriptor keeps it from waiting on its parent forever
     with preflight.hold_venv() as lock:
         assert preflight.mirror_python(lock, timeout=30) == f"{mirror}/bin/python"
 
 
 def test_kaggle_env_opening_the_lock_afresh_would_wait_on_the_preflight(mirror):
-    # the control: without the inherited descriptor the same call blocks behind the preflight's own hold
     with preflight.hold_venv():
         proc = subprocess.Popen([preflight.HERE / "scripts/kaggle/kaggle_env.sh", mirror], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -139,5 +135,5 @@ def test_a_site_runtime_is_unpacked_once_by_its_receipts_digest(tmp_path, monkey
     target = preflight.unpacked("python-unused", runtime, lambda root, what: verified.append(what))
     assert (target / "torch/__init__.py").read_bytes() == b"x=1\n" and verified == ["casmi-torch-site"]
     assert preflight.unpacked("python-unused", runtime, lambda root, what: verified.append(what)) == target
-    assert verified == ["casmi-torch-site"]  # cached: neither verified nor unpacked again
-    assert sorted(p.name for p in (tmp_path / "runtimes").iterdir()) == sorted([target.name, ".lock"])  # no scratch
+    assert verified == ["casmi-torch-site"]
+    assert sorted(p.name for p in (tmp_path / "runtimes").iterdir()) == sorted([target.name, ".lock"])

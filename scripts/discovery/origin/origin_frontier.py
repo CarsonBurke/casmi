@@ -24,7 +24,6 @@ def curve(score, take, member, y):
     after = (other > t[rows]) == (sign > 0)
     order = np.lexsort((rows, after, threshold))
     rows, threshold, after, sign = (a[order] for a in (rows, threshold, after, sign))
-    # Starting with non-listed first removes all earlier listed rows if the truth is non-listed.
     same = ((np.arange(take.shape[1])[None] < t[:, None]) & take & ~opp).sum(1)
     start = 1 + same + truth * opp.sum(1)
     first = np.where(live, 1 / start, 0.0)

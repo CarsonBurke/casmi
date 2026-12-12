@@ -14,7 +14,6 @@ def dense(model, d, z):
     covariance = model["sigma2"] * np.eye(len(d)) + model["tau2"] * np.outer(d, d)
     chol = np.linalg.cholesky(covariance)
     positive, negative, signal = np.linalg.solve(chol, np.column_stack([z - mean, z + mean, mean])).T
-    # Like the fitted objective, omit the fixed n log(2 pi)/2.
     logdet_term = np.log(np.diag(chol)).sum()
     loss = 0.5 * (positive @ positive) + logdet_term
     other = 0.5 * (negative @ negative) + logdet_term
@@ -51,7 +50,6 @@ def test_literal_marginal_likelihood_at_mixed_widths(tau2):
 
 
 def test_physical_recovers_separation_after_normal_cdf_saturates():
-    # Equal measurements imply z=0 despite strong disagreement between predictions.
     obs = np.zeros((2, 2, 16))
     obs[:, :, 0] = 1
     obs[:, :, 5] = [[-1.0, -21.0], [-21.0, -1.0]]
@@ -67,7 +65,6 @@ def test_physical_recovers_separation_after_normal_cdf_saturates():
     model = dict(beta=0.57, sigma2=1.17, tau2=0.4)
     predicted = slope.predict(model, d, z)
     np.testing.assert_allclose(np.ravel(predicted), dense(model, d, z)[:2], atol=1e-13)
-    # For repeated evidence, the shared random slope bounds achievable discrimination.
     _, c = slope.predict(model, 1e5 * d, z)
     limit = math.erf(model["beta"] / math.sqrt(2 * model["tau2"]))
     assert 0 < predicted[1][0] < c[0] < 1
@@ -75,8 +72,6 @@ def test_physical_recovers_separation_after_normal_cdf_saturates():
 
 
 def test_positive_derivative_at_zero_does_not_prove_zero_random_slope():
-    # One high-leverage group stabilizes the pooled mean. The others disagree
-    # along the slope direction, with small within-group measurement errors.
     d = np.array([10.0, 10.0, 1.0, 1.0, 1.0, 1.0])
     z = 0.55 * d + np.array([0.1, -0.1, 1.1, 0.9, -0.9, -1.1])
     bounds = np.array([0, 2, 4, 6])

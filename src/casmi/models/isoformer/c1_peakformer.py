@@ -115,12 +115,10 @@ def _extract_one_scan_peaks(
     pmz = float(prec_all[row])
     pmz_ok = np.isfinite(pmz) and pmz > 0.0
     ad = int(ad_all[row])
-    # Apply Filter C (mass defect) for singly-charged spectra (default when polarity != 0 or unknown)
     use_defect = True
     if ad >= 0 and ad < len(pol_tbl) and pol_tbl[ad] == 0:
         use_defect = False
 
-    # Pass 1: apply SpecDenoise ABC with < min_peaks_keep(2) safety fallback
     keep = np.zeros(n_raw, dtype=np.uint8)
     n_fin = 0
     n_keep = 0
@@ -134,14 +132,11 @@ def _extract_one_scan_peaks(
         ok = True
         if pmz_ok:
             delta = abs(m - pmz)
-            # Filter A: precursor ringing sidelobes
             if delta > RINGING_MIN_DA and delta < RINGING_MAX_DA:
                 ok = False
-            # Filter B: above-precursor noise / C13 precursor isotopes
             if m > pmz + ABOVE_PMZ_DA:
                 ok = False
         if ok and use_defect:
-            # Filter C: chemically impossible mass defect (|charge| == 1)
             frac = m - math.floor(m)
             max_pos = DEFECT_POS_SLOPE * m + DEFECT_POS_INTERCEPT
             max_neg = DEFECT_NEG_SLOPE * m + DEFECT_NEG_INTERCEPT
@@ -157,13 +152,11 @@ def _extract_one_scan_peaks(
 
     min_need = 2 if n_fin >= 2 else n_fin
     if n_keep < min_need or w_keep <= 0.0:
-        # Safety fallback: keep all finite positive peaks
         for i in range(n_raw):
             m = float(mz_all[p0 + i])
             v = float(in_all[p0 + i])
             keep[i] = 1 if (np.isfinite(m) and np.isfinite(v) and v > 0.0 and m > 0.0) else 0
 
-    # Pass 2: find precursor peak (most intense within |mz - pmz| <= 0.05) and fragment base peak (< pmz - 1.6)
     best_prec_i = -1
     best_prec_v = 0.0
     max_frag_v = 0.0
@@ -184,7 +177,6 @@ def _extract_one_scan_peaks(
         return
 
     thr = min_rel * base_v
-    # Collect eligible fragment peaks
     frag_cnt = 0
     for i in range(n_raw):
         if keep[i] == 0 or i == best_prec_i:
@@ -273,9 +265,6 @@ def _extract_denoised_top_peaks_kernel(
     peak_mask = np.zeros((n_s, p_max), dtype=np.bool_)
     log101 = math.log(101.0)
 
-    # Delegate per-scan work to a non-parfor helper so Numba's parfor pass never
-    # lowers nested array expressions (`-fv`, `np.zeros`) inside `prange` (avoids
-    # LLVM parfor pointer corruption on 64-bit heaps).
     for s_idx in prange(n_s):
         _extract_one_scan_peaks(
             s_idx,
@@ -394,7 +383,6 @@ class _SDPASelfAttnBlock(nn.Module):
         )
 
     def forward(self, x: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tensor:
-        # valid_mask: (B, L) bool, caller guarantees >= 1 True per row
         b, seq_len, _ = x.shape
         h = self.ln1(x)
         qkv = self.qkv(h).view(b, seq_len, 3, self.n_heads, self.d_head)
@@ -434,7 +422,6 @@ class _BiasedCrossAttn(nn.Module):
         kv_in: torch.Tensor,
         attn_bias: torch.Tensor,
     ) -> torch.Tensor:
-        # q_in: (B, P_q, d), kv_in: (B, P_r, d), attn_bias: (B, H, P_q, P_r)
         b, pq, _ = q_in.shape
         pr = kv_in.shape[1]
         q = self.q_proj(q_in).view(b, pq, self.n_heads, self.d_head).transpose(1, 2)
@@ -478,7 +465,6 @@ class _BiCrossAttnLayer(nn.Module):
         bias_qr: torch.Tensor,
         bias_rq: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        # Simultaneous symmetric bi-directional cross-attention
         q_norm = self.ln_q(hq)
         r_norm = self.ln_q(hr)
         q_kv = self.ln_kv(hq)
@@ -513,8 +499,8 @@ def _compute_pairwise_mass_features(
     then cast to `out_dtype` (BF16/FP16 on GPU) to halve memory bandwidth in the pairwise bias MLP.
     """
     with torch.no_grad():
-        qm = q_mz.float().unsqueeze(2)  # (B, P_q, 1)
-        rm = r_mz.float().unsqueeze(1)  # (B, 1, P_r)
+        qm = q_mz.float().unsqueeze(2)
+        rm = r_mz.float().unsqueeze(1)
         qnl = q_nl.float().unsqueeze(2)
         rnl = r_nl.float().unsqueeze(1)
 
@@ -559,7 +545,6 @@ def _compute_pairwise_mass_features(
             ],
             dim=-1,
         )
-        # Exact R->Q symmetry: flip signed drifts and transpose (P_q, P_r) -> (P_r, P_q)
         feat_rq = torch.stack(
             [
                 f_mz_4, f_mz_12, f_mz_30, f_mz_ppm, -d_mz, f_mz_log,
@@ -579,7 +564,6 @@ class C1PeakFormer(nn.Module):
         self.cfg = cfg or C1PeakFormerConfig()
         d = self.cfg.d_model
 
-        # Stage 0: Intra-scan peak encoder (runs once per unique scan!)
         self.peak_proj = nn.Sequential(
             nn.Linear(self.cfg.peak_in_dim, d),
             nn.LayerNorm(d),
@@ -593,7 +577,6 @@ class C1PeakFormer(nn.Module):
             ]
         )
 
-        # Stage 1: Pairwise (Delta_mz, Delta_nl, Delta_carrier) bias + Bi-Directional Cross-Attention
         self.bias_mlp = nn.Sequential(
             nn.Linear(self.cfg.pair_bias_dim, 32),
             nn.GELU(),
@@ -626,7 +609,6 @@ class C1PeakFormer(nn.Module):
             nn.Linear(d // 2, 1),
         )
 
-        # Stage 2: Candidate-bag PMA pooler -> (cand_emb, marg_logit, max_pair_logit)
         self.bag_pma = _PMA(d, self.cfg.n_heads, n_seeds=self.cfg.n_bag_seeds, dropout=self.cfg.dropout)
         bag_in_dim = self.cfg.n_bag_seeds * d + self.cfg.bag_stat_dim
         self.bag_proj = nn.Sequential(
@@ -642,7 +624,6 @@ class C1PeakFormer(nn.Module):
         )
         self.pair_logit_scale = nn.Parameter(torch.tensor(0.5))
 
-        # Stage 3: Within-Bag Competitive Set Self-Attention Head (permutation-equivariant)
         self.comp_in_proj = nn.Linear(4, d)
         self.comp_block = _SDPASelfAttnBlock(d, self.cfg.n_heads, self.cfg.d_ff, self.cfg.dropout)
         self.comp_head = nn.Sequential(
@@ -651,10 +632,8 @@ class C1PeakFormer(nn.Module):
             nn.GELU(),
             nn.Linear(d // 2, 1),
         )
-        # Learned absent-option ("no match in bag") logit for (M+1)-way listwise CE
         self.null_logit = nn.Parameter(torch.tensor(0.0))
 
-        # V4-clean selection Platt/temperature calibration buffers
         self.register_buffer("cal_temp", torch.tensor(1.0, dtype=torch.float32))
         self.register_buffer("cal_bias", torch.tensor(0.0, dtype=torch.float32))
 
@@ -696,10 +675,9 @@ class C1PeakFormer(nn.Module):
         feat_qr, feat_rq = _compute_pairwise_mass_features(
             q_mz, q_nl, r_mz, r_nl, delta_carrier, has_carrier, out_dtype=dtype
         )
-        bias_qr = self.bias_mlp(feat_qr).permute(0, 3, 1, 2).contiguous()  # (B, H, P_q, P_r)
-        bias_rq = self.bias_mlp(feat_rq).permute(0, 3, 1, 2).contiguous()  # (B, H, P_r, P_q)
+        bias_qr = self.bias_mlp(feat_qr).permute(0, 3, 1, 2).contiguous()
+        bias_rq = self.bias_mlp(feat_rq).permute(0, 3, 1, 2).contiguous()
 
-        # Safe key masking (ensure >= 1 unmasked key per row to avoid NaN softmax for empty scans)
         r_has = r_mask.any(dim=-1, keepdim=True)
         r_safe = r_mask.clone()
         r_safe[:, 0] = r_safe[:, 0] | (~r_has[:, 0])
@@ -812,10 +790,9 @@ class C1PeakFormer(nn.Module):
         active = cand_mask if has_any_peak_match is None else (cand_mask & has_any_peak_match)
         dtype = cand_emb.dtype
 
-        n_active = active.sum(dim=-1, keepdim=True)  # (B_q, 1)
+        n_active = active.sum(dim=-1, keepdim=True)
         is_sole = (n_active <= 1).to(dtype).expand(bq, c_max)
 
-        # Exact O(C) leave-one-out max marginal logit (permutation-equivariant)
         neg_inf = torch.full_like(marg_logit, -1e4)
         act_marg = torch.where(active, marg_logit, neg_inf)
         if c_max >= 2:
@@ -840,7 +817,6 @@ class C1PeakFormer(nn.Module):
 
         h = (cand_emb + self.comp_in_proj(rel_feats)) * active.unsqueeze(-1).to(dtype)
 
-        # Safe mask for empty query bags (all inactive)
         has_any = active.any(dim=-1, keepdim=True)
         safe_active = active.clone()
         safe_active[:, 0] = safe_active[:, 0] | (~has_any[:, 0])
@@ -848,8 +824,6 @@ class C1PeakFormer(nn.Module):
         h = self.comp_block(h, safe_active)
         delta_comp = self.comp_head(h).squeeze(-1)
         if self.cfg.suppress_only:
-            # Pure competitive suppression: rivals can ONLY suppress weaker isomers and can NEVER
-            # inflate any candidate above its own spectral match evidence `marg_logit` (exact equality when M=1).
             has_other = (n_active > 1).to(marg_logit.dtype)
             suppression = F.softplus(delta_comp.float()).to(marg_logit.dtype)
             comp_logit = marg_logit - has_other * suppression
@@ -906,7 +880,6 @@ def score_candidate_pairs_peakformer(
     p_max = model.cfg.p_max
     d = model.cfg.d_model
 
-    # 1. Deduplicate scan pairs & compute cheap Numba pair_ctx / pre-rank features BEFORE any GPU work
     uniq = pairs.select("query_row", "lib_row").unique().sort("query_row", "lib_row").with_row_index("_pid")
     qa = uniq["query_row"].to_numpy().astype(np.int64)
     rb = uniq["lib_row"].to_numpy().astype(np.int64)
@@ -917,10 +890,6 @@ def score_candidate_pairs_peakformer(
     all_same_pol = (pair_ctx[:, 22] > 0.5).astype(np.bool_)
     all_ce_compat = (all_same_pol & ((pair_ctx[:, 20] < 0.5) | (pair_ctx[:, 19] <= 0.40))).astype(np.bool_)
 
-    # 2. Group scan pairs into (bag_id, row, key) candidate bags & keep ONLY top-m_max pairs BEFORE GPU encoding.
-    # Because `pre_rank` depends solely on `pair_ctx` and candidates with `c1_max_n_matched == 0` are hard-floored
-    # to ZERO_MATCH_FLOOR / 0.0 in `pool_candidate_bags` and `compete_query_bags`, encoding only the surviving
-    # active pairs & scans is 0.0 ULP identical while cutting GPU work 3x-20x on multi-scan panels.
     uniq_meta = uniq.with_columns(
         pl.Series("_pre", pre_rank),
         pl.Series("_nm", n_matched),
@@ -997,7 +966,6 @@ def score_candidate_pairs_peakformer(
         pair_ctx_act = pair_ctx[active_pids]
         delta_car_act, has_car_act = compute_pair_carrier_deltas(qa_act, rb_act, qstore, rstore)
 
-        # Encode ONLY the unique query & ref scans referenced by surviving top-m_max active pairs
         emb_np_dtype = np.float16 if amp else np.float32
         same_store = qstore is rstore
         if same_store:
@@ -1041,7 +1009,6 @@ def score_candidate_pairs_peakformer(
             qa_loc = np.searchsorted(uq_scans, qa_act)
             rb_loc = np.searchsorted(ur_scans, rb_act)
 
-        # 3. Encode surviving unique scan pairs via bi-directional peak-set cross-attention
         n_act_pairs = len(qa_act)
         act_emb = np.empty((n_act_pairs, d), dtype=np.float32)
         act_logit = np.empty(n_act_pairs, dtype=np.float32)
@@ -1066,7 +1033,6 @@ def score_candidate_pairs_peakformer(
             act_emb[i0:i1] = emb_t.float().cpu().numpy()
             act_logit[i0:i1] = log_t.float().cpu().numpy()
 
-        # Pool ONLY active candidates (inactive candidates stay at exact 0.0 / ZERO_MATCH_FLOOR)
         n_act_cands = len(active_cand_idx)
         for a0 in range(0, n_act_cands, bag_batch_size):
             a1 = min(a0 + bag_batch_size, n_act_cands)
@@ -1101,7 +1067,6 @@ def score_candidate_pairs_peakformer(
             marg_logits[c_idx] = ml_t.float().cpu().numpy()
             max_pair_logits[c_idx] = mpl_t.float().cpu().numpy()
 
-        # 4. Within-bag competitive set self-attention ONLY on bags that have >= 1 active candidate
         bag_ids = grouped["bag_id"].to_numpy()
         change = np.ones(n_cands, dtype=bool)
         change[1:] = bag_ids[1:] != bag_ids[:-1]

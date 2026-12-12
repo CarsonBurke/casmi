@@ -46,7 +46,6 @@ def test_per_role_physical_allowlist(monkeypatch):
 
 
 def test_equal_sized_lists_need_two_directions():
-    # One orientation misses 1.0. The other covers the extra peak at 2.0003.
     left = np.r_[1.0, np.arange(2.0, 9.0)]
     right = np.r_[2.0, 2.0003, np.arange(3.0, 9.0)]
     weight = np.ones(8)

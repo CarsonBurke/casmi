@@ -18,7 +18,6 @@ def example():
     obs[:, :, 7] = 0.1
     obs[:, :, 9] = np.log(100.0)
     obs[:, :, 14:] = np.repeat(g[:, :, 1::-1], np.diff(off), axis=0)
-    # One true-only weak vote and one rival-only weak vote in scans 0 and 1.
     obs[:3, 1, :7] = 0
     obs[:3, 1, 6] = 1
     obs[:3, 1, 9] = 0
@@ -88,7 +87,6 @@ def test_half_ties_orientation_and_component_bootstrap():
     result = measures([1, -1, 0, 1, 1, 0, -1, 1])
     np.testing.assert_allclose(result["single"], [1, 0.25, 0.75, 0])
     np.testing.assert_array_equal(result["both"], [1, 0, 0, 0])
-    # Joint cluster recovers the same mean on every resample.
     np.testing.assert_allclose(intervals(np.array([[1.0], [-1.0]]), np.zeros(2), draws=3), [[0, 0]])
     scores = {"conditional": np.array([1.0, 0.0, 0.0, -1.0]), "raw": np.array([-1.0, 0.0, 1.0, 1.0])}
     counts = {"selected": np.ones((4, 2))}

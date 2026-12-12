@@ -24,7 +24,6 @@ SOURCE = Path("data/tmp/discovery_analog_parent_20261212/parent/admitted.npz")
 ADMITTED = "116b0ae166fd2c660a174b9b0c35ad290e2a2696cdefdf8de14e55659166efd1"
 PORT = 1 << 20
 H = 1 << 13
-# Core and substituent digests, masses, atom counts, original row and oriented cut.
 DTYPE = np.dtype("u8,u8,f8,f8,i4,i2,u1,u1")
 
 

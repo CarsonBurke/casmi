@@ -62,7 +62,6 @@ def fit_grade():
     target, family = fit.prior.labels(part, fit.split.VERIFY, receipt)
     menu = SimpleNamespace(sid=m.sid[verify], groups=m.groups[verify])
     selected = {k: values[verify] for k, values in scores.items()}
-    # Use the unchanged ranking judge; formula mass validation is part of portable.price.
     rows = {k: prior.ranking.outcome(menu, target, z) for k, z in selected.items()}
     hit = target < menu.sid.shape[1]
     for k, z in selected.items():

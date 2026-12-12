@@ -70,7 +70,7 @@ from casmi.forward.resident import ResidentCollator
 from casmi.forward.resident_serve import _graph_page, resident_batches
 from casmi.molstore import MolStore
 
-ORDER = (2, 0, 1, 0, 2, 1)  # each molecule twice and shuffled: a packed store is any list of records
+ORDER = (2, 0, 1, 0, 2, 1)
 
 
 @pytest.fixture(scope="module")
@@ -86,7 +86,7 @@ def batches(packed):
     n = len(spectra.adduct_id)
     return [
         [(i, [3 * (i % 3), 3 * (i % 3) + 1, 3 * (i % 3) + 2]) for i in range(len(store))],
-        [(1, [3, 5]), (4, [6]), (3, [0, 1, 2, 4])],  # spectra of another molecule (a swap) are allowed
+        [(1, [3, 5]), (4, [6]), (3, [0, 1, 2, 4])],
         [(5, list(range(n)))],
     ]
 
@@ -130,7 +130,7 @@ def test_size_class_is_the_least_class_at_or_above():
         got = size_class(x, bits)
         np.testing.assert_array_equal(got, classes[np.searchsorted(classes, x)])
         assert all(size_class(int(v), bits) == int(c) for v, c in zip(x[::97], got[::97], strict=True))
-        wide = np.unique(got[x >= 2**bits])  # below 2**bits every integer is a class
+        wide = np.unique(got[x >= 2**bits])
         assert (wide[1:] / wide[:-1]).max() <= 1 + 1 / 2 ** (bits - 1)
     assert size_class(3_000_065, 4) == 3_145_728 and size_class(2**62 + 1, 3) == 2**62 + 2**60
     assert size_class(0, 3) == 0
@@ -143,7 +143,7 @@ def test_ranges_runs_and_first_unique():
     np.testing.assert_array_equal(lens, [4, 3, 0, 2])
     np.testing.assert_array_equal(within(np.array([2, 0, 3])), [0, 1, 0, 1, 2])
     rs = runs(np.array([0, 3, 3, 9, 2]), np.array([3, 0, 4, 1, 1]))
-    assert rs == [(0, 7), (9, 10), (2, 3)]  # [0,3) [3,3) [3,7) merge; the rest do not
+    assert rs == [(0, 7), (9, 10), (2, 3)]
     src = np.arange(20)
     dst = np.zeros(10, np.int64)
     assert copy_runs(dst, src, rs) == 9
@@ -160,7 +160,6 @@ def test_packed_store_sorts_formulas_and_keeps_fragments(setup, packed):  # noqa
         fv, fm = p.formula_table(i)
         assert (np.diff(fm) >= 0).all()
         sv, sm = store.formula_table(src)
-        # Every fragment keeps its formula (vector) through the remap.
         np.testing.assert_array_equal(fv[p.fragments(i)[4]], sv[store.fragments(src)[4]])
         np.testing.assert_array_equal(np.sort(fm), np.sort(sm))
         np.testing.assert_array_equal(p.atoms(i), store.atoms(src))
@@ -174,7 +173,7 @@ def test_source_rows_finds_each_records_own_row(setup, packed, tmp_path):  # noq
     store, _ = setup
     p, _ = packed
     twice = tmp_path / "twice"
-    pack_store([(store, i) for i in (*range(len(store)), 0)], twice)  # row len(store) repeats row 0's arrays
+    pack_store([(store, i) for i in (*range(len(store)), 0)], twice)
     source = MolStore(twice)
     off, rows = source_rows(p, source, len(source))
     for i, src in enumerate(ORDER):
@@ -189,7 +188,7 @@ def test_source_rows_finds_each_records_own_row(setup, packed, tmp_path):  # noq
 def test_pack_store_chunks_and_sources_agree(setup, tmp_path):  # noqa: F811
     """Chunked, from two source stores interleaved: the same store as one chunk from one source."""
     store, _ = setup
-    other = MolStore(Path(store._mapped["status"].filename).parent)  # the same records, another source
+    other = MolStore(Path(store._mapped["status"].filename).parent)
     refs = [(store if k % 2 else other, i) for k, i in enumerate(ORDER)]
     pack_store(refs, tmp_path / "a", chunk=4)
     pack_store([(store, i) for i in ORDER], tmp_path / "b", chunk=100)
@@ -227,7 +226,6 @@ def test_device_matching_equals_collator(packed):
         torch.testing.assert_close(b["item_valid"], a["item_valid"], rtol=0, atol=0)
         assert edge_set(b) == edge_set(a)
         assert info["edges"].item() == len(edge_set(a)) > 0
-        # Padding edges point at the dummy peak and row, as `Collator` pads them.
         pad = b["e_peak"] == bs.peaks - 1
         assert (b["e_item"][pad] == (bs.item_rows - 1) * 42).all() and (b["e_mz"][pad] == 100.0).all()
 
@@ -250,7 +248,7 @@ def test_native_order_matches_unsorted_collator(setup, tmp_path):  # noqa: F811
         torch.testing.assert_close(rebuilt[name], expected, rtol=0, atol=tolerance, equal_nan=True, msg=name)
 
 
-@pytest.mark.gpu  # torch.compile initialises CUDA, which a CPU run inside mlq refuses
+@pytest.mark.gpu
 def test_resident_gather_preserves_native_repeated_molecule_slots(setup, tmp_path):  # noqa: F811
     source, spectra = setup
     pack_store([(source, i) for i in ORDER], tmp_path, sort_formulas=False)
@@ -347,7 +345,6 @@ def test_count_edges_per_instance(packed):
         assert 0 < widest.item() <= 16 and trimmed.item() == 0
 
 
-
 def test_count_batch_matches_the_ragged_batch(packed):
     """A `CountShape` batch of the same instances: `count_rows` gives `expand`'s matching fields bitwise (what the
     isotope and lattice rows read too), so the same counts, from a fraction of the bytes."""
@@ -383,7 +380,6 @@ def test_a_gathered_store_collates_as_its_packed_store(setup, packed):  # noqa: 
         _, rs, *_ = collate_both(packed, items)
         items = sorted(items, key=lambda it: -int(store.atom_off[it[0] + 1] - store.atom_off[it[0]]))
         i_mol, i_spec = instances(items)
-        # Into zeroed buffers, as `BatchRing`'s slots are: past their counts the columns are left as they were.
         zeros = lambda c: np.zeros(c.nbytes, np.uint8)  # noqa: E731
         want = RaggedCollator(store, ps, rs)
         got = RaggedCollator(gathered, ps, rs)
@@ -393,7 +389,7 @@ def test_a_gathered_store_collates_as_its_packed_store(setup, packed):  # noqa: 
         want = CountCollator(store, ps, cs)
         want = want(i_mol, i_spec, zeros(want))["buf"].numpy().tobytes()
         counted = CountCollator(gathered, ps, cs)
-        for _ in range(2):  # the second batch into the same scratch room
+        for _ in range(2):
             assert counted(i_mol, i_spec, zeros(counted))["buf"].numpy().tobytes() == want
         a, b = Costs.of(store, ps, i_mol, i_spec), Costs.of(gathered, ps, i_mol, i_spec)
         for k in ("mol", "spec", "inst"):
@@ -417,9 +413,9 @@ def test_peak_edges_is_exact_inside_the_search_widening(packed):
             if not len(cand):
                 continue
             t = cand[torch.argmin((cand - mz[q]).abs())]
-            sign = 1.0 if q % 2 else -1.0  # the row sits above the window, or below it
+            sign = 1.0 if q % 2 else -1.0
             w = max(MATCH_PPM * 1e-6 * float(t), MATCH_ABS)
-            for _ in range(3):  # w depends on the peak's m/z
+            for _ in range(3):
                 mz[q] = t + sign * (w + 4e-7)
                 w = max(MATCH_PPM * 1e-6 * float(mz[q]), MATCH_ABS)
             moved += 1
@@ -433,7 +429,7 @@ def test_peak_edges_is_exact_inside_the_search_widening(packed):
         valid, _, lo, hi, *_ = _search(bx, MATCH_PPM, MATCH_ABS)
         prefix = torch.nn.functional.pad(torch.cumsum(valid.T.long(), 1), (1, 0))
         widened = ((prefix.gather(1, hi) - prefix.gather(1, lo)) * real).sum()
-        assert widened.item() > per_peak.sum().item()  # the moved rows were in the widening, and trimmed
+        assert widened.item() > per_peak.sum().item()
 
 
 @pytest.mark.gpu
@@ -454,7 +450,6 @@ def test_graphed_edge_count_equals_eager(packed):
         assert trimmed.item() == 0
         widest = max(widest, w.item())
     assert counter.graph is not None and counter.widest_max.item() == widest and counter.trimmed_total.item() == 0
-    # The count's own batch, through its own graph: the same counts.
     cs = CountShape(rs)
     compact, collate_c = EdgeCount(cs, torch.device("cuda")), CountCollator(store, ps, cs)
     for items in (batches(packed)[2], [(1, [3, 5]), (4, [6]), (1, [0])], batches(packed)[2], [(5, [0, 1])]):
@@ -533,11 +528,10 @@ def test_same_likelihood_with_repeated_molecules(packed):
         torch.testing.assert_close(lb, la, rtol=1e-5, atol=1e-5)
     _, rs, *_ = collate_both(packed, repeated)
     v = rs.views(RaggedCollator(store, PackedSpectra.build(spectra, max_peaks=64), rs)(*instances(repeated))["buf"])
-    assert v["n"].tolist() == [3, 8]  # three distinct molecules, eight instances
+    assert v["n"].tolist() == [3, 8]
 
 
 def test_pack_instances_respects_every_capacity_and_shares():
-    # Three molecules, two spectra; mol costs (mols, tokens, frags, bonds, formulas, codes).
     mol = np.array([[1, 5, 10, 4, 3, 16], [1, 3, 6, 2, 2, 4], [1, 9, 20, 8, 5, 64]])
     spec = np.array([[1, 7], [1, 4]])
     i_mol = np.array([0, 0, 1, 2, 2, 1])
@@ -545,14 +539,13 @@ def test_pack_instances_respects_every_capacity_and_shares():
     inst = np.stack([np.ones(6, np.int64), mol[i_mol, 4], mol[i_mol, 2], spec[i_spec, 1], np.array([3, 2, 1, 5, 4, 2])], 1)
     costs = Costs(i_mol, i_spec, mol, spec, inst)
     limits = np.full(len(COSTS), 10**9)
-    limits[COSTS.index("frags")] = 30  # molecules 0 and 2 (10 + 20) fit together, not with 1
+    limits[COSTS.index("frags")] = 30
     ends, totals = costs.pack(limits)
-    assert ends.tolist() == [3, 6]  # [m0 s0, m0 s1, m1 s0] then [m2 s0, m2 s1, m1 s1]
-    # The molecule shared by two instances of a batch counts once; so does a spectrum.
+    assert ends.tolist() == [3, 6]
     assert totals[0, COSTS.index("frags")] == 16 and totals[1, COSTS.index("frags")] == 26
     assert totals[0, COSTS.index("uspectra")] == 2 and totals[0, COSTS.index("pairs")] == 26
     assert totals[1, COSTS.index("edges")] == 11
-    limits[COSTS.index("edges")] = 4  # instance 3 alone has 5 edges
+    limits[COSTS.index("edges")] = 4
     with pytest.raises(BatchOverflow):
         pack_instances(costs, RaggedShape(rows=10**6, row_len=1, chunks=10**6, chunk_len=1, mols=10**6, atoms=10**6,
                                           bonds=10**6, formulas=10**6, frags=10**6, codes=10**6, uspectra=10**6,
@@ -560,8 +553,6 @@ def test_pack_instances_respects_every_capacity_and_shares():
 
 
 def test_packed_batches_place_in_token_rows():
-    # Isomers of 86 tokens fit two to a 256-token row, wasting 84 a row: a total-token bound alone would admit
-    # 11 to 5 rows (946 <= 1024 tokens) where only 10 place. The packer places them as the collator does.
     n = 40
     atoms = np.full(n, 85)
     mol = np.stack([np.ones(n, np.int64), atoms + 1, np.full(n, 10), np.full(n, 90), np.full(n, 5), atoms**2], 1)
@@ -577,7 +568,7 @@ def test_packed_batches_place_in_token_rows():
         row, _ = first_fit(atoms[a:e] + 1, 256, 5)
         assert (row >= 0).all()
     too_long = Costs(np.zeros(1, np.int64), np.zeros(1, np.int64), mol[:1] * [1, 4, 1, 1, 1, 1], np.array([[1, 20]]), inst[:1])
-    with pytest.raises(BatchOverflow, match="tokens"):  # 344 tokens: no row holds it
+    with pytest.raises(BatchOverflow, match="tokens"):
         pack_instances(too_long, shape)
     empty = Costs(np.zeros(0, np.int64), np.zeros(0, np.int64), mol[:0], np.zeros((0, 2), np.int64), inst[:0])
     got_ends, got_totals = empty.pack(shape.limits(), shape.rows, shape.row_len)
@@ -599,7 +590,6 @@ def test_fit_and_pack_on_real_instances(packed):
     items = [it for b in batches(packed) for it in b]
     i_mol, i_spec = instances(items)
     probe = RaggedShape.fit(Costs.of(store, ps, i_mol, i_spec), 10**6, 1.0, 64, 16)
-    # The probe shape holds every instance in one batch: count each one's edges there.
     edges = count_edges(probe.views(RaggedCollator(store, ps, probe)(i_mol, i_spec)["buf"]), probe)[0][: len(i_mol)].numpy()
     costs = Costs.of(store, ps, i_mol, i_spec, edges)
     shape = RaggedShape.fit(costs, 400, 0.5, 64, 16)
@@ -669,7 +659,7 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     ps = PackedSpectra.load(tmp_path)
     rows, specs = np.array([4, 1, 4, 0]), np.array([7, 2, 2])
     asked, randoms = {}, []
-    monkeypatch.setattr(store, "_random", False)  # advised on a store's first read-ahead
+    monkeypatch.setattr(store, "_random", False)
     for mod in (kpack, molstore):
         monkeypatch.setattr(mod, "read_ahead", lambda col, a, b: asked.setdefault(Path(col.filename).stem, (a.tolist(), b.tolist())))
         monkeypatch.setattr(mod, "random_access", lambda col: randoms.append(Path(col.filename).stem))
@@ -685,7 +675,7 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     before = [np.array(x) for x in (store.code, store.atom_feat, ps.mz, ps.feat)]
     store.read_ahead(rows)
     ps.read_ahead(specs)
-    PackedSpectra.build(spectra, max_peaks=64).read_ahead(specs)  # in memory: nothing to ask for
+    PackedSpectra.build(spectra, max_peaks=64).read_ahead(specs)
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
 
 
@@ -752,12 +742,12 @@ def test_an_append_that_died_part_way_is_rolled_back_before_the_next(packed, tmp
     refs = [(store, i) for i in range(len(store))]
     pack_store(refs, tmp_path / "whole")
     pack_store(refs[:2], tmp_path / "grown")
-    pack_store(refs[2:3], tmp_path / "dead")  # the dead attempt: some columns and an offset array grown, no status
+    pack_store(refs[2:3], tmp_path / "dead")
     g = tmp_path / "grown"
     _grow_npy(g / "atom_feat.npy", np.load(tmp_path / "dead/atom_feat.npy"))
     _grow_npy(g / "bonds.npy", np.load(tmp_path / "dead/bonds.npy"))
     _grow_npy(g / "atom_off.npy", np.load(tmp_path / "dead/atom_off.npy")[1:] + np.load(g / "atom_off.npy")[-1])
-    with open(g / "frag_lo.npy", "ab") as f:  # bytes written, header not yet rewritten
+    with open(g / "frag_lo.npy", "ab") as f:
         f.write(b"\0" * 24)
     append_store(g, store, [m for _, m in refs[2:]])
     for f in sorted((tmp_path / "whole").iterdir()):
@@ -815,10 +805,10 @@ def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(se
     order = np.array([4, 2, 0, 3, 1])
     permute_store(tmp_path / "p", tmp_path / "q", order)
     assert source_of(tmp_path / "q")[0] == root and source_of(tmp_path / "q")[2].tolist() == [0, 1, 2, 3, 0]
-    np.save(tmp_path / "q" / SOURCE_ROWS, np.array([0, 1, 2, 0]))  # not the store's 5 rows
+    np.save(tmp_path / "q" / SOURCE_ROWS, np.array([0, 1, 2, 0]))
     assert source_of(tmp_path / "q") is None
     store, _ = setup
-    pack_store([(store, 0)], tmp_path / "unrooted")  # a store opened from a path names no cache
+    pack_store([(store, 0)], tmp_path / "unrooted")
     assert source_of(tmp_path / "unrooted") is None
     append_store(tmp_path / "p", store, np.array([1]))
     assert source_of(tmp_path / "p") is None and not (tmp_path / "p" / SOURCE_ROWS).exists()
@@ -831,7 +821,7 @@ def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(se
     with pytest.raises(ValueError, match="not the named rows"):
         name_source(tmp_path / "r", cache, np.array([1, 3]))
     assert source_of(tmp_path / "r") is None
-    name_source(tmp_path / "r", cache, np.array([1, 2]))  # a store packed before packs named their rows
+    name_source(tmp_path / "r", cache, np.array([1, 2]))
     assert source_of(tmp_path / "r")[0] == root and source_of(tmp_path / "r")[2].tolist() == [1, 2]
 
 
@@ -843,7 +833,7 @@ def test_written_pack_is_the_built_pack(setup, tmp_path, features):  # noqa: F81
     n = len(spectra.adduct_id)
     ids = np.arange(0, n, 2)
     cap = int(np.diff(spectra.peak_off).max()) - 5
-    assert (np.diff(spectra.peak_off)[ids] > cap).any()  # the cap cuts some
+    assert (np.diff(spectra.peak_off)[ids] > cap).any()
     built = PackedSpectra.build(spectra, ids, max_peaks=cap, features=features)
     written = PackedSpectra.write(spectra, tmp_path / "w", ids, max_peaks=cap, features=features)
     for k, v in vars(built).items():
@@ -881,7 +871,6 @@ def test_repack_rewrites_the_spectra_under_the_new_cap_and_links_the_rest(setup,
         rp.repack(src, tmp_path / "out2", max_peaks=full, power=1.0)
 
 
-
 def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
     """A query is cut when one of its spectra holds more peaks than the cap; `past` is the mean over its spectra of
     the weight share past the cap strongest (an uncut spectrum's is 0)."""
@@ -891,7 +880,6 @@ def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
 
     from casmi.e2s.repack import past_cap
 
-    # Spectrum 0: five peaks (the cap keeps 3: the weights 5, 4, 3 of 15); spectrum 1: two; spectrum 2: three.
     pack = SimpleNamespace(off=np.array([0, 5, 7, 10]), w=np.array([1, 5, 2, 4, 3, 1, 1, 2, 2, 2], np.float32))
     t = past_cap(pack, pl.DataFrame({"qid": [0, 1, 2], "spectra": [[0, 1], [1], [2, 1]]}), cap=3)
     assert t["cut"].to_list() == [True, False, False] and t["n_cut"].to_list() == [1, 0, 0]
@@ -920,7 +908,7 @@ def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(t
     compact.swap(tmp_path / "store", tmp_path / "out", workers=1, log=lambda _: None)
     store = MolStore(molstore.CSRCache(tmp_path / "store", None, molstore.STORED_GROUPS))
     assert store.computed
-    pl.DataFrame({"a": np.arange(100_000)}).group_by(pl.col("a") % 7).len()  # the parent's polars pool runs
+    pl.DataFrame({"a": np.arange(100_000)}).group_by(pl.col("a") % 7).len()
     rows = np.array([3, 0, 4, 1, 3])
     gathered = kpack.GatheredStore(store, rows)
     room = {name: np.zeros((int(getattr(gathered, g)[-1]), *kpack.COLUMNS[name][1]) if name != "code" else
@@ -935,7 +923,7 @@ def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(t
             result.write_bytes(b"".join(room[k].tobytes() for k in sorted(room)))
         finally:
             os._exit(0)
-    gathered.gather(np.arange(len(rows)), want)  # after the fork: the worker had only what the store opened
+    gathered.gather(np.arange(len(rows)), want)
     deadline = time.monotonic() + 60
     while os.waitpid(pid, os.WNOHANG) == (0, 0):
         if time.monotonic() > deadline:

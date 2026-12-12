@@ -24,7 +24,6 @@ def fingerprints(tab, writer):
     """Read exact search drawings, using the already resolved V5 drawings for new keys."""
     s = tab.filter(pl.col("score").is_not_null())
     fp = np.zeros((len(tab), 256), np.uint8)
-    # This existing archive stores its SMILES as a NumPy object array.
     path = checked(base.DATA / "tmp/v32_full_run_20261211/fp_cache_eval_1012_v13cond.npz", FP)
     with np.load(path, allow_pickle=True) as z:
         names = z["smiles"]

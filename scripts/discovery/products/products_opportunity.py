@@ -281,9 +281,6 @@ def readout(net, old, inputs, peaks, environment, freq, offered):
     shifted = (b.hit[:, 3] & 7) != 4
     sharp = (m[:, 25] >= 0.5) | (m[:, 27] >= 0.5)
     multiplicity = ions(b.hit_live)
-    # Reassigning a rate by event needs a separate event input. For the
-    # coverage erasures hold the first message fixed and remove the final
-    # signal only, including when several assignments explain one ion.
     h_free = ions(emission * (~shifted))
     z.update(
         no_h=score(h_free, integ),
@@ -293,7 +290,6 @@ def readout(net, old, inputs, peaks, environment, freq, offered):
         unit_weight=ion_hazard.conditional(mass, integ, valid.float(), scans),
         dedup=ion_hazard.conditional(mass, integ, w * discount, scans),
     )
-    # Use precomputed full-owner hit frequencies, never virtual-row peers.
     hit = multiplicity > 0
     rival = freq[:, None, :].int() - hit.int()
     peers = offered[:, None, None].int() - 1
@@ -309,7 +305,6 @@ def readout(net, old, inputs, peaks, environment, freq, offered):
         no_repeated=signed - amount(repeated),
         no_loose=signed - amount(hit & ~accurate),
     )
-    # The paired reference has the original integrated absence exposure.
     left, right = old.root(s).chunk(2, -1)
     old_state = F.silu(left + right.flip(1)).flatten(0, 1)
     old_rate = 0.035 * torch.exp(3.0 * torch.tanh(old.rate(old_state).squeeze(1).float() / 3.0))

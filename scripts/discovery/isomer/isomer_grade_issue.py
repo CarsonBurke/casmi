@@ -28,7 +28,7 @@ from scripts.discovery.refit_model_data import require
 ROOT = Path("data/tmp/discovery_isomer_grade_20261211/issue")
 ARMS = ("catalogue", "contrast")
 BANK = "7ba25b150e2454d89ab73dd2e59dd47599ba664841ff5b32e6f7bdb547cda902"
-READER = "930f34bbbbb9f9eff4dac55659096a9e4e7833838e434b1172481abe51b89b4f"
+READER = "3c0ecc9e83012b35d19ee8bf282931671e39648e1c7ac2f1cb4a0373c4de385d"
 
 
 def models_from_bytes(payload, pin, device):
@@ -123,7 +123,6 @@ def queries(models, table, order):
 
 def compare(q, models, packed, shifts):
     bits = refit.unpack(packed, shifts).float()
-    # The bit channels have different norms in the two treatments.
     return torch.stack(tuple(q[j] @ models[arm].candidate(bits).T for j, arm in enumerate(ARMS)), dim=1)
 
 

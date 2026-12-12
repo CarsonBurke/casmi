@@ -166,7 +166,6 @@ def decision(p, z):
 
 
 def contrasts(p):
-    # Compare each true challenger with correct-head decoys at the same rank, source and margin band.
     d = p.d
     scores = {
         **p.diff,

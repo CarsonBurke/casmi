@@ -61,7 +61,6 @@ def test_fit_matches_signed_optimizer_on_unequal_scan_counts(monkeypatch):
     batches = train.prepare(fixture(), "cpu", training=True)
     assert sorted(len(b.target) for b in batches) == [1, 1, 3]
     models, _ = fit.initialize()
-    # Keep the original optimizer, loss and schedule intact. Substitute only the model under test.
     monkeypatch.setattr(train, "choice", SimpleNamespace(PeakCompetition=relational.Relation))
     with torch.random.fork_rng(devices=[]):
         expected, trace = train.fit_arm(batches, "paired", "cpu", epochs=2)
@@ -72,7 +71,6 @@ def test_fit_matches_signed_optimizer_on_unequal_scan_counts(monkeypatch):
 
 
 def test_recycled_final_pass_has_parameter_gradients_under_autocast():
-    # A detached first pass must not leave detached cached weights in the final pass.
     model = fit.initialize()[0]["recycled"]
     b = train.prepare(fixture(), "cpu", training=True)[0]
     with torch.amp.autocast("cpu", dtype=torch.bfloat16):

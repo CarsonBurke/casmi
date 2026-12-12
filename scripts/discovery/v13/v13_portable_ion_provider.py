@@ -31,8 +31,6 @@ def install(input_root):
     weights = files.pop()
     if hashlib.sha256(weights.read_bytes()).hexdigest() != WEIGHTS:
         raise ValueError("different triad checkpoint")
-    # Materialize Python sources beside the patched serving code so Triton and Numba
-    # can inspect their source locations. No spectrum or graph is persisted here.
     path = Path(__file__).parent / "discovery_triad"
     path.mkdir(exist_ok=True)
     for file, source in json.loads(zlib.decompress(base64.b64decode(PAYLOAD))).items():

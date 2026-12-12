@@ -28,8 +28,6 @@ from scripts.discovery import physical_centers_fit as trial
     ],
 )
 def test_proton_electron_and_isotope_signs(charge, delta, carrier, heavy):
-    # Independent arithmetic for the C3H8 and C3H6 graph pair. Product F
-    # always carries the selected adduct; loss has neither it nor electron.
     source, inv = _inputs()
     x = source.source.values.copy()
     h, c13 = 1.00782503223, 1.00335483507
@@ -53,8 +51,6 @@ def test_proton_electron_and_isotope_signs(charge, delta, carrier, heavy):
         if carrier not in ("[M+H]+", "[M-H]-"):
             bit = data.hits[:, 3] & 8 if data is k1 else data.hits[:, 1] & 16
             keep &= bit != 0
-        # Some graph sides correspond to different H transfers. Select the
-        # exact isotope channel and all observed carbon counts available.
         assert keep.any()
         ticks = data.hits[keep, 4:].copy().view("<i2").astype(np.int32)
         assert (abs(ticks[:, 0] - charge * 36) <= 1).all()

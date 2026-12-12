@@ -61,9 +61,6 @@ DEFAULT_EB_W1 = ROOT / "data/tmp/lead_ideas_20261126/error_budget_w1.parquet"
 DEFAULT_FR_W1 = ROOT / "data/tmp/lead_ideas_20261126/frontier_w1_rows.parquet"
 DEFAULT_OUT = ROOT / "data/tmp/writer_analog_20261124/w1_c3_rescue_v4_24k"
 
-# 11 x 64 = 704 draws per query:
-#   blind_top1 = slices 0..7 (8 x 64 = 512 draws, all on blind Formula #1)
-#   blind_top3 = slices 0..4 + 8..10 (8 x 64 = 512 draws: 320 F#1 + 128 F#2 + 64 F#3)
 SLICE_SPEC: tuple[tuple[str, int, str], ...] = (
     ("f1_lib_a", 0, "lib"),
     ("f1_lib_b", 0, "lib"),
@@ -91,7 +88,6 @@ def _select_w1_cohort(eb_path: Path, fr_path: Path, n_ctrl: int = 250, seed: int
         cohort=pl.lit("k128_pruned")
     )
     pres = eb.filter((pl.col("full_loss_parent_absent") == 0) & (pl.col("full_loss_pruned") == 0))
-    # Stratified deterministic sample across (pool, cls) for displacement control
     rng = np.random.default_rng(seed)
     pres_qids = pres["qid"].to_numpy()
     strata = (pres["pool"].cast(pl.String) + "/" + pres["cls"].cast(pl.String)).to_numpy()
@@ -110,7 +106,6 @@ def _select_w1_cohort(eb_path: Path, fr_path: Path, n_ctrl: int = 250, seed: int
     cohort_df = pl.concat([pa.select(cols), pr.select(cols), ctrl.select(cols)]).sort("qid")
     qset = set(cohort_df["qid"].to_list())
 
-    # Blind formula ranking strictly from archived K128 slate (`full_analog_mixed`, zero `is_true` peeking!)
     fr = (
         pl.read_parquet(fr_path, columns=["qid", "ik14", "formula", "full_analog_mixed", "p_absent"])
         .filter(pl.col("qid").is_in(list(qset)) & pl.col("formula").is_not_null())
@@ -126,7 +121,6 @@ def _select_w1_cohort(eb_path: Path, fr_path: Path, n_ctrl: int = 250, seed: int
         if len(lst) < 3:
             lst.append(str(fm))
 
-    # Top-4 DB seeds per (qid, formula) ranked strictly blindly by `full_analog_mixed`
     seed_rank = (
         fr.filter(pl.col("full_analog_mixed").is_not_null())
         .sort(["qid", "formula", "full_analog_mixed", "ik14"], descending=[False, False, True, False], nulls_last=True)
@@ -155,9 +149,9 @@ def _decode_slices(
     spectra: list[np.ndarray],
     an_store: AnalogStore,
     an_list: list[tuple[np.ndarray, np.ndarray]],
-    slice_formulas: list[np.ndarray],  # per slice: (N, E) int16 formula counts
+    slice_formulas: list[np.ndarray],
     slice_kinds: list[str],
-    slice_db_ids: list[list[list[int]]],  # per slice: list[N] of list[<=4] db_bank ids
+    slice_db_ids: list[list[list[int]]],
     db_bank: dict[str, np.ndarray],
     cand_store: Candidates,
     draws_per_slice: int,
@@ -185,7 +179,6 @@ def _decode_slices(
     t0 = time.monotonic()
     gws: GuidedDecodeWorkspace | None = None
     timings: dict[str, float] = {}
-    # Cache hypothesis_rows per distinct formula matrix id so slices sharing F#1 reuse peak annotation!
     hyp_cache: dict[bytes, list[tuple[int, int, dict[str, np.ndarray]]]] = {}
 
     for index, sid in enumerate(slices):
@@ -325,7 +318,6 @@ def stage_decode(args: argparse.Namespace) -> None:
     cohort_df, blind_info = _select_w1_cohort(args.eb_w1, args.fr_w1, n_ctrl=args.n_ctrl, seed=0)
     top3_f = blind_info["top3_f"]
     seeds_by_qf = blind_info["seeds_by_qf"]
-    # Also index seeds_by_qf under neutral Hill string so neutral FormulaHead formulas find charged K128 DB seeds!
     for (q, fm), iks in list(seeds_by_qf.items()):
         nf = _norm_hill(fm)
         if nf and (q, nf) not in seeds_by_qf:
@@ -348,7 +340,6 @@ def stage_decode(args: argparse.Namespace) -> None:
     an_list = _load_analog_list(args.analog_store, "eval", "mixed", pack_qids)
     assert an_list is not None
 
-    # Build per-slice formula strings + DB seed ik14 lists (strictly blind!)
     n = len(qids)
     uniq_iks_set: set[str] = set()
     slice_f_strs: list[list[str]] = []
@@ -361,7 +352,6 @@ def stage_decode(args: argparse.Namespace) -> None:
         for q in qids.tolist():
             fs = top3_f.get(int(q), [])
             if not fs:
-                # Strictly blind: never peek at truth_formula if K128 has 0 rows; emit dummy minimal formula (scores 0)
                 f_list.append("CH4")
                 s_list.append([])
                 continue
@@ -375,7 +365,6 @@ def stage_decode(args: argparse.Namespace) -> None:
         slice_kinds.append(skind)
         slice_seed_iks.append(s_list)
 
-    # Oracle extra cohort: only misses where neutral(blind_f1) != neutral(truth_formula) (for exact oracle upper bound!)
     oracle_idx = np.empty(0, dtype=np.int64)
     if not args.blind_only:
         bf1_norm = [_norm_hill(str(s)) for s in cohort_df["blind_f1"].to_list()]
@@ -394,7 +383,6 @@ def stage_decode(args: argparse.Namespace) -> None:
 
     uniq_iks = sorted(uniq_iks_set)
     ik_to_id = {ik: i for i, ik in enumerate(uniq_iks)}
-    # Collect formula counts for all unique DB seeds (w1_all has cand_store.formula!)
     slice_formulas = [formula_counts(fl) for fl in slice_f_strs]
     slice_db_ids = [[[ik_to_id[ik] for ik in iks] for iks in s_list] for s_list in slice_seed_iks]
 
@@ -430,7 +418,6 @@ def stage_decode(args: argparse.Namespace) -> None:
             args.draws_per_slice, args.q_batch, "w1_blind",
             slice_indices=TOP3_SLICES if top3_only else None,
         )
-        # Also decode oracle_extra (only the ~56 misses where blind_f1 != truth_formula)
         rep_oracle = None
         if len(oracle_idx) > 0:
             o_qids = qids[oracle_idx]
@@ -577,7 +564,6 @@ def _resolve_unique_draws(
 
     import multiprocessing as mp
 
-    # Stage A: fast parallel parse + stereo-free canonical SMILES + formula (forkserver safe post-CUDA)
     t1 = time.monotonic()
     parse_chunks = [uniq_rows[i : i + 2048] for i in range(0, len(uniq_rows), 2048)]
     parsed: list[tuple[str, str] | None] = []
@@ -593,7 +579,6 @@ def _resolve_unique_draws(
                 parsed.extend(out)
     t_parse = time.monotonic() - t1
 
-    # Stage B: deduplicate unique stereo-free `csmi` -> dynamic chunked `metric_key` ONCE
     t2 = time.monotonic()
     uniq_csmis: list[str] = []
     csmi_to_id: dict[str, int] = {}
@@ -704,7 +689,6 @@ def stage_prep(args: argparse.Namespace) -> None:
             rdf.write_parquet(args.out / f"{arm_name}_reach.parquet")
             cdf.write_parquet(args.out / f"{arm_name}_top48.parquet")
 
-            # Build rescore Candidates store for blind arms
             if arm_name in ("blind_top1", "blind_top3"):
                 store_dir = args.out / "rescore_cands" / arm_name
                 written = write_candidates(store_dir, cdf.select("qid", "ik14", "smiles", "formula"),
@@ -793,10 +777,9 @@ def stage_eval(args: argparse.Namespace) -> None:
     eb = pl.read_parquet(args.eb_w1)
     fr = pl.read_parquet(args.fr_w1, columns=["qid", "ik14", "key", "is_true", "writer_analog_mixed", "full_analog_mixed", "p_absent"])
     meta = pl.read_parquet(args.out / "w1_rescue_meta.parquet")
-    N_W1 = eb.height  # 2,736
-    N_PRES = int(((eb["full_loss_parent_absent"] == 0) & (eb["full_loss_pruned"] == 0)).sum())  # 2,094
+    N_W1 = eb.height
+    N_PRES = int(((eb["full_loss_parent_absent"] == 0) & (eb["full_loss_pruned"] == 0)).sum())
 
-    # Map existing K128 rows by qid (deduplicated by metric_key[:14] max score)
     fr_m = fr.with_columns(mk14=pl.col("key").str.slice(0, 14))
     by_q_k128: dict[int, dict[str, tuple[bool, float, float]]] = {}
     for qid, mk, it, wsc, fsc in fr_m.select("qid", "mk14", "is_true", "writer_analog_mixed", "full_analog_mixed").iter_rows():
@@ -817,7 +800,6 @@ def stage_eval(args: argparse.Namespace) -> None:
             return 0.0
         better = sum(1 for k, (_, s) in sc_map.items() if k != truth_mk and s > st)
         tied = sum(1 for k, (_, s) in sc_map.items() if k != truth_mk and s == st)
-        # Expected tie rank
         if better >= 25:
             return 0.0
         ranks_t = [1.0 / (better + 1 + j) for j in range(tied + 1) if better + 1 + j <= 25]
@@ -830,7 +812,6 @@ def stage_eval(args: argparse.Namespace) -> None:
         for qid, ik, wc in canon.filter(pl.col("writer_canon").is_not_null()).select("qid", "ik14", "writer_canon").iter_rows():
             gen_by_q.setdefault(int(qid), []).append((str(ik)[:14], float(wc)))
 
-        # Evaluate exact writer-slate insertion AND margin-gated insertion (only insert if gen_sc > max_k128_w + margin)
         arm_res = {}
         for gate_name, p_thr, w_margin in [
             ("writer_slate_unconditional", 0.0, -1e9),
@@ -871,7 +852,6 @@ def stage_eval(args: argparse.Namespace) -> None:
                     if delta < -1e-9:
                         n_ctrl_hurt += 1
 
-            # Exact net W1 MRR delta: exact gain on ALL 642 misses + extrapolated displacement across 2,094 present bags
             w1_rescue_pa = sum_pa / N_W1
             w1_rescue_pr = sum_pr / N_W1
             ctrl_mean_delta = sum_ctrl_delta / max(1, n_ctrl)
@@ -887,7 +867,6 @@ def stage_eval(args: argparse.Namespace) -> None:
                 "w1_disp_est": w1_disp_est,
                 "net_w1_mrr_delta": net_w1,
             }
-        # Also compute oracle-verifier upper bound on rescued misses (if independent verifier picks truth among top-48 + K128)
         pa_o = pr_o = 0
         for qid, coh, tk in meta.select("qid", "cohort", "truth_key").iter_rows():
             tmk = str(tk)[:14]

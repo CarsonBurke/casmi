@@ -18,7 +18,6 @@ class Store:
 
 
 def test_restore_cannot_hide_missing_graph_by_wrapping_request_keys():
-    # Both requested keys become 0 in uint8. Only the first graph came back.
     grid = SimpleNamespace(rows=np.array([0]), scan_ids=np.array([0]))
     with pytest.raises(ValueError, match="grid"):
         raw_reader._restore(grid, np.array([0, 0], "u1"), np.array([0, 64], "u1"), 4)
@@ -29,7 +28,6 @@ def test_restore_widens_valid_keys_and_rejects_request_aliases():
     ids = np.zeros(3, dtype=np.uint8)
     rows = np.array([64, 0, 64], dtype=np.uint8)
     np.testing.assert_array_equal(raw_reader._restore(grid, ids, rows, 4), [1, 0, 1])
-    # (63, 4) aliases (64, 0) if the request scan axis goes unchecked.
     with pytest.raises(ValueError):
         raw_reader._restore(grid, np.array([0, 4]), np.array([0, 63]), 4)
 
@@ -65,8 +63,6 @@ def test_boolean_padding_must_not_become_a_real_index(groups, owners, rows):
 
 @pytest.mark.parametrize("limit", [1, 4, 5, 6, 10])
 def test_soft_limit_preserves_slot_votes_and_empty_neighbors(limit):
-    # Empty owners surround an exact-cost four-vote owner and a six-vote
-    # owner. The latter repeats a drawing. Their scan orders are nonmonotone.
     groups = [np.array(g, dtype=np.int64) for g in ([], [5, 1], [], [4, 0, 3], [], [2], [])]
     owners = np.array([3, 0, 5, 1, 4, 3, 1, 6, 2])
     rows = np.array([2, 1, 2, 0, 2, 2, 2, 0, 1])

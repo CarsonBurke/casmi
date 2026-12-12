@@ -70,8 +70,6 @@ def run(work, mounted):
     state = {}
     time_read = perf_counter()
 
-    # Only inputs independent of the new reader are replayed. Membership and order were
-    # checked independently at every proposal in 40410. Recompute density from the mount.
     service.catalog.measurements = lambda *_: (grid, bank)
     service.catalog.search = lambda *_: (menu, {"gate": "40410"})
     service.exposure = lambda *_: physical

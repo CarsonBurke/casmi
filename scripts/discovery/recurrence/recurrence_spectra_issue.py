@@ -124,8 +124,6 @@ def _encode(scans, off, mz, intensity, pmz, charge, prob, energy, delta, old_ptr
                 if y > 0.55:
                     token = BASE[1] + _fine(y, 250, 600, 16384)
                     n = _accumulate(state, n, s, p, c, d, token, NOM + min(NOM - 1, int(y + 0.5)), 0.85 * w)
-        # Use total expected abundance as a scale. The expectation against
-        # a different scan cannot exceed its marginal under the same draw.
         norm = np.zeros(2)
         for k in range(n):
             t = used[k]
@@ -134,8 +132,6 @@ def _encode(scans, off, mz, intensity, pmz, charge, prob, energy, delta, old_ptr
             t = used[k]
             g = int(t >= BASE[1])
             if seen[t] >= 2 and not existing[t] and pair > 0:
-                # Divide two conditional expectations. The common probability
-                # of sampling distinct scans cancels.
                 cross = mass[t] * frequency[t] - repeat[t]
                 w = np.sqrt(power[g] * cross / norm[g])
                 stats[i, 0] += 1

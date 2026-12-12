@@ -97,8 +97,6 @@ def resolve(profile):
     public = ident.catalogue_keys(req.public)
     summary["exact"] = ident.check_repeats(rows, tape, exact)
     summary["merged"] = ident.settle(rows, ids, where, req, generated, public)
-    # No public-public alias needs rediscovery. Their original representative was
-    # already chosen against the official metric, irrespective of native tautomer.
     y = rows.labels
     fixed = rows.fixed
     baseline = y.target < fixed - 1

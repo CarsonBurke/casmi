@@ -90,8 +90,6 @@ def contributions(seen_rr, full_rr, risk):
 
 
 def _order(priority, component, change):
-    # Bootstrap replicas repeat scans. Only the multiplicity of each score group
-    # changes, so sorting once is equivalent to sorting every repeated roster.
     idx = np.argsort(-priority, kind="stable")
     sorted_values = priority[idx]
     starts = np.r_[0, 1 + np.flatnonzero(sorted_values[1:] != sorted_values[:-1])]
@@ -106,7 +104,6 @@ def _routed_gain(count, budget, order):
         weight = np.add.reduceat(weight, starts, axis=1)
         gain = np.add.reduceat(gain, starts, axis=1)
     prefix = np.cumsum(weight, axis=1)
-    # At the first prefix reaching the budget, the last group has positive mass.
     boundary = (np.arange(len(count)), np.argmax(prefix >= budget[:, None], axis=1))
     unused = (prefix[boundary] - budget) / weight[boundary]
     partial = unused * gain[boundary]
@@ -121,7 +118,6 @@ def _bootstrap(seen, full, priorities, component, draws):
     names = ("none", "uniform", *priorities, "full")
     estimates = {name: np.empty(draws) for name in names}
     rng = np.random.default_rng(412)
-    # Keep the temporary count and gain matrices bounded for the full scan roster.
     for lo in range(0, draws, 64):
         size = min(64, draws - lo)
         block = slice(lo, lo + size)

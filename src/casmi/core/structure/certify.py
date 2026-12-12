@@ -36,10 +36,10 @@ from numba import njit
 from casmi.structure.inchi import INCHI_BONDED, METAL  # noqa: F401  (METAL: the bonds a skeleton cuts)
 
 
-LEAVES = 4096  # search leaves past which a graph is refused (the caller falls back to RDKit)
+LEAVES = 4096
 SKELETON_BOND = 1
-BOND_LABELS = 8  # identity bond labels are 0 .. BOND_LABELS - 1 (`certificate`'s radix)
-SKELETON_RADIX = SKELETON_BOND + 1  # a skeleton's bonds are all SKELETON_BOND
+BOND_LABELS = 8
+SKELETON_RADIX = SKELETON_BOND + 1
 
 
 @njit(cache=True, inline="always")
@@ -58,7 +58,7 @@ def atom_label(element: np.ndarray, charge: np.ndarray, hs: np.ndarray, radical:
             | np.asarray(radical, np.int64) << 18 | np.asarray(isotope, np.int64) << 21)
 
 
-_SHIFT = np.int64(48)  # a cell's place above, the hash of its atoms' neighbourhoods below
+_SHIFT = np.int64(48)
 _LOW = np.uint64((1 << 48) - 1)
 
 
@@ -195,7 +195,7 @@ def certificate(label: np.ndarray, off: np.ndarray, nbr: np.ndarray, bond: np.nd
     colour = np.empty(n, np.int64)
     rank = np.argsort(label)
     cells = 0
-    for i in range(n):  # cells of the labels, in label order
+    for i in range(n):
         if i == 0 or label[rank[i]] != label[rank[i - 1]]:
             start = i
             cells += 1
@@ -221,7 +221,7 @@ def certificate(label: np.ndarray, off: np.ndarray, nbr: np.ndarray, bond: np.nd
         nxt[depth] += 1
         c = stack[depth].copy()
         start = c[v]
-        for w in range(n):  # v keeps the cell's place, the rest of the cell moves one on
+        for w in range(n):
             if c[w] == start and w != v:
                 c[w] = start + 1
         c, cells = _refine(c, cells_at[depth] + 1, off, nbr, bond, n)

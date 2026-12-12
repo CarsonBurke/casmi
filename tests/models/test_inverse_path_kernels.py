@@ -1,6 +1,6 @@
 import pytest
 import torch
-import torch.utils._triton  # conftest clears its capability cache before CUDA tests
+import torch.utils._triton
 
 from casmi.inverse import path_kernels, path_ops
 
@@ -17,7 +17,6 @@ def _run(ops, rows, edge, values, weight, direction, seeds):
 
 
 def _case(width, dtype, device):
-    # Dyadic values make exact equality meaningful even with atomic additions.
     torch.manual_seed(7803)
 
     def signed(n, d=width):

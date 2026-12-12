@@ -51,8 +51,8 @@ def use_blocking_sync() -> None:
     context's. Once the context exists, later calls check that it took the flag."""
     import ctypes
 
-    cudart = ctypes.CDLL(f"libcudart.so.{torch.version.cuda.split('.')[0]}")  # torch's, already loaded
-    blocking = 0x04  # cudaDeviceScheduleBlockingSync
+    cudart = ctypes.CDLL(f"libcudart.so.{torch.version.cuda.split('.')[0]}")
+    blocking = 0x04
     if torch.cuda.is_initialized():
         flags = ctypes.c_uint()
         assert cudart.cudaGetDeviceFlags(ctypes.byref(flags)) == 0 and flags.value & 0x7 == blocking, \
@@ -61,7 +61,6 @@ def use_blocking_sync() -> None:
     assert cudart.cudaSetDeviceFlags(blocking) == 0, "cudaSetDeviceFlags failed"
 
 
-# Inductor modes without its own CUDA graphs, which cannot nest inside the captures here.
 COMPILE_MODES = ("default", "max-autotune-no-cudagraphs")
 
 
@@ -92,25 +91,12 @@ class _GuardedStaticForward:
         self._compiled, self._validate = compiled, validate
 
     def __call__(self, batch):
-        self._validate(batch)  # every invocation, outside the traced tensor program
+        self._validate(batch)
         return self._compiled(batch)
 
 
-# Whether this torch gives a `torch.compile` call its own recompile budget (`recompile_limit` with
-# `isolate_recompiles`, torch >= 2.11): each compiled region then counts only its own specialisations, including
-# those of every frame it reaches (a submodule's forward, a helper shared with another region, a graph break's
-# resume function). Kaggle's image (torch 2.10) has neither argument.
 _REGION_BUDGETS = {"recompile_limit", "isolate_recompiles"} <= set(inspect.signature(torch.compile).parameters)
 
-# Past its recompile limit a compiled region is an error, process-wide, not Dynamo's silent fall back to eager: every
-# casmi compile goes through `compiled` (tests/nn/test_cuda_graph.py checks), so a region's limit is the variants its
-# site declares, and an undeclared `torch.compile` (a script's) fails at Dynamo's default of 8. A shape past the
-# declaration is a bug in the site's shape classes: an eager step at every later call (kaggle v7's writer went eager,
-# then died at the limit), and raising names it where it starts. Set at import: every compiling module imports this
-# one. A served kernel that must degrade instead of failing (the writer on a hidden rerun) sets CASMI_RECOMPILE_FAIL=0
-# before casmi starts: past a region's limit its calls then run eager, under Dynamo's logged warning, fullgraph
-# regions included (Dynamo raises past the limit of a fullgraph region whatever the flag, so `compiled` drops
-# fullgraph when the flag is off).
 def fail_past_limit(environ=os.environ) -> bool:
     """Whether a compiled region fails past its recompile limit: yes unless CASMI_RECOMPILE_FAIL is "0"."""
     return environ.get("CASMI_RECOMPILE_FAIL", "1") != "0"
@@ -120,13 +106,6 @@ FAIL_PAST_LIMIT = fail_past_limit()
 torch._dynamo.config.fail_on_recompile_limit_hit = FAIL_PAST_LIMIT
 
 
-# One libdevice for the whole process, Triton's bundled one, fixed before anything compiles. A compile with
-# `emulate_precision_casts` (the fused EMA, `casmi.training`) switches the process to the CUDA toolkit's libdevice
-# from then on (`torch._inductor.runtime.compile_tasks._set_triton_libdevice_path`), and each FX cache entry records
-# the libdevice it was built with: graphs compiled after the first fused update keyed differently from those before
-# it, so a process compiling them in another order (a precompile, a slice) missed their entries (gen's mfo-reg3, job
-# 21451: 253 entries rewritten, all keys equal, libdevice the only difference). Pinned, call order no longer decides
-# which libdevice a kernel calls. An explicit TRITON_LIBDEVICE_PATH is kept.
 def pin_libdevice(environ=os.environ) -> None:
     """Sets TRITON_LIBDEVICE_PATH to Triton's bundled libdevice (the path its CUDA backend defaults to) unless set
     or not a CUDA build. Found from Triton's package location alone: no Triton import, no driver call, so it is safe
@@ -143,8 +122,6 @@ def pin_libdevice(environ=os.environ) -> None:
 
 pin_libdevice()
 
-# torch < 2.11 only: the specialisations every `compiled` call in this process has declared, Dynamo's recompile limit
-# inside their calls (`_Budgeted`).
 _DECLARED = 0
 
 
@@ -170,7 +147,6 @@ class _Budgeted:
     def __call__(self, *args, **kwargs):
         if torch.compiler.is_compiling():
             return self._source(*args, **kwargs)
-        # Set and restored directly: 4 us a call, where `config.patch` costs 79 (a compiled call's own is ~10).
         config = torch._dynamo.config
         held = config.recompile_limit, config.fail_on_recompile_limit_hit
         config.recompile_limit, config.fail_on_recompile_limit_hit = max(held[0], _DECLARED), FAIL_PAST_LIMIT
@@ -180,7 +156,7 @@ class _Budgeted:
             config.recompile_limit, config.fail_on_recompile_limit_hit = held
 
     def __getattr__(self, name):
-        if name in ("_compiled", "_source"):  # not yet set (a copy or unpickle in progress): no recursion
+        if name in ("_compiled", "_source"):
             raise AttributeError(name)
         return getattr(self._compiled, name)
 
@@ -204,13 +180,6 @@ class _Region:
         self.rid, self.users = rid, weakref.WeakSet()
 
 
-# Regions per site (code, declaration), reused once free. Each `torch.compile(isolate_recompiles=True)` opens a new
-# region, and Dynamo keeps a region's cache entries on the code object for the life of the process, so a site that
-# compiles a new instance per call (`forward_scores`, `fast_decode`'s workspaces) would retrace at every call, leak
-# its entries, and fail at Dynamo's cap on a code object's entries over all regions (`accumulated_recompile_limit`,
-# 256). A new instance takes a free region of its site instead, where the instance before it left its entries: the
-# same shapes hit them, as instances of a plain `torch.compile` share one cache; instances alive together keep
-# regions of their own, each its own budget.
 _REGIONS: dict[tuple, list[_Region]] = {}
 _REGIONS_LOCK = threading.Lock()
 
@@ -220,7 +189,7 @@ def _region_key(code, variants: int, mode: str, fullgraph: bool, dynamic, option
         frozen = tuple(sorted((k, tuple(sorted(v.items())) if isinstance(v, dict) else v) for k, v in options.items()))
         key = (code, variants, mode, fullgraph, dynamic, frozen)
         hash(key)
-    except TypeError:  # an unhashable option: a region of its own
+    except TypeError:
         return None
     return key
 
@@ -234,7 +203,7 @@ def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
     def compile_(limit):
         return torch.compile(fn, recompile_limit=limit, isolate_recompiles=True, **kw)
 
-    def rid_of(out):  # None for what is not a Dynamo region (a test's stand-in for torch.compile)
+    def rid_of(out):
         return getattr(getattr(out, "dynamo_ctx", out), "_isolate_recompiles_id", None)
 
     if key is None:
@@ -249,13 +218,13 @@ def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
             _REGIONS.setdefault(key, []).append(region)
         else:
             left = len(eval_frame._get_cache_entries_for_region(code, region.rid))
-            held = eval_frame._next_isolate_recompiles_id  # the id the new region's context takes, at its __init__
+            held = eval_frame._next_isolate_recompiles_id
             eval_frame._next_isolate_recompiles_id = itertools.repeat(region.rid)
             try:
                 out = compile_(variants + left)
             finally:
                 eval_frame._next_isolate_recompiles_id = held
-            if rid_of(out) is None:  # a stand-in, as in the fresh branch: no Dynamo region, so it holds none
+            if rid_of(out) is None:
                 return out
             if rid_of(out) != region.rid:
                 raise RuntimeError("torch.compile no longer takes its region id from eval_frame's counter")
@@ -279,7 +248,7 @@ def compiled(fn: Callable, *, variants: int, mode: str = "default", fullgraph: b
     if variants < 1:
         raise ValueError(f"a compiled region takes at least one specialisation, not {variants}")
     fullgraph = fullgraph and FAIL_PAST_LIMIT
-    if "options" in options and mode == "default":  # torch.compile takes a mode or Inductor options, not both
+    if "options" in options and mode == "default":
         mode = None
     if _REGION_BUDGETS:
         code = _site_code(fn)
@@ -320,9 +289,6 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: i
     tensor_forward, validate = parts
     options = {}
     if graph_observer is not None:
-        # Delegate to the same Torch Inductor wrapper used by torch.compile's
-        # default backend, including its configuration handling. This internal
-        # API is intentionally source-pinned by any study that uses the observer.
         inductor = torch._TorchCompileInductorWrapper(mode, None, dynamic=False)
 
         def observed_inductor(graph, example_inputs):
@@ -347,7 +313,6 @@ def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
     cycle also holds that call's activations on the device."""
     gc.collect()
     graph = torch.cuda.CUDAGraph()
-    # thread_local: the DataLoader's pin-memory thread keeps calling CUDA while the graph is captured.
     with torch.cuda.graph(graph, pool=pool, capture_error_mode="thread_local"):
         fn()
     return graph
@@ -380,13 +345,13 @@ class StaticBatch:
     def __init__(self, shape: Shape, device: torch.device):
         _, nbytes = shape.layout()
         self.buf = torch.zeros(nbytes, dtype=torch.uint8, device=device)
-        self.staging = None  # for host batches, made by the first
+        self.staging = None
         self.views = shape.views(self.buf)
         self.copy_stream = torch.cuda.Stream(device)
         self.staging_free = torch.cuda.Event()
 
     def load(self, buf) -> None:
-        if hasattr(buf, "ready"):  # a batch collated on the device (`casmi.inverse.collate.DeviceBatch`)
+        if hasattr(buf, "ready"):
             main = torch.cuda.current_stream()
             if buf.ready is not None:
                 main.wait_event(buf.ready)
@@ -394,17 +359,14 @@ class StaticBatch:
             if buf.free is not None:
                 buf.free.record(main)
             return
-        if buf.is_cuda:  # a flat batch already on the device, written on the current stream
+        if buf.is_cuda:
             self.buf.copy_(buf)
             return
         if self.staging is None:
             self.staging = torch.empty_like(self.buf)
-            # Even an empty tensor can reuse memory with writes still queued on its
-            # allocation stream. First H2D copy must follow those writes, otherwise
-            # a later write may corrupt the staging buffer before the main copy.
             self.copy_stream.wait_stream(torch.cuda.current_stream(self.buf.device))
             self.staging.record_stream(self.copy_stream)
-        self.copy_stream.wait_event(self.staging_free)  # no-op before the first record
+        self.copy_stream.wait_event(self.staging_free)
         with torch.cuda.stream(self.copy_stream):
             self.staging.copy_(buf, non_blocking=True)
         main = torch.cuda.current_stream()
@@ -427,8 +389,6 @@ class GraphedStep:
         self.capture_ready = capture_ready
         self.graph, self.calls = None, 0
         self.side = torch.cuda.Stream()
-        # Called with the loaded batch buffer before each call's body or replay, outside any capture, on the current
-        # stream (`casmi.input_digest.InputDigest.observe`); None: nothing.
         self.after_load: Callable[[torch.Tensor], None] | None = None
 
     def _body(self) -> None:

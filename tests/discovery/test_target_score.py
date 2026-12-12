@@ -37,8 +37,6 @@ def test_class_weighting_and_invalid_gaps():
 
 
 def test_one_coordinate_shared_transfer_has_exact_algebraic_solution():
-    # Repeated local lift has incompatible observed shifts. The minimax
-    # slope is .5, with a .25 radius before accounting for display precision.
     fit = target.Compatible.fit([[1], [1]], [0.25, 0.75], [1])
     assert fit.radius == pytest.approx(0.251)
     assert fit.support([1]) == pytest.approx((0.499, 0.501))
@@ -50,7 +48,6 @@ def test_one_coordinate_shared_transfer_has_exact_algebraic_solution():
 def test_joint_envelope_respects_class_caps_and_signed_directions():
     fit = target.Compatible.fit(np.eye(2), [0.2, 0.2], [0.4, 0.6])
     assert fit.support([-1, 1]) == pytest.approx((-0.002, 0.002))
-    # A sum of .9 needs both .4 from the capped class and .5 from the other.
     assert fit.required_discrepancy(np.ones(2), 0.9) == pytest.approx(0.3)
     adverse = replace(fit, radius=1)
     assert adverse.support([1, -1]) == pytest.approx((-0.6, 0.4))
@@ -92,7 +89,7 @@ def test_pair_selection_excludes_fitted_replay_and_mixed_conditions():
     families = np.array(["F", "F", "F", "other", "F"])
     x = np.zeros((5, 4))
     x[1] = 0.1
-    x[-1] = np.nan  # This fitted replay must never enter local arithmetic.
+    x[-1] = np.nan
     h = History(names, families, np.array([0.4, 0.36, 0.3, 0.2, 0.529]), x, ("P", "P", "other", "P", "P"))
     source = [dict(pair=[a, b]) for a, b in combinations(names, 2)]
     source[0].update(

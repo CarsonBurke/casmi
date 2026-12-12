@@ -15,7 +15,6 @@ from casmi import _moved
 
 TABLE = Path("tmp/t235_board_transfer_20261211/table.json")
 TABLE_HASH = "08df42f6d8a994464b3468d90d9a67e2a6e449f4d6c8e4d15d5062dc89428441"
-# One observation per non-probe release, in lineage blocks. Keep failures.
 FAMILIES = {
     "inverse": {"v2base": 0.320, "e7": 0.322, "k_np22": 0.351, "e7fix_k": 0.355, "joint_x2_hn": 0.381},
     "reranker": {
@@ -30,8 +29,6 @@ FAMILIES = {
     "writer": {"v7-fix": 0.518, "v8": 0.526, "v13_shipped": 0.529, "v15.9": 0.495},
     "modern": {"v28": 0.431, "v30": 0.406, "v31_f010": 0.494, "v31_f035": 0.488},
 }
-# Membership in a lineage does not establish how a submission was replayed.
-# Require an independent protocol registration even for an unsuffixed archive row.
 CONDITIONS = {
     "w1_frame": (
         "v2base",
@@ -202,7 +199,6 @@ def probe_backtest(data: Path) -> dict:
         "probe": relative[1:] @ np.array([0.444, 0.074]),
         "quarter": public[0] + 0.25 * ((offline[1:] - offline[0]) @ np.array([0.85, 0.15])),
         "constant": np.full(len(public) - 1, public[0]),
-        # Listed release order, not an independent forecast for simultaneous v31 tunings.
         "previous": public[:-1],
     }
     result = {}

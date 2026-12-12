@@ -119,8 +119,6 @@ class View:
             )
 
     def read(self, fields, shift, profiles=None):
-        # Each entry covers an exact consecutive interval in physical output
-        # order. Negative shifts into the raw moment stream are intentional.
         entries = fields["entry"]
         order = np.argsort(entries[:, 3], kind="stable")
         sorted_off = entries[order, 3]
@@ -135,8 +133,6 @@ class View:
         owners = slots // self.b.index.shape[1]
         original = entries[take, 0]
         if profiles is not None:
-            # Carriers, all polarities, parent and original observations must
-            # agree byte-for-byte for unmodified raw offers.
             key = np.unique(owners * len(profiles) + original)
             for begin in range(0, len(key), 1024):
                 ii, jj = np.divmod(key[begin : begin + 1024], len(profiles))
@@ -317,8 +313,6 @@ def _hash(owner, order, p, q, x, y, mask):
 
 @njit(cache=True)
 def _book(owners, key, capacity):
-    # A secondary index of desired parent formulas avoids visiting large
-    # irrelevant inventories. The full key includes both oriented words.
     by_parent = np.full(capacity, -1, np.int32)
     by_key = np.full(capacity, -1, np.int32)
     mask = capacity - 1
@@ -392,8 +386,6 @@ class Historical:
         require(len(names) == len(b.values), "ambiguous historical ownership")
         self.profile = np.array([names.get(k, -1) for k in path_ladder_census.owners(ions)], np.int32)
         require(np.all(np.isin(np.arange(len(names)), self.profile)), "missing historical spectrum")
-        # Same-scan subtraction preserves every field used by _pairs and
-        # _moments. Carrier itself cancels, but must be constant per scan.
         for peaks in b.values:
             for scan in np.unique(peaks[peaks[:, 0] > 0, 5]):
                 require(

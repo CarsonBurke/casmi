@@ -16,7 +16,6 @@ from casmi.metric import grouped_rr
 from casmi.studies.query_rr import per_query
 
 
-
 def distinct(*args, **kwargs) -> pl.DataFrame:
     """A candidate table whose rows are distinct structures: a metric key of its own each (`tie_counts`)."""
     c = pl.DataFrame(*args, **kwargs)
@@ -37,7 +36,7 @@ def test_report_headline():
     c = distinct({"qid": [0, 0, 1], "key": ["a", "b", "c"], "is_true": [True, False, True], "s": [1.0, 0.0, 0.0]})
     q = pl.DataFrame({"qid": [0, 1, 2], "pool": ["np", "np", "np"], "cls": ["C1", "C2", "C3"], "nn_lib": 0.5})
     table, head = report(c, q, "s")
-    assert head == pytest.approx(0.16 + 0.45)  # the pub pool is empty here, so np carries every class
+    assert head == pytest.approx(0.16 + 0.45)
     assert table.filter(pl.col("cls") == "C3")["recall"][0] == 0.0
 
 
@@ -46,16 +45,13 @@ def tied(c: pl.DataFrame, ties: str) -> dict[int, float]:
 
 
 def test_tie_definitions_differ_only_on_ties():
-    # q0: a two-way tie at the top (the audit's .6667 against .75); q1: untied rank 2; q2: tied at ranks 24-26,
-    # where the midrank 25 still scores but a tie order puts the truth beyond 25 two times in three.
     c = distinct({"qid": [0, 0, 1, 1, 1] + [2] * 26, "is_true": [True, False, False, True, False, True] + [False] * 25,
                       "s": [1.0, 1.0, 2.0, 1.0, 0.0, 1.0] + [2.0] * 23 + [1.0] * 2})
     midrank, expected = tied(c, "midrank"), tied(c, "expected")
     assert midrank == pytest.approx({0: 2 / 3, 1: 0.5, 2: 1 / 25})
-    assert midrank == {q: 1 / rank for q, rank in true_ranks(c, "s").iter_rows()}  # 1 / the midrank, within 25
+    assert midrank == {q: 1 / rank for q, rank in true_ranks(c, "s").iter_rows()}
     assert expected == pytest.approx({0: 0.75, 1: 0.5, 2: 1 / 24 / 3 + 1 / 25 / 3})
-    assert dict(reciprocal_ranks(c, "s").iter_rows()) == midrank  # the historical default
-    # The canonical definition is the one the posterior judge and LB calibration use.
+    assert dict(reciprocal_ranks(c, "s").iter_rows()) == midrank
     qid = c["qid"].to_numpy()
     starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
     assert per_query(starts, c["is_true"].to_numpy(), c["s"].to_numpy()) == pytest.approx([expected[q] for q in range(3)])
@@ -76,7 +72,6 @@ def test_report_counts_ties_as_asked():
 
 
 def test_true_ranks_multiple_true_rows():
-    # Two tautomeric true rows: the best one counts and the other never pushes it down.
     c = distinct({"qid": [0, 0, 0, 0], "is_true": [True, False, True, False], "s": [3.0, 2.0, 1.0, 0.5]})
     assert dict(true_ranks(c, "s").iter_rows()) == {0: 1.0}
     c = c.with_columns(pl.Series("s", [1.0, 2.0, 3.0, 4.0]))
@@ -84,13 +79,10 @@ def test_true_ranks_multiple_true_rows():
 
 
 def _with_counts(c: pl.DataFrame) -> pl.DataFrame:
-    # Popularity from literature alone: log1p(literature).
     return c.with_columns(pc_patents=pl.lit(0.0), pc_synonyms=pl.lit(0))
 
 
 def test_c2_obscurity_reweights_toward_unstudied_truths():
-    # Two C2 queries: an obscure, poorly covered truth (literature 0, coverage 0.3: cell (0, 0)) ranked
-    # first, a famous, well covered one (literature 500, coverage 0.9: cell (4, 2)) at rank 2.
     c = _with_counts(distinct({"qid": [0, 0, 1, 1], "is_true": [True, False, True, False], "s": [1.0, 0.0, 0.0, 1.0],
                                    "pc_literature": [0.0, 9.0, 500.0, 0.0]}))
     q = pl.DataFrame({"qid": [0, 1], "pool": ["pub", "pub"], "cls": ["C2", "C2"], "nn_lib": [0.3, 0.9]})
@@ -111,9 +103,7 @@ def test_c3_reweights_by_coverage_alone():
 
 
 def test_c2_cells_are_shared_across_pools():
-    # np samples only famous C2 truths, pub only obscure ones. At full obscurity the obscure cell's target
-    # share goes to pub's obscure queries rather than to np's least famous ones.
-    lit = {0: 500.0, 1: 50.0, 2: 0.0, 3: 0.0}  # popularity bins 2, 1, 0, 0
+    lit = {0: 500.0, 1: 50.0, 2: 0.0, 3: 0.0}
     c = _with_counts(distinct({"qid": list(lit), "is_true": True, "s": 1.0, "pc_literature": list(lit.values())}))
     q = pl.DataFrame({"qid": list(lit), "pool": ["np", "np", "pub", "pub"], "cls": "C2", "nn_lib": 0.3})
     w = dict(query_weights(q, truth_popularity(c), 1.0).iter_rows())
@@ -123,7 +113,7 @@ def test_c2_cells_are_shared_across_pools():
     assert w[2] + w[3] == pytest.approx(0.45 * t[0] / present)
     assert w[0] == pytest.approx(0.45 * t[2] / present) and w[1] == pytest.approx(0.45 * t[1] / present)
     w0 = dict(query_weights(q, truth_popularity(c), 0.0).iter_rows())
-    assert all(v == pytest.approx(0.45 / 4) for v in w0.values())  # pool-balanced without reweighting
+    assert all(v == pytest.approx(0.45 / 4) for v in w0.values())
 
 
 def test_bootstrap_paired_difference():
@@ -149,7 +139,6 @@ def test_bootstrap_paired_difference():
 
 
 def test_midrank_reproduces_the_historical_definition():
-    # `true_ranks` as of 3c7b6d9, verbatim: frozen gates and recorded headlines depend on it.
     def historical(cands, score):
         scored = cands.select("qid", "is_true", pl.col(score).cast(pl.Float64).fill_nan(None).fill_null(-float("inf")).alias("s"))
         truth = scored.filter(pl.col("is_true")).group_by("qid").agg(pl.col("s").max().alias("s_true"))
@@ -167,15 +156,12 @@ def test_midrank_reproduces_the_historical_definition():
 
 
 def test_rivals_count_once_per_metric_key():
-    # query 0: rival "x" drawn three times above the truth, "y" once: rank 3, not 5; a drawing of the truth's key
-    # ("t") below it is no rival. Query 1: a keyless rival stands alone, the two ties of key "z" count once.
     c = pl.DataFrame({"qid": [0] * 6 + [1] * 4,
                       "is_true": [True, False, False, False, False, False, True, False, False, False],
                       "s": [1.0, 3.0, 2.5, 2.0, 1.5, 0.5, 1.0, 1.0, 1.0, 1.0],
                       "mkey": ["t", "x", "x", "x", "y", "t", "t", None, "z", "z"]})
     counts = {q: (b, t) for q, b, t in tie_counts(c, "s").iter_rows()}
     assert counts == {0: (2, 0), 1: (0, 2)}
-    # a drawing of the truth's key above the true row is the truth: it stands for it
     lifted = c.with_columns(s=pl.when(pl.int_range(pl.len()) == 5).then(9.0).otherwise(pl.col("s")))
     assert dict((q, b) for q, b, _ in tie_counts(lifted, "s").iter_rows())[0] == 0
 

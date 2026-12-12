@@ -87,12 +87,12 @@ from casmi.chem import ELEMENT_INDEX
 from casmi.e2s import graphs
 from casmi.e2s.graphs import N_BOND_TYPES, MolTensors
 
-BUDGET = 0.02  # seconds of restarts per pair after the first descent; see `couple_tensors`
+BUDGET = 0.02
 WL_ROUNDS = 4
-_FORBIDDEN = 1 << 20  # assignment cost of coupling two elements
-_ROUND = 32  # perturbed descents, and
-_ANCHORS = 8  # grown couplings, per restart round (between looks at the clock)
-_REANCHORS = 6  # times a grown coupling resumes from a new anchor before assignment completes it
+_FORBIDDEN = 1 << 20
+_ROUND = 32
+_ANCHORS = 8
+_REANCHORS = 6
 
 
 @lru_cache(maxsize=1 << 14)
@@ -121,9 +121,6 @@ def permuted(t: MolTensors, perm: np.ndarray) -> MolTensors:
     """`t` with its atoms reordered so that atom i is its atom `perm[i]`."""
     return MolTensors(t.element[perm], t.charge[perm], t.hs[perm], t.bonds[np.ix_(perm, perm)])
 
-
-# --- kernels: `a`, `b` (n, n) uint8 bond types, `node` (n, n) the node variables differing between atom i of a
-# --- and atom k of b, `el` (n,) element of a's atoms, `perm` (n,) a's atoms to b's ----------------------------
 
 @njit(cache=True)
 def _counts(a, b, node, perm):
@@ -404,7 +401,7 @@ def _exact(a, b, node, el, el_b, order, upper, max_nodes):
     perm = np.full(n, -1, np.int64)
     best = np.full(n, -1, np.int64)
     used = np.zeros(n, np.bool_)
-    tried = np.full(n, -1, np.int64)  # per depth, the last partner tried
+    tried = np.full(n, -1, np.int64)
     partial = np.zeros(n + 1, np.int64)
     depth = nodes = 0
     while depth >= 0:
@@ -443,8 +440,6 @@ def _exact(a, b, node, el, el_b, order, upper, max_nodes):
         depth += 1
     return upper, best, True
 
-
-# --- solver ---------------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Coupling:
@@ -523,11 +518,10 @@ def couple_tensors(a: MolTensors, b: MolTensors, budget: float = BUDGET, rng: np
     if cost > lower and (budget > 0 if rounds is None else rounds > 0):
         classes = np.argsort(el, kind="stable")
         class_off = np.searchsorted(el[classes], np.arange(n_el + 1))
-        classes_b = np.argsort(el_b, kind="stable")  # b's atoms by element, under the same offsets
+        classes_b = np.argsort(el_b, kind="stable")
         grown, used, queue = np.empty(n, np.int64), np.empty(n, np.bool_), np.empty(n, np.int64)
         deadline = time.perf_counter() + budget
         while cost > lower and (time.perf_counter() < deadline if rounds is None else restarts < rounds):
-            # anchors at atoms that still differ, on partners of the most similar neighbourhood or any of the element
             _row_costs(ba, bb, node, perm, rows)
             hot = np.flatnonzero(rows)
             for i in rng.choice(hot, min(_ANCHORS, len(hot)), replace=False):
@@ -556,7 +550,7 @@ def exact(a: MolTensors, b: MolTensors, upper: int | None = None, max_nodes: int
     n = len(el)
     adjacency = ba > 0
     order, seen = [], np.zeros(n, bool)
-    while len(order) < n:  # breadth first from the atoms of most bonds, so that partners are constrained early
+    while len(order) < n:
         frontier = [int(np.argmax(np.where(seen, -1, adjacency.sum(1))))]
         seen[frontier[0]] = True
         while frontier:
@@ -619,7 +613,7 @@ def _read(target: MolTensors, seed: MolTensors, perm: np.ndarray, across: bool =
     target, a seed atom of its element named once or -1, and -1 (or a seed of other atoms) only `across`."""
     perm = np.asarray(perm)
     ok = perm.dtype.kind in "iu" and perm.shape == (len(target),) and (across or len(seed) == len(target))
-    if ok and perm.dtype.kind == "u":  # no unsigned value may pass for -1 once signed
+    if ok and perm.dtype.kind == "u":
         ok = bool(perm.max(initial=0) < len(seed))
     if ok:
         perm = perm.astype(np.int64)
@@ -630,7 +624,7 @@ def _read(target: MolTensors, seed: MolTensors, perm: np.ndarray, across: bool =
     if not ok:
         raise ValueError("perm is not an element-preserving coupling of these molecules")
     s = placed(target, seed, perm)
-    lone = np.ones(len(seed), bool)  # the seed's atoms without partner
+    lone = np.ones(len(seed), bool)
     lone[named] = False
     n_bond = np.triu(target.bonds != s.bonds).sum() + np.triu((seed.bonds > 0) & (lone[:, None] | lone[None])).sum()
     n_node = ((target.hs != s.hs).sum() + (target.charge != s.charge).sum()
@@ -691,8 +685,6 @@ def diff_region(target: str | MolTensors, rival: str | MolTensors, budget: float
     a = align(_tensors(target), _tensors(rival), budget, rng, perm=perm, across=across)
     return a.pairs, a.nodes
 
-
-# --- training-time source ---------------------------------------------------------------------------------------
 
 class CouplingCache:
     """Couplings by (target key, seed key), in memory, and under `root` when given: every part file there is read
@@ -772,7 +764,7 @@ def sample_seed(target: str | MolTensors, isomer_candidates: Sequence[str | MolT
             raise ValueError("keys name every candidate")
     t = _tensors(target)
     for i in rng.permutation(np.arange(n) if allowed is None else np.flatnonzero(allowed)):
-        s = isomer_candidates[i]  # the first drawn candidate that can be coupled
+        s = isomer_candidates[i]
         s = s if isinstance(s, MolTensors) else mol_tensors(s)
         if s is None or len(s) != len(t) or not np.array_equal(np.sort(s.element), np.sort(t.element)):
             continue
@@ -792,8 +784,6 @@ def sample_seed(target: str | MolTensors, isomer_candidates: Sequence[str | MolT
         return permuted(s, hit[0]), hit[1]
     return None
 
-
-# --- batches ----------------------------------------------------------------------------------------------------
 
 PAIR_SCHEMA = {"n_diff": pl.Int32, "n_bond": pl.Int32, "n_node": pl.Int32, "lower": pl.Int32, "n_atoms": pl.Int32,
                "n_presence": pl.Int32, "restarts": pl.Int32, "n_unmatched": pl.Int32, "n_target": pl.Int32}
@@ -822,7 +812,7 @@ def _pair_rows(task: tuple[list[tuple[str, str]], float, int, bool]) -> list[tup
     return out
 
 
-RECORD = "pairs.json"  # how a directory of coupled parts was made
+RECORD = "pairs.json"
 
 
 def _peak_rss(_: int = 0) -> int:
@@ -862,7 +852,6 @@ def main() -> None:
 
     table = pl.read_parquet(args.pairs)
     args.out.mkdir(parents=True, exist_ok=True)
-    # Parts are only resumed for the pairs, part size, settings and columns they were written with.
     pairs = hashlib.sha256("\n".join([*table["a"], *table["b"]]).encode()).hexdigest()
     made = {"pairs": pairs, "part": args.part, "budget": args.budget, "across": args.across,
             "columns": list(PAIR_SCHEMA)}

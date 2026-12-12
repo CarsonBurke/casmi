@@ -52,7 +52,6 @@ class Reader(reader.Reader):
             return read(partition(paired.Bias.apply(dots, mask, d**0.5)))
 
         if controls:
-            # Keep common K1 bits in both masks. Union is exactly the training mask.
             only = biased(support)
             rings = paired.extend(support.clone(), one, extra, tri, z.ids, s.query, True)
             chains = paired.extend(support, one, extra, tri, z.ids, s.query, False)

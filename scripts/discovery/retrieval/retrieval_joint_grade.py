@@ -44,7 +44,6 @@ def masks(c):
 
 def run(trial, pin, fit):
     arms = ("structure", *trial.NAMES)
-    # Authenticate both issuances and fix every repricing before opening answers.
     tape, binding = trial.tape(pin, fit)
     menu, values, scale = retrieval_transfer.project(trial, pin, fit)
     old, expected = retrieval_subspaces_grade.control()

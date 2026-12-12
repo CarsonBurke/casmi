@@ -41,7 +41,6 @@ def verify(role):
         )
         if "rows" not in kwargs:
             continue
-        # Re-run physical matching on compacted, re-numbered tuples.
         row = np.arange(len(selected.origin), dtype=np.int32)
         raw = pages.tail.decode(
             profile.observations.raw(role)[0], source, selected.occurrences, v.owner[selected.origin]

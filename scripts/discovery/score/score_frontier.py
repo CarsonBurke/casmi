@@ -21,7 +21,7 @@ def score(reach: Fraction, ordering: Fraction) -> Fraction:
 class Frontier:
     baseline: Fraction
     target: Fraction
-    weight: Fraction  # Absent share
+    weight: Fraction
 
     def __post_init__(self) -> None:
         if not 0 < self.weight < 1 or not 0 <= self.baseline <= self.target <= 1:
@@ -55,7 +55,6 @@ class Frontier:
         if no split can hit the target even with perfect members.
         """
         low, high = self.absent_range
-        # Even perfect members require A₁ >= (T - (1 - w)) / w.
         low = max(low, (self.target + self.weight - 1) / self.weight - _unit(cap))
         if low > high:
             return None

@@ -169,8 +169,6 @@ def source_positions(physical):
 
 
 def sources(unique, missing):
-    # Overlay contains the overwhelming majority of generated rows. Check
-    # common first for the same backing authority as the original release.
     stores = source_positions(closure.k1)
     ids = np.flatnonzero(missing)
     for i, store in enumerate(stores):
@@ -262,8 +260,6 @@ def reuse(writer, menus, unique, count, offset):
         if not new.any():
             continue
         ids, src = ids[new], src[new]
-        # Bind directed geometry by exact raw atom endpoints. The same
-        # constitutional key with a different literal is a different layout.
         for v in menus.values():
             _, a, b = np.intersect1d(v.index[v.fresh], ids, assume_unique=True, return_indices=True)
             verify_overlap(

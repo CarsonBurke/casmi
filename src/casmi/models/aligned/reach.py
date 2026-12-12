@@ -48,9 +48,9 @@ from casmi.denovo.tokens import Vocab
 from casmi.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 
 KS = (1, 10, 128, 1000)
-KEEP = 256  # structures kept per query for later scoring
-CHUNK = 23  # decode steps per graph replay; 161 = 7 x 23 steps cover the longest structure
-ENCODE = 64  # queries encoded at a time
+KEEP = 256
+CHUNK = 23
+ENCODE = 64
 
 
 def _init(tokens: tuple[str, ...]) -> None:
@@ -68,7 +68,7 @@ def structures(ids: np.ndarray, scores: np.ndarray, done: np.ndarray, formula: s
     expected = tuple(sorted(parse_formula(formula).items()))
     spelled: dict[bytes, float] = {}
     for row, score, ok in zip(ids, scores.tolist(), done.tolist(), strict=True):
-        if ok:  # up to its end token: what follows depends on when the round stopped
+        if ok:
             spelled[row[: int((row == _VOCAB.eos).argmax()) + 1].tobytes()] = score
     total: dict[str, list[float]] = {}
     valid = 0
@@ -129,9 +129,9 @@ class Decoder:
         self.fp32 = fp32
         self.dtype = inference_autocast_dtype(self.device, fp32=fp32)
         self.encode = compiled(model.encode_formula if formula_only else model.encode, variants=8, fullgraph=True,
-                               dynamic=None)  # automatic dynamic over the formulas' lengths
+                               dynamic=None)
         self.ws: DecodeWorkspace | None = None
-        self.seconds = 0.0  # in the decode itself
+        self.seconds = 0.0
 
     def read(self, formula: np.ndarray, evidence: Callable[[np.ndarray], dict[str, np.ndarray]] | None, draws: int,
              todo: np.ndarray) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray]]:
@@ -189,7 +189,6 @@ def run(args: argparse.Namespace) -> None:
     model.load_state_dict(state["model"])
     pack = WriterPack(args.pack)
     assert pack.vocab == vocab, "the run and the pack disagree on the vocabulary"
-    # a hold-out's read: its absent structures, read from the pack's spectra of them
     q = queries(pack, args.holdout) if args.set == "holdout" else pack.queries.filter(set=args.set)
     if args.limit:
         q = q.sample(args.limit, seed=0)
@@ -204,10 +203,9 @@ def run(args: argparse.Namespace) -> None:
     decoder = Decoder(model, vocab, args.width, args.formula_only)
     draws = -(-args.draws // args.width) * args.width
     records, pending = [], []
-    parts = args.out / "parts"  # a part per invocation: the same command resumes with the queries no part holds
+    parts = args.out / "parts"
     parts.mkdir(exist_ok=True)
     held = sorted(parts.glob("*.parquet"))
-    # what a part was read from (each part's .json): parts of another checkpoint, hold-out or draw count never merge
     source = {"step": state["step"], "trained_holdout": state.get("holdout"), "set": args.set, "draws": draws,
               "formula_only": args.formula_only, "holdout_sha256": digest(args.holdout) if args.set == "holdout" else None}
     for f in held:
@@ -218,7 +216,7 @@ def run(args: argparse.Namespace) -> None:
 
     def collect(block: bool) -> None:
         for job in [j for j in pending if block or j.done()]:
-            rec = job.result()  # a dead worker raises here (BrokenProcessPool) instead of hanging the job
+            rec = job.result()
             workers.add(rec.pop("usage"))
             records.append(rec)
             pending.remove(job)
@@ -228,7 +226,7 @@ def run(args: argparse.Namespace) -> None:
         todo = np.flatnonzero(read & ~np.isin(q["qid"].to_numpy(), before["qid"].to_numpy()))
         samples = decoder.read(formula, lambda part: evidence_rows(pack, config, [spectra[i] for i in part]), args.draws, todo)
         for n in range(len(todo)):
-            if n % ENCODE == 0:  # a block of queries is encoded at once: the budget is read between blocks
+            if n % ENCODE == 0:
                 if n:
                     print(f"decoded {n}/{len(todo)} queries, {time.monotonic() - start:.0f}s", flush=True)
                 if time.monotonic() > deadline:
@@ -256,7 +254,7 @@ def run(args: argparse.Namespace) -> None:
     rows = rows.with_columns(pl.col("complete", "distinct_spellings", "valid_spellings", "distinct").fill_null(0))
     rows.write_parquet(args.out / "rows.parquet")
     report = {"run": str(args.run.resolve()), "step": state["step"], "set": args.set, "formula_only": args.formula_only,
-              "trained_holdout": source["trained_holdout"],  # the digest of the hold-out best.pt trained under (None: none)
+              "trained_holdout": source["trained_holdout"],
               "holdout_sha256": source["holdout_sha256"], "parts": len(held) + bool(records),
               "draws": draws, "queries": len(q), "without_spectra": int((~read).sum()),
               "cells": summarise(rows), "invocations": len(held) + bool(records), "decode_s_last": decoder.seconds,

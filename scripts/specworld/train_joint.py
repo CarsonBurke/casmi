@@ -99,7 +99,7 @@ def _check_resident_batch(actual, expected):
 
 def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir, execution, *, resident_input_parity):
     """Compare the selected BF16 path to independently computed right/wrong physics."""
-    model.eval()  # Freeze dropout; the caller binds the same truth deletion in both paths.
+    model.eval()
     independent = batch._replace(
         chemistry=replace(batch.chemistry, formula_groups=None, formula_representatives=None),
         wrong_chemistry=replace(batch.wrong_chemistry, frag_counts=batch.wrong_chemistry.frag_counts.clone(),
@@ -210,7 +210,6 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
     batches = dataset.batches(args.batch_size, args.rivals, budget, caps=caps, training=True,
                               max_frag_cells=args.max_frag_cells, tight_fragment_buckets=args.tight_fragment_buckets)
     if args.repeat_profile_batch:
-        # Isolate the signed batch's warm kernels from recompilation and row selection.
         fixed = next(batches).pin_memory()
         stream = (batch for batch in repeat(fixed, budget))
     else:

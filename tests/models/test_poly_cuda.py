@@ -45,7 +45,6 @@ def test_complex_forest(length, nf):
 def test_register_stack(length, nf):
     from casmi.inverse import poly_stack
 
-    # Five simultaneous leaves, then a unary chain. Another tree has nested siblings.
     parent = torch.full((3, length), -1, dtype=torch.int32)
     parent[0, :5] = 5
     parent[0, 5:-1] = torch.arange(6, length)

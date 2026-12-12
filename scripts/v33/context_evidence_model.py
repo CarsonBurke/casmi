@@ -59,7 +59,6 @@ def corroboration(e, d, data):
     """Log Bayes factor for catalogue agreement relative to same-formula alternatives."""
     catalogue = data.valid & ~data.gen
     adjusted = d + _cell_shift(torch.zeros_like(d), d, catalogue, data.cell)
-    # Empty catalogues have no competition. Their change is zero.
     valid = catalogue.any(-1)
     a = (e + adjusted).masked_fill(~catalogue, -torch.inf).logsumexp(-1)
     b = e.masked_fill(~catalogue, -torch.inf).logsumexp(-1)
@@ -67,7 +66,6 @@ def corroboration(e, d, data):
 
 
 def _summary(data, physical):
-    # Real agreement statistics replace the absent v33 live unexplained summaries.
     obs = data.evidence
     posterior = physical.masked_fill(~data.valid, -torch.inf).softmax(-1)
     typical = (posterior[..., None] * obs).sum(1)
@@ -127,7 +125,6 @@ def _conditional(data, physical, local, d, gate):
     delta = gate.model(physical, local, ctx, bag[:, None], data.valid, data.cell)
     vote = gate.agreement * corroboration(physical, d, data)
     score = physical + delta - data.gen * vote[:, None]
-    # Closed-form compact optimization must match the actual V33 head.
     offset, slope = gate.model.calibration(torch.nn.functional.pad(stats, (0, 3))).unbind(-1)
     expected = offset + softplus(slope + 0.541324854612918) * gap - vote
     mixed = _masks(data).any(-1).all(1)
@@ -172,7 +169,6 @@ def fit(data: Inputs, target: torch.Tensor) -> Model:
     within = data.valid & (data.cell == data.cell[rows, target, None])
     require(not (within & (data.gen != truth_gen[:, None])).any(), "formula cell crosses sources")
 
-    # Fit the two local experts independently, with the same ridge per positive.
     def local(features, group):
         require(group.any(), "source absent from training")
         return _choice(features[group], within[group], target[group], physical[group])

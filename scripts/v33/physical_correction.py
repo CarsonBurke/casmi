@@ -76,7 +76,6 @@ def features(obs, g, off):
     def total(x):
         return np.bincount(scan, weights=x, minlength=n)
 
-    # Preserve raw relative evidence, even outside the top-48 projection.
     columns = {
         "raw": _diff(g[:, :, 0].astype(float)),
         "obs": _diff(g[:, :, 1].astype(float)),
@@ -91,8 +90,6 @@ def features(obs, g, off):
     valid = (m > 0) & (missing == 0) & usable[:, None]
     unique = valid.sum(1) == 1
     both = valid.all(1)
-    # Presence of a predicted edge and its disagreement in intensity are
-    # separate events. A censored cell must never act as a perfect prediction.
     weight = w / np.sqrt(total(w * w)[scan].clip(min=1e-16))
     uniform = usable / np.sqrt(total(usable)[scan].clip(min=1.0))
 
@@ -119,8 +116,6 @@ def features(obs, g, off):
             ("posterior_water", post * water),
         ):
             pool("evidence." + group, name, z, where)
-    # A useful response can have a query-dependent offset. Estimate it
-    # symmetrically from co-predicted high-posterior ions of THIS scan only.
     common_weight = both * post.min(1) * np.sqrt(w)
     shift = total(common_weight * res.mean(1).clip(-5, 5)) / (0.25 + total(common_weight))
     corrected = res - shift[scan, None]
@@ -137,8 +132,6 @@ def features(obs, g, off):
         "imbalance": (w[:, None] - p) / (w[:, None] + p + 1e-8),
     }
     for name, z in residuals.items():
-        # Pooled arm reproduces zero-filled errors even if one graph has no
-        # prediction. Conditional arm estimates separate costs on each type.
         pool("pooled", name, z, unique | both)
         for group, where in (("unique", unique), ("shared", both)):
             pool("conditional." + group, name, z * valid, where)
@@ -156,8 +149,6 @@ def features(obs, g, off):
         columns["pooled." + key] = sim
         columns["conditional." + key] = sim
         columns["conditional.shared." + key] = _diff(affinity(pred * both[:, None]))
-    # The following counts are retained for incidence only. No labels, no
-    # threshold on them and no weighting by them are used in model fitting.
     matched_only = unique & (m.sum(1) == 1)
     score = (llr * valid).sum(1)
     positive = matched_only & (score > 0)
@@ -196,7 +187,6 @@ def train(names, x, y, weight):
         "invalid fit rows",
     )
     rms = np.sqrt(np.mean(x * x, axis=0))
-    # A constant zero during fitting cannot carry a new learned correction.
     scale = np.where(rms > 1e-8, rms, 1.0)
     z = (x / scale).clip(-8, 8) * y[:, None]
     offset = x[:, 0] * y

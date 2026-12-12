@@ -34,7 +34,6 @@ def _decoder(vocab: Vocab):
         value = spellings.get(code)
         if value is None:
             compact = code.translate(table, ignore)
-            # Zero also covers invalid indices, which raise on lookup as in Vocab.decode.
             value = "".join(map(lookup, code)) if b"\0" in compact else compact.decode("ascii")
             spellings[code] = value
         return value
@@ -62,7 +61,6 @@ def prepare(arms: dict[str, Tape], vocab: Vocab):
             raise ValueError("expected a validated paired V5 draw tape")
         menus = formulas(raw.routes, len(raw.ids))
         groups = frontiers[arm] = {budget: [] for budget in BUDGETS}
-        # Void records preserve terminal NULs even if token zero is a real atom.
         draws = np.ascontiguousarray(raw.ids).view(f"V{raw.ids.shape[2]}").reshape(shape)
         valid = raw.done & np.isfinite(raw.scores)
         order = np.argsort(np.where(valid, -raw.scores, np.inf), axis=1, kind="stable")
@@ -70,8 +68,6 @@ def prepare(arms: dict[str, Tape], vocab: Vocab):
         for q, menu in enumerate(menus):
             expected = tuple(map(signature, menu))
             seen = {}
-            # A literal's presence tracks the full frontier. Its bool tracks
-            # the nested prefix, which may first occur on a lower-scoring draw.
             by_route = [seen.setdefault(atoms, {}) for atoms in expected]
             full, half = [], []
             indices = order[q, : counts[q]]

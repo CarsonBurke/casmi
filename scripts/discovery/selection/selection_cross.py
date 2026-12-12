@@ -80,7 +80,6 @@ def price(menu, effects, density):
         before, after = output[k], output[k + "_D"]
         residual = after - before - (adjusted - original)
         if k == "hierarchy":
-            # Marginalization keeps the nominal log partition on each owner.
             residual -= residual[np.arange(len(menu.sid)), menu.valid.argmax(1), None]
         require(
             np.max(abs(residual[menu.valid]), initial=0) < 1e-10

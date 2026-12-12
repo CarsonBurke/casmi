@@ -14,7 +14,6 @@ TRUNK = ("atom", "start", "link", "graph_layers", "graph_norm")
 def disconnect(g, rows):
     """Drop hidden edges in both directions. The only signal about a port is its original atom fields."""
     cut = rows[:, :2].long().clamp_max(g.bond.size(1) - 1)
-    # For a single cut, hide the same edge twice. A legal graph may fill its last slot.
     cut = torch.stack((cut[:, 0], torch.where(rows[:, 1] == 255, cut[:, 0], cut[:, 1])), 1)
     hide = torch.zeros_like(g.bond, dtype=torch.bool).scatter_(1, cut, True)
     return g._replace(
@@ -23,7 +22,6 @@ def disconnect(g, rows):
 
 
 def ports(x, rows):
-    # The two disconnected decorations are a,d. Anchors b,c belong to the central component.
     endpoints = rows[:, 2:6].long()
     return x.gather(1, endpoints[..., None].expand(-1, -1, x.shape[-1]))
 
@@ -40,7 +38,6 @@ class Compatibility(nn.Module):
         v = F.normalize(v.float(), dim=-1)
         tips = v[:, :, 0].flatten(-2)
         anchors = v[:, :, 1].flip(-2).flatten(-2)
-        # (tip_1 − tip_2) dot (anchor_1 − anchor_2) is the observed-vs-swapped logit.
         margin = ((tips[:, 0] - tips[:, 1]) * (anchors[:, 0] - anchors[:, 1])).sum(-1) * 16
         return margin, tips, anchors
 

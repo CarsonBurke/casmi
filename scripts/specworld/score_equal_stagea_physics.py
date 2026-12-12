@@ -792,7 +792,7 @@ def run_score_su31(
                     qdf,
                     norm_df,
                     spec_dir,
-                    spec_dir,  # unused because store=gs is passed
+                    spec_dir,
                     device,
                     id_col="qid",
                     batch_queries=batch_queries,
@@ -996,9 +996,6 @@ def _apply_intact_top32_duel(
     unsplit = scored_df.filter(~pl.col("qid").is_in(list(hq_set)))
     heavy_base = scored_df.filter(pl.col("qid").is_in(list(hq_set)))
 
-    # Select deterministic Top-32 finalists strictly by exact chunk-independent non-duel model score:
-    # `score_no_duel = specuni_score - beta_duel[regime] * specuni_s_duel`
-    # (exact match to `SpecUni.combine_scores(..., s_duel=0, regime_id=r)` -> ZERO scale jump at Top-32 cutoff!).
     beta_duel, beta_duel_by_qid = _compute_heavy_qid_beta_duel(
         model, qdf, spec_dir, hq_set, scored_df=heavy_base, dmode=dmode
     )
@@ -1035,7 +1032,6 @@ def _apply_intact_top32_duel(
         store=gs,
         overflow_stats=overflow_stats,
     )
-    # Align columns cleanly with unsplit / non_fin
     common_cols = [c for c in scored_df.columns if c in fin_scored.columns]
     return pl.concat(
         [unsplit.select(common_cols), fin_scored.select(common_cols), non_fin.select(common_cols)],
@@ -1111,8 +1107,6 @@ def run_rescore_heavy_duel(
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         ov: dict[str, int] = {}
-        # Re-score the split heavy chunks directly to recover exact `score_no_duel = specuni_score - specuni_s_duel`
-        # (including `beta_fwd`, `beta_ion * ll_ion`, `r_cross`, and `s_bilat`) on every heavy-query row!
         hq_set = set(heavy_qids)
         unsplit_prev = prev.filter(~pl.col("qid").is_in(list(hq_set)))
         chunk_parts: list[pl.DataFrame] = []
@@ -1230,8 +1224,6 @@ def run_merge_and_verify(
         )
         merged = su.join(sd, on=["qid", "ik14"], how="inner")
 
-        # Verify 100.00% finite coverage on all core scores across every bucket (DB, SA_edit, SA_wri)
-        # (`<pfx>s_duel` is intentionally NaN on non-finalists outside Top-32 of split heavy queries).
         chk = cands.select("qid", "ik14", "bucket").join(merged, on=["qid", "ik14"], how="left")
         core_cols = (c_score, c_fwd, c_cross, "sdelta_score")
         bucket_stats: dict[str, dict] = {}

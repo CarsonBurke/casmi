@@ -76,7 +76,6 @@ def _load_v4_h2_clean_ref() -> tuple[SpectrumStore, SpectrumStore, pl.DataFrame,
     if len(h2_mask) != open_structs.height:
         raise RuntimeError(f"H2 mask len {len(h2_mask)} != structures {open_structs.height}")
 
-    # Strictly enforce full `casmi.chem.metric_keys()` + `train_ik14s` H2 alias-closure embargo
     clean_structs, h2_keys, _h2_mids, closure_stats = filter_h2_alias_closure(
         open_structs, h2_mask, workers=max(1, grant())
     )
@@ -124,7 +123,6 @@ def main() -> None:
 
     summary: dict = {"ckpt": str(args.ckpt), "meta": meta, "provenance": prov, "precursor_da": args.precursor_da, "allow_inferred_high_res": allow_inf_hr}
 
-    # 1. W1 Full Mixed Slate (all candidates in w1_enriched.parquet, strictly V4+H2 clean)
     w1_df = pl.read_parquet(ENRICHED / "w1_enriched.parquet", columns=["qid", "metric_key", "ik14"])
     w1_own = pl.read_parquet(CLEAN / "w1_owners.parquet")
     w1_bags = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/eval/w1/bags.parquet"), columns=["bag_id", "spectra"]).rename({"bag_id": "qid"})
@@ -163,7 +161,6 @@ def main() -> None:
     )
     w1_scores.write_parquet(args.out_dir / "w1_c1_scores.parquet")
 
-    # Report W1 C1 recall & W1 C2 FP breakdown immediately
     w1_j = w1_scores.join(w1_own.select(pl.col("qid").alias("bag_id"), "cls", "pool", "truth_key"), on="bag_id", how="inner")
     c1_t = w1_j.filter((pl.col("cls") == "C1") & (pl.col("key") == pl.col("truth_key")))
     c2_fp = w1_j.filter((pl.col("cls") == "C2") & (pl.col("key") != pl.col("truth_key")) & (pl.col("c1_max_n_matched") >= 2))
@@ -185,7 +182,6 @@ def main() -> None:
     }
     print(f"[W1] {summary['w1']}", flush=True)
 
-    # 2. W1 Same-Precursor Derangement SwapGuard (2,736q, identical same-component & contained-copy exclusions!)
     truth_map = {int(r[0]): str(r[1]) for r in w1_own.select("qid", "truth_key").drop_nulls().iter_rows()}
     w1_perm_bags, w1_perm_stats = build_same_precursor_derangement(
         w1_bags, lib_store, id_col="qid", precursor_da=args.precursor_da, truth_keys=truth_map
@@ -237,7 +233,6 @@ def main() -> None:
     }
     print(f"[W1 Perm SG 2736q] {summary['w1_perm_2736q']}", flush=True)
 
-    # 3. NP500 (500q, zero-exposure) + NP500 Permuted SwapGuard
     np_df = pl.read_parquet(ENRICHED / "np500_enriched.parquet", columns=["qid", "metric_key", "ik14"])
     np_qstore = SpectrumStore(check_unsealed(DATA / "bench/np-series/input-v1/input/spectra_store"))
     np_bags = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet"), columns=["qid", "spectra"])
@@ -277,7 +272,6 @@ def main() -> None:
     }
     print(f"[NP500] {summary['np500']}", flush=True)
 
-    # 4. H1 (154q, 0%-CE Orbitrap, zero-exposure)
     h1_df = pl.read_parquet(ENRICHED / "h1_enriched.parquet", columns=["qid", "metric_key", "ik14"])
     h1_qstore = SpectrumStore(check_unsealed(DATA / "tmp/lead/h1e2e/run/tree/data/test/spectra_store"))
     h1_bags = pl.read_parquet(check_unsealed(DATA / "tmp/kaggle_v8_composition_20261128/readers/h1/shelf/pack/queries.parquet"), columns=["qid", "spectra"])

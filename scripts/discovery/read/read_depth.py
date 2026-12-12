@@ -17,7 +17,6 @@ def capacity(counts, present, depth):
     """Expected first-place probability and RR after ideal within-prefix ranking."""
     require(depth >= 1 and counts.shape == (len(present), 2) and (counts >= 0).all(), "invalid ranks")
     better, equal = counts.T
-    # If a tie straddles d, its suffix keeps its original discounted credit.
     reached = np.clip((depth - better) / (1 + equal), 0, 1) * present
     lower = np.maximum(depth, better)
     suffix = metric.expected_rr(lower, np.maximum(better + equal - lower, 0))

@@ -44,7 +44,6 @@ def panel(tmp_path_factory):
         assert pin == _sha(path.read_bytes())
         issue_sha = synthetic(root, n=grade.OWNERS, scans=grade.SCANS)
         issue = panel_issue.load(root, issue_sha)
-        # A re-signed spelling-index change with byte-identical scores and groups.
         doc = json.loads((root / "receipt.json").read_bytes())
         doc["lineage"]["index"] = "c" * 64
         changed = replace(issue, lineage=_canonical(doc["lineage"]), sha=_sha(_canonical(doc)))

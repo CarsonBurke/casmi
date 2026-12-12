@@ -81,7 +81,7 @@ def row_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray, 
     for b in range(m):
         degree[ends[b, 0]] += 1
         degree[ends[b, 1]] += 1
-    for b in range(m):  # fold each hydrogen atom into its one heavy neighbour
+    for b in range(m):
         i, j = np.int64(ends[b, 0]), np.int64(ends[b, 1])
         if place[i] < 0 and place[j] < 0:
             flags |= UNFOLDABLE
@@ -123,7 +123,7 @@ def row_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray, 
     return skeleton, ident, flags
 
 
-CHUNK = 64  # graphs a thread takes at a time in a batch
+CHUNK = 64
 
 
 @njit(cache=True, parallel=True)
@@ -148,7 +148,7 @@ def batch_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray
                   rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """`row_digests` of each of `rows` of CSR drawn graphs (atom columns over `atom_off`, bond columns over
     `bond_off`): (skeleton (r,) u64, identity (r,) u64, flags (r,) u8)."""
-    with numba.parallel_chunksize(CHUNK):  # graphs of a batch differ in cost a hundredfold: handed out dynamically
+    with numba.parallel_chunksize(CHUNK):
         return _batch_digests(element, hydrogens, charge, atom_off, ends, kind, bond_off,
                               np.asarray(rows, np.int64), ATOMIC_NUMBER)
 
@@ -200,11 +200,8 @@ def rdkit_digests(smiles: str, refused: int = 0) -> tuple[int, int]:
     return skeleton, int(digest(cert)) if len(cert) else _refused_identity(mol)
 
 
-# --- the store -------------------------------------------------------------------------------------------------
-
-# `route` bits beyond the kernel's flags: why a structure's digests came (partly) from RDKit or were copied
 RADICAL, ISOTOPE, OTHER_BOND, NO_GRAPH, DUPLICATE = 8, 16, 32, 64, 128
-TEXT = {ISOTOPE: rb"\[\d", OTHER_BOND: rb"->|<-|\$"}  # SMILES text of a graph the arrays do not hold
+TEXT = {ISOTOPE: rb"\[\d", OTHER_BOND: rb"->|<-|\$"}
 
 
 def _code_digest() -> str:
@@ -228,7 +225,7 @@ def _text_rows(heap: np.ndarray, off: np.ndarray, pattern: bytes) -> np.ndarray:
     return np.unique(np.searchsorted(off, np.array(hits, np.int64), "right") - 1)
 
 
-PART = 4096  # SMILES per RDKit task in a pool
+PART = 4096
 
 
 class DigestStore:
@@ -314,7 +311,7 @@ class DigestStore:
         with locked(self.root / "lock"):
             lo, total = len(self), len(graphs)
             hi = total if upto is None else min(int(upto), total)
-            if lo:  # the meta's tag is every row's: rows of another definition are not extended under this one
+            if lo:
                 self.check()
             database = graphs.root / "database.json"
             if database.exists():
@@ -324,7 +321,7 @@ class DigestStore:
             cols = graphs.columns()
             index = graphs.index()
             parts = -(-(hi - lo) // PART)
-            with contextlib.ExitStack() as stack:  # one pool for every chunk, none for a backlog of one part
+            with contextlib.ExitStack() as stack:
                 pool = (stack.enter_context(mp.get_context("forkserver").Pool(min(workers, parts)))
                         if workers > 1 and parts > 1 else None)
                 for first in range(lo, hi, chunk):
@@ -391,17 +388,16 @@ def structure_digests(cols: dict[str, np.ndarray], first: int, rep: np.ndarray, 
     fallback = np.flatnonzero(route & (KERNEL_FLAGS | RADICAL | ISOTOPE | OTHER_BOND | NO_GRAPH))
     t_rdkit = time.process_time()
     for r, why in zip(fallback.tolist(), route[fallback].tolist(), strict=True):
-        same_graph = not why & (ISOTOPE | OTHER_BOND | NO_GRAPH)  # the kernel read the molecule's graph
-        known = why & SKELETON_REFUSED if same_graph else 0  # a radical does not enter the skeleton
-        if same_graph and not why & RADICAL:  # it does enter the identity
+        same_graph = not why & (ISOTOPE | OTHER_BOND | NO_GRAPH)
+        known = why & SKELETON_REFUSED if same_graph else 0
+        if same_graph and not why & RADICAL:
             known |= why & IDENTITY_REFUSED
-        if why & DUPLICATE:  # its skeleton is copied: not searched for
+        if why & DUPLICATE:
             known |= SKELETON_REFUSED
         s, identity[r] = rdkit_digests(heap[off[r]:off[r + 1]].tobytes().decode(), known)
         if not why & DUPLICATE:
             skeleton[r] = s
     t_rdkit = time.process_time() - t_rdkit
-    # tautomers share a skeleton: checked wherever the kernel gave a duplicate's own, then copied
     own = duplicate & ((route & (SKELETON_REFUSED | ISOTOPE | OTHER_BOND | NO_GRAPH)) == 0)
     disagree = np.flatnonzero(own & (skeleton != skeleton[rep]))
     skeleton[duplicate] = skeleton[rep[duplicate]]
@@ -478,10 +474,10 @@ def skeletons(smiles: list[str], workers: int = 8, *, extend: bool = True) -> np
 
     store = DigestStore()
     out, have = np.zeros(len(smiles), np.uint64), np.zeros(len(smiles), bool)
-    if len(store):  # an empty store (none built here) holds nothing to read
+    if len(store):
         store.check()
         series = pl.Series(smiles, dtype=pl.String)
-        found = graph_cache().found(series).filter(pl.col("row") < len(store))  # rows past the store: not digested
+        found = graph_cache().found(series).filter(pl.col("row") < len(store))
         rows = series.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]
         have = rows.is_not_null().to_numpy()
         out[have] = store.skeleton[rows.drop_nulls().to_numpy()]

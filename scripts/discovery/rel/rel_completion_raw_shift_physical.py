@@ -79,7 +79,6 @@ def activate(selected, menu, z, m, base):
         matrix = selected["features"][ix]
         logits = (z[ix] + menu["chemistry"][menu["back"][ix], 0]).astype(float)
         scores = logits + np.stack((np.zeros(len(ix)), matrix[:, 0], matrix[:, 1], contact))
-        # The retained contact partition is a conservative availability estimate.
         mass = logsumexp(contact) - selected["summary"][k, 3]
         require(mass < 1e-6, "over-issued support")
         access[i] = np.exp(mass)

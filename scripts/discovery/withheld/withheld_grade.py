@@ -101,7 +101,6 @@ def assignments(pool, tape, base):
             perf = previous.assignment(v[active], band)
             perf["independent"] = previous.assignment(v[subset], band)["assigned"]
             record[name] = perf
-        # Count a matched pair once, preserving ties.
         a, b = (scores[n][active].sum(1) for n in ("topology", "repeat"))
         summary[k] = dict(
             n=len(ids),
@@ -133,8 +132,6 @@ def run(role, pin):
         for k in ("repeat", "repeat_joint")
     }
     del past
-    # At a fixed topology score, compare both smoothing widths. Also test
-    # the scale actually used for each supervised decision.
     grads = {
         name + "_" + arm: gradients(logits(tape, name), target, tau)
         for arm, tau in issue.TRAIN.SMOOTHING.items()

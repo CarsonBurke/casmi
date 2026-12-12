@@ -22,8 +22,6 @@ from importlib.util import resolve_name
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# Pinned by issue_blind.runtime and the Arm A audit protocols. These scripts
-# run by path from the new tree, with the dependency tree on PYTHONPATH.
 WRITER = "bc677c7d63967e90be72ba0a63204e255e5095d5"
 ARM_A = "15e36b13bcce0710fa1ec987f850db040262100b"
 PINS = {
@@ -33,8 +31,6 @@ PINS = {
     "scripts.v33.swap_decomposition": ARM_A,
     "scripts.v33.reciprocal_swap": ARM_A,
 }
-# peak_comparative provides compute_spec2fp_bit_agreement to v33. Only the
-# separate motif experiment has deferred imports of the untracked encoder.
 MOTIFS = {
     "load_frozen_mol_encoder": "casmi.molencoder",
     "extract_mol_motif_tokens": "casmi.molencoder",
@@ -101,7 +97,6 @@ def audit(current: dict[str, Source], pinned: dict[str, dict[str, Source]], read
 
     @cache
     def exports(oid):
-        # Only a package can provide a symbol instead of a named submodule.
         names = set()
         for node in ast.walk(ast.parse(read(oid))):
             if isinstance(node, ast.FunctionDef | ast.ClassDef | ast.AsyncFunctionDef):
@@ -111,7 +106,7 @@ def audit(current: dict[str, Source], pinned: dict[str, dict[str, Source]], read
             elif isinstance(node, ast.alias):
                 names.add(node.asname or node.name)
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                names.add(node.value)  # lazy package exports
+                names.add(node.value)
         return names
 
     while todo:
@@ -125,7 +120,6 @@ def audit(current: dict[str, Source], pinned: dict[str, dict[str, Source]], read
         parent = name if source.package else name.rpartition(".")[0]
         for mod, names, line, function in parse(source.oid, parent):
             if mod.partition(".")[0] not in {"scripts", "casmi", "kaggle"}:
-                # By-path launchers import siblings as top-level names.
                 if not local or mod not in {"issue_blind", "lineage_core"}:
                     continue
                 mod = f"{parent}.{mod}"
@@ -134,8 +128,6 @@ def audit(current: dict[str, Source], pinned: dict[str, dict[str, Source]], read
                 and function
                 and name in {"scripts.discovery.issue_blind", "scripts.discovery.resolve_blind"}
             ):
-                # writer_uniform reads resolve_blind constants on main. Runtime
-                # helpers are checked as entry points in their actual tree.
                 continue
             if mod == "casmi.forward.peak_comparative" and MOTIFS.keys() & set(names):
                 motif_users.add(rev)
@@ -163,7 +155,6 @@ def audit(current: dict[str, Source], pinned: dict[str, dict[str, Source]], read
                     optional[label] = rev
                 else:
                     missing.add(label)
-    # An explicit import of a motif function makes that path required.
     for label, rev in list(optional.items()):
         if rev in motif_users:
             missing.add(label)

@@ -90,7 +90,6 @@ RDLogger.DisableLog("rdApp.*")
 
 _BOND_RDKIT = (None, Chem.BondType.SINGLE, Chem.BondType.DOUBLE, Chem.BondType.TRIPLE)
 
-# Larger decode batch sizes (same exact per-job seeds & outputs, better 5090 saturation!)
 FAST_DECODE_BUCKETS: tuple[tuple[int, int], ...] = (
     (24, 512),
     (38, 384),
@@ -209,7 +208,6 @@ def _build_query_donors_and_mcs_worker(item: dict[str, Any]) -> dict[str, Any]:
     c_don, n_cd_drop = filter_embargoed_cross_donors(item["cross_donors"], donor_forbid, key_cache=key_cache)
     atom_scores: dict[str, np.ndarray] = item["atom_scores"]
 
-    # Build jobs matching `eval_graph_completion_v3.generate_panel_graphs_gpu` identically!
     jobs: list[tuple[int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]] = []
     donors_by_form: dict[str, list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]]] = {}
     if f_menu:
@@ -307,7 +305,6 @@ def _build_query_donors_and_mcs_worker(item: dict[str, Any]) -> dict[str, Any]:
                         n_clean_cores_topo += 1
                         max_clean_topo_atoms = max(max_clean_topo_atoms, m_atoms)
 
-                # If NO clean core was provided despite >=40% MCS donor, measure min wrong bonds on top-2 cores only
                 if n_clean_cores_exact == 0 and best_mcs_avail >= max(3, int(round(0.40 * n_t))):
                     for (de, db, _dq), _ndr in donors_t[:3]:
                         m_sub = _sub_to_query_mol(de, db)
@@ -548,7 +545,6 @@ def run_phase_cpu_donors_mcs(args: argparse.Namespace) -> None:
                         if ret_tag == "Rret":
                             mcs_rows = [r["mcs_info"] for r in res_list if r["mcs_info"] is not None]
                             mcs_summary[regime][panel] = mcs_rows
-                            # Print immediate early diagnostic summary!
                             for sl_name, filt in (("ALL", lambda x: True), ("H500", lambda x: x.get("is_heavy_500"))):
                                 sub = [x for x in mcs_rows if filt(x)]
                                 n_s = len(sub)

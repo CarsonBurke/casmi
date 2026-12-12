@@ -54,7 +54,6 @@ def bounds(rows, frag):
     atoms = frag["atom_off"][ids + 1] - frag["atom_off"][ids]
     first = frag["frag_off"][ids]
     length = frag["frag_off"][ids + 1] - first
-    # No K2 coordinates are needed for acyclic graphs.
     k1 = 1 + 2 * bridges
     k2 = np.where(ring < 2, 0, bridges * (bridges - 1) // 2 + ring * (ring - 1))
     used = np.minimum(length, k1 + k2)
@@ -130,7 +129,6 @@ def inventory(cols, local, fragment):
         )
         row = np.searchsorted(bo[1:], invalid, side="right")
         witness = np.column_stack([row, invalid - bo[row], bond[invalid], feat[invalid, 0]]).astype(np.int32)
-        # An invalid bridge shifts all following K1 and K2 mask offsets.
         local = local.copy()
         local[row] = -1
         corrected.flags.writeable = False

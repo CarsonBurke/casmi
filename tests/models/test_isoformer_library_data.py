@@ -56,7 +56,6 @@ def _assemble(sidecar=None, pre=None, candidates=None):
 
 def test_library_projection_uses_bag_physical_scan_and_native_peak_and_candidate_order():
     out = _assemble()
-    # Different bags can have the same physical scan and candidate source row.
     assert out.peak[:, :, 0, 0].tolist() == [[24, 31, 0], [21, 0, 0], [0, 0, 0]]
     assert out.donor[:, 0, 0].tolist() == [2, 1, 0]
     assert out.pair[:, :, 0, 0].tolist() == [[9, 7], [5, 0], [0, 0]]

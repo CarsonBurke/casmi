@@ -22,16 +22,16 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-CON_FEAT_DIM = 4  # cos_sim, ctx_gap, ctx_fgap, top1_ctx_sim
-CON_ABSENT_DIM = 3  # top1_ctx_sim, top3_mean_ctx_sim, ctx_sim_gap_top1_vs_top2
+CON_FEAT_DIM = 4
+CON_ABSENT_DIM = 3
 
 
 class MolContrastiveOut(NamedTuple):
-    pooled_delta: torch.Tensor  # (B_q, K, d_model) zero-init residual into pooled
-    s_con: torch.Tensor  # (B_q, K) float32 raw cosine similarity in [-1, 1] (for aux CE + S2 donor-centred loss)
-    r_con: torch.Tensor  # (B_q, K) float32 zero-init scaled direct logit skip into r_iso
-    absent_delta: torch.Tensor | None  # optional (B_q,) zero-init C3 delta on z_absent
-    s_con_perm: torch.Tensor | None = None  # optional (B_q, K) training-only cross-bag rolled-spectrum cosine
+    pooled_delta: torch.Tensor
+    s_con: torch.Tensor
+    r_con: torch.Tensor
+    absent_delta: torch.Tensor | None
+    s_con_perm: torch.Tensor | None = None
 
 
 class MolContrastiveHead(nn.Module):
@@ -65,7 +65,6 @@ class MolContrastiveHead(nn.Module):
         self.fp_hidden = int(fp_hidden)
         self.fp_mlp_dropout = float(fp_mlp_dropout)
 
-        # Spectrum multi-head attention pooling over q_peak + q_sum -> z_spec
         self.spec_pool_q = nn.Linear(ds, pool_heads)
         self.spec_pool_v = nn.Linear(ds, ds)
         self.spec_proj = nn.Sequential(
@@ -75,7 +74,6 @@ class MolContrastiveHead(nn.Module):
             nn.Linear(d_con, d_con, bias=False),
         )
 
-        # Molecule multi-head attention pooling over heavy atoms + glob -> z_mol
         self.mol_pool_q = nn.Linear(d_mol, pool_heads)
         self.mol_pool_v = nn.Linear(d_mol, d_mol)
         self.mol_proj = nn.Sequential(
@@ -87,15 +85,12 @@ class MolContrastiveHead(nn.Module):
         if con_zero_init_mol:
             nn.init.zeros_(self.mol_proj[-1].weight)
 
-        # Optional 7,168-dim CountFP (Morgan r<=3 + AtomPair + TopologicalTorsion) tower
-        # Fused directly into z_mol before L2-normalization; regularized via feature dropout + S2 donor-centring!
         self.fp_emb: nn.Embedding | None = None
         self.fp_proj: nn.Sequential | None = None
         self.fp_mlp: nn.Sequential | None = None
         if use_count_fp:
             with torch.random.fork_rng(devices=[]):
                 if self.fp_hidden > 0:
-                    # High-capacity deterministic bf16 dense-GEMM MLP matching S1-P capacity (zero atomic scatter!)
                     h_fp = self.fp_hidden
                     layers: list[nn.Module] = [nn.Linear(fp_dim, h_fp), nn.LayerNorm(h_fp), nn.GELU()]
                     if self.fp_mlp_dropout > 0.0:
@@ -116,7 +111,6 @@ class MolContrastiveHead(nn.Module):
                     )
                     nn.init.normal_(self.fp_proj[-1].weight, mean=0.0, std=0.02)
 
-        # Zero-init injection into pooled
         self.feat_to_pooled = nn.Sequential(
             nn.Linear(CON_FEAT_DIM, 64),
             nn.GELU(),
@@ -124,13 +118,11 @@ class MolContrastiveHead(nn.Module):
         )
         nn.init.zeros_(self.feat_to_pooled[-1].weight)
 
-        # Scaled direct skip + decoupled contrastive temperature (init tau = 10.0), tagged scalar for 10x LR group
         self.direct_con_scale = nn.Parameter(torch.full((), float(con_init_scale)))
         self.direct_con_scale.scalar = True
         self.log_tau_con = nn.Parameter(torch.full((), math.log(10.0)))
         self.log_tau_con.scalar = True
 
-        # Zero-init C3 absence delta from best-in-ctx contrastive fit
         self.absent_con_head = (
             nn.Sequential(nn.Linear(CON_ABSENT_DIM, 32), nn.GELU(), nn.Linear(32, 1)) if use_absent else None
         )
@@ -150,7 +142,7 @@ class MolContrastiveHead(nn.Module):
         N, L, D = x.shape
         H = self.pool_heads
         hd = D // H
-        logits = q_lin(x).float().masked_fill(~valid[..., None], -1e9)  # (N, L, H)
+        logits = q_lin(x).float().masked_fill(~valid[..., None], -1e9)
         attn = torch.softmax(logits, dim=1) * valid[..., None].float()
         val = v_lin(x).float().view(N, L, H, hd)
         return (attn[..., None] * val).sum(dim=1).reshape(N, D)
@@ -186,7 +178,6 @@ class MolContrastiveHead(nn.Module):
         nnz_m = (fp_off[1 : n_fp_mols + 1] - fp_off[:n_fp_mols]).clamp(min=0)
         has_fp = nnz_m > 0
         if self.fp_mlp is not None:
-            # Build compact dense (n_fp_mols, fp_dim) matrix with zero GPU->CPU sync when full CSR is passed
             exact_full = n_fp_mols == fp_off.shape[0] - 1
             out_sz = int(fp_idx.shape[0]) if exact_full else None
             row_ids = torch.repeat_interleave(
@@ -209,40 +200,36 @@ class MolContrastiveHead(nn.Module):
             mode="sum",
             per_sample_weights=w_fp,
         )
-        # Normalize by sqrt(nnz) so heavy NPs and small molecules enter LayerNorm at matched variance
         x_fp = x_fp / nnz_m.float().clamp(min=1.0).sqrt()[:, None]
         fp_delta = self.fp_proj(x_fp) * has_fp[:, None].float()
         return fp_delta, has_fp
 
     def forward(
         self,
-        q_peak: torch.Tensor,  # (B_q, P, d_spec)
-        q_sum: torch.Tensor,  # (B_q, d_spec)
-        peak_valid: torch.Tensor,  # (B_q, P) bool
-        mol_tokens: torch.Tensor,  # (M, A_batch, d_mol) [glob, atom_1..atom_A]
-        mol_valid: torch.Tensor,  # (M, A_batch) bool
-        cand_mol: torch.Tensor,  # (B_q, K) int64
-        cand_valid: torch.Tensor,  # (B_q, K) bool
-        ctx_mask: torch.Tensor,  # (B_q, K) bool
-        cand_formula_id: torch.Tensor | None = None,  # optional (B_q, K) int64
-        fp_idx: torch.Tensor | None = None,  # optional (nnz,) int32/int64 CountFP feature indices
-        fp_val: torch.Tensor | None = None,  # optional (nnz,) uint8/float32 CountFP counts
-        fp_off: torch.Tensor | None = None,  # optional (M + 1,) int64 CSR offsets
+        q_peak: torch.Tensor,
+        q_sum: torch.Tensor,
+        peak_valid: torch.Tensor,
+        mol_tokens: torch.Tensor,
+        mol_valid: torch.Tensor,
+        cand_mol: torch.Tensor,
+        cand_valid: torch.Tensor,
+        ctx_mask: torch.Tensor,
+        cand_formula_id: torch.Tensor | None = None,
+        fp_idx: torch.Tensor | None = None,
+        fp_val: torch.Tensor | None = None,
+        fp_off: torch.Tensor | None = None,
     ) -> MolContrastiveOut:
         dev = q_peak.device
         B_q, K = cand_mol.shape
         M = mol_tokens.shape[0]
         with torch.autocast(dev.type, enabled=False):
-            # 1. Spectrum embedding z_spec: (B_q, d_con)
             z_spec, _ = self.encode_spec(q_peak, q_sum, peak_valid)
 
-            # 2. O(M) Molecule embedding z_mol: (M, d_con)
             mt_f = mol_tokens.float()
             glob_m = mt_f[:, 0, :]
             if mt_f.shape[1] > 1:
                 atom_m = mt_f[:, 1:, :]
                 atom_v = mol_valid[:, 1:]
-                # Fallback to glob if a degenerate molecule has 0 valid heavy atoms
                 has_atom = atom_v.any(dim=1)
                 mol_pool = self._pool_tokens(atom_m, atom_v, self.mol_pool_q, self.mol_pool_v)
                 mol_pool = torch.where(has_atom[:, None], mol_pool, glob_m)
@@ -260,9 +247,8 @@ class MolContrastiveHead(nn.Module):
                         mol_raw = mol_raw + fp_delta
             z_mol = F.normalize(mol_raw, dim=-1, eps=1e-6)
 
-            # 3. Cosine similarity (B_q, K) + training-only cross-bag permuted-spectrum cosine (0.02ms anti-prior probe)
             cm = cand_mol.clamp(0, M - 1)
-            z_cand = F.embedding(cm, z_mol)  # (B_q, K, d_con)
+            z_cand = F.embedding(cm, z_mol)
             cv_f = cand_valid.float()
             s_con = (z_spec[:, None, :] * z_cand).sum(dim=-1).clamp(-1.0, 1.0) * cv_f
             s_con_perm = (
@@ -271,7 +257,6 @@ class MolContrastiveHead(nn.Module):
                 else None
             )
 
-            # 4. Context-only relative margins (K-equivariant, tail-decoy immune!)
             ctx_ok = ctx_mask & cand_valid
             has_ctx = ctx_ok.any(dim=1, keepdim=True)
             ctx_best = torch.where(ctx_ok, s_con, torch.full_like(s_con, -2.0)).amax(dim=1, keepdim=True)
@@ -292,7 +277,6 @@ class MolContrastiveHead(nn.Module):
             pooled_delta = self.feat_to_pooled(feat) * cv_f[..., None]
 
             tau_det = torch.exp(self.log_tau_con.detach().float().clamp(0.0, 3.5))
-            # `tau_det` (~10) already sets logit units; avoid 5x double-multiplication (`50x-165x`) on AdamW scalar!
             r_con = (self.direct_con_scale.float() * tau_det * s_con) * cv_f
 
             absent_delta = None

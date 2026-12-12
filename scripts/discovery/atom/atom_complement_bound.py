@@ -140,7 +140,6 @@ def supported(problem, w):
 
 
 def seeded(problem):
-    # Scipy's public milp wrapper does not accept MIP starts.
     from scipy.optimize._highspy import _core as highs
 
     solver = highs._Highs()

@@ -271,7 +271,7 @@ def run_validation_gates(
     Collates the full validation set strictly on CPU and slices mini-batches onto ``device`` inside
     each gate so large validation panels (e.g. N=1012, C=608, P=192) never OOM GPU VRAM!
     """
-    del device  # Gates slice directly to model's device per mini-batch!
+    del device
     c = model.cfg
     val_batch = collate_v33_bags(
         val_bags,
@@ -341,14 +341,12 @@ def build_config_from_args(args: argparse.Namespace) -> BilateralPairformerConfi
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Train E-v33-full BilateralPairformerV33 with NorMuon/WSD/EMA & Rule-5 Gates")
-    # Data paths
     p.add_argument("--train-packs", nargs="+", required=True, help="One or more .pt files or shard directories")
     p.add_argument("--val-pack", type=str, default=None, help="Optional validation .pt file or shard directory")
     p.add_argument("--out-dir", type=str, required=True, help="Output directory for checkpoints & JSON logs")
     p.add_argument("--init-ckpt", type=str, default=None, help="Optional checkpoint to warm-start weights from")
     p.add_argument("--init-raw-weights", action="store_true", help="Load raw model_state_dict instead of EMA weights from --init-ckpt")
 
-    # Architecture & Rule-8 ablation toggles
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--n-layers", type=int, default=4)
     p.add_argument("--n-heads", type=int, default=4)
@@ -374,7 +372,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--grad-checkpoint", action="store_true", help="Enable gradient checkpointing on Pairformer blocks")
     p.add_argument("--fit-stream-b-only", action="store_true", help="Freeze Stream A and fit Stream B on OOF scores (Rule 3)")
 
-    # Optimization, schedule, EMA, batching
     p.add_argument("--optim", type=str, default="normuon", choices=("normuon", "adamw"))
     p.add_argument("--lr", type=float, default=1e-3, help="AdamW learning rate")
     p.add_argument("--muon-lr", type=float, default=5e-3, help="NorMuon learning rate for 2D trunk matrices")
@@ -396,7 +393,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--temperature", type=float, default=1.0)
     p.add_argument("--grad-clip", type=float, default=1.0)
 
-    # Runtime & gates
     p.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--no-bf16", action="store_true", help="Disable BF16 AMP on CUDA")
     p.add_argument("--compile", action="store_true", help="Compile Pairformer with torch.compile")
@@ -467,7 +463,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     p_buckets = resolve_p_buckets(args.p_buckets, cfg.max_peaks)
     c_buckets = resolve_c_buckets(args.c_buckets if args.c_buckets != "none" else ("auto" if args.compile else "none"))
 
-    # Estimate exact steps per epoch (including bucketed trailing batches) from shard 0, refined after epoch 1!
     first_shard_bags = load_shard_bags(train_shards[0])
     est_batches_shard0 = len(
         iter_bucketed_batches(
@@ -626,7 +621,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             del bags, batches
             gc.collect()
 
-        # Refine exact total_steps after epoch 1 so WSD/cosine decay hits target precisely.
         if epoch == 1 and ep_steps > 0:
             total_steps = max(1, ep_steps * int(args.epochs))
 

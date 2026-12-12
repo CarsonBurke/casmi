@@ -68,7 +68,6 @@ def census() -> None:
         .collect(engine="streaming")
     )
     owners = df["owner_id"].to_numpy()
-    # The archive can repeat the same structure in many different bags.
     unique, inverse = np.unique(df["ik14"].to_numpy().astype("S14"), return_inverse=True)
     print("Archive rows, owners, keys", len(df), len(np.unique(owners)), len(unique), flush=True)
     ht = _build_ik14_ht(unique.view(np.uint8).reshape(-1, 14))

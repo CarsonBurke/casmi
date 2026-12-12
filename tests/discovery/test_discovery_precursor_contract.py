@@ -69,8 +69,6 @@ def test_primary_isotope_does_not_inherit_the_dominant_secondary_cluster():
     assert not spans(before)
     assert spans(after) == ((0, 1),)
     assert after.neutral_mass == pytest.approx(MASS, abs=1e-12)
-    # Check just the primary residual. The two conflicting secondary scans
-    # remain independent evidence if the complete bag is scored.
     scores = observed_ion_log_ppm(
         replace(b, scans=b.scans[:1]),
         np.array([before.neutral_mass, after.neutral_mass]),

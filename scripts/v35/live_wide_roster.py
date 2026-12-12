@@ -32,8 +32,6 @@ def _offers(raw, inverse, writer, search, issuer):
             raise ValueError("Incomplete or duplicate canonical slate")
         if not keys:
             continue
-        # The full slate sets the relative maxima and determines the issuer's
-        # source branch. Never rank, cut, or score pieces independently.
         values = issuer.score(observed.slate, observed.evidence)
         if (
             not isinstance(values, np.ndarray)

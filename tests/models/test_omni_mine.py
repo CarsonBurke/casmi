@@ -31,8 +31,6 @@ from casmi.omni.mine import (
 )
 
 UNIFORM = KINDS.index("uniform")
-# Group 3: three list rows (a NEAREST pair of owner 7, a uniform one), two near and five uniform catalogue rows (the
-# last unfeaturised), three generated rows.
 POOL = pl.DataFrame({
     "cand": list(range(13)), "group": [3] * 13,
     "src": ["list"] * 3 + ["near"] * 2 + ["uniform"] * 5 + ["edit"] * 3,
@@ -50,8 +48,6 @@ def mg(**m) -> pl.DataFrame:
                          "beats": [int(v > 0) for v in m.values()], "queries": [1] * len(m)})
 
 
-# The strata of POOL: certain (list and near rows) 5, the catalogue sample 4 featurised of a frame of 1000 - 5, the
-# generated sample 3 of 500. A sampled row stands for its stratum's size over its rows here.
 B_CAT, B_GEN = 995 / 4, 500 / 3
 
 
@@ -60,17 +56,13 @@ def test_round_lists_take_hard_rows_by_margin_then_uniform_rows_weighted_per_str
     budget[3] = 4
     t, stats = round_lists(budget, POOL, GROUPS_T, mg(c0=2.0, c1=-1.0, c2=3.0, c5=1.0, c9=9.0), TRUTHS, hard_share=0.5)
     assert t.columns == ["group", "row", "kind", "key", "near", "logw"]
-    # Two hard rows (the unfeaturised c9 never enters), highest margin first: both enumerated, each standing for
-    # itself; then the two uniform rows go to the strata of most mass left, the catalogue and the generated one.
     assert t["row"].head(2).to_list() == [102, 100] and np.allclose(t["logw"].head(2).to_numpy(), 0)
     cat, gen = t.row(2, named=True), t.row(3, named=True)
     assert cat["row"] in {300, 301, 302, 303} and cat["kind"] == MINED and gen["row"] in {400, 401, 402}
-    # One row of each stands for its stratum's whole sample: b |R| / m.
     assert np.isclose(cat["logw"], math.log(B_CAT * 4)) and np.isclose(gen["logw"], math.log(B_GEN * 3))
-    assert t["near"].to_list() == [-1, 7, -1, -1]  # c0 is owner 7's first NEAREST row listed
+    assert t["near"].to_list() == [-1, 7, -1, -1]
     assert stats["hard"] == 2 and stats["uniform"] == {"certain": 0, "catalogue": 1, "generated": 1}
     assert stats["hard_beaters"] == 2
-    # Negatives drawn: the generated row, a quarter of the rows; by weight, the pool's own generated share.
     o = stats["origin"]
     assert o["truths_drawn"] == 0.5 and o["negatives_drawn"]["unweighted"] == 0.25
     share = 500 / (2 + 995 + 500)
@@ -84,9 +76,8 @@ def test_a_hard_row_of_a_sampled_stratum_keeps_its_sampling_weight():
     budget = np.array([0, 0, 0, 2])
     t, stats = round_lists(budget, POOL, GROUPS_T, mg(c11=4.0, c5=1.0), TRUTHS, hard_share=0.5)
     assert t["row"].to_list()[0] == 401 and np.isclose(t["logw"][0], math.log(B_GEN))
-    rest = t.row(1, named=True)  # the one uniform row: the catalogue's mass (995) beats the generated rest's (333)
+    rest = t.row(1, named=True)
     assert rest["row"] in {300, 301, 302, 303} and np.isclose(rest["logw"], math.log(B_CAT * 4))
-    # The listed weights estimate the strata's sizes: 1 hard generated row + 1 for the catalogue's 4 rows.
     assert np.isclose(t["logw"].exp().sum(), B_GEN + 995)
     assert stats["hard_by_src"] == {"edit": 1}
 
@@ -97,7 +88,7 @@ def test_hard_rows_beyond_the_margins_cut_the_budget_to_uniform_rows():
     t, stats = round_lists(np.array([0, 0, 0, 12]), POOL, GROUPS_T, mg(c3=0.5), TRUTHS, hard_share=0.5)
     assert t["row"].to_list()[0] == 200 and t.height == 12 and stats["groups_short_uniform"] == 0
     logw = dict(zip(t["row"].to_list(), t["logw"].to_list(), strict=True))
-    assert np.allclose([logw[r] for r in (100, 101, 102, 201)], 0)  # the enumerated rest: each itself
+    assert np.allclose([logw[r] for r in (100, 101, 102, 201)], 0)
     assert np.allclose([logw[r] for r in (300, 301, 302, 303)], math.log(B_CAT))
     assert np.allclose([logw[r] for r in (400, 401, 402)], math.log(B_GEN))
     t, stats = round_lists(np.array([0, 0, 0, 20]), POOL, GROUPS_T, mg(c3=0.5), TRUTHS, hard_share=0.5)
@@ -109,14 +100,14 @@ def test_allocate_splits_the_uniform_rows_by_mass_with_one_each_while_rows_allow
     assert allocate(10, {"a": 500, "b": 500}, {"a": 10, "b": 10}) == {"a": 5, "b": 5}
     assert allocate(1, {"a": 900, "b": 100}, {"a": 10, "b": 10}) == {"a": 1, "b": 0}
     assert allocate(5, {"a": 900, "b": 0}, {"a": 10, "b": 10}) == {"a": 5, "b": 0}
-    assert allocate(5, {"a": 900, "b": 100}, {"a": 2, "b": 10}) == {"a": 2, "b": 3}  # a short: b takes the rest
+    assert allocate(5, {"a": 900, "b": 100}, {"a": 2, "b": 10}) == {"a": 2, "b": 3}
     assert allocate(0, {"a": 900, "b": 100}, {"a": 2, "b": 10}) == {"a": 0, "b": 0}
 
 
 def test_margins_take_each_candidates_largest_over_its_groups_queries():
     t = pl.DataFrame({"qid": [0, 0, 0, 1, 1, 1, 2, 2], "group": [5] * 6 + [6] * 2,
                       "cand": [-1, 1, 2, -1, 1, 2, -1, 4], "is_true": [True, False, False] * 2 + [True, False]})
-    score = pl.Series([1.0, 2.0, 0.5, 3.0, 1.0, None, None, 9.0])  # query 2's truth unscored: its rows are left out
+    score = pl.Series([1.0, 2.0, 0.5, 3.0, 1.0, None, None, 9.0])
     m = margins(t, score).sort("cand")
     assert m["group"].to_list() == [5, 5] and m["cand"].to_list() == [1, 2]
     assert m["margin"].to_list() == [1.0, -0.5] and m["beats"].to_list() == [1, 0] and m["queries"].to_list() == [2, 1]
@@ -144,8 +135,8 @@ def test_table_puts_each_querys_truth_first_then_its_groups_candidates(tmp_path)
     assert pl.read_parquet(d / "queries.parquet").columns == ["qid", "spectra"]
     build = json.loads((d / "build.json").read_text())
     assert (d / "packed").resolve() == (dest / "packed").resolve() and "store" in build and "edges_base" not in build
-    assert build["rows_id"] == "r1"  # the store's row ids it was built over (`evaluate.score` refuses others)
-    assert build["instances"] == 13 * 2 + 13 * 1  # each query's rows through each of its spectra
+    assert build["rows_id"] == "r1"
+    assert build["instances"] == 13 * 2 + 13 * 1
     d = table(out, dest, tmp_path / "spec", "t1", members=1, per_query=1, edges_base=tmp_path / "e.npz")
     build = json.loads((d / "build.json").read_text())
     assert pl.read_parquet(d / "queries.parquet")["spectra"].to_list() == [[1]] and build["instances"] == 13
@@ -159,10 +150,9 @@ def test_slice_rows_are_catalogue_rows_of_the_uniform_stratum_and_hard_rows_by_m
                           "owner": [-1] * 3, "row": [500, 501, 502], "key": list("NOP"), "prow": [70, 71, 72], "krow": [-1] * 3,
                           "featurised": [True] * 3, "drawn": [False] * 3})
     pool = pl.concat([POOL, extra])
-    budget = np.array([0, 0, 0, 15])  # every row: the uniform rows then stand for their sample alone
+    budget = np.array([0, 0, 0, 15])
     t, stats = round_lists(budget, pool, GROUPS_T, mg(c14=5.0, c3=0.5), TRUTHS, hard_share=0.5)
     assert t["row"].head(2).to_list() == [501, 200] and stats["hard_by_src"] == {"slice": 1, "near": 1}
-    # The slice joins the uniform rows as one sample of the catalogue's frame: 7 rows of 995, the hard one too.
     cat = t.filter(pl.col("row").is_between(300, 304) | pl.col("row").is_in([500, 501, 502]))
     assert cat.height == 7 and np.allclose(cat["logw"].to_numpy(), math.log(995 / 7))
 
@@ -191,13 +181,12 @@ def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored
     pl.concat([POOL, extra]).write_parquet(dest / "pool.parquet")
     GROUPS_T.write_parquet(dest / "groups.parquet")
 
-    class G:  # one list group (3) of four non-truth rows and two truths
+    class G:
         g_off = np.array([0, 0, 0, 0, 6])
         l_kind = np.array([0, 0, 1, 1, 1, 1])
         l_drawn = np.array([True, False, False, False, False, False])
 
     monkeypatch.setattr(mine, "load_groups", lambda groups: (G, None, None))
-    # Banned since the store was drawn: list row 1 by its structure's key (its stored key B is not), uniform row 5 by key.
     monkeypatch.setattr(mine, "banned_keys", lambda groups, held, exclude: (np.array(["F", "Z"]), set()))
     monkeypatch.setattr(mine, "structure_keys", lambda groups: pl.DataFrame({"row": [10, 11], "key": ["A", "Z"]}))
 
@@ -213,7 +202,7 @@ def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored
     scored("wide", [13], [4.0])
     lists(out, dest, "base", "r", also=[("wide", "r")], out_name="r1")
     t = pl.read_parquet(dest / "lists_r1.parquet")
-    assert t["row"].head(2).to_list() == [500, 100]  # the slice row's margin (4) above the list row's (1)
+    assert t["row"].head(2).to_list() == [500, 100]
     assert not set(t["row"]) & {101, 300}
     assert json.loads((dest / "lists_r1.json").read_text())["banned_candidates"] == 2
     scored("again", [13], [1.0])
@@ -238,12 +227,12 @@ def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_
 
     store, _ = setup
     dest = tmp_path / "kmine"
-    pack_store([(store, i) for i in (0, 1, 2)], dest / "packed")  # rows 0, 1 kgroups'; 2 a pool candidate's
+    pack_store([(store, i) for i in (0, 1, 2)], dest / "packed")
     (tmp_path / "kmine512").mkdir()
     pl.DataFrame({"row": [0, 1], "smiles": ["S0", "S1"]}, schema_overrides={"row": pl.Int64}).write_parquet(dest / "smiles.parquet")
     pl.DataFrame({"prow": [-1, 10, 11], "row": [0, 1, 2], "smiles": ["S0", "S1", "S2"]},
                  schema_overrides={"prow": pl.Int64, "row": pl.Int64}).write_parquet(dest / "pool.parquet")
-    record = {"S3": 2, "S4": 1, "S5": 0, "S6": 1}  # each SMILES' record: the toy store's row
+    record = {"S3": 2, "S4": 1, "S5": 0, "S6": 1}
     asked = []
 
     def records(smiles, workers):
@@ -260,13 +249,12 @@ def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_
     assert r["appended"].to_list() == [False, True, True, True, False] and asked == [["S3", "S4"]]
     packed = PackedStore(dest / "packed")
     assert len(packed) == 5 and [packed.atoms(i).tolist() for i in (3, 4)] == [store.atoms(i).tolist() for i in (2, 1)]
-    r = append(dest, np.array([15, 12]), smiles_of, log=quiet)  # 15 shares S3, appended by the first call
+    r = append(dest, np.array([15, 12]), smiles_of, log=quiet)
     assert r["row"].to_list() == [3, 3] and not r["appended"].any() and len(asked) == 1
     m = pl.read_parquet(dest / "rows.parquet").sort("prow")
     assert m["prow"].to_list() == [10, 11, 12, 13, 14, 15, 16] and m["row"].to_list() == [1, 2, 3, 3, 4, 3, 2]
     assert (tmp_path / "kmine512/rows.parquet").resolve() == (dest / "rows.parquet").resolve()
 
-    # A dead call: its journal written and its records committed (S5 at row 5), its map never written.
     pl.concat([pl.read_parquet(dest / "appended.parquet"),
                pl.DataFrame({"smiles": ["S5"], "row": [5]}, schema_overrides={"row": pl.Int64})]).write_parquet(dest / "appended.parquet")
     append_store(dest / "packed", store, [0])
@@ -318,7 +306,7 @@ def test_a_store_build_that_dies_after_its_packing_commit_resumes_at_the_pool(se
     summary = mine.store(out, tmp_path / "kmine", groups, s512, log=quiet)
     packed = PackedStore(tmp_path / "kmine/packed")
     assert summary["records"] == len(packed) == 4 and [packed.atoms(i).tolist() for i in (2, 3)] == [
-        store.atoms(i).tolist() for i in (2, 1)]  # group order: S3's record (cand 1; idx 2) first
+        store.atoms(i).tolist() for i in (2, 1)]
     assert summary["rows_id"] == kpack.rows_id(tmp_path / "kmine/packed") is not None
     pool = pl.read_parquet(tmp_path / "kmine/pool.parquet")
     assert pool["row"].to_list() == [1, 2, 3, 2] and (tmp_path / "kmine/universe.parquet").exists()
@@ -377,11 +365,11 @@ def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_files_and_tabl
     reorder(dest, [t, t / "."], log=lambda m: None)
     after = PackedStore(dest / "packed")
     new = pl.read_parquet(dest / "pool.parquet")
-    assert np.load(dest / "order.npy").tolist() == [0, 1, 4, 3, 2]  # group 3 (cands 0, 1), then group 4's row 2
+    assert np.load(dest / "order.npy").tolist() == [0, 1, 4, 3, 2]
     assert new["row"].to_list() == [1, 3, 4, 2, 3] and atoms(after, new["row"]) == rec_pool
     assert pl.read_parquet(dest / "universe.parquet")["row"].to_list() == new["row"].to_list()
     assert pl.read_parquet(dest / "lists_r0.parquet")["row"].to_list() == [2, 4]
-    assert pl.read_parquet(tmp_path / "kgroups.parquet")["row"].to_list() == [4, 3]  # the link's target untouched
+    assert pl.read_parquet(tmp_path / "kgroups.parquet")["row"].to_list() == [4, 3]
     assert (dest / "smiles.parquet").is_symlink()
     rid = rows_id(dest / "packed")
     assert rid is not None and json.loads((dest / "store.json").read_text()) == {
@@ -433,7 +421,7 @@ def test_reorder_resumes_after_a_crash_and_refuses_what_it_cannot_re_row(setup, 
     assert rows_id(dest / "packed") is None and not (dest / "order.npy").exists()
 
     real = Path.rename
-    def die_on_swap(self, target):  # the reorder dies after moving `dest` aside, before the copy goes in
+    def die_on_swap(self, target):
         real(self, target)
         if self == dest:
             raise KeyboardInterrupt
@@ -444,7 +432,7 @@ def test_reorder_resumes_after_a_crash_and_refuses_what_it_cannot_re_row(setup, 
     assert not dest.exists()
 
     staged = Path.replace
-    def die_in_table(self, target):  # the retable dies after its journal and first rename
+    def die_in_table(self, target):
         staged(self, target)
         if Path(target).name == "table.parquet":
             raise KeyboardInterrupt
@@ -456,7 +444,7 @@ def test_reorder_resumes_after_a_crash_and_refuses_what_it_cannot_re_row(setup, 
 
     mine.reorder(dest, [t], log=lambda m: None)
     rid = rows_id(dest / "packed")
-    assert pl.read_parquet(t / "table.parquet")["row"].to_list() == [0, 4, 2]  # mapped once, not twice
+    assert pl.read_parquet(t / "table.parquet")["row"].to_list() == [0, 4, 2]
     assert json.loads((t / "build.json").read_text()) == {"rows": 3, "rows_id": rid}
     assert sorted(p.name for p in t.iterdir()) == ["build.json", "edges.npz", "packed", "table.parquet"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["kgroups.parquet", "kmine", "work"]
@@ -464,17 +452,17 @@ def test_reorder_resumes_after_a_crash_and_refuses_what_it_cannot_re_row(setup, 
     after = PackedStore(dest / "packed")
     assert [after.atoms(r).tolist() for r in [0, 4, 2]] == rec_table
 
-    (tmp_path / "elsewhere").mkdir()  # a table over another store is refused, this store permuted or not
+    (tmp_path / "elsewhere").mkdir()
     (t / "packed").unlink()
     (t / "packed").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     with pytest.raises(ValueError, match="not a table"):
         mine.reorder(dest, [t], log=lambda m: None)
 
     (dest / "edges_m1.json").write_text(json.dumps({"store": str(dest / "packed"), "rows_id": None}))
-    with pytest.raises(ValueError, match="re-row"):  # this store, counted before its permutation
+    with pytest.raises(ValueError, match="re-row"):
         stale_rows(dest / "edges_m1.npz", dest / "packed")
     (dest / "edges_m1.json").write_text(json.dumps({"store": str(tmp_path / "kgroups/packed"), "rows_id": None}))
-    assert stale_rows(dest / "edges_m1.npz", dest / "packed") == rid  # kgroups' count: its rows never move
+    assert stale_rows(dest / "edges_m1.npz", dest / "packed") == rid
 
 
 def test_reorder_refuses_rows_an_unfinished_append_left_before_touching_the_store(setup, tmp_path):  # noqa: F811
@@ -483,7 +471,7 @@ def test_reorder_refuses_rows_an_unfinished_append_left_before_touching_the_stor
 
     store, _ = setup
     dest, _ = _old_store(store, tmp_path)
-    pl.DataFrame({"row": [2, 5]}).write_parquet(dest / "appended.parquet")  # row 5: past the store's committed 5
+    pl.DataFrame({"row": [2, 5]}).write_parquet(dest / "appended.parquet")
     with pytest.raises(ValueError, match="finish its append"):
         mine.reorder(dest, [], log=lambda m: None)
     assert rows_id(dest / "packed") is None and pl.read_parquet(dest / "pool.parquet")["row"].to_list() == [1, 3, 2, 4, 3]
@@ -493,10 +481,8 @@ def test_reorder_refuses_rows_an_unfinished_append_left_before_touching_the_stor
 def test_unbanned_drops_a_row_banned_by_its_stored_key_or_its_list_rows_structure_key():
     c = pl.DataFrame({"key": ["A", "B", "", "C", "D"], "krow": [10, 11, 12, -1, 13]})
     structure = pl.DataFrame({"row": [10, 11, 12, 13], "key": ["A", "S", "S", "D"]})
-    # B's row is an S2 truth's structure under another stored key; the empty stored key (a drawn row) too.
     assert unbanned(c, np.array(["S", "C"]), structure)["key"].to_list() == ["A", "D"]
     assert unbanned(c, np.array([], str), structure).equals(c)
-    # An empty ban key bans no row off the lists, and a null key is kept, not silently dropped.
     assert unbanned(c, np.array(["", "C"]), structure)["key"].to_list() == ["A", "B", "", "D"]
     nulls = pl.DataFrame({"key": [None, "A"], "krow": [-1, -1]}, schema={"key": pl.String, "krow": pl.Int64})
     assert unbanned(nulls, np.array(["A"]), structure)["key"].to_list() == [None]
@@ -535,9 +521,6 @@ class _EditRoster:
     table = pl.DataFrame({"qid": [0, 1, 2, 3], "pop": ["train"] * 4, "mol_id": [10, 10, 11, 12],
                           "formula": ["C6H6O"] * 3 + ["C7H8O"], "kgroup": [3, 3, 3, 4], "tgroup": [5, 5, 5, 6],
                           "w_start": [0] * 4, "w_stop": [100] * 4}, schema_overrides={"qid": pl.UInt32})
-    # product: (ik14, group, cat_row, is_truth). 2 is of another formula, 3 a database row of the window, 4 the bag's
-    # truth; 11 a database compound whose record is outside the window (served as generated); 12 another spelling
-    # of 1's compound.
     ROUTES = {0: [(1, "I1", 5, -1, False), (2, "I2", 6, -1, False), (3, "I3", 5, 7, False), (4, "I4", 5, -1, True),
                   (5, "I5", 5, -1, False), (12, "I1", 5, -1, False)],
               1: [(9, "I9", 5, -1, False)],
@@ -550,7 +533,6 @@ class _EditRoster:
     def edit_routes_many(self, qids, exclude, smiles, group=None):
         self.routed += list(qids)
         self.calls.append(sorted(int(q) for q in qids))
-        # `group`: the bag's own isomer group only, as the roster's (`test_roster`'s check of it)
         want = dict(zip((int(q) for q in qids), group, strict=True)) if group is not None else {}
         rows = [(q, *r) for q in qids for r in self.ROUTES.get(int(q), []) if int(q) not in want or r[2] == want[int(q)]]
         return pl.DataFrame(rows, schema={"qid": pl.UInt32, "product": pl.Int64, "ik14": pl.String, "group": pl.Int32,
@@ -582,15 +564,14 @@ def test_edit_sample_reads_the_members_served_edit_products_in_their_formula(mon
     truth nor a database row of its window, one per (group, compound); then the key and skeleton filters, and the
     stratum's size as its distinct compounds times the sample's survival."""
     roster, t, sizes, counts = _edit_run(monkeypatch, 8)
-    assert sorted(roster.routed) == [0, 2]  # member 10's second bag is not routed
-    # Compounds 1 (two spellings, one row), 5 (from both members), 6, 7, 8 and 11: all sampled (k + k // 4 >= 6).
+    assert sorted(roster.routed) == [0, 2]
     assert counts["edit_products"] == 6 and counts["edit_blocked"] == 1 and counts["edit_keyed_out"] == 3
     assert sorted(t.rows()) == [(3, 10, "K1", "P1"), (3, 11, "K11", "P11")]
     assert sizes == {3: 2} and counts["edit_bags"] == 2
 
 
 def test_edit_sample_sizes_its_stratum_by_the_survival_of_a_smaller_sample(monkeypatch):
-    _, t, sizes, counts = _edit_run(monkeypatch, 4)  # 5 of the 6 compounds sampled
+    _, t, sizes, counts = _edit_run(monkeypatch, 4)
     assert counts["edit_sampled"] == t.height and set(t["key"]) <= {"K1", "K11"}
     assert sizes.get(3, 0) == round(6 * t.height / 5)
 

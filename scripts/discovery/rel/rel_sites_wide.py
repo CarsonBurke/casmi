@@ -88,7 +88,6 @@ def _addresses(store, names):
 def attachments(names):
     store = inputs.graph.graph_cache()
     overlay = inputs.graph.DrawnCache(inputs.ROOT / "overlay" / store.root.name)
-    # Resolve the signed overlay first to avoid sensitivity to later global appends.
     ext = _addresses(overlay, names)
     extra = ext >= 0
     require(extra.sum() == 44, "different overlay support")

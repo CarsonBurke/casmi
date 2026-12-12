@@ -32,7 +32,7 @@ def test_ranks_missing_and_marginal_ties():
 def test_common_extrema_match_independent_linear_programs(mix, reach):
     pop = r.Moments((0.44, 0.44), (0.517, 0.519), reach, mix)
     cells = np.eye(12)
-    cells[9, 9], cells[9, 8] = 0, 1  # No extrapolation into an empty cell.
+    cells[9, 9], cells[9, 8] = 0, 1
     rng = np.random.default_rng(28)
     x = rng.normal(size=(12, 6, 3))
     bounds, _ = r.bounds(pop, cells, x)

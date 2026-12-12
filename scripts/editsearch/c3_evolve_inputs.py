@@ -141,7 +141,6 @@ def audit_writer_analog(data: Path, pools: SeedPools, *, version: int = 1) -> di
     if (len(molecules) != len(clean_lib) or len(molecules) != len(length) or len(molecules) != len(train_neighbours)
             or len(spectra) != len(role) or not np.array_equal(owner, spectra["mol"].to_numpy())):
         raise ValueError("Writer-analog donor metadata uses a different pack row domain")
-    # The carrier builder only uses scans whose role is exactly ROLE_TRAIN.
     key_held = molecules["key"].is_in(pools.guard_keys["mkey"].implode()).to_numpy()
     blocked = (role == 1) & np.isin(spectra["spec_id"].to_numpy(), pools.guard_rows) & clean_lib[owner]
     blocked_owners = np.unique(owner[blocked])

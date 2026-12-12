@@ -47,8 +47,6 @@ def contrast_matrix():
 
 
 def corners(search, parts):
-    # Zero terms are removed by construction. Only primary drawing scores
-    # change. C1 and all features outside of search rank/gap are held fixed.
     out = []
     active = np.arange(len(search.start) - 1)
     for mask in range(16):

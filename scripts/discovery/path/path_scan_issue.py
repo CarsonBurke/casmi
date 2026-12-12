@@ -106,8 +106,6 @@ def live(batch, scans, source, *, pool=None):
 
 
 def _historical(ids, values):
-    # Same physical acquisitions in the historical supplied order. Read only
-    # owner addresses and measurements, independent of the optional offerings.
     from scripts.discovery import observed_search, rel_live_inputs
     from scripts.v33.masked_policy import opaque
 
@@ -231,7 +229,6 @@ class _Writer:
 
 
 def _subaxis(batch, owners):
-    # The two ragged levels remain in signed TRAIN physical order.
     take = np.searchsorted(batch.owners, owners)
     require(np.array_equal(batch.owners[take], owners), "crossed owner roster")
 

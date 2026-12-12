@@ -20,7 +20,6 @@ def test_full_support_and_restricted_rr():
 
 
 def test_unfused_replaces_both_inherited_signals_and_verifies_original_order():
-    # The writer flips x and y. Cross-formula z is undefined for the singleton.
     rows = pl.DataFrame(
         dict(
             qid=[9, 9, 9, 1],

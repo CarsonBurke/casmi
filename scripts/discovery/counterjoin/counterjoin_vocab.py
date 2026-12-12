@@ -15,7 +15,7 @@ from scripts.discovery import panel_targets_issue
 from scripts.discovery.frontier_real import require
 
 ROOT = Path("data/tmp/discovery_counterjoin_20261212")
-MAXIMA = np.full(16, 32767, np.int32)  # no panel-dependent limits
+MAXIMA = np.full(16, 32767, np.int32)
 
 
 def column(name):

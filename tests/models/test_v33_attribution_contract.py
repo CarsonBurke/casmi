@@ -13,7 +13,6 @@ def test_packer_attribution_contract():
         == POST_ATTR_CHANNELS
         == ("p_ll_norm", "p_int_resid", "p_post_h2o", "p_post_nl64", "p_post_cuts", "p_post_ent")
     )
-    # Distinct sentinels make an accidental reordering at either boundary visible.
     observed = np.array([[[0.1, -2, 0.3, 0.4, 0.5, 0.6]], [[0.8, -7, 0.6, 0.5, 0.4, 0.3]]], dtype=np.float32)
     sparse = np.array([[[0, 0, 1, 0, 0.3, 0]], [[0, 0, 0, 1, 0.7, 0]]], dtype=np.float32)
     x = np.ones((2, 1), dtype=np.float32)

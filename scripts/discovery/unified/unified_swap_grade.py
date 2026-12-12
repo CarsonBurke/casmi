@@ -83,8 +83,6 @@ def evaluate(menu, database, placement, prices, sender):
         price, explicit = prices[:, best].astype(float)
         delta = price - db_head[0]
         fixed = explicit - db_head[1]
-        # Keep the other query's original winning graph fixed and read its
-        # score under this query, apart from re-selecting the best graph.
         held = ids[sender[0, ids].argmax()]
         out[i, 3:] = [
             len(ids),

@@ -46,7 +46,6 @@ def stage():
     target.mkdir()
     (target / source.name).write_bytes(source.read_bytes())
     (target / "kernel-metadata.json").write_text(json.dumps(job, indent=2) + "\n")
-    # The manifest directory is frozen. Keep the publication metadata next to it.
     with (ROOT / "dataset-metadata.json").open("x") as stream:
         json.dump(metadata, stream, indent=2)
         stream.write("\n")

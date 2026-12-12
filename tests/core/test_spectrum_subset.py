@@ -31,7 +31,7 @@ def store(tmp_path):
     intensity = np.tile(np.array([0.2, 0.4, 1.0], np.float32), n)
     off = np.arange(n + 1, dtype=np.int64) * 3
     ce = np.full((n, MAX_CE_VALUES), np.nan, np.float32)
-    ce.view(np.uint32)[:] = 0x7FC01234  # Noncanonical NaN payloads must survive the copy.
+    ce.view(np.uint32)[:] = 0x7FC01234
     ce[:, 0] = np.arange(n, dtype=np.float32) * 10 + 10
     for name, value in [("mz", mz), ("intensity", intensity), ("peak_off", off), ("ce", ce)]:
         np.save(path / f"{name}.npy", value)

@@ -122,7 +122,6 @@ def _verify_v35_invariants(device: torch.device) -> dict:
     dh_diff = float((dh1[:, perm] - dh2).abs().max().item())
     dz_diff = float((dz1[:, perm] - dz2).abs().max().item())
 
-    # FP16 T4 check at C=128, A=80, P=160
     with torch.no_grad(), torch.autocast(device.type, dtype=torch.float16, enabled=(device.type == "cuda")):
         dh16, dz16 = mod(
             mol_atoms=torch.randn(128, 80, 256, device=device),
@@ -373,7 +372,6 @@ def run_v35_gate(
         else None
     )
 
-    # 1. SwapGuard k64 (registered + closed-Kuhn)
     sg_reg = _eval_swapguard(model, out_dir, device, batch_queries=1, chunk_k=chunk_k, use_tta=False, denoise_mode=dmode)
     z_reg = _compute_z_perm_true(sg_reg["perm_df"], "specuni_score", "qid")
     sg_reg_rep = {
@@ -412,7 +410,6 @@ def run_v35_gate(
     }
     scored: dict[str, pl.DataFrame] = {}
 
-    # 2. H1-k128 & NP500-k128 (normal + Zero-CE + slices + T4 FP16 peak VRAM)
     for pname, p_in_rel, p_ev_rel in (
         ("h1", "wide-donors/h1-k128-input", "eval/h1-k128"),
         ("np500", "wide-donors/np500-k128-input", "eval/np500-k128"),
@@ -473,13 +470,11 @@ def run_v35_gate(
         }
         print(f"[v35 {tag} {pname}] {json.dumps(res['panels'][pname])} vram={res['t4_vram_gib'][pname]}", flush=True)
 
-    # 3. Closed-Kuhn k128 SwapGuard
     res["swapguard_k128"] = _eval_k128_swapguard(
         model, scored["np500"], device, dmode=dmode, chunk_k=chunk_k, max_frags_per_unit=max_frags_per_unit
     )
     print(f"[v35 {tag} SG k128] {json.dumps(res['swapguard_k128'])}", flush=True)
 
-    # 4. W1 Strict (2,736 queries) normal + 0%-CE masked + slices
     w1_in = DATA / "tmp/iso_rag_20261125/wide-donors/w1-input"
     w1_pk = DATA / "tmp/iso_unified_20261124/w1-packed"
     w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -527,7 +522,6 @@ def run_v35_gate(
     }
     print(f"[v35 {tag} w1] norag={json.dumps(w1_sl)} zeroce={json.dumps(w1_z_sl)} acq={json.dumps(w1_acq_slices)}", flush=True)
 
-    # 5. Paired family bootstrap directly vs SpecUni v34-ZeroCE-PeakDiff
     if (V34_GATE_DIR / "v34_s2a_6000_cap120k_h1.parquet").is_file():
         res["vs_v34_cap120k"] = {}
         for pn, ev_rel, v34_fn in (
@@ -562,7 +556,6 @@ def run_v35_gate(
                 ),
             }
 
-    # 6. Pre-registered Gate Summary
     all_n_nan = sum(int(res["panels"][p]["n_nan"]) for p in ("h1", "np500", "w1"))
     all_ov_rem = sum(_overflow_remaining_total(res["panels"][p].get("overflow_stats")) for p in ("h1", "np500", "w1"))
     max_vram = max(float(res["t4_vram_gib"][p]["peak_alloc_gib"]) for p in ("h1", "np500", "w1"))
@@ -701,7 +694,6 @@ def main() -> None:
             ema_p = args.s2a_dir / "ema_stage2a.pt"
             ckpt_last_p = args.s2a_dir / "ckpt_last.pt"
             if ckpt_last_p.is_file():
-                # Always sync ema_stage2a.pt to latest ckpt_last.pt EMA if stopped early by wall budget
                 ck_last = torch.load(ckpt_last_p, map_location="cpu", weights_only=False)
                 if (not ema_p.is_file()) or (
                     int(torch.load(ema_p, map_location="cpu", weights_only=False).get("step", -1)) < int(ck_last["step"])

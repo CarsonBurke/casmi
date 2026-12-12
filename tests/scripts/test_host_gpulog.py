@@ -17,11 +17,11 @@ def _row(dt, w, running=(), queued_gpu=(), gate=None, queued=None, stalls=None):
 
 
 def test_gaps_are_not_idle_and_cpu_only_queues_are_not_gpu_work():
-    rows = [_row(32900, 25, running=[1], queued_gpu=[2]),          # suspended: a gap
-            _row(10, 30, running=[1], queued_gpu=[2]),             # idle beside a lease, gate open
+    rows = [_row(32900, 25, running=[1], queued_gpu=[2]),
+            _row(10, 30, running=[1], queued_gpu=[2]),
             _row(10, 30, queued_gpu=[2], gate="jobs memory full 24.76% >= 10.00%"),
-            _row(10, 30, queued=3),                                 # only CPU jobs queued
-            _row(10, 400, running=[1], queued_gpu=[2])]            # busy
+            _row(10, 30, queued=3),
+            _row(10, 400, running=[1], queued_gpu=[2])]
     s = gpulog.summarise(rows)
     assert s["gap"] == 32900 and s["awake"] == 40
     assert s["gpu_queued"] == 30 and s["idle_gpu_queued"] == 20
@@ -64,10 +64,10 @@ def _scope(root, slice_, name, full, current, cap, anon):
 def test_stalls_name_each_job_scope_stalling_with_its_anon_share_and_cap(tmp_path):
     g = 2**30
     _scope(tmp_path, "mlqueue.slice", "mlq-24146-19157-bee3b5e5.scope", 23.0, int(7.7 * g), 8 * g, int(3.6 * g))
-    _scope(tmp_path, "mlqueue.slice", "mlq-24150-19160-aaaaaaaa.scope", 2.0, g, 4 * g, g)  # below STALL_PCT
+    _scope(tmp_path, "mlqueue.slice", "mlq-24150-19160-aaaaaaaa.scope", 2.0, g, 4 * g, g)
     _scope(tmp_path, "mlq.slice/mlq-jobs.slice", "casmi-gpu-24151-1.scope", 12.0, g, 4 * g, 3 * g)
-    _scope(tmp_path, "mlqueue.slice", "mlq-24152-1-bbbbbbbb.scope", 30.0, g, None, g)  # uncapped
-    (tmp_path / "mlqueue.slice" / "other.scope").mkdir()  # no job's
+    _scope(tmp_path, "mlqueue.slice", "mlq-24152-1-bbbbbbbb.scope", 30.0, g, None, g)
+    (tmp_path / "mlqueue.slice" / "other.scope").mkdir()
     assert gpulog.stalls(tmp_path) == {"24146": [23.0, 0.45, True], "24151": [12.0, 0.75, False],
                                        "24152": [30.0, None, False]}
 
@@ -76,8 +76,8 @@ def test_gated_idle_time_goes_to_the_job_stalling_most():
     gate = "jobs memory full 13.69% >= 10.00%"
     rows = [_row(10, 30, running=[1, 2], queued_gpu=[3], gate=gate, stalls={"1": [23.0, 0.45, True], "2": [13.7, .2, False]}),
             _row(10, 30, running=[1], queued_gpu=[3], gate=gate, stalls={}),
-            _row(10, 30, running=[1], queued_gpu=[3], gate=gate),            # recorded before stalls
-            _row(10, 30, running=[1], queued_gpu=[3], stalls={"1": [23.0, 0.45, True]})]  # gate open
+            _row(10, 30, running=[1], queued_gpu=[3], gate=gate),
+            _row(10, 30, running=[1], queued_gpu=[3], stalls={"1": [23.0, 0.45, True]})]
     assert dict(gpulog.summarise(rows)["gated_by"]) == {("jobs memory full", 1, True): 10,
                                                        ("jobs memory full", None, None): 10}
 
@@ -93,7 +93,7 @@ def test_the_lease_table_puts_each_lines_idle_lease_hours_on_it_from_per_job_sm(
     rows = [{**_row(3600, 300, running=[1, 2]), "running_gpu": [1, 2], "sm": {"1": 80.0},
              "names": {"1": "casmi-omni-train", "2": "kaggle-e2e"}},
             {**_row(3600, 300, running=[2]), "running_gpu": [2], "sm": {"2": 10.0}, "names": {"2": "kaggle-e2e"}},
-            {**_row(3600, 300, running=[2]), "running_gpu": [2], "names": {"2": "kaggle-e2e"}}]  # no sm: skipped
+            {**_row(3600, 300, running=[2]), "running_gpu": [2], "names": {"2": "kaggle-e2e"}}]
     rows = [{**r, "dt": 10} for r in rows]
     t = gpulog.lease_table(rows)
     h = 10 / 3600
@@ -109,9 +109,9 @@ def test_snapshot_fields_name_the_running_jobs_that_declare_vram():
 
 def test_one_jobs_busy_share_is_its_sm_over_the_samples_it_ran_in_whatever_code_it_ran():
     rows = [{**_row(10, 300, running=[7, 8]), "sm": {"7": 50.0}, "names": {"7": "casmi-inverse2-devbatch"}},
-            {**_row(10, 300, running=[7]), "sm": {}, "names": {"7": "casmi-inverse2-devbatch"}},  # 0%: "-" in pmon
-            {**_row(10, 300, running=[7]), "names": {}},  # before per-job SM: left out
-            {**_row(9999, 25, running=[7]), "sm": {"7": 100.0}},  # a gap: left out
+            {**_row(10, 300, running=[7]), "sm": {}, "names": {"7": "casmi-inverse2-devbatch"}},
+            {**_row(10, 300, running=[7]), "names": {}},
+            {**_row(9999, 25, running=[7]), "sm": {"7": 100.0}},
             {**_row(10, 300, running=[8]), "sm": {"8": 90.0}}]
     lease, ran, name = gpulog.job_busy(rows, "7")
     assert (lease, ran, name) == (20, 5.0, "casmi-inverse2-devbatch")

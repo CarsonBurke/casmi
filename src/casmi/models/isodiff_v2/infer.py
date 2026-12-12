@@ -30,12 +30,10 @@ from casmi.isodiff_v2.graph_diff import N_PAIR_WL_FEATURES
 from casmi.isodiff_v2.model import IsoDiffV2, IsoDiffV2Config
 
 INFER_HITS = 24
-# Tight single-bag fallback caps (keeps peak FP16 VRAM <= 1.75 GiB, +0.39 GiB over Forward-v5!)
 INFER_CAPS = np.array(
     [16, 512, 8192, 512, 6144, 16384, 24, 4096, 128, 32768, 65536, 32768, 131072],
     dtype=np.int64,
 )
-# Tight multi-bag micro-batch caps (~8-16 Top-8 bags/pass -> 4-6x faster, <= 0.45 GiB added FP16 VRAM!)
 BATCH_INFER_CAPS = np.array(
     [96, 2048, 16384, 2048, 12288, 40960, 96, 12288, 384, 49152, 98304, 49152, 196608],
     dtype=np.int64,
@@ -57,7 +55,6 @@ def load_isodiff_v2(
     cfg = IsoDiffV2Config(**cfg_d)
     model = IsoDiffV2(fwd5, cfg).to(device).eval()
     sd = state["weights"] if "weights" in state else state["model"]
-    # Load only trainable extractor projections + arbitrator (forward_v5 stays exact frozen checkpoint!)
     missing, unexpected = model.load_state_dict(sd, strict=False)
     bad_missing = [k for k in missing if not k.startswith("extractor.forward_v5.")]
     if bad_missing:
@@ -100,8 +97,8 @@ class IsoDiffV2Scorer:
         self,
         stores: list[PackedStore],
         packed_spectra: PackedSpectra,
-        mol_refs: list[tuple[int, int]],  # (store_idx, mol_row) for k = 0..K-1
-        scan_slots: np.ndarray,           # (M,) int64 indices into packed_spectra
+        mol_refs: list[tuple[int, int]],
+        scan_slots: np.ndarray,
     ) -> dict[str, np.ndarray]:
         """Arbitrate a single same-formula bag of K finalists against M physical scans."""
         K = len(mol_refs)
@@ -122,7 +119,6 @@ class IsoDiffV2Scorer:
                 "bag_spec_gate": 0.0,
             }
 
-        # 1) Exact pairwise WL structural diff across the K finalists
         pair_diff, per_cand_form_wl, _na = compute_bag_pairwise_wl(stores, mol_refs, dev, atom_cap=cfg.atom_cap)
         A_use = pair_diff.shape[2]
 
@@ -130,7 +126,6 @@ class IsoDiffV2Scorer:
         peak_starts = np.r_[0, np.cumsum(peak_lens[:-1])] if M > 1 else np.array([0], dtype=np.int64)
         P_grp = int(peak_lens.sum())
 
-        # Bag-level evidence buffers
         spec_ll = torch.zeros((M, K), dtype=torch.float32, device=dev)
         bilateral_ll = torch.zeros((M, K), dtype=torch.float32, device=dev)
         explained = torch.zeros((M, K), dtype=torch.float32, device=dev)
@@ -160,7 +155,6 @@ class IsoDiffV2Scorer:
         top_u_pair = torch.zeros((M, K, T, K, N_PAIR_WL_FEATURES), dtype=torch.float32, device=dev)
         top_e = torch.zeros((M, K, T, de), dtype=torch.float32, device=dev)
 
-        # Capture projected atom embeddings per candidate k for unique-subgraph difference tokens
         cand_atom_h = torch.zeros((K, A_use, de), dtype=torch.float32, device=dev)
         cand_atom_filled = np.zeros(K, dtype=bool)
 
@@ -213,7 +207,6 @@ class IsoDiffV2Scorer:
                 top_u_pair[sub_m, sub_k] = ev["top_u_pair"][:n_sub]
                 top_e[sub_m, sub_k] = ev["top_e"][:n_sub].float()
 
-                # Extract per-candidate atom embeddings once from this chunk's unique molecules
                 if ev["atom_h_tok"] is not None:
                     is_atom = ev["tok_kind"] == 2
                     atom_pos = torch.nonzero(is_atom, as_tuple=False).squeeze(-1)
@@ -260,12 +253,11 @@ class IsoDiffV2Scorer:
                             peak_noise[g0:g1] = ev["noise"][p0:p1]
                             peak_feat[g0:g1] = ev["peak_feat"][p0:p1]
 
-        # Unique-subgraph difference embeddings sub_diff_emb (1, K, K, de) & sub_diff_frac (1, K, K, 4)
-        w_atom = pair_diff[..., 1:].mean(dim=-1)  # (K, K, A_use)
+        w_atom = pair_diff[..., 1:].mean(dim=-1)
         w_sum = w_atom.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-        sub_diff_emb = (torch.einsum("ija,iad->ijd", w_atom, cand_atom_h) / w_sum)[None]  # (1, K, K, de)
+        sub_diff_emb = (torch.einsum("ija,iad->ijd", w_atom, cand_atom_h) / w_sum)[None]
         n_a_est = (cand_atom_h.abs().sum(dim=-1) > 0).float().sum(dim=-1).clamp_min(1.0)
-        sub_diff_frac = (pair_diff.sum(dim=2) / n_a_est[:, None, None])[None]  # (1, K, K, 4)
+        sub_diff_frac = (pair_diff.sum(dim=2) / n_a_est[:, None, None])[None]
 
         gpeak_group = torch.from_numpy(np.repeat(np.arange(M, dtype=np.int64), peak_lens)).to(dev)
         with torch.autocast(dev.type, dtype=self.amp_dtype, enabled=(self.amp_dtype is not None)):
@@ -338,11 +330,9 @@ class IsoDiffV2Scorer:
         results: list[dict[str, np.ndarray] | None] = [None] * n_bags
         dev = self.device
 
-        # Reserve exact collator & buffer once for this (store, spectra)
         rshape, coll, (layout, size) = self._get_collator(store, packed_spectra, BATCH_INFER_CAPS)
         pk_lens = (packed_spectra.off[1:] - packed_spectra.off[:-1]).astype(np.int64)
         cap_15 = np.r_[BATCH_INFER_CAPS, BATCH_MAX_GROUPS, BATCH_GPEAKS_CAP].astype(np.int64)
-        # Keep safe 10% headroom on atom/frag/edge/peak caps to prevent BatchOverflow
         pack_cap = (cap_15 * 0.90).astype(np.int64)
 
         def _bag_cost(mrs: np.ndarray, scs: np.ndarray) -> np.ndarray:
@@ -354,7 +344,6 @@ class IsoDiffV2Scorer:
             u = int((store.formula_off[mrs + 1] - store.formula_off[mrs]).sum())
             c = int(((store.atom_off[mrs + 1] - store.atom_off[mrs]) ** 2).sum())
             sp = int(pk_lens[scs].sum())
-            # Conservative edge upper bound: 12 edges per peak x candidates (covers heavy natural products)
             return np.array(
                 [k, a + k, f, b, u, c, m, sp, k * m, u * m, f * m, sp * k, sp * k * 12, m, sp],
                 dtype=np.int64,
@@ -382,7 +371,6 @@ class IsoDiffV2Scorer:
         if not batchable:
             return results  # type: ignore[return-value]
 
-        # Greedy bin-packing of compatible bags into micro-batches
         chunks: list[list[tuple[int, np.ndarray, np.ndarray]]] = []
         cur: list[tuple[int, np.ndarray, np.ndarray]] = []
         used = np.zeros(15, dtype=np.int64)

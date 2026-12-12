@@ -10,8 +10,6 @@ from casmi.omni.contracts import EdgeTable
 
 
 def test_retention_odds_and_noise_normalized_product_posterior():
-    # A retained and a transferred hypothesis compete at the first peak. The second peak can
-    # be explained only by one transfer hypothesis or noise. No hypothesis explains peak two.
     raw = torch.log(torch.tensor([2.0, 3.0, 4.0, float("nan")]))
     peaks = torch.tensor([0, 0, 1, 3])
     real = torch.tensor([True, True, True, False])
@@ -26,8 +24,6 @@ def test_retention_odds_and_noise_normalized_product_posterior():
     assert torch.equal(odds.grad, torch.tensor([0.5, -0.5, -0.5, 0.0]))
     assert torch.isfinite(retention_correction(torch.full((4,), -1000.0), retain, real)).all()
 
-    # p(retains)=3/4 shifts the matching ion odds by factors of 1.5 and .5,
-    # preserving the unit default scale across both states.
     delta = retention_correction(torch.log(torch.tensor([3.0, 3.0, 3.0, 3.0])), retain, real)
     torch.testing.assert_close(delta.exp(), torch.tensor([1.5, 0.5, 0.5, 1.0]))
     result = product_posterior(raw, delta, peaks, real, retain, transfer, 3)
@@ -39,7 +35,7 @@ def test_comparative_product_evidence_uses_only_other_same_formula_context_candi
     starts = torch.tensor([1.0, 3.0, 7.0, 9.0, float("nan")])
     evidence = starts[None, :, None, None].expand(1, 5, 2, 4)
     formula = torch.ones(1, 5, len(ELEMENTS), dtype=torch.int16)
-    formula[:, 2, 1] = 257  # Must remain distinct from H1 after packing.
+    formula[:, 2, 1] = 257
     ctx_mask = torch.tensor([[True, True, True, False, True]])
     cand_valid = torch.tensor([[True, True, True, True, False]])
     valid = cand_valid[..., None].expand(1, 5, 2).clone()

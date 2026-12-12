@@ -150,8 +150,6 @@ def metadata(data: Path, guard: dict, mirror: dict) -> tuple[pl.DataFrame, pl.Da
     refs = pl.read_parquet(checked(data / LIBRARY_STRUCTURES, guard["inputs"][str(LIBRARY_STRUCTURES)]),
                            columns=["mol_id", "key", "smiles"])
     atlas = pl.read_parquet(checked(data / ATLAS, guard["inputs"][str(ATLAS)]), columns=["mol_id", "metric_key", "smiles"])
-    # Keep the identity namespace shared with the certified corpus. Extra
-    # public drawings without that provenance remain outside this census.
     refs = (refs.join(atlas, on=("mol_id", "smiles"), how="inner", validate="1:1")
             .filter(pl.col("key").eq(pl.col("metric_key")))
             .select("mol_id", "key"))
@@ -231,8 +229,6 @@ def run(data: Path, lane: str, slate: Path, out: Path, replay_limit: int, cross_
         replay_queries = inputs.pop("full_query_acquisitions")
     if len(blocked) and (blocked[0] < 0 or blocked[-1] >= meta.height):
         raise ValueError("an acquisition veto points outside the signed library")
-    # Restrict the initial join to this lane's available high-resolution
-    # public reference rows before resolving owners and candidate keys.
     public = (meta.filter(pl.col("high_res") & ~pl.col("lib").str.starts_with("enveda")
                           & ~pl.col("lib").eq("unknown") & pl.col("spec_row").is_in(pl.Series(role).implode()))
               .select("mol_id", *ACQUISITION).join(keys, on="mol_id", validate="m:1"))

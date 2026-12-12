@@ -16,13 +16,11 @@ from casmi.compile_cache import grant
 
 SCORES = ("raw", "conditional", "shared")
 BLOCK_LIMIT = 16_384
-# A worker copies its assigned observations once. Skip setup on tiny graphs.
 _MIN_EDGES = 16_384
 _MAX_WORKERS = 4
 
 
 def indices(values, upper):
-    # NumPy promotes mixed bool/int sequences before a dtype check can see the padding.
     if isinstance(values, Sequence) and not isinstance(values, (str, bytes, bytearray, memoryview)):
         if not len(values):
             return np.empty(0, dtype=np.int64)
@@ -43,8 +41,6 @@ def restore(grid, ids, rows, stride):
     ids = indices(ids, stride)
     if not len(rows) or ids.shape != rows.shape:
         raise ValueError("Invalid request grid")
-    # A returned (row, stride) would alias (row + 1, 0). Check each axis
-    # independently even though the request itself was already validated.
     if (
         grid.rows.shape != grid.scan_ids.shape
         or grid.rows.ndim != 1
@@ -137,7 +133,6 @@ def _parts(order, boundaries, workers):
     pairs = sizes * (sizes - 1) // 2
     if len(sizes) < 2 or pairs.sum() < _MIN_EDGES:
         return []
-    # Several jobs per worker let short scans backfill the longest projection.
     end = np.r_[0, pairs.cumsum()]
     targets = np.arange(1, workers * 3) * end[-1] // (workers * 3)
     cuts = np.unique(np.r_[0, np.searchsorted(end, targets), len(sizes)])
@@ -154,7 +149,6 @@ def potentials(projector, issuer, ids, rows, off, obs, scores, *, workers=None):
     workers = min(grant(), _MAX_WORKERS if workers is None else workers)
     parts = []
     if workers > 1 and len(ids) * (len(ids) - 1) // 2 >= _MIN_EDGES:
-        # Keep all validation on the original arrays, before making local offsets.
         order, boundaries = projector._check_grid(ids, rows, off, obs, scores)
         parts = _parts(order, boundaries, workers)
     if len(parts) < 2:

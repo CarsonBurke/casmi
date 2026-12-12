@@ -37,21 +37,18 @@ BANNED_VERIFIER_FEATURES: frozenset[str] = frozenset(
 )
 
 VERIFIER_FEATURE_NAMES: tuple[str, ...] = (
-    # Candidate-local physics advantage vs issued incumbent (Forward-v6b LCE & explained)
     "d_fwd6_lce_vs_m1_z",
     "d_fwd6_lce_vs_mmax_z",
     "d_fwd6_expl_vs_m1",
     "abs_fwd6_expl_h",
     "h_margin_vs_h2_z",
     "h_rel_to_h1_z",
-    # Incumbent certainty & spectral-fit context (Fwd6b + E2Ev10.2 + E2Ev2 + SpecEmbed-v3 + C1)
     "inc_fit_gate",
     "inc_c1_m1_prob",
     "inc_e2e_v10_gap",
     "inc_e2e_v2_gap",
     "inc_mem_ent",
     "inc_se3_anb_m1",
-    # Formula coherence & candidate provenance
     "h_fh_gap",
     "is_local_move",
 )
@@ -83,7 +80,6 @@ class ChallengerVerifierConfig:
     c3_neg_weight: float = 1.0
     c3_pos_weight: float = 4.0
     fwd6_sd_floor: float = 1.8
-    # Calibrated issuance rules (tuned strictly on nested inner W1 OOF folds)
     c1_lock_thresh: float = 0.80
     r1_prob_thresh: float = 0.85
     r1_min_d_fwd6_z: float = 1.40
@@ -96,7 +92,6 @@ class ChallengerVerifierConfig:
     max_r2_slots: int = 3
     max_total_slots_db_present: int = 10
     max_total_slots_empty_db: int = 25
-    # SwapGuard absolute-fit floor: suppress challengers when spectrum explains almost nothing
     swapguard_min_abs_expl: float = 0.10
 
     def to_dict(self) -> dict[str, Any]:
@@ -148,11 +143,6 @@ class ChallengerVerifierModel:
             bias=float(d["bias"]),
             cfg=ChallengerVerifierConfig(**cfg_d),
         )
-
-
-# ---------------------------------------------------------------------------
-# Feature Extraction: Paired (Challenger h, Issued DB Incumbent Slate)
-# ---------------------------------------------------------------------------
 
 
 def _robust_upper_sd(vals: np.ndarray, floor: float) -> float:
@@ -227,7 +217,6 @@ def compute_incumbent_context(
             if e2e2_col is not None
             else np.full(grp.height, np.nan)
         )
-        # Per-row verified C1 probability (used both for tie-breaking and max-C1 preservation across duplicate keys!)
         if "c1_prob" in cols:
             c1_raw = grp["c1_prob"].cast(pl.Float64).fill_nan(None).to_numpy()
             if "c1_max_n_matched" in cols:
@@ -238,8 +227,6 @@ def compute_incumbent_context(
         else:
             c1_ver_arr = np.zeros(grp.height, dtype=np.float64)
 
-        # P2 #3/#4 + R4 P1: filter blank keys & deduplicate by canonical metric_key identically to issuance,
-        # preserving max verified C1 across all non-blank rows and breaking ties deterministically!
         non_blank_indices: list[int] = []
         if mk_col is not None:
             mks_q = [str(m or "") for m in grp[mk_col].cast(pl.String).to_list()]
@@ -275,10 +262,8 @@ def compute_incumbent_context(
         f6_mmax = float(np.max(f6_fin)) if len(f6_fin) else f6_m1
         f6_exp_m1 = float(f6_exp[top1]) if np.isfinite(f6_exp[top1]) else 0.0
 
-        # C1 library confirmation: max verified C1 across ALL non-blank rows (never dropped by dedupe!)
         c1_m1 = float(np.max(c1_ver_arr[np.asarray(non_blank_indices, dtype=np.int64)])) if non_blank_indices else 0.0
 
-        # E2E-v10.2 and E2E-v2 incumbent gaps & absolute fit
         e10_gap = 0.0
         e10_m1 = 0.0
         if e2e10_col is not None:
@@ -297,15 +282,12 @@ def compute_incumbent_context(
                 if top2 != top1 and np.isfinite(e2[top2]):
                     e2_gap = float(np.clip(e2[top1] - e2[top2], -5.0, 5.0))
 
-        # SpecEmbed-v3 big-endian analog-Tanimoto of top DB incumbent
         anb_m1 = 0.0
         if anb_col is not None:
             anb = grp[anb_col].cast(pl.Float64).fill_nan(None).to_numpy()
             if np.isfinite(anb[top1]):
                 anb_m1 = float(np.clip(anb[top1], 0.0, 1.0))
 
-        # Absolute incumbent spectral-fit gate (scan-count invariant)
-        # Combines explained fraction + E2E-v10.2 + E2E-v2 sigmoids into [0, 1]
         fit_gate = float(
             0.50 * np.clip(f6_exp_m1, 0.0, 1.0)
             + 0.30 * float(_sigmoid(0.5 * e10_m1))
@@ -369,7 +351,6 @@ def build_challenger_feature_matrix(
     else:
         is_local = np.zeros(n, dtype=np.float64)
 
-    # Precompute top-1 and top-2 challenger Fwd6b per query
     q_h1: dict[int, float] = {}
     q_h2: dict[int, float] = {}
     q_to_idx: dict[int, list[int]] = {}
@@ -422,7 +403,6 @@ def build_challenger_feature_matrix(
 
         h1 = q_h1[q]
         h2 = q_h2[q]
-        # Margin of this candidate vs best OTHER challenger
         other_best = h2 if abs(fi - h1) < 1e-12 else h1
 
         feats["d_fwd6_lce_vs_m1_z"][i] = float(np.clip((fi - f6_m1) / sd, -6.0, 6.0))
@@ -442,11 +422,6 @@ def build_challenger_feature_matrix(
 
     out = np.column_stack([feats[name] for name in feature_names])
     return np.nan_to_num(out, nan=0.0, posinf=6.0, neginf=-6.0)
-
-
-# ---------------------------------------------------------------------------
-# Low-DOF L2-Regularized Logistic Verifier Training & 5-Fold Family OOF
-# ---------------------------------------------------------------------------
 
 
 def fit_challenger_verifier_fold(
@@ -477,7 +452,6 @@ def fit_challenger_verifier_fold(
         b = float(theta[d])
         logits = xz @ w + b
         p = _sigmoid(logits)
-        # Numerically stable weighted binary cross-entropy
         loss_vec = np.logaddexp(0.0, logits) - y * logits
         loss = float(np.sum(sw_norm * loss_vec)) + 0.5 * l2 * float(np.dot(w, w))
         diff = sw_norm * (p - y)
@@ -486,7 +460,6 @@ def fit_challenger_verifier_fold(
         return loss, np.concatenate([grad_w, [grad_b]])
 
     init = np.zeros(d + 1, dtype=np.float64)
-    # Initialize bias to weighted log-odds
     pos_rate = float(np.clip(np.sum(sw_norm * y), 1e-4, 1.0 - 1e-4))
     init[d] = math.log(pos_rate / (1.0 - pos_rate))
     res = minimize(_loss_and_grad, init, jac=True, method="L-BFGS-B", options={"maxiter": 300})
@@ -525,7 +498,6 @@ def calibrate_thresholds_nested(
     c3_qids = [q for q, idxs in q_to_rows.items() if not bool(val_is_db_present[idxs[0]])]
     n_db = max(1, len(db_qids))
 
-    # P1 #5: calibrate strictly on the actual ELIGIBLE challenger that issuance can promote!
     r1_eff_expl = max(float(base_cfg.r1_min_abs_expl), float(base_cfg.swapguard_min_abs_expl))
     r2_eff_expl = max(float(base_cfg.r2_min_abs_expl), float(base_cfg.swapguard_min_abs_expl))
 
@@ -539,7 +511,6 @@ def calibrate_thresholds_nested(
             return None
         return max(elig, key=lambda i: (float(val_probs[i]), float(val_d_fwd6_z[i])))
 
-    # P1 #1: fail-closed default 1.01 disables Rank-1 promotion if NO threshold satisfies theft limit!
     best_r1 = 1.01
     best_r1_score = -1e9
     r1_grid = (0.70, 0.78, 0.84, 0.88, 0.92, 0.95, 0.97, 0.99)
@@ -585,7 +556,6 @@ def calibrate_thresholds_nested(
             top_i = _best_eligible_idx(idxs, base_cfg.r2_min_d_fwd6_z, r2_eff_expl)
             if top_i is not None and float(val_probs[top_i]) >= r2_t:
                 db_r2_entries += 1
-        # Reward C3 Rank-2 rescues while penalizing unnecessary DB-present mid-rank clutter
         score = 0.5 * float(c3_r2_hits) - 0.06 * float(db_r2_entries)
         if score > best_r2_score:
             best_r2_score = score
@@ -627,7 +597,6 @@ def train_oof_challenger_verifier(
     mks = [str(k or "") for k in cand_df["metric_key"].cast(pl.String).to_list()]
     folds = np.array([int(qid_to_fold.get(int(q), 0)) for q in qids.tolist()], dtype=np.int32)
     is_db_pres = np.array([int(q) in db_present_qids for q in qids.tolist()], dtype=bool)
-    # P1 #2: never force a challenger matching the true key to negative even on C1/C2
     is_true = np.array(
         [(mks[i] != "") and (mks[i] == str(truth_key_by_qid.get(int(qids[i]), ""))) for i in range(len(qids))],
         dtype=bool,
@@ -660,7 +629,6 @@ def train_oof_challenger_verifier(
         if not np.any(m_fit):
             m_fit = ~m_test
 
-        # 1. Fit inner model on 3 folds, calibrate thresholds strictly on inner_val
         inner_model = fit_challenger_verifier_fold(x_all[m_fit], y_all[m_fit], _fold_weights(m_fit), cfg=use_cfg)
         if np.any(m_inner):
             p_inner = inner_model.predict_proba(x_all[m_inner])
@@ -677,7 +645,6 @@ def train_oof_challenger_verifier(
         else:
             cal_cfg = use_cfg
 
-        # 2. Refit weights on all 4 non-test folds with the nested-calibrated config
         m_train4 = ~m_test
         full_fold_model = fit_challenger_verifier_fold(
             x_all[m_train4], y_all[m_train4], _fold_weights(m_train4), cfg=cal_cfg
@@ -710,16 +677,10 @@ def predict_ensemble_challenger_proba(
     if not models:
         raise ValueError("models must be non-empty")
     probs = np.mean([m.predict_proba(x) for m in models], axis=0)
-    # Median calibrated thresholds across folds
     base = models[0].cfg.to_dict()
     base["r1_prob_thresh"] = float(np.median([m.cfg.r1_prob_thresh for m in models]))
     base["r2_prob_thresh"] = float(np.median([m.cfg.r2_prob_thresh for m in models]))
     return probs, ChallengerVerifierConfig(**base)
-
-
-# ---------------------------------------------------------------------------
-# Calibrated Top-25 Issuance (DB-Rank-1 Protected Challenger Merge)
-# ---------------------------------------------------------------------------
 
 
 def issue_top25_with_challenger_verifier(
@@ -752,7 +713,6 @@ def issue_top25_with_challenger_verifier(
     mk_db_col = "metric_key" if "metric_key" in db_df.columns else "key"
     rk_col = rank_col if rank_col in db_df.columns else ("u_member" if "u_member" in db_df.columns else "fwd6_lce_bilat")
 
-    # Group DB incumbents by qid, deduped by metric_key
     db_by_q: dict[int, list[tuple[str, float]]] = {}
     if not db_df.is_empty():
         dedup_db = (
@@ -769,7 +729,6 @@ def issue_top25_with_challenger_verifier(
         for q, mk, sc in dedup_db.iter_rows():
             db_by_q.setdefault(int(q), []).append((str(mk), float(sc)))
 
-    # Group challengers by qid, deduped by metric_key
     cand_by_q: dict[int, list[dict[str, Any]]] = {}
     if not cand_df.is_empty():
         c_qids = cand_df["qid"].cast(pl.Int64).to_list()
@@ -789,7 +748,6 @@ def issue_top25_with_challenger_verifier(
             mk = c_mks[i]
             if not mk:
                 continue
-            # P1 #1: reject non-finite Forward scores so NaN/inf candidates can NEVER be issued!
             if not np.isfinite(c_f6[i]):
                 continue
             q = int(c_qids[i])
@@ -822,11 +780,9 @@ def issue_top25_with_challenger_verifier(
         db_list = db_by_q.get(q, [])
         c_list = cand_by_q.get(q, [])
         db_mks = {mk for mk, _ in db_list}
-        # Only strictly novel challengers (not already in DB)
         novel = [c for c in c_list if c["mk"] not in db_mks]
 
         if not db_list:
-            # Empty DB: apply SwapGuard absolute-fit floor before emitting Top-K challengers!
             fit_novel = [c for c in novel if c["expl"] >= use_cfg.swapguard_min_abs_expl]
             chosen = fit_novel[: min(k, use_cfg.max_total_slots_empty_db)]
             if chosen:
@@ -874,7 +830,6 @@ def issue_top25_with_challenger_verifier(
             elif p >= use_cfg.tail_prob_thresh and d_z >= use_cfg.tail_min_d_fwd6_z:
                 tail_cands.append(item)
 
-        # Enforce total DB-present challenger budget
         max_tot = int(use_cfg.max_total_slots_db_present)
         rem = max(0, max_tot - len(r1_cands) - len(r2_cands))
         tail_cands = tail_cands[:rem]
@@ -885,16 +840,12 @@ def issue_top25_with_challenger_verifier(
             n_r2_entries += len(r2_cands)
             n_tail_entries += len(tail_cands)
 
-        # Assemble final Top-K list:
-        #   [r1_cands] + [DB #1] + [r2_cands] + [DB #2..#7] + [tail_cands] + [remaining DB]
         final_rows: list[tuple[str, bool]] = []
         for c in r1_cands:
             final_rows.append((c["mk"], True))
-        # Always keep DB #1 at Rank 1 (unless r1_cands promoted) or Rank 2
         final_rows.append((db_list[0][0], False))
         for c in r2_cands:
             final_rows.append((c["mk"], True))
-        # Mid DB slots before tail challengers
         mid_db_end = min(len(db_list), 8)
         for mk, _ in db_list[1:mid_db_end]:
             final_rows.append((mk, False))
@@ -905,7 +856,6 @@ def issue_top25_with_challenger_verifier(
                 break
             final_rows.append((mk, False))
 
-        # Final canonical dedupe & cap at k
         seen: set[str] = set()
         rk = 0
         for mk, is_c in final_rows:

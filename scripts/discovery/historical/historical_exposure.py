@@ -117,8 +117,6 @@ def alias_groups(panel, links, sparse=None):
         adjacency[a].add(b)
         adjacency[b].add(a)
     if sparse is not None:
-        # Query the sparse catalogue index only for the reachable component.
-        # Alternate raw and normalized edges until closure on both sources.
         frontier = set().union(*groups)
         visited = set()
         a, b = sparse
@@ -271,8 +269,6 @@ def writer(archive, panel, owners, out):
                 if route == "synth":
                     require(not np.any(arr[~synth]), "synthetic draw outside eligibility")
                 require(not np.any(arr[~eligible]), "prior draw outside eligibility")
-        # Dense equality flags prevent inferring an exclusion from the absence
-        # of normalized keys. Remaining aliases are explicitly unknown.
         coverage = int(np.count_nonzero(norm))
     lengths = np.diff(archive.array(WPACK + "prior_off.npy"))
     b = np.searchsorted([56, 88, 162], lengths).astype(np.int8)
@@ -417,7 +413,6 @@ def forward(archive, panel, owners, corpus, lib, out):
 
 
 def candidate_roles(archive, panel, v32, out):
-    # Never classify a candidate as a supervised training example from this join.
     ids = panel.select("uid", "qid", "truth_key", "truth_ik14").with_row_index("i")
     proposed = v32.filter(pl.col("is_alt_precursor_hyp") == 0).join(ids, on="uid", validate="m:1")
     direct = pl.col("mk") == pl.col("truth_key")

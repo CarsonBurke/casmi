@@ -89,7 +89,6 @@ def fit():
 
     m = fit_routes_menu.load(MENU)
     y = fit_routes_target.load(TARGET)
-    # 41148 verified the complete 39613 training chain. Check the actual bytes it authenticated.
     audit = ROOT.parent / "discovery_physical_list_calibration_20261212/training.json"
     ref = json.loads(checked(audit, AUDIT).read_bytes())
     prior = ROOT.parent / "discovery_fit_prior_honest_20261212/fit.json"

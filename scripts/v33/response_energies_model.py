@@ -15,7 +15,6 @@ from casmi.eval.replay import require
 from casmi.forward.data import MATCH_ABS, MATCH_PPM
 from scripts.v33 import physical_correction as pc
 
-# A low-dimensional interaction keeps dose calibration separate from linked ions.
 BASIS = (
     "raw",
     "obs",
@@ -55,7 +54,6 @@ def links(mz, off, series, energy):
     for k in range(len(series) - 1):
         a, b = series[k], series[k + 1]
         for i in range(a, b - 1):
-            # Long-range endpoint in addition to each adjacent interval.
             for step in range(2 if i == a and b - a > 2 else 1):
                 j = i + 1 if step == 0 else b - 1
                 if energy[i] >= energy[j] or off[j] == off[j + 1]:
@@ -79,8 +77,6 @@ def trajectory(obs, mz, off, series, energy):
     def total(v):
         return np.bincount(group, weights=v, minlength=n)
 
-    # Use only predictions available on both measurements of this owner.
-    # Non-detection can mean top-k censoring and cannot be a zero-intensity target.
     a, b = obs[left].astype(float), obs[right].astype(float)
     w0, w1 = a[:, :, 7].mean(1), b[:, :, 7].mean(1)
     live = (w0 > 0) & (w1 > 0)
@@ -93,7 +89,6 @@ def trajectory(obs, mz, off, series, energy):
     error = delta[:, None] - pred
     posterior = np.minimum(a[:, :, 1], b[:, :, 1])
     support = common * posterior.min(1) * np.sqrt(intensity)
-    # A change in normalization offsets all ratios of one measurement pair.
     scan = np.repeat(np.arange(len(off) - 1), np.diff(off))
     edges = scan[left] * len(off) + scan[right]
     _, edge = np.unique(edges, return_inverse=True)
@@ -161,7 +156,6 @@ def features(obs, g, off, mz, ce, series):
     def mean(x):
         return np.add.reduceat(x, series[:-1], axis=0) / counts[:, None]
 
-    # Mean energy orders the shots. The nonlinear basis sees every nonzero step.
     valid = ce > 0
     levels = valid.sum(1).clip(min=1)
     energy = ce.astype(float).sum(1) / levels

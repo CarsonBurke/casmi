@@ -125,8 +125,6 @@ def main() -> None:
     args = ap.parse_args()
     cands = pl.scan_parquet(args.pool).filter(pl.col("in_library")).select("qid", "ik14", "lib_mol_id").collect()
     queries = read_queries(args.queries)
-    # Query spectra index the corpus, the reference library's first rows; withholding by mol id also withholds a
-    # held-out structure's added spectra, and mirrors are found among them too.
     reference = reference_store()
     usable = eval_library(reference, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"),
                           np.load(ROOT / "data/splits/train_excluded_mols.npy"))

@@ -38,7 +38,6 @@ def binding():
 
 
 def prices():
-    # The authorization binds these scores to the same menu and deployment order.
     ref = audit.reference
     doc = ref.old.load(ref.ROOT / "authority.json", audit.PRICE)
     values = ref.old.load(ref.ROOT / "authority.npz", doc["prices"])
@@ -58,7 +57,6 @@ class Totals:
         self.splits[label][-1] += int(mask.any())
 
     def frequencies(self, label, data):
-        # Per-occurrence density of reachable physical candidates, in the original and both shifts.
         n = np.count_nonzero(data, axis=1)
         self.density[label] += [int(bool(n.shape[1])), n.shape[1], *n.sum(axis=1)]
 

@@ -47,39 +47,38 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.attention.flex_attention import flex_attention as _flex_attention
 
-# Exact monoisotopic neutral-loss & isotope spacings (Da), including 0.0 for cross-scan peak alignment.
 EXACT_DELTA_M_SPACINGS: tuple[float, ...] = (
-    0.000000,    # Same fragment across scans / CEs / adducts
-    1.003355,    # 13C isotope spacing
-    2.015650,    # H2 (unsaturation / ring)
-    14.015650,   # CH2 homologation
-    15.023475,   # CH3 radical
-    17.026549,   # NH3
-    18.010565,   # H2O
-    26.015650,   # C2H2
-    27.994915,   # CO
-    28.031300,   # C2H4
-    30.010565,   # CH2O
-    32.026215,   # CH3OH
-    42.010565,   # C2H2O (ketene / acetyl)
-    43.989829,   # CO2
-    46.005479,   # CH2O2 (formic acid)
-    60.021129,   # C2H4O2 (acetic acid)
-    79.956815,   # SO3
-    97.976895,   # H3PO4
-    132.042259,  # Pentose
-    146.057909,  # Deoxyhexose (rhamnose)
-    162.052824,  # Hexose (glucose)
-    176.032088,  # Glucuronic acid
+    0.000000,
+    1.003355,
+    2.015650,
+    14.015650,
+    15.023475,
+    17.026549,
+    18.010565,
+    26.015650,
+    27.994915,
+    28.031300,
+    30.010565,
+    32.026215,
+    42.010565,
+    43.989829,
+    46.005479,
+    60.021129,
+    79.956815,
+    97.976895,
+    132.042259,
+    146.057909,
+    162.052824,
+    176.032088,
 )
 
 PEAK_STATIC_DIM: int = 10
 PEAK_COMP_DIM: int = 11
-REF_PEAK_RAW_DIM: int = 4   # [ref_conserved_support, ref_shifted_support, ref_max_tani_match, c1_peak_match]
-REF_PEAK_COMP_DIM: int = 7  # 4 raw + 3 rival margins (conserved, shifted, c1)
-CAND_PHYS_DIM: int = 8      # v31: [log_p_ppm, log_p_iso, s2fp_bit_ll, s2fp_prec, s2fp_rec, s2fp_tani, s2fp_miss, s2fp_cos]
-CAND_PHYS_DIM_V32: int = 16 # v32: v31 (0..7) + [s_ret (8), c1_log_lr (9), c1_sim_max (10), c1_frag_max (11), log1p(c1_n_matched)/4 (12), fwd_ll_obs (13), fwd_unmatched_mass (14), fwd_smooth_log_m (15)]
-CAND_PHYS_COMP_DIM: int = CAND_PHYS_DIM * 3  # raw + loo_all_margin + loo_sf_margin
+REF_PEAK_RAW_DIM: int = 4
+REF_PEAK_COMP_DIM: int = 7
+CAND_PHYS_DIM: int = 8
+CAND_PHYS_DIM_V32: int = 16
+CAND_PHYS_COMP_DIM: int = CAND_PHYS_DIM * 3
 DEFAULT_MOTIF_TOKENS: int = 8
 DEFAULT_MOTIF_DIM: int = 64
 DEFAULT_MOLENCODER_CKPT: Path = Path("runs/molencoder/ssl_12m_v1/best.pt")
@@ -175,8 +174,8 @@ def _loo_max_and_mean(
         ``(loo_max (B, K, C), mean_all (B, 1, C))`` in float32.
     """
     B, K, C = x.shape
-    v = valid[:, :, None]  # (B, K, 1)
-    n_valid = valid.sum(dim=1, keepdim=True).unsqueeze(-1)  # (B, 1, 1)
+    v = valid[:, :, None]
+    n_valid = valid.sum(dim=1, keepdim=True).unsqueeze(-1)
 
     x_zero = torch.where(v, x, torch.zeros_like(x))
     mean_all = x_zero.sum(dim=1, keepdim=True) / n_valid.clamp(min=1).float()
@@ -186,7 +185,7 @@ def _loo_max_and_mean(
 
     neg_inf = torch.full_like(x, -1e9)
     x_masked = torch.where(v, x, neg_inf)
-    top2_val, top2_idx = torch.topk(x_masked, k=2, dim=1)  # (B, 2, C)
+    top2_val, top2_idx = torch.topk(x_masked, k=2, dim=1)
     k_arange = torch.arange(K, device=x.device).view(1, K, 1)
     is_top1 = k_arange == top2_idx[:, 0:1, :]
     loo_max = torch.where(is_top1, top2_val[:, 1:2, :], top2_val[:, 0:1, :])
@@ -206,8 +205,8 @@ def _loo_same_formula_max(
     """
     B, K, C = x.shape
     eye = torch.eye(K, device=x.device, dtype=torch.bool).unsqueeze(0)
-    sf_other = same_formula.bool() & (~eye) & valid[:, None, :] & valid[:, :, None]  # (B, K, K)
-    has_sf_rival = sf_other.any(dim=-1, keepdim=True)  # (B, K, 1)
+    sf_other = same_formula.bool() & (~eye) & valid[:, None, :] & valid[:, :, None]
+    has_sf_rival = sf_other.any(dim=-1, keepdim=True)
 
     if K == 1:
         return x, has_sf_rival
@@ -407,9 +406,6 @@ def compute_comparative_cand_phys_features(
             x = x[..., :D]
 
         cv = cand_valid.bool()
-        # Normalize log-likelihoods (cols 0, 1), bit-LL (col 2), bounded Spec2FP moments (cols 3..7),
-        # s_ret (col 8), calibrated c1_log_lr (col 9), c1_sim_max (col 10), c1_frag_max (col 11),
-        # log1p(max(0, c1_n_matched))/4 (col 12), and Forward-v8 separate absence channels (cols 13..15).
         x_scaled = x.clone()
         if D >= 1:
             x_scaled[..., 0] = x[..., 0].clamp(-20.0, 5.0) / 5.0
@@ -422,9 +418,6 @@ def compute_comparative_cand_phys_features(
             x_scaled[..., 3:hi_s2] = x[..., 3:hi_s2].clamp(-2.0, 2.0)
         if D >= 9:
             if center_s_ret:
-                # Per-bag valid z-score so Spec2FP-v4 s_ret (eval/serve p50=-26.6, sd=2.6 vs pretrain
-                # p50=+5.2, sd=1.4) is location- and scale-invariant and never clipped flat to -5.0.
-                # Guards tiny bags (n_valid < 5) and flat bags (sd < 0.5) against noise amplification.
                 s8 = x[..., 8]
                 cv_f = cv.float()
                 n_v = cv_f.sum(dim=-1, keepdim=True)
@@ -501,7 +494,7 @@ def compute_ref_peak_alignment(
         if cand_ref_is_c1 is not None
         else (tani >= 0.9999)
     )
-    tol = np.maximum(float(tol_da), float(ppm_tol) * 1e-6 * q_mz)  # (P,)
+    tol = np.maximum(float(tol_da), float(ppm_tol) * 1e-6 * q_mz)
 
     def _match_weights_sorted(ref_mz_s: np.ndarray, ref_w_s: np.ndarray, target_mz: np.ndarray, tol_arr: np.ndarray) -> np.ndarray:
         """For each target m/z, return max weight of reference peaks within ``tol_arr`` (0 if none)."""
@@ -549,11 +542,10 @@ def compute_ref_peak_alignment(
         if rw_max > 0.0:
             rw = (rw / rw_max).astype(np.float32)
 
-        t_col = tani[:, r]  # (K,)
-        w_kr = (sim_r * t_col).astype(np.float32)  # (K,)
+        t_col = tani[:, r]
+        w_kr = (sim_r * t_col).astype(np.float32)
 
-        # 1. Conserved peak match (independent of candidate mass -> O(P log P_ref)).
-        cons_w_p = _match_weights_sorted(rmz, rw, q_mz, tol)  # (P,)
+        cons_w_p = _match_weights_sorted(rmz, rw, q_mz, tol)
         cons_hit_p = cons_w_p > 0.0
         if np.any(cons_hit_p):
             cons_acc += w_kr[:, None] * cons_w_p[None, :]
@@ -562,11 +554,9 @@ def compute_ref_peak_alignment(
             if np.any(c1_k):
                 c1_acc[c1_k] = np.maximum(c1_acc[c1_k], sim_r * cons_w_p[None, :])
 
-        # 2. Mass-shifted match: group candidates by rounded delta_M (exact for same-formula candidates!).
-        dm_k = c_mass - float(r_mass[r])  # (K,)
+        dm_k = c_mass - float(r_mass[r])
         valid_shift = np.isfinite(dm_k) & (np.abs(dm_k) >= float(min_shift_da)) & (w_kr > 0.0)
         if np.any(valid_shift):
-            # Quantize to 1e-4 Da so same-formula isomers share one vectorized searchsorted call!
             dm_keys = np.round(dm_k[valid_shift] * 1e4).astype(np.int64)
             uniq_keys, inv = np.unique(dm_keys, return_inverse=True)
             shift_idxs = np.flatnonzero(valid_shift)
@@ -599,19 +589,18 @@ def compute_spec2fp_bit_agreement(
 
     ``[s2fp_bit_ll, s2fp_prec, s2fp_rec, s2fp_tani_exp, s2fp_top_miss, s2fp_cos]``.
     """
-    p = np.clip(np.asarray(query_bit_probs, dtype=np.float32).reshape(-1), eps, 1.0 - eps)  # (D,)
-    b = np.clip(np.asarray(cand_bits, dtype=np.float32), 0.0, 1.0)  # (K, D)
+    p = np.clip(np.asarray(query_bit_probs, dtype=np.float32).reshape(-1), eps, 1.0 - eps)
+    b = np.clip(np.asarray(cand_bits, dtype=np.float32), 0.0, 1.0)
     K, D = b.shape
     if K == 0 or D == 0:
         return np.zeros((K, 6), dtype=np.float32)
 
     log_p = np.log(p)
     log_1mp = np.log(1.0 - p)
-    # Mean Bernoulli log-likelihood per bit.
     bit_ll = (b @ log_p + (1.0 - b) @ log_1mp) / float(D)
 
-    dot = b @ p  # (K,)
-    sum_b = b.sum(axis=1)  # (K,)
+    dot = b @ p
+    sum_b = b.sum(axis=1)
     sum_p = float(p.sum())
     prec = dot / np.maximum(sum_b, 1e-4)
     rec = dot / max(sum_p, 1e-4)
@@ -850,7 +839,7 @@ class _AxialSelfAttention(nn.Module):
         else:
             qkv = self.qkv(h).reshape(B, G, L, 3, H, Dh).permute(3, 0, 1, 4, 2, 5)
             q, k, v = qkv[0], qkv[1], qkv[2]
-            bias_d = total_bias.to(q.dtype).unsqueeze(1)  # (B, 1, H, L, L)
+            bias_d = total_bias.to(q.dtype).unsqueeze(1)
             out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias_d, dropout_p=dp)
             out = out.transpose(2, 3).reshape(B, G, L, D)
 
@@ -895,10 +884,8 @@ class AxialComparativeBlock(nn.Module):
         if cp_mask is None:
             cp_mask = cand_valid[:, :, None] & peak_valid[:, None, :]
 
-        # Peak-axis attention on (B, K, P, D) with compact (B, H, P, P) dm_total.
         h = self.peak_attn.forward_grouped(h, dm_total)
 
-        # Candidate-axis attention on (B, P, K, D) with compact (B, H, K, K) sf_total.
         hc = h.permute(0, 2, 1, 3)
         sf_total = sf_float * self.same_formula_bias.to(dt).view(1, H, 1, 1) + cand_pad_bias
         hc = self.cand_attn.forward_grouped(hc, sf_total)
@@ -948,22 +935,22 @@ class MolMotifPooler(nn.Module):
             return h_atoms.new_zeros((0, self.n_motifs, self.d_motif))
 
         vm = valid_mask.bool()
-        any_valid = vm.any(dim=-1, keepdim=True)  # (N, 1)
+        any_valid = vm.any(dim=-1, keepdim=True)
         safe_vm = vm.clone()
         safe_vm[:, 0] = safe_vm[:, 0] | (~any_valid[:, 0])
 
         with torch.autocast(h_atoms.device.type, enabled=False):
             h = self.in_norm(torch.nan_to_num(h_atoms.float(), nan=0.0, posinf=0.0, neginf=0.0))
-            k = self.k_proj(h).view(N, L, self.n_heads, self.head_dim).transpose(1, 2)  # (N, H, L, dh)
+            k = self.k_proj(h).view(N, L, self.n_heads, self.head_dim).transpose(1, 2)
             v = self.v_proj(h).view(N, L, self.n_heads, self.head_dim).transpose(1, 2)
             q = (
                 self.motif_queries.float()
                 .view(1, self.n_motifs, self.n_heads, self.head_dim)
                 .expand(N, -1, -1, -1)
                 .transpose(1, 2)
-            )  # (N, H, M, dh)
+            )
 
-            logits = torch.matmul(q, k.transpose(-2, -1)) * (self.head_dim**-0.5)  # (N, H, M, L)
+            logits = torch.matmul(q, k.transpose(-2, -1)) * (self.head_dim**-0.5)
             logits = logits.masked_fill(~safe_vm[:, None, None, :], -1e9)
             attn = torch.softmax(logits, dim=-1)
             attn = torch.where(vm[:, None, None, :], attn, torch.zeros_like(attn))
@@ -1015,7 +1002,6 @@ class PeakMotifCrossAttention(nn.Module):
         self.score_head = nn.Linear(self.n_heads, 1)
         self.score_to_h = nn.Linear(6, self.d_model)
         self.drop = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
-        # Exact zero-init gate: at init tanh(0) == 0 -> exact identity even on warm-started E!
         self.res_gate = nn.Parameter(torch.zeros(self.d_model, dtype=torch.float32))
 
     def forward(
@@ -1043,21 +1029,21 @@ class PeakMotifCrossAttention(nn.Module):
         cp_mask = cv[:, :, None] & pv[:, None, :]
 
         m_raw = torch.nan_to_num(cand_motif_emb.to(h.dtype), nan=0.0, posinf=0.0, neginf=0.0)
-        motif_nonzero = m_raw.detach().float().abs().sum(dim=-1) > 0.0  # (B, K, M)
-        motif_valid = cv[:, :, None] & motif_nonzero  # (B, K, M)
-        has_motif = motif_valid.any(dim=-1)  # (B, K)
-        cpm_mask = cp_mask & has_motif[:, :, None]  # (B, K, P)
+        motif_nonzero = m_raw.detach().float().abs().sum(dim=-1) > 0.0
+        motif_valid = cv[:, :, None] & motif_nonzero
+        has_motif = motif_valid.any(dim=-1)
+        cpm_mask = cp_mask & has_motif[:, :, None]
 
-        m_emb = self.motif_proj(m_raw)  # (B, K, M, D)
+        m_emb = self.motif_proj(m_raw)
         q = self.q_proj(self.q_norm(h)).reshape(B * K, P, self.n_heads, self.head_dim).transpose(1, 2)
         kv = self.kv_proj(m_emb).reshape(B * K, M, 2, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4)
-        k, v = kv[0], kv[1]  # (BK, H, M, dh)
+        k, v = kv[0], kv[1]
 
         with torch.autocast(h.device.type, enabled=False):
             q32 = q.float()
             k32 = k.float()
             v32 = v.float()
-            logits = torch.matmul(q32, k32.transpose(-2, -1)) * (self.head_dim**-0.5)  # (BK, H, P, M)
+            logits = torch.matmul(q32, k32.transpose(-2, -1)) * (self.head_dim**-0.5)
 
             mv_bk = motif_valid.reshape(B * K, M)
             any_mv = mv_bk.any(dim=-1, keepdim=True)
@@ -1070,10 +1056,9 @@ class PeakMotifCrossAttention(nn.Module):
             attn_w_drop = self.attn_drop(attn_w)
             ctx = torch.matmul(attn_w_drop, v32).transpose(1, 2).contiguous().reshape(B, K, P, D)
 
-            # Per-peak motif-compatibility score S[b, k, p] and exact O(K) rival-relative margins.
-            lse = torch.logsumexp(logits_masked, dim=-1)  # (BK, H, P)
-            lse = lse.reshape(B, K, self.n_heads, P).permute(0, 1, 3, 2)  # (B, K, P, H)
-            S = self.score_head(lse).squeeze(-1)  # (B, K, P)
+            lse = torch.logsumexp(logits_masked, dim=-1)
+            lse = lse.reshape(B, K, self.n_heads, P).permute(0, 1, 3, 2)
+            S = self.score_head(lse).squeeze(-1)
             S = torch.where(cpm_mask, S.clamp(-20.0, 20.0), torch.zeros_like(S))
 
             loo_max_S, mean_S = _loo_max_and_mean(S, cv)
@@ -1111,7 +1096,6 @@ def _resolve_molencoder_ckpt(ckpt_path: Path | str | None) -> Path:
     if p.exists():
         return p
     if not p.is_absolute():
-        # Worktrees often keep large checkpoints under the main repo root.
         for parent in Path(__file__).resolve().parents:
             cand = parent / p
             if cand.exists():
@@ -1481,7 +1465,6 @@ def extract_motif_bank_for_smiles(
             ):
                 return cached["bank"].to(dtype=dtype)
 
-    # Deduplicate internally in case caller passed repeated SMILES.
     uniq_map: dict[str, int] = {}
     uniq_smiles: list[str] = []
     inv_idx = np.empty(n_in, dtype=np.int64)
@@ -1663,8 +1646,6 @@ class DecoySubtractedFragHead(nn.Module):
         self.raw_score_clip = float(raw_score_clip)
         self._has_reservoir: bool = False
 
-        # Strictly dimensionless, scale-free peak encoder (ZERO raw mz/pmz -> blocks gated f(F)*psi(pmz_Q-mass(F))):
-        # [mz/pmz, (pmz-mz)/pmz, peak_feat[..., 2:] (8 scale-free cols: log_rel_int, rel_int, w_safe, log_ws, ce, has_ce, pol, cross_sup)] = 10
         peak_in_dim = 2 + (PEAK_STATIC_DIM - 2)
         self.peak_enc = nn.Sequential(
             nn.Linear(peak_in_dim, self.d_model),
@@ -1684,14 +1665,12 @@ class DecoySubtractedFragHead(nn.Module):
         self.q_proj = nn.Linear(self.d_model, self.d_model)
         self.k_proj = nn.Linear(self.d_model, self.d_model)
         self.v_proj = nn.Linear(self.d_model, self.d_model)
-        # Non-zero-init scalar head so zero-init outer gate frag_alpha receives non-zero gradient on step 0.
         self.score_head = nn.Sequential(
             nn.Linear(self.d_model + self.n_heads, self.d_model),
             nn.GELU(),
             nn.Linear(self.d_model, 1),
         )
 
-        # Persistent deterministic eval/serve decoy bank buffers (saved inside checkpoints!).
         n_edges = max(1, self.n_pmz_bins - 1)
         default_edges = torch.linspace(180.0, 720.0, n_edges, dtype=torch.float32)
         self.register_buffer("pmz_edges", default_edges[None, :].expand(2, n_edges).clone(), persistent=True)
@@ -1728,7 +1707,6 @@ class DecoySubtractedFragHead(nn.Module):
             persistent=True,
         )
 
-        # Non-persistent training decoy reservoir buffers (populated from clean train bags before training).
         self.register_buffer(
             "res_peak_mz",
             torch.zeros((self.n_bins_total, self.reservoir_size, self.decoy_max_peaks), dtype=torch.float32),
@@ -1914,7 +1892,6 @@ class DecoySubtractedFragHead(nn.Module):
                 g_bin = pol_i * self.n_pmz_bins + bi
                 pool = bins_p[bi]
                 if not pool:
-                    # Fix #6: NEVER borrow decoys from another pmz bin — keep empty bins fail-closed 0.0!
                     res_cnt[g_bin] = 0
                     eval_mz[g_bin] = 0.0
                     eval_pf[g_bin] = 0.0
@@ -2032,12 +2009,11 @@ class DecoySubtractedFragHead(nn.Module):
         pmz_s = pmz.float().clamp(min=10.0, max=5000.0).unsqueeze(-1)
         mz_over_pmz = (mz / pmz_s).clamp(0.0, 1.5)
         nl_over_pmz = ((pmz_s - mz) / pmz_s).clamp(-0.5, 1.5)
-        # Drop peak_feat[..., 0] (mz/1000 absolute mass) and peak_feat[..., 1] (replaced by exact mz_over_pmz above).
         pf_sf = torch.nan_to_num(peak_feat[..., 2:].float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(-5.0, 5.0)
         x = torch.cat((mz_over_pmz.unsqueeze(-1), nl_over_pmz.unsqueeze(-1), pf_sf), dim=-1)
         e_q = self.peak_enc(x)
         e_q = torch.where(pv.unsqueeze(-1), e_q, torch.zeros_like(e_q))
-        q_h = self.q_proj(e_q).unflatten(-1, (self.n_heads, self.head_dim)).transpose(-3, -2)  # (..., H, P, dh)
+        q_h = self.q_proj(e_q).unflatten(-1, (self.n_heads, self.head_dim)).transpose(-3, -2)
 
         w = torch.where(
             pv,
@@ -2065,19 +2041,19 @@ class DecoySubtractedFragHead(nn.Module):
         Bounding via ``raw_score_clip * tanh(raw / raw_score_clip)`` happens strictly BEFORE
         decoy subtraction so subtraction remains exact and linear.
         """
-        del cand_frag_tokens  # available for hooks / adversarial zero-leak verification subclasses
+        del cand_frag_tokens
         B, K, H, _, dh = k_h.shape
         scale = dh**-0.5
-        logits = torch.matmul(q_h[:, None, :, :, :], k_h.transpose(-2, -1)) * scale  # (B, K, H, P, M)
+        logits = torch.matmul(q_h[:, None, :, :, :], k_h.transpose(-2, -1)) * scale
         logits_masked = logits.masked_fill(~safe_fv[:, :, None, None, :], -1e9)
         attn = torch.softmax(logits_masked, dim=-1)
         attn = torch.where(frag_valid[:, :, None, None, :], attn, torch.zeros_like(attn))
-        ctx = torch.matmul(attn, v_h)  # (B, K, H, P, dh)
+        ctx = torch.matmul(attn, v_h)
 
-        w_bk = w_norm[:, None, None, None, :]  # (B, 1, 1, 1, P)
-        pooled_ctx = torch.matmul(w_bk, ctx).squeeze(-2).reshape(B, K, H * dh)  # (B, K, d_model)
-        lse_p = torch.logsumexp(logits_masked, dim=-1)  # (B, K, H, P)
-        pooled_lse = (lse_p * w_norm[:, None, None, :]).sum(dim=-1)  # (B, K, H)
+        w_bk = w_norm[:, None, None, None, :]
+        pooled_ctx = torch.matmul(w_bk, ctx).squeeze(-2).reshape(B, K, H * dh)
+        lse_p = torch.logsumexp(logits_masked, dim=-1)
+        pooled_lse = (lse_p * w_norm[:, None, None, :]).sum(dim=-1)
         raw = self.score_head(torch.cat((pooled_ctx, pooled_lse), dim=-1)).squeeze(-1)
         if self.raw_score_clip > 0.0:
             raw = self.raw_score_clip * torch.tanh(raw / self.raw_score_clip)
@@ -2108,9 +2084,9 @@ class DecoySubtractedFragHead(nn.Module):
         with torch.autocast(dev.type, enabled=False):
             cv = cand_valid.bool()
             f_raw = torch.nan_to_num(cand_frag_tokens.float(), nan=0.0, posinf=0.0, neginf=0.0)
-            frag_nonzero = f_raw.detach().abs().sum(dim=-1) > 0.0  # (B, K, M)
+            frag_nonzero = f_raw.detach().abs().sum(dim=-1) > 0.0
             frag_valid = cv[:, :, None] & frag_nonzero
-            has_frag = frag_valid.any(dim=-1)  # (B, K)
+            has_frag = frag_valid.any(dim=-1)
             safe_fv = frag_valid.clone()
             safe_fv[:, :, 0] = safe_fv[:, :, 0] | (~has_frag)
 
@@ -2120,32 +2096,30 @@ class DecoySubtractedFragHead(nn.Module):
             v_h = self.v_proj(e_f).view(B, K, M, self.n_heads, self.head_dim).permute(0, 1, 3, 2, 4)
 
             pol, pmz = infer_bag_pol_pmz(peak_mz, peak_feat, peak_w_safe, peak_valid, bag_pol=bag_pol, bag_pmz=bag_pmz)
-            any_pv = (peak_valid > 0.5 if peak_valid.is_floating_point() else peak_valid.bool()).any(dim=-1)  # (B,)
+            any_pv = (peak_valid > 0.5 if peak_valid.is_floating_point() else peak_valid.bool()).any(dim=-1)
             if self.n_pmz_bins > 1:
-                edges_b = self.pmz_edges[pol]  # (B, n_pmz_bins - 1)
+                edges_b = self.pmz_edges[pol]
                 pmz_bin = (pmz[:, None] >= edges_b).sum(dim=-1).long().clamp(0, self.n_pmz_bins - 1)
             else:
                 pmz_bin = torch.zeros_like(pol)
-            bin_idx = pol * self.n_pmz_bins + pmz_bin  # (B,) in [0, 2 * n_pmz_bins - 1]
+            bin_idx = pol * self.n_pmz_bins + pmz_bin
 
-            # 1. Real query score s_frag(Q_b, F_k) using EXACT same peak cap (top-decoy_max_peaks by w_safe) as decoys!
             q_mz, q_pf, q_ws, q_pv = self._cap_query_peaks(peak_mz, peak_feat, peak_w_safe, peak_valid)
             q_h, w_norm = self._encode_peaks(q_mz, q_pf, q_ws, q_pv, pmz)
             s_query = self.score_raw_pair(q_h, w_norm, k_h, v_h, frag_valid, safe_fv, cand_frag_tokens)
 
-            # 2. Matched-(pol, pmz_bin) decoy score mean_d s_frag(Q_dec[d], F_k)
             if self.training and self._has_reservoir:
                 n_dec = self.n_decoy_train
-                cnt_b = self.res_count[bin_idx]  # (B,)
-                has_dec = cnt_b > 0  # (B,)
+                cnt_b = self.res_count[bin_idx]
+                has_dec = cnt_b > 0
                 u = torch.rand((B, n_dec), device=dev, dtype=torch.float32)
                 r_idx = (u * cnt_b.clamp(min=1)[:, None].float()).long().clamp(max=self.reservoir_size - 1)
                 b_exp = bin_idx[:, None].expand(B, n_dec)
-                dec_mz = self.res_peak_mz[b_exp, r_idx]  # (B, n_dec, P_dec)
-                dec_pf = self.res_peak_feat[b_exp, r_idx]  # (B, n_dec, P_dec, 10)
-                dec_ws = self.res_peak_w_safe[b_exp, r_idx]  # (B, n_dec, P_dec)
-                dec_pv = self.res_peak_valid[b_exp, r_idx]  # (B, n_dec, P_dec)
-                dec_pmz = self.res_pmz[b_exp, r_idx]  # (B, n_dec)
+                dec_mz = self.res_peak_mz[b_exp, r_idx]
+                dec_pf = self.res_peak_feat[b_exp, r_idx]
+                dec_ws = self.res_peak_w_safe[b_exp, r_idx]
+                dec_pv = self.res_peak_valid[b_exp, r_idx]
+                dec_pmz = self.res_pmz[b_exp, r_idx]
                 dec_q_h, dec_w = self._encode_peaks(dec_mz, dec_pf, dec_ws, dec_pv, dec_pmz)
                 dec_acc = torch.zeros_like(s_query)
                 for d_i in range(n_dec):
@@ -2155,13 +2129,13 @@ class DecoySubtractedFragHead(nn.Module):
                 s_dec_mean = dec_acc / float(n_dec)
             else:
                 n_dec = self.n_decoy_eval
-                dec_mz = self.eval_peak_mz[bin_idx]  # (B, n_dec, P_dec)
-                dec_pf = self.eval_peak_feat[bin_idx]  # (B, n_dec, P_dec, 10)
-                dec_ws = self.eval_peak_w_safe[bin_idx]  # (B, n_dec, P_dec)
-                dec_pv = self.eval_peak_valid[bin_idx]  # (B, n_dec, P_dec)
-                dec_pmz = self.eval_pmz[bin_idx]  # (B, n_dec)
-                slot_v = self.eval_slot_valid[bin_idx]  # (B, n_dec)
-                slot_cnt = slot_v.sum(dim=-1)  # (B,)
+                dec_mz = self.eval_peak_mz[bin_idx]
+                dec_pf = self.eval_peak_feat[bin_idx]
+                dec_ws = self.eval_peak_w_safe[bin_idx]
+                dec_pv = self.eval_peak_valid[bin_idx]
+                dec_pmz = self.eval_pmz[bin_idx]
+                slot_v = self.eval_slot_valid[bin_idx]
+                slot_cnt = slot_v.sum(dim=-1)
                 has_dec = slot_cnt > 0.5
                 dec_q_h, dec_w = self._encode_peaks(dec_mz, dec_pf, dec_ws, dec_pv, dec_pmz)
                 dec_acc = torch.zeros_like(s_query)
@@ -2220,11 +2194,9 @@ class PeakComparativeResidual(nn.Module):
         self.head_fc1 = nn.Linear(head_in_dim, c.d_model)
         self.head_drop = nn.Dropout(c.dropout)
         self.head_out = nn.Linear(c.d_model, 1)
-        # Strict zero initialization -> delta_ll_comp == 0 identically at init.
         nn.init.zeros_(self.head_out.weight)
         nn.init.zeros_(self.head_out.bias)
 
-        # Optional standalone linear (polarity, 8 pmz bins) decoy-subtracted fragment head (Rule 5 exact).
         if c.use_frag_branch:
             self.frag_head: DecoySubtractedFragHead | None = DecoySubtractedFragHead(
                 frag_dim=c.frag_dim,
@@ -2242,7 +2214,6 @@ class PeakComparativeResidual(nn.Module):
             self.frag_head = None
             self.frag_alpha = None
 
-        # Positive forward anchor weight w_0 initialized to exactly 1.0 (softplus(log(e - 1)) = 1.0).
         if c.learn_fwd_scale:
             self.raw_w0 = nn.Parameter(torch.tensor(math.log(math.e - 1.0), dtype=torch.float32))
         else:
@@ -2318,11 +2289,10 @@ class PeakComparativeResidual(nn.Module):
         h = torch.where(cp_mask.unsqueeze(-1), h, torch.zeros_like(h))
 
         dm_b = self.dm_bias(peak_mz, pv)
-        # Precompute compact bias/padding tensors ONCE before the L axial layers in the active attention dtype!
         attn_dt = _effective_attn_dtype(h)
-        dm_total = dm_b.to(attn_dt) + _build_key_pad_bias(pv, attn_dt)  # (B, H, P, P)
-        cand_pad_bias = _build_key_pad_bias(cv, attn_dt)                # (B, 1, 1, K)
-        sf_float = same_formula.to(attn_dt)[:, None, :, :]              # (B, 1, K, K)
+        dm_total = dm_b.to(attn_dt) + _build_key_pad_bias(pv, attn_dt)
+        cand_pad_bias = _build_key_pad_bias(cv, attn_dt)
+        sf_float = same_formula.to(attn_dt)[:, None, :, :]
         for layer_idx, layer in enumerate(self.layers):
             h = layer(
                 h,
@@ -2399,8 +2369,6 @@ class PeakComparativeResidual(nn.Module):
                     bag_pol=bag_pol,
                     bag_pmz=bag_pmz,
                 )
-                # Fix #4: NO nonlinear tanh/clip AFTER decoy subtraction (raw score is bounded inside score_raw_pair
-                # BEFORE subtracting decoys so subtraction remains strictly exact and linear!).
                 delta_frag = torch.where(cv, delta_frag, torch.zeros_like(delta_frag))
                 if self.cfg.center_output:
                     n_v = cv.sum(dim=1, keepdim=True).clamp(min=1).float()
@@ -3055,7 +3023,7 @@ def _binary_auroc_exact(y_true: np.ndarray, scores: np.ndarray) -> float:
         j = i + 1
         while j < n and s_sorted[j] == s_sorted[i]:
             j += 1
-        mid_rank = 0.5 * (i + 1 + j)  # 1-based midrank
+        mid_rank = 0.5 * (i + 1 + j)
         ranks[i:j] = mid_rank
         i = j
     pos_rank_sum = float(ranks[y_sorted].sum())
@@ -3280,7 +3248,6 @@ def swapguard_same_precursor_permute_batch(
                     swap_src[dst_i] = src_i
                     matched[dst_i] = True
     else:
-        # Cluster bags within each polarity by tight pmz window (<= pmz_tol_da).
         for pol_v in (0, 1):
             idxs_p = [bi for bi in range(B) if has_pk[bi] and int(pol_np[bi]) == pol_v]
             if len(idxs_p) < 2:
@@ -3302,7 +3269,6 @@ def swapguard_same_precursor_permute_batch(
                         swap_src[dst_i] = src_i
                         matched[dst_i] = True
 
-        # Fallback on very sparse/tiny panels: pair adjacent sorted nearest-pmz neighbors within polarity.
         if int(matched.sum()) < min(4, B):
             for pol_v in (0, 1):
                 idxs_p = [bi for bi in range(B) if has_pk[bi] and int(pol_np[bi]) == pol_v]

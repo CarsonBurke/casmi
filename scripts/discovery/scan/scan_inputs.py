@@ -31,7 +31,6 @@ class Rows:
         self.offsets = torch.tensor(offsets, device=device, dtype=torch.long)
         self.count = self.offsets.diff()
         self.scans = torch.zeros((int(offsets[-1]), width), device=device, dtype=torch.float32)
-        # Bound host working memory even for a large memory-mapped role.
         for a in range(0, len(self.scans), 8192):
             b = min(a + 8192, len(self.scans))
             sl = slice(ptr[a], ptr[b])
@@ -73,11 +72,9 @@ class Rows:
         elif int(ends[-1]) > capacity:
             raise ValueError("insufficient scan capacity")
         ptr = torch.cat((ends.new_zeros(1), ends, ends.new_full((1,), capacity)))
-        # Right-sided search sends spare rows to the disposable final segment.
         pos = torch.arange(capacity, device=ids.device)
         dst = torch.searchsorted(ends, pos, right=True)
         starts = torch.cat((self.offsets[ids], ends[-1:]))
         source = starts[dst] + pos - ptr[dst]
-        # Pad from scan zero. It is never included in the returned owner sums.
         source = source.masked_fill(dst == len(ids), 0)
         return self.scans[source], ptr

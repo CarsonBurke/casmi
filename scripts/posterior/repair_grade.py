@@ -19,8 +19,6 @@ from scripts.posterior.repair import ROOT, checked_owners, verify_repair
 
 ORIGINAL = "b00fb1e5c631ff58bd3c2b62e1a4c58ffcc7b88e6d8fba58454382a65f8b4ac5"
 REPAIRED = "362f9fd5a041d0661819281fccd515013afeef05eebf4701a15b714c48dc6c18"
-# The full-hypothesis and donor checks are from the independent 36074 census.
-# Check their immutable inputs here along with the actual primary scoring slots.
 DEV_CENSUS = {
     "job": 36074,
     "masked": 238,
@@ -45,7 +43,6 @@ def common_mask(panel, exposed):
 
 def bind_panel(data, root):
     panel, cells = roster(data)
-    # Bind the same archive and mask as the independent donor review.
     meta = f"{SPLIT}/{TEST}/panel_meta.json"
     checked(data / "tmp" / meta, INPUTS[meta])
     raw = (

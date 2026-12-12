@@ -146,7 +146,6 @@ def run(folder):
     start = perf_counter()
     bank, pin = issue(folder)
     exposures = {(system, role): exposure(system, role) for system in SETS for role in io.ROLES}
-    # Every catalogue address projected once across systems and role-specific tables.
     all_sid = np.unique(np.concatenate([db.sid[db.sid >= 0] for db, _, _ in exposures.values()]))
     ctrl = src.observed_writer_control
     base = src.observed_writer_inventory.join(

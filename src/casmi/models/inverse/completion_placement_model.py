@@ -9,8 +9,6 @@ from torch import Tensor
 
 from casmi.inverse.observed_search_model import gram
 
-# Native is the exact frozen dot product. Its five components, excluding
-# the redundant sum, are the first five columns of the learned design.
 ARMS = ("native", "chemistry", "inverse", "joint", "one", "paired", "competition", "away", "synthetic")
 COLS = {
     "chemistry": slice(5, 31),
@@ -57,13 +55,9 @@ def design(raw: Tensor, lists: Lists) -> Tensor:
     """Within-set contrasts. Counts and positions never enter as donor identifiers."""
     if raw.ndim != 2 or raw.shape[1] != 56:
         raise ValueError("other physical placement basis")
-    # Units are dot products, motif counts, log inventory, and 5% of the
-    # measured signal. A common price translation cancels in all channels.
     x = raw[:, 1:].clone(memory_format=torch.contiguous_format)
     x[:, 31:] *= 20.0
     x -= lists.expand(lists.reduce(x, "mean"))
-    # Saturated evidence for being near the best response. A difference
-    # in near-tied alternatives should cost less than a decisive exclusion.
     u = torch.stack((raw[:, 0], x[:, 33], x[:, 39], x[:, 45], x[:, 51]), dim=1)
     gap = lists.expand(lists.reduce(u, "max")) - u
     level = gap[:, 0]

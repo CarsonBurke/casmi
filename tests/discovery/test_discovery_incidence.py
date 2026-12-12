@@ -24,7 +24,6 @@ def test_witness_requires_strict_leads_on_same_new_key():
 
 def test_excess_exact_posterior_and_neutral_double_wins():
     neutral = np.zeros((5, 2), bool)
-    # A Beta(1/2,1/2) top share has E[(2X-1)+] = 1/pi.
     assert m.excess(neutral) == pytest.approx(1 / (6.5 * np.pi))
     assert m.excess(neutral) == m.excess(~neutral)
     top = np.tile([True, False], (5, 1))

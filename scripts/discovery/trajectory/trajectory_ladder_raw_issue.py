@@ -42,8 +42,6 @@ def binding(pin):
 
 
 def reserve(shard):
-    # Resident index, physical row map, single-precision results, plus
-    # ragged workspaces measured per cut and observed mark.
     c, h = shard["cap"]
     return shard["bytes"] + 16 * shard["files"]["hit_count"][0] + 4200 * c + 1550 * h
 
@@ -104,8 +102,6 @@ def run(mode, pin, scope):
             stats.append(record)
             del storage, ids, active, store, values
             if i != order[-1]:
-                # Captures for the previous ragged shape have been destroyed.
-                # Return their heterogeneous buffer sizes to the shared card.
                 torch.cuda.empty_cache()
         report = dict(
             load_s=load_s,

@@ -265,7 +265,6 @@ def compute(layout, z, menus, target):
             scores = menu.scores[i, menu.valid[i]]
             reward, place, better, equal = reciprocal(scores, pos)
             require(place == pos + 1, "address disagrees with ordered result")
-            # The 128 prefix must contain the entire tie if it can earn any credit.
             if better < metric.MAX_RANK and better + equal + 1 == len(scores):
                 require(
                     layout.offsets[i + 1] - layout.offsets[i] <= len(scores), "tie crosses issued boundary"

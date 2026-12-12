@@ -20,7 +20,6 @@ PRICES = ("base", "conditional", "double", "absolute", "unbounded")
 def earliest(z, vertices, index):
     """Indices in the original schedule; return optimistic ranks within this group."""
     gap = z - z[index]
-    # A tie in adjusted prices preserves the original position.
     ahead = (gap > 0) | ((gap == 0) & (np.arange(len(z)) < index))
     relative = vertices - vertices[index]
     return (ahead & np.all(relative >= 0, axis=1)).sum(), relative.min(1)

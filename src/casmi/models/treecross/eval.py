@@ -94,7 +94,6 @@ class PackedEvalMols:
         h_cur = 0
 
         for i, mol_r in enumerate(rows.tolist()):
-            # 1. FP
             loc = int(self.row_to_local[mol_r]) if 0 <= mol_r < len(self.row_to_local) else -1
             if loc >= 0:
                 fo0, fo1 = int(self.fp_off[loc]), int(self.fp_off[loc + 1])
@@ -103,7 +102,6 @@ class PackedEvalMols:
                     fp_val_parts.append(np.asarray(self.fp_val[fo0:fo1], dtype=np.uint8))
                     fp_row_parts.append(np.full(fo1 - fo0, i, dtype=np.int32))
 
-            # 2. Graph
             r_idx = int(row_p[i])
             if r_idx >= 0:
                 o = int(start_p[i])
@@ -147,7 +145,6 @@ class PackedEvalMols:
                             bond_adj[i, uu, vv] = tt
                             bond_adj[i, vv, uu] = tt
 
-            # 3. 2-cut fragments sorted by mass for GPU Triton `match_fragments`
             fr0, fr1 = int(self.frag_off[mol_r]), int(self.frag_off[mol_r + 1])
             fm0 = int(self.formula_off[mol_r])
             if fr1 > fr0:
@@ -167,7 +164,6 @@ class PackedEvalMols:
                     f_cuts_parts.append(cuts)
                     f_mass_parts.append(ms)
                     f_cur += nf
-                    # Only fault `frag_hi.npy` (17 GB on switch-pack!) for the <0.5% of molecules with >64 atoms!
                     if atoms[i] > 64:
                         hi = np.asarray(self.frag_hi[fr0:fr1], dtype=np.uint64)[keep].view(np.int64)[ord_m]
                         f_hi_off[i] = h_cur
@@ -296,7 +292,6 @@ def score_panel_with_cache(
         group_chunk = len(oi) if formula_context else eff_c
         for c0 in range(0, len(oi), group_chunk):
             work_items.append((gi, oi[c0 : c0 + group_chunk], rw[c0 : c0 + group_chunk]))
-    # Bucket by candidate width (avoids padding C=2 groups to C=80!) while sweeping packed rows monotonically per bucket.
     if len(work_items) > batch_queries:
         work_items.sort(key=lambda item: (len(item[1]) // 8, int(item[2].min()) if len(item[2]) > 0 else 0))
 
@@ -334,7 +329,6 @@ def score_panel_with_cache(
             cand_mol[bi, :nc] = [r2m[int(r)] for r in rw.tolist()]
             cand_valid[bi, :nc] = True
             sids = list(q_map.get(g_qids[gi], ()))
-            # Sort by (pol, adduct, ce_mean, -n_peaks, sid) before striding so dual-pol / multi-CE bags span full spread!
             if sort_scans and len(sids) > 1:
                 def _sk(s_id: int) -> tuple[int, int, float, int, int]:
                     chg_x = int(sp_chg[s_id]) if sp_chg is not None else 1
@@ -573,7 +567,6 @@ def score_panel_with_cache(
         amp_dt = inference_autocast_dtype(device, fp32=False)
         cand_formula_id = None
         if formula_context and has_formula:
-            # Each work item holds one complete (query, formula) group.
             group_ids = torch.tensor([gi for gi, _, _ in chunk], device=device)
             cand_formula_id = group_ids[:, None].expand(B_q, C)
         if tta_enabled:
@@ -649,7 +642,6 @@ def score_panel_with_cache(
     if expl_all is not None:
         out_df = out_df.with_columns(pl.Series("tc_expl", expl_all))
 
-    # Full-bag copy-closed RAG pass over ALL candidates & formulas of each bag (zero chunk-boundary distortion!)
     has_rag_cache = (h_base_views is not None) if tta_enabled else (h_base_all is not None)
     if library_sidecar is not None and model.lib_readout is not None and has_rag_cache:
         rag_scores = np.full(cands_df.height, np.nan, dtype=np.float32)
@@ -873,7 +865,6 @@ def run_eval_gate(
         "rag_eval": use_rag,
     }
 
-    # 1. NP500/table & NP500/table_perm (kin2 top-64, strictly no-RAG for anti-shortcut gate) + B_tree=0 + 5-fold OOF fusion!
     if include_np500:
         arch = ROOT / "data/tmp/verifier_20261122/np500"
         np500_scored = {}
@@ -902,7 +893,6 @@ def run_eval_gate(
                 )
                 results["np500_table_k64_notree"] = round(_mrr25_denom(sc_notree, "qid", "is_true", "tc_score", 500), 5)
 
-        # Compute within-query right-vs-perm Spearman & right-minus-perm contrast MRR!
         rt_df = np500_scored["table"].select("qid", "ik14", "is_true", pl.col("tc_score").alias("sc_right"))
         pm_df = np500_scored["table_perm"].select("qid", "ik14", pl.col("tc_score").alias("sc_perm"))
         rp = rt_df.join(pm_df, on=["qid", "ik14"], how="inner")
@@ -917,7 +907,6 @@ def run_eval_gate(
         results["np500_contrast_mrr25"] = round(_mrr25_denom(rp, "qid", "is_true", "sc_contrast", 500), 5)
         results["perm_gate_pass"] = bool(results["np500_table_perm_k64"] <= 0.100)
 
-        # 5-fold family-OOF fusion on NP500 with e2e_v7 (and kin2 + s1p_xe)!
         slots_p = ROOT / "data/tmp/setrank_20261124/cv/np500.slots.parquet"
         v7_p = ROOT / "data/tmp/gemini_20261125/e2e_v7/np500-table-k64.parquet"
         if slots_p.is_file() and v7_p.is_file():
@@ -972,7 +961,6 @@ def run_eval_gate(
             results["np500_oof_v7_k2_tc"] = _oof(["e2e_v7", "kin2", "tc_score"])
             results["np500_oof_v7_k2_s1p_tc"] = _oof(["e2e_v7", "kin2", "s1p_xe", "tc_score"])
 
-        # 1b. NP500-K128 copy-closed Flash v3 RAG eval (500 primary bags, BOTH norag & rag in one pass!)
         if use_rag:
             np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
             np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
@@ -1005,7 +993,6 @@ def run_eval_gate(
             results["np500_k128_rag"] = round(_mrr25_denom(np_k128_sc, "bag_id", "is_true", "tc_rag_score", np_lbl_b.height), 5)
             results["np500_k128_bi"] = round(_mrr25_denom(np_k128_sc, "bag_id", "is_true", "tc_bi", np_lbl_b.height), 5)
 
-    # 2. H1-K128 (0% CE, official 154 primary bags; norag + optional copy-closed Flash v3 RAG in one pass)
     if include_h1:
         h1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/h1-k128-input"
         h1_ev = ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128"
@@ -1051,7 +1038,6 @@ def run_eval_gate(
             results["h1_k128_primary_154_rag"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_rag_score", h1_lbl_b.height), 5)
             results["h1_k128_heavy_rag"] = round(_mrr25_denom(h1_sc.filter(pl.col("bag_id").is_in(heavy_ids)), "bag_id", "is_true", "tc_rag_score", n_heavy), 5)
 
-    # 3. W1 (2,736 strict + 1,713 disjoint + W1 full/spec4_omni lift; norag + optional copy-closed Flash v3 RAG in one pass)
     if include_w1:
         w1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input"
         w1_pk = ROOT / "data/tmp/iso_unified_20261124/w1-packed"

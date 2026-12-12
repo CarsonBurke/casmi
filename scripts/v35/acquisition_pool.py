@@ -118,7 +118,6 @@ class Design:
                 raise ValueError("Inconsistent metadata for a copied spectrum")
         if not content:
             raise ValueError("Empty acquisition group")
-        # Canonical physical order keeps floating reductions independent of scan order.
         keys = sorted(content)
         unique = {k: i for i, k in enumerate(keys)}
         settings, channels = {}, {}
@@ -254,7 +253,6 @@ def fit(batches):
         support += weight
     if not (support > 0).all():
         raise ValueError("Unidentified covariance components")
-    # Nonnegative variance increments are equivalent to ordered moments.
     root = np.sqrt(support)
     variances = nnls(root[:, None] * np.tri(4), moments / root)[0]
     if variances[-1] <= np.finfo(float).eps * variances.sum():

@@ -62,8 +62,6 @@ def common(x: Offers, y: Offers) -> tuple[tuple[str, ...], tuple[Bag, ...]]:
     )
     if len(keys) < 2:
         return keys, ()
-    # The old formula integers are local to each bag. Restore grouping
-    # from actual candidate formulas, never from the owner's bag_formula.
     _, ids = np.unique([x.formulas[li[k]] for k in keys], return_inverse=True)
 
     def align(a, lookup):
@@ -76,7 +74,6 @@ def common(x: Offers, y: Offers) -> tuple[tuple[str, ...], tuple[Bag, ...]]:
         return replace(acquisition, ctx_feat=ctx, is_gen=origin.is_gen)
 
     a, b = align(x, li), align(y, ri)
-    # B's scans, templates and extras with A's route, then vice versa.
     return keys, (a, b, crossed(b, a), crossed(a, b))
 
 
@@ -163,8 +160,6 @@ def audit(bags: Sequence[Bag], meta: Sequence[dict], reader: Reader = controls) 
     for x, y in sorted(graph.edges):
         left, right = offers[x], offers[y]
         keys, views = common(left, right)
-        # Grading support only. No knowledge of the targets above this line
-        # beyond the historical gate's original grouping and eligibility.
         a = left.keys[graph.by_owner[x].target]
         b = right.keys[graph.by_owner[y].target]
         if a == b or a not in right.keys or b not in left.keys:

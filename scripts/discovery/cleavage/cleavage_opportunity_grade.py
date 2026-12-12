@@ -68,8 +68,6 @@ def strata(p, count):
     include = p.target < p.valid.shape[1]
     live = x["covered"] > 0
     nk = p.valid.sum(1)
-    # For counts on the target, restrict to retained owners. The original
-    # slices (including every owner in 'all') do not require a retention hit.
     masks = {
         "small": x["atoms"] < 30,
         "medium": (x["atoms"] >= 30) & (x["atoms"] < 40),
@@ -195,8 +193,6 @@ def comparisons(p, masks, counts, changes):
         if not valid.any():
             continue
         denominator = np.maximum(1, n)
-        # Sum indicators in place by owner, without copying the full
-        # candidate table for each diagnostic group or view.
         means = {
             k: np.einsum("ij,ij->i", selected, x, dtype=np.float64) / denominator
             for k, x in (features | {"ahead_" + key: y for key, y in odds.items()}).items()

@@ -110,11 +110,6 @@ class BatchBPResult:
     wall_s: float
 
 
-# ---------------------------------------------------------------------------
-# Numba kernels: exact shifted modified cosine & fast uint64 Tanimoto / BP
-# ---------------------------------------------------------------------------
-
-
 @njit(cache=True, nogil=True)
 def _popcnt64(x: np.uint64) -> np.int32:
     x = x - ((x >> np.uint64(1)) & np.uint64(0x5555555555555555))
@@ -242,7 +237,6 @@ def _bp_iterate_numba(
     q = np.empty(total_cands, dtype=np.float64)
     p_abs = np.zeros(n_bags, dtype=np.float64)
 
-    # Initial normalization q^{(0)} = softmax(log_p0)
     for b in range(n_bags):
         s0 = offsets[b]
         s1 = offsets[b + 1]
@@ -263,11 +257,9 @@ def _bp_iterate_numba(
     converged = False
 
     for _it in range(n_iters):
-        # Reset u to log_p0
         for i in range(total_cands):
             u[i] = log_p0[i]
 
-        # Accumulate messages from all directed edges (src -> dst) synchronously from q
         for e in range(n_edges):
             w = e_weight[e]
             if w == 0.0:
@@ -285,7 +277,6 @@ def _bp_iterate_numba(
             p_idx = e_pair_idx[e]
             base = pair_off[p_idx]
             if not e_transpose[e]:
-                # Stored as (ki, kj)
                 for ci in range(ki):
                     row_base = base + ci * kj
                     acc = 0.0
@@ -293,7 +284,6 @@ def _bp_iterate_numba(
                         acc += q[j0 + cj] * np.float64(pair_k[row_base + cj])
                     u[i0 + ci] += w * acc
             else:
-                # Stored as (kj, ki)
                 for cj in range(kj):
                     qj = q[j0 + cj]
                     if qj == 0.0:
@@ -303,7 +293,6 @@ def _bp_iterate_numba(
                     for ci in range(ki):
                         u[i0 + ci] += w_qj * np.float64(pair_k[row_base + ci])
 
-        # Optional soft uniqueness penalty: -w_uniq * sum_{j != i} q_j(key_i)
         if use_uniq and w_uniq > 0.0:
             for k in range(n_unique_keys):
                 key_sum[k] = 0.0
@@ -321,7 +310,6 @@ def _bp_iterate_numba(
                         if other_mass > 0.0:
                             u[idx] -= w_uniq * other_mass
 
-        # Damped update in log-space + re-normalize
         max_delta = 0.0
         one_minus_eta = 1.0 - damping
         for b in range(n_bags):
@@ -341,7 +329,6 @@ def _bp_iterate_numba(
                 if diff > max_delta:
                     max_delta = diff
 
-        # Swap buffers
         for idx in range(total_cands):
             log_q[idx] = log_q_next[idx]
             q[idx] = q_next[idx]
@@ -487,11 +474,6 @@ def _pairwise_bag_modcos_numba(
     return best_sim, best_dpmz, best_matched
 
 
-# ---------------------------------------------------------------------------
-# Public helpers: spectrum cleaning, edge graph construction, FP packing
-# ---------------------------------------------------------------------------
-
-
 def clean_spectrum_for_modcos(
     mz: np.ndarray,
     intensity: np.ndarray,
@@ -530,7 +512,6 @@ def clean_spectrum_for_modcos(
     if mz_arr.size == 0:
         return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
 
-    # Sort descending by intensity to centroid within min_ms2_diff_da
     if min_ms2_diff_da > 0.0 and mz_arr.size > 1:
         order_desc = np.argsort(-int_arr, kind="mergesort")
         mz_s = mz_arr[order_desc]
@@ -659,7 +640,6 @@ def build_spectral_edges(
 
     max_sim_per_bag = best_sim.max(axis=1) if n_bags > 0 else np.zeros(0, dtype=np.float64)
 
-    # Select top_k_nb incoming neighbors j -> i with sim_ij >= min_sim
     selected_edges: dict[tuple[int, int], tuple[float, float, int]] = {}
     for i in range(n_bags):
         row = best_sim[i]
@@ -667,7 +647,6 @@ def build_spectral_edges(
         if cand_js.size == 0:
             continue
         if cand_js.size > top_k_nb:
-            # Sort descending by sim; deterministic tie-break on matched_peaks
             scores = row[cand_js]
             m_cnts = best_matched[i, cand_js]
             order = np.lexsort((-m_cnts, -scores))[:top_k_nb]
@@ -850,7 +829,6 @@ def run_batch_bp(
     edge_graph = _normalize_edges(edges, n_bags)
     lp0_list = [np.asarray(x, dtype=np.float64) for x in log_p0]
 
-    # Fast exact-identity path: w_batch == 0 and w_uniq == 0, or no edges and w_uniq == 0, or n_iters == 0
     no_message_effect = (cfg.w_batch == 0.0 or len(edge_graph) == 0)
     no_uniq_effect = (cfg.w_uniq == 0.0 or cand_keys is None)
     if cfg.n_iters == 0 or (no_message_effect and no_uniq_effect):
@@ -875,7 +853,6 @@ def run_batch_bp(
             wall_s=time.perf_counter() - t0,
         )
 
-    # Flatten per-bag arrays
     counts = np.asarray([len(x) for x in lp0_list], dtype=np.int64)
     offsets = np.zeros(n_bags + 1, dtype=np.int64)
     np.cumsum(counts, out=offsets[1:])
@@ -883,7 +860,6 @@ def run_batch_bp(
 
     lp0_flat = np.concatenate(lp0_list) if total_cands > 0 else np.zeros(0, dtype=np.float64)
 
-    # Pack fingerprints into contiguous (total_cands, 32) uint64
     fp_parts = [_pack_fp_to_u64(f) for f in fps]
     for i, fp_i in enumerate(fp_parts):
         if fp_i.shape[0] != counts[i]:
@@ -900,7 +876,6 @@ def run_batch_bp(
             else np.zeros(0, dtype=np.int32)
         )
 
-    # Optional exact-delta-m arrays
     use_dm = (
         cfg.w_dm > 0.0
         and cand_masses is not None
@@ -917,7 +892,6 @@ def run_batch_bp(
     else:
         mass_flat = np.zeros(max(total_cands, 1), dtype=np.float64)
 
-    # Optional soft uniqueness key mapping
     use_uniq = cfg.w_uniq > 0.0 and cand_keys is not None
     if use_uniq:
         assert cand_keys is not None
@@ -941,7 +915,6 @@ def run_batch_bp(
         key_ids = np.zeros(max(total_cands, 1), dtype=np.int64)
         n_unique_keys = 0
 
-    # Prepare directed edge weights and deduplicate undirected bag pairs for kernel computation
     n_e = len(edge_graph) if cfg.w_batch > 0.0 else 0
     if n_e > 0:
         e_src = np.asarray(edge_graph.src, dtype=np.int64)
@@ -954,7 +927,6 @@ def run_batch_bp(
             denom = deg_sum[e_dst]
             e_weight = np.where(denom > 0.0, e_weight / np.maximum(denom, 1e-12), 0.0)
 
-        # Deduplicate undirected pairs (a, b) with a < b (or exact (dst, src) if asymmetric delta_pmz)
         pair_map: dict[tuple[int, int, float], int] = {}
         u_a_list: list[int] = []
         u_b_list: list[int] = []
@@ -966,8 +938,6 @@ def run_batch_bp(
         for idx in range(n_e):
             j = int(e_src[idx])
             i = int(e_dst[idx])
-            # Stored kernel has rows = u_a, cols = u_b, and u_dpmz = pmz(u_a) - pmz(u_b).
-            # Directed edge needs rows = i (dst), cols = j (src), with dpmz = pmz(i) - pmz(j).
             if i < j:
                 a, b = i, j
                 tr = False

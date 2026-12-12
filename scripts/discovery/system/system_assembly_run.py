@@ -114,7 +114,6 @@ def resolve(owner, rows, components, reply, codes, pure):
     names = reply["proposals"]
     require(all(len(reply[k]) == len(names) for k in scorer.EVIDENCE), "shifted evidence")
     ballots = first_ranks(rows, codes)
-    # The joint policy funds only the first twenty bridge and five ring proposals.
     routes = first_ranks((components[0][:20], components[1][:5], components[2][:20]), codes)
     keys = [codes[s] or s for s in names]
     require(len(set(keys)) == len(names) and set(keys) == set().union(*ballots), "dropped or repeated graph")

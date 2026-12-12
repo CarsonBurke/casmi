@@ -21,7 +21,7 @@ def release(pin, fit):
     require(
         common_e.sha(judge.__file__) == "44719fe0b3bb1602cb92eebcdc2f4c9d8642856312c3b1d6cdad1346443dc9e3"
         and common_e.sha(judge.previous.__file__)
-        == "6764c3096979664d15e2fdac963dd82e9aa9d6ac5e79dbaa7d8164f0a7cf50aa"
+        == "d0286d5d94a768ba79a967db793745351feaa56a615d2682247b8abd8a768a79"
         and issue.AXES == judge.AXES
         and (judge.CONTROL, *issue.ARMS) == ARMS,
         "changed historical treatment",

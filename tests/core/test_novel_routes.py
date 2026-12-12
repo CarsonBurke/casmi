@@ -82,7 +82,6 @@ def test_archive_keeps_distinct_equations_and_complete_target_addresses():
     vocab = ("[M+H]+", "[M+Na]+")
     mass = formula("C5H12") @ chem.ELEMENT_MASSES
     pmz = np.array([chem.parse_adduct(v).ion_mz(mass) for v in vocab])
-    # Deliberately collide every source composition. Full vector checks remain binding.
     rows, selected, first, score, volume, masks = routes.route(
         grid, np.zeros(len(grid.mass), np.uint64), grid.reps, ad, pmz, vocab, 128, archive=True
     )

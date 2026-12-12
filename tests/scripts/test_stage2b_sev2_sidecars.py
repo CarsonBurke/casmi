@@ -27,7 +27,6 @@ def test_pick_lib_row_enforces_exclude_same_lib() -> None:
         "KEYBBBBBBBBBBB": [("gnps", 2, -1, 2)],
         "KEYCCCCCCCCCCC": [("mona", -1, 3, 3)],
     }
-    # Default row 0 is in forbidden_libs ("gnps"), so must pick independent-lib row 1 ("massbank")
     assert (
         pick_lib_row(
             "KEYAAAAAAAAAAA",
@@ -42,7 +41,6 @@ def test_pick_lib_row_enforces_exclude_same_lib() -> None:
         )
         == 1
     )
-    # Only gnps exists -> must return -1 when gnps is forbidden
     assert (
         pick_lib_row(
             "KEYBBBBBBBBBBB",
@@ -57,7 +55,6 @@ def test_pick_lib_row_enforces_exclude_same_lib() -> None:
         )
         == -1
     )
-    # Neg-only query prefers neg row 3 when library is allowed
     assert (
         pick_lib_row(
             "KEYCCCCCCCCCCC",
@@ -95,7 +92,7 @@ def test_merge_bag_union_donors_enforces_v4_and_self_exclusion() -> None:
         global_excl={"KEY_BLOCKED001"},
         se_bag_excl_key="KEY_SELFTRUTH1",
         neg_only=False,
-        forbidden_libs={"massbank"},  # blocks same-lib Flash self-truth KEY_SELFTRUTH1 (row 1, massbank)
+        forbidden_libs={"massbank"},
         key_to_idx=key_to_idx,
         lib_pos_rows=lib_pos,
         lib_neg_rows=lib_neg,
@@ -113,25 +110,22 @@ def test_merge_bag_union_donors_enforces_v4_and_self_exclusion() -> None:
 
 
 def test_resolve_panel_sidecar_flat_and_legacy(tmp_path: Path) -> None:
-    # Legacy v4-flash layout when flat manifest does not exist
     assert _resolve_panel_sidecar(tmp_path, "np500", "r25") == tmp_path / "np500-k128-r25"
     assert _resolve_panel_sidecar(tmp_path, "h1", "r25") == tmp_path / "h1-k128-r25"
     assert _resolve_panel_sidecar(tmp_path, "w1", "r25") == tmp_path / "w1-r25"
-    # Flat layout when `{panel}/manifest.json` exists
     (tmp_path / "np500").mkdir()
     (tmp_path / "np500/manifest.json").write_text("{}")
     assert _resolve_panel_sidecar(tmp_path, "np500", "r25") == tmp_path / "np500"
 
 
 def test_copy_components_numba_detects_exact_copy_per_bag() -> None:
-    # 2 query scans (0, 1) + 2 ref scans (2=copy of scan 0, 3=distinct)
     mz = np.array([100.0, 200.0, 150.0, 250.0, 100.0, 200.0, 180.0, 280.0], dtype=np.float64)
     inten = np.array([1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0, 0.5], dtype=np.float32)
     off = np.array([0, 2, 4, 6, 8], dtype=np.int64)
     order = np.argsort(mz)
     post = np.repeat(np.arange(4, dtype=np.int32), np.diff(off))[order]
     roots = _copy_components_numba(off, mz, inten, mz[order], post)
-    assert roots[2] == roots[0]  # ref scan 2 is copy of query scan 0
-    assert roots[2] != roots[1]  # ref scan 2 is NOT copy of query scan 1
-    assert roots[3] not in (roots[0], roots[1])  # ref scan 3 is distinct
+    assert roots[2] == roots[0]
+    assert roots[2] != roots[1]
+    assert roots[3] not in (roots[0], roots[1])
 

@@ -74,7 +74,6 @@ def fit_donors(fit):
                 & (raw.adduct_id[scans] >= 0) & np.isfinite(raw.precursor_mz[scans])
                 & (raw.precursor_mz[scans] > 0) & (raw.peak_off[scans + 1] > raw.peak_off[scans]))
     scans = scans[eligible]
-    # For each owner and adduct retain the largest measured scan, then least row ID.
     owners, adducts = fit.scan_member[scans], raw.adduct_id[scans]
     size = raw.peak_off[scans + 1] - raw.peak_off[scans]
     order = np.lexsort((scans, -size, adducts, owners))
@@ -114,7 +113,6 @@ def writer_roles(fit, measured):
             or not np.array_equal(tape["mol"].to_numpy(), pack_owner)):
         raise ValueError("writer analog roles do not match their physical roster")
     active = (roles & 1) != 0
-    # WriterPack's spec_id column is a physical SpectrumStore row ordinal.
     wr, scan = pack_owner[active], tape["spec_id"].to_numpy()[active]
     if (scan < 0).any() or (scan >= len(fit.raw)).any():
         raise ValueError("writer analog tape scan is outside the raw store")
@@ -178,8 +176,6 @@ class FitAnalogs:
         self.spectra = AnalogSpectra(fit.raw, max_peaks)
         self.identities = np.unique(fit.keys, return_inverse=True)[1]
         self.by_adduct, self.roots, outputs = fit_donors(fit)
-        # The aggregate eligibility test uses all signed measured donor scans;
-        # one representative per owner/adduct is used solely for alignment.
         donor_file = signed(V4_CORPUS / "donor-members.parquet", outputs["donor-members.parquet"])
         scans = pl.read_parquet(donor_file, columns=["spectra"])["spectra"].explode(empty_as_null=False).to_numpy()
         lib = fit.raw.lib_id[scans]

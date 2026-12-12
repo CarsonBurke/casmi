@@ -23,7 +23,6 @@ class Counts(NamedTuple):
 
 @njit(cache=True, inline="always")
 def _insert(low, high, epoch, keys, stamp, freq, mask):
-    # Fibonacci hashing after mixing both words. Equality uses all 128 bits.
     h = (low ^ (high * np.uint64(0x517CC1B727220A95))) * np.uint64(0x9E3779B97F4A7C15)
     t = int(np.int64(h >> np.uint64(32))) & mask
     while stamp[t] == epoch:
@@ -40,7 +39,6 @@ def _insert(low, high, epoch, keys, stamp, freq, mask):
 @njit(cache=True, nogil=True)
 def _section(first, last, whole, off, cuts, bits, ro, ring, group, offsets, slots, capacity, overlap_draw):
     result = np.empty(offsets[last] - offsets[first], np.uint16)
-    # Per-worker scratch. Epoch avoids clearing the hash table per drawing.
     keys = np.empty((slots, 2), np.uint64)
     stamp = np.full(slots, -1, np.int32)
     freq = np.empty(slots, np.uint16)
@@ -59,7 +57,6 @@ def _section(first, last, whole, off, cuts, bits, ro, ring, group, offsets, slot
             n += 2
         for k in range(n):
             primary[k] = freq[ids[k]]
-        # No borrow between adjacent count bytes for valid subset pairs.
         for i in range(a, b):
             x, y = cuts[i, 1], cuts[i, 2]
             for j in range(a, i):
@@ -100,7 +97,6 @@ def _section(first, last, whole, off, cuts, bits, ro, ring, group, offsets, slot
 
 @njit(cache=True, nogil=True)
 def _encode(m, lookup, values, size, out):
-    # Code order follows first occurrence, independent of thread scheduling.
     for i in range(len(m)):
         t = m[i]
         c = lookup[t]
@@ -186,8 +182,6 @@ def build(bridge, two, *, workers=1, destination=None, overlap_draw=None):
         slots = 1 << (max(capacity * 2, 1) - 1).bit_length()
         return offsets[start], offsets[stop], _section(start, stop, *args, slots, capacity, overlap_draw)
 
-    # Limit pending results. An mmap is useful only if the sum of all pending
-    # temporaries stays much smaller than the projection itself.
     with ThreadPoolExecutor(max_workers=workers) as pool:
         starts = range(0, n, 8192)
         for i in range(0, len(starts), 2 * workers):

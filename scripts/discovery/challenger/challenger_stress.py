@@ -101,7 +101,6 @@ def inputs(name):
     formula = slots["formula"].rank("dense").to_numpy()
     require(all(v.shape == key.shape and np.isfinite(v).all() for v in scores.values()), "bad scores")
     require((key != b"").all() and np.isfinite(formula).all(), "bad key or formula")
-    # Retain maximal score per metric key independently for each native ordering.
     seq = {k: ordered(owner, key, tie, v) for k, v in scores.items()}
     hashes = {k: [sha(v), sha(owner[seq[k]]), sha(key[seq[k]])] for k, v in scores.items()}
     print("sealed", name, hashes, flush=True)
@@ -122,7 +121,6 @@ def inputs(name):
     else:
         judge = legacy.Judge(slots, people, np.char.decode(key, "ascii"))
         require(np.array_equal(judge.grade(scores["v13"]).rr, credit(ranks["v13"])), "wrong replay")
-    # Restrict all challengers to the very same literal representatives that v13 emitted.
     idx = seq["v13"]
     size = np.bincount(owner[idx], minlength=n)
     take = np.arange(25)[None, :] < size[:, None]
@@ -211,7 +209,6 @@ def features(scores, take, member, formula):
 
 
 def conditional(x, take, target, family):
-    # One unweighted vote per retained owner. No estimates shared across archives.
     f = np.unique(family, return_inverse=True)[1] % 5
     valid = (target > 0) & (target <= 25)
     pred = np.zeros_like(take, dtype=float)
@@ -263,7 +260,6 @@ def scenario(w, paid, base, win):
 
 
 def intervals(w, family, c3, delta, live):
-    # Cluster all contrasts and strata together. Studentized max bands within a panel.
     groups = np.unique(family, return_inverse=True)[1]
     rng = np.random.default_rng(38015)
     draws = []
@@ -315,7 +311,6 @@ def run(name):
         propose = {k: order[:, :width] for k, order in tests.items() if k in main}
         hit = {k: (v == y[:, None] - 1).any(1) & tail for k, v in propose.items()}
         union = np.logical_or.reduce(list(hit.values()))
-        # Compute real per-query distinct alternatives, excluding the current leader.
         available = np.zeros_like(take)
         for a in propose.values():
             available[row[:, None], a] = True

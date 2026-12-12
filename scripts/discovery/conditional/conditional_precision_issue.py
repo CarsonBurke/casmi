@@ -72,9 +72,6 @@ def measurements(nets, table, ids, cap):
 
 
 def within(nets, raw, quality, valid):
-    # One competition only. The conditional power does not depend on the
-    # additive prior. This keeps issued physical changes identical across
-    # joint and transfer. The offered historical groups can be heterogeneous.
     groups = TRAIN.model.layout(valid.to(torch.int32) - 1)
     values = []
     for name, x in zip(TRAIN.ARMS, raw, strict=True):

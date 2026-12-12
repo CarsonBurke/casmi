@@ -10,7 +10,6 @@ class Fingerprints:
         return np.array([int(s) for s in smiles])
 
     def arrays(self):
-        # A={1}, B={2}, C={1,2}
         return np.array([1, 2, 1, 2], np.uint16), None, np.array([0, 1, 2, 4])
 
 

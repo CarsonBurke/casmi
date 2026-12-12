@@ -13,8 +13,6 @@ from scripts.discovery import panel_opportunity as audit
 
 
 def _issue(rows, fallback):
-    # A sufficient in-memory menu for the arithmetic. There are no labels,
-    # acquisition files, stratum data or IDs to access.
     return SimpleNamespace(
         start=np.r_[0, np.cumsum([len(row[0]) for row in rows])],
         keys=np.array([chr(65 + i) * 14 for row in rows for i in range(len(row[0]))]),
@@ -73,8 +71,6 @@ def test_exhaustive_all_common_answers_and_fixed_count_assignments():
     issue = _menu()
     bounds = audit._bounds(issue)
     possible = list(_options(issue))
-    # Exhaust every owner answer (including each miss) and every assignment of
-    # two absent owners. Each answer vector is shared across both mixtures.
     rr = np.asarray(list(itertools.product(*possible)))
     changes = rr[:, :, 1::2] - rr[:, :, ::2]
     np.testing.assert_array_equal(bounds.lower, changes.min(0))
@@ -135,8 +131,6 @@ def test_only_empty_or_unchanged():
 
 
 def test_tolerances_are_relative_to_each_hypothetical_key():
-    # 0 ties 9e-6 and 9e-6 ties 18e-6, whereas 0 and 18e-6 are separated.
-    # 10.0001000005 ties 10 in just one direction under the relative rule.
     cells = [
         [],
         [0, 9e-6, 18e-6],

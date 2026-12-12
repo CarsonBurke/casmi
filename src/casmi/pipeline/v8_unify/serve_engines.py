@@ -180,7 +180,6 @@ def merge_chunked_e2e_scores(
         for q, pa in base.group_by("qid").agg(pl.col(absent_col).first()).iter_rows():
             q_absent[q] = float(pa) if pa is not None else float("nan")
 
-    # Lookup map of chunk-0 anchor scores per (qid, ik14)
     base_scores: dict[tuple[object, str], float] = {
         (q, ik): (float(sc) if sc is not None else float("nan"))
         for q, ik, sc in base.select("qid", "ik14", score_col).iter_rows()
@@ -349,7 +348,6 @@ def upgrade_live_library_to_v3(sidecar_dir: Path, inputs_dir: Path, workers: int
     if presence is not None:
         flash[~presence] = 0.0
 
-    # Strict order-preserving join aligned 1-to-1 with candidate_keys.npy
     c_draw = lists.select("bag_id", "row").join(drawings, on="row", how="left", validate="m:1", maintain_order="left")
     if len(c_draw) != len(cand_keys) or (
         len(c_draw) > 0 and not np.array_equal(c_draw.select("bag_id", "row").to_numpy(), cand_keys)
@@ -485,7 +483,6 @@ def _absent_15ppm_gpu(
     """Exact 15ppm raw-centroid absence test via in-package Triton kernel (CPU fallback for tests)."""
     if masses.device.type == "cuda":
         return _get_absent_15ppm_triton()(masses, valid, row_spec, raw_scan, obs_off, obs_mz)
-    # Vectorized CPU fallback (used only in small CPU unit tests)
     off_np = obs_off.cpu().numpy()
     mz_np = obs_mz.cpu().numpy()
     m_np = masses.cpu().numpy()
@@ -718,13 +715,11 @@ def _eval_packed_fast_tta_batch(
     out = torch.empty((S, len(FAST_COLS)), dtype=torch.float32, device=dev)
     out[:, FAST_IDX["stock"]] = ll_stock
 
-    # Free soft grass reweighting on stock peak likelihoods
     with torch.autocast(dev.type, enabled=False):
         pk_ll_stock = _peak_ll_from_signal(u_stock, t_stock, log_range, peak_spec, per_peak=model.per_peak_noise)
         w_soft = grass_reweight_peak_w(peak_w, peak_spec, S, mode="soft", threshold=0.01)
         out[:, FAST_IDX["grass_soft_01"]] = _sum_peak_ll(pk_ll_stock, w_soft, peak_spec, spec_valid)
 
-        # Free 8 delta_ppm offsets on cached edges & row_logits_stock via _edge_op
         rl_c = row_logits_stock.contiguous()
         t_c = t_stock.contiguous()
         rs_c = inputs["row_spec"].contiguous()
@@ -748,7 +743,6 @@ def _eval_packed_fast_tta_batch(
             )
             out[:, FAST_IDX[cname]] = o_p[:, 0].float()
 
-    # Initialize unused slots to ll_stock
     for d_idx in range(3):
         for c_idx in range(7):
             out[:, FAST_IDX[f"d{d_idx}_c{c_idx}"]] = ll_stock
@@ -757,7 +751,7 @@ def _eval_packed_fast_tta_batch(
     spec_valid_b = spec_valid.bool()
     dom = meas_dom.long()
     comp_ce, comp_valid, max_m = extract_stepped_components(ce)
-    n_ce = comp_valid.sum(dim=1)  # (S,)
+    n_ce = comp_valid.sum(dim=1)
     has_nan = bool(((n_ce == 0) & spec_valid_b).any().item())
     has_stepped = bool(((n_ce >= 2) & spec_valid_b).any().item())
     is_stepped = (n_ce >= 2) & spec_valid_b
@@ -933,7 +927,6 @@ def score_forward_tta_live(
 
     t_gpu = time.monotonic()
     qids = [int(q) for q in cands_df["qid"].to_list()]
-    # Deduplicate & filter scan IDs to Collator-safe |charge|==1, known-adduct, positive-intensity spectra
     q_scans_clean = _filter_valid_forward_scans(q_to_spectra, spectra_store)
     ok = (store.status[mol_idx] != 2) & np.fromiter((len(q_scans_clean.get(q, ())) > 0 for q in qids), bool, len(qids))
     ok_indices = np.flatnonzero(ok)
@@ -962,14 +955,10 @@ def score_forward_tta_live(
             for i, (m, specs) in enumerate(items)
             for j in range(0, len(specs), R)
         ]
-        # Regime-group units by (all_orbitrap, any_nan_ce, any_stepped_ce) so homogeneous
-        # single-CE / Orbitrap batches run 1-3 decoder calls instead of 21!
         orb_ids = {DOMAIN_INDEX["orbitrap"], DOMAIN_INDEX["itft"]}
         dom_arr = spectra_store.domain_id
         ce_arr = spectra_store.ce
 
-        # Compute query-level majority-orbitrap flag so Orbitrap-only chunks of majority-QTOF/timsTOF
-        # queries NEVER take the active_doms=(2,) shortcut and leave d0/d1 stale at ll_stock.
         q_maj_orb: dict[int, bool] = {}
         for q_id, sp_list in q_scans_clean.items():
             if not sp_list:
@@ -992,9 +981,6 @@ def score_forward_tta_live(
             return (all_o, has_n, has_s)
 
         units.sort(key=_unit_regime)
-        # Hybrid/exact-DAG models materialize O(SL^2) fallback DAG attention ONLY when neither FlexAttention
-        # nor SM75+ Triton Flash DAG attention is available; with Triton Flash DAG attention (0 MiB mask VRAM),
-        # full pair_budget=512k fits comfortably <= 2.5 GiB even on 16 GiB T4!
         from casmi.forward.cascade import _can_flex_cascade, supports_triton_run_attn
 
         needs_dag_clamp = bool(train_cfg.model.frag_cascade_dag) or (train_cfg.model.frag_cascade_modes > 0)
@@ -1016,9 +1002,6 @@ def score_forward_tta_live(
         ds = PackedItems(store, collator, units, costs)
         static = StaticBatch(shape, device) if device.type == "cuda" else None
         layout, _ = shape.layout()
-        # Compile ONLY the lightweight 25-line head (called up to 21x/batch; <5s compile, <300 MB RAM).
-        # Keep the trunk eager (called 1x/batch) and prefetch Numba collator batches on a zero-copy thread
-        # so host RSS stays <2.8 GiB instead of forking 4x PyTorch DataLoader workers + Inductor workers!
         trunk_fn = _PackedTrunkModule(model).eval()
         hd_mod = _PackedHeadModule(model).eval()
         head_fn = torch.compile(hd_mod, dynamic=False) if device.type == "cuda" else hd_mod
@@ -1091,7 +1074,6 @@ def score_forward_tta_live(
         if with_bilat and unm_inst is not None and not np.isfinite(unm_inst).all():
             raise RuntimeError("score_forward_tta_live produced nonfinite unmatched_sum values")
 
-        # Aggregate per query bag via exact score_bag_unified_tta(..., mode="fast")
         dom_ce_cols = np.array([[FAST_IDX[f"d{d}_c{c}"] for c in range(7)] for d in range(3)], dtype=np.int64)
         ppm_cols = np.array(
             [FAST_IDX["stock"] if p == 0.0 else FAST_IDX[f"ppm_{'m' if p < 0 else 'p'}{abs(int(p))}"] for p in DELTA_PPM_GRID],
@@ -1197,7 +1179,6 @@ def score_treecross_tta_live(
     t_inf = time.monotonic()
     tc_cands = cands_df.select(pl.col("qid").cast(pl.Int64), pl.col("row").cast(pl.Int64), "formula")
     tc_queries = queries_df.select(pl.col("qid").cast(pl.Int64), "spectra")
-    # Cap pair budget (`batch_queries * chunk_cands <= 96` for P>=160) so T4 FP16 VRAM stays <= 2.2 GiB!
     eff_cc = 24 if cfg.p_max >= 160 else 64
     scored = score_panel(
         model,
@@ -1267,17 +1248,15 @@ def _eb_ppm_aggregate_bag(
     candidates `k = 0..K-1`, the posterior `w_ppm[d]` is strictly invariant to candidate permutation
     (SwapGuard-safe by construction).
     """
-    # ppm_ll_ksd: (K, S, D), smooth_log_m_ks: (K, S)
-    bag_ppm = np.sum(ppm_ll_ksd, axis=1)  # (K, D)
+    bag_ppm = np.sum(ppm_ll_ksd, axis=1)
     grid = np.asarray(ppm_grid, dtype=np.float64)
     log_prior = -0.5 * (grid / float(prior_sigma_ppm)) ** 2
-    # Symmetrically pool across K candidates per shift d
-    max_k = np.max(bag_ppm, axis=0)  # (D,)
+    max_k = np.max(bag_ppm, axis=0)
     log_ev = max_k + np.log(np.sum(np.exp(bag_ppm - max_k[None, :]), axis=0)) + log_prior
     log_ev = log_ev - np.max(log_ev)
     w_ppm = np.exp(log_ev)
     w_ppm /= np.sum(w_ppm)
-    cal_spec_ll = bag_ppm @ w_ppm  # (K,)
+    cal_spec_ll = bag_ppm @ w_ppm
     return cal_spec_ll + float(absence_weight) * np.sum(smooth_log_m_ks, axis=1)
 
 
@@ -1418,7 +1397,6 @@ class _V5PackedModule(torch.nn.Module):
                     presorted=False,
                 )
 
-        # Trunk-once decomposition + compiled energy head (reused across stock and latent-CE grid views)
         frag, glob = self.model.fragment_states(indexed)
         with torch.autocast(dev.type, enabled=False):
             cond_base = self.model.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
@@ -1450,7 +1428,6 @@ class _V5PackedModule(torch.nn.Module):
             peak_valid=peak_keep if denoise_on else None,
         )
 
-        # Precompute grid row_logits & noise_logits (reusing compiled `_grid_energy_step` on static 512k tiles)
         grid_evals: list[tuple[torch.Tensor, torch.Tensor]] | None = None
         if latent_ce_grid is not None:
             S_b = int(inputs["spec_valid"].shape[0])
@@ -1460,7 +1437,7 @@ class _V5PackedModule(torch.nn.Module):
             with torch.autocast(dev.type, enabled=False):
                 ce_grid_vec = torch.tensor(latent_ce_grid, dtype=torch.float32, device=dev).view(G_len, 1)
                 has_g = torch.ones((G_len,), dtype=torch.float32, device=dev)
-                ge_all, be_all = self.model.energy_cond(ce_grid_vec, has_g)  # (G, 1, D)
+                ge_all, be_all = self.model.energy_cond(ce_grid_vec, has_g)
             grid_evals = []
             for g_i, g_val in enumerate(latent_ce_grid):
                 cap_g = self._grid_energy_step(h_in, ge_all[g_i : g_i + 1, 0], be_all[g_i : g_i + 1, 0])
@@ -1690,8 +1667,6 @@ def _run_forward_v5_live_core(
             for i, (m, specs) in enumerate(items)
             for j in range(0, len(specs), R)
         ]
-        # Hybrid/exact-DAG models use SM75+ Triton Flash DAG attention (0 MiB mask VRAM), allowing full
-        # 512k tiles safely even on 16 GiB T4; only clamp to 128k if neither Flex nor Triton run attn applies.
         from casmi.forward.cascade import _can_flex_cascade, supports_triton_run_attn
 
         needs_dag_clamp = bool(mcfg.frag_cascade_dag)
@@ -1721,11 +1696,6 @@ def _run_forward_v5_live_core(
             default_with_ppm_tta=with_ppm_tta,
             default_latent_ce_grid=lce_cfg.ce_grid if lce_cfg is not None else None,
         ).eval()
-        # Route compilation through casmi.cuda_graph.compiled to uphold budgeted-compile contract.
-        # On SM75 / FP16 (`_can_flex_cascade(device) == False`), `_packed_dag_sdpa` / `_build_packed_sdpa_plan`
-        # run data-dependent `.tolist()` bucketing per batch, causing Dynamo graph breaks / `FailOnRecompileLimitHit`
-        # if the whole trunk is compiled. Keep the trunk eager on non-flex paths and compile only the lightweight
-        # static-shape energy/grid decoders (`_energy_step`, `_grid_energy_step`), matching `score_forward_tta_live`.
         if device.type == "cuda":
             from casmi.cuda_graph import compiled as cg_compiled
             from casmi.forward.cascade import _can_flex_cascade
@@ -1801,7 +1771,6 @@ def _run_forward_v5_live_core(
         ppm_inst = np.empty((total_inst, len(DELTA_PPM_GRID)), dtype=np.float32) if with_ppm_tta else None
         lce_inst = np.empty((total_inst, 1 + len(lce_cfg.ce_grid)), dtype=np.float32) if lce_cfg is not None else None
 
-        # Pre-allocate device row_mass buffer (shape.item_rows) + pinned CPU ring buffers with per-slot CUDA events
         row_mass_dev = torch.zeros(shape.item_rows, dtype=torch.float64, device=dev_indexed)
         ring_slots = 4
         ring_ll = [torch.empty(shape.spectra, dtype=torch.float32, pin_memory=pin_mem) for _ in range(ring_slots)]
@@ -1891,7 +1860,6 @@ def _run_forward_v5_live_core(
         if with_ppm_tta and (not np.isfinite(ppm_inst).all() or not np.isfinite(sm_inst).all()):
             raise RuntimeError("score_forward_v5_live produced nonfinite TTA values")
 
-        # Sum stock bilateral_ll per item
         stock_item = np.bincount(inst_item, weights=stock_inst.astype(np.float64), minlength=len(items))
         cnt_item = np.bincount(inst_item, minlength=len(items)).clip(min=1)
         unm_item = np.bincount(inst_item, weights=unm_inst.astype(np.float64), minlength=len(items)) / cnt_item

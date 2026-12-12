@@ -221,7 +221,6 @@ def assess(models, table, keys, groups, families):
         del bank
         result = torch.cat(pieces).cpu().numpy()
         grades[arm] = result[:, 0]
-        # Put each displaced query's grade back on its actual target family.
         grades[arm + "_rotated"] = result[np.argsort(draws), 1]
     return dict(
         ordered_bank=data.sha(keys[order]),

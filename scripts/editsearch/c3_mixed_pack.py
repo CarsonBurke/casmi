@@ -63,7 +63,6 @@ def copy_guard(data: Path, c3: Path) -> tuple[np.ndarray, np.ndarray, dict]:
     c3_rows = require_digest(c3.with_name("guard_rows.npy"), c3_key_scan_inputs(c3)["guard_rows"])
     q_stamp = read_json(c3)["outputs"]["queries.parquet"]
     q_path = require_digest(c3.with_name("queries.parquet"), {k: q_stamp[k] for k in ("bytes", "sha256")})
-    # Only clean-z lives in the corpus prefix. NP500 uses its own spectrum ordinals.
     clean = (pl.scan_parquet(q_path).filter(panel="clean_z").select("spectra")
              .collect()["spectra"].explode(empty_as_null=False).to_numpy())
     protected = np.concatenate([w1["spectrum"].to_numpy(), reserve, reserve_source, load_array(c3_rows), clean])
@@ -179,7 +178,6 @@ def measured_slots(data: Path, pack: Path, bank: Path, native, queries: pl.DataF
         query_roots = set(native.copies[acquisitions])
         eligible.append(query_roots.isdisjoint(carrier_roots) and native.copies[ref] not in query_roots)
     active = active.filter(pl.Series(eligible, dtype=pl.Boolean))
-    # Materialize selected carrier contributors for the guard audit. Similarity and physical IDs stay off the model inputs.
     scans = scans.join(active.select("pack_mol").unique(), on="pack_mol", how="semi").sort("pack_mol", "pack_row")
     active = active.select("qid", pl.col("query_mol").alias("pack_mol"), pl.col("slot").cast(pl.UInt8),
                            pl.col("pack_mol").cast(pl.Int32).alias("parent"), "metric_key", "formula", "smiles",

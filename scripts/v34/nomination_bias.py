@@ -297,7 +297,6 @@ def run(grid_sha, reconstruct=False):
         }
         for name, value in blind.items():
             show(name, grid, value, masks, component, blind=True)
-        # Deliberately forbidden controls quantify how strong an accidental channel would be.
         within = np.arange(len(q)) - grid.start[q]
         source_rank = within[q == c]
         pair_top = show("unsafe_reuse", grid, matched_pair.astype(float), masks, component)

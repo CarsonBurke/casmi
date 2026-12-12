@@ -225,7 +225,6 @@ def load(data: Path, panel: str) -> PriorInputs:
 
     if rows.filter(pl.col("pc_synonyms") < 0).height:
         raise ValueError(f"{panel} prior has invalid catalogue metadata")
-    # Null catalogue fields are unsupported, and receive neutral feature values.
     rows = rows.with_columns(log1p_pc_synonyms=pl.col("pc_synonyms").fill_null(0).log1p(),
                              np_registry=pl.any_horizontal(pl.col("in_coconut", "in_lotus")).fill_null(False))
     return PriorInputs(q, rows, paths, benchmark, slate["missing_baselines"])

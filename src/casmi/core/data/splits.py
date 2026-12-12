@@ -48,8 +48,6 @@ RAW = ROOT / "data/raw"
 OUT = ROOT / "data/splits"
 
 ENVEDA = ("enveda-180", "enveda-np-examples")
-# Spectra per molecule in the competition test file (the visible placeholder: 400 molecules, 1,213 spectra),
-# assumed to match the hidden test; key 7 pools 7-9.
 TEST_SPECTRA_COUNTS = {1: 55, 2: 97, 3: 99, 4: 106, 5: 24, 6: 14, 7: 5}
 SUBSAMPLE_SEED = 20261002
 CLASS_MIX = {"C1": 0.16, "C2": 0.45, "C3": 0.39}
@@ -126,7 +124,6 @@ def main() -> None:
             if m in by_mol:
                 rows.append({"mol_id": m, "pool": pool, "cls": c, "spectra": sorted(by_mol[m])})
 
-    # np: every structure; all three classes with the test mix.
     np_mols = (
         mols.filter(pl.col("libs").list.contains("enveda-np-examples"))
         .join(usable.filter(pl.col("lib") == "enveda-np-examples").select("mol_id").unique(), on="mol_id")
@@ -136,8 +133,6 @@ def main() -> None:
     add("np", np_mols, assign(rng, len(np_mols), CLASS_MIX), pl.col("lib") == "enveda-np-examples")
     taken = set(np_mols.tolist())
 
-    # e180: structures measured only by Enveda (C2/C3; a C1 simulation would leave same-instrument
-    # spectra of the same compound in the library, which test class 1 does not have).
     e180_pool = (
         mols.filter(
             pl.col("libs").list.eval(pl.element().is_in(ENVEDA)).list.all()
@@ -152,8 +147,6 @@ def main() -> None:
     add("e180", e180, assign(rng, len(e180), {"C2": CLASS_MIX["C2"], "C3": CLASS_MIX["C3"]}), pl.col("lib") == "enveda-180")
     taken |= set(e180.tolist())
 
-    # pub: natural products outside the Enveda libraries with high-resolution spectra. A C1 query uses one
-    # library's spectra while the structure keeps spectra from another library.
     hr = usable.filter(pl.col("high_res") & ~pl.col("lib").is_in(ENVEDA))
     hr_libs = hr.group_by("mol_id").agg(pl.col("lib").unique().sort().alias("hr_libs"))
     pub_pool = (
@@ -169,7 +162,6 @@ def main() -> None:
     pub = pub_pool.filter(pl.col("mol_id").is_in(pub_ids.tolist())).sort("mol_id")
     classes = assign(rng, pub.height, CLASS_MIX)
     multi = pub["libs"].list.len().to_numpy() >= 2
-    # C1 needs a second library to remain; demote single-library C1 draws to C2.
     classes = np.where((classes == "C1") & ~multi, "C2", classes)
     query_lib = np.array([rng.choice(ls) for ls in pub["hr_libs"].to_list()])
     for m, c, lib in zip(pub["mol_id"].to_list(), classes.tolist(), query_lib.tolist(), strict=True):
@@ -180,7 +172,6 @@ def main() -> None:
     queries = queries.with_columns(
         pl.Series("nn_lib", library_coverage(queries["smiles"].to_list(), queries["key"].to_list())))
 
-    # Validation structures, drawn after every query so the queries do not depend on them.
     taken |= set(pub_ids.tolist())
     val_pub = rng.choice(pub_pool.filter(~pl.col("mol_id").is_in(list(taken)))["mol_id"].to_numpy(), args.val_pub, replace=False)
     val_e180 = rng.choice(e180_pool[~np.isin(e180_pool, list(taken))], args.val_e180, replace=False)

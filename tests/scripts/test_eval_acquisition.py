@@ -71,7 +71,6 @@ def test_family_folds_whole_and_nonempty():
 
 
 def test_domain_odds_balanced_and_source_held_out():
-    # Constant features carry no density information even at unequal sample sizes.
     g = np.arange(30)
     pred, auc = a.log_ratio(np.ones((30, 1)), np.ones((10, 1)), g, g[:10] + 100)
     np.testing.assert_allclose(pred, 0, atol=1e-8)
@@ -124,8 +123,6 @@ def test_entropy_infeasible_margins_fail():
 
 def test_lp_preserves_within_cell_change_and_inverts_pair():
     frame = cells()
-    # Each of two mass bands gets exactly half. On the lower band the cell
-    # means are .5 and 1. On the upper band they are 0 and −1.
     values = np.array([[1, 0], [0, 0], [1, 0], [0, 0], [0, 0], [0, 1]], float)
     lo, hi = replay.bounds(frame, values, mean=3)
     np.testing.assert_allclose([lo[0], hi[0]], [-0.25, 0.50])

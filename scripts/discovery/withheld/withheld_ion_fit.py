@@ -53,8 +53,6 @@ def objective(logits, target, active, arm):
     nll, hits, count = cleavage_fit.objective(logits, target, active)
     loss = nll
     if arm in SMOOTHING:
-        # In this objective the posterior is conditional on reaching the
-        # returned inventory. It must not assign credit to a missed answer.
         use = active & (target < logits.size(1))
         risk = posterior_award.award_loss(
             logits.softmax(-1), target, tau=SMOOTHING[arm], available=torch.isfinite(logits)

@@ -78,7 +78,6 @@ def sensitivity(families, cells, values, remove):
     exposed = remove.astype(bool)
     active = {k: cells[k] & ~exposed for k in ("v13_C1C2", "c3", "v13_C3")}
     keep = active["v13_C1C2"] | active["c3"]
-    # v13_C3 is required by paired. On this exact-only population it is C3.
     active["v13_C3"] = active["c3"]
     report = paired(
         families[keep],

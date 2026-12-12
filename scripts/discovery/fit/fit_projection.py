@@ -26,7 +26,6 @@ OWNERS_SHA = "0bd1eb7dd519f3b0eeacea32faeb80523fd4bdb3b6e4d55576b09f1655f1185c"
 
 
 def _binding():
-    # Independent of package contents. These pins are from the 38057 fit.
     return dict(
         **data.contract(),
         pairs=PAIRS_SHA,

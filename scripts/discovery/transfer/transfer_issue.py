@@ -107,8 +107,6 @@ def decide(models, table, peer, reorder):
         public = reassign(table.public, reorder) if arm == "swap_prior" else table.public
         ions = table.ions
         if arm == "swap_ions":
-            # Always recompute conditional corrections at recipient graphs.
-            # No other consumer needs the undisrupted features after this point.
             require(i + 1 == len(ARMS), "invalid intervention order")
             transfer_fit.apply(table, ids, original[peer], bank, features)
             ions = table.ions[peer]

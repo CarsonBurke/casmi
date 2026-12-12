@@ -73,7 +73,6 @@ def sum_sites_reference(codes: Tensor, table: Tensor) -> Tensor:
 
 @triton.jit
 def _mark(CODES, MASKS, COUNT, K: tl.constexpr, WORDS: tl.constexpr, V: tl.constexpr):
-    # One program per candidate. Integer OR and integer count are order-independent.
     row = tl.program_id(0)
     b, candidate = row // K, row % K
     slot = tl.arange(0, 256)
@@ -83,13 +82,11 @@ def _mark(CODES, MASKS, COUNT, K: tl.constexpr, WORDS: tl.constexpr, V: tl.const
     tl.atomic_or(target + index, 1 << (candidate % 32), mask=valid, sem="relaxed")
     live = tl.max(valid.to(tl.int32), 0)
     invalid = tl.max(((index < 0) | (index >= V)).to(tl.int32), 0)
-    # Signal a malformed producer without issuing an invalid memory read or synchronizing.
     tl.atomic_add(COUNT + b, live - invalid * 256, sem="relaxed")
 
 
 @triton.jit
 def _subsets(PROB, LUT, K: tl.constexpr, GROUPS: tl.constexpr):
-    # Eight offers fit in a byte. Every pattern points to a fixed FP32 sum.
     row = tl.program_id(0)
     b, group = row // GROUPS, row % GROUPS
     pattern = tl.arange(0, 256)

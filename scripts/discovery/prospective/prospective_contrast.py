@@ -73,7 +73,6 @@ def _order(i, j, mass, left, right, paired, priority, cap):
     gain = np.zeros(n, np.float64)
     count = np.zeros(n, np.int64)
     refinements = 0
-    # The compressed list contains only pairs still tied after all selected slots.
     remaining = np.arange(len(i))
     size = len(i)
     while size and refinements < cap:

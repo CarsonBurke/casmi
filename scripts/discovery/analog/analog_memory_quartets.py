@@ -52,8 +52,6 @@ def formula_groups(candidates, source, order_index, selected, slots, assigned, p
     old = np.searchsorted(index, source["sid"][eq], side="right") - 1
     formula = table[old].astype(np.int16) + local_parent.DELTA[source["shift"][eq]]
     require((formula >= 0).all(), "invalid parent equation")
-    # Independent check against groups measured on the actual unmasked
-    # physical slots, including compositions absent from the catalogue.
     projection_doc = read_receipt(order.ROOT / "inputs.json", projection)
     extended = np.load(checked(order.ROOT / "extension.npy", projection_doc["extension"]), allow_pickle=False)
     at = np.full(len(order_index), -1, np.int32)
@@ -107,8 +105,6 @@ def corroboration(rows, data, projection):
     selected = np.flatnonzero((raw > 0).any(0))
     slots, groups = (np.vstack([h[name] for h in data]) for name in ("slots", "groups"))
     formula = formula_groups(graph, source, index, selected, slots, groups, projection)
-    # Original nonfinite class before any emission denials identifies the
-    # graph-verified, authorized catalogue products among all proposals.
     listed = ~np.isfinite(rows["scores"][PAIR])
     adjusted = law.conditioned(raw, rows["ptr"], listed, formula)
     active = np.flatnonzero(raw[0] > 0)
@@ -136,8 +132,6 @@ def competition(h, delta, price, z, raw, adjusted):
         and np.allclose(preserve[0], h["logits"][PRESERVE], atol=1e-10, rtol=0),
         "inconsistent catalogue odds",
     )
-    # Human-readable criterion: an existing catalogue candidate competes
-    # on the same formula. Empty inventories must retain unknown branches.
     width = np.int64(max(h["db_groups"].max(), h["groups"].max(), 0)) + 1
     row = np.arange(len(slots), dtype=np.int64)[:, None]
     table = (row * width + h["db_groups"])[np.isfinite(db)]
@@ -150,8 +144,6 @@ def competition(h, delta, price, z, raw, adjusted):
     masked = order.policy.unique_prices(
         standard[None] + np.stack((gain[0], gain[1], unreferenced, unconditional, gain[2])), h["alias"]
     )
-    # Keep the exact 39914 free and preserved offsets. Reassigning a
-    # winning alias alters the entry receiving that offset, never its size.
     live = np.isfinite(base).any(1)
     reference = base.argmax(1)
     owners = np.arange(len(slots))
@@ -224,8 +216,6 @@ def issue():
         prices, stats[role] = competition(h, delta, price, partition[first:last], raw, adjusted)
         baseline = np.broadcast_to(h["logits"][PRESERVE], prices.shape).copy()
         baseline[ARMS.index("free")] = h["logits"][CONTROL]
-        # Keep sparse changes only. Untouched values use the signed prices
-        # themselves to avoid double-storing large control matrices.
         altered = ~np.isclose(prices, baseline, atol=1e-12, rtol=0)
         arrays[role + "_address"] = np.flatnonzero(altered)
         arrays[role + "_values"] = prices[altered]

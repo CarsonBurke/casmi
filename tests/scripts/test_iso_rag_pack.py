@@ -63,8 +63,6 @@ def test_sidecar_uses_native_query_indices_and_independent_exact_donor(slate, tm
     assert side.candidate_keys.tolist() == [[4, 10], [7, 3], [7, 12], [8, 3]]
     assert side.scan_keys.tolist() == [[7, 0], [7, 1], [8, 0]]
     assert side.scan_sizes.tolist() == [4, 2, 4]
-    # The first donor has two measured shifted matches. The second has two
-    # direct matches. Peak position 1 remains absent and does not renumber 2.
     rows = np.flatnonzero((side.peak_keys[:, 0] == 7) & (side.peak_keys[:, 1] == 0))
     assert side.peak_keys[rows, 2].tolist() == [0, 2]
     assert side.peak_valid[rows, :2].all()

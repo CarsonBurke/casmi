@@ -32,8 +32,6 @@ def test_two_payloads_keep_acquisition_context_and_template_padding_separate(toy
     assert not same_formula[1, 2:].any() and not same_formula[1, :, 2:].any()
     assert targets.untyped_storage().data_ptr() == valid.untyped_storage().data_ptr()
     obs, other = inputs.obs_infos
-    # Reuse one measured column as the template for a deliberately distinct
-    # proposed absent mass. Its survey precursor and scan must travel with it.
     absent = {
         "abs_" + k: obs["obs_" + k][:1]
         for k in ("mz", "feat", "adduct", "instrument", "ce_norm", "has_ce", "scan_idx", "scan_pmz")
@@ -100,8 +98,6 @@ def test_exact_foreach_ema_and_decoupled_decay_with_nonzero_drift(dtype):
     reference = {k: v.clone().lerp_(model.state_dict()[k], 1 - 2 / 11) for k, v in ema.shadow.items()}
     ema.update(model)
     assert all(torch.equal(v, reference[k]) for k, v in ema.shadow.items())
-    # Freeze a parameter *after* capture. Neither additive nor decoupled
-    # anchoring may modify it.
     anchor.params[1].requires_grad_(False)
     expected = []
     for frozen, param, gnn in zip(anchor.refs, anchor.params, anchor.is_gnn, strict=True):
@@ -137,8 +133,6 @@ def test_rival_features_share_groups_without_sharing_gradients_at_ties(monkeypat
     )
 
     actual, summary = pf.compute_bilateral_cp_features(*data)
-    # Repeat without reusing candidate counts or formula IDs. Keep the full
-    # clamp graph and all output fields in the autograd comparison.
     top, sf = pf._loo_max_and_mean, pf._loo_same_formula_max
     counted = []
 

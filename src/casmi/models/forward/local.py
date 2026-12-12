@@ -91,7 +91,7 @@ class LocalForwardModel(nn.Module):
         atom = (batch["tok_kind"] == 2)[:, None]
         h = embed_sum(batch["tok_feat"], self.atom_emb) * atom
         bt, bf = batch["bond_tok"], batch["bond_feat"]
-        real = (bf[:, 0] > 0)[:, None]  # padded bonds have type 0
+        real = (bf[:, 0] > 0)[:, None]
         bond = embed_sum(bf, self.bond_emb) * real
         u, v = bt[:, 0], bt[:, 1]
         for lin, norm in zip(self.mp, self.mp_norm, strict=True):
@@ -111,7 +111,6 @@ class LocalForwardModel(nn.Module):
         tu, tv = batch["bond_tok"][cbs, 0], batch["bond_tok"][cbs, 1]
         a_in, a_out = torch.where(u_in, tu, tv), torch.where(u_in, tv, tu)
         bond = embed_sum(batch["bond_feat"], self.bond_emb)[cbs]
-        # Gathered from float32 so the many duplicate-index gradients accumulate in float32.
         g = F.gelu(self.cut_in(h).float()[a_in] + self.cut_out(h).float()[a_out] + self.cut_bond(bond))
         cut = self.cut_proj((g * valid[..., None]).sum(1))
         fv = batch["formula_vec"][batch["frag_formula"]].float()
@@ -123,7 +122,6 @@ class LocalForwardModel(nn.Module):
         return self.frag_norm(cut + form + size + cuts)
 
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        # Pair codes (graph-model input) are dropped rather than widened.
         batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items() if k != "pair_code"}
         frag = self.fragment_states(batch)
         cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"],

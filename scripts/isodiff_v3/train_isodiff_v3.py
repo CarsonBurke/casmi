@@ -106,7 +106,6 @@ class IsoDiffV3FoldFeed:
         self.truth_rank = owners["truth_rank"].fill_null(1).to_numpy().astype(np.int64)
         self.charges = acqs.spectra.charge
 
-        # Detect dual-polarity and 0%-CE owners
         r_off = acqs.right_offsets
         r_sc = acqs.right_scans
         chg_r = self.charges[r_sc]
@@ -120,11 +119,6 @@ class IsoDiffV3FoldFeed:
             [not scan_has_ce[r_sc[a:b]].any() for a, b in zip(r_off[:-1], r_off[1:], strict=True)], dtype=bool
         )
 
-        # Build HARD rival table per owner (up to WIDTH-1):
-        #   1) Mined catalogue blockers (above_truth DESC, incumbent_rank ASC)
-        #   2) Mined non-catalogue (writer/edit) hard blockers (above_truth DESC, incumbent_rank ASC, up to max_gen_rivals)
-        #   3) Remaining draws catalogue proposals (flag & 1)
-        #   4) Remaining draws writer/edit near-isomers (flag & 2 then flag & 4, total non-cat <= max_gen_rivals)
         n_o = len(owners)
         qids = owners["qid"].to_numpy()
         is_cat = (draws.flags & 1) != 0
@@ -182,18 +176,14 @@ class IsoDiffV3FoldFeed:
             cset: set[int] = set()
             n_gen = 0
 
-            # 1) Mined catalogue blockers
             for br in mined_cat_by_o.get(i, ()):
                 added, n_gen = _try_add(br, False, chosen=chosen, cset=cset, is_val=is_val, n_gen=n_gen)
                 if added:
                     self.has_mined_hard[i] = True
-            # 2) Mined writer/edit hard blockers (above_truth first!)
             for br in mined_gen_by_o.get(i, ()):
                 added, n_gen = _try_add(br, True, chosen=chosen, cset=cset, is_val=is_val, n_gen=n_gen)
                 if added:
                     self.has_mined_hard[i] = True
-            # 3) Remaining writer near-isomers (WL-2 median 0.393 -> matches NP500!) up to 2 slots
-            #    interleaved with catalogue proposals so EVERY bag has both real cat + tight near-isomers!
             cat_rem = [br for br in range(lo, hi) if is_cat[br] and br not in cset]
             wr_rem = [br for br in range(lo, hi) if (not is_cat[br]) and is_writer[br] and br not in cset]
             ed_rem = [br for br in range(lo, hi) if (not is_cat[br]) and (not is_writer[br]) and br not in cset]
@@ -209,7 +199,6 @@ class IsoDiffV3FoldFeed:
             for slot_i, br in enumerate(chosen):
                 self.hard_proposals[i, slot_i] = br
 
-        # Same-formula owner index for reciprocal flips, backfill, & same-formula foreign SwapGuard controls
         self.formula_groups: dict[tuple[str, bool], np.ndarray] = {}
         fg_tmp: dict[tuple[str, bool], list[int]] = defaultdict(list)
         for i in range(n_o):
@@ -297,7 +286,6 @@ class IsoDiffV3FoldFeed:
                     if cand_o != o and self.comps[cand_o] != comp_o and self.truth_keys[cand_o] != tkey:
                         peers.append(cand_o)
 
-            # 1) Reciprocal measured-partner flip on ~35% of peer-eligible training owners
             recip_partner = -1
             if (not validate) and peers and ((o + visit) % 3 == 0):
                 recip_partner = peers[0]
@@ -307,7 +295,6 @@ class IsoDiffV3FoldFeed:
                 used_keys.add(self.truth_keys[recip_partner])
                 slot += 1
 
-            # 2) Fill hard proposals (mined blockers + near-isomer writer/edit + catalogue)
             for br in self.hard_proposals[o].tolist():
                 if br < 0 or slot >= WIDTH:
                     break
@@ -318,7 +305,6 @@ class IsoDiffV3FoldFeed:
                 used_keys.add(pk)
                 slot += 1
 
-            # 3) Backfill remaining slots with same-formula component-disjoint measured isomers
             foreign_same_f_peer = -1
             rem_peers = [p for p in peers if p != recip_partner and self.truth_keys[p] not in used_keys]
             if (not use_recip[pos]) and rem_peers:
@@ -819,7 +805,6 @@ def main() -> None:
             step_times = []
             nan_count = 0
 
-            # Measure step-0 baseline starting MRR on held validation during profile!
             if args.profile_steps > 0:
                 val0_nat = _validate_v4_held_v3(model, ema, specs, feed, device, pool, force_zero_ce=False)
                 val0_0ce = _validate_v4_held_v3(model, ema, specs, feed, device, pool, force_zero_ce=True)
@@ -857,7 +842,6 @@ def main() -> None:
                     lr_cur = _set_lr(global_step)
                     opt.zero_grad(set_to_none=True)
 
-                    # 50% bag-level CE-dropout (consistent across right & wrong views of each owner!)
                     ce_drop_bag = None
                     if args.ce_drop_prob > 0.0:
                         drop_o = torch.rand(spec.owners, generator=ce_gen, device=device) < args.ce_drop_prob
@@ -952,7 +936,6 @@ def main() -> None:
                     print(f"[PROFILE] {json.dumps(prof)}", flush=True)
                     return
 
-                # End-of-epoch validation on BOTH native-CE AND 100%-masked 0%-CE held bags!
                 val_nat = _validate_v4_held_v3(model, ema, specs, feed, device, pool, force_zero_ce=False)
                 val_0ce = _validate_v4_held_v3(model, ema, specs, feed, device, pool, force_zero_ce=True)
                 ep_s = round(time.monotonic() - ep_t0, 1)

@@ -340,7 +340,6 @@ def _score_columns(a, table: pl.DataFrame) -> list[pl.DataFrame]:
 
 def build_slates(ref: pl.DataFrame, rounds: pl.DataFrame) -> pl.DataFrame:
     offspring = rounds.select(PHYSICAL).rename({"depth": "evolve_depth"})
-    # The reference and treatment can emit the same drawing. Keep both arm memberships under one ID.
     return (pl.concat([ref.select(PHYSICAL), rounds.select(PHYSICAL)]).unique(KEY, maintain_order=True)
             .join(ref.select(*KEY, "anchor", "direct", "incumbent"), on=KEY, how="left", validate="1:1")
             .join(offspring.select(*KEY, "evolve_depth"), on=KEY, how="left", validate="1:1")

@@ -107,7 +107,6 @@ class GeneratorRollout:
             formula_ids[b, :len(chosen)] = self.formula_ids[b, chosen]
         groups = torch.from_numpy(formula_ids).to(device)
         valid = groups >= 0
-        # The density of a latent draw does not give the probability of its decoded graph.
         return EditProposal(smiles, torch.full_like(groups, -1),
                             torch.zeros_like(groups, dtype=torch.float32).masked_fill(~valid, -torch.inf),
                             valid, formula_id=groups)
@@ -254,7 +253,6 @@ class SpecWorldGenerator(nn.Module):
                         formula_ids[b, draw] = f
         if not positions:
             return GeneratorRollout(smiles, ik14, keys, formula_ids)
-        # Preserve raw draw order when assigning latent noise and when recording attempts.
         order = sorted(range(len(positions)), key=positions.__getitem__)
         assignment = torch.tensor([slot_ids[i] for i in order], device=device)
         owner = torch.tensor(owners, device=device)

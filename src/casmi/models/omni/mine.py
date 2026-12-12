@@ -133,22 +133,15 @@ from casmi.e2s.kgroups import REACH_GEN, member
 from casmi.e2s.ktrain import GROUPS, ROOT, SEL
 from casmi.omni.data import MINED, NEAREST, TRUTH
 
-# Every panel an omni read reports (W1, its complement and fix tables, the enveda-s1 shortlist, the np and enveda
-# rosters): each table's rows, truths and rivals, are banned as negatives (`banned_keys`; lead, 2026-11-21).
 READ_PANELS = tuple(ROOT / "data/e2s/omni" / name / "table.parquet"
                     for name in ("w1", "w1-rest", "w1-fix", "enveda-s1", "np-roster", "enveda-roster"))
-# The prospective panels whose truths no negative may be (bench's fresh panels; lead, 2026-11-21).
 FRESH = (ROOT / "data/bench/fresh/v1/fresh-enveda.parquet",)
-# H1 (CASMI 2022, the policy-fresh panel): its keys and drawings.
 H1 = ROOT / "data/splits/panel_policy_fresh.parquet"
-# Every roster: the truths of its non-training queries (eval, the visible test, the np and enveda panels) and every
-# row of a held role (`HELD_ROLES`), whichever regime a draw runs under: anything a line might read is masked.
 ROSTERS = (ROOT / "data/roster/v1", ROOT / "data/roster/v2")
-EXTERNAL = ROOT / "data/splits/panel_enveda_ext_frozen.parquet"  # the Enveda-180 external panel: keys and formulas
+EXTERNAL = ROOT / "data/splits/panel_enveda_ext_frozen.parquet"
 NEAR, UNIFORM_ROWS, EDIT_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 64, 3, 2, 0.5
-CATALOGUE_SAMPLES = ("uniform", "slice")  # uniform draws over a formula's catalogue: `round_lists`' catalogue stratum
-SLICE_ROWS = 512  # `widen`: catalogue rows drawn per selected group, beyond its draw's
-# `round_lists`' strata by candidate source: enumerated rows, the catalogue's uniform sample, the generated one's.
+CATALOGUE_SAMPLES = ("uniform", "slice")
+SLICE_ROWS = 512
 STRATA = {"certain": ("list", "near"), "catalogue": CATALOGUE_SAMPLES, "generated": ("edit",)}
 
 
@@ -169,7 +162,7 @@ class ServedPool:
         self.roster = Roster.open(ROSTER if roster is None else roster, store=self.store)
         self.exclude = inspect.signature(Roster.sampler).parameters["exclude"].default if exclude is None else exclude
         self.anchors = self.store.anchors
-        self.skels = self.store.blocked_skeletons()  # ascending: `member` tests it without a sort per call
+        self.skels = self.store.blocked_skeletons()
 
     def regime(self) -> dict:
         """The negative-eligibility regime, as a draw records it: roster, role mask and its role names."""
@@ -454,7 +447,6 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     own = own_keys(groups)
     log_t(f"loaded; {len(banned)} banned keys, {len(embargoed)} embargoed formulas")
 
-    # Per group: its list candidates, then pool proposals (each share oversampled for what the keys take out).
     trains = g.trains
     counts = {"list_groups": int((np.diff(g.g_off) > 0).sum()), "few_members": 0, "embargoed": 0, "no_pool": 0}
     lists, prop, info = [], [], []
@@ -499,8 +491,6 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     gen, gen_pool, gen_counts = edit_sample(g, info, pool, banned, own, p.select("group", "key"), edits, rng, workers,
                                             log_t)
     counts |= gen_counts
-    # Each group's generated rows after its catalogue sample: one contiguous run per group, which the similarities'
-    # partition assumes.
     p = (pl.concat([p, gen.select("group", prow=pl.lit(-1, pl.Int64), src=pl.lit("edit"), key="key", smiles="smiles",
                                   owner="owner")], how="diagonal")
          .sort("group", maintain_order=True))
@@ -508,8 +498,6 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     n_list = lt.height
     lt = unbanned(lt, banned, structure)
     counts["banned_list_rows"] = n_list - lt.height
-    # kgroups' list rows in the generated form are reach's, not serving's generator: the served pool's generated rows
-    # are the edit sample's alone.
     n_list = lt.height
     lt = lt.filter(~pl.col("drawn"))
     counts["generated_list_rows"] = n_list - lt.height
@@ -587,26 +575,17 @@ def edit_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.Dat
     if ((bags["kgroup"] != bags["group"]) | (bags["formula"] != bags["gformula"]) | (bags["tgroup"] < 0)).any():
         raise ValueError(f"{r.path}: a member's training bag is of another kgroups group or formula")
     counts = {"edit_owners": owners.height, "edit_bags": bags.height}
-    # Bags in chunks of about `chunk` that end only at a group's end, so each chunk holds whole groups: they are
-    # deduplicated and sampled within it, and only the samples outlive it (a bag routes ~1,650 products in its formula,
-    # so all of them at once would be ~165M rows).
     bags = (bags.sort("group", "qid").with_row_index("part")
             .with_columns((pl.col("part") // chunk).first().over("group")))
     raws, parts, done = [], [], 0
     for (_,), b in bags.partition_by("part", as_dict=True, maintain_order=True).items():
         rt = r.edit_routes_many(b["qid"].to_numpy(), exclude=pool.exclude, smiles=False, group=b["tgroup"].to_numpy())
-        # A database product in the bag's window is a catalogue row, or one of a role no negative may hold; one
-        # outside it (its record of another formula) serving shows as generated.
         listed = pl.col("cat_row").is_between(pl.col("w_start"), pl.col("w_stop"), closed="left")
-        # Lazy: the join, filter and aggregate run as one plan, no route-sized intermediate frame between them.
         t = (rt.lazy().select("qid", "product", "ik14", pgroup=pl.col("group").cast(pl.Int64), cat_row="cat_row",
                               is_truth="is_truth")
              .join(b.lazy().select(pl.col("qid").cast(pl.UInt32), "group", "tgroup", "w_start", "w_stop",
                                    owner="mol_id"), on="qid")
              .filter((pl.col("pgroup") == pl.col("tgroup")) & ~listed & ~pl.col("is_truth"))
-             # One row per (group, compound by InChIKey14), as serving collapses its pool; a compound reached from
-             # several members or spellings keeps its least (owner, product): the minimum of the two packed in one
-             # integer, a hash aggregate (a sort of every route's columns peaked over 8 GB on m2's draw).
              .select("group", "ik14", op=pl.col("owner").cast(pl.Int64) * 2**32 + pl.col("product").cast(pl.Int64))
              .group_by("group", "ik14").agg(pl.col("op").min())
              .select("group", owner=pl.col("op") // 2**32, product=(pl.col("op") % 2**32).cast(pl.UInt32))
@@ -793,10 +772,10 @@ def reorder(dest: Path, tables: list[Path] = (), log=print) -> dict:
     t0 = time.monotonic()
     dest = dest.resolve()
     part, old = dest.with_name(dest.name + ".grouped.partial"), dest.with_name(dest.name + ".ungrouped")
-    if not dest.exists() and part.exists() and old.exists():  # died between the swap's renames
+    if not dest.exists() and part.exists() and old.exists():
         part.rename(dest)
     tables = list(dict.fromkeys(Path(d).resolve() for d in tables))
-    for d in tables:  # refused before any work
+    for d in tables:
         if (d / "packed").resolve() != dest / "packed":
             raise ValueError(f"{d}: not a table over {dest}")
     tally = {}
@@ -805,7 +784,7 @@ def reorder(dest: Path, tables: list[Path] = (), log=print) -> dict:
             for d in tables:
                 _retable_from(d, None)
             n = len(np.load(dest / "packed/status.npy", mmap_mode="r"))
-            for f, rows in _row_keyed(dest):  # an append that died before it committed leaves rows past the store
+            for f, rows in _row_keyed(dest):
                 if len(rows) and (rows.min() < 0 or rows.max() >= n):
                     raise ValueError(f"{f}: rows outside the store's {n}: finish its append (rerun it), then reorder")
             shutil.rmtree(part, ignore_errors=True)
@@ -819,7 +798,7 @@ def reorder(dest: Path, tables: list[Path] = (), log=print) -> dict:
             _durable(part / "store.json", part / "order.npy", part)
             dest.rename(old)
             part.rename(dest)
-            _durable(dest.parent)  # the swap durable before the old store goes
+            _durable(dest.parent)
     shutil.rmtree(old, ignore_errors=True)
     info = json.loads((dest / "store.json").read_text())
     if info.get("rows_id") != rows_id(dest / "packed"):
@@ -834,13 +813,13 @@ def reorder(dest: Path, tables: list[Path] = (), log=print) -> dict:
     return out
 
 
-RETABLE_STAGED = ("table.parquet", "edges.npz", "build.json")  # renamed in this order, build.json (the rows id) last
+RETABLE_STAGED = ("table.parquet", "edges.npz", "build.json")
 
 
 def _retable_from(d: Path, frm: str | None) -> None:
     """Refuses to re-row the table `d` from rows id `frm` unless it holds its own files, built over `frm`."""
     for name in RETABLE_STAGED[:2]:
-        if (d / name).is_symlink():  # a degraded build's (`evaluate.degrade`): its source's file, re-rowed there
+        if (d / name).is_symlink():
             raise ValueError(f"{d}/{name} is a link: re-row the table it links to and rebuild this one")
     if (built := json.loads((d / "build.json").read_text()).get("rows_id")) != frm:
         raise ValueError(f"{d} was built over rows id {built}, not {frm}: rebuild it")
@@ -888,17 +867,17 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     log_t = lambda msg: log(f"[{time.monotonic() - t0:6.0f}s] {msg}")  # noqa: E731
     cands = pl.read_parquet(out / "cands.parquet")
     new = cands.filter(pl.col("src") != "list")["smiles"].unique(maintain_order=True)
-    found = records(new, workers, log_t).sort("idx", maintain_order=True)  # cache order: packing reads it in a sweep
+    found = records(new, workers, log_t).sort("idx", maintain_order=True)
     n_base = len(np.load(groups / "packed/status.npy"))
     at = found.with_row_index("i").select("smiles", row=pl.col("i").cast(pl.Int64) + n_base, idx="idx")
     assert not dest.exists(), dest
     final, d512 = dest, dest.with_name(dest.name + "512")
     dest, d512_part = dest.with_name(dest.name + ".partial"), d512.with_name(d512.name + ".partial")
-    for d in (d512, d512_part):  # what a failed build left: `dest` itself is renamed last
+    for d in (d512, d512_part):
         shutil.rmtree(d, ignore_errors=True)
     if dest.exists():
         _swap_back(dest)
-    if _packed(dest, n_base + at.height):  # the packing committed (`append_store`): only the end phase reruns
+    if _packed(dest, n_base + at.height):
         log_t(f"{dest}: packing committed, resuming at the pool")
     else:
         shutil.rmtree(dest, ignore_errors=True)
@@ -930,7 +909,7 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
                "rows_id": regrouped["rows_id"], "seconds": time.monotonic() - t0, "draw": str(out)}
     (dest / "store.json").write_text(json.dumps(summary, indent=1) + "\n")
     d512_part.mkdir()
-    for f in dest.iterdir():  # links to the final paths: dangling until `dest` is renamed
+    for f in dest.iterdir():
         if f.name != "spectra":
             (d512_part / f.name).symlink_to(final.resolve() / f.name)
     (d512_part / "spectra").symlink_to((spectra512 / "spectra").resolve(), target_is_directory=True)
@@ -1009,9 +988,6 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
 
     want = pl.Series("prow", np.asarray(prows, np.int64)).unique(maintain_order=True)
     with locked(dest / "append.lock"):
-        # The store's rows as committed (an append that died part way rolled back), and the journal of every record
-        # appended (`appended.parquet`: smiles, row), written before each append, cut to the committed rows: a
-        # record a dead call committed but never mapped is still found by its SMILES, not appended twice.
         n = roll_back(dest / "packed")
         journal = dest / "appended.parquet"
         done = (pl.read_parquet(journal) if journal.exists() else pl.DataFrame(schema={"smiles": pl.String, "row": pl.Int64}))
@@ -1025,7 +1001,6 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
             smiles_of = IsomerStore.open(STORE, SPLITS).smiles
         new = pl.DataFrame({"prow": todo, "smiles": smiles_of(todo.to_numpy()) if len(todo) else []},
                            schema={"prow": pl.Int64, "smiles": pl.String})
-        # Every SMILES the store holds already, and its row: kgroups' list rows, the candidates, earlier appends.
         held = pl.concat([
             pl.read_parquet(dest / "smiles.parquet").select(pl.col("smiles"), pl.col("row").cast(pl.Int64)),
             pl.read_parquet(dest / "pool.parquet", columns=["smiles", "row"]),
@@ -1094,7 +1069,6 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
     rng = np.random.default_rng((seed, 0x6C697374))
     size = {grp: (n, n_gen) for grp, n, n_gen in groups_t.select("group", "pool", "gen_pool").iter_rows()}
     stratum = pl.col("src").replace_strict({s: k for k, srcs in STRATA.items() for s in srcs}, return_dtype=pl.String)
-    # The certain rows the catalogue sample's frame leaves out: every one drawn, featurised or not.
     certain = dict(pool.filter(stratum == "certain").group_by("group").len().iter_rows())
     pool = pool.filter("featurised").join(mg, on=["group", "cand"], how="left").with_columns(stratum=stratum)
     out, stats = [], {"hard": 0, "uniform": dict.fromkeys(STRATA, 0), "groups_short_uniform": 0, "hard_beaters": 0,
@@ -1106,7 +1080,7 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
         by = {k: part.filter(pl.col("stratum") == k) for k in STRATA}
         n = {"certain": by["certain"].height, "catalogue": max(n_cat - certain.get(grp, 0), by["catalogue"].height),
              "generated": max(n_gen, by["generated"].height)}
-        unit = {k: n[k] / by[k].height if by[k].height else 0.0 for k in STRATA}  # b_k
+        unit = {k: n[k] / by[k].height if by[k].height else 0.0 for k in STRATA}
         hard = (part.filter(pl.col("margin").is_not_null()).sort(["margin", "cand"], descending=[True, False])
                 .head(round(hard_share * b)))
         rest = {k: x.filter(~pl.col("cand").is_in(hard["cand"].implode())) for k, x in by.items()}

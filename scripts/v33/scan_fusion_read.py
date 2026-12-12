@@ -78,7 +78,6 @@ def _m1_tic(spectra, sid: int) -> tuple[float, float]:
     below = mz < spectra.precursor_mz[sid] - FRAG_MARGIN
     m, y = mz[below], tic[below] / tic.sum()
     half_width = np.maximum(TOL_DA, m * TOL_PPM * 1e-6)
-    # Use sidebands three half-widths away. None overlap the central interval.
     parent = m - ISO_C13_SHIFT + np.array([[-3], [0], [3]]) * half_width
     hits = np.searchsorted(m, parent - half_width) < np.searchsorted(m, parent + half_width, side="right")
     low, center, high = hits @ y
@@ -130,7 +129,6 @@ def _fusion_observations(spectra, ids, ev: ScanEvidence) -> dict[str, list[float
         parents = ev.parents(i)
         if not ev.covered(i, parents):
             continue
-        # Isolate this step with just its parents, no unrelated sensors.
         indices = [*parents, i]
         loc = scan_evidence(spectra, ids[indices])
         weights = build_scan_plan(loc).weight
@@ -139,7 +137,6 @@ def _fusion_observations(spectra, ids, ev: ScanEvidence) -> dict[str, list[float
         obs["step.weight"].append(weights[-1])
         obs["step.raw"].append(_tv(inputs.mean(0), loc.full.mean(0)))
         obs["step.fused"].append(_tv(np.average(inputs, axis=0, weights=weights[:-1]), output))
-        # Targets are different CE singles of this source. They cannot occur in the step.
         for j, other in enumerate(ev.ce):
             if ev.same_source[i, j] and len(other) == 1 and other[0] not in ce and ev.fragments[j].any():
                 y = ev.fragments[j]

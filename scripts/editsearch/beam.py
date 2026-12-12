@@ -83,9 +83,9 @@ def search(task: tuple) -> dict:
            "rank": -1, "best": float("nan"), "false_hash": 0}
     t = from_smiles(truth)
     if t is None:
-        out["status"] = "charged"  # outside the neutral grammar
+        out["status"] = "charged"
         return out
-    match = TruthMatch(truth)  # the truth by metric key: stereo-free, tautomer-canonical
+    match = TruthMatch(truth)
     ts = skeleton_hash(t.element, t.hs, t.bonds)
     if guide == "oracle":
         targets = fingerprint(t.element, t.hs, t.bonds)[None]
@@ -113,8 +113,8 @@ def search(task: tuple) -> dict:
         return out
     seen = np.unique(np.array([wl_hash(g.element, g.hs, g.bonds) for g in beam], np.uint64))
     if any(match(to_smiles(g)) for g in beam if skeleton_hash(g.element, g.hs, g.bonds) == ts):
-        out["generated"] = 0  # a seed is the truth: the panel should have excluded it
-    scores, truth_sims = [], []  # truth_sims: the guide's score of each product that is the truth (a drawing of it)
+        out["generated"] = 0
+    scores, truth_sims = [], []
     for d in range(1, depth + 1):
         parts = []
         for s, g in enumerate(beam):
@@ -125,14 +125,14 @@ def search(task: tuple) -> dict:
         hashes = np.concatenate([p[2] for p in parts])
         sims = np.concatenate([p[3] for p in parts])
         skel = np.concatenate([p[4] for p in parts])
-        _, first = np.unique(hashes, return_index=True)  # one route per product
-        first = first[~np.isin(hashes[first], seen, assume_unique=True)]  # and only products never seen before
+        _, first = np.unique(hashes, return_index=True)
+        first = first[~np.isin(hashes[first], seen, assume_unique=True)]
         src, rows, hashes, sims, skel = src[first], rows[first], hashes[first], sims[first], skel[first]
         if len(rows) == 0:
             break
-        seen = np.concatenate([seen, hashes])  # new products are distinct and unseen: the same set as union1d, without its hash-unique pass (14% of a query)
+        seen = np.concatenate([seen, hashes])
         scores.append(sims)
-        for i in np.flatnonzero(skel == ts):  # every drawing of the truth, at every depth: each product once
+        for i in np.flatnonzero(skel == ts):
             g = beam[src[i]]
             _, b, h = apply_switch(g.bonds, g.hs, *rows[i, 3:])
             if match(to_smiles(Graph(g.element, h, b))):
@@ -154,7 +154,7 @@ def search(task: tuple) -> dict:
     allsc = np.concatenate(scores) if scores else np.zeros(0)
     out["products"] = len(allsc)
     out["best"] = float(allsc.max()) if len(allsc) else float("nan")
-    if truth_sims:  # the truth's best drawing; its other drawings are the truth, not rivals (ties with others count)
+    if truth_sims:
         top = max(truth_sims)
         out["truth_score"] = top
         if out["generated"] > 0 and guide != "random":

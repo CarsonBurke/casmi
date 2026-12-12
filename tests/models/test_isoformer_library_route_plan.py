@@ -18,8 +18,6 @@ from casmi.omni.readout import responsibilities
 
 
 def _fixture():
-    # Candidate 0 draws two routes for formula 0. Candidate 1 draws formula 2
-    # at a different packed fragment offset. Both read the same raw spectrum.
     v = {name: torch.tensor(value) for name, value in {
         "n": [2, 2],
         "i_cell": [0, 1],
@@ -101,8 +99,6 @@ def test_staged_routes_match_native_support_and_vjp():
     assert plan.frag_off.tolist() == [0, 2, 3, 4]
     assert plan.frag_slot.tolist() == [1, 2, 3, 5]
 
-    # Isotope/column aliases stay distinct. Lattice/out-of-formula items
-    # retain probability in the peak without entering the drawn events.
     peak = torch.tensor([0, 0, 3, 3, 3, 4, 7, 8])
     row = torch.tensor([0, 1, 0, 0, 3, 2, 2, 4])
     iso = torch.tensor([0, 0, 0, 1, 0, 0, 0, 0])
@@ -164,7 +160,6 @@ def test_missing_signed_ions_keep_exact_comparator_and_empty_site_gradients():
     torch.testing.assert_close(value, ev.exact_scan_score)
     value.sum().backward()
     assert not readout.sites.weight.grad.any()
-
 
 
 def test_staged_layout_rejects_a_stale_retained_peak_or_candidate():

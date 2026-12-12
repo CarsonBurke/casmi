@@ -20,7 +20,7 @@ from scripts.discovery.prospective_frame import require, sha
 
 ROOT = physical.ROOT
 FIT = "d3a216f2252c1da08335eacfd3ad695088184ba3c2c6d88fbc3365fc9d7ff26f"
-PORTABLE = "cd9aa497a114f045c27d10f15ac699d47b04e2e2f80ec9cbd26bbd1c8f5860e4"
+PORTABLE = "0e8cbd6eded1eef7ab115a8a745d903e7171da138df7b489f04d822ab2fc1ffc"
 MODELS = {"single": 1, "triple": 3}
 ARMS = ("unchanged", "no_public", "half", *MODELS)
 

@@ -50,7 +50,7 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
     (slots, out_dim) at the autocast dtype (after optional intra-molecule `frag_proj` + `frag_set` cascade
     context under the kinetics emission) and the molecule states (mols, d_model)."""
 
-    output_layers: tuple[nn.Linear, ...] = ()  # no output projection: every hidden matrix is Muon's
+    output_layers: tuple[nn.Linear, ...] = ()
 
     def __init__(self, cfg: ForwardConfig, build: bool = True, *, with_cascade: bool = False):
         """`build` False: the modules come from `casmi.forward.model.build_forward` (`OmniModel`: rung 1's stream,
@@ -166,8 +166,8 @@ class RowHead(nn.Module):
         dev = frag.device.type
         fv = batch["formula_vec"].float()
         U = fv.shape[0]
-        sf = index["slot_formula"]  # U for padding slots: summed into the dropped row
-        v = self.pool_v(frag).float().view(frag.shape[0], self.heads, -1)  # the autocast precision's values
+        sf = index["slot_formula"]
+        v = self.pool_v(frag).float().view(frag.shape[0], self.heads, -1)
         with torch.autocast(dev, enabled=False):
             f = frag.float()
             s = 10 * torch.tanh(self.pool_q(f) / 10)
@@ -209,7 +209,7 @@ class LatticeHead(nn.Module):
                              persistent=False)
         self.register_buffer("adduct_delta", torch.as_tensor(adducts["delta"], dtype=torch.float64), persistent=False)
         self.register_buffer("masses", torch.as_tensor(ELEMENT_MASSES), persistent=False)
-        for k, t in constants().items():  # the exact normaliser's (`lattice_norm.constants`)
+        for k, t in constants().items():
             self.register_buffer(f"norm_{k}", t, persistent=False)
         C, E = len(ADDUCT_CLASSES), len(ELEMENTS)
         self.psi = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, d_psi), nn.GELU(), nn.Linear(d_psi, d_psi))
@@ -241,7 +241,7 @@ class LatticeHead(nn.Module):
             rest = (M - u).clamp(min=0)
             feats = torch.cat([torch.log1p(u), (u > 0).float(), torch.log1p(rest), (rest > 0).float(),
                                share.float()[:, None], onehot], -1)
-            h = gather(psi, mol) * self.e(feats) * valid[:, None]  # (n, d_psi)
+            h = gather(psi, mol) * self.e(feats) * valid[:, None]
             blocks = (onehot[:, :, None] * self.block(h)[:, None, :]).flatten(1)
             terms = torch.cat([blocks, self.shared(h)], -1) * valid[:, None]
             state = None if self.state is None else self.state(h)
@@ -255,7 +255,7 @@ class LatticeHead(nn.Module):
         batch's formulas, the complement's reference), under the molecule factors `psi` (`factor`)."""
         S = shape.spectra
         valid = index["lattice_valid"]
-        inst = index["lattice_inst"].clamp(max=S - 1)  # padding rows read instance S - 1 (any valid index)
+        inst = index["lattice_inst"].clamp(max=S - 1)
         M = formula_vec[index["inst_mol_formula"][inst]]
         cls = self.adduct_class[v["s_adduct"].long()[v["i_spec"].long()[inst]]]
         return self.rows(psi, v["lattice"], v["lattice_mass"], M, index["lattice_mol"], cls, valid)
@@ -285,7 +285,7 @@ class Structure(nn.Module):
         )
         self.kinetics, self.with_state = kinetics, row_state
         d = model_cfg.d_model
-        with torch.random.fork_rng(devices=[]):  # the encoder's stream (and the parts built after it) untouched
+        with torch.random.fork_rng(devices=[]):
             self.rows = (
                 RowHead(d, d_row, model_cfg.attn_pool_heads, kinetics, d_frag=self.encoder.out_dim)
                 if kinetics or row_state else None

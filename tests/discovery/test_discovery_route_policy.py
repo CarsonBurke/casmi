@@ -20,11 +20,9 @@ def test_singletons_and_one_group_reproduce_union_even_at_cutoff():
 
 def test_route_proxy_pools_measured_readers_and_counts_consensus_once():
     rows = [["a", "b"], ["a", "b"], [None, None, "c"], ["a"]]
-    # a is measured+mixed, so it leaves measured-only b undiscounted.
     assert select(rows)[:3] == ["a", "b", "c"]
     rows[3] = []
     rows[1] = ["a", None, "b"]
-    # b now has (1/2 + 1/3)/2, below pure c's 2/3.
     assert select(rows) == ["a", "c", "b"] + [None] * 22
     rows[1] = ["a"]
     rows[2] = [None] * 5 + ["c"]
@@ -55,7 +53,6 @@ def test_new_group_can_displace_redundant_vote_at_paid_cutoff():
     union = merge(rows)["union"]
     assert "late" not in union
     groups = {s: 0 for s in pure} | {"late": 1}
-    # Exact tie at 1/5 divided by 5 vs 1/25. Union precedence breaks it.
     assert select(rows, groups) == pure[:5] + ["late"] + union[5:24]
 
 

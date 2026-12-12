@@ -52,7 +52,6 @@ def check(table):
     source = table.prior[:BATCH]
     ref = source.cpu().double().requires_grad_()
     z = source.detach().requires_grad_()
-    # Evaluate awards at different decision boundaries without using answer keys.
     rank = torch.arange(BATCH, device=z.device) % torch.isfinite(z).sum(1).clamp_max(25)
     y = z.detach().argsort(1, descending=True).gather(1, rank[:, None]).flatten()
     result = {}

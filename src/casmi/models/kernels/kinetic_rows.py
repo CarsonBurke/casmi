@@ -33,31 +33,26 @@ from casmi.chem import ELECTRON
 from casmi.forward.data import H_SHIFTS, ITEMS, M_H, M_H2O, N_CARRIER, N_LOSS
 from casmi.kernels.gather import segment_amax, segment_sum
 
-K_E = 4  # N_ENERGIES
+K_E = 4
 R_DIM = 8
-KNOTS = 8  # RHO_KNOTS
-CLASSES = 5  # len(ADDUCT_CLASSES)
+KNOTS = 8
+CLASSES = 5
 CLASS_OUT = 2 * ITEMS + 1
-CLASS_GRAD = 2 * ITEMS  # `_grad_terms`' by-class columns: alpha, kappa (E's gradient is -sum kappa's, after the sums)
+CLASS_GRAD = 2 * ITEMS
 ROW_TERMS = CLASSES * CLASS_OUT + 1 + R_DIM
-INST_W = 3 * K_E + R_DIM + 2 * KNOTS + 6  # INST_LAYOUT's width
+INST_W = 3 * K_E + R_DIM + 2 * KNOTS + 6
 O_U1, O_U2, O_LPI, O_R, O_TAU, O_TAUS = 0, K_E, 2 * K_E, 3 * K_E, 3 * K_E + R_DIM, 3 * K_E + R_DIM + KNOTS
 O_PB = O_TAUS + KNOTS
 O_PBS, O_LF, O_LD, O_LT1, O_LT2 = O_PB + 1, O_PB + 2, O_PB + 3, O_PB + 4, O_PB + 5
-ISO_W = 9  # per instance: the precursor's three sums, the carrier's three, the charge sign, carrier H, has carrier
-P1_W = 2 * K_E + 4  # `_grad_rows`' per-row partials: z (K), log pi (K), log floor, log detect, log t1, log t2
-CAP = 30.0  # LOGIT_CAP
-NEAR = 0.8  # CAP_NEAR
-# Per program of `_totals_kernel`: its largest |logit|, then `cap_stats`' partials (n, near, over, near_abs,
-# over_abs, max, min).
+ISO_W = 9
+P1_W = 2 * K_E + 4
+CAP = 30.0
+NEAR = 0.8
 STATS_W = 8
 INVALID = -1e4
 FLOOR = 1e-30
-BI = 64  # items padded to a power of two
-# The kernels decode item column i as H shift i // 6 - 3, water losses i // 2 % 3, carrier i % 2 (`gpumatch.columns`)
-# and hold a row's items in an int64 bit mask.
+BI = 64
 assert tuple(H_SHIFTS) == tuple(range(-3, 4)) and (N_LOSS, N_CARRIER) == (3, 2) and ITEMS <= 63
-# Per kernel: rows per program, warps (tuned on an omni-full batch: `tests/benchmark_kinetics_rows.py tune`).
 TILES = {"totals": (4, 1), "logits": (4, 1), "grad_rows": (4, 4), "grad_terms": (4, 2)}
 
 
@@ -100,7 +95,6 @@ def _setup(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ,
     ii = i.to(tl.int64)
     valid = (((vb[:, None] >> ii[None, :]) & 1) == 1) & m2
     atp = ((((pbit[:, None] >> ii[None, :]) & 1) == 1) & m2).to(tl.float32)
-    # The spline coordinate: the item's m/z over the precursor's, float32 (`item_mz` in the reference's order).
     shift = (i // 6 - 3).to(tl.float32)[None, :]
     loss = ((i // 2) % 3).to(tl.float32)[None, :]
     kk = (i % 2)[None, :]
@@ -161,10 +155,6 @@ def _iso(ISO, SFORM, SH, SO, s, f, rm, shift, loss, kk, lt1, lt2, ISO_W: tl.cons
     dh = tl.where(kk == 0, sgn, ch)
     n_h = shift + dh - 2.0 * loss
     on = kk.to(tl.float32) * has
-    # Every product rounded on its own (`mul_rn`, never contracted into a fused multiply-add), as the dense path's
-    # arithmetic: `pair_weights`' cancellation (r1^2 against the tabulated r1sq, exactly 0 where at most one atom can
-    # go +1) holds only when r1 and its square are rounded alike; a contracted product leaves a residue near 1e-8 of
-    # r1^2, far over its guard, and a +2 sub-item of share ~1e-12 where the dense path has none.
     ion0 = _ion(SFORM, SH, SO, ISO, f, s, rm, n_h, loss, on, 0, ISO_W)
     ion1 = _ion(SFORM, SH, SO, ISO, f, s, rm, n_h, loss, on, 1, ISO_W)
     ion2 = _ion(SFORM, SH, SO, ISO, f, s, rm, n_h, loss, on, 2, ISO_W)
@@ -205,8 +195,6 @@ def _mixture_arg(cap, PER_U, Z, pu, s, rm, k: tl.constexpr, K_E: tl.constexpr, O
     lpi = tl.load(PER_U + pu + O_LPI + k, mask=rm, other=0.0)[:, None]
     z = tl.load(Z + s * K_E + k, mask=rm, other=0.0)[:, None]
     if PRICE_WIDTH == K_E:
-        # Subtract the common log mass before adding the mixture weight, as the dense path does. This
-        # preserves the small weight when cap and z are large and close.
         return cap - z + lpi
     return cap + (lpi - z)
 
@@ -250,7 +238,6 @@ def _totals_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, C
     m2 = rm[:, None] & im[None, :]
     amax = tl.zeros((BR,), tl.float32)
     nan = tl.zeros((BR,), tl.int32)
-    # `cap_stats` over the valid logits: counts and |x| sums near (|x| > NEAR CAP) and over the cap, signed extremes.
     n = tl.zeros((BR,), tl.float32)
     near = tl.zeros((BR,), tl.float32)
     over = tl.zeros((BR,), tl.float32)
@@ -279,19 +266,15 @@ def _totals_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, C
             cap = _node_cap(cap, PRICE, r, rm, k, K_E, PRICE_WIDTH)
         elif PRICE_WIDTH:
             cap += pr
-        # The row's log-sum-exp over its valid items, max-shifted (a price is not bounded by the cap); -inf for none.
         x = tl.where(valid, cap, float("-inf"))
         top = tl.max(x, 1)
         safe = tl.where(top > float("-inf"), top, 0.0)
         total = tl.sum(tl.exp(x - safe[:, None]), 1)
         if PRICE_WIDTH == K_E:
-            # Carry the row's shifted mass into the instance reduction without an exp(log(total)) round trip.
             tl.store(TOT + r * (2 * K_E) + k, top, mask=rm)
             tl.store(TOT + r * (2 * K_E) + K_E + k, total, mask=rm)
         else:
             tl.store(TOT + r * K_E + k, safe + tl.log(total), mask=rm)
-    # NaN where any logit is (Triton's max drops NaN; the dense path's amax, a training tripwire, keeps it), and the
-    # extremes NaN where a valid one is (as `cap_stats`' amax and amin).
     out = STATS + pid * STATS_W
     tl.store(out, tl.where(tl.sum(nan, 0) > 0, float("nan"), tl.max(amax, 0)))
     tl.store(out + 1, tl.sum(n, 0))
@@ -414,7 +397,6 @@ def _grad_rows_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG
         g_p += d_lq
         d_lf += -g * sg * inv_s
         d_ld += -g * sg * a
-        # log(clamp(I_o, FLOOR)) - log(total): through I_o where the clamp passes it, through the total always.
         d_io = tl.where(io >= FLOOR, d_lq / io, 0.0)
         if o == 0:
             d_i0 += d_io
@@ -435,7 +417,7 @@ def _grad_rows_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG
     for k in tl.static_range(K_E):
         cap = _node_cap(CAP * _pick(k, th0, th1, th2, th3), PRICE, r, rm, k, K_E, PRICE_WIDTH)
         x = _mixture_arg(cap, PER_U, Z, pu, s, rm, k, K_E, O_LPI, PRICE_WIDTH)
-        w = tl.sum(g_p * tl.exp(x - lse), 1)  # g_p is 0 where invalid (and on padding)
+        w = tl.sum(g_p * tl.exp(x - lse), 1)
         tl.store(p1 + k, -w, mask=rm)
         tl.store(p1 + K_E + k, w, mask=rm)
     tl.store(p1 + 2 * K_E, tl.sum(tl.where(m2, d_lf, 0.0), 1), mask=rm)
@@ -503,13 +485,11 @@ def _grad_terms_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CH
         d_raw = d_cap * (1.0 - th * th)
         d_base += d_raw
         d_slope += d_raw * u1
-        tl.store(drow + k, tl.sum(d_raw * slope, 1), mask=rm)  # u1
+        tl.store(drow + k, tl.sum(d_raw * slope, 1), mask=rm)
         row_sum = tl.sum(d_raw, 1)
-        # Round each per-item product as in the dense backward before summing a cancelling gradient.
         d_u2 = tl.sum(-eta[:, None] * d_raw, 1) if PRICE_WIDTH == K_E else -eta * row_sum
         tl.store(drow + K_E + k, d_u2, mask=rm)
         d_eta += -row_sum * tl.sum(u2, 1)
-    # The table gradients at the row's table-key position (POS), the acquisition terms' at the row.
     pos = tl.load(POS + r, mask=rm, other=0)
     tl.store(DCLS + pos[:, None] * CLASS_GRAD + i[None, :], d_base, mask=m2)
     tl.store(DCLS + pos[:, None] * CLASS_GRAD + ITEMS + i[None, :], d_slope, mask=m2)
@@ -652,7 +632,7 @@ def _partition(tot: torch.Tensor, rs: torch.Tensor, S: int
         top = segment_amax(tot, rs, S)
         mass = torch.exp(tot - top[rs])
     total = segment_sum(mass, rs, S, presorted=True)
-    has = total != 0  # each nonempty instance has an exp(0); NaNs propagate into z
+    has = total != 0
     safe = total.clamp(min=1.0)
     z = torch.where(has, torch.log(safe) + top, math.log(FLOOR))
     return z, has, top, safe
@@ -677,7 +657,6 @@ class _KineticRows(torch.autograd.Function):
         ctx.node_priced = ctx.priced and price.shape[1] == K_E
         ctx.save_for_backward(terms, per_u, *geo, iso, sform, s_h, s_o, inv, key, pos, z, has,
                               *((price,) if ctx.priced else ()), *((top, total) if ctx.node_priced else ()))
-        # No rows: |logit| 0 and `cap_stats` of nothing (0 counts, extremes -inf, inf).
         if not stats.shape[0]:
             stats = stats.new_tensor([[0.0, 0, 0, 0, 0, 0, float("-inf"), float("inf")]])
         stats = stats.double()
@@ -699,14 +678,13 @@ class _KineticRows(torch.autograd.Function):
         top = None
         if ctx.node_priced:
             top, total = priced[1:]
-            dz = dz / total  # derivative of log(total), before the derivative of exp(cap - top)
-        zg = torch.where(has, dz, 0.0)  # an instance without valid items has a constant z
+            dz = dz / total
+        zg = torch.where(has, dz, 0.0)
         dcls, dsh, drow, dprice = term_grads(terms, per_u, *geo, z, zg, gp, p1, pos, price, top)
         d_ak = segment_sum(dcls, key, U * CLASSES, presorted=True).view(U, CLASSES, 2, ITEMS)
-        d_e = -d_ak[:, :, 1].sum(-1, keepdim=True)  # E enters every item's slope with sign -1
+        d_e = -d_ak[:, :, 1].sum(-1, keepdim=True)
         d_terms = torch.cat([torch.cat([d_ak.flatten(2), d_e], -1).flatten(1),
                              segment_sum(dsh, torch.div(key, CLASSES, rounding_mode="floor"), U, presorted=True)], 1)
-        # Per instance (its rows are contiguous: `rs` is sorted), then per distinct spectrum.
         d_per_u = segment_sum(segment_sum(drow, rs, S, presorted=True), inst, per_u.shape[0])
         return (d_terms, d_per_u) + (None,) * 17 + (dprice if ctx.priced else None,)
 

@@ -32,7 +32,6 @@ from casmi.specworld.bond_frontier import (
 )
 from casmi.specworld.discrete_generator import MASK_CHARGE, encode_adduct_id
 
-# Heavy-atom buckets: (min_atoms, max_atoms, pad_N, default_batch_size)
 ATOM_BUCKETS: tuple[tuple[int, int, int, int], ...] = (
     (2, 20, 20, 64),
     (21, 35, 36, 48),
@@ -41,7 +40,6 @@ ATOM_BUCKETS: tuple[tuple[int, int, int, int], ...] = (
     (73, 96, 96, 8),
 )
 
-# High-utilization RTX 5090 buckets (equalized B*N^2 across buckets -> >=455 W / >=1,400 g/s in BF16!)
 ATOM_BUCKETS_V3: tuple[tuple[int, int, int, int], ...] = (
     (2, 20, 20, 512),
     (21, 35, 36, 288),
@@ -50,7 +48,6 @@ ATOM_BUCKETS_V3: tuple[tuple[int, int, int, int], ...] = (
     (73, 96, 96, 36),
 )
 
-# High-utilization RTX 5090 buckets for 17.4M-param GC v6 (`d_model=256, d_pair=256, n_layers=8`, <=20 GiB VRAM!)
 ATOM_BUCKETS_V6: tuple[tuple[int, int, int, int], ...] = (
     (2, 20, 20, 384),
     (21, 35, 36, 192),
@@ -148,7 +145,6 @@ def extract_wl2_mcs_core(
     tb, th0, th1, th2 = _build_adj_and_wl2(nt, t_z, t_q, t_ring, t_uv, t_bo)
     db, dh0, dh1, dh2 = _build_adj_and_wl2(nd, d_z, d_q, d_ring, d_uv, d_bo)
 
-    # Collect up to 8 seed anchor pairs: prefer WL-2 ring matches, then WL-2 any, then WL-1 ring/any
     seed_t = np.empty(8, dtype=np.int32)
     seed_d = np.empty(8, dtype=np.int32)
     n_seeds = 0
@@ -199,13 +195,11 @@ def extract_wl2_mcs_core(
                 o_t = int(tb[ut, vt])
                 if o_t == 0 or t2d[vt] >= 0:
                     continue
-                # Find best consistent unmatched neighbor vd of ud in D
                 best_vd = -1
                 best_prio = -1
                 for vd in range(nd):
                     if used_d[vd] or int(db[ud, vd]) != o_t or int(d_z[vd]) != int(t_z[vt]):
                         continue
-                    # Enforce exact induced subgraph consistency with all already-matched neighbors of vt!
                     consistent = True
                     for wt in range(nt):
                         wd = t2d[wt]
@@ -235,7 +229,6 @@ def extract_wl2_mcs_core(
     if best_cnt < 2:
         return np.empty(0, dtype=np.int64)
 
-    # Ensure strictly proper subgraph (`best_cnt < nt`) by dropping 1 peripheral atom if needed
     if best_cnt >= nt:
         drop_u = nt - 1
         for i in range(nt):
@@ -398,7 +391,6 @@ def align_incompatible_donor_core(
     if best_cnt < 2:
         return empty_idx, empty_b, empty_q
 
-    # Compute shortest-path distance in T from matched MCS core
     dist_t = np.full(nt, nt + 1, dtype=np.int32)
     bfs_t = np.empty(nt, dtype=np.int32)
     h_t = 0
@@ -418,7 +410,6 @@ def align_incompatible_donor_core(
                 bfs_t[t_t] = v
                 t_t += 1
 
-    # Expand outward in donor D beyond MCS, pairing mismatched donor atoms with element-matched T atoms!
     max_m = nt if allow_full else (nt - 1)
     m_want = int(round(float(nd) * keep_frac))
     if m_want < best_cnt + 1:
@@ -460,12 +451,10 @@ def align_incompatible_donor_core(
     if cur_cnt < 3:
         return empty_idx, empty_b, empty_q
     if (not allow_full) and cur_cnt >= nt:
-        # Drop 1 atom whose removal preserves donor-subgraph connectivity!
         dropped = False
         for cand_drop in range(nt - 1, -1, -1):
             if best_t2d[cand_drop] < 0:
                 continue
-            # Build trial donor adjacency over remaining `cur_cnt - 1` atoms
             rem_n = cur_cnt - 1
             rem_d = np.empty(rem_n, dtype=np.int32)
             rp = 0
@@ -515,7 +504,6 @@ def align_incompatible_donor_core(
             if o != int(tb[ta, int(t_order[b])]):
                 has_core_edit = True
 
-    # Require BOTH a connected donor core AND at least one genuine mapped bond/charge edit!
     if (not has_core_edit) or (not _is_connected_bmat(d_bonds, cur_cnt)):
         return empty_idx, empty_b, empty_q
     return t_order, d_bonds, d_charges
@@ -686,10 +674,8 @@ def _delete_one_ring_core(
     ring_atoms = np.flatnonzero(atom_ring > 0)
     if len(ring_atoms) < 3 or n < 6:
         return None
-    # Prefer starting on a peripheral ring atom (ring degree == 2) so we delete an outer ring cleanly
     periph = [int(i) for i in ring_atoms.tolist() if sum(1 for nb in adj[int(i)] if atom_ring[nb] > 0) <= 2]
     start = int(periph[int(rng.integers(len(periph)))]) if periph else int(ring_atoms[int(rng.integers(len(ring_atoms)))])
-    # Collect 4..6 contiguous ring atoms around `start`
     max_del = int(rng.integers(4, 7))
     del_ring = [start]
     del_set = {start}
@@ -698,7 +684,6 @@ def _delete_one_ring_core(
         u = del_ring[head]
         head += 1
         nbs = [nb for nb in adj[u] if atom_ring[nb] > 0 and nb not in del_set]
-        # Prefer non-fusion ring neighbors first so we don't chew into an adjacent fused ring
         nbs.sort(key=lambda nb: sum(1 for k in adj[nb] if atom_ring[k] > 0))
         for nb in nbs:
             if nb not in del_set:
@@ -848,7 +833,6 @@ def apply_synthetic_wrong_core_edits(
                     if _try_bond_order_flip(int(us_c[k_pick]), int(vs_c[k_pick])):
                         break
 
-    # Deterministic fallback if random attempts left the core unchanged
     if np.array_equal(out_b, target_bonds_sub):
         fixed = False
         for b_i in range(m):
@@ -1010,7 +994,6 @@ def corrupt_and_align_graph(
     elif mode in ("wrong_core_synth", "xform_mcs", "low_keep", "local", "ring_del", "ring_half") and n >= 4:
         kept: list[int] | None = None
         if mode == "xform_mcs" and external_core is not None and 2 <= len(external_core) < n:
-            # Optionally trim oversized MCS cores (30% chance) to also train scaffold-hop extensions from real analogs!
             c_list = external_core.tolist()
             if len(c_list) > max(4, int(0.75 * n)) and rng.random() < 0.30:
                 target_m = max(2, min(len(c_list) - 1, int(round(len(c_list) * float(rng.uniform(0.45, 0.80))))))
@@ -1041,7 +1024,6 @@ def corrupt_and_align_graph(
             kept = _bfs_connected_subset(n, adj, target_m, start, rng)
             kept.sort()
         kept_set = set(kept)
-        # Canonical frontier-first ordering within each residual element block
         bfs_d = _bfs_distances_from_set(n, adj, kept)
         rest = [i for i in range(n) if i not in kept_set]
         rest.sort(key=lambda i: (int(atom_z[i]), int(bfs_d[i]), i))
@@ -1074,14 +1056,12 @@ def corrupt_and_align_graph(
 
     if m > 0:
         if incompat_bonds is not None:
-            # Verify incompatible donor core is BOTH connected AND genuinely edited (bond or charge change)!
             has_inc_edit = (not np.array_equal(incompat_bonds, tb[:m, :m])) or (
                 incompat_charges is not None and (not np.array_equal(incompat_charges, aq_signed[:m]))
             )
             if has_inc_edit and _is_connected_bmat(incompat_bonds, m):
                 cur_bonds[:m, :m] = incompat_bonds
             else:
-                # Reject unchanged or disconnected donor core -> synthesize a genuine connected wrong core
                 incompat_bonds = None
                 incompat_charges = None
                 mode = "wrong_core_synth"
@@ -1095,7 +1075,6 @@ def corrupt_and_align_graph(
             if ok_wc:
                 cur_bonds[:m, :m] = edited_b
             else:
-                # Reject unchanged/disconnected core: drop donor core cleanly to empty-start
                 donor_atom_mask[:m] = False
                 cur_bonds[:m, :m] = 0
                 m = 0
@@ -1104,7 +1083,6 @@ def corrupt_and_align_graph(
             dp_sub = np.where(cur_bonds[:m, :m] > 0, 1, 2).astype(np.int8)
             np.fill_diagonal(dp_sub, 0)
             donor_pair_state[:m, :m] = dp_sub
-        # With 30% chance (when clean/partial), also reveal a connected frontier step beyond the donor
         if m > 0 and mode not in ("xform_incompat", "wrong_core_synth") and rng.random() < 0.30 and len(uv) > 0:
             frontier_nodes = set(range(m))
             cand_edges = [(int(u), int(v)) for u, v in zip(pu.tolist(), pv.tolist(), strict=True) if u >= m or v >= m]
@@ -1157,21 +1135,16 @@ def corrupt_and_align_graph(
                 if revealed >= k_keep:
                     break
 
-    # Realistic imperfect-donor / imperfect-prefix perturbations!
-    # In v3 `xform_mcs` (30% chance), ALSO perturb a peripheral donor-boundary bond (mismatching donor branch
-    # or bond order) so the model learns to detect & repair imperfect real cross-formula donors!
     perturb_prob = 0.30 if (curriculum == "v3" and mode == "xform_mcs") else 0.15
     if allow_perturb and mode != "empty" and n >= 5 and rng.random() < perturb_prob:
         cur_deg_tmp = cur_bonds.sum(axis=1).astype(np.int16)
         active_nodes = [i for i in range(n) if cur_deg_tmp[i] > 0]
         if curriculum == "v3" and mode == "xform_mcs" and m >= 3 and rng.random() < 0.50:
-            # Perturb 1 peripheral boundary bond on the donor core (spurious bond to residual atom OR bond-order tweak)
             boundary_nodes = [i for i in range(m) if any(tb[i, j] > 0 for j in range(m, n))]
             if not boundary_nodes:
                 boundary_nodes = list(range(m))
             u = int(boundary_nodes[int(rng.integers(len(boundary_nodes)))])
             if m < n and rng.random() < 0.65:
-                # Attach 1 wrong peripheral single bond from donor boundary atom to a random residual atom
                 for _att in range(5):
                     v = int(rng.integers(m, n))
                     if cur_bonds[u, v] > 0 or tb[u, v] > 0:
@@ -1183,7 +1156,6 @@ def corrupt_and_align_graph(
                         cur_bonds[u, v] = cur_bonds[v, u] = 1
                         break
             else:
-                # Perturb order of 1 existing bond touching boundary atom `u` (e.g. C-O vs C=O donor mismatch)
                 nbs_u = [j for j in range(m) if cur_bonds[u, j] > 0]
                 if nbs_u:
                     v = int(nbs_u[int(rng.integers(len(nbs_u)))])
@@ -1213,7 +1185,6 @@ def corrupt_and_align_graph(
                     cur_bonds[v, u] += 1
                     break
 
-    # STRICT ZERO-LEAK OBSERVED FEATURES: identical kernel used at training AND serving!
     if incompat_charges is not None:
         donor_charges_obs = np.zeros(n, dtype=np.int8)
         donor_charges_obs[:m] = incompat_charges
@@ -1380,7 +1351,6 @@ def verify_xform_neighbor_store(
     ):
         raise ValueError("xform neighbor store assigns neighbors to non-train (split != 0) rows")
 
-    # Every active slot `j < cnt[m]` must be in bounds and point strictly to `split == 0`.
     active_slots = np.arange(k, dtype=np.int64)[None, :] < cnt_arr[:, None]
     if bool(active_slots.any()):
         active_nbrs = idx_arr[active_slots]
@@ -1390,7 +1360,6 @@ def verify_xform_neighbor_store(
         if bad_split > 0:
             raise ValueError(f"xform_nbr_idx leaks {bad_split} non-train (split != 0) active neighbors")
 
-    # Also check ALL non-negative entries anywhere in `nbr_idx` (even beyond `cnt`).
     nonneg_mask = idx_arr >= 0
     if bool(nonneg_mask.any()):
         all_nbrs = idx_arr[nonneg_mask]
@@ -1576,22 +1545,18 @@ class PreparedGraphStore:
         elif self.distill is not None:
             didx = int(self.dist_idx[mol_idx])
             mass = float(self.mass[mol_idx])
-            # Pick 1..3 channels (matching multi-CE timsTOF query bags!)
             if deterministic:
                 chs = [0, 1, 2]
             else:
                 mode_p = float(rng.random())
                 if mode_p < 0.55:
-                    # Positive-only 1..3 CEs
                     k = int(rng.integers(1, 4))
                     chs = rng.choice([0, 1, 2], size=k, replace=False).tolist()
                 elif mode_p < 0.80:
-                    # Dual polarity
                     chs = [int(rng.integers(0, 3)), int(rng.integers(3, 6))]
                     if rng.random() < 0.5:
                         chs.append(int(rng.integers(0, 3)))
                 else:
-                    # Negative-only 1..2 CEs
                     k = int(rng.integers(1, 3))
                     chs = rng.choice([3, 4, 5], size=k, replace=False).tolist()
             for ch in chs:
@@ -1599,7 +1564,6 @@ class PreparedGraphStore:
                 if len(mz) == 0:
                     continue
                 if not deterministic:
-                    # Realistic timsTOF mass jitter (+-2 mDa) & intensity jitter (+-15%)
                     mz = mz + rng.normal(0.0, 0.002, size=len(mz)).astype(np.float32)
                     pr = pr * np.exp(rng.normal(0.0, 0.15, size=len(pr))).astype(np.float32)
                 adduct = CHANNEL_ADDUCT[ch]
@@ -1776,7 +1740,6 @@ class PreparedGraphStore:
             a0, a1 = int(self.atom_off[m]), int(self.atom_off[m + 1])
             b0, b1 = int(self.bond_off[m]), int(self.bond_off[m + 1])
             na = a1 - a0
-            # Only run WL-2 alignment when this sample draws from `xform_mcs` / `xform_incompat` / `same_form_regio`!
             ext_core: np.ndarray | None = None
             ext_incompat: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
             fm_i = force_mode
@@ -1906,7 +1869,6 @@ class PreparedGraphStore:
 
             sp = self.sample_spectrum_for_mol(m, rng, max_peaks=max_peaks, deterministic=deterministic)
             if (not deterministic) and spec_drop_prob > 0.0 and rng.random() < spec_drop_prob:
-                # Calibrated null-spectrum dropout for exact Bayesian Spectrum CFG at inference!
                 pmask[i, :] = False
             else:
                 pmz[i] = sp["peak_mz"]

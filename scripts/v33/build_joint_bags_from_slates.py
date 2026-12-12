@@ -92,7 +92,6 @@ DEFAULT_EXTRA_MANIFEST = DATA / "tmp/set_attn_v3_extra_20261210/extra_queries.pa
 DEFAULT_SPECTRA_STORE = DATA / "corpus/spectra_store"
 DEFAULT_ISOMERS_DIR = DATA / "e2s/isomers"
 
-# Exact 22-adduct vocabulary shared by SpectrumStore and Forward-v10.
 CANONICAL_ADDUCT_VOCAB: tuple[str, ...] = (
     "[M+2Na-H]+",
     "[M+C2H4N]+",
@@ -268,7 +267,6 @@ def build_ctx_feat_24(g: pl.DataFrame) -> np.ndarray:
     is_db = 1.0 - is_c3
 
     ctx[:, 0] = is_c3
-    # Rule 5 hard lock: np_likeness MUST be identically 0.0 on all generated (is_c3 == 1) candidates!
     ctx[:, 1] = np.where(is_c3 > 0.5, 0.0, _col_f32(g, "np_likeness", 0.0))
 
     in_coco = _col_f32(g, "in_coconut", 0.0)
@@ -312,11 +310,6 @@ def build_ctx_feat_24(g: pl.DataFrame) -> np.ndarray:
 
     ctx[is_c3 > 0.5, 1] = 0.0
     return np.nan_to_num(ctx, nan=0.0, posinf=0.0, neginf=0.0)
-
-
-# ---------------------------------------------------------------------------
-# 1. Vectorized Top-K Candidate Selection (Preserves Truth + SF + C3, Label-Blind Order)
-# ---------------------------------------------------------------------------
 
 
 def _binary_auroc(y: np.ndarray, scores: np.ndarray) -> float:
@@ -390,10 +383,8 @@ def select_topk_candidates(
         pl.struct(["query_id", "metric_key"]).hash(seed=20261211).alias("_tie_h"),
     )
 
-    # Sort descending strictly by label-blind score + deterministic hash tie-breaker.
     work = work.sort(["query_id", "_score", "_tie_h", "metric_key"], descending=[False, True, False, False])
 
-    # Label-blind top-1 Pass-1 formula per query (first non-empty formula by descending _score).
     top1_form_expr = (
         pl.when(pl.col("_form") != "")
         .then(pl.col("_form"))
@@ -410,7 +401,6 @@ def select_topk_candidates(
     k_gen_quota = max(1, int(round(k * float(gen_reserve_frac)))) if k >= 4 else 0
     k_sf_quota = max(1, int(round(k * float(sf_reserve_frac)))) if k >= 2 else k
 
-    # Label-blind pool ranks (0 = generated, 1 = DB top-1 Pass-1 formula, 2 = other DB).
     work = work.with_columns(
         pl.when(pl.col("_is_c3"))
         .then(pl.lit(0, dtype=pl.Int8))
@@ -422,7 +412,6 @@ def select_topk_candidates(
     work = work.with_columns(
         pl.int_range(0, pl.len()).over(["query_id", "_pool"]).alias("_pool_rank")
     )
-    # Tier 0: within label-blind stratified quotas; Tier 1: all remaining candidates ranked purely by _score desc!
     work = work.with_columns(
         pl.when(
             ((pl.col("_pool") == 0) & (pl.col("_pool_rank") < k_gen_quota))
@@ -440,11 +429,6 @@ def select_topk_candidates(
         .head(k)
         .drop(drop_tmp)
     )
-
-
-# ---------------------------------------------------------------------------
-# 2. Exact `cand_phys_extra (C, 12)` Builder (Pairs with 4 Live Forward Scalars -> 16-dim)
-# ---------------------------------------------------------------------------
 
 
 def build_cand_phys_extra_12(
@@ -479,11 +463,6 @@ def build_cand_phys_extra_12(
     out[:, 10] = np.clip(c1_sim, 0.0, 1.0)
     out[:, 11] = np.clip(_col_f32(g, "c1_frag_max", 0.0), 0.0, 1.0)
     return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
-
-
-# ---------------------------------------------------------------------------
-# 3. Compact Streaming `PackedSpectra` Accumulator (Exact Serve Parity)
-# ---------------------------------------------------------------------------
 
 
 class CompactSpectraAccumulator:
@@ -663,11 +642,6 @@ def save_packed_spectra(packed: PackedSpectra, out_dir: Path, fmt: str = "dir") 
     return target
 
 
-# ---------------------------------------------------------------------------
-# 4. Streaming Shard Writer + Optional Table Joins + Scan Helpers
-# ---------------------------------------------------------------------------
-
-
 class _BagShardWriter:
     """Flushes `bags_shard_XXXX.pt` every `bags_per_shard` bags to keep RSS strictly bounded."""
 
@@ -809,7 +783,6 @@ def _retrieve_templates_for_bag(
         )
         for s in scans
     ]
-    # Collect ALL truth keys (truth_key, truth_ik14, truth_aliases) + uppercase normalized forms.
     truth_keys: list[str] = []
     seen_tk: set[str] = set()
     norm_ik14s: set[bytes] = set()
@@ -843,7 +816,6 @@ def _retrieve_templates_for_bag(
             f"unparseable truth_key/truth_ik14 ({truth_keys!r}); refusing to retrieve templates!"
         )
 
-    # Fail-closed reflib.key_id check: allow key_id==None ONLY when truth_ik14 is verified absent from reflib.mol_ik14!
     if hasattr(reflib, "key_id"):
         resolved_kids = [kid for kid in (reflib.key_id(tk) for tk in truth_keys) if kid is not None]
         if not resolved_kids:
@@ -857,8 +829,6 @@ def _retrieve_templates_for_bag(
                 )
 
     own_rows = qinfo.get("scan_ids") or ()
-    # Unified exclusion + copy rule for BOTH C1 (withhold=False) and C2/C3 (withhold=True):
-    # uses fast_structure_exclusions + unified reflib_v2.is_query_copy_mask inside retrieve_top_templates_pure_sim.
     withhold = not bool(qinfo.get("is_c1", False))
     if hasattr(reflib, "fast_structure_exclusions"):
         exclude = reflib.fast_structure_exclusions(
@@ -878,7 +848,7 @@ def _retrieve_templates_for_bag(
         r_scans,
         max_templates=max_templates,
         exclude=exclude,
-        min_abs_dm=0.0,  # Zero hardcoded |dM| or c1_share quota!
+        min_abs_dm=0.0,
         filter_query_copies=True,
     )
     if not hits:
@@ -905,11 +875,6 @@ def _retrieve_templates_for_bag(
                 }
             )
     return out if out else None
-
-
-# ---------------------------------------------------------------------------
-# 5. Canonical `skeleton_disjoint_v1` Fold & Skeleton Resolution
-# ---------------------------------------------------------------------------
 
 
 def resolve_skeleton_folds(
@@ -939,7 +904,6 @@ def resolve_skeleton_folds(
     skel_key_map: dict[str, str] = {}
     fold_map: dict[str, int] = {}
 
-    # Compute canonical hash folds from (sk_u64, ik14) or provided string skeleton_id.
     canon_folds = oof_folds_for_skel_and_ik14(ik_arr, sk_u64, int(n_folds))
     for i, q in enumerate(qids):
         sk_str_ov = str(skel_override_by_qid.get(q) or "").strip() if skel_override_by_qid else ""
@@ -958,7 +922,6 @@ def resolve_skeleton_folds(
         elif sk_num != 0:
             fold_map[q] = int(canon_folds[i])
         elif sk_str_ov:
-            # Hash string skeleton_id deterministically via oof_folds_for_skel_and_ik14 on its ASCII digest.
             import hashlib
 
             h = int.from_bytes(hashlib.sha256(sk_str_ov.encode("utf-8")).digest()[:8], "little") % int(n_folds)
@@ -966,7 +929,6 @@ def resolve_skeleton_folds(
         else:
             fold_map[q] = int(canon_folds[i])
 
-    # Enforce strict consistency: if any skeleton_key ever maps to multiple folds, pin to canonical min fold.
     sk_to_fold: dict[str, int] = {}
     for q in qids:
         sk = skel_key_map[q]
@@ -976,11 +938,6 @@ def resolve_skeleton_folds(
             fold_map[q] = sk_to_fold[sk]
 
     return fold_map, skel_key_map
-
-
-# ---------------------------------------------------------------------------
-# 6. Core End-to-End Converter
-# ---------------------------------------------------------------------------
 
 
 def _load_adduct_vocab(adduct_vocab_ckpt: Path | None, spectra_store_path: Path | None) -> tuple[str, ...]:
@@ -1018,8 +975,6 @@ def _pack_one_bag(
     if g_raw.height == 0 or scan_ids_compact.size == 0:
         return None
 
-    # Canonicalize by metric_key first, then apply a deterministic permutation seeded by sha256(qid)
-    # so candidate ordering is 100% invariant to input parquet order AND truth is NEVER biased to slot 0!
     g = g_raw.sort("metric_key")
     smis = [str(s or "") for s in g["smiles"].to_list()]
     valid_mask = np.fromiter((s in smi_to_mc and int(smi_to_mc[s]) >= 0 for s in smis), dtype=np.bool_, count=g.height)
@@ -1060,7 +1015,6 @@ def _pack_one_bag(
     )
     is_gen = is_c3_arr.astype(np.bool_)
 
-    # Defensive C3 leak assertion: no DB (is_c3==0) candidate may match truth key on a C3 bag!
     if bool(qinfo.get("is_c3_query", False)) or str(qinfo.get("regime", "")).strip().upper() == "C3":
         t_keys: set[str] = set()
         for f_k in ("truth_key", "truth_ik14"):
@@ -1077,7 +1031,6 @@ def _pack_one_bag(
             if is_c3_arr[ci] == 0 and (mks[ci].strip().upper() in t_keys or cand_ik14[ci] in t_keys):
                 raise AssertionError(f"C3 curated_missing leak survived into _pack_one_bag for qid={qid!r}, mk={mks[ci]!r}")
 
-    # Bag formula: truth formula if present, else query metadata, else most common formula.
     bag_formula = ""
     if 0 <= target < C and forms[target]:
         bag_formula = forms[target]
@@ -1086,7 +1039,6 @@ def _pack_one_bag(
     elif forms and any(forms):
         bag_formula = max(set(forms), key=forms.count)
 
-    # Optional Spec2FP bit agreement for cand_phys_extra[:, 2:8].
     cand_fp_u8: np.ndarray | None = None
     if s2fp_prob is not None and fp_u8_map is not None:
         fp_arr = np.zeros((C, 256), dtype=np.uint8)
@@ -1101,11 +1053,9 @@ def _pack_one_bag(
 
     cand_phys_extra = build_cand_phys_extra_12(g, s2fp_prob=s2fp_prob, cand_fp_u8=cand_fp_u8)
     ctx_feat = build_ctx_feat_24(g)
-    # Defensive Rule-5 lock: np_likeness MUST be 0.0 for all generated rows!
     if np.any(is_gen):
         ctx_feat[is_gen, 1] = 0.0
 
-    # Per-route C3 flags for panel evaluation (compact int8 arrays).
     c3_routes: dict[str, np.ndarray] = {}
     for route_name, col_name in C3_ROUTE_COLUMNS:
         if col_name in g.columns:
@@ -1217,7 +1167,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
     if val_fold >= 0 and val_fold not in (0, 1, 2, 3):
         raise ValueError(f"--val-skeleton-fold must be -1 or in 0..3, got {val_fold}")
 
-    # Resolve input layout: pretrain sharded dir vs single assembled parquet (or dir containing assembled_candidates.parquet).
     slates_in = Path(args.slates)
     is_pretrain_dir = False
     slate_file: Path | None = None
@@ -1245,12 +1194,10 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
     top_k = int(args.top_k) if args.top_k is not None else (128 if is_pretrain_dir else 0)
     drop_missed_truth = (not bool(getattr(args, "keep_missed_truth", False))) and (top_k > 0)
 
-    # Open/create GraphRecordCache (shared mol_cache() by default -> ZERO RDKit on training hot path).
     mc = mol_cache(Path(args.mol_store)) if args.mol_store is not None else mol_cache()
     adduct_vocab = _load_adduct_vocab(args.adduct_vocab_ckpt, args.spectra_store)
     spec_acc = CompactSpectraAccumulator(adduct_vocab=adduct_vocab, max_peaks=int(args.max_peaks))
 
-    # Optional templates store + reflib_v2 (FAIL-CLOSED if explicitly requested but missing!).
     sketch_store: ReflibV10SketchStore | None = None
     reflib = None
     reflib_ik14_set: frozenset[bytes] | None = None
@@ -1272,7 +1219,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
         reflib = Reflib(rl_p)
         reflib_ik14_set = _build_reflib_ik14_set(reflib)
 
-    # Optional Spec2FP + FP caches for cand_phys_extra[:, 2:8].
     s2fp_map: dict[Any, np.ndarray] | None = None
     fp_u8_map: dict[str, np.ndarray] | None = None
     if args.spec2fp_cache is not None and Path(args.spec2fp_cache).is_file():
@@ -1285,7 +1231,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
         fp_u8_all = np.ascontiguousarray(fpz["fp_u8"], dtype=np.uint8)
         fp_u8_map = {str(s): fp_u8_all[i] for i, s in enumerate(fpz["smiles"].tolist())}
 
-    # Output shard writers (flat if val_fold < 0, else train/ + val/).
     if val_fold >= 0:
         train_writer = _BagShardWriter(out_dir / "train", bags_per_shard=int(args.bags_per_shard))
         val_writer: _BagShardWriter | None = _BagShardWriter(out_dir / "val", bags_per_shard=int(args.bags_per_shard))
@@ -1309,7 +1254,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
     total_dropped_truth_outside_topk = 0
     total_absent_before_topk = 0
 
-    # Streaming accumulators for s_ret rank -> is_true AUROC & slot-position AUROC audit!
     sret_bag_aurocs: list[float] = []
     pos_bag_aurocs: list[float] = []
     sret_pooled_scores: list[np.ndarray] = []
@@ -1348,13 +1292,11 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
             if src_eg is not None:
                 df = merge_extra_gen_candidates(df, pl.read_parquet(src_eg))
 
-        # C3 curated_missing leak guard BEFORE top-k & packing!
         df, leak_st = strip_c3_curated_missing_leaks(df, q_info_by_id)
         total_c3_leaked_rows += int(leak_st["n_c3_leaked_rows_stripped"])
         total_c3_leaked_bags += int(leak_st["n_c3_leaked_bags"])
 
         selected = select_topk_candidates(df, top_k=top_k)
-        # Measure support after exclusion and before any target-dependent filtering.
         if "is_true" in df.columns:
             is_true = pl.col("is_true").cast(pl.Int64, strict=False) == 1
             present = df.select(pl.col("query_id").filter(is_true).n_unique()).item()
@@ -1387,13 +1329,11 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
         if df.height == 0:
             return
 
-        # Optional C1 feature table and/or colleague context-token table joins.
         if args.c1_dir is not None:
             df = _join_optional_table(df, Path(args.c1_dir), part_name=part_name)
         if args.context_parquet is not None:
             df = _join_optional_table(df, Path(args.context_parquet), part_name=part_name)
 
-        # Resolve unseen SMILES into shared mol_cache() in one batched call (no-op if prefetched).
         _ensure_smiles_cached(df["smiles"].drop_nulls().unique().to_list())
 
         max_scans = max(1, int(args.max_scans_per_bag))
@@ -1451,7 +1391,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                     reflib_ik14_set=reflib_ik14_set,
                 )
 
-            # Run serially so Numba @njit(parallel=True) in _sims/_loss_sims uses granted CPUs without thread contention.
             tmpls_list = [_fetch_one(it) for it in unit_items]
         else:
             tmpls_list = [None] * len(unit_items)
@@ -1486,13 +1425,11 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
             k_emitted = int(len(bag_d["cand_mc_rows"]))
             total_cands_emitted += k_emitted
 
-            # Record s_ret rank -> is_true AUROC & slot-index AUROC audit on bags with a truth.
             t_idx = int(bag_d["target"])
             if 0 <= t_idx < k_emitted and k_emitted >= 2:
                 y_b = np.zeros(k_emitted, dtype=np.bool_)
                 y_b[t_idx] = True
                 sret_b = np.asarray(bag_d["cand_phys_extra"][:, 8], dtype=np.float64)
-                # Convert s_ret to within-bag percentile rank in [0, 1] (higher = higher s_ret).
                 ord_s = np.argsort(sret_b, kind="mergesort")
                 pct_rank = np.empty(k_emitted, dtype=np.float64)
                 pct_rank[ord_s] = np.linspace(0.0, 1.0, k_emitted)
@@ -1522,9 +1459,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                     train_truth_ik14s.add(t_ik)
                 train_skels.add(sk_key)
 
-    # ------------------------------------------------------------------
-    # Mode A: Sharded Pretrain Directory (`slates/part-*.parquet` + `queries/part-*.parquet`)
-    # ------------------------------------------------------------------
     if is_pretrain_dir:
         assert slates_dir is not None and queries_dir is not None
         all_parts = sorted(slates_dir.glob("part-*.parquet"))
@@ -1533,7 +1467,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
         if not all_parts:
             raise FileNotFoundError(f"No part-*.parquet files found in {slates_dir}")
 
-        # Pre-pass over tiny query parquets for canonical skeleton_disjoint_v1 resolution (if splitting).
         global_fold_map: dict[str, int] | None = None
         global_skel_map: dict[str, str] | None = None
         if val_fold >= 0:
@@ -1553,7 +1486,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                         skel_ov_by_q[q] = str(r["skeleton_id"])
                     if r.get("fold_id") is not None and int(r["fold_id"]) in (0, 1, 2, 3):
                         fold_ov_by_q[q] = int(r["fold_id"])
-                # Only fall back to reading slate skeleton_id if isomers store is unavailable.
                 if not (Path(args.isomers_dir).is_dir() and (Path(args.isomers_dir) / "ik14.npy").is_file()):
                     s_cols = set(pl.read_parquet_schema(pp).keys())
                     if "skeleton_id" in s_cols:
@@ -1572,7 +1504,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
         batch_sz = max(1, int(args.part_batch_size))
         for b0 in range(0, len(all_parts), batch_sz):
             sub_parts = all_parts[b0 : b0 + batch_sz]
-            # Prefetch unseen SMILES across the whole part-batch in one parallel featurise.ensure call!
             batch_smis: set[str] = set()
             loaded_parts: list[tuple[Path, pl.DataFrame, pl.DataFrame]] = []
             for pp in sub_parts:
@@ -1580,8 +1511,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                 df_p = pl.read_parquet(pp)
                 qdf_p = pl.read_parquet(qp)
                 loaded_parts.append((pp, df_p, qdf_p))
-                # Collect SMILES only after top-k? Wait: doing top-k per part first cuts SMILES 3-4x!
-            # Better: run per-part C3 leak guard + top-k first, then ONE batched featurise.ensure!
             prepped: list[tuple[str, pl.DataFrame, dict[str, Any], dict[str, dict[str, Any]]]] = []
             for pp, df_p, qdf_p in loaded_parts:
                 q_scans_m: dict[str, tuple[list[ServeScanRecord], list[np.ndarray], list[int | None]]] = {}
@@ -1604,8 +1533,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                         "truth_aliases": r.get("truth_aliases") or (),
                         "scan_ids": r.get("scan_ids") or (),
                     }
-                # Filter ONCE per part (C3 guard + label-blind top-k + drop missed truth)
-                # so batch_smis has ZERO cache misses inside _process_unit (eliminates 368x featurise.ensure!).
                 df_filt = _filter_unit_df(df_p, q_info_m, part_name=pp.name)
                 if df_filt.height == 0:
                     continue
@@ -1631,9 +1558,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
             del prepped
             gc.collect()
 
-    # ------------------------------------------------------------------
-    # Mode B: Single Assembled Parquet (`eval_1012_v13cond`, `eval_1012`, `extra_2148`, or custom)
-    # ------------------------------------------------------------------
     else:
         assert slate_file is not None
         df_all = pl.read_parquet(slate_file)
@@ -1653,14 +1577,12 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
             u_qm = df_all.select(["query_id", "mol_id"]).unique("query_id", keep="first")
             qid_to_mid = {str(q): int(m) for q, m in zip(u_qm["query_id"].to_list(), u_qm["mol_id"].to_list(), strict=True) if m is not None}
 
-        # Pull optional per-query metadata columns directly from slate if present (for synthetic / custom slates).
         q_extra_cols = [c for c in ("owner_id", "family_id", "fold_id", "is_c3_query", "is_c1", "skeleton_id", "truth_ik14", "truth_key", "sample_weight") if c in df_all.columns]
         q_slate_meta: dict[str, dict[str, Any]] = {}
         if q_extra_cols:
             for r in df_all.select(["query_id", *q_extra_cols]).unique("query_id", keep="first").iter_rows(named=True):
                 q_slate_meta[str(r["query_id"])] = r
 
-        # Also extract truth_ik14 from is_true==1 rows as fallback when meta lacks truth_ik14_by_uid.
         t_ik_from_rows: dict[str, str] = {}
         if "is_true" in df_all.columns:
             t_cols = ["query_id", "metric_key"] + (["ik14"] if "ik14" in df_all.columns else []) + (["formula"] if "formula" in df_all.columns else [])
@@ -1688,7 +1610,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                 "truth_ik14": t_ik,
             }
 
-        # Fail-closed upfront verification for eval template exclusions: every bag MUST resolve a truth key!
         if sketch_store is not None and reflib is not None:
             missing_truth = [q for q in all_qids if not (q_info_by_id[q].get("truth_key") or q_info_by_id[q].get("truth_ik14"))]
             if missing_truth:
@@ -1698,7 +1619,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                     f"check panel_meta.json ({panel_meta_path})!"
                 )
 
-        # Load query scans from --queries-parquet (pretrain-style or mol_id->spectra) or SpectrumStore.
         q_scans_map: dict[str, tuple[list[ServeScanRecord], list[np.ndarray], list[int | None]]] = {}
         dedup_ext = False
         if args.queries_parquet is not None and Path(args.queries_parquet).is_file():
@@ -1769,7 +1689,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
             dedup_scans_by_ext_sid=dedup_ext,
         )
 
-    # Flush trailing buffers & save compact PackedSpectra.
     train_writer.flush()
     if val_writer is not None:
         val_writer.flush()
@@ -1777,7 +1696,6 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
     packed_spectra = spec_acc.build()
     spectra_out_path = save_packed_spectra(packed_spectra, out_dir, fmt=str(args.spectra_format))
 
-    # Verify strictly 0 owner / ik14 / skeleton overlap when --val-skeleton-fold is active!
     split_verification: dict[str, Any] = {"val_skeleton_fold": val_fold}
     if val_writer is not None:
         ov_owner = train_owners & val_owners
@@ -1805,11 +1723,9 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                 f"ik14_overlap={len(ov_ik14)}, skel_overlap={len(ov_skel)}"
             )
 
-    # Write train_truth_ik14.txt (strictly train-split truths only!).
     ik14_txt_path = out_dir / "train_truth_ik14.txt"
     ik14_txt_path.write_text("\n".join(sorted(train_truth_ik14s)) + ("\n" if train_truth_ik14s else ""), encoding="utf-8")
 
-    # Compute s_ret rank -> is_true AUROC audit & label-blind top-k truth retention rate.
     supported = total_bags_before_topk_truth_filter - total_absent_before_topk
     retention_rate = round(1.0 - total_dropped_truth_outside_topk / supported, 4) if supported else None
     sret_rank_audit = {

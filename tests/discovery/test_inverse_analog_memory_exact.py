@@ -29,7 +29,6 @@ def prepared():
 
 def test_merged_copy_and_source_mask():
     p = prepared()
-    # Reference 2 mirrors query 0 only on fragment peaks. It must disappear for both scans.
     src = np.array([0, 0, 1, 0, 1])
     adduct = np.array([0, 0, 1, 0, 0])
     negative = np.zeros(5, bool)

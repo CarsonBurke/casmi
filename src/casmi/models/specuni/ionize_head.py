@@ -27,11 +27,6 @@ from casmi.ionize.model import (
 )
 from casmi.ionize.score import BagObservation
 
-# Scale-invariant bag-level ionization summary fed (via zero-init Linear) to MultiScanBagEncoder:
-#   0: has_pol_ratio, 1: pol_ratio_clipped, 2: has_add_ratio, 3: add_ratio_mean,
-#   4: has_ce_decay, 5: ce_decay_slope, 6: has_step_decay, 7: step_decay_val,
-#   8: has_prec_logit, 9: prec_logit_mean, 10: has_pos, 11: has_neg,
-#   12: has_na, 13: has_nh4, 14: has_form, 15: has_cl
 N_BAG_ION_FEATURES = 16
 
 
@@ -107,7 +102,6 @@ class IonizeSubHead(nn.Module):
         self.log_sigma_base = nn.Parameter(torch.log(init_sig))
         self.raw_nu = nn.Parameter(torch.full((N_CONT,), 3.0, dtype=torch.float32))
 
-        # Training-only library offsets (row 0 = enveda-180 always pinned to 0)
         self.lib_alpha_off = nn.Parameter(torch.zeros((n_train_libs, 6), dtype=torch.float32))
         self.lib_prec_off = nn.Parameter(torch.zeros((n_train_libs, 2), dtype=torch.float32))
         self.lib_pres_off = nn.Parameter(torch.zeros((n_train_libs, N_PRESENCE), dtype=torch.float32))
@@ -161,37 +155,36 @@ class IonizeSubHead(nn.Module):
 
     def forward_dense(
         self,
-        atom_states: torch.Tensor,  # (n_mols, A_max, d_mol)
-        atom_valid: torch.Tensor,  # (n_mols, A_max) bool
-        physchem: torch.Tensor,  # (n_mols, 54) float32
+        atom_states: torch.Tensor,
+        atom_valid: torch.Tensor,
+        physchem: torch.Tensor,
     ) -> torch.Tensor:
         """Zero-sync dense equivalent of `forward(atom_states[atom_valid], flat_m, physchem)`."""
         dtype = atom_states.dtype
-        v_f = atom_valid.float()  # (N, A)
-        cnt = v_f.sum(dim=1, keepdim=True)  # (N, 1)
+        v_f = atom_valid.float()
+        cnt = v_f.sum(dim=1, keepdim=True)
         cnt_safe = cnt.clamp(min=1.0)
         has_any = cnt > 0.5
 
         h_f = atom_states.float() * v_f[..., None]
-        h_sum = h_f.sum(dim=1)  # (N, d)
+        h_sum = h_f.sum(dim=1)
         h_mean = h_sum / cnt_safe
         h_lsum = h_sum / torch.sqrt(cnt_safe)
 
         h_max = h_f.masked_fill(~atom_valid[..., None], -1e4).amax(dim=1)
         h_max = torch.where(has_any, h_max, torch.zeros_like(h_max))
 
-        logits = self.pool.attn_logits(atom_states).float()  # (N, A, H)
-        vals = self.pool.attn_vals(atom_states).float()  # (N, A, d)
+        logits = self.pool.attn_logits(atom_states).float()
+        vals = self.pool.attn_vals(atom_states).float()
         l_masked = logits.masked_fill(~atom_valid[..., None], -1e4)
-        l_max = l_masked.amax(dim=1, keepdim=True)  # (N, 1, H)
+        l_max = l_masked.amax(dim=1, keepdim=True)
         exp_l = torch.where(
             atom_valid[..., None],
             torch.exp((logits - l_max).clamp(-20.0, 0.0)),
             torch.zeros_like(logits),
         )
         denom = exp_l.sum(dim=1, keepdim=True).clamp(min=1e-6)
-        w = exp_l / denom  # (N, A, H)
-        # (N, H, d) -> (N, H*d) matching [hk for k in range(H)]
+        w = exp_l / denom
         head_outs = torch.einsum("nah,nad->nhd", w, vals).reshape(atom_states.shape[0], -1)
 
         cat = torch.cat([h_mean, h_max, h_lsum, head_outs], dim=-1).to(dtype)
@@ -200,9 +193,9 @@ class IonizeSubHead(nn.Module):
 
     def forward(
         self,
-        atom_h: torch.Tensor,  # (N_atoms, d_mol) flat heavy atoms
-        atom_mol: torch.Tensor,  # (N_atoms,) int64 molecule id in [0, n_mols)
-        physchem: torch.Tensor,  # (n_mols, 54) float32
+        atom_h: torch.Tensor,
+        atom_mol: torch.Tensor,
+        physchem: torch.Tensor,
     ) -> torch.Tensor:
         """Return `(n_mols, 33)` physical ionization parameter tensor in fp32."""
         n_mols = physchem.shape[0]
@@ -241,28 +234,27 @@ def extract_bag_ion_features(obs: BagObservation) -> np.ndarray:
 
 
 def score_ionize_bag_torch(
-    theta: torch.Tensor,  # (B_q, C, 33) float32
-    log_sigma_base: torch.Tensor,  # (6,) float32
-    nu: torch.Tensor,  # (6,) float32
+    theta: torch.Tensor,
+    log_sigma_base: torch.Tensor,
+    nu: torch.Tensor,
     *,
-    # Optional per-bag compact observation channels (zero-padded when absent)
-    pol_y: torch.Tensor | None = None,  # (B_q,) float32
-    pol_valid: torch.Tensor | None = None,  # (B_q,) bool
-    pol_ce_pos: torch.Tensor | None = None,  # (B_q,) float32
-    pol_ce_neg: torch.Tensor | None = None,  # (B_q,) float32
-    pol_step_pos: torch.Tensor | None = None,  # (B_q,) bool
-    pol_step_neg: torch.Tensor | None = None,  # (B_q,) bool
-    prec_y: torch.Tensor | None = None,  # (B_q, M_prec) float32
-    prec_ce: torch.Tensor | None = None,  # (B_q, M_prec) float32
-    prec_mode: torch.Tensor | None = None,  # (B_q, M_prec) int64 (0=pos, 1=neg)
-    prec_valid: torch.Tensor | None = None,  # (B_q, M_prec) bool
-    pres_obs: torch.Tensor | None = None,  # (B_q, 6) float32 (0/1)
-    pres_valid: torch.Tensor | None = None,  # (B_q,) bool
-    ce_y: torch.Tensor | None = None,  # (B_q,) float32
-    ce_lo: torch.Tensor | None = None,  # (B_q,) float32
-    ce_hi: torch.Tensor | None = None,  # (B_q,) float32
-    ce_mode: torch.Tensor | None = None,  # (B_q,) int64
-    ce_valid: torch.Tensor | None = None,  # (B_q,) bool
+    pol_y: torch.Tensor | None = None,
+    pol_valid: torch.Tensor | None = None,
+    pol_ce_pos: torch.Tensor | None = None,
+    pol_ce_neg: torch.Tensor | None = None,
+    pol_step_pos: torch.Tensor | None = None,
+    pol_step_neg: torch.Tensor | None = None,
+    prec_y: torch.Tensor | None = None,
+    prec_ce: torch.Tensor | None = None,
+    prec_mode: torch.Tensor | None = None,
+    prec_valid: torch.Tensor | None = None,
+    pres_obs: torch.Tensor | None = None,
+    pres_valid: torch.Tensor | None = None,
+    ce_y: torch.Tensor | None = None,
+    ce_lo: torch.Tensor | None = None,
+    ce_hi: torch.Tensor | None = None,
+    ce_mode: torch.Tensor | None = None,
+    ce_valid: torch.Tensor | None = None,
     w_pol: float = 1.0,
     w_ce: float = 0.5,
     w_prec: float = 0.5,
@@ -277,13 +269,12 @@ def score_ionize_bag_torch(
     dev = theta.device
     ll = torch.zeros((B_q, C), dtype=torch.float32, device=dev)
 
-    alpha = theta[..., :5]  # (B, C, 5): 0=[M-H]-, 1=Na+, 2=NH4+, 3=Form-, 4=Cl-
-    ce_bpi = theta[..., 5:11]  # (B, C, 6): pos(c1,c2,dstep), neg(c1,c2,dstep)
-    prec_p = theta[..., 11:17]  # (B, C, 6): pos(p0,p1,p2), neg(p0,p1,p2)
-    pres_l = theta[..., 21:27]  # (B, C, 6)
-    dlogsig = theta[..., 27:33]  # (B, C, 6)
+    alpha = theta[..., :5]
+    ce_bpi = theta[..., 5:11]
+    prec_p = theta[..., 11:17]
+    pres_l = theta[..., 21:27]
+    dlogsig = theta[..., 27:33]
 
-    # 1. Polarity log-BPI ratio channel ([M-H]- vs [M+H]+)
     if pol_y is not None and pol_valid is not None and pol_valid.any():
         cp_1, cp_2, cp_s = ce_bpi[..., 0], ce_bpi[..., 1], ce_bpi[..., 2]
         cn_1, cn_2, cn_s = ce_bpi[..., 3], ce_bpi[..., 4], ce_bpi[..., 5]
@@ -308,7 +299,6 @@ def score_ionize_bag_torch(
         lp = student_t_log_prob(pol_y[:, None], loc, ls, nu[0])
         ll = ll + w_pol * torch.where(pol_valid[:, None], lp, torch.zeros_like(lp))
 
-    # 2. Within-mode CE decay ratio channel
     if ce_y is not None and ce_valid is not None and ce_valid.any():
         is_neg = (ce_mode == 1)[:, None] if ce_mode is not None else torch.zeros((B_q, 1), dtype=torch.bool, device=dev)
         c1 = torch.where(is_neg, ce_bpi[..., 3], ce_bpi[..., 0])
@@ -318,16 +308,14 @@ def score_ionize_bag_torch(
         lp_ce = student_t_log_prob(ce_y[:, None], loc_ce, ls_ce, nu[2])
         ll = ll + w_ce * torch.where(ce_valid[:, None], lp_ce, torch.zeros_like(lp_ce))
 
-    # 3. Precursor survival logit channel (averaged over valid scans in bag)
     if prec_y is not None and prec_valid is not None and prec_valid.any():
-        # prec_y: (B, M), prec_ce: (B, M), prec_mode: (B, M)
         M = prec_y.shape[1]
         is_neg_p = (prec_mode == 1)[:, None, :] if prec_mode is not None else torch.zeros((B_q, 1, M), dtype=torch.bool, device=dev)
         p0 = torch.where(is_neg_p, prec_p[..., 3:4], prec_p[..., 0:1])
         p1 = torch.where(is_neg_p, prec_p[..., 4:5], prec_p[..., 1:2])
         p2 = torch.where(is_neg_p, prec_p[..., 5:6], prec_p[..., 2:3])
-        x_ce = (prec_ce.clamp(5.0, 120.0) - 20.0) / 40.0  # (B, M)
-        loc_p = p0 + p1 * x_ce[:, None, :] + p2 * (x_ce[:, None, :] ** 2)  # (B, C, M)
+        x_ce = (prec_ce.clamp(5.0, 120.0) - 20.0) / 40.0
+        loc_p = p0 + p1 * x_ce[:, None, :] + p2 * (x_ce[:, None, :] ** 2)
         ls_p = (log_sigma_base[4] + dlogsig[..., 4])[:, :, None]
         lp_p = student_t_log_prob(prec_y[:, None, :], loc_p, ls_p, nu[4])
         pv = prec_valid[:, None, :]
@@ -336,15 +324,12 @@ def score_ionize_bag_torch(
         has_p = prec_valid.any(dim=-1)[:, None]
         ll = ll + w_prec * torch.where(has_p, mean_lp_p, torch.zeros_like(mean_lp_p))
 
-    # 4. Systematic adduct/polarity presence Bernoulli LL
     if pres_obs is not None and pres_valid is not None and pres_valid.any():
-        # pres_obs: (B, 6) in {0, 1}
         bce = F.binary_cross_entropy_with_logits(
             pres_l, pres_obs[:, None, :].expand(B_q, C, 6), reduction="none"
         ).mean(dim=-1)
         ll = ll + w_pres * torch.where(pres_valid[:, None], -bce, torch.zeros_like(bce))
 
-    # Soft symmetric cap to protect against extreme outlier BPI artifacts
     if ll_cap > 0.0:
         ll = ll_cap * torch.tanh(ll / math.e / (ll_cap / math.e))
     return ll

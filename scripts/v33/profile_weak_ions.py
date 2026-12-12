@@ -105,8 +105,6 @@ def _rematch(out, cfg, inst, mz):
     edge = lp[row, col] - out["z_s_safe"][ids[q]]
     logp, valid = live._safe_scatter_lse(edge, q, ids.numel())
     values = torch.where(valid, logp.clamp(-40, 0).exp().clamp_max(1 - 1e-5), 0.0)
-    # Each row identifies its scan and candidate. Use exact sorted lane bytes,
-    # independent of the direction of a match or arrival order on the GPU.
     packed = torch.stack((q % n, row * lp.shape[1] + col)).cpu().numpy()
     ordered = np.lexsort((packed[1], packed[0]))
     boundaries = np.bincount(packed[0], minlength=n).cumsum()[:-1]
@@ -173,7 +171,6 @@ def _measure(pack, out, cfg, legacy, positive, winners):
             mass[i, b] = (not strong[j], bool(passed[j]))
     if census["admissible"] != census["weak"] + census["lane_floor"] + census["legacy_eligible"]:
         raise ValueError("Inconsistent probability accounting")
-    # The final matcher sees the float32 center stored in the physical axis.
     probes = [(i, np.float32(b * cfg.absent_bin_width_da)) for i, b in winners]
     probes += [(s, mz) for s, mz, _, _ in measured]
     p, signature = _rematch(out, cfg, ids[:, [s for s, _ in probes]], [mz for _, mz in probes])

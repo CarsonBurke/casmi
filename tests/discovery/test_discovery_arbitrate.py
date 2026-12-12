@@ -86,7 +86,6 @@ def test_expected_ties_empty_responses_and_misses():
 
 def test_shared_tail_and_25th_exclusive_ties():
     ids = pl.Series("uid", ["q"])
-    # S0 and S28 are shared. S25 and S26 tie for the 25th exclusive slot.
     search = pl.DataFrame(
         {
             "uid": ["q"] * 29,
@@ -121,8 +120,6 @@ def test_crossfit_excludes_every_relative_and_preserves_empty_ranks(gate):
 
 
 def test_outside_learning_and_regularized_likelihood():
-    # Two keys and an outside event, with counts (1,6,3). The only free
-    # predictors are offsets for the second key and for the outside event.
     x = np.zeros((20, 6))
     x[1::2, 2] = 1
     y = np.zeros(20, bool)
@@ -137,8 +134,6 @@ def test_outside_learning_and_regularized_likelihood():
 
 
 def test_gate_can_switch_when_only_search_confidence_changes():
-    # Equal rank inputs in every query. Only the search margin indicates
-    # whether a lower-ranked search rival is competitive with its leader.
     n = 36
     ids = pl.Series("uid", [f"q{i:02}" for i in range(n)])
     search = pl.DataFrame(

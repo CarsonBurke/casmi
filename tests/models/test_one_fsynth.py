@@ -35,7 +35,6 @@ def test_items_are_normalised_at_their_m_z_and_the_likelihood_reads_them(batch):
     assert log_item.shape == item_mz.shape == (SHAPE.spectra, SHAPE.formulas * ITEMS)
     assert torch.allclose(torch.logsumexp(log_item[valid], -1), torch.zeros(int(valid.sum())), atol=1e-5)
     assert torch.isinf(log_item[~t["item_valid"].reshape(SHAPE.spectra, -1)]).all()
-    # every edge's item sits at its peak's m/z less the edge's offset: the m/z `items` gives is the matched one
     e = np.flatnonzero(b.v["e_valid"])
     peak = t["peak_mz"].reshape(-1)[t["e_peak"][e]]
     assert torch.allclose(item_mz.reshape(-1)[t["e_item"][e]], peak - t["e_dmz"][e], atol=2e-3)
@@ -49,17 +48,17 @@ def test_ions_are_the_heaviest_merged_items_and_padding_has_none(batch):  # noqa
     valid = t["spec_valid"].numpy()
     mz, p = mz.numpy(), torch.exp(logp).numpy()
     assert (mz[~valid] == 0).all() and (p[~valid] == 0).all()
-    assert (mz[valid, 0] > 0).all() and (np.diff(p[valid], axis=1) <= 1e-12).all()  # by descending mass
+    assert (mz[valid, 0] > 0).all() and (np.diff(p[valid], axis=1) <= 1e-12).all()
     assert (p[valid].sum(1) <= 1 + 1e-6).all()
     with torch.no_grad():
         log_item, item_mz, _ = m.f.items(m.states(t), t)
-    for s in np.flatnonzero(valid):  # each ion lies among its spectrum's valid items
+    for s in np.flatnonzero(valid):
         ok = torch.isfinite(log_item[s])
         lo, hi = item_mz[s][ok].min().item(), item_mz[s][ok].max().item()
         kept = mz[s][mz[s] > 0]
         assert (kept >= lo - 1e-3).all() and (kept <= hi + 1e-3).all()
         heaviest = torch.exp(torch.topk(log_item[s][ok], min(16, int(ok.sum()))).values).sum().item()
-        assert p[s].sum() >= heaviest - 1e-4  # merging items into ions only adds mass to the heaviest k
+        assert p[s].sum() >= heaviest - 1e-4
 
 
 def test_a_condition_is_the_acquisition_alone():
@@ -109,10 +108,10 @@ def test_the_copy_takes_the_new_ions_where_written_and_keeps_the_rest_byte_for_b
     src = store(tmp_path / "src")
     before = read(src)
     out = tmp_path / "out"
-    fsynth.copy_store(src, out, fallback=True)  # /tmp is not btrfs; the job shares extents or fails
+    fsynth.copy_store(src, out, fallback=True)
     with pytest.raises(FileExistsError):
         fsynth.copy_store(src, out, fallback=True)
-    new_mz = np.array([[200.0, 210.0, 0, 0], [0, 0, 0, 0]])  # row 0: condition 0 rewritten, condition 1 no ion
+    new_mz = np.array([[200.0, 210.0, 0, 0], [0, 0, 0, 0]])
     new_lp = np.log(np.array([[0.9, 0.1, 0, 0], [0, 0, 0, 0]]))
     counts = fsynth.write(out, np.array([0, 0]), np.array([0, 1]), new_mz, new_lp, np.array([2]))
     assert counts == {"conditions_written": 1, "conditions_made_absent": 1, "rows_made_absent": 1}
@@ -122,13 +121,13 @@ def test_the_copy_takes_the_new_ions_where_written_and_keeps_the_rest_byte_for_b
     assert a["present"].tolist() == [[True, False], [True, False], [False, False]]
     assert a["c_at"][0, 1] == -1 and (a["c_at"][2] == -1).all() and a["c_at"][1, 0] == before["c_at"][1, 0]
     assert (a["ion_mz"][2] == 0).all() and a["ok"].tolist() == [True, True, False]
-    for k in ("ion_mz", "ion_logp", "c_ion_mz", "c_ion_logp"):  # row 1 untouched, and the source untouched
+    for k in ("ion_mz", "ion_logp", "c_ion_mz", "c_ion_logp"):
         x = a[k][1] if k.startswith("ion") else a[k][before["c_at"][1, 0]]
         y = before[k][1] if k.startswith("ion") else before[k][before["c_at"][1, 0]]
         assert x.tobytes() == y.tobytes()
     for k, x in read(src).items():
         assert x.tobytes() == before[k].tobytes()
-    with pytest.raises(AssertionError, match="no ions for"):  # a condition absent in the source is never written
+    with pytest.raises(AssertionError, match="no ions for"):
         fsynth.write(out, np.array([1]), np.array([1]), new_mz[:1], new_lp[:1], np.zeros(0, np.int64))
 
 

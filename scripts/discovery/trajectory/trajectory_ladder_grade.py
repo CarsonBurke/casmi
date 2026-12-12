@@ -46,7 +46,7 @@ def release(issued, fit):
         and data.digest(challenge_grade.__file__) == adaptive_grade.GRADER
         and data.digest(adaptive_grade.__file__) == join_grade.GRADER
         and data.digest(join_grade.__file__)
-        == "b18862665ded42672c8d7ac5c607506b84997312953ce7f72bde44e7c81deca4"
+        == "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
         and data.digest(verify_pair_decisions.__file__) == join_grade.VERIFIER,
         "changed judge or arithmetic",
     )

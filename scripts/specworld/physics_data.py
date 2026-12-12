@@ -379,8 +379,6 @@ class GraphFragments:
             atom_valid[bi, ki, :na] = True
             geometry.write(bi, ki, frag)
         t = torch.from_numpy
-        # WL uniqueness is outside this physical component probe. No structure
-        # identity or catalogue feature is introduced by this placeholder.
         wl = torch.zeros((b, k, a, caps.wl_radii), dtype=torch.long)
         mol = MolBatch(t(atoms), t(atom_valid), t(pair), wl, t(cand_valid), t(formula_id), **geometry.mol_fields())
         return mol, t(geometry.counts)
@@ -450,8 +448,6 @@ class Spectra:
             raise ValueError("signed acquisition lacks a finite precursor m/z")
         ce = raw.ce[rows.clip(min=0)].copy()
         ce[rows < 0] = np.nan
-        # Module 1's public contract has a fixed triplet. The full signed ramp
-        # remains available in native_ce for the isolated physics experiment.
         triplet = ce[:, :3].copy()
         scan = np.zeros((b, width), np.int64)
         t = torch.from_numpy
@@ -544,8 +540,6 @@ class FitData:
         formula = np.where(valid, 0, -1).astype(np.int64)
         mol, counts = self.graph.batch(rows, formula, valid, caps)
         active = np.flatnonzero(wrong_valid.sum(axis=-1) >= 2)
-        # Use size lanes for controls and avoid an auxiliary pass over every
-        # unchanged scan. All unused lanes carry a masked empty scan.
         n_wrong = b if caps.atoms and caps.fragments and caps.peaks else min(b, padded("wrong scan", 0, len(active), 2))
         wrong_rows = np.zeros(n_wrong, np.int64)
         wrong_rows[:len(active)] = active
@@ -603,9 +597,6 @@ class FitData:
             offsets = (offsets + 1) % self.scan_counts
             order = rng.permutation(owners)
             peak_counts = peak_off[scan + 1] - peak_off[scan]
-            # Pool a bounded shuffled window before batching by approximate
-            # attention and fragment cost. The all-cut offset bounds the
-            # fragment width even when a fit selects fewer cuts.
             peak_lanes = np.frexp(peak_counts - 1)[1]
             window_size = 64 * batch_size
             for start in range(0, len(order), window_size):
@@ -615,7 +606,6 @@ class FitData:
                     keys = (*keys, fragment_lanes[window])
                 window = window[np.lexsort(keys)]
                 starts = np.arange(0, len(window), batch_size)
-                # Retain the incomplete batch at the epoch boundary.
                 shuffle = len(starts) - (len(window) % batch_size != 0)
                 starts[:shuffle] = rng.permutation(starts[:shuffle])
                 for left in starts:
@@ -657,9 +647,6 @@ class Panel:
         scans = self.scan[order]
         query = bags[self.cell[order]]
         dividers = np.r_[0, np.flatnonzero((scans[1:] != scans[:-1]) | (query[1:] != query[:-1])) + 1, len(order)]
-        # Bound reordering to a local window so repeated molecules reuse the
-        # same cached records. The exact 2-cut width matters more than the
-        # all-cuts store offset, especially on heavy, highly cyclic drawings.
         window = []
         for start, stop in zip(dividers[:-1], dividers[1:], strict=True):
             for p in range(start, stop, candidates):
@@ -797,7 +784,7 @@ def open_panel(
     if evidence is not None:
         proof = read(inputs.bind(evidence, bindings[str(evidence)]))
         for file in PACKED_FILES:
-            if file != "packed.json":  # Later metadata is bound by the stage digest above.
+            if file != "packed.json":
                 match_identity(graph_path.parent / file, proof["table_files"][f"packed/{file}"], witness)
 
     sidecar = data / FEATURES / ("np500-table" if name == "np500-k128" else name) / "manifest.json"

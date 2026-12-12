@@ -153,7 +153,6 @@ def main() -> None:
         h1_fams = h1_p.owners["family"].to_numpy()
         np_fams = np_p.owners["family"].to_numpy()
 
-        # Arm 0: Exact deployed v8-release (0.526 LB)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         v8_arm2_clean = replace(v8_bundle.arm2_cross_channel, e2e_only_p_absent=True)
         w1_v8_arch = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
@@ -200,7 +199,6 @@ def main() -> None:
             w1_rr=rr_w1_v8, w1_owners=w1_p.owners, h1_rr=rr_h1_v8, np500_rr=rr_np_v8, protocol_meta=proto, cfg=bcfg
         )["bmg"]
 
-        # Attach upgraded engines ALONGSIDE v8 clean-corpus engines
         ev_ep1 = check_unsealed(ISODIFF_DIR / "eval_ep1_full")
         w1_sl = _attach_extra_upgraded(
             w1_p.slots,
@@ -230,7 +228,6 @@ def main() -> None:
             iso_path=ev_ep1 / "np500_isodiff.parquet",
         )
 
-        # SpecUni 5m NoRAG ONLY
         w1_keys, w1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "w1")
         h1_keys, h1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "h1")
         np_keys, np_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "np500")
@@ -264,7 +261,6 @@ def main() -> None:
         h1_u64_su = _mask_scores_to_union64(h1_sl_su, stage_b_cols)
         np_u64_su = _mask_scores_to_union64(np_sl_su, stage_b_cols)
 
-        # Canonical SwapGuard tables
         e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
         e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
         sg_r, sg_p, sg_q = load_swapguard_tables(
@@ -578,14 +574,12 @@ def main() -> None:
         print(f"\n[3/4] SHIP-GO Dominating Arms: {dom_arms}", flush=True)
         best_overall = max(dom_arms, key=lambda n: results[n]["bmg"]) if dom_arms else max(results, key=lambda n: results[n]["bmg"])
 
-        # K=96 parity verification on winner
         spec_by_name = {a.name: a for a in arms}
         win_sp = spec_by_name[best_overall]
         w1_k, h1_k, np_k = (w1_sl_su, h1_sl_su, np_sl_su) if win_sp.use_su else (w1_sl, h1_sl, np_sl)
         rec_k96, _ = _eval_arm(win_sp, w1_k, h1_k, np_k, tag=f"k96_parity_{best_overall}", pretrained=bundles[best_overall])
         results[rec_k96["name"]] = rec_k96
 
-        # Export all bundles + winning bundle JSON
         print(f"\n[4/4] Exporting winner `{best_overall}` -> {args.export_bundle}...", flush=True)
         bnd_dir = args.out_dir / "bundles"
         bnd_dir.mkdir(parents=True, exist_ok=True)

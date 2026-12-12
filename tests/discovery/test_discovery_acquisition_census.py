@@ -13,14 +13,12 @@ def test_distinguish_unique_repeated_drops_from_shared_and_singletons():
         csr([[0, 1, 2], [1], [0, 1, 2]]),
         csr([[0, 1], [1], [2]]),
     )
-    # Owners zero and two share formula. One is alone.
     c, e = count(np.array([1, 0, 2]), np.array([0, 1, 3]), data, np.array([0, 0, 1, 1]))
     np.testing.assert_array_equal(c[0, 0], [2, 2, 2, 2, 0, 0, 0])
     np.testing.assert_array_equal(c[0, 1], [1, 0, 0, 0, 0, 0, 1])
     np.testing.assert_array_equal(c[1, 0], [1, 0, 1, 0, 0, 0, 1])
     np.testing.assert_array_equal(e[0, 0], [4, 4])
     np.testing.assert_array_equal(e[2, 0], [2, 1])
-    # Now the other peer has neither of the missing first-channel tokens.
     adjusted = (
         csr([[2, 3], [0, 1], [2]]),
         csr([[0, 1, 2], [1], [2]]),

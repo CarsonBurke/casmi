@@ -83,16 +83,9 @@ from casmi.forward.peak_mass import PeakMass
 if TYPE_CHECKING:
     from casmi.omni.readout import ListInputs
 
-# --------------------------------------------------------------------------------------------- kinetic numbers
-# The emission's per-row layout (`docs/history/e2s-target-design-2026-11-15.md`, section 4) is rung 2's
-# (`casmi.forward.kinetics`: ADDUCT_CLASSES, N_ENERGIES, R_DIM, RHO_KNOTS, CLASS_OUT, ROW_TERMS), imported above, the
-# one source.
-PEAK_POWER = 0.5  # p_w is intensity ** PEAK_POWER, normalised per spectrum (`PackedSpectra.build`'s `power`)
-# `s_drop`'s acquisition dropout bits (rung 2's `KCollator`'s values; its library bit 1 has no reader: no arm embeds
-# the library, `casmi.forward.model.ForwardConfig.library`).
+PEAK_POWER = 0.5
 DROP_BITS = {"domain": 2, "adduct": 4}
 
-# The prior's source classes (target design, section 7), `m_class`'s values.
 PRIOR_CLASSES = ("natural", "pubchem_lit", "pubchem", "generated_one", "generated_deep")
 
 
@@ -101,11 +94,11 @@ class RowTerms(NamedTuple):
     adduct class a, energy component e of spectrum x (rung 2's form):
         alpha[r, a, i] - (E[r, a] - kappa[r, a, i]) u1(x, e) - eta[r] u2(x, e) + <w[r], r(x)> + tau terms."""
 
-    alpha: torch.Tensor  # (rows, classes, ITEMS)
-    kappa: torch.Tensor  # (rows, classes, ITEMS)
-    barrier: torch.Tensor  # (rows, classes)
-    eta: torch.Tensor  # (rows,)
-    w: torch.Tensor  # (rows, R_DIM)
+    alpha: torch.Tensor
+    kappa: torch.Tensor
+    barrier: torch.Tensor
+    eta: torch.Tensor
+    w: torch.Tensor
 
     @classmethod
     def of(cls, t: torch.Tensor) -> RowTerms:
@@ -113,9 +106,6 @@ class RowTerms(NamedTuple):
         per = t[:, : C * CLASS_OUT].view(n, C, CLASS_OUT)
         tail = t[:, C * CLASS_OUT :]
         return cls(per[..., :ITEMS], per[..., ITEMS : 2 * ITEMS], per[..., -1], tail[:, 0], tail[:, 1:])
-
-
-# ------------------------------------------------------------------------------------------------------- batch
 
 
 @dataclass(frozen=True)
@@ -167,7 +157,7 @@ class OmniShape(KShape):
     prior_inputs: bool = False
     edits: int = 0
     options: int = 0
-    matched_donors: bool = False  # the unit is an explicitly matched two-way rank comparison
+    matched_donors: bool = False
 
     def __post_init__(self):
         if self.members < 1 or (self.members > 1 and not self.units):
@@ -187,7 +177,7 @@ class OmniShape(KShape):
 
     def fields(self):
         u8, i16, i32, i64, f32, f64 = np.uint8, np.int16, np.int32, np.int64, np.float32, np.float64
-        f = super().fields()  # KShape's, whatever it holds; K members widen two of its fields in place (same order)
+        f = super().fields()
         U, K, C, M, E = self.units, self.members, self.cands, self.mols, len(ELEMENTS)
         if U:
             f["q_truth"], f["q_prior"] = (i32, (U * K,)), (u8, (U * K * C,))
@@ -200,7 +190,7 @@ class OmniShape(KShape):
             if self.matched_donors:
                 f["q_matched"] = (u8, (U,))
         if self.queries or self.edits:
-            f["n_omni"] = (i64, (4,))  # queries, units, edit pairs, options
+            f["n_omni"] = (i64, (4,))
         if self.queries:
             f["s_query"] = (i32, (self.uspectra,))
         if self.queries or self.raw_peaks:
@@ -223,15 +213,15 @@ class OmniShape(KShape):
 class Units(NamedTuple):
     """The unit grids of a batch, decoded (`units`). K, C: the shape's members and cands."""
 
-    k: torch.Tensor  # (U,) int64 members (0: a padding unit)
-    n: torch.Tensor  # (U,) int64 list rows
-    truth: torch.Tensor  # (U, K) int64 member i's column: < n, distinct within a unit (the collator's to ensure)
-    mol: torch.Tensor  # (U, C) int64 column c's batch molecule
-    member: torch.Tensor  # (U, K) bool: member i is real
-    live: torch.Tensor  # (U, K, C) bool: member i real and column c a list row
-    prior_den: torch.Tensor  # (U, K, C) bool: rung 1's prior denominator (every row but another member's truth)
-    logw: torch.Tensor  # (U, C) float32 log-weights (zeros unless `weighted`)
-    query: torch.Tensor | None  # (U, K) int64 member i's query (with queries)
+    k: torch.Tensor
+    n: torch.Tensor
+    truth: torch.Tensor
+    mol: torch.Tensor
+    member: torch.Tensor
+    live: torch.Tensor
+    prior_den: torch.Tensor
+    logw: torch.Tensor
+    query: torch.Tensor | None
 
 
 def units(v: dict[str, torch.Tensor], shape: OmniShape) -> Units:
@@ -256,14 +246,14 @@ def cell_sum(x: torch.Tensor, i_cell: torch.Tensor, cells: int) -> torch.Tensor:
 class Edits(NamedTuple):
     """G's pairs and options, decoded (`edits`)."""
 
-    mol: torch.Tensor  # (P,) int64 the seed's batch molecule
-    query: torch.Tensor  # (P,) int64 the truth's query
-    n: torch.Tensor  # (P,) int64 options (0: padding)
-    target: torch.Tensor  # (P,) int64 the true option, within the pair's
-    pair: torch.Tensor  # (O,) int64 the option's pair (P for padding)
-    frag: torch.Tensor  # (O,) int64 the substituent: a 1-cut fragment of the seed (batch fragment index)
-    delta: torch.Tensor  # (O, ELEMENTS) int64 new minus old substituent formula
-    dmass: torch.Tensor  # (O,) float64 its mass
+    mol: torch.Tensor
+    query: torch.Tensor
+    n: torch.Tensor
+    target: torch.Tensor
+    pair: torch.Tensor
+    frag: torch.Tensor
+    delta: torch.Tensor
+    dmass: torch.Tensor
 
 
 def edits(v: dict[str, torch.Tensor], shape: OmniShape) -> Edits:
@@ -273,9 +263,6 @@ def edits(v: dict[str, torch.Tensor], shape: OmniShape) -> Edits:
     return Edits(mol=v["g_mol"].long(), query=v["g_query"].long(), n=v["g_n"].long(), target=v["g_target"].long(),
                  pair=torch.where(real, v["o_pair"].long(), P), frag=v["o_frag"].long(), delta=v["o_delta"].long(),
                  dmass=v["o_dmass"])
-
-
-# ------------------------------------------------------------------------------------------- device indexes
 
 
 STRUCTURE_INDEX = ("slot_formula", "formula_mol", "inst_mol_formula")
@@ -334,9 +321,6 @@ def check_units(q_n: np.ndarray, q_k: np.ndarray, q_truth: np.ndarray, members: 
         t = truth[u, :k]
         if t.min() < 0 or t.max() >= n or len(np.unique(t)) != k:
             raise ValueError(f"unit {u}: truths {t.tolist()} must be distinct columns < n = {n}")
-
-
-# ------------------------------------------------------------------------------------------------- outputs
 
 
 class LatticeNorm(Protocol):
@@ -438,8 +422,6 @@ class QueryOut(NamedTuple):
     gate: torch.Tensor
     state: torch.Tensor | None
     gate_cap: torch.Tensor | None = None
-    # J's inputs (`casmi.omni.inverse`): per query the mean of its valid slots' final states (queries, d); per distinct
-    # peak its final state (upeaks, d), its query (upeaks,) int64 and whether it is a real peak (upeaks,) bool.
     query_h: torch.Tensor | None = None
     peak_h: torch.Tensor | None = None
     peak_query: torch.Tensor | None = None
@@ -458,19 +440,15 @@ class EdgeTable(NamedTuple):
     Detached from nothing: dmz, ppm and log_share carry S's and E's gradient (`OmniModel` hands R them detached
     unless `OmniConfig.readout_grad`); gate carries Q's (candidate-free), always kept."""
 
-    peak: torch.Tensor  # (E,) int64 instance peak (its instance: peak_spec[peak], its distinct peak: peak_u[peak])
-    table_row: torch.Tensor  # (E,) int64 the structure table row (formula r, or selected lattice row
-    #                           formulas + l)
-    iso: torch.Tensor  # (E,) int64 the isotope order of the edge's item row (0, 1, 2)
-    col: torch.Tensor  # (E,) int64 item column (H shift, water losses, carrier: `gpumatch.columns`)
-    dmz: torch.Tensor  # (E,) float32 the calibrated mass error d (peak minus item m/z, less the (domain, mode)
-    #                    offset) in units of the instance's mass tolerance sigma
-    ppm: torch.Tensor  # (E,) float32 the same d in ppm of the peak m/z
-    gate: torch.Tensor  # (E,) float32 the bounded noise logit of the edge's peak (Q's, or the emission's own)
-    log_share: torch.Tensor  # (E,) float32 log of the item's predicted share of the candidate's spectrum: the log
-    #                          softmax over the spectrum's valid items, isotopes and detection included (not a
-    #                          responsibility within the peak; R forms that from log_share, dmz and gate)
-    n: torch.Tensor  # () int64 real edges
+    peak: torch.Tensor
+    table_row: torch.Tensor
+    iso: torch.Tensor
+    col: torch.Tensor
+    dmz: torch.Tensor
+    ppm: torch.Tensor
+    gate: torch.Tensor
+    log_share: torch.Tensor
+    n: torch.Tensor
 
 
 class EmissionOut(NamedTuple):

@@ -68,7 +68,6 @@ def test_baseline_matches_original_order_ignores_linked_columns_and_flips_sign(t
 
 
 def test_receiving_split_preserves_half_credit_and_rejects_reversed_control():
-    # Empty training scan and two held pairs, with exactly one held tie.
     n = np.array([2, 1, 1, 0, 1, 2])
     held = np.array([True, False, True])
     groups = {"near": np.array([True, True])}

@@ -252,7 +252,6 @@ def test_c2_bootstrap_pairs_true_families_with_frozen_draws():
         np.array([1, 1, 1, 1, 1, 0], bool),
         draws=513,
     )
-    # Brothers in a family cancel, so independent-owner resampling would fail.
     full = np.array([-1, 1, 0.5, -0.5, 0.0, 1.0])
     cleared = -full
     draws = np.random.default_rng(cumulative.SEED).integers(3, size=(design.draws, 3))

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-import torch.utils._triton  # Cache registration for the shared GPU fixture.
+import torch.utils._triton
 
 from casmi.inverse.cleavage_pack import Batch, Store
 
@@ -21,8 +21,6 @@ def _fixture():
     cuts[:, 0] = np.arange(37)
     cuts[:, 1] = 47
     hits = np.arange(41 * 8, dtype=np.uint8).reshape(-1, 8)
-    # query 0 has two hits in two positions, query 1 is empty.
-    # query 2 has 37 events for slot 0, two for slot 1, none for slot 2.
     hits[:, 1] = [1, 0] + [i % 34 for i in range(37)] + [0, 0]
     bridge = SimpleNamespace(
         index=np.array([[1, 0, 2], [0, 0, 4], [3, 2, 1]], np.int32),

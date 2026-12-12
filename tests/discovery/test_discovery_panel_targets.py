@@ -32,7 +32,6 @@ def _setup(monkeypatch, defect=None):
     names = NAMES.copy()
     if defect == "truncated":
         names[-1] = "C" * 158
-    # Owner nine and scan 10 are outside TRAIN. They deliberately have no valid targets.
     pl.DataFrame(dict(mol_id=ids, smiles=names + [None])).reverse().write_parquet(spectra.STRUCTURES)
     monkeypatch.setattr(allowed, "STRUCTURES_SHA", _digest(spectra.STRUCTURES))
     (allowed.ROOT / allowed.RECEIPT).write_bytes(allowed._receipt())

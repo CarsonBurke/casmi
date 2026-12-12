@@ -52,7 +52,6 @@ def gate_free_density(out, batch, model):
     if 'peak_log_noise' in out:
         log_dist = out['log_item']
     else:
-        # log_noise = log(sigmoid(t)); expm1 is stable over the bounded gate.
         gate = torch.log(-torch.expm1(out['log_noise']))
         log_dist = out['log_item'] - gate[batch['row_spec'].long(), None]
     edge = log_dist.reshape(-1)[batch['e_item'].long()] + gaussian
@@ -181,7 +180,6 @@ def prepared_plan(args, cfg):
     costs = item_costs(store, lengths, [(m, s) for _, m, s in units], cfg.max_peaks)
     if cfg.architecture == 'rag':
         raise ValueError('transfer export does not bind retrieval neighbours for its spectra')
-    # The recipe's shape and collator: per-peak noise models need the spectrum peak features.
     shape = fit_batch_shape(costs, cfg, cfg.pair_budget)
     collator = make_collator(spectra, shape, cfg)
     return dict(candidates=candidates, spectra=spectra, queries=queries, store=store, ok=ok, items=items,
@@ -191,8 +189,6 @@ def prepared_plan(args, cfg):
 
 
 def checkpoint_progress(path, arrays, completed, context, part_counts=None):
-    # Per-acquisition scores and per-peak densities are assigned, never accumulated.
-    # Repeating a partially published batch after interruption therefore cannot double count it.
     for array in arrays:
         array.flush()
     temporary = path.with_suffix('.tmp')
@@ -284,7 +280,6 @@ def export(args):
         out = compiled(batch['buf'])
         n = batch['n_spectra']
         spec_pos = batch['spectrum_position'].numpy()
-        # Assignment is idempotent even if a process dies after these writes and before progress rename.
         spec_ll[spec_pos] = out['spec_ll'][:n].double().cpu().numpy()
         spec_explained[spec_pos] = out['explained'][:n].double().cpu().numpy()
         slot = shape.views(batch['buf'].numpy())['peak_spec']
@@ -304,7 +299,6 @@ def export(args):
     verify_candidate_cache(args.molstore)
     if not written.all() or np.isnan(density).any() or not np.isfinite(spec_ll).all() or not np.isfinite(spec_explained).all():
         raise ValueError('incomplete/nonfinite peak export')
-    # reduceat repeats empty rows; cumulative sums preserve zero-acquisition failures explicitly.
     aoff = plan['acquisition_offsets']
     ll = np.diff(np.r_[0., np.cumsum(spec_ll)][aoff])
     explained = np.diff(np.r_[0., np.cumsum(spec_explained)][aoff])
@@ -332,8 +326,6 @@ def export(args):
     candidates.select('qid', 'ik14').with_columns(pl.Series('fwd_ll', ll, nan_to_null=True),
         pl.Series('fwd_explained', mean_explained, nan_to_null=True)).write_parquet(args.out / 'scores.parquet')
     (args.out / 'max_peaks.txt').write_text(str(cfg.max_peaks))
-    # Publish final outputs before deleting resume state. A crash during cleanup
-    # leaves a valid completion marker whose public payload can still be verified.
     public = ('dens.npy', 'queries.parquet', 'desc.npy', 'w.npy', 'cands.parquet', 'scores.parquet', 'max_peaks.txt')
     temporary = args.out / 'complete.tmp'
     temporary.write_text(json.dumps({'shape': shape.__dict__, 'candidates': candidates.height,

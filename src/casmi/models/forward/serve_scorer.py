@@ -96,7 +96,6 @@ def _sanitize_bpi(val: Any) -> float:
     return f if (math.isfinite(f) and f > 0.0) else 0.0
 
 
-# Canonical spellings for common MS/MS adducts and solvent aliases (ported from 13982bf25).
 _CANONICAL_ADDUCTS: dict[str, str] = {
     "[m+h]+": "[M+H]+",
     "m+h": "[M+H]+",
@@ -115,30 +114,25 @@ _CANONICAL_ADDUCTS: dict[str, str] = {
     "[m+h2o+h]+": "[M+H2O+H]+",
     "[m-h2o+h]+": "[M-H2O+H]+",
     "[m-h2o-h]-": "[M-H2O-H]-",
-    # Formate in the competition's canonical spelling (`[M+CH2O2-H]-`)
     "[m+fa-h]-": "[M+CH2O2-H]-",
     "[m+hcoo]-": "[M+CH2O2-H]-",
     "[m+ch2o2-h]-": "[M+CH2O2-H]-",
-    # Acetate in canonical spelling (`[M+C2H4O2-H]-`)
     "[m+hac-h]-": "[M+C2H4O2-H]-",
     "[m+ac-h]-": "[M+C2H4O2-H]-",
     "[m+acoh-h]-": "[M+C2H4O2-H]-",
     "[m+ch3coo]-": "[M+C2H4O2-H]-",
     "[m+c2h4o2-h]-": "[M+C2H4O2-H]-",
-    # Acetonitrile / Methanol protonated solvent adducts
     "[m+acn+h]+": "[M+C2H3N+H]+",
     "[m+mecn+h]+": "[M+C2H3N+H]+",
     "[m+c2h3n+h]+": "[M+C2H3N+H]+",
     "[m+meoh+h]+": "[M+CH4O+H]+",
     "[m+ch4o+h]+": "[M+CH4O+H]+",
-    # Radical anion / cation aliases (preserve exact [M]-/[M]+ neutral mass; _pack_scan_records handles vocab fallback)
     "[m+e]-": "[M]-",
     "[m]-": "[M]-",
     "[m]-*": "[M]-",
     "[m-e]+": "[M]+",
     "[m]+": "[M]+",
     "[m]+*": "[M]+",
-    # Doubly / multiply charged adducts (canonicalized to `]z+` / `]z-`)
     "[m+2h]2+": "[M+2H]2+",
     "[m+2h]++": "[M+2H]2+",
     "[m+2h]+2": "[M+2H]2+",
@@ -155,7 +149,6 @@ _CANONICAL_ADDUCTS: dict[str, str] = {
     "[m-3h]3-": "[M-3H]3-",
 }
 
-# Solvent abbreviations that `casmi.chem` cannot parse as chemical formulas.
 _ADDUCT_ALIASES: dict[str, str] = {
     "fa": "CH2O2",
     "hac": "C2H4O2",
@@ -325,8 +318,6 @@ def _pack_scan_records(
         aid_found = ad.index.get(norm_ad)
         if aid_found is not None:
             return aid_found
-        # Match formula/carrier-equivalent spellings in vocab (e.g. [M+C2H3N+H]+ <-> [M+C2H4N]+,
-        # [M+CH4O+H]+ <-> [M+CH5O]+).
         try:
             parsed = parse_adduct(norm_ad)
             if parsed is not None:
@@ -340,7 +331,6 @@ def _pack_scan_records(
                     return aid_found
         except Exception:
             pass
-        # Safe polarity fallback rather than silently dropping the scan or crashing the batch.
         is_neg = norm_ad.endswith("-") or str(raw_adduct or "").strip().endswith("-")
         return neg_fallback_aid if is_neg else pos_fallback_aid
 
@@ -764,15 +754,12 @@ def compute_peak_posterior_attribution(
             torch.zeros_like(log_a),
         )
 
-        # Normalize q_edge per peak against tiny FP32 drift so sum_{e in E(p)} q_edge == 1.0 exactly.
         q_sum = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge)
         q_edge = torch.where(edge_ok, q_edge / q_sum[ep_r].clamp(min=1e-12), torch.zeros_like(q_edge))
 
-        # Per-lane physical indicators
         is_h2o_lane = (((j_ar < ITEMS_V8) & (((j_ar // 2) % 3) > 0)) | (j_ar == 60)).float()
         is_nl64_lane = (j_ar >= ITEMS_V8).float()
 
-        # Per-row minimum normalized cleavage depth in [0, 1]
         pr = pair_row.long().clamp(0, R - 1)
         fc = (frag_cuts[pair_frag.long()].float() / 3.0).clamp(0.0, 1.0)
         row_cuts = torch.full((R,), float("inf"), device=dev, dtype=torch.float32)
@@ -838,24 +825,22 @@ def extract_basis_invariant_frag_tokens(
     with torch.autocast(dev.type, enabled=False):
         pre_base = model.item_hidden_pre(projected.float())
         raw_base = model.item_out(F.gelu(pre_base))
-        base_logits = LOGIT_CAP * torch.tanh(raw_base / LOGIT_CAP)  # (SL, n_items)
+        base_logits = LOGIT_CAP * torch.tanh(raw_base / LOGIT_CAP)
         if fg_slot_bias is not None:
             base_logits = base_logits + fg_slot_bias.float()
-        salience = torch.logsumexp(base_logits, dim=-1)  # (SL,)
-        rel_logits = (base_logits[:, :ITEMS_V8] - salience[:, None]).clamp(-20.0, 0.0)  # (SL, 42)
+        salience = torch.logsumexp(base_logits, dim=-1)
+        rel_logits = (base_logits[:, :ITEMS_V8] - salience[:, None]).clamp(-20.0, 0.0)
 
         is_real = (indexed["frag_lo"] != 0) | (indexed["frag_hi"] != 0)
         frag_mol = indexed["frag_mol"].long().clamp(0, M_mols - 1)
         fm_safe = torch.where(is_real, frag_mol, torch.zeros_like(frag_mol))
         mol_key = torch.where(is_real, frag_mol, torch.full_like(frag_mol, M_mols))
 
-        # Exact real fragment count per unique molecule (static-shape, zero .item() / bincount).
         mol_cnt_ext = torch.zeros(M_mols + 1, device=dev, dtype=torch.int64)
         mol_cnt_ext.scatter_add_(0, mol_key, is_real.to(torch.int64))
         mol_cnt = mol_cnt_ext[:M_mols]
         has_mol = mol_cnt > 0
 
-        # Salience-softmax-weighted global summary of rel_logits per unique molecule.
         sal_masked = torch.where(is_real, salience, torch.full_like(salience, -1e9))
         max_sal_mol = torch.full((M_mols,), -1e9, device=dev, dtype=torch.float32).scatter_reduce(
             0, fm_safe, sal_masked, reduce="amax", include_self=True
@@ -872,11 +857,10 @@ def extract_basis_invariant_frag_tokens(
         glob_rel_logits = torch.zeros((M_mols, ITEMS), device=dev, dtype=torch.float32)
         glob_rel_logits.index_add_(0, fm_safe, w_sal[:, None] * rel_logits)
 
-        # Fragment & intact root-molecule neutral masses from formula_vec.
         fv_all = indexed["formula_vec"].float()
         U, E = int(fv_all.shape[0]), int(fv_all.shape[1])
         ff_safe = indexed["frag_formula"].long().clamp(0, max(U - 1, 0))
-        frag_fv = fv_all[ff_safe]  # (SL, E)
+        frag_fv = fv_all[ff_safe]
         frag_fv_real = torch.where(is_real[:, None], frag_fv, torch.zeros_like(frag_fv))
         mol_fv = torch.zeros((M_mols, E), device=dev, dtype=torch.float32).scatter_reduce(
             0, fm_safe[:, None].expand(SL, E), frag_fv_real, reduce="amax", include_self=True
@@ -886,41 +870,39 @@ def extract_basis_invariant_frag_tokens(
             if elem_masses is not None
             else torch.as_tensor(ELEMENT_MASSES[:E], device=dev, dtype=torch.float32)
         )
-        frag_mass = frag_fv @ em  # (SL,)
-        mol_mass = (mol_fv @ em).clamp(min=1.0)  # (M_mols,)
+        frag_mass = frag_fv @ em
+        mol_mass = (mol_fv @ em).clamp(min=1.0)
 
-        # Vectorized segmented Top-7 per unique molecule via two-pass stable sort (zero loops, graph-safe).
         ord_sal = torch.argsort(sal_masked, descending=True, stable=True)
         ord_all = ord_sal[torch.argsort(mol_key[ord_sal], descending=False, stable=True)]
         mol_end = torch.cumsum(mol_cnt, dim=0)
         mol_start = mol_end - mol_cnt
         k_off = torch.arange(FRAG_TOKEN_TOP_K, device=dev, dtype=torch.int64)[None, :]
-        rank_valid = k_off < mol_cnt[:, None]  # (M_mols, 7)
+        rank_valid = k_off < mol_cnt[:, None]
         pos_in_ord = (mol_start[:, None] + k_off).clamp(max=SL - 1)
-        top7_slots = ord_all[pos_in_ord]  # (M_mols, 7)
+        top7_slots = ord_all[pos_in_ord]
 
-        t7_rel = rel_logits[top7_slots]  # (M_mols, 7, 42)
-        tok_feat = indexed["tok_feat"].long()  # (T, 9)
+        t7_rel = rel_logits[top7_slots]
+        tok_feat = indexed["tok_feat"].long()
         T = int(tok_feat.shape[0])
 
-        # Group A [42..51]: Cleavage bond provenance (10 dims) for Top-7 fragments.
-        t7_cuts = (indexed["frag_cuts"].float()[top7_slots] / 3.0).clamp(0.0, 2.0)  # (M_mols, 7)
-        bond_feat = indexed["bond_feat"].long()  # (B_bonds, 3)
+        t7_cuts = (indexed["frag_cuts"].float()[top7_slots] / 3.0).clamp(0.0, 2.0)
+        bond_feat = indexed["bond_feat"].long()
         B_bonds = int(bond_feat.shape[0])
         if B_bonds > 0 and T > 0:
-            t7_cb = indexed["frag_cut_bonds"].long()[top7_slots]  # (M_mols, 7, MAX_K)
+            t7_cb = indexed["frag_cut_bonds"].long()[top7_slots]
             cb_valid = (t7_cb >= 0) & (t7_cb < B_bonds)
             cb_v = cb_valid.float()
             cb_safe = t7_cb.clamp(0, B_bonds - 1)
-            bf = bond_feat[cb_safe]  # (M_mols, 7, MAX_K, 3): [bond_type, is_conj, is_in_ring]
+            bf = bond_feat[cb_safe]
             b_type = bf[..., 0]
             b_conj = bf[..., 1]
             b_ring = bf[..., 2]
 
-            bt = indexed["bond_tok"].long()[cb_safe].clamp(0, T - 1)  # (M_mols, 7, MAX_K, 2)
+            bt = indexed["bond_tok"].long()[cb_safe].clamp(0, T - 1)
             af_u = tok_feat[bt[..., 0]]
             af_v = tok_feat[bt[..., 1]]
-            eu, ev = af_u[..., 0], af_v[..., 0]  # 0=C, 2=N, 3=O, 4=P, 5=S, 6..9=Halogens
+            eu, ev = af_u[..., 0], af_v[..., 0]
             is_co = ((eu == 0) & (ev == 3)) | ((eu == 3) & (ev == 0))
             is_cn = ((eu == 0) & (ev == 2)) | ((eu == 2) & (ev == 0))
             is_other_het = (eu >= 4) | (ev >= 4) | ((eu >= 2) & (ev >= 2))
@@ -952,43 +934,42 @@ def extract_basis_invariant_frag_tokens(
                     end_deg_mean,
                 ),
                 dim=-1,
-            )  # (M_mols, 7, 10)
+            )
         else:
             t7_cleav = torch.zeros((M_mols, FRAG_TOKEN_TOP_K, 10), device=dev, dtype=torch.float32)
             t7_cleav[..., 0] = t7_cuts
 
-        # Group B [52..57]: Fragment & intact-molecule substructure provenance (6 dims) via atom bitmasks.
         if T > 0:
             j128 = torch.arange(128, device=dev, dtype=torch.int64)
             mol_na = indexed["mol_atoms"].long()
-            atom_in_mol = j128[None, :] < mol_na[:, None]  # (M_mols, 128)
+            atom_in_mol = j128[None, :] < mol_na[:, None]
             atom_tok_idx = (indexed["mol_tok"].long()[:, None] + 1 + j128[None, :]).clamp(0, T - 1)
-            af_mol = tok_feat[atom_tok_idx]  # (M_mols, 128, 9)
+            af_mol = tok_feat[atom_tok_idx]
             a_props = torch.stack(
                 (
-                    (af_mol[..., 4] > 0).float(),                     # aromatic
-                    (af_mol[..., 5] > 0).float(),                     # in-ring
-                    (af_mol[..., 0] != 0).float(),                    # heteroatom (non-C)
-                    (af_mol[..., 7] == 2).float(),                    # sp2 hybridized
-                    (af_mol[..., 5] >= 2).float(),                    # fused/junction ring atom
-                    (af_mol[..., 1].float() / 4.0).clamp(0.0, 1.5),   # degree / 4
-                    (af_mol[..., 7] == 3).float(),                    # sp3 hybridized (scale-free!)
+                    (af_mol[..., 4] > 0).float(),
+                    (af_mol[..., 5] > 0).float(),
+                    (af_mol[..., 0] != 0).float(),
+                    (af_mol[..., 7] == 2).float(),
+                    (af_mol[..., 5] >= 2).float(),
+                    (af_mol[..., 1].float() / 4.0).clamp(0.0, 1.5),
+                    (af_mol[..., 7] == 3).float(),
                 ),
                 dim=-1,
-            )  # (M_mols, 128, 7)
+            )
             a_props = torch.where(atom_in_mol.unsqueeze(-1), a_props, torch.zeros_like(a_props))
 
-            t7_lo = indexed["frag_lo"][top7_slots]  # (M_mols, 7)
-            t7_hi = indexed["frag_hi"][top7_slots]  # (M_mols, 7)
+            t7_lo = indexed["frag_lo"][top7_slots]
+            t7_hi = indexed["frag_hi"][top7_slots]
             word = torch.where(j128[None, None, :] < 64, t7_lo[:, :, None], t7_hi[:, :, None])
             in_frag = (((word >> (j128[None, None, :] & 63)) & 1) == 1) & atom_in_mol[:, None, :]
             in_frag_f = in_frag.float()
             n_frag_atoms = in_frag_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
-            t7_sub_all = torch.bmm(in_frag_f, a_props) / n_frag_atoms  # (M_mols, 7, 7)
-            t7_substruct = t7_sub_all[..., :6]  # (M_mols, 7, 6)
-            t7_sp3_frac = t7_sub_all[..., 6:7]  # (M_mols, 7, 1)
+            t7_sub_all = torch.bmm(in_frag_f, a_props) / n_frag_atoms
+            t7_substruct = t7_sub_all[..., :6]
+            t7_sp3_frac = t7_sub_all[..., 6:7]
             t7_atom_frac = (n_frag_atoms / mol_na.float().clamp(min=1.0)[:, None, None]).clamp(0.0, 1.0)
-            g_sub_all = a_props.sum(dim=1) / mol_na.float().clamp(min=1.0).unsqueeze(-1)  # (M_mols, 7)
+            g_sub_all = a_props.sum(dim=1) / mol_na.float().clamp(min=1.0).unsqueeze(-1)
             g_substruct = g_sub_all[:, :6]
             g_sp3_frac = g_sub_all[:, 6:7]
         else:
@@ -998,7 +979,6 @@ def extract_basis_invariant_frag_tokens(
             g_substruct = torch.zeros((M_mols, 6), device=dev, dtype=torch.float32)
             g_sp3_frac = torch.zeros((M_mols, 1), device=dev, dtype=torch.float32)
 
-        # Group C [58..63]: Strictly scale-free mass/NL/atom-retention/sp3/salience/slot provenance (6 dims, ZERO absolute mass).
         t7_mass = frag_mass[top7_slots]
         mm_exp = mol_mass[:, None]
         t7_mfrac = (t7_mass / mm_exp).clamp(0.0, 1.5).unsqueeze(-1)
@@ -1009,17 +989,16 @@ def extract_basis_invariant_frag_tokens(
         top7_tok = torch.cat(
             (t7_rel, t7_cleav, t7_substruct, t7_mfrac, t7_nlfrac, t7_atom_frac, t7_sp3_frac, t7_rel_sal, t7_is_glob),
             dim=-1,
-        )  # (M_mols, 7, 64)
+        )
         top7_tok = torch.where(rank_valid.unsqueeze(-1), top7_tok, torch.zeros_like(top7_tok))
 
-        # Slot 0: global summary token (M_mols, 1, 64) with salience-weighted cleavage summary + mol substructure.
         t7_sal_exp = torch.where(
             rank_valid,
             torch.exp((salience[top7_slots] - max_sal_safe[:, None]).clamp(-30.0, 0.0)),
             torch.zeros_like(t7_cuts),
         )
         t7_w = t7_sal_exp / t7_sal_exp.sum(dim=-1, keepdim=True).clamp(min=1e-8)
-        g_cleav = (t7_w.unsqueeze(-1) * t7_cleav).sum(dim=1)  # (M_mols, 10)
+        g_cleav = (t7_w.unsqueeze(-1) * t7_cleav).sum(dim=1)
         g_mfrac = torch.ones((M_mols, 1), device=dev, dtype=torch.float32)
         g_nlfrac = torch.zeros((M_mols, 1), device=dev, dtype=torch.float32)
         g_atom_frac = torch.ones((M_mols, 1), device=dev, dtype=torch.float32)
@@ -1029,10 +1008,10 @@ def extract_basis_invariant_frag_tokens(
         glob_tok = torch.cat(
             (glob_rel_logits, g_cleav, g_substruct, g_mfrac, g_nlfrac, g_atom_frac, g_sp3_frac, g_rel_sal, g_is_glob),
             dim=-1,
-        )  # (M_mols, 64)
+        )
         glob_tok = torch.where(has_mol.unsqueeze(-1), glob_tok, torch.zeros_like(glob_tok)).unsqueeze(1)
 
-        toks = torch.cat((glob_tok, top7_tok), dim=1)  # (M_mols, 8, 64)
+        toks = torch.cat((glob_tok, top7_tok), dim=1)
         return torch.nan_to_num(toks, nan=0.0, posinf=0.0, neginf=0.0).to(torch.float16)
 
 
@@ -1201,7 +1180,6 @@ def _forward_matched_3dom(
         if (e_ov > 0 or h_ov > 0) and not allow_overflow:
             return {"edge_overflow": e_ov, "hit_overflow": h_ov}
 
-    # Trunk ONCE per batch
     trunk_out = trunk_fn(indexed)
     if return_frag_tokens:
         h_in, cond_base, pair_spec_l, pair_row_l, fg_pair_bias, mol_frag_tokens = trunk_out
@@ -1298,7 +1276,7 @@ def _forward_matched_3dom(
                     rs_c,
                     ps_c,
                     ws_c,
-                    true_dom_c,  # ALWAYS fixed true measurement domain!
+                    true_dom_c,
                     mode_c,
                     lr_c,
                     ep,
@@ -1463,7 +1441,6 @@ def score_bags_forward_v5(
     ll_sum = np.full(n_cands, np.nan, dtype=np.float64)
     eff_amp = amp_dtype if amp_dtype is not None else _default_amp_dtype(device)
     if pair_budget is None:
-        # T4 SM75 FP16 (15 GiB VRAM) needs tighter batching; SM80+ BF16 >=20 GiB uses 1.5M pairs.
         if eff_amp == torch.float16:
             pair_budget = 192_000
         elif device.type == "cuda":
@@ -1515,7 +1492,6 @@ def score_bags_forward_v5(
         flat_scans.extend(kept_scans)
         q_scan_ranges.append((a, len(flat_scans)))
 
-    # T217: Deduplicated synthetic scan copies for alt-precursor-hypothesis candidates with hyp_adduct.
     alt_q_ad_ranges: dict[tuple[int, str], tuple[int, int]] = {}
     cand_alt_adduct: list[str | None] | None = None
     if cand_adducts is not None and len(cand_adducts) == n_cands:
@@ -1612,7 +1588,6 @@ def score_bags_forward_v5(
             ]
         return ll_sum, inv_stats
 
-    # Cross-query molecule dedup: sort valid_cands by mol_idx so `first_unique` deduplicates shared molecules per batch.
     valid_cands_ordered = valid_cands[np.argsort(cand_mol_idx[valid_cands], kind="stable")]
     tot_inst = int(cand_n_scans[valid_cands_ordered].sum())
     inst_cand = np.empty(tot_inst, dtype=np.int64)
@@ -1763,7 +1738,6 @@ def score_bags_forward_v5(
         else None
     )
 
-    # Compile trunk & energy step ONCE per model (cached across calls!) on SM80+ CUDA when beneficial
     trunk_fn: Any = None
     energy_fn: Any = None
     if use_domain_em:
@@ -1968,7 +1942,6 @@ def score_bags_forward_v5(
                     pa_np = _extract_post_attr_single(out, batch, matching, cur_plan.peaks)
         local_fp32 = 0
         if not np.isfinite(vals).all() and use_amp:
-            # Release FP16 activations before retrying in FP32 to avoid peak VRAM doubling on T4.
             del out
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -2077,7 +2050,6 @@ def score_bags_forward_v5(
             atom_off, bond_off, formula_off, frag_off, sp_off, inst_mol, inst_spec, a, b,
             row_len=row_len, chunk_len=chunk_len, ms=mol_store,
         )
-        # Tight unsnapped shape minimizes peak VRAM during OOM recovery.
         sub_shape = _static_shape_for_plans(
             [sub_plan], use_isotope_envelope=use_iso, n_items=model.n_items, snap=False
         )
@@ -2202,7 +2174,6 @@ def score_bags_forward_v5(
                 if raw_fp.size == 3 and np.all(np.isfinite(raw_fp)) and float(raw_fp.sum()) > 0.0 and np.all(raw_fp >= 0.0):
                     alpha_q = raw_fp / float(raw_fp.sum())
             if alpha_q is None:
-                # Select top-K candidates by nominal true-domain score for posterior estimation
                 tta_s = spec_tta_d[sids]
                 nom_k = np.sum(L_3d[:, np.arange(S), tta_s], axis=1)
                 k_est = min(K, max(1, int(domain_em_top_k)))
@@ -2255,7 +2226,6 @@ def score_bags_forward_v5(
     summed = np.bincount(inst_cand, weights=inst_bilat, minlength=n_cands)
     ll_sum[valid_cands] = summed[valid_cands]
 
-    # Per-adduct & max forward aggregation (so mixed-adduct bags don't drown out crisp [M+H]+/[M-H]- scans)
     ll_max = np.full(n_cands, -np.inf, dtype=np.float64)
     np.maximum.at(ll_max, inst_cand, inst_bilat)
     ll_max = np.where(np.isfinite(ll_max), ll_max, np.nan)
@@ -2486,8 +2456,6 @@ def score_smiles_for_bags(
             cand_adducts=cand_adducts_flat,
             use_compile=use_compile,
         )
-        # Preserve NaN for unscorable candidates instead of coercing NaN -> 0.0
-        # (0.0 ranks above ~97% of real negative log-likelihoods).
         fwd_valid_all = np.isfinite(ll_all)
         ll_all = np.where(fwd_valid_all, ll_all, np.nan)
         stats["n_unique_smiles"] = len(uniq_smiles)

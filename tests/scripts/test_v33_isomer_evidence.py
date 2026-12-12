@@ -58,8 +58,6 @@ def test_only_positive_known_compatible_energies_match():
 
 @pytest.fixture
 def data(tmp_path):
-    # 0 query, 1 truth replicate, 2/3 independent rival scans, 4 exact
-    # query mirror and 5 rival mirror.
     mz = np.asarray(
         [
             [40, 50, 60, 70],

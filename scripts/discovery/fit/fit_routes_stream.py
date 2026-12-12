@@ -69,7 +69,6 @@ class Catalogue:
     def _load(self, i):
         n = min(graph.stream.TILE, graph.stream.N - i * graph.stream.TILE)
         offsets, codes, public = graph.read(self.files[i], n)
-        # A fifth read-only column carries the six public membership bits.
         prices = np.stack([*[observed_early.public_prices(public, x) for x in self.tables], public[:, 6]])
         return offsets, codes, prices
 

@@ -42,7 +42,6 @@ def _synthetic_slots(n_queries: int = 24, n_cands: int = 8) -> tuple[pl.DataFram
             is_t = k == t_idx
             is_hyp = (k >= n_cands - 2)
             s2 = float(rng.normal(0.0, 1.0) + (0.6 if is_t else 0.0))
-            # SpecUni carries strong orthogonal truth signal
             su = float(rng.normal(0.0, 1.0) + (2.5 if is_t else 0.0))
             rows.append(
                 {
@@ -124,7 +123,6 @@ def test_arm1_direct_specuni_learns_positive_weights_and_roundtrips(tmp_path: Pa
     mod, sc1b, hyp_m, _ = m1.apply_to_slots(slots, sf_w, upgrade_hypotheses=True, member_only_within_formula=True)
     m2 = Arm2CrossChannelInterleave.fit(mod, sc1b, hyp_m, truth, owners)
 
-    # Verify serialization & bundle round-trip + exact score parity
     bundle_p = tmp_path / "model_bundle.json"
     from casmi.v8_unify.decision import save_artifact
 
@@ -150,7 +148,6 @@ def test_arm1_direct_specuni_learns_positive_weights_and_roundtrips(tmp_path: Pa
 
 def test_arm1_specuni_anchor_and_arm2_specuni_p_absent_fallback() -> None:
     slots, truth, owners = _synthetic_slots(n_queries=24, n_cands=8)
-    # Drop all legacy physics columns (pure SpecUni + c2 mode)
     clean_slots = slots.drop(["e2e_score", "tc_rag", "fwd40_ll"])
     sf_w = _dummy_slotfill_weights()
 
@@ -172,7 +169,6 @@ def test_arm1_specuni_anchor_and_arm2_specuni_p_absent_fallback() -> None:
     assert m1.w_specuni == 0.0
 
     mod, sc1b, hyp_m, _ = m1.apply_to_slots(clean_slots, sf_w, upgrade_hypotheses=True, member_only_within_formula=True)
-    # Arm 2 should pick up specuni_p_absent even when e2e_p_absent is absent
     arr = Arm2CrossChannelInterleave._extract_channel_arrays(mod, sc1b, hyp_m, Arm2CrossChannelInterleave.pi_feature_names)
     p_abs_idx = Arm2CrossChannelInterleave.pi_feature_names.index("e2e_p_absent_c")
     assert float(np.std(arr["X_pi"][:, p_abs_idx])) > 0.1, "Arm 2 failed to fall back to specuni_p_absent"
@@ -183,13 +179,11 @@ def test_arm1_specuni_anchor_and_arm2_specuni_p_absent_fallback() -> None:
 
 
 def test_serve_specuni_guards_and_z_averaging(tmp_path: Path) -> None:
-    # 1. Forbidden pc_sids column rejected immediately
     bad_df = pl.DataFrame({"qid": [1], "ik14": ["A"], "row": [0], "pc_sids": [5]})
     q_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
     with pytest.raises(ValueError, match="forbidden"):
         score_specuni_live(V3_CKPT, tmp_path, tmp_path, bad_df, q_df, None, torch.device("cpu"))
 
-    # 2. Empty candidate slate handled cleanly without loading checkpoints
     empty_df = pl.DataFrame(
         {"qid": pl.Series([], dtype=pl.Int64), "ik14": pl.Series([], dtype=pl.String), "row": pl.Series([], dtype=pl.Int64)}
     )
@@ -197,13 +191,11 @@ def test_serve_specuni_guards_and_z_averaging(tmp_path: Path) -> None:
     assert len(sc) == len(nr) == len(fw) == len(pa) == 0
     assert tel["rows_scored"] == 0
 
-    # 3. Within-group z-averaging preserves finite zero-mean unit-std per query
     z = _z_per_group(np.array([1.0, 2.0, 3.0, 10.0, 20.0]), np.array([1, 1, 1, 2, 2]))
     assert np.allclose(z[:3].mean(), 0.0, atol=1e-12)
     assert np.allclose(z[3:].mean(), 0.0, atol=1e-12)
     assert np.allclose(z[:3].std(), 1.0, atol=1e-12)
 
-    # 4. Plugin manifest maps live specuni_score & v3 columns
     manifest = build_plugin_manifest(specuni={"w1": tmp_path / "w1.parquet", "sg_right": tmp_path / "sg.parquet"})
     assert manifest["w1"][0].column_map["specuni_score"] == "specuni_score"
     assert manifest["w1"][0].column_map["specuni_v3_rag"] == "specuni_score"
@@ -219,7 +211,6 @@ def test_specuni_v3_live_fp16_parity_h1() -> None:
 
     from casmi.isoformer.library_data import LibrarySidecar
 
-    # 1. Exact unchunked parity on 6 normal 128-cand H1 bags (<= 120k frags/bag -> r > 0.9999, max_diff < 1e-2)
     normal_bags = [5, 6, 7, 9, 10, 14]
     h1_b = pl.read_parquet(H1_IN / "bags.parquet").filter(pl.col("bag_id").is_in(normal_bags))
     h1_c = pl.read_parquet(H1_IN / "lists_s3.parquet").filter(pl.col("bag_id").is_in(normal_bags))
@@ -282,7 +273,6 @@ def test_specuni_v3_live_fp16_parity_h1() -> None:
         assert max_diff < 0.25, f"max_diff too large for {live_c} vs {off_c}: {max_diff:.5f}"
     print(f"  [H1 FP16 normal telemetry] {tel}")
 
-    # 2. T4-safe heavy-NP fragment-chunking guard on 706k-fragment bag_id=0 (<= 5.0 GiB VRAM, zero NaNs!)
     h1_b0 = pl.read_parquet(H1_IN / "bags.parquet").filter(pl.col("bag_id") == 0)
     h1_c0 = pl.read_parquet(H1_IN / "lists_s3.parquet").filter(pl.col("bag_id") == 0)
     sc0, nr0, fw0, pa0, tel0 = score_specuni_live(

@@ -16,7 +16,7 @@ def profile():
     with torch.no_grad():
         for p in released.parameters():
             p.uniform_(-0.12, 0.12)
-    del rows  # identical random draw sequence to both previous measurements
+    del rows
     dy = path_throughput.adjoint(table)
     route = path_fused.Reader("coupled").cuda()
     vector = path_primary.Reader("coupled").cuda()

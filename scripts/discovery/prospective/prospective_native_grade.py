@@ -60,7 +60,6 @@ def load(role):
         and proof["groups"] == issue.digest(x.menu.groups),
         "wrong 96-level aliases",
     )
-    # Only this point may use the two exposed outcomes.
     y = previous.judge.labels(bank, layout, source)
     standalone = diagnose.known_group(readers, y, supplied["reports"])
     del readers, source, layout, tape, bank

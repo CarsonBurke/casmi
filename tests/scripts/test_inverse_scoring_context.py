@@ -32,7 +32,6 @@ def context_fixture(monkeypatch):
     monkeypatch.setattr(score.FingerprintStore, "cached", lambda cache: np.zeros(4))
     monkeypatch.setattr(score.GraphStore, "cached", lambda cache: np.zeros(4))
     monkeypatch.setattr(score, "spectrum_peaks", lambda *args: (np.array([50.0]), np.array([1.0])))
-    # Bookkeeping only: no stores, so nothing is collated.
     monkeypatch.setattr(score.JointBlocks, "uploads", lambda self, workers, device: (x for x in ()))
     model = SimpleNamespace(cross=None, cfg=SimpleNamespace(cross_peaks=0, fragment_cuts=0, fragment_alternatives=0))
     spectra = SimpleNamespace(adduct_id=np.array([0, 0]), precursor_mz=np.array([100., 101.]),
@@ -42,7 +41,7 @@ def context_fixture(monkeypatch):
     return score.JointScoringContext(model, {"max_peaks": 4}, cands, spectra, "cpu", workers=0), fp, graph, queries
 
 
-@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
+@pytest.mark.gpu
 def test_context_maps_population_once_and_preserves_local_order(monkeypatch):
     context, fp, graph, queries = context_fixture(monkeypatch)
     with context:
@@ -60,7 +59,7 @@ def test_context_maps_population_once_and_preserves_local_order(monkeypatch):
         context.prepare(np.array([0]), queries)
 
 
-@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
+@pytest.mark.gpu
 def test_context_chunk_ownership_consumption_and_sink_requirements(monkeypatch):
     context, _, _, queries = context_fixture(monkeypatch)
     other, _, _, _ = context_fixture(monkeypatch)
@@ -79,7 +78,7 @@ def test_context_chunk_ownership_consumption_and_sink_requirements(monkeypatch):
             context.score(prepared, pair_sink=lambda *args: None)
 
 
-@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
+@pytest.mark.gpu
 @pytest.mark.parametrize("rows", [np.array([-1]), np.array([3]), np.array([0.5]), np.array([[0]])])
 def test_context_rejects_bad_candidate_indices(monkeypatch, rows):
     context, _, _, queries = context_fixture(monkeypatch)
@@ -122,7 +121,7 @@ def test_cuda_context_matches_pair_sink_and_preserves_previous_chunks(monkeypatc
         observed = {}
         assert context.score(prepared, pair_sink=collect(observed)) is None
         assert expected.keys() == observed.keys()
-        for key in expected:  # the same captured graphs on the same inputs
+        for key in expected:
             for x, y in zip(expected[key], observed[key], strict=True):
                 assert torch.equal(x, y), key
         preserved = {key: tuple(x.clone() for x in values) for key, values in observed.items()}
@@ -136,7 +135,7 @@ def test_cuda_context_matches_pair_sink_and_preserves_previous_chunks(monkeypatc
         assert context.last_timings["gpu_timeline_seconds"]["pair"] > 0
 
 
-@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
+@pytest.mark.gpu
 def test_precomputed_rows_bypass_population_lookup_and_validate_boundaries(monkeypatch):
     template, fp, graph, queries = context_fixture(monkeypatch)
     with template:
@@ -161,7 +160,7 @@ def toy_blocks(monkeypatch, alternatives=0, **chunks):
                             cross=object())
     rng = np.random.default_rng(18)
     spectra = ToySpectra(3, rng)
-    for s, smiles in enumerate(["CCN", "CCO", "c1ccccc1O"]):  # each query's spectra explained by a candidate of it
+    for s, smiles in enumerate(["CCN", "CCO", "c1ccccc1O"]):
         plant_fragment_ions(spectra, s, smiles, 3, rng)
     cands = pl.DataFrame({"qid": [0, 0, 1, 1, 1], "ik14": ["a", "b", "c", "d", "e"],
                           "smiles": ["CCO", "CCN", "CCO", "c1ccccc1O", "CC(=O)O"],
@@ -170,14 +169,12 @@ def toy_blocks(monkeypatch, alternatives=0, **chunks):
     for name, value in ({"MOL_CHUNK": 1, "MOL_ENTRIES": 2048, "GRAPH_ROWS": 2, "PAIR_CHUNK": 1, "BLOCK_CANDS": 3}
                         | chunks).items():
         monkeypatch.setattr(score, name, value)
-    # The tower batch the shrunk constants describe (the module's is built from them at import): one molecule a
-    # batch, so a block has several tower parts, and a toy model's eager tower runs on a few slots, not 4,097.
     monkeypatch.setattr(score, "TOWER_SHAPE", dataclasses.replace(
         score.TOWER_SHAPE, mols=score.MOL_CHUNK + 1, entries=score.MOL_ENTRIES, graph_rows=score.GRAPH_ROWS))
     return model, spectra, cands, queries
 
 
-@pytest.mark.parametrize("alternatives", [0, 9])  # at least cross_peaks + 1 (`InverseConfig`)
+@pytest.mark.parametrize("alternatives", [0, 9])
 def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alternatives):
     """Parts collated by ring workers equal parts collated here, and a block's parts (each pair range matched against
     its own molecules' fragments) equal the block matched at once, as one process collated it before parts."""
@@ -190,11 +187,11 @@ def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alterna
         prepared = context.prepare(np.arange(5), queries)
         blocks = prepared.blocks
         assert len(blocks) == 2 and blocks.match_windows is not None
-        assert sum(part.kind == score.PAIRS for part in blocks.parts) > 2  # pair ranges of PART_PAIR_CHUNKS pairs
+        assert sum(part.kind == score.PAIRS for part in blocks.parts) > 2
         seen = 0
         for j, (part, host, device) in enumerate(prepared.items):
             assert part == blocks.parts[j]
-            direct = blocks._collate(part, blocks._plan(part.block))  # here, from the caches
+            direct = blocks._collate(part, blocks._plan(part.block))
             assert host.keys() == direct.keys()
             for k in direct:
                 assert host[k] is device[k] or torch.equal(host[k], device[k])
@@ -211,7 +208,7 @@ def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alterna
             stat = np.zeros((P, L, 3), np.float32)
             match_fragments(*frags, p.cand_mol[pair_cand], pair_spec, blocks.query_mz, blocks.query_n,
                             blocks.spec_deltas, code, mask, stat)
-            assert code[:, 1:].any(), i  # planted ions matched: the evidence compared is not all empty
+            assert code[:, 1:].any(), i
             np.testing.assert_array_equal(item["frag"].numpy(), code)
             np.testing.assert_array_equal(item["fmask"].numpy(), mask.view(np.int64))
             np.testing.assert_array_equal(item["fstat"].numpy(), stat)
@@ -246,7 +243,7 @@ def test_block_parts_of_whole_blocks_are_the_ring_parts(monkeypatch):
             pair_cand, pair_spec = (t.numpy() for t in (item["pair_cand"], item["pair_spec"]))
             np.testing.assert_array_equal(blocks.pair_ann(a["cand"].numpy(), pair_cand, pair_spec),
                                           b.pop("pair_ann").numpy())
-            for lo in range(part.pairs):  # every slice is the slice of the whole
+            for lo in range(part.pairs):
                 got = score.pair_indices(a["cand_pairs"].numpy(), a["cand_spec_lo"].numpy(), lo, part.pairs)
                 np.testing.assert_array_equal(got, (pair_cand[lo:], pair_spec[lo:]))
         assert a.keys() == b.keys()
@@ -288,7 +285,7 @@ def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch)
         finally:
             model.spec.condition_domain_as(None)
 
-    model.spec.condition_domain_as("orbitrap")  # a served conditioning the call must leave in place
+    model.spec.condition_domain_as("orbitrap")
     both = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cuda", 0, domains=("", "qtof"))
     assert int(model.spec.domain_as) == DOMAIN_INDEX["orbitrap"]
     model.spec.condition_domain_as(None)
@@ -315,7 +312,7 @@ def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch
     _, spectra, cands, queries = toy_blocks(monkeypatch)
     torch.manual_seed(13)
     model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=2)).eval()
-    seen = []  # per compiled body: (its function, the specialisations it was called with)
+    seen = []
 
     def compile(fn, **kw):
         keys = set()
@@ -327,18 +324,17 @@ def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch
         return call
 
     monkeypatch.setattr(torch, "compile", compile)
-    declared = []  # each compile_static call's declared variants (the budget, whichever route cuda_graph takes)
+    declared = []
     static = cuda_graph.compile_static
     monkeypatch.setattr(score, "compile_static", lambda body, **kw: declared.append(kw["variants"]) or static(body, **kw))
     pairs = []
     scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
     score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2,
                       pair_sink=lambda dest, spec, scores, states: pairs.append(len(dest)))
-    assert score.BLOCK_CANDS == 3 and cands.height == 5  # a full block and a short one, each of several parts
-    # Two bodies (molecules, pairs) of two variants each, for each pair output (without, with states).
+    assert score.BLOCK_CANDS == 3 and cands.height == 5
     assert declared == [2] * 4 and len(seen) == 4
     assert all(1 <= len(keys) <= 2 for _, keys in seen), [len(keys) for _, keys in seen]
-    assert sum(pairs) == 7  # every (spectrum, candidate) pair: 2 + 2 + 3 x 1
+    assert sum(pairs) == 7
     for c in scored.columns[2:]:
         assert np.isfinite(scored[c].to_numpy()).all(), c
     before = [set(keys) for _, keys in seen]
@@ -413,7 +409,7 @@ def test_parts_claimed_out_of_order_score_bitwise_as_one_worker(monkeypatch):
     from casmi.batchring import BatchRing
 
     cands, run = eager_scoring(monkeypatch)
-    monkeypatch.setattr(score, "cpu_grant", lambda: 3)  # three workers on any grant (they mostly sleep)
+    monkeypatch.setattr(score, "cpu_grant", lambda: 3)
     fill = score.JointBlocks.fill
 
     def slow_first(self, j, buf):
@@ -430,7 +426,7 @@ def test_parts_claimed_out_of_order_score_bitwise_as_one_worker(monkeypatch):
         assert [ring.workers for ring in rings] == [workers]
         if workers == 3:
             first = rings[0].timeline()
-            assert (first["filled"][1:4] < first["filled"][0]).all()  # the workers filled parts out of order
+            assert (first["filled"][1:4] < first["filled"][0]).all()
     assert_same_scores(runs[1], runs[0])
 
 
@@ -480,7 +476,7 @@ def test_cpu_scoring_autocast_never_asks_cuda_for_bf16(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *_a, **_k: True)
     with cuda_autocast("cuda", torch.bfloat16):
         assert torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.bfloat16
-    with cuda_autocast("cuda", None):  # an fp32 reference read (`inference_autocast_dtype`'s None)
+    with cuda_autocast("cuda", None):
         assert not torch.is_autocast_enabled("cuda")
 
 
@@ -493,7 +489,7 @@ def wrong_records(store) -> dict:
     return real
 
 
-@pytest.mark.parametrize("window_blocks", [1, 16])  # a table a block (filled ahead), or one for the whole table
+@pytest.mark.parametrize("window_blocks", [1, 16])
 def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches(monkeypatch, window_blocks):
     """Every part the ring collates from its window's `MoleculeTable` (tower batches and fragment evidence alike) is
     byte for byte the part collated from the memory-mapped caches, with the same plan. The caches hold other
@@ -501,15 +497,15 @@ def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches
     replaced by wrong records, so a part that read them and not its table would differ. Each table holds each
     distinct molecule of its window once, its byte count is its `nbytes`, and its arrays are read-only."""
     model, spectra, cands, queries = toy_blocks(monkeypatch, 9)
-    monkeypatch.setattr(score.JointBlocks, "table", True)  # opt-in
+    monkeypatch.setattr(score.JointBlocks, "table", True)
     score.featurise.ensure(pl.Series(["CCCCCC", "c1ccncc1", "OCCO", "CC(C)C"]),
                            {"fp": score.fp_cache(), "molgraph": score.graph_cache()}, workers=1)
     monkeypatch.setattr(score, "WINDOW_BLOCKS", window_blocks)
     real = {}
     plan = score.JointBlocks.plan
 
-    def poison_after_planning(self, window, *a, **k):  # each ring forks after its plan: its workers see wrong caches
-        for store in (self.fps, self.graphs):  # a table is filled from the real records
+    def poison_after_planning(self, window, *a, **k):
+        for store in (self.fps, self.graphs):
             for name, x in real.pop(id(store), {}).items():
                 setattr(store, name, x)
         out = plan(self, window, *a, **k)
@@ -530,12 +526,12 @@ def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches
         k = next(k for k, w in enumerate(blocks.windows) if i in w)
         window = blocks.order[blocks.blocks[blocks.windows[k][0]][0] : blocks.blocks[blocks.windows[k][-1]][1]]
         table = blocks._table(k, 2)
-        assert table.graph_rows.min() >= 4 and table.fp_rows.min() >= 4  # local rows 0.. are not the cache rows
+        assert table.graph_rows.min() >= 4 and table.fp_rows.min() >= 4
         assert table.graphs.data.flags.writeable is False and table.fps.idx.flags.writeable is False
         assert table.nbytes(blocks.fps, blocks.graphs, blocks.fp_row[window], blocks.graph_row[window]) == \
             blocks.tables[-1]["bytes"] == blocks.tables[k]["bytes"]
         np.testing.assert_array_equal(table.graph_rows, np.unique(blocks.graph_row[window]))
-        for r, row in enumerate(table.graph_rows):  # each record the cache's, byte for byte
+        for r, row in enumerate(table.graph_rows):
             np.testing.assert_array_equal(table.graphs.gather(np.array([r]))[0], blocks.graphs.gather(np.array([row]))[0])
         for r, row in enumerate(table.fp_rows):
             for got, want in zip(table.fps.get(r), blocks.fps.get(row), strict=True):
@@ -560,7 +556,7 @@ def test_a_ring_forks_holding_its_own_window_s_plans_alone(monkeypatch):
 
     cands, run = eager_scoring(monkeypatch)
     monkeypatch.setattr(score, "WINDOW_BLOCKS", 1)
-    monkeypatch.setattr(score.JointBlocks, "table", True)  # opt-in
+    monkeypatch.setattr(score.JointBlocks, "table", True)
     held, made = [], []
 
     def ring(*a, **k):
@@ -631,7 +627,7 @@ def test_npneg_compact_pack_rejects_changed_inputs_or_outputs(tmp_path):
     evaluate.write_json(pack / "pack.json", manifest)
     assert evaluate.pack_manifest(pack, sources) == manifest
     replacement = pack / "replacement"
-    replacement.write_bytes(b"changed")  # same length and mtime, different inode
+    replacement.write_bytes(b"changed")
     os.utime(replacement, ns=(data.stat().st_atime_ns, data.stat().st_mtime_ns))
     replacement.replace(data)
     with pytest.raises(ValueError, match="changed or addresses different inputs"):

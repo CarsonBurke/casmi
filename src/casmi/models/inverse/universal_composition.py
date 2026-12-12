@@ -22,7 +22,7 @@ MASS = chem.ELEMENT_MASSES
 C = MASS[0]
 H = MASS[1]
 PERIODS = 2048
-CAP = 72  # twelfths of a unit
+CAP = 72
 FIRST = np.array([12, 12, 24, 24, 24, 24, 36, 36, 36, 36, 36, 36], np.int32)
 NEXT = np.array([12, 12, 6, 12, 12, 12, 6, 12, 12, 12, 12, 12], np.int32)
 SLACK = 4
@@ -179,7 +179,6 @@ def _walk(table, bands, begin, end, offsets, out):
     for j in range(begin, end):
         center = bands.center[j]
         eps = bands.radius[j] + TOL
-        # Every allowed heavy element supplies <= 1 free valence per 6 Da.
         max_h = math.floor((center + eps + 6 * SLACK) / (6.0 + H))
         for h in range(max_h + 1):
             x = center - h * H

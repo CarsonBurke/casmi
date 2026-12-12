@@ -43,7 +43,6 @@ DEFAULT_BF16_DIR = DATA / "kaggle_bf16_export"
 DEFAULT_PLACEMENT_DIR = DATA / "w1_active_v6_3eng/placement_v7_export"
 DEFAULT_OUT = ROOT / "data/tmp/kaggle_c3_live_20261126/package-v7"
 
-# Default flagship checkpoints on main (every pointer is CLI hot-swappable!)
 DEFAULT_OMNI_VERIFIER = ROOT / "runs/omni/omni-np/v4-joint/ema_15528.pt"
 DEFAULT_E2E_CKPT = ROOT / "runs/isoformer/e2e-v10-cascade-omni-v5/ema_fixed.pt"
 DEFAULT_E2E_BACKBONE = ROOT / "runs/omni/omni-np/v5-cascade/ema_5176.pt"
@@ -87,7 +86,6 @@ def _transitive_local_scripts(seed_relpaths: tuple[str, ...]) -> list[str]:
         if not p.is_file():
             continue
         seen.add(rel)
-        # Include package __init__.py along the directory path if present.
         cur = Path(rel).parent
         while cur != Path("."):
             init_rel = (cur / "__init__.py").as_posix()
@@ -152,7 +150,6 @@ def stage_v7(
             f"HARD RELEASE GATE FAILED: E2E np500/table_perm={e2e_table_perm} must be <= {E2E_TABLE_PERM_MAX:.3f} "
             f"before serving (do NOT ship E2E v10/v10.1; wait for E2E v10.2 <= {E2E_TABLE_PERM_MAX:.3f})"
         )
-    # 1) Verify BF16 writer exports, float64 adduct_line preservation, and E2E tuned-backbone SHA-256 binding
     v5_ckpt = bf16_dir / "analog_v5_24k/best_bf16.pt"
     v4_ckpt = bf16_dir / "analog_v4_24k/best_bf16.pt"
     cd2_ckpt = bf16_dir / "core_decorator_v2/best_bf16.pt"
@@ -176,7 +173,6 @@ def stage_v7(
             f"e2e checkpoint expects backbone_sha256={expected_bb_sha}, but --e2e-backbone-ckpt has {actual_bb_sha}"
         )
 
-    # 2) Verify V7Placement qualification & loadability
     qual = json.loads((placement_dir / "qualification.json").read_text())
     pool_info = qual["pools"][c3_pool]
     pol = pool_info["arms"][c3_arm]["policies"][f"risk{c3_risk}"]
@@ -187,11 +183,9 @@ def stage_v7(
         raise ValueError("V7Placement model digest differs from qualification receipt")
     placement_mdl = V7Placement.load(placement_src)
 
-    # 3) Optional Stage2-v5.2 Kaggle-safe bundle check (bans pc_sids)
     if stage2_bundle is not None:
         Stage2V5Ranker(stage2_bundle)
 
-    # 4) Build configurable multi-engine registry (engines.json)
     engine_spec = {
         "writer_v5": {
             "path": v5_ckpt,
@@ -258,7 +252,6 @@ def stage_v7(
         c3_width=pool_info["width"],
     )
 
-    # 5) Inherit audited non-code assets from package-v4-r5 (bank, teacher, formula/index — legacy router/ deleted!)
     v6_manifest = json.loads((v6_pkg / "casmi-c3-local.json").read_text())
     inherited: dict[str, Path] = {}
     for rel in v6_manifest["files"]:
@@ -268,7 +261,6 @@ def stage_v7(
                 raise FileNotFoundError(f"missing inherited v6 asset: {p}")
             inherited[rel] = p
 
-    # 6) Collect source files & new artifacts
     sources: dict[str, Path] = dict(inherited)
     for role, info in registry["engines"].items():
         sources[info["bundle_relpath"]] = Path(engine_spec[role]["path"])
@@ -284,7 +276,6 @@ def stage_v7(
     for py_path in sorted((ROOT / "src/casmi").rglob("*.py")):
         sources[py_path.relative_to(ROOT).as_posix()] = py_path
 
-    # 7) Atomic staging with reflinks + full SHA-256 verification (never delete existing `out` until replacement is verified!)
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists() and not overwrite:
         raise FileExistsError(f"destination already exists (pass --overwrite to replace): {out}")

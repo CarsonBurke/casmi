@@ -68,8 +68,6 @@ def _accumulate(grid, selected, owner, pmz, adduct, charge, ce, off, mz, power, 
     total = np.zeros(len(pmz))
     dominant = np.full(len(pmz), -1, np.int64)
     energy = np.zeros(len(pmz), np.int64)
-    # owners, fragments, matched scans, matched peaks, owners with a repeat,
-    # exchange witnesses, and witnesses with precursor agreement.
     out = np.zeros(7, np.int64)
     for u in np.flatnonzero(selected):
         out[0] += 1

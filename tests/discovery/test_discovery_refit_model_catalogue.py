@@ -101,7 +101,7 @@ def test_rank_matches_all_target_enumeration_with_missing_and_ties():
     keys = np.array(list("dfebacg"))
     scores = np.random.default_rng(26).integers(0, 5, (2, layout.scores[-1])).astype("f4")
     scores[:, :40] = -np.arange(40)
-    scores[:, 26:37] = -24.000001  # raw order differs from target-relative ties
+    scores[:, 26:37] = -24.000001
     counts, order, uniform = grade.rank(x, layout, scores, answers, keys)
     shifted = frozen.rotate(keys, x.group)
     for i, g in enumerate(x.group):

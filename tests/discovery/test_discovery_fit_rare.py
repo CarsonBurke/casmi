@@ -41,7 +41,6 @@ def test_curvature_matches_full_competition_and_finite_differences(arm):
         logsumexp(np.where(x[live], corrected, -np.inf), 1) - corrected[np.arange(len(y)), t[live]]
     ).sum()
     naive += 0.5 * b @ (r @ b)
-    # Grouping drops a parameter-independent term for the known answer's category.
     constant = (base[np.arange(len(y)), y] - z[live, t[live]]).sum()
     assert val + constant == pytest.approx(naive)
     for j, e in enumerate(1.0e-5 * np.eye(len(b))):

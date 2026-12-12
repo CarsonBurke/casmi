@@ -132,8 +132,6 @@ def census(owner, formula, rows, col):
         step = 0
         while groups:
             step += 1
-            # Global interning keeps colors comparable across graphs. Retaining
-            # the old color means no merge, so equal cardinality proves stability.
             before, vocab = set(), {}
             keys = {}
             for r in active():

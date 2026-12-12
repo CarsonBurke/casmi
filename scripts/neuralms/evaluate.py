@@ -37,7 +37,7 @@ STAGES = Path("tmp/path_ion_fit_20261126")
 FORWARD = Path("tmp/codex_fwd_cascade_20261127/held-scores")
 FORWARD_SHA = "408ea55f3472412005701eaac536f1af6484edd664cfcae3434b14019d4b2641"
 FORWARD_CHECKPOINT = "f6bc19850481ab8b46c29cc65816e1f1a4742702b9f3343c1b8f93c66b15a7be"
-FORWARD_COL = "forward_v3_ll"  # archived column name shared by the cascade scorer
+FORWARD_COL = "forward_v3_ll"
 FEATURES = Path("tmp/forward_v3_20261126/held-peak-features")
 E2E = Path("tmp/e2e_v10_2_20261127/eval")
 E2E_CHECKPOINT = {"sha256": "ec1d899a2f73d7b87c76b337c007c48dfac2b7e447c9ab0a5010732db42f6b73", "bytes": 65242863}
@@ -56,8 +56,6 @@ def require_stamps(path: Path, stamps: dict, *, witness: Path | None = None) -> 
         current = receipt.file_identity(path / name)
         if current == stamp:
             continue
-        # The registered rebind records this mount's device change. Inode,
-        # size and both timestamps must still match each individual array.
         if (original is not None and live[1:] == original[1:] and current[1:] == stamp[1:]
                 and current[0] == live[0] and stamp[0] == original[0]):
             continue
@@ -156,7 +154,6 @@ def open_panel(data: Path, name: str, inputs: Inputs) -> Panel:
         exact_identity(bags, signed_bags, ("bag_id", "qid"), name)
         truth = pl.read_parquet(key_path, columns=["qid", "mkey", "is_true"]).filter("is_true")
         truth = truth.select("qid", pl.col("mkey").alias("truth_key")).unique()
-        # Both K64 lanes share the K128 truth formula and mass. The permuted lane retains its own scans.
         k128 = data / STAGES / "eval-bounded/np500-k128/manifest.json"
         k128_mark = read(inputs.bind(archive / "np500-k128.json", release["panels"]["np500-k128"]))
         k128_layout = read(inputs.bind(k128, k128_mark["binding"]["stage"]))
@@ -207,7 +204,6 @@ def comparator(data: Path, panel: Panel, inputs: Inputs) -> pl.DataFrame:
         table = pl.read_parquet(inputs.bind(path, witness["output"]), columns=[*SLOT, "score"])
     table = table.select(*[pl.col(c).cast(panel.rows.schema[c], strict=True) for c in SLOT],
                          pl.col("score").alias("e2e_v10_2"))
-    # The K128 E2E archive can contain auxiliary backgrounds in addition to primary bags.
     table = table.join(panel.bags.select("bag_id", "qid"), on=["bag_id", "qid"], how="semi")
     exact_identity(panel.rows, table.filter(pl.col("e2e_v10_2").is_finite()), SLOT, f"{name} E2E v10.2 finite rows")
     return table.filter(pl.col("e2e_v10_2").is_finite())
@@ -413,7 +409,7 @@ class PanelScorer:
         start = time.perf_counter()
         graphs = collate_graphs([graph_from_smiles(s) for s in smiles])
         parse_seconds = time.perf_counter() - start
-        scores = run(graphs)  # Warm this actual scoring shape before timing.
+        scores = run(graphs)
         if not torch.isfinite(scores).all().item():
             raise ValueError("nonfinite score on raw drawing benchmark")
         start = time.perf_counter()

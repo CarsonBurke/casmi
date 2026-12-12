@@ -44,12 +44,10 @@ from scipy.optimize import minimize
 from casmi.eval.report import POPULARITY_EDGES, prior_score
 
 FORMAT = "casmi-prior-shift"
-MAX_TILT = 4.0  # a fitted |θ| beyond this (a 55x prior ratio) is treated as a failed fit: serve unadapted
+MAX_TILT = 4.0
 VERSION = 1
 ARTIFACT_NAME = "prior_shift.json"
-ROUTE_EDGES = (1, 2, 5)  # route-count levels: 0, 1, 2-4, >= 5
-# `casmi.envprior` env_ratio levels: synthetic-typical (< -0.5), neither, natural-product-typical (>= 0.5). The
-# eval's e180 truths sit near -0.9, its np/pub truths near +0.9.
+ROUTE_EDGES = (1, 2, 5)
 ENV_EDGES = (-0.5, 0.5)
 
 
@@ -82,7 +80,6 @@ def _library() -> pl.Expr:
     return pl.col("in_library").fill_null(False).cast(pl.Int32)
 
 
-# name -> (level expression, level count, columns read). Level 0 of each factor is the reference.
 FACTORS: dict[str, tuple] = {
     "origin": (_origin, 4, ("in_coconut", "in_lotus", "in_pubchem", "generated")),
     "popularity": (_popularity, len(POPULARITY_EDGES), ("pc_literature", "pc_patents", "pc_synonyms")),
@@ -168,7 +165,7 @@ class Calibration:
     scale: float
     bias: np.ndarray
     null: float
-    source_mass: np.ndarray  # (patterns,)
+    source_mass: np.ndarray
     source_null: float
     info: dict = field(default_factory=dict)
 
@@ -216,7 +213,6 @@ def fit_calibration(scores: np.ndarray, codes: np.ndarray, starts: np.ndarray, t
         p, p0, logz, seg = _softmax_parts(logits, b0, starts)
         lab = np.where(present, logits[np.maximum(truth, 0)], b0)
         nll = float(np.sum(w * (logz - lab))) + 0.5 * bias_ridge * float(gamma @ gamma)
-        # Gradients: expected minus observed sufficient statistics.
         wr = w[seg] * p
         g_a = np.sum(wr * rel) - np.sum((w * present) * rel[np.maximum(truth, 0)])
         g_gamma = wr @ phi_rows - (w * present) @ phi_rows[np.maximum(truth, 0)] + bias_ridge * gamma
@@ -274,7 +270,7 @@ class Shift:
     """A fitted target tilt: θ over the pattern dummies, θ_0 for the null, and what it implies."""
     theta: np.ndarray
     theta_null: float
-    target_mass: np.ndarray  # tilted source pattern distribution (patterns,)
+    target_mass: np.ndarray
     target_null: float
     info: dict
 
@@ -294,7 +290,7 @@ def fit_shift(mass: np.ndarray, null: np.ndarray, cal: Calibration, ridge: float
         u = phi @ theta
         shift = max(float(u.max()), t0)
         e, e0 = np.exp(u - shift), np.exp(t0 - shift)
-        num = mass * e  # (Q, P)
+        num = mass * e
         den = num.sum(1) + null * e0
         zs = m * e
         Z = zs.sum() + m0 * e0
@@ -307,7 +303,7 @@ def fit_shift(mass: np.ndarray, null: np.ndarray, cal: Calibration, ridge: float
     res = minimize(objective, np.zeros(D + 1), jac=True, method="L-BFGS-B", options={"maxiter": 1000})
     theta, t0 = res.x[:D], float(res.x[D])
     u = phi @ theta
-    top = max(float(u.max()), t0)  # stabilised like the objective: a runaway tilt must not overflow
+    top = max(float(u.max()), t0)
     e = m * np.exp(u - top)
     e0 = m0 * np.exp(t0 - top)
     Z = e.sum() + e0
@@ -389,7 +385,6 @@ class PriorShift:
         n = np.diff(starts)
         mean = np.add.reduceat(rel, starts[:-1]) / n
         sd = np.sqrt(np.add.reduceat((rel - np.repeat(mean, n)) ** 2, starts[:-1]) / n)
-        # Served scores should spread like the calibration's (fold-mean versus single-fold scores differ).
         shift.info["score_sd_median"] = float(np.median(sd))
         shift.info["source_score_sd_median"] = self.manifest.get("fit", {}).get("score_sd_median")
         shift.info["fallback"] = falls_back(shift, self.max_tilt)
@@ -415,9 +410,6 @@ def manifest(cal: Calibration, ridge: float, provenance: dict, top: int | None =
             "feature_names": cal.patterns.names(), "fit": cal.info, "provenance": provenance}
 
 
-# --- Fitting a release artifact from out-of-fold eval scores ---------------------------------------------------
-
-# What `casmi.rank.as_non_np` clears on a truth row, as far as the factors read it.
 CLEARED = {"in_coconut": False, "in_lotus": False, "generated": False, "n_routes": 0}
 
 
@@ -492,7 +484,6 @@ def main() -> None:
     inst = one_truth(instances(rows, queries.drop("fold"), args.cleared_share))
     arrays = list_arrays(inst, patterns)
     cal = fit_calibration(*arrays, patterns)
-    # The source mass the tilt normalises by: held-out posteriors under the query folds (`cross_fit`).
     folds = (pl.DataFrame({"qid": (inst["inst"].to_numpy()[arrays[2][:-1]] // 2).astype(np.uint32)})
              .join(queries.select(pl.col("qid").cast(pl.UInt32), "fold"), on="qid", how="left", maintain_order="left"))
     if folds["fold"].null_count():
@@ -506,7 +497,7 @@ def main() -> None:
     made = manifest(cal, args.ridge, {"rows": {str(args.rows.resolve()): file_hash(args.rows)},
                                       "queries": {str(args.queries.resolve()): file_hash(args.queries)},
                                       "weight": args.weight, "cleared_share": args.cleared_share}, args.top)
-    PriorShift(made)  # validates
+    PriorShift(made)
     out.write_text(json.dumps(made, indent=1, allow_nan=False) + "\n")
     print(json.dumps({"out": str(out), "scale": cal.scale, "null": cal.null, **cal.info,
                       "source": marginals(patterns, cal.source_mass, cal.source_null)}, indent=1))

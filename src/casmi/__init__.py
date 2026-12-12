@@ -7,9 +7,8 @@ from pathlib import Path
 
 from casmi import _moved
 
-_moved.install()  # before any import of a module by its former name (`casmi._moved`), this file's own included
+_moved.install()
 
-# By former name: it imports before and after `casmi.lab.layout move`, which runs on a tree not yet moved.
 from casmi import compile_cache, numba_cache  # noqa: E402
 
 
@@ -23,7 +22,7 @@ def _check_tree() -> None:
     if hook is None or not getattr(hook, "SRC", ""):
         return
     here, chosen = Path(__file__).resolve().parents[1], Path(hook.SRC).resolve()
-    explicit = getattr(hook, "PYTHONPATH", None)  # the hook's record at start; an older hook keeps none
+    explicit = getattr(hook, "PYTHONPATH", None)
     if explicit is None:
         explicit = () if sys.flags.ignore_environment else os.environ.get("PYTHONPATH", "").split(os.pathsep)
     if here != chosen and here not in {Path(p).resolve() for p in (*explicit, os.environ.get("CASMI_SRC")) if p}:
@@ -34,9 +33,6 @@ def _check_tree() -> None:
 
 _check_tree()
 
-# Every process stamps the persistent compile cache entries it uses, whichever site compiles, and compiles with the
-# workers its CPU grant pays for (`casmi.compile_cache`).
 compile_cache.track()
 compile_cache.size_compile_pool()
-# casmi's numba caches are kept by their sources' bytes, not the tree's path (`casmi.numba_cache`).
 numba_cache.install()

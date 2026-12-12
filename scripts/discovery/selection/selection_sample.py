@@ -94,8 +94,6 @@ def sample(mass, off, reps, flags, blocked, limit):
     case = (flags & NP) != 0
     positive = np.flatnonzero(case & allow)
     available = allow & ~case
-    # Compact catalogue groups are sorted by mass. A slice within one nominal
-    # mass has a local index, so there is no need to materialize a 91M row axis.
     nominal = np.floor(mass + 0.5).astype(np.int64)
     cuts = np.r_[0, np.flatnonzero(np.diff(nominal)) + 1, len(mass)]
     start = off[cuts]

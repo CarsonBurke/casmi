@@ -45,7 +45,7 @@ from casmi.spectra import SpectrumStore
 ROOT = Path(__file__).resolve().parents[2]
 ROSTER = ROOT / "data/roster/v2"
 BENCH = ROOT / "data/bench/np-series/v1/queries.parquet"
-MAIN = (ROOT / "data").resolve().parent  # runs/ lives in the main checkout (data/ is linked into a worktree)
+MAIN = (ROOT / "data").resolve().parent
 CKPT = MAIN / "runs/inverse/guarded-w1-whole-source-v2/best.pt"
 FAMILY = 0.7
 K = 20

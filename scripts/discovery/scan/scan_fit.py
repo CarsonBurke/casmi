@@ -165,10 +165,6 @@ def run(sources, *, profile):
     )
     table = isomer_fit.Training(inputs, isomer_support.load())
     observations = scan_inputs.Rows(scans, inputs.spectra.owners, "cuda")
-    # Pair each existing catalogue graph shape with the exact maximum
-    # physical scan count of its steps. A single padded owner may have
-    # hundreds of scans. Only on this auxiliary branch, use one scan for
-    # every loss-masked slot. Keep all real owner rows and RNG calls intact.
     table.pad_owner = int(np.argmin(np.diff(scans.owner_offsets)))
     scan_ids = table.rows.masked_fill(~table.live, table.pad_owner)
     counts = observations.count[scan_ids].sum(dim=2).cpu().numpy()

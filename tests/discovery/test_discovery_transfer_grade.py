@@ -149,7 +149,6 @@ def test_direction_uses_the_same_physical_pair_and_handles_both_kinds_of_miss():
     keep, values = grade.peer_direction(tape, sid, target, peer)
     assert keep.tolist() == [True, False, False, True]
     assert values[keep, 0].tolist() == [[5, 1], [0, 0.5]]
-    # A fixed, molecule-specific intercept cancels in log odds differences.
     tape.logits += np.array([1, 2, 4], np.float32)
     np.testing.assert_array_equal(grade.peer_direction(tape, sid, target, peer)[1], values)
 

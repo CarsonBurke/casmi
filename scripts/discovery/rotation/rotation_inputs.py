@@ -74,8 +74,6 @@ class Training(isomer_fit.Training):
         )
 
     def gather(self, addresses):
-        # The largest byte offset exceeds int32. Pass int64 addresses so the
-        # existing Triton kernel performs the stride multiplication in int64.
         return (
             isomer_fit.project(self.bits, addresses.long()),
             self.family[addresses],

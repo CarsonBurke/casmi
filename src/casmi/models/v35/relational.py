@@ -25,8 +25,6 @@ def exchange(a: Tensor, b: Tensor, v: Tensor, valid: Tensor, live: Tensor, *, pa
     if paired:
         relation = (a @ b.transpose(-1, -2)) / count
         return (relation @ v) / rivals
-    # The independent relation has rank one. Contract over j first, so
-    # neither branch materializes a [candidate,candidate,ion] tensor.
     query = a.sum(-1, keepdim=True) / count
     key = b.sum(-1, keepdim=True) / count
     return query * ((key.transpose(-1, -2) @ v) / rivals)
@@ -63,8 +61,6 @@ class Relation(nn.Module):
         factors = self.factors(self.norm(z))
         a, b, v, gate = factors.permute(0, 3, 1, 2).chunk(4, dim=1)
         message = exchange(a, b, v, valid, live, paired=self.arm != "local")
-        # Weight at the recipient cell before pooling. Averaging ungated
-        # messages can erase the difference between distinct assignments.
         z = z + self.project((gate.sigmoid() * message).permute(0, 2, 3, 1))
         return z + self.transition(z)
 
@@ -76,8 +72,6 @@ class Relation(nn.Module):
         z = self.edge(x) + self.graph(g).unsqueeze(2)
         if self.arm == "recycled":
             device = x.device.type
-            # A cached cast of a parameter first used under no_grad could
-            # otherwise be detached when reused in the differentiable pass.
             with (
                 torch.no_grad(),
                 torch.amp.autocast(device, enabled=torch.is_autocast_enabled(device), cache_enabled=False),

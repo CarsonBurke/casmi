@@ -62,7 +62,6 @@ def replay():
     physical = torch.empty_like(t.native)
     physical[order[torch.as_tensor(valid, device="cuda")].long()] = out[torch.as_tensor(valid, device="cuda")]
     require(not bad.item() and torch.isfinite(physical).all().item(), "invalid physical scores")
-    # Use the exact same normalization as training without a 70902 x 128 x 128 allocation.
     price = torch.empty_like(t.native)
     for i in range(0, len(t), 512):
         take = slice(i, i + 512)

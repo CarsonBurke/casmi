@@ -195,7 +195,6 @@ def profiles(ions, measured):
     groups = {}
     for i, k in enumerate(names):
         groups.setdefault(k, []).append(i)
-    # Duplicate acquisition identities share only neutral transition descriptors.
     active = np.full(len(ions), -1, np.int32)
     fields = np.r_[0:6, 7:16]
     for j, k in enumerate(census.owners(ions)):
@@ -211,8 +210,6 @@ def from_store(bounds, keys, measured):
     doc, ions = census.raw.load(census.SOURCE)
     profile, roots = profiles(ions, measured)
     lookup_rows = np.repeat(roots, np.diff(bounds))
-    # Identical acquisitions, if any, must be explicitly remapped before a
-    # common-key index can be queried. Reuse the first exact key location.
     rows = keys.view(np.uint64)
     shared = np.flatnonzero(roots != np.arange(len(roots)))
     alias = np.arange(len(keys), dtype=np.int32)
@@ -236,7 +233,6 @@ def from_store(bounds, keys, measured):
         args = (r["entry"], r["cut_off"], r["code"], r["signature"].view(np.uint64), r["mass"])
         found = np.full(len(unique), -1, np.int32)
         visits, checked_n = recover(*args, profile, owner, words, *table, found, len(r["moments"]))
-        # Literal reference on a systematic slice of the very same shard.
         sample = slice(i % 5, None, 293)
         reference = np.full(len(unique), -1, np.int32)
         test = np.full(len(unique), -1, np.int32)

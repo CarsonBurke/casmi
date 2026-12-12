@@ -62,8 +62,6 @@ def test_projection_connects_separate_exact_formula_components():
 
 def test_tree_keeps_spare_valence_to_connect_the_remaining_components():
     atoms, counts = _formula_slots("C2Cl6")
-    # Unconstrained Kruskal would prefer terminal-terminal bonds and also
-    # saturate carbon 0 before adding the necessary C–C bridge.
     scores = _scores(8, [(i, j, 9., 1) for i in range(2, 8) for j in range(i + 1, 8)]
                      + [(0, i, 8., 1) for i in range(2, 8)])
     with rdBase.BlockLogs():

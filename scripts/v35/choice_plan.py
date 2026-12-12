@@ -65,8 +65,6 @@ def plan(start, ion_off, budget=2048) -> list[np.ndarray]:
     for group in np.unique(groups):
         ids = np.flatnonzero(groups == group).astype(np.int64, copy=False)
         w, p = width[ids], peaks[ids]
-        # Descending width is the step floor. Different placements of the
-        # residual batch can save substantial padding with sparse scans.
         best, batches = _pack(ids[np.lexsort((-p, -w))], width, peaks, budget)
         if best[0] > 1 and best[1] > w @ p:
             for keys in ((-w, -p), (-w, p)):
@@ -93,8 +91,6 @@ def boundaries(start, ion_off, owners):
         raise ValueError("invalid candidate range")
     slots = lo[:, None] + np.arange(width.max(initial=0))
     padded = slots >= hi[:, None]
-    # A short final slate may end at the last physical address. Substitute
-    # its own first slot before indexing either side of the ion CSR.
     valid_slot = np.where(padded, lo[:, None], slots)
     first = ion_off[valid_slot]
     length = ion_off[valid_slot + 1] - first

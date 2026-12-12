@@ -32,7 +32,6 @@ class ToySpectra:
         self.lib_id = rng.integers(0, 3, n).astype(np.int8)
         self.ce = np.full((n, MAX_CE_VALUES), np.nan, np.float32)
         self.ce[::2, 0] = 30.0
-        # [M+H]+, [M-H]-, [M+Na]+
         self.adducts = SimpleNamespace(charge=np.array([1, -1, 1]), carrier_mass=np.array([np.nan, np.nan, 22.98977]))
 
     def peaks(self, s: int):
@@ -51,7 +50,7 @@ class ToyMolecules:
                        3000 + np.arange(6 * n), 4000 + np.arange(5 * n)]
         self.enabled_sources = frozenset(range(6))
         self.ok = {k: np.ones(len(h), bool) for k, h in enumerate(self.hashes)}
-        self.ok[5][::5] = False  # every structure's first generated row is held out
+        self.ok[5][::5] = False
 
     @property
     def formula(self):

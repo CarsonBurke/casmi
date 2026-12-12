@@ -162,8 +162,6 @@ def run():
     best = np.zeros((len(roles), len(q)), np.float32)
     offset = 0
     proof = 0
-    # Keep the physical corpus ordinals for fps.npy, and the *filtered*
-    # ordinals for every pack, prior and synthetic lookup.
     chunks = (
         pl.scan_parquet(table)
         .with_row_index("idx")

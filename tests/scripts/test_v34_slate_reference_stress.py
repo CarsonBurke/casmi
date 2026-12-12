@@ -13,7 +13,6 @@ from scripts.v34 import slate_model as model
 
 @pytest.fixture
 def issuer(monkeypatch):
-    # Select only coordinates with a hand-computable expectation below.
     names = ["raw", *reversed(model._LAYOUT[1:])]
     beta = {
         "conditional.shared.res": 0.5,
@@ -36,7 +35,6 @@ def issuer(monkeypatch):
 
 
 def drawings(weight):
-    # Four shared peaks, one unique to A, one zero-weight distractor.
     a = np.zeros((2, 6, 16), np.float32)
     a[:, :, 0] = 1
     a[:, :, 1] = 0.5
@@ -52,15 +50,12 @@ def drawings(weight):
 
 def reference(weight):
     """A minus B. The opposed ±160 terms cancel only in the uniform sum."""
-    # Common posterior is 1/2. Peak means are 0, 0, 12 (clamped to 5), -1/8.
     common = 0.5 * sqrt(weight)
     shift = common * (5 - 0.125) / (0.25 + 5 * common)
-    # Opposed absolute errors contribute -2 * shift and +2 * shift at weights 4 and 1.
     norm = max(1e-8, sqrt(20) * weight)
     centered = fsum((-6 * shift, 4, abs(0.25 - shift), -abs(-0.5 - shift))) * weight / norm
     residual = fsum((160, -160, 4, 0.75)) / sqrt(5)
     weighted = min(8, (3 * 160 + 4.75) * weight / norm)
-    # Equal shared prediction norms. The observation norm includes the unique peak.
     cosine = 0.75 * weight / max(1e-9, sqrt(20 * (0.5**2 + 0.25**2 + 2 * 0.125**2)) * weight)
     shared = fsum((0.75, 0.5 * residual, -0.25 * weighted, 1.5 * centered, 2 * cosine))
     return dict(raw=0.75, shared=shared, conditional=shared + 3 * tanh(1) / sqrt(5))
@@ -71,7 +66,6 @@ def reference(weight):
 def test_opposed_intensities_and_repeated_acquisitions(issuer, weight, peaks):
     a, g = drawings(weight)
     expected = reference(weight)
-    # Both orientations and an exact tie, with the same ion permutation on both sides.
     pairs = np.array([[0, 1], [1, 0], [0, 0]])
     obs = a[:, peaks][pairs].transpose(0, 2, 1, 3).reshape(-1, 2, 16)
     scores = issuer.score(obs, g[pairs], np.arange(4) * 6)
@@ -79,8 +73,6 @@ def test_opposed_intensities_and_repeated_acquisitions(issuer, weight, peaks):
         np.testing.assert_allclose(scores[arm], [margin, -margin, 0], atol=1e-13, rtol=0)
         assert scores[arm][2] == 0
 
-    # Scans alternate AAB and BBA. Interleave rows and put the rival between
-    # the twins in sorted graph order, changing which endpoint gets subtracted.
     drawing = np.array([[0, 0, 1], [1, 1, 0]] * 2).T.ravel()
     ids = np.tile([9, 3, 7, 5], 3)
     rows = np.repeat([12, 4, 8], 4)
@@ -88,7 +80,6 @@ def test_opposed_intensities_and_repeated_acquisitions(issuer, weight, peaks):
         issuer, ids, rows, np.arange(13) * 6, a[drawing][:, peaks].reshape(-1, 16), g[drawing]
     )
     for arm, margin in expected.items():
-        # AAB has edges (0, d, d), so its centered solution is (d, d, -2d)/3.
         nodes = margin * np.array([1, 1, -2]) / 3
         v = values[arm]
         np.testing.assert_allclose(v.reshape(3, 4), np.outer(nodes, [1, -1, 1, -1]), atol=1e-13, rtol=0)

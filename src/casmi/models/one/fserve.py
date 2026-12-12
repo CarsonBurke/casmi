@@ -32,7 +32,7 @@ import torch
 from casmi.cuda_graph import compiled as compile_fn
 from casmi.one import fdata, fread
 
-MAX_PEAKS, POWER = 128, 0.5  # fwd-v2's peak settings (runs/forward/v2/best.pt's config), as `fread.prepare` packs
+MAX_PEAKS, POWER = 128, 0.5
 KEYS = ["qid", "ik14"]
 
 
@@ -46,7 +46,7 @@ def load(path: Path, device: torch.device) -> tuple[torch.nn.Module, int]:
     saved = torch.load(path, mmap=True, map_location="cpu", weights_only=True)
     model = FModel(TrunkConfig(**saved["recipe"]["model"]), ForwardConfig(**saved["recipe"]["forward"]))
     values = saved["model"]
-    if "ema" in saved:  # a training checkpoint: the reads use the EMA of the trained parameters
+    if "ema" in saved:
         values = ema_weights(model, saved)
     model.load_state_dict(values, assign=True)
     return model.requires_grad_(False).eval().to(device), int(saved["step"])
@@ -76,10 +76,6 @@ def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, work
     work.mkdir(parents=True, exist_ok=True)
     have = records(rows["smiles"].drop_nulls(), workers, log=lambda *_: None).rename({"idx": "graph"})
     have = have.with_columns(supported=pl.Series(supported(MolStore(mol_cache()), have["graph"].to_numpy())))
-    # F reads a spectrum of a known adduct only. Every dev query's spectra were (`f0_step4737`'s n_views is the
-    # query's count); a served query's other spectra are left out of its sum.
-    # Membership is a lookup in a per-spectrum mask over the flat ids: an `is_in` against the store's known ids inside
-    # `list.eval` evaluates that literal (2.2M ids) once per query's list, 8 GB at 459 queries
     known = np.asarray(spectra.adduct_id) >= 0
     q = queries.select(pl.col("qid").cast(rows.schema["qid"]), spec_id=pl.col("spectra").cast(pl.List(pl.Int64)))
     flat = q.explode("spec_id", empty_as_null=False).drop_nulls("spec_id")
@@ -93,8 +89,6 @@ def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, work
         raise ValueError("a served row's query has no spectra")
     ids = np.unique(flat["spec_id"].to_numpy())
     packed = PackedSpectra.build(spectra, ids, max_peaks=MAX_PEAKS, power=POWER)
-    # The molecule-cache read takes each spectrum's peak features from the pack: fdata's own, computed once here
-    # (as `challenge_f0_score.prepare` stores them), at the offsets of their m/z
     view = fdata.Spectra(packed)
     packed.feat = np.concatenate([fdata.spectrum(view, int(i)).feat for i in ids] + [np.zeros((0, fdata.N_PEAK_FEATURES), np.float32)])
     packed.save(work / "spectra")
@@ -125,7 +119,7 @@ def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int)
         dtype = amp_dtype(device)
         wire = cuda and bool(buckets) and dtype == torch.bfloat16
         stream = fread.Stream(work, jobs, wire=wire)
-        stream.molstore_rows = True  # instances name molecule-cache rows
+        stream.molstore_rows = True
         loader = batch_loader(stream, workers, optimized=wire)
         if wire:
             functions, _ = raw_functions(model, buckets, device)

@@ -33,7 +33,6 @@ def terms(ends, tables):
     labels = [*tables[0]["kind"], *tables[1]["kind"]]
     _, kind = np.unique(labels, return_inverse=True)
     base = np.r_[tables[0]["cost"].to_numpy(), tables[1]["cost"].to_numpy()]
-    # Use cheapest generated isomer to name its chemical class. This mapping is query independent.
     names = []
     for a, c in zip(ends.gen.offset[:-1], ends.gen.offset[1:], strict=True):
         choices = ends.gen.order[a:c]

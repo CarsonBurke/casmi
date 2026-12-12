@@ -99,8 +99,6 @@ def prepare(ids, stream, ptr):
 
 
 def measure(pairs, stream, ptr, observations):
-    # Bucket by row length. Thousands of examples from one owner would
-    # otherwise force every unrelated profile to use the same wide padding.
     start = perf_counter()
     owner, graph = np.divmod(pairs, WIDTH)
     unique, take = np.unique(graph, return_inverse=True)

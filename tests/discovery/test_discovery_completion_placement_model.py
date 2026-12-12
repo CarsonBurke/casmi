@@ -45,7 +45,6 @@ def test_legal_set_contrasts_have_no_address_or_gauge_signal():
     perm = torch.tensor([2, 0, 1, 4, 3, 5])
     shift = lists.expand(torch.tensor([10.0, 8, -30]))[:, None]
     torch.testing.assert_close(law.design(x[perm] + shift, lists), expected[perm], atol=1e-8, rtol=1e-9)
-    # The synthetic priors stop before the first fragment measurement.
     altered = x.clone()
     altered[:, 44:] *= 2
     torch.testing.assert_close(law.design(altered, lists)[:, law.COLS["one"]], expected[:, law.COLS["one"]])

@@ -125,8 +125,6 @@ def _historical(data, c2, member, full, cleared, q, exposure):
 def compare(data, control, trial):
     from casmi.eval.screen import read_pair
 
-    # The shared reader validates both source tapes and appends the grade to
-    # the cumulative ledger before releasing any scores. No fallback path.
     panel, cells, rr, bindings = read_pair(data, control, trial)
     exact, masks, keep = deltas.exact_roster(panel, cells)
     design, (full, cleared) = _registered(data, exact, masks, rr, keep, bindings)

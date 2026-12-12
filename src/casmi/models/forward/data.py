@@ -46,44 +46,28 @@ I_H = ELEMENT_INDEX["H"]
 I_N = ELEMENT_INDEX["N"]
 I_O = ELEMENT_INDEX["O"]
 
-# Forward-v10 structurally-grounded neutral-loss / rearrangement basis filling idle lanes 42..63
-# of the 64-bit `ITEM_TILE = 64` validity bitmask on primary carrier k = 0.
-# Each entry is (label, dC, dH_loss, dN, dO), where ion mass is
-#   formula_mass - (dC*M_C + dH_loss*M_H + dN*M_N + dO*M_O) + proton_delta - charge*ELECTRON
-# and strict formula gating requires C >= dC, N >= dN, O >= dO, and H + proton_h - dH_loss >= 0.
 NL64_SPECS: tuple[tuple[str, int, int, int, int], ...] = (
-    # -CO (dC=1, dO=1, dH_loss in {-1, 0, +1}): lanes 42..44
     ("-CO+H", 1, -1, 0, 1),
     ("-CO", 1, 0, 0, 1),
     ("-CO-H", 1, 1, 0, 1),
-    # -CO2 (dC=1, dO=2, dH_loss in {-1, 0, +1}): lanes 45..47
     ("-CO2+H", 1, -1, 0, 2),
     ("-CO2", 1, 0, 0, 2),
     ("-CO2-H", 1, 1, 0, 2),
-    # -HCOOH / -H2O-CO / -H2O-CH2O (dC=1, dO=2, dH_loss in {2, 3, 4}): lanes 48..50
-    # (dH_loss=1 = -CHO2 is already covered by lane 47 -CO2-H, keeping all 64 tuples strictly unique)
     ("-HCOOH", 1, 2, 0, 2),
     ("-HCOOH-H", 1, 3, 0, 2),
     ("-H2O-CH2O", 1, 4, 0, 2),
-    # -CH2O (dC=1, dO=1, dH_base=2, dH_shift in {0, +1} -> dH_loss in {2, 3}): lanes 51..52
     ("-CH2O", 1, 2, 0, 1),
     ("-CH3O", 1, 3, 0, 1),
-    # -CH3OH (dC=1, dO=1, dH_base=4, dH_shift in {0, +1} -> dH_loss in {4, 5}): lanes 53..54
     ("-CH3OH", 1, 4, 0, 1),
     ("-CH3OH-H", 1, 5, 0, 1),
-    # -C2H2O ketene (dC=2, dO=1, dH_base=2, dH_shift in {-1, 0, +1} -> dH_loss in {1, 2, 3}): lanes 55..57
     ("-C2HO", 2, 1, 0, 1),
     ("-C2H2O", 2, 2, 0, 1),
     ("-C2H3O", 2, 3, 0, 1),
-    # -H2O-CO2 (dC=1, dO=3, dH_base=2, dH_shift in {0, +1} -> dH_loss in {2, 3}): lanes 58..59
     ("-H2O-CO2", 1, 2, 0, 3),
     ("-H2O-CO2-H", 1, 3, 0, 3),
-    # -3*H2O (dC=0, dO=3, dH_base=6, dH_shift=0 -> dH_loss=6): lane 60
     ("-3H2O", 0, 6, 0, 3),
-    # -NH3 (dN=1, dH_base=3, dH_shift in {0, +1} -> dH_loss in {3, 4}): lanes 61..62
     ("-NH3", 0, 3, 1, 0),
     ("-NH3-H", 0, 4, 1, 0),
-    # -C2H4 (dC=2, dH_base=4, dH_shift=0 -> dH_loss=4): lane 63
     ("-C2H4", 2, 4, 0, 0),
 )
 assert len(NL64_SPECS) == ITEMS_V10 - ITEMS_V8
@@ -111,7 +95,6 @@ for _idx, (_lbl, _dc, _dhl, _dn, _do) in enumerate(NL64_SPECS):
     LANE64_CARRIER[_j] = 0
     LANE64_NL_MASS_DELTA[_j] = -(_dc * M_C + _dhl * M_H + _dn * M_N + _do * M_O)
 
-# Verify strict non-duplication of (carrier, dC, dH_loss, dN, dO) across all 64 lanes.
 _LANE64_TUPLES = [
     (int(LANE64_CARRIER[j]), int(LANE64_DC[j]), int(LANE64_DH_LOSS[j]), int(LANE64_DN[j]), int(LANE64_DO[j]))
     for j in range(ITEMS_V10)
@@ -131,8 +114,6 @@ MATCH_PPM = 30.0
 MATCH_ABS = 0.003
 C13_SHIFT = 1.0033548
 
-# Per-peak features of the measured spectrum alone (`peak_features`), read by a spectrum-side noise model
-# (`casmi.forward.model.PeakNoise`). Nothing here depends on a candidate structure.
 PEAK_FEATURES = ("mz_over_precursor", "loss_100", "log_mz", "rel_intensity", "log_rel_intensity", "rank",
                  "log_n_peaks", "isotope_of_stronger", "has_isotope", "defect_sin", "defect_cos",
                  "loss_defect_sin", "loss_defect_cos", "precursor")
@@ -192,18 +173,18 @@ def _peak_features(mz, it, precursor_mz, tol_ppm, tol_abs):
         return out
     top = max(it.max(), np.finfo(np.float64).tiny)
     rank = np.empty(n)
-    rank[np.argsort(-it, kind="mergesort")] = np.arange(n)  # stable: ties ranked in peak order
+    rank[np.argsort(-it, kind="mergesort")] = np.arange(n)
     two_pi = 2 * np.pi
     precursor_tol = max(tol_ppm * 1e-6 * precursor_mz, tol_abs)
     for i in range(n):
         tol = max(tol_ppm * 1e-6 * mz[i], tol_abs)
         isotope_of_stronger = False
-        for j in range(n):  # i is j's +1 isotope, j stronger
+        for j in range(n):
             if abs(mz[i] - mz[j] - C13_SHIFT) <= tol and it[j] > it[i]:
                 isotope_of_stronger = True
                 break
         has_isotope = False
-        for k in range(n):  # k is i's +1 isotope (tolerance at k's mass)
+        for k in range(n):
             if abs(mz[k] - mz[i] - C13_SHIFT) <= max(tol_ppm * 1e-6 * mz[k], tol_abs):
                 has_isotope = True
                 break
@@ -257,7 +238,6 @@ def match_peaks(item_mz, item_valid, base, order, peaks, tol_ppm, tol_abs):
         for j in range(J):
             if np.isnan(off[j]):
                 continue
-            # The offset is exact only to rounding, so search a slightly wider window and test exactly.
             r = np.searchsorted(sb, m - w - off[j] - 1e-6)
             stop = np.searchsorted(sb, m + w - off[j] + 1e-6, side="right")
             while r < stop:
@@ -277,7 +257,6 @@ def match_peaks(item_mz, item_valid, base, order, peaks, tol_ppm, tol_abs):
                 d_out[n] = m - v
                 v_out[n] = v
                 n += 1
-        # Insertion sort of this peak's few hits by (m/z, item).
         for a in range(first + 1, n):
             i, d, v = i_out[a], d_out[a], v_out[a]
             b = a - 1
@@ -336,15 +315,12 @@ class MoleculeSource:
     index: int
 
 
-# Attention bias categories of a (query, key) token pair: hop distance 0..MAX_SPD + 1 between atoms of
-# one molecule, then the molecule's global token to and from its atoms, a token with itself where no
-# atom pair applies (the global token, padding), and masked (different molecules, padding).
 SPD_GLOBAL_OUT = MAX_SPD + 2
 SPD_GLOBAL_IN = MAX_SPD + 3
 SPD_SELF = MAX_SPD + 4
 SPD_MASKED = MAX_SPD + 5
-N_SPD_CODES = MAX_SPD + 5  # unmasked categories
-N_BOND_CODES = 6  # bond types 0..4 (0 = not bonded) and 5 = no atom pair
+N_SPD_CODES = MAX_SPD + 5
+N_BOND_CODES = 6
 NO_BOND = N_BOND_CODES - 1
 @njit(cache=True)
 def item_table_v10(
@@ -411,7 +387,6 @@ def item_table_v10(
 
 assert (SPD_MASKED + 1) * N_BOND_CODES <= 256 and ITEMS <= 64
 
-# Per-item batch costs, in this order: what one (molecule, spectra) item adds to a batch's dimensions.
 COSTS = ("mols", "tokens", "frags", "bonds", "formulas", "spectra", "item_rows", "pairs", "peaks")
 
 
@@ -442,8 +417,6 @@ class BatchShape:
     pairs: int
     peaks: int
     edges: int
-    # Columns of the per-peak spectrum features (`peak_features`): N_PEAK_FEATURES for a model with a
-    # spectrum-side noise model, else 0 (no field; the layout of every earlier batch).
     peak_feats: int = 0
 
     @property
@@ -459,21 +432,21 @@ class BatchShape:
         i32, u8, f32 = np.int32, np.uint8, np.float32
         return {
             "tok_feat": (u8, (T, N_ATOM_FEAT)),
-            "tok_kind": (u8, (T,)),  # 0 padding, 1 global token, 2 atom
+            "tok_kind": (u8, (T,)),
             "tok_mol": (i32, (T,)),
-            "pair_code": (u8, (self.rows, L, L)),  # spd category * N_BOND_CODES + bond code
+            "pair_code": (u8, (self.rows, L, L)),
             "mol_tok": (i32, (self.mols,)),
             "mol_atoms": (i32, (self.mols,)),
             "chunk_row": (i32, (self.chunks,)),
             "frag_lo": (np.int64, (SL,)),
             "frag_hi": (np.int64, (SL,)),
-            "frag_base": (i32, (SL,)),  # row position of the fragment's molecule's first atom
+            "frag_base": (i32, (SL,)),
             "frag_mol": (i32, (SL,)),
             "frag_cuts": (u8, (SL,)),
             "frag_cut_bonds": (i32, (SL, MAX_K)),
             "frag_formula": (i32, (SL,)),
             "bond_tok": (i32, (self.bonds, 2)),
-            "bond_u": (u8, (self.bonds,)),  # first endpoint's index within its molecule
+            "bond_u": (u8, (self.bonds,)),
             "bond_feat": (u8, (self.bonds, N_BOND_FEAT)),
             "formula_vec": (np.int16, (self.formulas, len(ELEMENTS))),
             "spec_mol": (i32, (S,)),
@@ -486,7 +459,7 @@ class BatchShape:
             "precursor_mz": (f32, (S,)),
             "log_range": (f32, (S,)),
             "row_spec": (i32, (R,)),
-            "item_valid": (np.int64, (R,)),  # bit j: item j valid
+            "item_valid": (np.int64, (R,)),
             "pair_frag": (i32, (self.pairs,)),
             "pair_row": (i32, (self.pairs,)),
             "peak_spec": (i32, (self.peaks,)),
@@ -528,7 +501,7 @@ class BatchShape:
         perm = rng.permutation(len(costs))
         ends = pack_greedy(costs[perm], unlimited)
         totals = np.add.reduceat(costs[perm], np.r_[0, ends[:-1]])
-        totals = totals[:-1] if len(totals) > 1 else totals  # the last batch is partial
+        totals = totals[:-1] if len(totals) > 1 else totals
         caps = np.maximum(np.ceil(np.quantile(totals, quantile, axis=0)), costs.max(0)).astype(np.int64)
         caps[COSTS.index("pairs")] = pair_budget
         c = dict(zip(COSTS, caps.tolist(), strict=True))
@@ -690,7 +663,6 @@ class Collator:
                      formula_mass: np.ndarray, formula_h: np.ndarray, formula_o: np.ndarray,
                      order: np.ndarray) -> tuple[np.ndarray, ...]:
         imz, ivalid = item_table(formula_mass, formula_h, formula_o, charge, carrier_mass, carrier_h, N_LOSS - 1)
-        # A fragment ion cannot be heavier than its precursor (H-shifted items can be, nominally).
         ivalid &= imz <= p_mz + max(self.tol_ppm * 1e-6 * p_mz, self.tol_abs)
         pk, item, d = match_peaks(imz, ivalid, formula_mass, order, mz, self.tol_ppm, self.tol_abs)
         return ivalid, pk, item, d
@@ -723,7 +695,6 @@ class Collator:
         n_atoms = np.array([src.store.atom_off[src.index + 1] - src.store.atom_off[src.index] for src, _ in batch])
         row, off = pack_rows(n_atoms + 1, L, shape.rows)
 
-        # Token rows: global token then atoms per molecule; pair codes default to masked, self on the diagonal.
         code = v["pair_code"]
         if self.pair_codes:
             code[:] = SPD_MASKED * N_BOND_CODES + NO_BOND
@@ -772,7 +743,6 @@ class Collator:
             mol_formula_h.append(fv[:, I_H].astype(np.int64))
             mol_formula_o.append(fv[:, I_O].astype(np.int64))
 
-        # Fragment slots, row by row; each row's fragments padded to whole chunks.
         v["frag_cut_bonds"][:] = -1
         frag_slot = np.zeros(n_mols, np.int64)
         frag_formula = [None] * n_mols
@@ -801,7 +771,6 @@ class Collator:
                 raise BatchOverflow("fragment slots")
             v["chunk_row"][start // K : slot // K] = r
 
-        # Spectra: conditions, item tables, peaks and matches.
         S_dummy, R_dummy, Q_dummy = shape.spectra - 1, shape.item_rows - 1, shape.peaks - 1
         n_spec = n_rows = n_pairs = n_peaks = n_edges = 0
         bits = np.int64(1) << np.arange(ITEMS, dtype=np.int64)
@@ -851,9 +820,6 @@ class Collator:
 
         self.extend(v, batch, Placement(frag_slot, spec_start, np.array(row_start, np.int64), n_spec, n_rows))
 
-        # Padding: every padded element points at the dummy spectrum / row / peak, whose one valid item is
-        # reached by the padded pairs (there is always at least one), so all of it stays finite; padded
-        # peaks weigh zero, so none of it reaches the loss or the gradient.
         v["spec_valid"][:n_spec] = True
         v["ce"][n_spec:] = np.nan
         v["log_range"][n_spec:] = np.log(2.0)

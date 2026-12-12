@@ -217,7 +217,6 @@ def products():
             for v, lengths in zip(layers, (np.diff(source.cut_off), extra.lengths, new.lengths), strict=True)
         ]
     )[rows]
-    # The 90M-row dictionary is read only for these 108k physical slots.
     fp = np.load("data/e2s/isomers/fp.npy", mmap_mode="r", allow_pickle=False)
     require(fp.dtype == np.uint64 and fp.shape == (90821723, 32), "wrong fingerprint inventory")
     fp._mmap.madvise(mmap.MADV_RANDOM)
@@ -402,7 +401,6 @@ def overview(menus, rep, masks):
 
 def design(menus, label):
     a, b = (m.partition(m.equal if label == "same_formula" else m.peers, match=True) for m in menus)
-    # Match the frequency histogram by drawing an equal number in each bin.
     draw = np.minimum(a[0], b[0])
 
     def total(pair):

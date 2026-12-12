@@ -91,7 +91,7 @@ def test_interleaved_empty_owners_keep_separate_quotas_and_ties(reader):
 
 def test_no_scan_cap_or_cross_owner_assignment_for_interleaved_raw_scans(reader):
     raw = scans(["b", "a", "b", "c", "b", "b", "c", "b", "b"], peaks=True)
-    raw = pl.concat([raw, raw.head(1)])  # exact repeat removed
+    raw = pl.concat([raw, raw.head(1)])
     blocks = []
     reader._score_block = lambda out, block, store, spectra: blocks.append(block)
     reader.score(raw, Store(), ["c", "b", "a", "b"], [2, 1, 3, 0])

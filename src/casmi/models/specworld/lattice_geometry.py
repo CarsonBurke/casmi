@@ -70,8 +70,6 @@ def ion_carriers(adduct: str, *, include_partial_carriers: bool = True) -> tuple
     full = np.zeros(N_ELEM, np.int64)
     _, retained = adduct_carrier(adduct)
     if retained is None:
-        # adduct_carrier omits plain +/-H. A doubly charged [+H] ion can retain
-        # one H even though its default carrier is two protons.
         full[H] = 1 if a.charge > 0 else -1
     else:
         for e, n in retained.items():
@@ -124,13 +122,13 @@ def ion_count_bounds(
 class LatticeEdges:
     """Unique matching nodes and COO edges to the original peak ordinals."""
 
-    counts: np.ndarray  # (nodes, elements), int16
-    carrier: np.ndarray  # (nodes,), int32
-    node: np.ndarray  # (edges,), int32
-    peak: np.ndarray  # (edges,), int32
-    mz: np.ndarray  # (edges,), float64
-    log_isotope: np.ndarray  # (edges,), float32
-    order: np.ndarray  # (edges,), uint8
+    counts: np.ndarray
+    carrier: np.ndarray
+    node: np.ndarray
+    peak: np.ndarray
+    mz: np.ndarray
+    log_isotope: np.ndarray
+    order: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -325,7 +323,6 @@ class LatticeGeometry:
         self._used = 0
 
     def _index(self, upper):
-        # The same heavy index works across charges, carriers, scans and H counts.
         key = tuple(int(n) if e != H else 0 for e, n in enumerate(upper))
         old = self._cache.get(key)
         if old is not None:

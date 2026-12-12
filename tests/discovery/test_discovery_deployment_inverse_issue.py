@@ -40,8 +40,6 @@ def fixture():
 
 
 def model():
-    # Keep every SiLU row SIMD aligned like 1024-wide production. A width-8
-    # CPU fixture straddles scalar and vector tails when a row changes slots.
     return isomer.Isomer("catalogue", width=8, hidden=32, channels=(4, 4, 4, 4)).eval()
 
 

@@ -25,16 +25,16 @@ def test_complete_directions_and_ambiguous_new_edges():
     known = spectra([(0, 300, 1, a), (1, 250, -1, b), (2, 200, 1, a), (3, 500, 1, [77]), (4, 250, 1, a)])
     extra = spectra(
         [
-            (5, 300.01, 1, b),  # longer original
-            (6, 250.01, -1, a),  # shorter original
-            (2, 200.01, 1, b),  # self
-            (7, 501.5, 1, [77]),  # short equal
+            (5, 300.01, 1, b),
+            (6, 250.01, -1, a),
+            (2, 200.01, 1, b),
+            (7, 501.5, 1, [77]),
             (8, 550, 1, b),
-            (9, 550.01, 1, a),  # two originals
+            (9, 550.01, 1, a),
             (10, 600, -1, b),
-            (12, 600.01, -1, a),  # shorter unindexed
+            (12, 600.01, -1, a),
             (11, 650, 1, a),
-            (12, 650.01, 1, b),  # longer unindexed
+            (12, 650.01, 1, b),
         ]
     )
     mask = np.zeros(12, bool)

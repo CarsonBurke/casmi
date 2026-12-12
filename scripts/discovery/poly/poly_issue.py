@@ -65,7 +65,6 @@ def score(net, graph, trees, obs):
         views.append(
             torch.stack([net.spectrum(graph, obs, tree, params, mode).gather(2, target) for mode in MODES])
         )
-    # Integrate latent alternatives, never take the best for a known measurement.
     scores = torch.stack(views).mean(0).log().mean(-1)
     joint, uniform, stationary = scores.mean(-1).unbind(0)
     nominal, fine = scores[0].unbind(-1)
@@ -81,7 +80,6 @@ def predict(role, net, scans, table, positions, profile):
         torch.equal(lengths > 0, pos >= 0) and torch.equal(lengths.flatten(), store.lengths(pos.flatten())),
         "length mismatch",
     )
-    # Encode each structure once per occurrence, reuse for its complete acquisition series.
     ns = scans.offset.diff()
     flat = torch.nonzero((pos >= 0).flatten()).flatten()
     owner = flat // pos.size(1)

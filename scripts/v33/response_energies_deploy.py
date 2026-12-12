@@ -37,7 +37,6 @@ def schedule(off, ids, adduct, charge, domain, levels):
     ce = np.where((levels > 0) & np.isfinite(levels), levels, 0.0)
     mean = ce.astype(float).sum(1) / (ce > 0).sum(1).clip(min=1)
     channel = np.column_stack([owner, adduct, charge, domain])
-    # Stable first measurement at each distinct stepped dose.
     keys = np.column_stack([channel, ce])
     _, first = np.unique(keys, axis=0, return_index=True)
     singles = np.arange(n) + 1
@@ -50,7 +49,6 @@ def schedule(off, ids, adduct, charge, domain, levels):
     sizes = np.diff(boundaries)
     many = sizes > 1
     multi = order[boundaries[:-1][many]]
-    # An upper bound from polarity and adduct alone, ignoring source and instrument.
     reduced = np.column_stack([channel[:, :3], ce])
     unique = np.unique(reduced[mean > 0], axis=0)
     keys, counts = np.unique(unique[:, :3], axis=0, return_counts=True)

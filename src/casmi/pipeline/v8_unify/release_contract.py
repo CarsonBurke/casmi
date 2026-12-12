@@ -31,12 +31,9 @@ FORMULA_INDEX_ALLOWLIST: frozenset[str] = frozenset(
     }
 )
 
-# Exact source-tree staging allowlist for `src/casmi/`
 SOURCE_TREE_ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".py", ".pyi"})
 SOURCE_TREE_ALLOWED_FILENAMES: frozenset[str] = frozenset({"py.typed"})
 
-# Exact runtime files read by `ModularNPIndex.load_default(..., include_hydro_parts=False, v4_clean=True)`
-# from `--data-root` (`load_v4_embargo_keys`). Nothing outside this allowlist is ever staged or read.
 DATA_ROOT_REQUIRED_RELPATHS: tuple[str, ...] = (
     "tmp/writer_analog_20261124/analog_store_v4_clean/forbidden_keys.npy",
     "tmp/writer_analog_20261124/wpack2_p128_guarded/molecules.parquet",
@@ -54,7 +51,6 @@ DATA_ROOT_ALLOWLIST: frozenset[str] = frozenset(
     (*DATA_ROOT_REQUIRED_RELPATHS, *DATA_ROOT_OPTIONAL_RELPATHS)
 )
 
-# Exact runtime files loaded by `casmi.spectra.SpectrumStore.__init__` (matching `casmi.data.library.STORE_FILES`)
 SPECTRUM_STORE_REQUIRED_FILES: tuple[str, ...] = (
     "mz.npy",
     "intensity.npy",
@@ -80,8 +76,6 @@ C1_CORPUS_REQUIRED_RELPATHS: tuple[str, ...] = (
 )
 C1_CORPUS_ALLOWLIST: frozenset[str] = frozenset(C1_CORPUS_REQUIRED_RELPATHS)
 
-# Authoritative on-disk SHA-256 digests & byte sizes of `data/library_open_v2/`
-# (`structures.parquet` + all 6 files in `spectra_store/`).
 LIBRARY_OPEN_V2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
 LIBRARY_OPEN_V2_SPECTRA_META_SHA256 = "8bec3d6eac5f5ec668704ca444650f800c0a04df7717e2a5ca5cbd04e887e8cd"
 LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256: dict[str, str] = {
@@ -112,12 +106,9 @@ C1_PINNED_CORPUS_SPECTRA_STORE_SHA256_BY_NAME: dict[str, dict[str, str]] = {
 C1_PINNED_CORPUS_SPECTRA_STORE_BYTES_BY_NAME: dict[str, dict[str, int]] = {
     "library_open_v2": LIBRARY_OPEN_V2_SPECTRA_STORE_BYTES,
 }
-# Large binary peak arrays eligible for manifest-backed verification ONLY during commit-stub preflight
-# (`verify_payload_hashes=False` AND file size > 100 MiB) so slow Kaggle gcsfuse stays well under 60s.
 SPECTRUM_STORE_LARGE_PAYLOAD_FILES: frozenset[str] = frozenset({"mz.npy", "intensity.npy"})
 SPECTRUM_STORE_STUB_HASH_THRESHOLD_BYTES: int = 100 * 1024 * 1024
 
-# Exact runtime inference files loaded by `casmi.writer.specgen_v4.SpecEmbedDonorStore.__init__` / `.donor_keys`
 SPECGEN_DONOR_STORE_REQUIRED_FILES: tuple[str, ...] = (
     "meta.json",
     "adduct_carrier.npy",
@@ -134,7 +125,6 @@ SPECGEN_DONOR_STORE_REQUIRED_FILES: tuple[str, ...] = (
 )
 SPECGEN_DONOR_STORE_ALLOWLIST: frozenset[str] = frozenset(SPECGEN_DONOR_STORE_REQUIRED_FILES)
 
-# Exact runtime files loaded by `casmi.generate.donor_retriever.DonorEmbeddingBank.load`
 MODULAR_NP_BANK_REQUIRED_FILES: tuple[str, ...] = (
     "keys.npy",
     "masses.npy",
@@ -148,7 +138,6 @@ MODULAR_NP_BANK_ALLOWLIST: frozenset[str] = frozenset(
     (*MODULAR_NP_BANK_REQUIRED_FILES, *MODULAR_NP_BANK_OPTIONAL_FILES)
 )
 
-# Exact runtime files loaded by `casmi.specworld.gc_serve` for SpecEmbed-v3 & DistillStore donor caches
 SPECEMBED_V3_CACHE_REQUIRED_FILES: tuple[str, ...] = (
     "meta.json",
     "keys.parquet",

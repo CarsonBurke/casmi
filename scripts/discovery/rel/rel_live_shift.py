@@ -19,7 +19,7 @@ CELLS = 2048
 def regime(scans):
     """One exact adduct and ordered collision energy sequence per represented scan."""
     cols = np.ascontiguousarray(scans[:, [6, 8, 10, 11, 12, 13, 14, 15]], dtype="<f4")
-    cols[cols == 0] = 0.0  # Treat a signed zero as the same energy.
+    cols[cols == 0] = 0.0
     return cols.view("V32").ravel()
 
 
@@ -42,7 +42,6 @@ def signature(values, fit=None):
             "missing or repeated scan representative",
         )
         records.append(x[chosen])
-        # The model's individual lookup tables apply round-to-even and signed modulo.
         mz = np.rint(x[:, :, 0]).astype(np.int32) % CELLS
         loss = np.rint(x[:, :, 1]).astype(np.int32) % CELLS
         adduct = x[:, :, 6].astype(np.int32)

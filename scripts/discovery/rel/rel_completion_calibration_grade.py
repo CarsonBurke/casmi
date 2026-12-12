@@ -34,7 +34,6 @@ def ranks(db, novel, answer, hits, log_events):
         t = np.maximum(t, w[:, 1] + novel[hits].max())
     counts = np.zeros((len(w), 2), np.int32)
     for k, axis in enumerate((db[np.arange(len(db)) != answer], novel[~hits])):
-        # Group identical thresholds to avoid redundant full-list comparisons.
         params, inv = np.unique(np.stack((w[:, k], t), axis=1), axis=0, return_inverse=True)
         local = np.zeros((len(params), 2), np.int32)
         for start in range(0, len(axis), 4096):

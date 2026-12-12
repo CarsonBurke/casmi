@@ -76,8 +76,6 @@ def test_exact_zero_variance_and_log_floor_underflow():
 
 
 def test_three_upper_bounds_cover_literal_full_geometry_log_errors():
-    # 33 rivals, a 32-draw pool, eight independent rank offsets and one
-    # omitted row. All 6,720 × 33 combinations fit in a small dense array.
     n = 33
     prices = np.linspace(2, -3, n + 1)
     _, _, _, f, var = mass.row_stats(prices, n, np.arange(n + 1) < n, test.DEPTHS)

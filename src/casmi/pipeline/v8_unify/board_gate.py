@@ -25,11 +25,6 @@ from casmi.v8_unify.replay import SWAPGUARD_PERM_CAP, SWAPGUARD_RHO_CAP, paired_
 
 PROTOCOL_CELLS_REL = Path("tmp/kaggle_v8_20261128/protocol_panel/w1_protocol_cells.parquet")
 
-# Board-matched class and (pool, cls) target weights from docs/model.md §1.1-§1.4:
-#   e180 = 0.10 + 0.04 = 0.14 (matches 0.14 [0.078, 0.228])
-#   np   = 0.10 + 0.23 + 0.11 = 0.44 (100% timsTOF CE-present)
-#   pub  = 0.08 + 0.24 + 0.10 = 0.42
-#   C1   = 0.18, C2 = 0.57, C3 = 0.25
 BOARD_CLASS_WEIGHTS: dict[str, float] = {
     "C1": 0.18,
     "C2": 0.57,
@@ -47,7 +42,6 @@ BOARD_CELL_WEIGHTS: dict[tuple[str, str], float] = {
     ("pub", "C3"): 0.10,
 }
 
-# Within the C2 class mass (0.57), share allocated to W1_C2_board vs zero-shot cross-lab panels
 DEFAULT_C2_W1_SHARE = 0.50
 DEFAULT_C2_NP500_SHARE = 0.25
 DEFAULT_C2_H1_SHARE = 0.25
@@ -276,8 +270,6 @@ def _paired_composite_bootstrap(
         d_boot = fd[idx].sum(axis=1) / np.maximum(fw[idx].sum(axis=1), 1e-30)
         return b_m, a_m, d_boot
 
-    # Resample W1 families ONCE per draw so C1/C2/C3 stay coupled on shared families,
-    # then reapply exact fixed board cell weights on EVERY bootstrap draw!
     _, w1_codes = np.unique(w1_fam, return_inverse=True)
     n_w1_fam = int(w1_codes.max()) + 1
     w1_idx = rng.integers(0, n_w1_fam, size=(draws, n_w1_fam))
@@ -404,7 +396,6 @@ def evaluate_board_matched_gate(
         cfg=cfg,
     )
 
-    # Mixture sensitivity across C3 share in {0.15, 0.25, 0.35} and cross-lab C2 share in {0.0, 0.35, 0.50}
     sensitivity: dict[str, float] = {}
     for c3_s in (0.15, 0.25, 0.35):
         c2_s = 1.0 - cfg.c1_weight - c3_s
@@ -455,7 +446,6 @@ def evaluate_board_matched_gate(
         b_h1 = baseline["h1"]
         b_np = baseline["np500"]
 
-        # Post-stratified W1 board-weighted bootstrap reusing exact fixed board cell weights per draw
         rng_w1b = np.random.default_rng(1)
         _, w1_codes = np.unique(w1_fam, return_inverse=True)
         n_w1_fam = int(w1_codes.max()) + 1
@@ -540,7 +530,6 @@ def check_retrodiction(
     h1_order = sorted(shared, key=lambda s: systems[s]["h1"], reverse=True)
 
     exact_rank_match = bmg_order == lb_order
-    # Pairwise concordance (Kendall tau-a)
     concordant = 0
     total_pairs = 0
     for i in range(len(shared)):

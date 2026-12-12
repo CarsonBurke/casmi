@@ -377,7 +377,6 @@ def run_score_fwd6v2(
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-        # Fail-closed assertions per slate & per bucket
         if out_df.height != cands.height:
             raise RuntimeError(f"[score_fwd6v2] {panel} row count mismatch: {out_df.height} != {cands.height}")
         chk = cands.select("qid", "ik14", "bucket").join(out_df, on=["qid", "ik14"], how="left")

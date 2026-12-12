@@ -52,7 +52,6 @@ def test_compact_guard_keeps_bf16_scale_and_outlier_limits_per_field():
         grad["p"].add_(0.04)
     with pytest.raises(RuntimeError, match="divergence on 'p'"):
         joint._check_hybrid_grid(ref, grad, chosen)
-    # Exceeds only the peak threshold, on a single coordinate.
     with torch.no_grad():
         grad["p"].copy_(ref["p"])
         grad["p"][0, 0, 0] += 0.16

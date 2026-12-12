@@ -23,7 +23,6 @@ def _choose(n, edges, usage, selected, variant, priority, sets):
         for j in range(m):
             a = edges[j] & 255
             b = (edges[j] >> 8) & 255
-            # A graph-local permutation, independent of its roster and owner.
             t = min(a, b) * LIMIT + max(a, b) + 16384 * (variant + VARIANTS * trial + 1)
             t = ((t ^ (t >> 16)) * 0x45D9F3B) & 0xFFFFFFFF
             t = ((t ^ (t >> 16)) * 0x45D9F3B) & 0xFFFFFFFF
@@ -114,8 +113,6 @@ def _orient(n, adj, degree, code, branch, parent, order, place, scratch, out):
             v = adj[u, j]
             if v != parent[u]:
                 branch[u, v] = _message(u, v, adj, degree, branch, scratch)
-    # Emit reverse preorder. At every fork, visit the cheapest branch first
-    # in this reverse traversal, leaving the costliest first in postorder.
     order[0] = root
     parent[root] = -1
     end = 1

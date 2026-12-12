@@ -39,8 +39,6 @@ def anchors(batch, b, kept, stored):
 
 
 def direct(b, owner):
-    # No hashing, grouping, zero-pruning, or aliasing. Expand this query's
-    # original physical cuts in candidate order, retaining duplicates.
     take = b.index[owner]
     sizes = b.cut_off[take + 1] - b.cut_off[take]
     first = b.cut_off[take] - (sizes.cumsum() - sizes)

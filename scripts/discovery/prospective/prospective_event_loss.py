@@ -236,7 +236,6 @@ def summarize(h, groups, plan, x, present):
 def cost(v, two, axis, counts):
     primary, secondary = [int(x) for x in counts]
     h, m, d = cleavage.HIDDEN, cleavage.MESSAGE, path_reader.DIM
-    # K1 observation, event (twice), send and receive. K2 product, mark and output.
     mac1 = 32 * h + 2 * h + 3 * h * m
     mac2 = 2 * 32 * d + d
 

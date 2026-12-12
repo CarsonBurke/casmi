@@ -39,7 +39,6 @@ def price(db, x, effects, grid, settings):
         and not np.isfinite(prices["db"][:, 128:]).any(),
         "different 40569/70 control",
     )
-    # Retain the inverse map back to the actual 16-element compositions.
     formulas = np.concatenate((grid.formula[db.groups], c.formula, w.formula), axis=1).astype(np.int32)
     good = p.groups >= 0
     table = np.zeros((p.groups.max() + 1, 16), np.int32)

@@ -18,10 +18,10 @@ PINS = {
     "native": "635d7bbd07de2c321f628cd583182854e5feba7d1c3a491b7f81cb06b1421930",
     "free": "1c778006788e1f08bf8561d90f54e77a66bf3919d454931da5ccb0daa4f6dd3b",
 }
-RESOLVER = "2dff3b517dab87848617f43435ceb4052748dc65452d7d8caa49b1cd80c81c55"
+RESOLVER = "cb7559389f1750f4ac28877dac4951ff02b11e4f16b49767bc2786c039329b90"
 PAD, BOS, EOS = 0, 1, 2
 CHUNK, WIDTH, BATCH = 23, 32, 32
-KV_BYTES = 16384  # 2.53125 GiB for 1024 lanes × 162 steps, confirmed by 37614's KV geometry
+KV_BYTES = 16384
 
 
 def positions(ids, done):
@@ -112,7 +112,6 @@ def branches(tokens, lengths, groups, done):
     matrix = tokens[order]
     live = lengths[order]
     same = np.r_[False, np.diff(groups[order]) == 0]
-    # A differing terminal sentinel makes argmax equal the row width on exact ties.
     differing = np.ones((len(order), matrix.shape[1] + 1), bool)
     np.not_equal(matrix[1:], matrix[:-1], out=differing[1:, :-1])
     common = differing.argmax(1)
@@ -162,7 +161,6 @@ def measure(report, tape, strings):
     first, stops = positions(ids, done)
     live = rounds(first)
     cost = ledger(live, rounds(stops))
-    # Normalize only post-EOS tails. Every owner, route and draw remains in place.
     body = ids[..., 1:]
     body[body == PAD] = EOS
     flat = body.reshape(-1, length - 1)

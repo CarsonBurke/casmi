@@ -20,9 +20,9 @@ from scripts.v35 import choice_plan, features, lineage, slates
 
 OUT = Path("data/tmp/v35_relation_input_20261211")
 CODE = {
-    features: "024b211ae95b7f04301305f2bdb29319d8ea43969f0670e83f06fdb8cb1a92e9",
-    lineage: "2b878ef1cdf30e001dc2eafd9acdf92eff8bcb4e5268b54939f499c6296a81be",
-    choice_plan: "d1c952f025a02476506d0d6ab7b1af0fba0b592a3e0f1a6d0e4445b25a5fe9a3",
+    features: "aeeb57c984c7edf11258239da8793a1d357197772f2d8c3bdde63a0bdfdfef56",
+    lineage: "8e5d8b6eb166f8a11bd969aadf1d920f111874f0a5aa5a3aa304231f559db319",
+    choice_plan: "02a2a90895eca51f188d923d0e25d2f2d9569f64876a443847fda309aa2fb748",
     slates: "5c8c192a5ccd815bda77f09b68b8bb43eb6584667bbea2006ba6619172fd681b",
 }
 
@@ -31,9 +31,9 @@ CODE = {
 class Assignment:
     """Only CSR boundaries and a permutation. Row identifiers stop at validation."""
 
-    start: np.ndarray  # slots per owner
-    take: np.ndarray  # grid position for each acquisition and slot in owner order
-    slot: np.ndarray  # slot index corresponding to each entry in take
+    start: np.ndarray
+    take: np.ndarray
+    slot: np.ndarray
 
 
 def validate(scan_start, *, start, owner, mol_rows, scan_owner, scan_ids, rows, slot_off, slot_instance):
@@ -106,7 +106,6 @@ def equal(array):
         raise ValueError("expected one float32 slate")
     if array.size == 0:
         return np.full(k, (1 << k) - 1, np.int64)
-    # Materialize only one candidate-by-observation array, never a pair array.
     a = np.ascontiguousarray(array).reshape(k, -1) + np.float32(0)
     keys = a.view(np.dtype((np.void, a.shape[1] * a.itemsize))).ravel()
     groups, codes = np.unique(keys, return_inverse=True)
@@ -163,7 +162,6 @@ def comparison(raw, g, x, y, w, ordinary_x, ordinary_g):
         observed_normal=equal(x),
         cpu_normal=equal(ordinary_x) & equal(ordinary_g),
     )
-    # Raw channels 14:16 repeat the two globals exactly, checked before use.
     relation["raw"] = relation["global_raw"] & relation["observed"]
     relation["shared"] = relation["global_raw"] & relation["observed_shared"]
     relation["normal"] = relation["global_normal"] & relation["observed_normal"]

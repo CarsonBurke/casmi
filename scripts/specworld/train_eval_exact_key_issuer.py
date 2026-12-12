@@ -541,7 +541,6 @@ def main() -> None:
         issuer = UnifiedExactKeyIssuer(cfg, fold_models)
         issuer.save(args.out_dir / "model")
 
-        # Print top learned exact-key weights (averaged across 5 folds)
         mean_wf = np.mean([fm.exact_key_model.fin_w for fm in fold_models], axis=0)
         mean_wo = np.mean([fm.exact_key_model.out_w for fm in fold_models], axis=0)
         top_wf = sorted(zip(FIN_FEATURE_NAMES, mean_wf.tolist(), strict=True), key=lambda kv: -abs(kv[1]))[:15]
@@ -549,7 +548,6 @@ def main() -> None:
         top_wo = sorted(zip(OUT_FEATURE_NAMES, mean_wo.tolist(), strict=True), key=lambda kv: -abs(kv[1]))[:6]
         print("  [weights] Top-6 OUTSIDE weights:", ", ".join(f"{k}={v:+.3f}" for k, v in top_wo), flush=True)
 
-        # Strict OOF evaluation on W1 C3/np DB-only
         c3np_row_folds = np.array([q_to_fold.get(int(q), -1) for q in c3np_df["qid"].to_list()], dtype=np.int32)
         sc_c3 = np.full(c3np_df.height, -1e9, dtype=np.float64)
         if need_e2e_eq and not c3_has_e2e:
@@ -568,7 +566,6 @@ def main() -> None:
                 )
                 sc_c3[m_c3_f] = sc_c3_f
 
-        # Blind panels (zero-shot)
         iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(
             h1_df, k=25, extra_physics_parquets=h1_plug, isodiff_parquets=h1_iso if h1_iso else None
         )
@@ -591,7 +588,6 @@ def main() -> None:
         h1_r1_theft = _count_r1_theft(iss_h1, h1_owners)
         np_r1_theft = _count_r1_theft(iss_np, np_owners)
 
-        # Control: v13-v8contract (`base_score`)
         v13_w1 = w1_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
         v13_h1 = h1_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
         v13_np = np_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
@@ -645,7 +641,6 @@ def main() -> None:
             flush=True,
         )
 
-        # Save W1 OOF RR, H1 RR, NP500 RR
         pl.DataFrame({"qid": w1_owners["qid"].cast(pl.Int64), "rr": pl.Series(rr_v3["w1"], dtype=pl.Float64)}).write_parquet(
             args.out_dir / "w1_oof_rr.parquet"
         )
@@ -656,13 +651,11 @@ def main() -> None:
             args.out_dir / "np500_rr.parquet"
         )
 
-        # Critical sparse / 0%-CE slice reads (W1 C2 1-scan, W1 C2 0%-CE, NP500 ce_absent)
         crit_slices = _compute_critical_slices(w1_owners, rr_v3["w1"], np_owners, rr_v3["np500"])
         if crit_slices:
             parts = [f"{k}={v['mrr']:.5f} (n={v['n']})" for k, v in crit_slices.items()]
             print("  [critical slices] " + " | ".join(parts), flush=True)
 
-        # Official protocol_panel vs .526 v8
         pp = _run_protocol_panel_vs_v8(w1_owners, rr_v3["w1"], args.out_dir)
         if pp is not None:
             ts_bm = pp["timstof_only"].get("block_means") or []
@@ -677,7 +670,6 @@ def main() -> None:
                 flush=True,
             )
 
-        # REAL Terminal Mixed-Roster + DB-Roster + Pure-Physics SwapGuard
         sg = _run_terminal_swapguard(
             issuer,  # type: ignore[arg-type]
             sg_r_df,
@@ -704,7 +696,6 @@ def main() -> None:
             flush=True,
         )
 
-        # Paired 5,000-draw family bootstraps vs v13_v8contract
         w1_fams = w1_owners["family"].to_numpy()
         cls_w1 = w1_owners["cls"].to_numpy()
         pool_w1 = w1_owners["pool"].to_numpy()

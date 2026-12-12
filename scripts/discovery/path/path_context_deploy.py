@@ -26,8 +26,6 @@ from scripts.discovery.refit_model_data import require
 
 PIN = "f2538bda4c5468840e9065528e346d2582f9efd5e55af0adef5545ea2de00fee"
 ACTIVE = 63190
-# 40291 on the deployment-only physical plan. Bind just the ordered evidence
-# and selected placement hashes, independent of schedule and targets.
 ORDER = dict(
     picks=[
         "8e1d2e8ba1f54c56dbae71620d0f4aae13e3e05496b7288ee7fc642679413929",

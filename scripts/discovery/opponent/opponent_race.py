@@ -37,7 +37,6 @@ def rates(valid, nominees, arm):
 
 class Reader(twin.Reader):
     def molecules(self, g):
-        # DB128 validation has physical inputs only. As in training, omit all incumbent prices.
         if len(g) == 3:
             g = g, torch.zeros(len(g[1]), device=g[1].device)
         return super().molecules(g)
@@ -48,8 +47,6 @@ def model():
 
 
 class Fit(base.Fit):
-    # Borrow only the bounded training step and clock schedule. The roster, views,
-    # validation and all graph stores come exclusively from the independent fit.
     step = horizon.Fit.step
     epoch = horizon.supply.Supply.epoch
 

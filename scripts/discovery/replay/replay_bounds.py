@@ -18,8 +18,6 @@ def intervals(target, rival, rest, count, *, visits=24, packet=32):
     fresh = np.minimum(n - b, packet)
     w = (n - b) / np.maximum(fresh, 1)
     full = x / (t + x + r)
-    # The remainder charge varies with the realized permutation. The
-    # conditional mean is exact within the subset still to be sampled.
     charged = w * x
     mean_other = (n - w) * r / np.maximum(1, n - 1)
     first_lo = charged / (t + charged + mean_other)

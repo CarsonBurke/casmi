@@ -37,7 +37,6 @@ def slate(proposals: pl.DataFrame, packed: pl.DataFrame, workers: int, *, limit:
     if proposals.select(KEYS).is_duplicated().any() or packed.select(KEYS).is_duplicated().any():
         raise ValueError("the proposal roster and Omni pack must have unique row keys")
     rows = proposals
-    # Library and analog zero means the reader did not match a spectrum.
     if missing := set(READERS).difference(rows.columns):
         raise ValueError(f"the live nomination lacks readers {sorted(missing)}")
     rows = rows.with_columns(*(pl.when(pl.col(c) > 0).then(pl.col(c)).alias(c) for c in READERS[2:4]))
@@ -45,7 +44,6 @@ def slate(proposals: pl.DataFrame, packed: pl.DataFrame, workers: int, *, limit:
         rows = rows.with_columns(identity=pl.col("mkey"))
     else:
         rows = rows.with_columns(_skeleton=pl.Series(skeletons(rows["smiles"], workers)))
-        # Only drawings with a possible partner need tautomer enumeration. Namespaces keep their labels disjoint.
         possible = (rows.select((pl.col("_skeleton") == 0) | pl.struct("qid", "_skeleton").is_duplicated())
                     .to_series().to_numpy())
         ids = np.flatnonzero(possible)

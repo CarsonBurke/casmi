@@ -115,7 +115,6 @@ def compute_formula_atom_masks(
 
     form_atoms = form_sum / form_cnt.clamp_min(1.0)[:, None]
 
-    # Map each formula u to its parent molecule's heavy-atom count
     if "formula_mol" in physical:
         f_mol = physical["formula_mol"].long().clamp(0, raw["m_atoms"].shape[0] - 1)
         form_mol_atoms = raw["m_atoms"].long()[f_mol]
@@ -162,22 +161,20 @@ def compute_per_atom_error_maps(
     row_form = physical["row_formula"].long().clamp(0, U - 1)
     R = int(row_form.shape[0])
 
-    # 1. Predicted-but-absent bright ions -> per-instance (S, a_max)
-    top_p = fwd_ev["top_p"].float()  # (S, T)
-    top_valid = fwd_ev["top_valid"].bool()  # (S, T)
-    top_row = fwd_ev["top_row"].long().clamp(0, max(0, R - 1))  # (S, T)
-    top_u = row_form[top_row]  # (S, T)
-    top_mask = form_atoms[top_u]  # (S, T, a_max)
+    top_p = fwd_ev["top_p"].float()
+    top_valid = fwd_ev["top_valid"].bool()
+    top_row = fwd_ev["top_row"].long().clamp(0, max(0, R - 1))
+    top_u = row_form[top_row]
+    top_mask = form_atoms[top_u]
     if exclude_intact:
-        frag_size = top_mask.sum(dim=-1)  # (S, T)
+        frag_size = top_mask.sum(dim=-1)
         mol_size = form_mol_atoms[top_u].float().clamp_min(1.0)
         not_intact = frag_size < (mol_size - 0.5)
         w_abs = torch.where(top_valid & not_intact, top_p, torch.zeros_like(top_p))
     else:
         w_abs = torch.where(top_valid, top_p, torch.zeros_like(top_p))
-    inst_abs = (w_abs[:, :, None] * top_mask).sum(dim=1)  # (S, a_max)
+    inst_abs = (w_abs[:, :, None] * top_mask).sum(dim=1)
 
-    # 2. Supported observed peaks -> per-instance (S, a_max)
     e_peak = fwd_ev["e_peak"].long()
     e_row = fwd_ev["e_row"].long().clamp(0, max(0, R - 1))
     ew = fwd_ev["ew"].float()
@@ -199,7 +196,6 @@ def compute_per_atom_error_maps(
         e1 = min(e0 + chunk, E_tot)
         inst_supp.index_add_(0, e_spec[e0:e1], e_w[e0:e1, None] * form_atoms[e_u[e0:e1]])
 
-    # 3. Aggregate across valid scans per (bag, cand)
     bc_idx = (inst_to_bag.clamp(0, B_q - 1) * C + inst_to_cand.clamp(0, C - 1)).long()
     iv_f = inst_valid.float()
     cnt_bc = torch.zeros((B_q * C,), dtype=torch.float32, device=dev).scatter_add_(0, bc_idx, iv_f).clamp_min(1.0)
@@ -212,13 +208,11 @@ def compute_per_atom_error_maps(
     e_supp_flat.index_add_(0, bc_idx, inst_supp * iv_f[:, None])
     e_supp = (e_supp_flat / cnt_bc[:, None]).view(B_q, C, a_max)
 
-    # Head-1 bilateral_ll averaged per (bag, cand)
     bll = fwd_ev["bilateral_ll"].float()
     ll_flat = torch.zeros((B_q * C,), dtype=torch.float32, device=dev).scatter_add_(0, bc_idx, bll * iv_f)
     ll_fwd = (ll_flat / cnt_bc).view(B_q, C)
     ll_fwd = torch.where(cand_valid, ll_fwd, torch.zeros_like(ll_fwd))
 
-    # Zero out padded atoms beyond each molecule's heavy-atom count
     na = raw["m_atoms"].long()
     cm_safe = cand_mol.clamp(0, max(0, int(na.shape[0]) - 1))
     a_ar = torch.arange(a_max, device=dev)[None, None, :]
@@ -261,7 +255,7 @@ def score_switch_sites(
     hot_mask = np.zeros(n_atoms, dtype=np.bool_)
     hot_mask[hot_atoms] = True
 
-    ends = sw[:, 3:7]  # (K, 4), values in [-1, n_atoms - 1]
+    ends = sw[:, 3:7]
     valid = ends >= 0
     safe = np.where(valid, ends, 0)
     touches_hot = (hot_mask[safe] & valid).any(axis=1)
@@ -400,7 +394,6 @@ def propose_edits_for_query(
         )
         per_seed.append(props)
 
-    # Round-robin across seeds (preserving per-seed site-error ordering) up to `budget`, deduped by mkey
     out: list[EditProposal] = []
     seen_mkeys = set(seed_mkeys)
     cursors = [0] * n_seeds
@@ -539,7 +532,6 @@ def score_smiles_bags_head1(
     adduct_map = _build_adduct_map(spectra, model.cfg.adducts)
     packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max)
 
-    # Expand bags into <= chunk_k chunks per query
     chunks: list[dict] = []
     for b in bags_smiles:
         scans = [int(s) for s in b["spectra"] if 0 <= int(s) < len(spectra.kept) and spectra.kept[int(s)]][:s_max]
@@ -681,12 +673,10 @@ def evaluate_znp(
     q131_family = dict(zip(q131["qid"].to_list(), q131["family"].to_list(), strict=True))
     q131_spectra = dict(zip(q131["qid"].to_list(), q131["spectra"].to_list(), strict=True))
 
-    # Build in-memory PackedSpectra ONLY for z_np q131 scans
     scan_ids = sorted({int(s) for sc in q131["spectra"].to_list() for s in sc})
     spec_store = SpectrumStore(DEFAULT_SPECTRA_STORE)
     spectra = PackedSpectra.build(spec_store, ids=np.asarray(scan_ids, dtype=np.int64), max_peaks=128)
 
-    # Gather same-formula DB candidates & V5 offers for q131
     db_q = db.filter(pl.col("qid").is_in(list(q131_ids)))
     v5_q = offers.join(q131.select("qid", "formula"), on=["qid", "formula"], how="semi")
 
@@ -699,8 +689,6 @@ def evaluate_znp(
     for r in v5_q.sort("qid", "source_rank").iter_rows(named=True):
         v5_by_q[int(r["qid"])].append(r["smiles"])
 
-    # Step 1: Score all DB seeds + Top-8 V5 offers with frozen SpecUni Head-1 to get BOTH
-    # SpecUni-ranked seeds AND their per-atom error maps (e_abs, e_supp) in ONE GPU pass!
     seed_bags: list[dict] = []
     for qid in sorted(q131_ids):
         pool = list(dict.fromkeys(db_by_q[qid] + v5_by_q[qid][: max(top_v5 * 2, 8)]))
@@ -724,7 +712,6 @@ def evaluate_znp(
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    # Select Top-4 SpecUni-ranked DB seeds + Top-4 Writer V5 offers per query
     selected_seeds: dict[int, list[tuple[str, np.ndarray, np.ndarray, float]]] = {}
     for qid in sorted(q131_ids):
         sc_map = seed_scores.get(qid, {})
@@ -744,7 +731,6 @@ def evaluate_znp(
             chosen.append((s, ent["e_abs"], ent["e_supp"], ent["ll_fwd"]))
         selected_seeds[qid] = chosen
 
-    # Step 2: Propose <= 64 edits/query under Error-Map Guided vs Uniform Random Control
     t_prop0 = time.monotonic()
     guided_props: dict[int, list[EditProposal]] = {}
     control_props: dict[int, list[EditProposal]] = {}
@@ -759,7 +745,6 @@ def evaluate_znp(
     t_prop1 = time.monotonic()
     print(f"[2/3] guided + uniform edits proposed in {t_prop1 - t_prop0:.1f}s", flush=True)
 
-    # Also check lambda sensitivity (lam=0.0 absent-only, lam=0.5, lam=2.0) on proposal recovery
     lam_sweep = {}
     for lam_try in (0.0, 0.5, 1.0, 2.0):
         hits_w1 = 0
@@ -783,7 +768,6 @@ def evaluate_znp(
                     hits_w1 += 1
         lam_sweep[str(lam_try)] = {"w1_hits": hits_w1, "q131_hits": hits_131}
 
-    # Step 3: Rescore ALL proposed edits (union of Guided + Control) with frozen SpecUni Head-1 ll_fwd
     t_res0 = time.monotonic()
     rescore_bags: list[dict] = []
     for qid in sorted(q131_ids):
@@ -805,7 +789,6 @@ def evaluate_znp(
     t_res1 = time.monotonic()
     print(f"[3/3] union edits rescored in {t_res1 - t_res0:.1f}s", flush=True)
 
-    # Step 4: Compute exact metrics (witness recovery, Hits@K, Head-1 ll_fwd MRR@25, paired family CI)
     def _summarize_arm(props_map: dict[int, list[EditProposal]]) -> tuple[dict, np.ndarray, np.ndarray]:
         w1_rec = {k: 0 for k in (8, 16, 32, 64)}
         q131_rec = {k: 0 for k in (8, 16, 32, 64)}
@@ -838,7 +821,6 @@ def evaluate_znp(
 
         edf = pl.DataFrame(edit_rows) if edit_rows else pl.DataFrame({"qid": [], "mkey": [], "is_true": [], "ll_fwd": []})
         udf = pl.DataFrame(union_rows) if union_rows else pl.DataFrame({"qid": [], "mkey": [], "is_true": [], "ll_fwd": []})
-        # Deduplicate union by (qid, mkey) taking max ll_fwd
         if udf.height > 0:
             udf = udf.group_by(["qid", "mkey"]).agg(
                 pl.col("is_true").any().alias("is_true"),
@@ -852,7 +834,6 @@ def evaluate_znp(
         mrr_edit_arr = mrr_edit_df["mrr25"].to_numpy()
         mrr_union_arr = mrr_union_df["mrr25"].to_numpy()
 
-        # Also check Head-1 top-1/top-25 hits on union
         summary = {
             "mean_cands": round(float(np.mean(n_cands)), 2),
             "max_cands": int(np.max(n_cands)) if n_cands else 0,

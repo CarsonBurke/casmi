@@ -58,7 +58,6 @@ def check_prices(m, prices, stats, reference):
         )
     r, c = np.nonzero(m.valid)
     groups = m.groups[r, c].astype(np.int64)
-    # Compact owner and composition without assuming contiguous order or global density.
     require((groups < 2**31).all(), "unexpected composition address")
     codes = np.unique((r << 31) + groups, return_inverse=True)[1]
     ref = None
@@ -101,7 +100,6 @@ def check_prices(m, prices, stats, reference):
     np.logaddexp.at(total, r, half)
     posterior = np.exp(half - total[r])
     for name in NAMES:
-        # Formula masses are identical, so the owner log partitions cancel.
         kl = np.bincount(r, posterior * (half - prices[name][r, c]), minlength=len(total))
         active = kl[np.isfinite(total)]
         require(active.min() >= -1e-10, "negative forward KL")

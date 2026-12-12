@@ -254,11 +254,6 @@ def filter_embargoed_mc_rows(
     return out, n_dropped
 
 
-# ---------------------------------------------------------------------------
-# Fast Numba Weisfeiler-Lehman / Morgan Atom-Environment Hashing (r = 0..3)
-# ---------------------------------------------------------------------------
-
-
 @njit(cache=True, nogil=True)
 def _splitmix64(x: np.uint64) -> np.uint64:
     x = np.uint64(x) + np.uint64(0x9E3779B97F4A7C15)
@@ -288,7 +283,6 @@ def wl_atom_hashes(
     if n == 0:
         return out
 
-    # Radius 0: hash atom_feat[i]
     for i in range(n):
         h = np.uint64(0x243F6A8885A308D3)
         for j in range(atom_feat.shape[1]):
@@ -296,7 +290,6 @@ def wl_atom_hashes(
             h = _splitmix64(h ^ (v + np.uint64(j) * np.uint64(0x100000001B3)))
         out[i, 0] = h
 
-    # Build CSR adjacency list with packed bond code
     b_cnt = bonds.shape[0]
     deg = np.zeros(n, dtype=np.int32)
     for e in range(b_cnt):
@@ -331,7 +324,6 @@ def wl_atom_hashes(
             adj_bcode[pv] = bc
             cur[v] = pv + 1
 
-    # Radii 1, 2, 3
     max_deg = 0
     for i in range(n):
         if deg[i] > max_deg:
@@ -347,7 +339,6 @@ def wl_atom_hashes(
                 nbr = adj_nbr[lo + k]
                 bc = adj_bcode[lo + k]
                 buf[k] = _splitmix64(out[nbr, r - 1] ^ (bc * np.uint64(0x9E3779B97F4A7C15)))
-            # Insertion sort buf[:d] for exact neighbor-order invariance
             for k in range(1, d):
                 key = buf[k]
                 j = k - 1
@@ -423,11 +414,6 @@ def atom_conservation_scores(
         atom_cons[i] = c
         atom_mod[i] = np.float32(1.0) - c
     return atom_cons, atom_mod
-
-
-# ---------------------------------------------------------------------------
-# Consensus Spectrum Merging & Peak Partitioning
-# ---------------------------------------------------------------------------
 
 
 @njit(cache=True, nogil=True)
@@ -571,7 +557,6 @@ def build_consensus_from_packed(
 
 @njit(cache=True, nogil=True)
 def _popcount64(x: np.uint64) -> int:
-    # Fast SWAR popcount for uint64 in Numba
     x = x - ((x >> np.uint64(1)) & np.uint64(0x5555555555555555))
     x = (x & np.uint64(0x3333333333333333)) + ((x >> np.uint64(2)) & np.uint64(0x3333333333333333))
     x = (x + (x >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
@@ -652,7 +637,6 @@ def score_candidate_analog_pair(
     mu_mod = 1.0 - mu_cons
     feat[3] = np.float32(mu_cons)
 
-    # Precompute per-formula min-cut and average conservation across min-cut fragments of C
     u_cnt = formula_mass.shape[0]
     f_cnt = frag_lo.shape[0]
     u_min_cut = np.full(u_cnt, 127, dtype=np.int8)
@@ -666,7 +650,6 @@ def score_candidate_analog_pair(
         cuts = int(frag_cuts[f])
         if cuts > u_min_cut[u]:
             continue
-        # Compute fragment atom conservation via bitmask scan
         lo_m = frag_lo[f]
         hi_m = frag_hi[f]
         cnt = 0
@@ -698,7 +681,6 @@ def score_candidate_analog_pair(
             u_cons_sum[u] += f_cons
             u_cons_cnt[u] += 1
 
-    # Track which analog peaks are matched (for vanished weight)
     pa_cnt = mz_a.shape[0]
     a_matched = np.zeros(pa_cnt, dtype=np.uint8)
 
@@ -724,7 +706,6 @@ def score_candidate_analog_pair(
     for p in range(pq_cnt):
         mz = float(mz_q[p])
         wq = float(w_q[p])
-        # Skip intact precursor ion (0-cut whole molecule has delta_cons == 0 identically)
         if pmz_q > 0.0 and abs(mz - pmz_q) <= 0.5:
             continue
 
@@ -759,7 +740,6 @@ def score_candidate_analog_pair(
             n_shift_pk += 1
             w_shift_tot += pw_s
 
-        # Match peak against candidate C's sorted formula_mass (dh in {-2, -1, 0, +1, +2})
         best_cut = 127
         best_cons_acc = 0.0
         best_cons_n = 0
@@ -767,7 +747,6 @@ def score_candidate_analog_pair(
             target_neutral = mz - c_mass - float(dh) * H_MASS
             if target_neutral <= 0.0:
                 continue
-            # Binary search lower bound for target_neutral - tol
             lo = 0
             hi = u_cnt
             t_lo = target_neutral - tol
@@ -795,8 +774,8 @@ def score_candidate_analog_pair(
         if best_cons_n > 0:
             pk_cons = best_cons_acc / float(best_cons_n)
             pk_mod = 1.0 - pk_cons
-            d_cons = pk_cons - mu_cons  # > 0 iff more conserved than C's average
-            d_mod = pk_mod - mu_mod     # = -d_cons; > 0 iff more modified than C's average
+            d_cons = pk_cons - mu_cons
+            d_mod = pk_mod - mu_mod
 
             if is_c:
                 w_cons_expl += pw_c
@@ -824,7 +803,6 @@ def score_candidate_analog_pair(
             wa = float(w_a[a])
             vanish_w += wa
             mza = float(mz_a[a])
-            # Predicted-but-absent check: does C still have a conserved fragment at vanished peak mz_A?
             tol_a = abs_tol
             ppm_a = mza * ppm * 1e-6
             if ppm_a > tol_a:
@@ -862,7 +840,6 @@ def score_candidate_analog_pair(
             if best_cons_n_a > 0:
                 pk_cons_a = best_cons_acc_a / float(best_cons_n_a)
                 w_vanish_expl += wa
-                # Positive iff C predicts a MORE conserved fragment at a VANISHED peak (contradiction!)
                 vanish_cent_contra += wa * (pk_cons_a - mu_cons)
 
     feat[4] = np.float32(n_cons_pk)
@@ -886,7 +863,6 @@ def score_candidate_analog_pair(
     feat[22] = np.float32(vanish_w)
     feat[23] = np.float32(w_vanish_expl)
     feat[24] = np.float32(vanish_cent_contra)
-    # Zero-parameter physical consistency score (all terms zero-centered -> SwapGuard neutral)
     feat[25] = np.float32(cons_cent_sum + shift_cent_sum + 0.25 * novel_mod_cent_sum - 0.50 * vanish_cent_contra)
     return feat
 
@@ -906,15 +882,14 @@ def score_candidate_against_analogs(
     cand_frag_cuts: np.ndarray,
     cand_frag_formula: np.ndarray,
     cand_formula_mass: np.ndarray,
-    # M analogs packed in CSR-like arrays
-    ana_valid: np.ndarray,       # (M,) uint8 (0 if masked e.g. metric_key(A) == metric_key(C))
-    ana_sim: np.ndarray,         # (M,) float32
-    ana_mass: np.ndarray,        # (M,) float64
-    ana_mz: np.ndarray,          # (P_tot,) float64
-    ana_w: np.ndarray,           # (P_tot,) float32
-    ana_peak_off: np.ndarray,    # (M+1,) int32
-    ana_hashes: np.ndarray,      # (A_tot, 4) uint64
-    ana_atom_off: np.ndarray,    # (M+1,) int32
+    ana_valid: np.ndarray,
+    ana_sim: np.ndarray,
+    ana_mass: np.ndarray,
+    ana_mz: np.ndarray,
+    ana_w: np.ndarray,
+    ana_peak_off: np.ndarray,
+    ana_hashes: np.ndarray,
+    ana_atom_off: np.ndarray,
     mirror_shift: bool = False,
     shuffle_atoms_seed: int = 0,
 ) -> np.ndarray:
@@ -936,7 +911,6 @@ def score_candidate_against_analogs(
             continue
         atom_cons, atom_mod = atom_conservation_scores(hashes_c, ana_hashes[a0:a1])
         if shuffle_atoms_seed != 0 and n_atoms > 1:
-            # Deterministic Fisher-Yates shuffle of atom_cons/atom_mod (control!)
             st = np.uint64(shuffle_atoms_seed + m * 1000003 + n_atoms * 97)
             for idx in range(n_atoms - 1, 0, -1):
                 st = _splitmix64(st)
@@ -1038,11 +1012,6 @@ def score_unsorted_cand_against_analogs(
     )
 
 
-# ---------------------------------------------------------------------------
-# SpecDelta v2 Physics Kernel (44-dim: Ion + Neutral-Loss Delta + Vanished Contradictions)
-# ---------------------------------------------------------------------------
-
-
 @njit(cache=True, nogil=True)
 def score_candidate_analog_pair_v2(
     mz_q: np.ndarray,
@@ -1090,7 +1059,6 @@ def score_candidate_analog_pair_v2(
     mu_mod = 1.0 - mu_cons
     feat[3] = np.float32(mu_cons)
 
-    # Precompute per-formula min-cut, retained-ion conservation, and complementary neutral-loss conservation
     u_cnt = formula_mass.shape[0]
     f_cnt = frag_lo.shape[0]
     u_min_cut = np.full(u_cnt, 127, dtype=np.int8)
@@ -1140,7 +1108,6 @@ def score_candidate_analog_pair_v2(
             u_comp_sum[u] += f_comp
             u_cons_cnt[u] += 1
 
-    # Build ascending analog neutral-loss array in O(pa_cnt) (mz_a is sorted ascending)
     pa_cnt = mz_a.shape[0]
     has_nl = (pmz_q > 0.0) and (pmz_a > 0.0)
     nl_a_asc = np.empty(pa_cnt, dtype=np.float64)
@@ -1168,7 +1135,6 @@ def score_candidate_analog_pair_v2(
     cons_cut_sum = 0.0
     shift_cut_sum = 0.0
 
-    # V2 neutral-loss & complementary accumulators
     n_nl_cons_pk = 0
     n_nl_shift_pk = 0
     w_nl_cons_expl = 0.0
@@ -1208,7 +1174,6 @@ def score_candidate_analog_pair_v2(
 
         is_n = (not is_c) and (not is_s)
 
-        # Neutral-loss delta matching (`NL_Q == NL_A` and `NL_Q - NL_A == +Delta_m`)
         is_nlc = False
         w_anlc = 0.0
         is_nls = False
@@ -1246,7 +1211,6 @@ def score_candidate_analog_pair_v2(
         if is_nls:
             n_nl_shift_pk += 1
 
-        # Match peak against candidate C's sorted formula_mass (dh in {-2, -1, 0, +1, +2})
         best_cut = 127
         best_cons_acc = 0.0
         best_comp_acc = 0.0
@@ -1321,7 +1285,6 @@ def score_candidate_analog_pair_v2(
                 if d_comp_cons > 0.0:
                     nl_shift_comp_contra += pw_nls * d_comp_cons
 
-    # Vanished-peak / predicted-but-absent ion contradictions at BOTH mz_A (Delta_m=0) and mz_A + Delta_m
     vanish_w = 0.0
     vanish_strong_w = 0.0
     w_vanish_expl = 0.0
@@ -1336,7 +1299,6 @@ def score_candidate_analog_pair_v2(
         if a_matched[a] != 0:
             continue
         mza = float(mz_a[a])
-        # Skip intact analog precursor ion
         if pmz_a > 0.0 and abs(mza - pmz_a) <= 0.5:
             continue
         wa = float(w_a[a])
@@ -1344,7 +1306,6 @@ def score_candidate_analog_pair_v2(
         if wa >= 0.05:
             vanish_strong_w += wa
 
-        # 1. Check at Delta_m = 0 (`mz_A`): does C predict a CONSERVED fragment here?
         tol_a = abs_tol
         ppm_a = mza * ppm * 1e-6
         if ppm_a > tol_a:
@@ -1390,7 +1351,6 @@ def score_candidate_analog_pair_v2(
             else:
                 vanish_mod_support += wa * (-d_va)
 
-        # 2. Check at +Delta_m (`mz_A + Delta_m`): does C predict a shifted fragment with conserved NL?
         if is_shifted_analog:
             mza_sh = mza + delta_m
             if mza_sh > 0.5 and (pmz_q <= 0.0 or abs(mza_sh - pmz_q) > 0.5):
@@ -1456,7 +1416,6 @@ def score_candidate_analog_pair_v2(
     feat[24] = np.float32(vanish_cent_contra)
     feat[25] = np.float32(cons_cent_sum + shift_cent_sum + 0.25 * novel_mod_cent_sum - 0.50 * vanish_cent_contra)
 
-    # V2 features (26..43)
     feat[26] = np.float32(n_nl_cons_pk)
     feat[27] = np.float32(n_nl_shift_pk)
     feat[28] = np.float32(w_nl_cons_expl)
@@ -1658,7 +1617,6 @@ def encode_packed_spectra_specembed(
         for j, ri in enumerate(sl_rows):
             lo, hi = int(spectra.off[ri]), int(spectra.off[ri + 1])
             mz_list.append(np.asarray(spectra.mz[lo:hi], dtype=np.float64))
-            # PackedSpectra.w is already intensity**0.5 normalized; square to approximate relative intensity
             w = np.asarray(spectra.w[lo:hi], dtype=np.float32)
             int_list.append(w * w)
             pmz = float(spectra.precursor_mz[ri])
@@ -1807,7 +1765,6 @@ def build_matched_swapguard_perm(bags_df: pl.DataFrame, *, seed: int = 20261205)
         active = list(idxs)
         rng.shuffle(active)
         while len(active) >= 2:
-            # Step A: prune vertices with 0 valid in/out neighbors in `active`
             changed = True
             while changed and len(active) >= 2:
                 adj: dict[int, list[int]] = {}
@@ -1832,7 +1789,6 @@ def build_matched_swapguard_perm(bags_df: pl.DataFrame, *, seed: int = 20261205)
             right_matched = set(match_right.keys())
             both = left_matched & right_matched
             if len(both) == len(active):
-                # Closed bijection achieved: set(donors[S]) == set(S)!
                 stratum_targets: set[int] = set()
                 stratum_donors: set[int] = set()
                 for v, u in match_right.items():
@@ -1848,7 +1804,6 @@ def build_matched_swapguard_perm(bags_df: pl.DataFrame, *, seed: int = 20261205)
                 assert stratum_targets == stratum_donors, "Stratum derangement is not closed!"
                 break
 
-            # Drop only ONE unmatched vertex (lowest degree first) so valid 2-/3-cycles survive!
             unmatched = [x for x in active if x not in both]
             unmatched.sort(key=lambda x: len(adj[x]))
             drop_v = unmatched[0]
@@ -1874,7 +1829,6 @@ def swapguard_metrics(
     """
     from scipy.stats import spearmanr
 
-    # Exclude non-primary / truth_masked bags (whose MRR is identically 0.0 and would halve perm_mrr!)
     if "variant" in right_df.columns:
         right_df = right_df.filter(pl.col("variant") == "primary")
     if "variant" in perm_df.columns:
@@ -1902,7 +1856,6 @@ def swapguard_metrics(
     p_sub = perm_df.join(matched_ids, on=id_col, how="semi")
     r_mrr = expected_rr25_canonical(r_sub, id_col, "is_true", col, n_matched)
     p_mrr = expected_rr25_canonical(p_sub, id_col, "is_true", col, n_matched)
-    # Exact mathematical expected RR@25 under uniform random ranking on the exact same matched primary bags
     rand_mrr = expected_rr25_canonical(
         p_sub.with_columns(pl.lit(0.0).alias("_rand_const")), id_col, "is_true", "_rand_const", n_matched
     )
@@ -2016,12 +1969,10 @@ def issuer_swapguard_metrics(
     p_sub = p_agg.join(matched_ids, on=id_col, how="semi")
     r_mrr = expected_rr25_canonical(r_sub.rename({"r": col, "r_true": "is_true"}), id_col, "is_true", col, n_matched)
     p_mrr = expected_rr25_canonical(p_sub.rename({"p": col}), id_col, "is_true", col, n_matched)
-    # Exact mathematical expected RR@25 under uniform random ranking on the published Issuer sg_perm slate
     rand_mrr = expected_rr25_canonical(
         p_sub.with_columns(pl.lit(0.0).alias("_rand_const")), id_col, "is_true", "_rand_const", n_matched
     )
 
-    # Common-candidate Spearman rho between right and perm
     j = r_sub.select(id_col, "ik14", "r").join(p_sub.select(id_col, "ik14", "p"), on=[id_col, "ik14"], how="inner")
     rhos: list[float] = []
     for _, grp in j.group_by(id_col, maintain_order=False):
@@ -2032,7 +1983,6 @@ def issuer_swapguard_metrics(
             if np.isfinite(rho):
                 rhos.append(rho)
 
-    # z_perm_true strictly over perm queries where truth is present in the permuted-formula slate
     z_trues: list[float] = []
     n_with_truth_in_perm = 0
     for _, grp in p_sub.group_by(id_col, maintain_order=False):
@@ -2114,7 +2064,6 @@ def promote_verified_artifacts(
 
     try:
         for name, df_in in export_tables.items():
-            # Guard against leaking `truth_masked` / non-primary bag variants into qid-grouped exports!
             if "variant" in df_in.columns:
                 df_in = df_in.filter(pl.col("variant") == "primary")
             out_df = df_in.group_by(["qid", "ik14"]).agg([pl.col(c).max().alias(c) for c in export_cols])
@@ -2135,7 +2084,6 @@ def promote_verified_artifacts(
         if tmp_link.exists() or tmp_link.is_symlink():
             tmp_link.unlink()
         os.symlink(rel_target, tmp_link)
-        # Single atomic POSIX symlink flip!
         do_replace(tmp_link, current_link)
         return gen_dir
     except Exception:

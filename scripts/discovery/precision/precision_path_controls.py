@@ -30,8 +30,6 @@ SCAN = {
 def compare(prior, new, keys, lexical):
     require(prior.menu == new.menu, "changed menu")
     n, width = new.logits.shape[1:]
-    # Mark every owner unobserved. The common helper checks the paid prefix,
-    # ordered and unordered, even with zero observed answers.
     absent = np.full(n, width, dtype=np.int64)
     result = {}
     for label in keys:

@@ -33,7 +33,6 @@ def test_crossovers_and_dedup_preserve_incumbent_prefix(monkeypatch):
 
     def propose(*args, seen, **kwargs):
         seen_maps.append(set(seen))
-        # First bridge repeats an incumbent identity under another spelling.
         return [Proposal(d[3], .9, (), "cross2"), Proposal("other", .7, (), "cross2")]
 
     monkeypatch.setattr(live_beam, "propose", propose)
@@ -83,7 +82,6 @@ def test_completes_neutral_second_hop_after_reaching_target_formula(monkeypatch)
 
     first = issue(complete_open=False)
     actual = issue(complete_open=True)
-    # In this exact fixture three off-formula intermediates precede the neutral leg.
     monkeypatch.setattr(live_beam, "_OPEN", 3)
     off_formula = issue(complete_open=True)
     assert actual[:len(off_formula)] == off_formula

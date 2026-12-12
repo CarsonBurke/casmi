@@ -132,7 +132,6 @@ def queries(models, table, order):
 
 
 def compare(q, model, packed, shifts):
-    # The normalized bit vector is identical in both arms. Compute it once.
     candidate = model.candidate(refit.unpack(packed, shifts).float())
     return (q.flatten(0, 1) @ candidate.T).view(len(q), len(refit.ARMS), -1)
 
@@ -235,7 +234,6 @@ def score(plan, models, bank, layout, *, profile):
     spectra = refit_spectra.load().for_fit(plan.rows(0))
     data.require(np.array_equal(spectra.owners, bank.owners), "different receiver order")
     n = len(spectra.owners)
-    # No reference structures, bit targets, labels or family assignments.
     table = data.Device(data.Inputs(spectra, np.empty((n, 0), np.uint8), np.zeros(n, np.int64), {}))
     q = queries(models, table, layout.order)
     del spectra, table
@@ -268,7 +266,6 @@ def score(plan, models, bank, layout, *, profile):
             )
         )
     if profile:
-        # Each pair has two scores. Check exact coverage without opening any answer.
         volume = sum(
             np.maximum(0, np.minimum(layout.ends, hi) - np.maximum(layout.starts, lo)).sum()
             for lo, hi in windows
@@ -312,7 +309,7 @@ def main():
         bank, layout = open_bank(option.catalogue)
         proof = binding(bank, layout)
         scores, times = score(plan, models, bank, layout, profile=profile)
-        open_bank(option.catalogue)  # recheck the signed file identity after streaming
+        open_bank(option.catalogue)
     report = dict(
         binding=proof,
         timings=times,

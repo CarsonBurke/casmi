@@ -36,7 +36,6 @@ def array(key):
 
 @njit(cache=True)
 def invert(n, ng, off, products, db, group, listed, eligible):
-    # Uniformly spaced deterministic product reservoir per group, independent of labels.
     route = np.full(n, -1, np.int32)
     direct = np.zeros(n, np.bool_)
     reservoir = np.full((ng, WIDTH), -1, np.int32)

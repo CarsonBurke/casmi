@@ -144,7 +144,6 @@ class Projection:
             )
             index = op.compress(np.arange(a, b, dtype=np.int32), inv, sites)
             alias, mass = marks.mass_groups(index.signature)
-            # Trim allocations sized to the native occurrences before storing.
             index = op.Inventory(index.start, index.code, index.signature.copy())
             n.update(
                 unique_cuts=len(index.code), signatures=len(index.signature), index_s=perf_counter() - stamp

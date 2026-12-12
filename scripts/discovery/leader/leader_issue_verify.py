@@ -43,7 +43,6 @@ def axes(ids):
     )
     chosen = panel["uid"].is_in(ids.implode())
     require(panel.filter(chosen)["uid"].equals(ids), "changed development owners")
-    # _design needs the union of included views, regardless of class labels.
     frame, qids = _design(
         choice.base.DATA, panel, {"v13_C1C2": chosen.to_numpy(), "c3": np.zeros(len(panel), bool)}
     )

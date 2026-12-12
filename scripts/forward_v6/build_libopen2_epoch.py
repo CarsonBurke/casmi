@@ -157,7 +157,6 @@ def count_edges_exact_cpu(
         proton_h = 1 if chg > 0 else -1
         has_carrier = not np.isnan(cmass)
 
-        # Precompute per-column offsets and flags for the 42 items
         col_off = np.empty(ITEMS, np.float64)
         col_h = np.empty(ITEMS, np.int64)
         col_loss = np.empty(ITEMS, np.int64)
@@ -199,7 +198,6 @@ def count_edges_exact_cpu(
                 off_j = col_off[j]
                 target_lo = mz - off_j - w_pad
                 target_hi = mz - off_j + w_pad
-                # Binary search left (lower_bound) in formula_mass[f0:f1]
                 lo = f0
                 hi = f1
                 while lo < hi:
@@ -209,7 +207,6 @@ def count_edges_exact_cpu(
                     else:
                         hi = mid
                 left = lo
-                # Binary search right (upper_bound) in formula_mass[left:f1]
                 lo = left
                 hi = f1
                 while lo < hi:
@@ -304,7 +301,6 @@ def filter_clean_libopen2_structures(
     st_flagged = st.with_columns(pl.Series("h2_drop", h2_drop))
     dropped_df = st_flagged.filter(pl.col("h2_drop"))
 
-    # Full opaque-H2 alias closure: dropped keys + train_ik14s aliases + canonical metric_keys(smiles)
     h2_alias_keys: set[str] = {str(k) for k in dropped_df["key"].drop_nulls().to_list() if k}
     if "train_ik14s" in dropped_df.columns:
         aliases = (
@@ -333,7 +329,6 @@ def filter_clean_libopen2_structures(
         & (~pl.col("key").is_in(blocked_list))
     )
 
-    # Also drop any surviving owner whose canonical metric_key(smiles) or train_ik14s hits full_blocked
     surv_smiles = st_pre["smiles"].to_list()
     surv_mkeys = canonical_metric_keys_for_smiles(surv_smiles, workers=workers)
     keep_mask = np.asarray([bool(mk) and (mk not in full_blocked) for mk in surv_mkeys], dtype=np.bool_)
@@ -374,7 +369,6 @@ def collect_v4_h2_clean_libopen2(data_root: Path) -> tuple[pl.DataFrame, dict]:
     if h2_drop.dtype != np.bool_ or len(h2_drop) != int(mask_meta["n_library_rows"]):
         raise RuntimeError(f"Unexpected H2 embargo mask shape/dtype: {h2_drop.shape}, {h2_drop.dtype}")
 
-    # Collect comprehensive V4 + unsealed eval blocked key set
     blk, blk_owners, cs_spec_mask, v4_copy_scans, v4_rec = _build_strict_v4_blocked(repo_root)
     v4_bk = set(
         pl.read_parquet(
@@ -437,14 +431,12 @@ def collect_v4_h2_clean_libopen2(data_root: Path) -> tuple[pl.DataFrame, dict]:
     if int(lj.get("first_added_row", -1)) != int(n_corpus_meta):
         raise RuntimeError(f"Unexpected first_added_row={lj.get('first_added_row')} vs corpus={n_corpus_meta}")
 
-    # Scan-level copy-veto and clean-series veto on the corpus prefix [0..n_corpus_meta)
     scan_veto = np.zeros(meta.height, dtype=np.bool_)
     if v4_copy_scans is not None:
         scan_veto[v4_copy_scans] = True
     if cs_spec_mask is not None:
         scan_veto[: len(cs_spec_mask)] |= cs_spec_mask
 
-    # Singly-charged adduct check
     ad_charge = np.asarray(store.adducts.charge, dtype=np.int64)
     aid_arr = meta["adduct_id"].to_numpy().astype(np.int64)
     valid_ad = (aid_arr >= 0) & (aid_arr < len(ad_charge))
@@ -469,13 +461,11 @@ def collect_v4_h2_clean_libopen2(data_root: Path) -> tuple[pl.DataFrame, dict]:
         .join(st_clean.select("mol_id", "key", "smiles", "mass"), on="mol_id", how="inner")
     )
 
-    # Verify ZERO NIST / ZERO disallowed libraries
     seen_libs = set(scans_df["lib"].unique().to_list())
     disallowed = seen_libs - ALLOWED_OPEN_LIBS
     if disallowed:
         raise RuntimeError(f"Disallowed libraries present in filtered library_open_v2: {sorted(disallowed)}")
 
-    # Hard zero-exposure assertions (including independent post-join opaque-H2 alias closure check)
     from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
 
     retained_keys = set(scans_df["key"].unique().to_list())
@@ -658,7 +648,6 @@ def build_epoch(
 
     eff_workers = max(1, min(workers, grant()))
     with usage.Scope() as scope:
-        # 1. Strict V4 + H2 zero-exposure scan filtering
         print("[1/6] Filtering library_open_v2 under strict V4 + blind H2 embargo...", flush=True)
         scans_df, audit_info = collect_v4_h2_clean_libopen2(data_root)
         print(
@@ -667,7 +656,6 @@ def build_epoch(
             flush=True,
         )
 
-        # 2. Populate shared mol_cache() once ever for missing molecules
         print(f"[2/6] Ensuring shared mol_cache() rows (workers={eff_workers})...", flush=True)
         uniq_mols = scans_df.select("mol_id", "key", "smiles", "mass").unique("mol_id").sort("mol_id")
         cache = mol_cache()
@@ -702,7 +690,6 @@ def build_epoch(
         n_scans = scans_ok.height
         print(f"[2/6] Retained {n_scans:,} scans across {n_owners:,} fragmentable clean owners", flush=True)
 
-        # 3. Pack temporary PackedStore (sorted formulas + pair codes) and persistent PackedSpectra
         tmp_packed = tmp_dir / "packed_mols"
         if tmp_packed.exists():
             shutil.rmtree(tmp_packed)
@@ -720,7 +707,6 @@ def build_epoch(
         pspec = write_packed_spectra_fast(
             lib_spec_store, packed_spec_dir, kept_scan_ids, max_peaks=128, power=0.5, workers=eff_workers
         )
-        # Spot-check 64 random spectra bit-for-bit against PackedSpectra._peaks
         rng_chk = np.random.default_rng(42)
         for s_chk in rng_chk.choice(kept_scan_ids, size=min(64, len(kept_scan_ids)), replace=False):
             a, b = int(pspec.off[s_chk]), int(pspec.off[s_chk + 1])
@@ -729,7 +715,6 @@ def build_epoch(
                 raise RuntimeError(f"PackedSpectra spot-check mismatch on scan {s_chk}")
         print(f"[3/6] PackedSpectra verified ({time.monotonic() - t0:.1f}s)", flush=True)
 
-        # 4. Build native14 PeakFeatureSidecar for all kept scans
         feat_dir = out_dir / "fit-peak-features"
         if feat_dir.exists():
             shutil.rmtree(feat_dir)
@@ -746,9 +731,7 @@ def build_epoch(
             flush=True,
         )
 
-        # 5. Deterministic locality-window ordering + exact CPU edge counting
         print("[5/6] Ordering instances and counting exact kinetic edges (Numba CPU)...", flush=True)
-        # Group scans by packed_mol_id; shuffle 64-molecule locality windows deterministically
         windows = np.arange((n_owners + LOCALITY - 1) // LOCALITY)
         windows = np.random.default_rng(ORDER_SEED).permutation(windows)
         mol_order = np.concatenate([np.arange(w * LOCALITY, min((w + 1) * LOCALITY, n_owners)) for w in windows])
@@ -778,7 +761,6 @@ def build_epoch(
             np.asarray(pspec.carrier_h),
         )
         hits_cap = max(17, max_hits)
-        # Drop any rare pathological instance exceeding single-batch edge/pair limit (none expected)
         bad_edge = edges > edge_limit
         if bad_edge.any():
             raise RuntimeError(f"{int(bad_edge.sum())} instances exceed edge_limit={edge_limit}")
@@ -788,7 +770,6 @@ def build_epoch(
             flush=True,
         )
 
-        # 6. Plan & pack compressed steps.bin epoch
         print("[6/6] Packing compressed steps.bin epoch...", flush=True)
         scan_off, bucket, shapes, totals = make_plan_v6(
             pstore,
@@ -805,7 +786,6 @@ def build_epoch(
         real = totals.sum(axis=0)
         sizes = np.array([sh.layout()[1] for sh in shapes], dtype=np.int64)[bucket]
 
-        # Domain / lib / heavy breakdown
         dom_counts = scans_ok.group_by("domain").len().to_dict(as_series=False)
         lib_counts = scans_ok.group_by("lib").len().to_dict(as_series=False)
         heavy_550 = int((scans_ok["mass"] >= 550.0).sum())
@@ -907,12 +887,10 @@ def build_epoch(
                 raise RuntimeError("epoch did not round-trip")
             path.rename(epoch_dir)
 
-        # Save compact per-scan metadata aligned to kept scans for balanced weighting
         scans_ok.select("scan_id", "mol_id", "lib", "domain", "adduct", "mass").write_parquet(
             out_dir / "scan_meta.parquet"
         )
 
-        # Clean up temporary PackedStore (~8-10 GiB) once epoch is sealed and verified
         if not keep_tmp_packed and tmp_packed.exists():
             shutil.rmtree(tmp_packed)
             print("[6/6] Removed temporary PackedStore after epoch verification", flush=True)

@@ -62,7 +62,6 @@ class Objective(nn.Module):
         matched = wrong_valid.sum(-1) > 1
         anti = (torch.log1p(wrong_var / real_var.clamp_min(.25)) * matched).sum() / matched.sum().clamp_min(1)
         align = alignment_loss(ions.take(truth_ion), masses[primary], weight[primary]).mean()
-        # Subtract the constant full-background reference for legible training logs.
         reference = (noise[primary].clamp_min(1e-25).log() * weight[primary]).sum(-1)
         nll = (reference - real[:, 0]).mean()
         loss = rank + .5 * nll + self.lambda_perm * anti + .5 * align
@@ -93,7 +92,6 @@ def compact_roles(batch):
 def gpu_batch(batch, generator):
     fields = (*batch[:7], *compact_roles(batch), *batch[7:])
     values = tuple(torch.as_tensor(a).pin_memory().to("cuda", non_blocking=True) for a in fields)
-    # Mask a whole acquisition rather than changing a ramp's mixture.
     drop_ce = torch.rand((len(batch.ce), 1), device="cuda", generator=generator) < .35
     inputs = (*values, drop_ce)
     axes = ((0, 1), (0, 1, 2), (0, 1), *((0,),) * 9,

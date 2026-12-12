@@ -34,10 +34,8 @@ from casmi.omni.lattice import GEN_MAX, Lattice, pair_seeds
 from casmi.omni.structure import Structure
 
 E = len(ELEMENTS)
-TOY_ADDUCTS = ("[M+H]+", "[M+Na]+", "[M-H]-")  # `test_forward.ToySpectra`'s vocabulary
-SAMPLE = {f.name: f.default for f in dataclasses.fields(OmniShape)}["lattice_sample"]  # the contract's
-
-# ---------------------------------------------------------------------------------------------- enumeration
+TOY_ADDUCTS = ("[M+H]+", "[M+Na]+", "[M-H]-")
+SAMPLE = {f.name: f.default for f in dataclasses.fields(OmniShape)}["lattice_sample"]
 
 
 def device_plain(u, mu, mz, spectra, s) -> tuple[bool, bool]:
@@ -143,7 +141,7 @@ def synthetic(seed: int):
     subformulas' ions, some just inside or outside the window, plus noise."""
     rng = np.random.default_rng(seed)
     tops = [formula(C=9, H=11, N=1, O=3), formula(C=12, H=16, O=5, S=1), formula(C=7, H=6, Cl=1, N=2, O=1),
-            formula(C=10, H=14, N=2, O=2, P=1), formula(C=9, H=11, N=1, O=3)]  # the last: an isomer of the first
+            formula(C=10, H=14, N=2, O=2, P=1), formula(C=9, H=11, N=1, O=3)]
     forms, off = [], [0]
     for M in tops:
         sub = {tuple(M)}
@@ -172,7 +170,7 @@ def synthetic(seed: int):
         mz = np.sort(np.array([p for p in peaks if p > 1.5]))
         mzs.append(mz)
         offs.append(offs[-1] + len(mz))
-        meta.append((charge, carrier, ch, pmz + rng.choice([0.0, -30.0])))  # some precursors cut items off
+        meta.append((charge, carrier, ch, pmz + rng.choice([0.0, -30.0])))
     charge, carrier, ch, pmz = (np.array(x) for x in zip(*meta, strict=True))
     spectra = SimpleNamespace(mz=np.concatenate(mzs), off=np.array(offs, np.int64), charge=charge.astype(np.int64),
                               carrier_mass=carrier.astype(np.float64), carrier_h=ch.astype(np.int64),
@@ -201,7 +199,7 @@ def test_lattice_rows_equal_the_brute_force_reference(seed):
     i_spec = rng.integers(0, len(spectra.off) - 1, 40)
     ref = brute_force(store, spectra, i_mol, i_spec)
     assert sum(len(r.rows) for r in ref) > 100
-    assert any(len(r.rest) >= max(r.valid / 2, 3) for r in ref)  # the rejection draw at sample 2
+    assert any(len(r.rest) >= max(r.valid / 2, 3) for r in ref)
     for sample in (2, 16, 10**6):
         lat = Lattice(store, spectra, sample=sample)
         total, v = fill(lat, i_mol, i_spec, cap=int(lat.counts(i_mol, i_spec).sum()) + 5, fill_byte=-7)
@@ -316,14 +314,14 @@ def test_lattice_reused_across_calls_equals_fresh():
     batches = [(np.array([0, 1]), np.array([0, 2])), (np.array([4, 2, 3, 0]), np.array([1, 3, 0, 4])),
                (np.array([3, 3, 1]), np.array([2, 5, 1]))]
     lat = Lattice(store, spectra, SAMPLE)
-    lat._stamp = lat._sel = np.zeros(1, np.int32)  # every new formula grows them
+    lat._stamp = lat._sel = np.zeros(1, np.int32)
     for k, b in enumerate(batches * 2):
         if k == 3:
-            lat._gen, lat._sgen, size = GEN_MAX - 1, GEN_MAX - 1, lat._stamp.shape[0]  # both wrap in this batch
+            lat._gen, lat._sgen, size = GEN_MAX - 1, GEN_MAX - 1, lat._stamp.shape[0]
         (got, gv), (ref, rv) = fill(lat, *b), fill(Lattice(store, spectra, SAMPLE), *b)
         assert got == ref and all(np.array_equal(gv[f], rv[f]) for f in rv)
         assert (lat.counts(*b) == rv["i_lattice"] + rv["i_lattice_rest"]).all()
-    assert lat._stamp.shape[0] == size and lat._gen < 1000 and lat._sgen < 1000  # wrapped (no growth reset them)
+    assert lat._stamp.shape[0] == size and lat._gen < 1000 and lat._sgen < 1000
 
 
 def test_lattice_fills_the_whole_region_over_a_dirty_buffer():
@@ -340,9 +338,6 @@ def test_lattice_fills_the_whole_region_over_a_dirty_buffer():
     assert total == counts.sum() and (n[:3] == counts).all() and (n[3:] == 0).all() and (v["i_lattice_unseen"][3:] == 0).all()
     assert (v["lattice"][total:] == 0).all() and (v["lattice_mass"][total:] == 0).all()
     assert np.isfinite(v["lattice_mass"]).all() and (v["lattice"][:total] >= 0).all()
-
-
-# ------------------------------------------------------------------------------------------------- the heads
 
 
 def lattice_batch(store, ps, i_mol, i_spec, lattice: int | None = None):
@@ -379,7 +374,7 @@ def structure(n_adducts: int, seed: int = 0) -> Structure:
     cfg = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=n_adducts)
     s = Structure(cfg, kinetics=True, lattice=True, row_state=True, d_row=24, d_psi=8,
                   adducts=adduct_tables(TOY_ADDUCTS[:n_adducts]))
-    for p in s.parameters():  # zero-initialised outputs would hide everything
+    for p in s.parameters():
         p.data.add_(0.1 * torch.randn_like(p))
     return s
 
@@ -390,7 +385,7 @@ def test_structure_table_layout_and_rows_valued_by_c_u_a(toy):  # noqa: F811
     values); every head reaches the trunk's gradient."""
     store, ps, _, n_adducts = toy
     s = structure(n_adducts)
-    ps = with_peaks_of(ps, 3, 0)  # spectra 0 and 3: one adduct, so one class; the same peaks, other energies
+    ps = with_peaks_of(ps, 3, 0)
     ce = np.array(ps.ce)
     ce[3] = ce[3] + 15
     ps = dataclasses.replace(ps, ce=ce)
@@ -415,7 +410,6 @@ def test_structure_table_layout_and_rows_valued_by_c_u_a(toy):  # noqa: F811
     assert (real[own] != 0).any()
     assert (out.row_terms[F : F + L][~li["lattice_valid"]] == 0).all()
     assert (lt.barrier[~li["lattice_valid"]] == 0).all()
-    # molecule 2 under spectra 3 and 0 (instances 1 and 6): every row of one has the other's numbers
     rows, mol = v["lattice"].long(), li["lattice_mol"]
     key = {}
     for r in torch.nonzero(li["lattice_valid"]).flatten().tolist():
@@ -425,7 +419,7 @@ def test_structure_table_layout_and_rows_valued_by_c_u_a(toy):  # noqa: F811
     assert len(shared) > 10, "molecule 2's rows under spectra 0 and 3"
     for rs in shared:
         for r in rs[1:]:
-            torch.testing.assert_close(out.row_terms[F + r], out.row_terms[F + rs[0]], rtol=1e-6, atol=1e-6)  # GEMM rounding by row position
+            torch.testing.assert_close(out.row_terms[F + r], out.row_terms[F + rs[0]], rtol=1e-6, atol=1e-6)
     out.row_terms[F:].square().sum().backward()
     assert s.encoder.mol.atom_emb[0].weight.grad.abs().sum() > 0 and s.lattice.e[0].weight.grad.abs().sum() > 0
 
@@ -442,7 +436,7 @@ def test_lattice_padding_bytes_reach_nothing(toy):  # noqa: F811
     v["lattice"][total:] = -32768
     v["lattice_mass"][total:] = np.nan
     outs, threads = [], torch.get_num_threads()
-    torch.set_num_threads(1)  # the CPU backward's threaded reductions are not bitwise reproducible
+    torch.set_num_threads(1)
     try:
         for b in (buf, dirty):
             s = structure(n_adducts)
@@ -510,7 +504,7 @@ def test_structure_replays_in_a_cuda_graph(toy):  # noqa: F811
         side = torch.cuda.Stream()
         side.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(side):
-            run(s, shape, static)  # warm-up
+            run(s, shape, static)
         torch.cuda.current_stream().wait_stream(side)
         g = torch.cuda.CUDAGraph()
         with torch.cuda.graph(g):

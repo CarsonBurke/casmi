@@ -43,7 +43,6 @@ def bound(base, edge, raw, slope):
     pair = base[0] - base[1:]
     contributions = np.einsum("c,cij->ij", slope, edge)
     best_partner = np.max(contributions[0] - contributions[1:], axis=1)
-    # The sign of each feature gap is monotone in its own channel.
     upper = np.maximum(np.arcsinh((raw[0] - raw[1:]) / 2) * slope, 0).sum(1)
     require((upper + EPS >= best_partner).all(), "asinh bound violated")
     return pair + best_partner, pair + upper
@@ -227,7 +226,7 @@ def signed():
             old = canonical_ref if name.startswith("spelling/") else ref
             for item, v in summary.items():
                 if old is canonical_ref and item == "same":
-                    continue  # 37820 used historical formula labels instead of actual vectors.
+                    continue
                 require(abs(old["summary"][k][name][item] - v) < EPS, "historical aggregate drift")
                 checks += 1
         mask = cells[k] & use

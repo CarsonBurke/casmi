@@ -8,8 +8,6 @@ from scripts.discovery import rel_completion_branch_single as single
 
 
 def test_absolute_singletons_share_only_same_owner_graph():
-    # Graph 0 is deterministic for owners 1 and 0, but only the latter
-    # already has a score because it appears beside graph 1 there.
     x = SimpleNamespace(start=np.array([0, 1, 2, 3, 4, 5]))
     mapping = dict(index=np.array([0, 1, 0, 0, 0, 2], np.int32))
     p = dict(

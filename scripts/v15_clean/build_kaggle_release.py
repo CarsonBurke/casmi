@@ -120,12 +120,11 @@ def verify_zero_missing_transitive_imports(staging: Path) -> list[str]:
     missing: list[str] = []
 
     def _resolve_mod_file(mod: str) -> Path | None:
-        # As the import resolves it: by the name given, or a former name by its current one (`casmi._moved`)
         parts = mod.split(".")
         if not parts or parts[0] != "casmi":
             return None
         found = module_file(mod, src_root)
-        if found is None and len(parts) >= 2:  # `from casmi.x import name`: a name in module casmi.x
+        if found is None and len(parts) >= 2:
             found = module_file(".".join(parts[:-1]), src_root)
         return found
 
@@ -194,7 +193,6 @@ def build_v15_release(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy clean src/casmi and scripts/v15_clean/{run_stage_a.py,run_v15_stage.py}
     n_src = _copy_src_tree(_REPO_ROOT / "src/casmi", out_dir / "src/casmi")
     _place_file(_REPO_ROOT / "scripts/v15_clean/run_stage_a.py", out_dir / "scripts/v15_clean/run_stage_a.py", link_mode="copy")
     _place_file(_REPO_ROOT / "scripts/v15_clean/run_v15_stage.py", out_dir / "scripts/v15_clean/run_v15_stage.py", link_mode="copy")
@@ -203,7 +201,6 @@ def build_v15_release(
     if missing:
         raise RuntimeError(f"[build_v15_release] FAIL-CLOSED: missing transitive imports: {missing[:10]}")
 
-    # 2. Stage Issuer model dir (`exact_key_meta.json` + `base_model/*`)
     issuer_dst = out_dir / "issuer_v32"
     assert_safe_staging_path(issuer_model_dir, context="v15_issuer_model_dir")
     for f in sorted(issuer_model_dir.rglob("*")):
@@ -221,7 +218,6 @@ def build_v15_release(
                 rel = f.relative_to(secondary_issuer_model_dir)
                 _place_file(f, sec_dst / rel, link_mode="copy")
 
-    # 3. Stage & verify pinned SHA-256 of the delta checkpoints (supports SpecUni v33/v34/v35p1/v36, C1 v7, IsoDiff-v3)
     low_su = str(specuni_v33_ckpt).lower()
     su_key = (
         "specuni_v36"
@@ -254,7 +250,6 @@ def build_v15_release(
         ckpt_sha[name] = str(info["sha256"])
         _place_file(src, out_dir / rel, link_mode=link_mode)
 
-    # 3b. Stage S1U adduct vocabulary (`s1u_v5/adducts.txt`) & curated DB flags (`db/curated_flags.parquet`).
     adducts_src = s1u_adducts_path
     if adducts_src is None:
         cand_a = _DATA_ROOT / "data/corpus/spectra_store/adducts.txt"
@@ -271,7 +266,6 @@ def build_v15_release(
         raise FileNotFoundError(f"[build_v15_release] Missing curated_flags.parquet: {curated_src}")
     _place_file(curated_src, out_dir / "db/curated_flags.parquet", link_mode=link_mode)
 
-    # 4. Stage SE3 cache (allowlisted)
     assert_safe_staging_path(se3_cache_dir, context="v15_se3_cache")
     for rel in sorted(SPECEMBED_V3_CACHE_ALLOWLIST):
         src = se3_cache_dir / rel
@@ -279,7 +273,6 @@ def build_v15_release(
             raise FileNotFoundError(f"[build_v15_release] Missing SE3 cache file: {src}")
         _place_file(src, out_dir / "se3_cache" / rel, link_mode=link_mode)
 
-    # 5. Stage C1 corpus (`library_open_v2`, strictly allowlisted & validated)
     c1_corpus_rel = "c1_corpus"
     if not skip_corpus:
         validate_c1_corpus_dir(c1_corpus_dir, context="v15_c1_corpus")
@@ -289,7 +282,6 @@ def build_v15_release(
                 raise FileNotFoundError(f"[build_v15_release] Missing C1 corpus file: {src}")
             _place_file(src, out_dir / c1_corpus_rel / rel, link_mode=link_mode)
 
-    # 6. Write casmi-v15-release.json header
     header: dict[str, object] = {
         "schema_version": "casmi_v15_clean_5eng_v1",
         "release_name": "v15-clean-5eng",
@@ -325,7 +317,6 @@ def build_v15_release(
     }
     (out_dir / V15_HEADER_NAME).write_text(json.dumps(header, indent=2) + "\n")
 
-    # 7. Write dataset-metadata.json
     slug_tail = dataset_slug.split("/")[-1]
     meta = {
         "title": slug_tail,
@@ -335,7 +326,6 @@ def build_v15_release(
     }
     (out_dir / "dataset-metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
 
-    # 8. Write casmi-release.json manifest over all staged files (excluding itself)
     files_manifest: dict[str, dict[str, object]] = {}
     for f in sorted(out_dir.rglob("*")):
         if not f.is_file() or f.name == "casmi-release.json":

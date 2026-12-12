@@ -88,7 +88,6 @@ def prices(doc, candidates, projection, value, prior, baseline, paths):
         and np.array_equal(np.isfinite(price[:2]).all(0), inherited & active),
         "invalid active arm",
     )
-    # Match the initial writer's stable tie order before appending any new products.
     q = np.repeat(np.arange(doc["n"]), np.diff(candidates["ptr"]))
     key = np.where(inherited, previous, len(previous) + np.arange(len(previous)))
     order = np.lexsort((key, q)).astype(np.int32)

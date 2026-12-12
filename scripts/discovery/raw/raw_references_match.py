@@ -65,7 +65,6 @@ def acquisitions(role, projection):
         and (y >= 0).all(),
         "unsupported acquisition values",
     )
-    # Sorting across scans would change support. Preserve all observed m/z for containment.
     for a, b in zip(off[:-1], off[1:], strict=True):
         if np.any(np.diff(m[a:b]) < 0):
             ix = np.argsort(m[a:b], kind="stable")
@@ -106,7 +105,6 @@ def windows(x, q, allowed, profile):
 
 @njit(cache=True)
 def processed(a, b, wa, wb, delta):
-    # Deliberately reject even shorter exact mirrors. They carry little independent evidence.
     equal = len(a) == len(b) and len(a) > 0 and delta <= PREC and _equal_peaks(a, b, wa, wb)
     part = (
         delta <= SUBSET_PREC_TOL

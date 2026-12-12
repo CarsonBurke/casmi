@@ -301,7 +301,6 @@ def _run_e2e_raw_parquet(
     expected_n = len(expected_ids)
 
     runner_path = dataset_dir / "run_v33_serve.py"
-    # Use the same seeded launcher as Rule 4 and fresh outputs on every invocation.
     attempt = Path(tempfile.mkdtemp(dir=e2e_dir, prefix="attempt_"))
     cli = _v33_cli_args(
         dataset_dir,
@@ -329,9 +328,6 @@ def _run_e2e_raw_parquet(
     infer_s = float(rep.get("total_wall_s") or wall_s)
     sec_per_q = infer_s / max(1, expected_n)
 
-    # Conservative 5090 -> 2xT4 projection for 1,000 test queries:
-    # CPU stages scale ~1.0x (4 vCPU Kaggle vs 2 workers here -> split across 2 GPU workers),
-    # GPU stages (Spec2FP + Pass-1 v10 + IsoRefine + JointForwardPairformerV33) scale ~4.0x per T4 / 2 GPUs = 2.0x.
     t_map = rep.get("timings_s") or {}
     gpu_s = float(t_map.get("spec2fp_wall_s", 0.0)) + float(t_map.get("pass1_v10_wall_s", 0.0)) + float(t_map.get("pass2_isorefine_wall_s", 0.0)) + float(t_map.get("joint_score_wall_s", 0.0))
     cpu_s = max(0.0, infer_s - gpu_s)
@@ -439,8 +435,6 @@ def _reference_exclusions(
         own_rows = mid_to_sids[int(uid.split(":")[1])]
         if not key or not own_rows:
             raise ValueError(f"Incomplete replay exclusion metadata for {uid}")
-        # An original InChI key and its canonical metric key can identify
-        # different reference rows. Match the panel's union outside the runner.
         original = eval_meta.get("truth_ik14_by_uid", {}).get(uid)
         keys = []
         for raw_key in (key, original):
@@ -646,8 +640,6 @@ def _stage_parity(chosen, masks, exported, raw, checks, historical, served):
             same_scores = all(fast[key] == live[key] for key in ("ll_phys", "ll_total"))
             changed.append("ranking_same_scores" if same_scores else "ordered_submission")
         historical_inputs = [k for k in _PACKED if check["packed"][k] != history["packed"][k]]
-        # Attribute only observed slot origins. A key with both a base drawing
-        # and a generated alias is never counted as newly supplied by Pass 2.
         base = set(issued[:build["n_base"]])
         added = set(issued) - base
         unavailable = set(served[uid]) - set(history["eval_all_mks"])
@@ -751,7 +743,6 @@ def _run_rule4_parity_30q(
             scan_selection=scan_selection,
         ) + ["--reference-exclusions", str(mask_path), "--audit-stages"]
 
-    # No joint scoring or ranking in this child. It operates on raw inputs and the real Pass-1 checkpoint.
     export = p_dir / "export"
     _run_replay_runner(
         python_bin, _WT_ROOT / "src", _WT_ROOT / "scripts/kaggle/run_v33_serve.py",
@@ -780,7 +771,6 @@ def _run_rule4_parity_30q(
         raise ValueError("Scored receipt differs from export")
     exported = json.loads(receipt_bytes)
 
-    # This fresh packaged runner never receives the export path, scores, historical bags or answer keys.
     raw_digest_path = p_dir / "raw_digests.json"
     serve_wall_s = _run_replay_runner(
         python_bin, zip_extract_dir, dataset_dir / "run_v33_serve.py",
@@ -827,8 +817,6 @@ def _run_rule4_parity_30q(
         passed=raw["passed"] and valid["passed"] and semantic["passed"] and complete and not serve_rep["assembly_only"],
     )
 
-    # Agreement between two builds of the current policy cannot validate the
-    # historical panel. Keep the panel's two original thresholds independently.
     historical_args = ["--historical-bags", str(eval_bags_dir), "--historical-uids", *[u for u, _ in chosen]]
     if issued_keys is not None:
         historical_args += ["--historical-keys", str(issued_keys)]

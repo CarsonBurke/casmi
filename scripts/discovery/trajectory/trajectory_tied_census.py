@@ -14,8 +14,6 @@ fine = refit_spectra_features._fine
 
 @njit(cache=True)
 def audit(values, indptr, indices, peer):
-    # Every measured m/z carries a single fine cell. Compare the geometry of
-    # the 96-vectors inside the very same coarse coordinate before binning.
     n = len(values)
     outcome = np.zeros((n, 8), dtype=np.int32)
     seen = np.full(32768, -1)
@@ -46,7 +44,6 @@ def audit(values, indptr, indices, peer):
                     outcome[i, 4] += int(mz >= 500)
         if peer[i] == i:
             continue
-        # Within formula, require two owners to share a non-intact m/z cell.
         for row in values[peer[i]]:
             mz = float(row[0])
             if mz <= 0 or abs(float(row[1])) < 0.55:
@@ -79,8 +76,6 @@ def compare(x, ions):
         missing_or_collision=int(((a[:, 1] + a[:, 3]) > 0).sum()),
         peer_owners=int((peer != np.arange(len(a))).sum()),
     )
-    # Compare directed measurements in overlapping cells. Drawings may repeat
-    # as another receiver's peer. Rates are descriptive only.
     bits = x.bits.view("<u8")
     size = np.bitwise_count(bits).sum(1)
     overlap = np.empty(len(bits), dtype=np.float64)

@@ -115,8 +115,6 @@ def sweep(r, base, direction, weights):
     p = np.r_[pb, pw]
     q = np.r_[qb, qw]
     opening = np.r_[sb, sw] > 0
-    # Sort by coefficient, point before right limit, then owner. Collapse
-    # simultaneous changes per owner before consulting expected_rr.
     order = np.lexsort((q, opening, p))
     p, q, opening = p[order], q[order], opening[order]
     boundary = (p[1:] != p[:-1]) | (opening[1:] != opening[:-1])
@@ -143,8 +141,6 @@ def sweep(r, base, direction, weights):
     before = expected_rr(after_b - step_b, ties + step_b + step_w)
     owner_best = initial.copy()
     np.maximum.at(owner_best, q, after)
-    # Each objective has the same event order, but need not attain a
-    # maximum at the same coefficient. Never return optimizing positions.
     end = np.flatnonzero(np.r_[(p[1:] != p[:-1]) | (opening[1:] != opening[:-1]), True])
     zero = int(np.count_nonzero((p[end] < 0) | ((p[end] == 0) & ~opening[end])))
     start_score = initial @ weights
@@ -196,15 +192,11 @@ class Plane:
         d = z * self.delta[0] + u * self.delta[1] + v * self.delta[2]
         t = z * self.ans[0] + u * self.ans[1] + v * self.ans[2]
         eps_t = (TIE_RTOL * t)[self.r.q]
-        # Widen the possible rank set for near-cancelling affine tests.
-        # Exact structural zeros at infinity do not block strict interior claims.
         scale = z * self.err[0] + abs(u) * self.err[1] + abs(v) * self.err[2]
         sy = z * np.abs(self.ans[0]) + abs(u) * np.abs(self.ans[1]) + abs(v) * np.abs(self.ans[2])
         d -= 32 * np.finfo(float).eps * (scale + TIE_RTOL * sy[self.r.q])
         tol = np.maximum(TIE_RTOL * z, np.abs(eps_t))
         flags = (d > tol if z else d >= tol).astype(np.uint8)
-        # A single *common* linear witness that the rival is not worse
-        # suffices, even though the tie band itself is nonconvex.
         flags |= (d >= -TIE_RTOL * z).astype(np.uint8) << 1
         flags |= (d >= -eps_t).astype(np.uint8) << 2
         flags |= (d >= eps_t).astype(np.uint8) << 3
@@ -238,7 +230,6 @@ class Plane:
         steps = 0
         while heap and -heap[0][0] > self.best + gap and steps < budget:
             _, _, tri = heapq.heappop(heap)
-            # Longest-edge bisection. Evaluate the midpoint once for both children.
             i = max(range(3), key=lambda j: np.sum((tri[j - 2].point - tri[j - 1].point) ** 2))
             c, a, b = tri[i], tri[i - 2], tri[i - 1]
             mid = self.vertex(0.5 * (a.point + b.point))

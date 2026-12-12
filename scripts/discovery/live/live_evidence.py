@@ -18,7 +18,7 @@ from torch.overrides import TorchFunctionMode
 CHECKPOINT = "f5341c45cfc62bba3d617cccec9095666a5356d610412d877f099055900806f0"
 PRIOR = "559f7d9160a07d771af5a833d1dd674e4e4c82f330369947f314b238a2d05ae4"
 PEAK_READERS = {
-    "e1bb046989902dc28946d70e4e85dd0517fd8b2c35761e7ea999aff2dfbd0c0a",
+    "68be26797aa8522578e369c9bdd744ed4d99d3b2c82e6626aaebe013830915dd",
     "b97f0741df7993bdcb435537a463a2c8fc1c993e1344531c8bb67cffe7fc1a9c",
 }
 LOCATION = 4.76
@@ -76,7 +76,6 @@ def _calibrated(bag):
         or not valid.any()
     ):
         raise ValueError("invalid v32 retrieval channel")
-    # Match native FP32 operation order, including a strided input channel.
     out = x.copy(order="C")
     score = torch.from_numpy(out)[:, 8]
     mask = torch.from_numpy(valid.copy())

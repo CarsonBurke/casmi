@@ -145,8 +145,6 @@ def test_single_sibling_contact_censors_every_observation_of_key(monkeypatch):
     )
 
     def score(_index, _q, n):
-        # One donor sibling copied the first acquisition. Preserve the same
-        # key in the second acquisition, where both siblings are independent.
         np.testing.assert_array_equal(n.link, [0, 0, 1, 1])
         veto = np.array([2, 0], np.uint8)
         return veto, np.tile([0.7, 0.6, 6, 4], (len(n.ri), 1))

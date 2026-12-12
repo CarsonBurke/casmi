@@ -101,8 +101,7 @@ def test_record_cut_sides_and_formulas():
     assert bits[f, rec.cut_in[f, k]].all() and not bits[f, rec.cut_out[f, k]].any()
     assert (has.sum(1) == rec.cuts).all()
     assert (rec.cuts[:-1] <= rec.cuts[1:]).all()
-    assert (bits.sum(1) == len(rec.element))[rec.cuts == 0].all()  # the intact molecule is a fragment
-    # Each kept formula is its fragments' atoms and their hydrogens.
+    assert (bits.sum(1) == len(rec.element))[rec.cuts == 0].all()
     hs = rec.node % (fdata.MAX_HS + 1)
     assert np.allclose([hs[bits[g]].sum() for g in range(len(rec.lo))], rec.u_h[rec.frag_u])
 
@@ -120,7 +119,6 @@ def test_edges_point_at_their_items(batch):
         mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, 1, np.nan, 0, fdata.MAX_WATER)
         assert ok[u[j], item[j]] and v["item_valid"][s[j], u[j], item[j]]
         assert np.isclose(v["peak_mz"][s[j], p[j]] - mz[u[j], item[j]], v["e_dmz"][e[j]], atol=1e-4)
-    # Every planted ion is matched, the 33.3333 peak is not (no formula of these molecules is that light).
     for si in range(b.spectra):
         k = v["peak_valid"][si].sum()
         hit = np.unique(p[s == si])
@@ -145,7 +143,6 @@ def test_items_normalise_and_ll_is_finite(batch):
     out = model.spectrum_ll(model.states(atoms, pairs, mol, t), t)
     valid = t["spec_valid"]
     assert torch.isfinite(out["ll"]).all() and (out["ll"][~valid] == 0).all()
-    # Normalisation: the item distribution of each instance sums to one over its valid items.
     cond = model.acquisition(t["lib"], t["domain"], t["adduct"], t["mode"], t["ce"], t["pmz"])
     v = model.states(atoms, pairs, mol, t)
     row = t["spec_row"]
@@ -261,7 +258,7 @@ def test_wire_batch_is_the_plain_batch_on_the_device():
     rng = np.random.default_rng(3)
     store = Store(SMILES)
     ions_of = {1: (1, np.nan, 0), 2: (1, 22.989218, 0), 3: (-1, np.nan, 0), 4: (-1, 34.969402, 0),
-               5: (1, 18.033823, 4), 6: (2, np.nan, 0)}  # [M+H]+, [M+Na]+, [M-H]-, [M+Cl]-, [M+NH4]+, 2+
+               5: (1, 18.033823, 4), 6: (2, np.nan, 0)}
 
     def specs_of(i, rec):
         out = []
@@ -271,7 +268,6 @@ def test_wire_batch_is_the_plain_batch_on_the_device():
             mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, charge, carrier_mass, carrier_h, fdata.MAX_WATER)
             pick = np.sort(rng.choice(mz[ok], 5, replace=False))
             sp = make_spectrum(pick, rng)
-            # A precursor inside the item range, so the bound cuts some items; one exactly at an item's m/z.
             sp.pmz = float(pick[-2]) if c % 3 else float(np.median(mz[ok]))
             sp.charge, sp.carrier_mass, sp.carrier_h = charge, carrier_mass, carrier_h
             out.append(sp)
@@ -279,15 +275,14 @@ def test_wire_batch_is_the_plain_batch_on_the_device():
 
     shape = fdata.Shape(atoms=24, rows=6, frags=256, formulas=192, spectra=16, edges=16 * 400)
     plain, wire = _plain_and_wire(shape, store, specs_of)
-    assert plain.spectra < shape.spectra and plain.rows < shape.rows  # empty slots on both axes
-    # Through the flat buffer, as the read sends it; the caller's slot ids pass through.
+    assert plain.spectra < shape.spectra and plain.rows < shape.rows
     wire.v["slot"][:3] = [7, 8, 9]
     a, b = tensors(plain), fdata.on_device(fdata.wire_of(shape).views(torch.from_numpy(wire.buf.copy())))
     assert b.keys() - a.keys() == {"slot"} and b["slot"][:4].tolist() == [7, 8, 9, -1]
     for k in a:
         torch.testing.assert_close(b[k], a[k], rtol=0, atol=0, equal_nan=True, msg=k)
     iv = a["item_valid"][:plain.spectra]
-    assert 0 < iv.sum() < iv.numel() and iv[..., 1::2].any()  # rules and bound cut items; carrier items exist
+    assert 0 < iv.sum() < iv.numel() and iv[..., 1::2].any()
     assert wire.buf.nbytes < sum(v.nbytes for v in plain.v.values())
     assert fdata.on_device(a) is a
 
@@ -314,7 +309,7 @@ def test_match_peaks_is_every_item_in_tolerance_per_peak_in_mz_order():
     for i in range(len(SMILES)):
         rec = fdata.record(store, i, 10_000)
         u_mass = rec.u_mass.copy()
-        u_mass[1] = u_mass[0]  # a tie
+        u_mass[1] = u_mass[0]
         by_mass = np.argsort(u_mass, kind="stable")
         for charge, carrier_mass, carrier_h in ((1, np.nan, 0), (1, 22.989218, 0), (-1, 34.969402, 0)):
             mz, ok = item_table(u_mass, rec.u_h, rec.u_o, charge, carrier_mass, carrier_h, fdata.MAX_WATER)
@@ -353,11 +348,10 @@ def test_unseen_library_reads_the_unknown_row():
     args = (torch.tensor([0, 0, 0]), torch.tensor([2, 2, 2]), torch.tensor([1, 1, 1]), ce, torch.full((3,), 300.0))
     lib = torch.tensor([1, UNKNOWN_LIB, 0])
     before = a(lib, *args)
-    assert not torch.allclose(before[0], before[1])  # every row its own: library 1 reads its (untrained) row
+    assert not torch.allclose(before[0], before[1])
     a.lib_seen[1] = False
     after = a(lib, *args)
     assert torch.equal(after[0], after[1]) and torch.equal(after[2], before[2])
-    # A checkpoint without the buffer loads with every library seen; one with it keeps its mask.
     old = {k: v for k, v in a.state_dict().items() if k != "lib_seen"}
     b = Acquisition(ForwardConfig())
     b.load_state_dict(old)
@@ -369,8 +363,6 @@ def test_unseen_library_reads_the_unknown_row():
 def test_resident_match_boundaries():
     store = Store(SMILES)
     rng = np.random.default_rng(2026)
-    # Identical formula masses create a tie, and adjacent representable peaks
-    # test the inclusive absolute and ppm tolerances.
     shape = fdata.Shape(24, 2, 128, 128, 4, 1024)
     record = fdata.record(SortedRecords(store), 0, shape.frags)
     shifts = [35., 400.]
@@ -387,7 +379,6 @@ def test_resident_match_boundaries():
     after = np.nextafter(high, np.inf)
     m = np.sort(np.concatenate([before, high, after]))
     spectra = [make_spectrum(m, rng) for _ in range(2)]
-    # Adjacent precursor limits also change row validity without moving peaks.
     target = ion[1] / (1.0 + ppm)
     spectra[0].pmz, spectra[1].pmz = np.nextafter(target, -np.inf), np.nextafter(target, np.inf)
     reference = fdata.Batch.empty(shape, wire=True)

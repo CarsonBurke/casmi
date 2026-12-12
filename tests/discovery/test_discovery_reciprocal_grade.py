@@ -18,8 +18,6 @@ def tape(keys="ABC,BAC"):
     formula = np.zeros((len(key), 16), np.int16)
     formula[:, :2] = [2, 6]
     data = dict(slot=idx, peer=peer, formula=formula, length=np.full((len(rows), 2), 5, np.int64))
-    # In both menus, A is more popular. For the native model a calibration offset
-    # overwhelms the weaker B response but is exactly explained by P.
     priors = np.array([-3, -9, -6, -5], np.float32)
     p = priors[[ord(k) - ord("A") for k in key[idx]]]
     response = np.where(
@@ -76,7 +74,6 @@ def test_directional_control_holds_the_answer_and_its_rivals_fixed():
     local = result["local"]
     assert local["rivals"] == 4 and result["neither_answer"]["rivals"] == result["shared"]["rivals"] == 2
     assert local["mean"]["uniform_free_own"] == 1
-    # The other truth wins after swapping bundles. The common decoy ties.
     assert local["mean"]["uniform_free_swap"] == 0.25
     assert local["mean"]["uniform_free_drop"] == 0.75
     assert local["mean"]["uniform_prior_drop"] == 0

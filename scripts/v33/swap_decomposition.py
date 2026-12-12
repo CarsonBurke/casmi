@@ -19,7 +19,7 @@ import torch
 from casmi.v33 import bilateral_pairformer as pair
 from casmi.v33 import joint_forward_pairformer as joint
 
-SEED = 2026 + 5 * 17  # train_joint_v33.py, final epoch of 35964
+SEED = 2026 + 5 * 17
 LIVE_CTX = [0, 19, 20, 21, 22]
 SCAN_FIELDS = ("scan_ids", "templates", "scan_raw_mz", "scan_suppressed_mz", "scan_instrument_ids")
 
@@ -72,8 +72,6 @@ class _Recorder:
         self.counts["both_answers_on_both_slates"] += int(common[t] and donor[src.target] in keys)
         self.counts["generated_target"] += int(x[t, 0] > 0.5)
 
-        # No probe reads either target. Donor membership is a diagnostic for
-        # selection dependence, not a feature available to the physical head.
         probes = {
             "permuted_ppm": b.cand_phys_extra[:, 0],
             "permuted_isotope": b.cand_phys_extra[:, 1],

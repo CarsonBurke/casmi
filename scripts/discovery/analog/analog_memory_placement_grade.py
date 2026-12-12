@@ -152,8 +152,6 @@ def grade():
         mask = keys == exact
         require(len(target_code) > 0 and mask.any(), "missing target drawing")
         codes = {}
-        # Digest is an address. Verify full literal equality for an answer,
-        # every duplicated product and every physically offered comparison.
         slots = np.flatnonzero(menu.valid[q])
         db = ident[menu.sid[q, slots]]
         present = np.isin(keys, db)

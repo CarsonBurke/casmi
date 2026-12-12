@@ -7,7 +7,6 @@ from scripts.discovery import physical_centers_grade as audit
 
 
 def split(x, y):
-    # First slot is truth throughout these examples.
     target = np.zeros(len(x), int)
 
     def loss(z):
@@ -32,8 +31,6 @@ def test_tie_spans_retain_equal_credit_at_both_orders():
     i = np.zeros(3, int)
     cross = audit.at(audit.curve(b, i), audit.curve(a, i))
     np.testing.assert_allclose(cross, [3.5, 10 / 3, 1.5])
-    # On a's curve the answer moves from 0 to 3. On b's, from 1 to
-    # an average of 3.5. The order component is the mean loss change.
     assert split(a, b)[0, 1] == -2.75
 
 

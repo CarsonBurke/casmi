@@ -15,7 +15,6 @@ def prefix(indexed, novel, depth=25):
     active = np.flatnonzero(np.isfinite(score))
     if len(active) > depth:
         boundary = np.partition(score[active], -depth)[-depth]
-        # Account for the tolerance being relative to the lower entry itself.
         lower = boundary - 2 * metric.TIE_RTOL * max(1, abs(boundary))
         active = active[score[active] >= lower]
     return active[np.argsort(-score[active], kind="stable")]

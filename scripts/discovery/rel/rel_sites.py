@@ -42,7 +42,6 @@ def _quotient(atoms, edges, limit):
     priority = np.empty(n, np.int32)
     for i in range(n):
         a = atoms[i]
-        # Keep charged, hetero, branched and ring junction atoms preferentially.
         priority[i] = 64 * (a[3] != 0) + 32 * (a[0] > 1) + 8 * (a[1] > 2) + 2 * a[5] + (a[1] != 2)
     weight = np.empty(len(edges), np.int32)
     for j in range(len(edges)):
@@ -66,8 +65,6 @@ def _quotient(atoms, edges, limit):
         count -= 1
         if count == limit:
             break
-    # In a disconnected drawing with more components than slots, drop whole
-    # components rather than inventing an edge between them.
     roots = np.flatnonzero(parent == np.arange(n))
     if count > limit:
         roots = np.sort(roots[np.argsort(priority[roots], kind="mergesort")[-limit:]])
@@ -96,7 +93,6 @@ def _edge(out, u, v, kind, compressed):
     left, right = 4, 4
     while left < WIDTH and out[u, left]:
         if compressed and (out[u, left] & 63) == v + 1:
-            # Two distinct edges between the same quotient sites.
             out[u, 2] |= 64
             out[v, 2] |= 64
             return 0
@@ -191,8 +187,6 @@ def _block_ranges(rows):
 def _release(column, start, end):
     if not isinstance(column, np.memmap) or not column.size:
         return
-    # These maps are private to read(). Drop the mapping of consumed pages
-    # without touching page cache or any other user's maps in the process.
     stride = column.strides[0]
     first = int(start) * stride // mmap.PAGESIZE * mmap.PAGESIZE
     last = int(end) * stride

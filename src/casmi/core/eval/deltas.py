@@ -50,7 +50,6 @@ def modern_rr(frame: pl.DataFrame, panel: pl.DataFrame) -> np.ndarray:
         rows.height > 0 and not any(rows.null_count().row(0)) and rows["score"].is_finite().all(),
         "bad score tape",
     )
-    # The archive resolved metric keys upstream. Collapse duplicate drawings at max.
     rows = (
         rows.group_by("uid", "metric_key").agg(pl.col("score").max(), pl.col("truth_key").first()).sort("uid")
     )
@@ -102,7 +101,6 @@ def archive(data: Path):
     }
     for path, cols in source_columns.items():
         rows = pl.read_parquet(files[path], columns=["qid", *cols]).rename(cols)
-        # Null RR is a miss in w1_frame. Distinguish it from a missing query.
         rows = rows.with_columns(pl.col("qid").cast(pl.UInt32), pl.exclude("qid").fill_null(0))
         ordered = qids.join(rows, on="qid", how="left", validate="1:1", maintain_order="left")
         require(not any(ordered.null_count().row(0)), f"missing W1 row in {path}")
@@ -148,7 +146,6 @@ def paired_signal(families, masks, values, knockout, *, draws=4096):
     counts = np.random.default_rng(20261211).multinomial(n, np.full(n, 1 / n), size=draws).astype(float)
 
     def means(mask, x):
-        # Sparse query cells can be accumulated in family space without resampling raw rows.
         groups, ix = np.unique(group[mask], return_inverse=True)
         sums = np.zeros((len(groups), x.shape[1] + 1))
         np.add.at(sums, ix, np.c_[x, np.ones(len(x))])
@@ -196,7 +193,6 @@ def paired_signal(families, masks, values, knockout, *, draws=4096):
     corners = np.column_stack(
         [0.85 * (48 * c1[0] + 559 * prior_delta) / 607 + 0.15 * v[0] for v in (c3, shared)]
     )
-    # Unmeasured interventions add no information. Their absence is always disclosed.
     lo = np.fmin(lower[0], corners.min(axis=1))
     hi = np.fmax(upper[0], corners.max(axis=1))
     calls = np.sign(nearest_zero(support[:, 0], support[:, 1]))
@@ -252,7 +248,6 @@ def utility(actual, predicted):
 
 
 def _matched(loss_rank, nominal, n):
-    # Stable order for tied magnitudes is the fixed release list, independent of outcomes.
     called = np.argsort(-loss_rank, kind="stable")[:n]
     selected = np.zeros_like(nominal)
     selected[called] = nominal[called]
@@ -331,8 +326,6 @@ def backtest(data: Path) -> dict:
         key: _summary(m, actual, forecasts, calls, exact, signal["nominal_se"])
         for key, m in masks_eval.items()
     }
-    # Diagnostic only. The old v13-referenced cleared-C2 scale uses public information
-    # about a separate historical release and is never fed into paired_signal.
     prior = intervention_backtest(data)["controls"]["cleared_c2"]["predictions"]
     measured = np.array([prior.get(name, np.nan) for name in h.names])
     complete = np.isfinite(measured[i]) & np.isfinite(measured[j])
@@ -434,7 +427,6 @@ def compare(data: Path, control: Path, trial: Path) -> dict:
 
     panel, cells, rr, bindings = read_pair(data, control, trial)
     exact, masks, keep = exact_roster(panel, cells)
-    # Signal orientation is first minus second. Preserve the screen convention trial - control.
     names = ("trial", "control")
     values = np.column_stack([rr[n][keep] for n in names])
     knockout = np.array([rr[n + "_clear"][cells["v13_C2"]].mean() for n in names])

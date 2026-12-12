@@ -141,7 +141,6 @@ def create(root):
     raw = prices(plan)
     items = prep.collect(("digest", "single", "chemistry", "spectrum"))
     owners, parent, rule, extra, keys, single, slots = context(plan, items)
-    # No labels or physical owner targets enter the construction above.
     bank, rows, _, y, side = prep.base.novel.labels()
     _, support = prep.extra.expansion.load(prep.extra.NOVEL)
     broad = np.isin(np.arange(len(rows)), support["source"])
@@ -158,8 +157,6 @@ def create(root):
     truth = targets(store.identity[rows], keys, owners, ptr, graph, plan)
     del plan, keys
     unseen = np.empty(len(rows), bool)
-    # Independent of whether a contact can be drawn, upstream exposure uses
-    # every authorized FIT composition on the opposite side of Structure.
     for route in (False, True):
         keep = (y.folds > 2) == route
         unseen[keep] = ~np.isin(bank.group[keep], bank.group[~keep])

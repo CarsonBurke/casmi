@@ -106,7 +106,6 @@ class Update(adaptive_fit.Update):
         if arm in ("polar", "joint"):
             self.optimizer = trajectory.MatrixStep(self.net, self.rate, len(table.live))
         else:
-            # The compressed mass parameter replaces the initial full-width leaf.
             self.optimizer = torch.optim.AdamW(
                 self.net.parameters(), lr=self.rate, weight_decay=0.025, fused=True, capturable=True
             )

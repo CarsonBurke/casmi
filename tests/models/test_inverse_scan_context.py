@@ -101,7 +101,7 @@ def test_ppm_offset_held_out_regression_agrees_with_independent_normal_equations
     a = np.linspace(25, 800, 99)
     b = a + 0.0014 + a * 6e-6
     p = 42
-    b[p] += 0.0019  # deliberate outlier
+    b[p] += 0.0019
     x, audit = _call([a, b], [[p]], parent=1000)
     selected = np.arange(len(a)) != p
     t = (a + b) * 0.0005

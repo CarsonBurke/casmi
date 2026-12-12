@@ -81,7 +81,6 @@ def first_part(index, offset, grid):
     physical = rel_bank.sids(bank, fit["slots"])
     index[:] = np.r_[logical(physical, grid), np.int32(-1)][fit["index"]]
     offset[:] = fit["offset"]
-    # The FIT tape predates canonical alias deletion. Rebuild just the affected choice sets.
     tape = None
     repaired = 0
     for g in np.unique(bank.group):

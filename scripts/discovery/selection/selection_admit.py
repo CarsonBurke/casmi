@@ -90,7 +90,6 @@ def fixed(control, d):
     pre = old.scores + shift
     native = old.scores + effect[0]
     both = path_marginal.prices(old.groups, pre, effect)
-    # Formula shifts commute with activity integration up to an owner constant.
     residual = both - integrated - shift
     row = np.arange(len(old.sid))
     center = residual[row, old.valid.argmax(1)]

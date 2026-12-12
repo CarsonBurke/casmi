@@ -57,8 +57,6 @@ def prepare():
         fresh[:, w:] = z
         live[:, :end] |= may_change(same[:, :end], fresh)
         live[:, w:end] |= may_change(same[:, w:end], z)
-    # Every possible target skeleton was active at the raw floor. The union
-    # threshold of one therefore selects exactly the newly relevant classes.
     masked = SimpleNamespace(**vars(rows))
     masked.prices = np.where(np.isfinite(rows.prices), live.astype(float), -np.inf)
     _, _, extra = ident.groups(masked)

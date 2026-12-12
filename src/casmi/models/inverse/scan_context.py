@@ -23,7 +23,6 @@ from numba import njit
 H = 1.00727647
 C13 = 1.00335484
 FIELDS = (
-    # Per scan and per owner. TIC fractions refer to original scan totals.
     "scan_peaks",
     "scan_omitted",
     "scan_tail_tic",
@@ -32,7 +31,6 @@ FIELDS = (
     "owner_tail_tic",
     "tail_pairs",
     "tail_pair_power",
-    # Direct signal. Same polarity, parent-compatible subset within 10 ppm.
     "exposures",
     "same_parent",
     "other_polarity",
@@ -57,7 +55,6 @@ FIELDS = (
     "ce_preference",
     "sideband",
     "missing",
-    # Other channels. Echo is a neutral complementary fragment.
     "loss",
     "omitted_loss",
     "new_parent_loss",
@@ -89,20 +86,19 @@ AUDIT = (
     "after_abs_z",
     "tail_pair_power",
 )
-# The remaining fields are logs of nonnegative counts or powers.
 LINEAR = (2, 5, 12, 13, 21, 22, 23, 24, 25, 26, 27, 28, 29, 44, 45)
 
 
 class _Data(NamedTuple):
-    scans: np.ndarray  # owner -> scan
-    peaks: np.ndarray  # scan -> occurrence
+    scans: np.ndarray
+    peaks: np.ndarray
     parent: np.ndarray
     polarity: np.ndarray
-    energy: np.ndarray  # mean CE or NaN
+    energy: np.ndarray
     mz: np.ndarray
     fraction: np.ndarray
-    slots: np.ndarray  # occurrence -> retained slot, -1 for omitted
-    retained: np.ndarray  # owner, slot -> occurrence
+    slots: np.ndarray
+    retained: np.ndarray
 
 
 @njit(cache=True, inline="always")
@@ -112,7 +108,6 @@ def _variance(m):
 
 @njit(cache=True, inline="always")
 def _weight(z):
-    # Compact C1 Lorentzian, unit height.
     q = z * z
     return (1.0 - q / 16.0) ** 2 / (1.0 + q) if q < 16.0 else 0.0
 
@@ -156,8 +151,6 @@ def _alignment(d, a, b, remove, audit):
     """
     start, end = d.peaks[a], d.peaks[a + 1]
     first, stop = d.peaks[b], d.peaks[b + 1]
-    # Gaussian zero-centred priors 1 mDa and 5 ppm. Nonzero regularization
-    # keeps a single match from identifying both offset and slope.
     xx, xy, yy, dx, dy = 1.0, 0.0, 0.04, 0.0, 0.0
     lower, upper = first, first
     n = 0
@@ -183,7 +176,6 @@ def _alignment(d, a, b, remove, audit):
             continue
         x = (other + m) * 0.0005
         delta = (other - m) * 1000.0
-        # Robust weights in reciprocal mDa^2. No power threshold.
         v = 2.0 * (1.0 + (5.0 * x) ** 2)
         z = delta / math.sqrt(v)
         if abs(z) >= 4.0:
@@ -335,7 +327,6 @@ def _witness(d, k, a, b, i, fit, sign, remove, row, ce, audit):
         row[36] += support
         row[37] += tail
     elif m <= max(pb + 2.0, d.mz[d.peaks[b + 1] - 1] + 13.0 * math.sqrt(2.0 * _variance(m))):
-        # A lower measured precursor cannot exclude peaks actually recorded.
         offset, slope, r = _predict(fit, remove[k], m * 0.001, sign, audit)
         energy = math.tanh((d.energy[b] - d.energy[a]) / 50.0)
         _direct(d, b, m, f, offset, slope, r, same_parent, energy, row, ce)

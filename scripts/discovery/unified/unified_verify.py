@@ -40,7 +40,6 @@ def run():
     prices = np.fromfile(checked(root / "prices.f32", doc["costs"]), dtype="<f4")
     sizes = np.diff(menu["ptr"])
     axis = np.flatnonzero(sizes)
-    # One interior slot for all nonempty lists, irrespective of score or role.
     positions = menu["ptr"][axis] + sizes[axis] // 2
     delta = []
     for k in range(0, len(axis), 64):

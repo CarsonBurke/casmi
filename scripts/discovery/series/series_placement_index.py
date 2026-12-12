@@ -18,7 +18,6 @@ MASK = np.uint64(0xFFFFFFFFFFFFFC00)
 
 @njit(cache=True)
 def fold(z):
-    # Additive across atoms, independent of how hydrogens are distributed.
     key = np.uint64(0)
     for v in z:
         key += _mix(np.uint64(v & 255)) + np.uint64((v >> 13) & 31) * _mix(np.uint64(1))
@@ -94,7 +93,6 @@ def events(ids, starts, edge, groups, graph):
 
 def run(scope):
     doc = json.loads(checked(ROOT / "mobile.json", MOBILE).read_bytes())
-    # Only graph CSR arrays are reused from the public release. Restrict every id to signed donor rows.
     direct = pack.mobile.restore(ROOT / "mobile", doc["manifest"], "search")
     g = tuple(direct[k] for k in ("ao", "atom", "bo", "bond", "kind"))
     del direct

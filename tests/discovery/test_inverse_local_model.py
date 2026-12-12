@@ -46,7 +46,6 @@ def test_products_distinguish_equal_additive_projections():
     b = torch.tensor([[0.0, 1.0, 2.0, 0.0]])
     z = torch.zeros_like(a)
     torch.testing.assert_close(cross(a + b, z, z, z), cross.norm(a + b))
-    # Two fragment and loss pairs with the same sum and different products.
     assert (cross(a, b, z, z) - cross(a + b, z, z, z)).norm() > 0.1
 
 
@@ -90,8 +89,6 @@ def test_catalogue_and_optimized_backward_are_equal(amp):
     if amp:
         torch.testing.assert_close(ref, test, atol=0, rtol=0)
         return
-    # dCandidate is contracted either at width 20 (then sliced) or 8.
-    # Check both FP32 reductions against the same FP64 dot products.
     full = (grad.T @ q)[:, 12:]
     suffix = grad.T @ q[:, 12:]
     x, y = grad.double().T, q.double()[:, 12:]

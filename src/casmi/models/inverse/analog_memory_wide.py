@@ -100,8 +100,6 @@ def decompose(counts, ptr, key, pairs, natural, tier, width, shift, groups, req,
     masked("natural_cross_shift", both & cross)
     masked("both_primary", ~(tier[first] | tier[second]))
 
-    # One incidence per retained representative. Products discarded because
-    # fewer than two classes meet contribute zero additional parents.
     address = np.unique(np.concatenate((left, right)))
     row, donor = np.divmod(address, stride)
     k = np.bincount(row, minlength=n)
@@ -118,8 +116,6 @@ def decompose(counts, ptr, key, pairs, natural, tier, width, shift, groups, req,
     other = np.maximum(0.0, total[donor] - t[row])
     if np.any((volume == 1) & (other > 1e-8)):
         raise ValueError("donor has more contacts than legal positions")
-    # Equal weight per donor guards against one chemically expansive
-    # transition inflating the expected multiplicity of all other parents.
     mean = np.bincount(row, weights=other / np.maximum(1, volume - 1), minlength=n)
     mean[active] /= k[active]
     power = np.bincount(row, weights=1.0 / volume, minlength=n)

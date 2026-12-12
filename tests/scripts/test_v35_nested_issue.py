@@ -14,7 +14,6 @@ from scripts.v35 import nested_issue as issuer
 class Teacher(torch.nn.Module):
     def forward(self, x, g, w, valid):
         assert x.dtype == g.dtype == w.dtype == torch.double
-        # Deliberately sensitive to averaging hidden copies of an ion's weight.
         return (g[..., 0] + w.sum(1, keepdim=True)).masked_fill(~valid, -torch.inf)
 
 
@@ -42,8 +41,6 @@ def _fixture(monkeypatch, *, archive_shape=False):
     obs[:, 7] = 0.25
     _, slots, arrays = hold.anonymous.inputs({"start": start, "ion_off": off, "global": g, "obs": obs})
     data = {k: v.copy() for k, v in zip(("start", "ion_off", "obs", "global"), arrays, strict=True)}
-    # Retain the real canonical inverse and substitute only the authenticated
-    # roster and (for small fixtures) the production length check.
     monkeypatch.setattr(hold, "_start", lambda: start)
     if not archive_shape:
         monkeypatch.setattr(hold, "_validate", np.asarray)

@@ -50,7 +50,6 @@ def admissible(folder):
     _, first, cls = np.unique(skeleton, return_index=True, return_inverse=True)
     original = first[cls.ravel()].astype(np.int32)
     require(np.array_equal(skeleton[original], skeleton), "changed parent skeleton class")
-    # Most skeletal equivalences are singletons. Encode only the repeated indices.
     shared = np.flatnonzero(original != np.arange(len(sid))).astype(np.int32)
     np.savez_compressed(
         folder / "admitted.npz",

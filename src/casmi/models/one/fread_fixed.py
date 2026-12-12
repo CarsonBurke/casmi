@@ -71,7 +71,7 @@ def functions(model, buckets, root, slot, cond, noise, *, required=True):
 
     @cache
     def fallback():
-        return compile_fn(lookup(model, slot), variants=2 * len(buckets))  # any bucket
+        return compile_fn(lookup(model, slot), variants=2 * len(buckets))
 
     for k in sorted(buckets):
         path = archive_path(root, fdata.SHAPES[k], dim, slot.device)

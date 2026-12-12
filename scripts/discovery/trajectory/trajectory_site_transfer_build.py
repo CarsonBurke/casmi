@@ -87,8 +87,6 @@ def shared(one, two, old, prior, seen, source):
     archive._check_overlap(prior.ring_off, two.ring_off, prior.ring, two.ring, old_rows, chosen)
     seen[chosen] = True
     raw = source[old_rows]
-    # The source is ordered by construction pass, with previous reuse
-    # ranges first. Visit every borrowed span in source order.
     lengths = one.cut_off[chosen + 1] - one.cut_off[chosen]
     spans = np.column_stack((raw, lengths * (lengths - 1) // 2))
     order = np.lexsort((spans[:, 1], spans[:, 0]))

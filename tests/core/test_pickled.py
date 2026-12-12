@@ -12,10 +12,6 @@ from casmi.structure.graph import drawn_graph
 
 RDLogger.DisableLog("rdApp.*")
 
-# Features each RDKit rule this reader repeats turns on: charges and radicals, stereo bonds (skipped bytes), explicit
-# hydrogens kept by the parse, 3-rings (a torsion path closes them), hypervalent and non-SP3 atoms whose pi
-# electrons the atom-pair code reads, aromatic heteroatoms, disconnected parts, an atom with no bonds, molecules past
-# 128 atoms (no drawn graph) and past 255 (4-byte atom indices in the pickle), and atom pairs past distance 30.
 CASES = SMILES + [
     "C/C=C/C", "C/C=C\\C", "F/C=C/F", "C[C@H](N)C(=O)O", "C[C@@H]1CC[C@H](C)CC1", "[CH3]", "[CH2]C", "[O]", "[NH4+]",
     "[NH4+].[Cl-]", "[Na+].[O-]C(=O)C", "[O-][n+]1ccccc1", "N=[N+]=[N-]", "[C-]#[O+]", "F[P-](F)(F)(F)(F)F",
@@ -24,7 +20,6 @@ CASES = SMILES + [
     "c1cc[se]c1", "B(O)(O)c1ccccc1", "[I-].[K+]", "C" * 140, "CC(C)" * 50, "C1" + "C" * 298 + "1",
     "c1ccccc1" + "CC" * 150 + "O", "C1CCCCCCCCCCCCCCCCCCCCCCCCCCCCCC1", "O=C1C=CC(=O)C=C1", "[Fe+2].[Cl-].[Cl-]",
 ]
-# The reader's fallbacks: an isotope, a mapped atom, a dummy atom, a dative bond
 FALLBACKS = ["[13CH3]C(=O)O", "[2H]C([2H])([2H])O", "[CH3:1]C", "*C", "C[NH2]->[Fe]"]
 
 
@@ -69,7 +64,7 @@ def test_an_atom_rdkit_rejects_is_rejected_by_rdkit():
     hands it to RDKit, which raises as it would have."""
     mol = Chem.RWMol(Chem.MolFromSmiles("CC"))
     mol.GetAtomWithIdx(0).SetHybridization(Chem.HybridizationType.SP2)
-    mol.GetAtomWithIdx(0).SetNumExplicitHs(2)  # the stored valences not recomputed
+    mol.GetAtomWithIdx(0).SetNumExplicitHs(2)
     mol = mol.GetMol()
     assert _status([mol]).tolist() == [pickled.FALLBACK]
     with pytest.raises(RuntimeError, match="explicit valence"):
@@ -99,7 +94,7 @@ def test_another_rdkit_makes_every_record_with_rdkits_api(monkeypatch):
     """The reader repeats one RDKit's rules (`RDKIT_VERSION`): under another its pickles are not read at all."""
     mols = [Chem.MolFromSmiles(s) for s in CASES[:10]]
     monkeypatch.setattr(pickled.rdkit, "__version__", "0.0.0")
-    monkeypatch.setattr(pickled, "_chunk", None)  # never called
+    monkeypatch.setattr(pickled, "_chunk", None)
     _assert_equal(mols)
 
 

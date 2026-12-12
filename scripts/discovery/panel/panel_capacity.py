@@ -21,7 +21,6 @@ from casmi.eval.replay import require
 from scripts.discovery import panel_capacity_cohort as source
 from scripts.discovery import panel_power as power
 
-# Fixed estimates from 36940. Do not load outcomes or recalibrate the design here.
 SCALES = (0.4293923776414878, 0.26220674070058564)
 CRITICAL = {"fresh": power.Z95, "enlarged": 3.908328711092055}
 QUOTAS = {k: power.allocate(SCALES, c, required_endpoints=4) for k, c in CRITICAL.items()}
@@ -55,7 +54,6 @@ def probability(n, m, effect, critical):
 
 def priority(ids):
     """A stable random order keyed only by IDs, independent of row order and outcomes."""
-    # SplitMix64 finalizer, vectorized with unsigned wraparound.
     x = np.asarray(ids, np.uint64) + np.uint64(36940)
     x = (x ^ (x >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> 27)) * np.uint64(0x94D049BB133111EB)
@@ -84,8 +82,6 @@ class Slots:
         owners = frame["mol_id"].to_numpy()
         scans = frame["scan"].to_numpy()
         ix = np.flatnonzero(eligible)
-        # Choose an owner uniformly within each family, then one recording
-        # within its owner. A large bag has no extra tickets in the family draw.
         rank = np.lexsort((priority(scans[ix]), priority(owners[ix]), priority(group[ix])))
         ix = ix[rank]
         missing = frame["missing"].to_numpy()[ix]
@@ -260,8 +256,6 @@ def _profile(owners, frame, name, eligible):
                 "fit_scans": len(fit),
                 "sources": frame["lib"].gather(rows).value_counts().sort("lib").rows(),
             }
-            # Stronger whole-library holdout, using full owner library lists
-            # even where a second source's recordings failed the scan filter.
             if name in ("gnps_only", "enveda_only", "outside_both"):
                 hold_source = _exclude_sources(owners, fit, subset)
                 sample.update(

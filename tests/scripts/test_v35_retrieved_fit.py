@@ -66,8 +66,6 @@ def test_nonfit_shared_alias_veto_transitive_and_separated():
     links = pl.DataFrame({"a": [B, E, A, F], "b": [A, B, F, C]})
     assert r.expand(links, {E, D}) == {A, B, C, D, E, F}
     q, raw = base()
-    # The denied row might never survive key verification. It still vetoes
-    # the whole training question on which the leak occurred.
     bad = raw.with_columns(pl.when(pl.col("source_row") == 2).then(pl.lit(D)).otherwise("ik14").alias("ik14"))
     chosen, counts = r.release_questions(q, bad, {D})
     assert counts["masked_db_owner"] == 1
@@ -110,7 +108,5 @@ def test_tied_provenance_cannot_change_reserved_generated_slots():
     assert direct.equals(reverse)
     assert direct["is_c3"].sum() == 0 and direct["top128"].sum() == 128
     assert direct.filter("top128")["s_ret"].min() == 0
-    # Reverse only the authentic provenance. Now the generated duplicate
-    # really was first, so it legitimately occupies one of the 128 positions.
     changed = r.certify(rows.with_columns(source_row=129 - pl.col("source_row")), set(), {"m"})[0]
     assert changed.filter("top128")["is_c3"].sum() == 1

@@ -14,8 +14,6 @@ def breakpoints(gap, ion, value):
     ratio = gap[rows] / -ion[rows]
     order = np.argsort(ratio, kind="stable")
     ratio = ratio[order]
-    # Include the direct score as the first point. At b exactly equal to
-    # a breakpoint the affected slots still belong to the incumbent.
     pos = np.flatnonzero(np.r_[True, np.diff(ratio) != 0]) if len(rows) else np.empty(0, int)
     end = np.r_[pos, len(rows)]
     u = value[rows[order]]

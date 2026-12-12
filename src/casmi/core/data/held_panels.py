@@ -32,8 +32,6 @@ import polars as pl
 from casmi.spectra import CORPUS, ROOT
 
 BENCH = ROOT / "data/bench"
-# The corpus's stereo-free Murcko scaffolds per structure, the table bench's panels and guard were cut from (the
-# guard manifest's "scaffolds" sha256).
 SCAFFOLDS = (ROOT / "data/tmp/e2s_20261109/scaffolds_487733202f37cf89.parquet",
              "1521021fc04fdef8c20865cb998fcafa117b2c80eaf84dec76f3b09317ac13ad")
 
@@ -171,8 +169,6 @@ def exclusion(panels: tuple[str, ...] = (SERIES,), corpus: Path = CORPUS, *, ben
         sc = pl.read_parquet(bound(SCAFFOLDS, ROOT / "data"), columns=["mol_id", "key", "scaffold"])
         held.append(sc.filter(pl.col("scaffold").is_in(held_sc.implode())).select("mol_id", "key"))
     held = pl.concat(held).unique() if held else pl.DataFrame(schema={"mol_id": pl.UInt32, "key": pl.String})
-    # A held structure outside the corpus (bench's supplement owners carry bench-local mol ids past the corpus's) is
-    # held by key alone; one inside must be its corpus record.
     joined = held.join(keys, on="mol_id", how="left")
     if (joined["key_right"] != joined["key"]).any():
         raise ValueError("a held structure's mol id is not its corpus record")

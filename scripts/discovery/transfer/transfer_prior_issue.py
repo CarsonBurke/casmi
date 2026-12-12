@@ -51,7 +51,6 @@ def run(profile):
         before = perf_counter()
         sid = menu.sid[::24] if profile else menu.sid
         packed = source.packed(sid)
-        # Reorder and copy complete positions. Every feature must follow the candidate.
         witness = np.stack([sid[::31, ::-1], sid[::31, ::-1]])
         require(np.all(source.packed(witness) == packed[::31, ::-1]), "order or duplication changes evidence")
         print(name, packed.shape, perf_counter() - before, flush=True)

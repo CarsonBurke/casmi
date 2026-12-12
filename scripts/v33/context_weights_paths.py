@@ -45,8 +45,6 @@ def _score(head, physical, comparisons, decompose):
     clipped = head.residual_clip * torch.tanh(unclipped / head.residual_clip)
     if not decompose:
         return clipped.squeeze(-1), None, None
-    # GELU(z) = z Phi(z). Keep Phi, RMSNorm and the output limiter at
-    # their observed values, assigning both learned additive biases separately.
     coef = torch.special.ndtr(z) * head.ctx_fc2.weight
     saturation = torch.where(unclipped.abs() > 1e-8, clipped / unclipped, 1.0)
     inputs = (coef @ head.ctx_fc1.weight) * n

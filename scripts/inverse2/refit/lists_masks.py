@@ -67,11 +67,9 @@ LEGACY = DATA / "tmp/inv_sameformula_20261108/exclusions/negative_identity_audit
 LEGACY_SHA = "bc804c80a610a3c7985f54a2c6e58707c2e8985a5ae09b09c8e8bb350d32195c"
 LISTS = ("mined", "generated")
 TABLES = {"mined": "data/decoys/mined.parquet", "generated": "data/decoys/generated_far.parquet"}
-BASE_SOURCES = base.SOURCES  # bench's sources; negative_masks is pointed at ALL below
+BASE_SOURCES = base.SOURCES
 ALL = (*BASE_SOURCES, *LISTS)
 POPULATIONS = {"bench": prepare_arm.guarded_population, "novel-z": prepare_arm.novel_z_population}
-# DuckDB's budget for the veto. Bench's 768 MB holds its scoped tables, but scaffold_veto's in-memory TEMP union of
-# the reachable drawings over all five unscoped tables (~32M rows) does not fit it.
 DUCKDB_MEMORY = "4GB"
 
 
@@ -194,7 +192,7 @@ def write_arm(name: str, prepared: Path, stage: Path, published: Path, masks: Pa
             raise ValueError(f"arm {name}'s {source} mask addresses another table")
         for field, kind in (("corrected_exclusion_mask", "train"), ("selection_exclusion_mask", "selection")):
             mask = np.load(masks / f"{source}-{kind}.npy")
-            if field in entry:  # bench's scoped mask for the arm's splits: keep everything it excludes
+            if field in entry:
                 mask |= np.load(base.bound(Path(entry[field]["path"]), entry[field]["sha256"]))
             np.save(stage / f"{source}-{kind}.npy", mask)
             entry[field] = base.record(stage / f"{source}-{kind}.npy", published / f"{source}-{kind}.npy")
@@ -252,9 +250,8 @@ def main() -> None:
             keys, heavy, external, owners, scans, _ = POPULATIONS[a.population](DATA)
             gate, legacy = {}, legacy_sources()
             gate_keys("keys", a.keys.resolve(), DATA, keys, tables(legacy), gate)
-            base.SOURCES = ALL  # negative_masks and scaffold_veto iterate the module's source names
+            base.SOURCES = ALL
             roomier_db()
-            # No ordinary_formulas or selection_owners: every row of every table is in scope.
             lists = base.negative_masks(DATA, masks, out / "masks", legacy, keys, heavy, external,
                                         a.workers, scaffold_guard=CandidateGuard.read(DATA))
         record = {"bench_commit": BENCH_COMMIT, "builder": receipt.file_digest(Path(__file__)),

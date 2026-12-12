@@ -134,8 +134,6 @@ def analyze(menu, labels):
         np.where(menu.valid, menu.scores, -np.inf), axis=1
     )
     require(raw_tail.min() >= -1e-5, "negative omitted probability")
-    # Conditional on catalogue support only. Real outside labels also
-    # include compounds entirely absent from the indexed inventory.
     tail = -np.expm1(-np.maximum(raw_tail, 0))
     delta = values["joint"][0][:, 3] - values["transfer"][0][:, 3]
     oracle = values["joint"][1]["formula_oracle_rr"] - values["joint"][0][:, 3]

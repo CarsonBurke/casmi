@@ -46,11 +46,11 @@ from casmi.spectra import CORPUS, LIBRARY, SpectrumStore, build_spectrum_store
 from casmi.spectral import entropy_similarity
 
 PRECURSOR_PPM = 20.0
-PRECURSOR_DA = 0.5  # records whose precursor m/z is given to at most one decimal (nominal-mass instruments)
+PRECURSOR_DA = 0.5
 DUP_BIN_DA = 0.02
 DUP_COSINE = 0.9
 DUP_PRECURSOR_DA = 0.02
-DUP_CHUNK = 1 << 16  # added rows per pass of the duplicate test (memory: their pairs)
+DUP_CHUNK = 1 << 16
 HASH_MIN_INTENSITY = 0.01
 
 
@@ -133,8 +133,6 @@ def duplicates(added: pa.Table, reference: SpectrumStore) -> np.ndarray:
     duplicate |= np.array([(m, h) in ref_hash and h is not None
                            for m, h in zip(meta["mol_id"].to_list(), hashes, strict=True)], bool)
 
-    # Every added row against its structure's reference rows of its mode, DUP_CHUNK added rows at a time: a structure
-    # can hold hundreds of reference spectra (MSn trees), so all pairs at once are tens of millions.
     query = meta.select("a", pl.col("mol_id").cast(pl.UInt32), "mode")
     ref = ref.select("r", "mol_id", "mode")
     precursor_q, precursor_r = meta["precursor_mz"].to_numpy(), reference.precursor_mz
@@ -185,7 +183,7 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
         pl.col("normalized_smiles").str.contains(".", literal=True).alias("mixture"),
         ion_mode_ok=massbank.ion_mode_consistent(records),
         release=pl.col("row").min().over("ingest_lib"))
-    peaks = ("ms2_mzs", "ms2_normalized_intensities")  # filters and joins run on the rest: they would copy the peaks
+    peaks = ("ms2_mzs", "ms2_normalized_intensities")
     selected = records.drop(*peaks).filter(pl.col("admissible"))
     counts["admissible"] = selected.height
     selected = selected.filter(pl.col("spectrum_type") == "MS2")
@@ -193,8 +191,6 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
     selected = selected.filter(pl.col("ion_mode_ok") & pl.col("normalized_smiles").is_not_null() & ~pl.col("mixture"))
     counts["single_structure_mode_consistent"] = selected.height
 
-    # Structures: corpus identities keep their mol id; new metric keys follow in key order, release after release
-    # (a key belongs to the first release that records it).
     spellings = selected.group_by("normalized_smiles", "inchikey14").agg(pl.len().alias("n"), pl.col("release").min())
     per_smiles = corpus.build_structures(spellings, workers)
     known = corpus_structures.select("key", "mol_id")
@@ -211,7 +207,7 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
     lists = records.select("ms2_mzs", "ms2_normalized_intensities", "precursor_mz").to_arrow()
     mzl, inl = lists.column("ms2_mzs").combine_chunks(), lists.column("ms2_normalized_intensities").combine_chunks()
     offsets = mzl.offsets.to_numpy().astype(np.int64)
-    precursor = records["precursor_mz"].fill_null(0.0).to_numpy()  # no precursor: no peak survives
+    precursor = records["precursor_mz"].fill_null(0.0).to_numpy()
     offsets, mz, intensity = corpus.clean_peaks(offsets - offsets[0], mzl.values.to_numpy(), inl.values.to_numpy(), precursor)
     del lists, mzl, inl
     meta = meta.with_columns(pl.Series("n_peaks", np.diff(offsets)), pl.Series("precise_mz", corpus.precise_mz(offsets, mz)))
@@ -232,14 +228,12 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
     counts["not_duplicate"] = added.num_rows
     added = added.filter(pa.array(~copies(added, reference)))
     counts["new"] = added.num_rows
-    # New identities without an added spectrum are dropped; the rest are renumbered, so row i stays mol id i.
     mol_id = pl.from_arrow(added.select(["mol_id"]))["mol_id"]
     new = (new.filter(pl.col("mol_id").is_in(mol_id.unique().implode()))
            .rename({"mol_id": "first_mol_id"}).with_row_index("mol_id", offset=corpus_structures.height))
     renumbered = dict(zip(new["first_mol_id"], new["mol_id"], strict=True))
     added = added.set_column(added.schema.get_field_index("mol_id"), "mol_id",
                              mol_id.replace(renumbered).to_arrow())
-    # Spec ids continue past the corpus's, as mol ids do, so spec_id keys (`casmi.data.lineage`) stay unambiguous.
     first_spec_id = int(reference.meta["spec_id"].max()) + 1
     added = added.append_column("release_row", added.column("spec_id")).set_column(
         added.schema.get_field_index("spec_id"), "spec_id",

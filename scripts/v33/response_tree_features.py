@@ -97,7 +97,6 @@ def _aggregate(x, q, start, n):
     def maximum(a):
         return np.maximum.reduceat(a, start, axis=0)
 
-    # Packed weight is proportional to intensity**.5. Renormalize after top-48 selection.
     w = unit(np.exp(4.0 * q[:, 4].astype(float)))
     intensity = unit(w * w)
     cols, sign, val = [], [], []
@@ -113,8 +112,6 @@ def _aggregate(x, q, start, n):
         add(prefix + "_weight_", names, total(a * w[:, None]))
         add(prefix + "_tilt_", names, total(a * intensity[:, None]) - mean)
 
-    # Each depth is an independent opportunity. Correct abundance for the number
-    # of legal paths, leaving log multiplicity and best fit as separate predictors.
     raw = x[:, :, :60].reshape(len(q), 2, 3, 20)
     counts = np.expm1(raw[..., 0])
     profile = raw.copy()
@@ -128,8 +125,6 @@ def _aggregate(x, q, start, n):
     links = [d + "_" + s + "_" + side for d in DEPTHS for s in DEPTHS for side in ("same", "opposite")]
     summaries("links", links, x[:, 0, 60:] - x[:, 1, 60:])
 
-    # Threshold only at genuine absence. An unmatched channel can occur on a
-    # peak supported by both structures. Count each channel once per observed ion.
     flags = raw[..., CHANNELS] > 0
     any_depth = np.any(flags, axis=2)
     supported = flags[..., 0]
@@ -151,7 +146,6 @@ def _aggregate(x, q, start, n):
     add("strongest_", names, maximum(only_x * w[:, None]) - maximum(only_y * w[:, None]))
 
     def enrichment(mask):
-        # Ratio to uniform peak mass, shrunk by one observation in each channel.
         return np.log1p(n[:, None] * total(mask * intensity[:, None])) - np.log1p(total(mask))
 
     add("enrichment_", names, enrichment(only_x) - enrichment(only_y))

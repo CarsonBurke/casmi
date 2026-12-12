@@ -100,8 +100,6 @@ def schedule(rows, selected, tile=TILE):
     require(tile > 0 and len(rows) > 0, "empty physical stream")
     pieces = [[] for _ in range((len(rows) + tile - 1) // tile)]
     for role, x in selected.items():
-        # The merge already checked strict order. Restrict temporary arrays
-        # to one block while finding the few physical gaps.
         cuts = [np.array([0], np.int64)]
         for a in range(1, len(x), 1 << 20):
             b = min(len(x), a + (1 << 20))

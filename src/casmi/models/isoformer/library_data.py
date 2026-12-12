@@ -162,10 +162,10 @@ class LibraryTopologySidecar:
 class LibraryWideTopologySidecar:
     """Sparse candidate/donor certificates and physically measured native peak alignments."""
 
-    site_keys: np.ndarray  # native candidate ordinal, physical donor slot
+    site_keys: np.ndarray
     mcs_core: np.ndarray
     mcs_modified: np.ndarray
-    ion_keys: np.ndarray  # bag ID, acquisition row, local peak position, physical donor slot
+    ion_keys: np.ndarray
     ion: np.ndarray
     exact_scan_score: np.ndarray
     exact_scan_valid: np.ndarray
@@ -243,20 +243,20 @@ class LibrarySidecar:
     Arrays can be opened with mmap and projection reads only each batch's rows.
     """
 
-    bag_ids: np.ndarray        # [Q]
-    donor: np.ndarray          # [Q, R, DONOR_FEATURES]
-    candidate_keys: np.ndarray # [C, 2]: bag ID, native packed molecule row
-    pair: np.ndarray           # [C, R, PAIR_FEATURES]
-    same_key: np.ndarray       # [C, R]
-    scan_keys: np.ndarray      # [S, 2]: bag ID, native packed spectrum row
-    scan_sizes: np.ndarray     # [S]: number of native peaks, including unmatched ones
-    peak_keys: np.ndarray      # [A, 3]: bag ID, native packed spectrum row, local peak index
-    peak: np.ndarray           # [A, W, PEAK_FEATURES]
-    peak_valid: np.ndarray     # [A, W]
-    direct: np.ndarray         # [A, W]
-    donor_present: np.ndarray | None = None  # [Q, R], omitted by v1 when W = R
-    flash_entropy: np.ndarray | None = None   # [Q, R], optional v3 spectral similarity
-    same_metric_key: np.ndarray | None = None  # [C, R], optional v3 literal identity
+    bag_ids: np.ndarray
+    donor: np.ndarray
+    candidate_keys: np.ndarray
+    pair: np.ndarray
+    same_key: np.ndarray
+    scan_keys: np.ndarray
+    scan_sizes: np.ndarray
+    peak_keys: np.ndarray
+    peak: np.ndarray
+    peak_valid: np.ndarray
+    direct: np.ndarray
+    donor_present: np.ndarray | None = None
+    flash_entropy: np.ndarray | None = None
+    same_metric_key: np.ndarray | None = None
     topology: LibraryTopologySidecar | LibraryWideTopologySidecar | None = None
 
     @classmethod
@@ -481,7 +481,6 @@ class LibrarySidecar:
                 if name not in peak_topology:
                     array[b, k] = getattr(self.topology, name)[candidate_index]
 
-        # Authorize every active acquisition, even if peak sampling dropped it.
         all_b, all_s = np.nonzero(pre.all_valid.numpy())
         all_rows = self._physical_rows(bag_ids, slot_spec, all_b, pre.all_slot.numpy()[all_b, all_s])
         _lookup(self.scan_keys, np.column_stack((bag_ids[all_b], all_rows)), required="query scan")

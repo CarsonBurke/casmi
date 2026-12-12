@@ -139,7 +139,6 @@ class Weights:
         Path(path).write_text(json.dumps(asdict(self), indent=1) + "\n")
 
 
-# The writer stage's arguments the features depend on (the shortlist, the fusion, and what is written and inserted)
 STAGE = ("weight", "top", "draws", "insert", "bias")
 
 

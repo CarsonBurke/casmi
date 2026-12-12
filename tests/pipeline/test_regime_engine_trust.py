@@ -23,7 +23,6 @@ def _make_synthetic_panel(n_queries: int = 40, k: int = 16, seed: int = 42) -> t
     rows: list[dict] = []
     truth: list[bool] = []
     for q in range(n_queries):
-        # Half heavy/Zero-CE/low-expl (SpecUni+TC shine), half light/CE-present/high-expl (Fwd+E2E shine)
         heavy_regime = (q % 2) == 0
         true_idx = int(rng.integers(0, k))
         pmz = float(rng.uniform(550.0, 750.0) if heavy_regime else rng.uniform(180.0, 280.0))
@@ -35,7 +34,6 @@ def _make_synthetic_panel(n_queries: int = 40, k: int = 16, seed: int = 42) -> t
         n_scans = 8.0 if heavy_regime else 2.0
         n_peaks = 25.0 if heavy_regime else 180.0
 
-        # Generate engine signals: regime-dependent SNR!
         sig_su = 2.0 if heavy_regime else 0.0
         sig_tc = 1.6 if heavy_regime else 0.0
         sig_e2e = 0.0 if heavy_regime else 1.8
@@ -110,7 +108,6 @@ def test_static_zero_ulp_parity() -> None:
         w_su_inv_ortho=0.05,
         align_partial_coverage=True,
     )
-    # Zero B matrix with matching log-odds bias must equal static weights to < 1e-13
     min_s = 0.04
     free_m = 1.0 - 4 * min_s
     pw = np.array([0.25, 0.25, 0.10, 0.40])
@@ -138,12 +135,10 @@ def test_all_regime_features_strictly_candidate_permutation_invariant() -> None:
     all_feats = tuple(sorted(SUPPORTED_REGIME_FEATURES))
     rng = np.random.default_rng(123)
 
-    # Permute rows strictly within each query AND shuffle query block order too
     perm = rng.permutation(df.height)
     inv_perm = np.argsort(perm)
     df_perm = df[perm.tolist()]
 
-    # 1. Regime feature matrix invariance
     from casmi.v8_unify.decision import add_bilat_forward_column
 
     wk_orig = add_bilat_forward_column(df, group=("qid",))
@@ -153,7 +148,6 @@ def test_all_regime_features_strictly_candidate_permutation_invariant() -> None:
     assert np.isfinite(F_orig).all()
     assert np.allclose(F_orig, F_perm, atol=1e-12, rtol=1e-12), "Regime features violated candidate-permutation invariance!"
 
-    # 2. Regime-conditioned PurePhysicsModel weights & score invariance (both qid & qid+formula)
     B = rng.normal(0.0, 0.4, size=(5, len(all_feats)))
     model = PurePhysicsModel(
         engine_cols=("specuni_eff", "e2e_score", "tc_v3_rag_eff", "fwd5_eff", "fwd45_eff"),
@@ -208,7 +202,6 @@ def test_fit_regime_recovers_true_regime_trust_and_beats_static() -> None:
     heavy_mask = (df_va["q_ce_absent"].to_numpy() > 0.5)
     light_mask = ~heavy_mask
 
-    # On heavy/Zero-CE, SpecUni+TC share must substantially exceed light/CE share
     su_tc_heavy = float((W_va[heavy_mask, 0] + W_va[heavy_mask, 2]).mean())
     su_tc_light = float((W_va[light_mask, 0] + W_va[light_mask, 2]).mean())
     fwd_e2e_light = float((W_va[light_mask, 1] + W_va[light_mask, 3] + W_va[light_mask, 4]).mean())
@@ -231,7 +224,6 @@ def test_fit_regime_recovers_true_regime_trust_and_beats_static() -> None:
     mrr_reg = _mrr(df_va, y_va, reg_model.score(df_va, group=("qid",)))
     assert mrr_reg > mrr_static + 0.02
 
-    # Exact JSON round-trip serialization
     d = json.loads(json.dumps(reg_model.to_dict()))
     reloaded = PurePhysicsModel.from_dict(d)
     assert np.allclose(reg_model.score(df_va, group=("qid",)), reloaded.score(df_va, group=("qid",)), atol=1e-12)
@@ -287,7 +279,6 @@ def test_swapguard_missing_columns_and_null_safety() -> None:
         .agg(pl.col("rk").min().alias("rk"))
     )
     perm_mrr = float((1.0 / rk["rk"].to_numpy()).mean())
-    # Expected random MRR at K=32 is H_32/32 = 0.1268; must stay near chance (zero leakage)
     assert perm_mrr < 0.20
 
 
@@ -330,7 +321,6 @@ def test_basin_std_and_acquisition_extractor_and_forbidden_guard() -> None:
     r3 = acq.filter(pl.col("qid") == 3).to_dicts()[0]
     assert r3["q_ce_absent"] == 1.0 and r3["q_pmz"] == 620.0
 
-    # Forbidden pc_sids must raise loudly in fit_regime
     df, y = _make_synthetic_panel(n_queries=6, k=8, seed=2)
     with pytest.raises(ValueError):
         PurePhysicsModel.fit_regime(df.with_columns(pl.lit(1.0).alias("pc_sids")), y, ("log_pmz",))
@@ -340,7 +330,6 @@ def test_regime_model_end_to_end_bundle_json_and_partial_coverage() -> None:
     """Verify regime-gated PurePhysicsModel handles partial engine coverage with zero NaNs
     and preserves exact candidate-permutation invariance inside JSON-reloaded models."""
     df, y = _make_synthetic_panel(n_queries=24, k=12, seed=31)
-    # Introduce realistic partial coverage on tail rows (e2e_score and fwd45 missing on 25% of rows)
     rng = np.random.default_rng(77)
     e2e_col = df["e2e_score"].to_numpy().copy()
     f45_col = df["fwd45_tta_ll"].to_numpy().copy()
@@ -361,7 +350,6 @@ def test_regime_model_end_to_end_bundle_json_and_partial_coverage() -> None:
     sc = model.score(df_part, group=("qid",))
     assert np.isfinite(sc).all()
 
-    # Exact JSON roundtrip & candidate permutation invariance under partial coverage
     reloaded = PurePhysicsModel.from_dict(json.loads(json.dumps(model.to_dict())))
     perm = rng.permutation(df_part.height)
     inv_perm = np.argsort(perm)
@@ -378,24 +366,20 @@ def test_redteam_regression_lce_centering_formula_parity_nan_safety() -> None:
     """
     from casmi.v8_unify.decision import add_bilat_forward_column
 
-    # 1. Centered fwd5_lce_bilat head-vs-tail shift test
     df_lce = pl.DataFrame(
         {
             "qid": [1] * 6,
             "ik14": [f"K{i}" for i in range(6)],
             "fwd5_bilat": [10.0, 9.0, 8.0, 7.0, 6.0, 5.0],
-            # Head (first 3 rows) has -20 nat scale shift in BOTH lce and stock, with +0.5 LCE gain on row 0
             "fwd5_stock_bilat": [-10.0, -11.0, -12.0, np.nan, np.nan, np.nan],
             "fwd5_lce_bilat": [-9.5, -11.2, -12.3, np.nan, np.nan, np.nan],
         }
     )
     wk_lce = add_bilat_forward_column(df_lce, group=("qid",))
     f5 = wk_lce["fwd5_eff"].to_numpy()
-    # Head mean must match original head mean (9.0), NEVER shifted down to -11.0 below tail (6.0)!
     assert abs(float(f5[:3].mean()) - 9.0) < 1e-12
     assert float(f5[:3].min()) > float(f5[3:].max())
 
-    # 2. Query-level regime weights identical under group=("qid",) vs ("qid", "formula") even with agree_*/peak_fwd
     df, _ = _make_synthetic_panel(n_queries=8, k=12, seed=55)
     feats = ("agree_su", "agree_fwd", "peak_fwd", "log_pmz", "fwd5_expl_top10")
     rng = np.random.default_rng(11)
@@ -411,14 +395,12 @@ def test_redteam_regression_lce_centering_formula_parity_nan_safety() -> None:
     W_f = m.compute_regime_weights(df, group=("qid", "formula"))
     assert np.allclose(W_q, W_f, atol=1e-12)
 
-    # 3. <2 basins -> NaN -> neutral 0.0 feature (not -1.5)
     gids = np.repeat(np.arange(3), 5)
     sd_one = compute_specuni_basin_std({"v26_physics_sev2_pf3": {"norag": np.arange(15, dtype=float)}}, gids)
     assert np.isnan(sd_one).all()
     F_sd = extract_regime_features(pl.DataFrame({"qid": gids, "su_basin_std": sd_one}), ("su_basin_std",))
     assert np.allclose(F_sd, 0.0, atol=1e-12)
 
-    # 4. Single-row NaN in q_* does not wipe query acquisition feature
     df_nan = pl.DataFrame({"qid": [1, 1, 1], "q_has_na": [1.0, 1.0, np.nan], "q_pmz": [600.0, np.nan, 600.0]})
     F_nan = extract_regime_features(df_nan, ("has_na", "log_pmz"))
     assert np.allclose(F_nan[:, 0], 1.0, atol=1e-12)

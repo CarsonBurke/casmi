@@ -27,7 +27,6 @@ def _prime(spellings):
 
 
 def _catalogue():
-    # The enol and aldehyde have distinct row identifiers and the same competition key.
     spellings = ["C=CO", "CC=O", "C1CO1"]
     assert metric_key(spellings[0]) == metric_key(spellings[1]) != metric_key(spellings[2])
     formula = np.zeros((1, 16), np.int16)
@@ -69,7 +68,7 @@ def test_real_assembler_uses_literal_keys_after_selection(monkeypatch, removed):
 
 def test_spelling_misses_tail_and_empty_keys_are_distinct(monkeypatch):
     cache = _prime(["OCC", "not-a-valid-drawing"])
-    cache.keys(["CNC"])  # appended after the immutable prefix
+    cache.keys(["CNC"])
     before = cache.index_parts()
     call = Mock(wraps=metric_key)
     monkeypatch.setattr(serve_input, "metric_key", call)

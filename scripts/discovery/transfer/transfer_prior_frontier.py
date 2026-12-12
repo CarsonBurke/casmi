@@ -78,8 +78,6 @@ def adjudicate(plan, target, owners, family=None):
         "invalid target or owner subset",
     )
     eligible = plan.eligible[owners]
-    # An answer can occupy at most one pair. Read the pair at its ordinal,
-    # retaining the original column indices even across incompatible neighbors.
     chosen = target[owners]
     row = np.arange(len(chosen))
     pair = (chosen // 2).clip(max=len(LEFT) - 1)
@@ -92,7 +90,6 @@ def adjudicate(plan, target, owners, family=None):
     bound = None
     if family is not None:
         require(family.shape == (n,), "different family axis")
-        # One family bootstrap across every field and all three strata together.
         _, simultaneous = round_grade.intervals(family[owners], delta.reshape(len(row), -1, 1))
         bound = simultaneous.reshape(len(FIELDS), len(CONTESTS), 2)
         report.update(families=len(np.unique(family[owners])), draws=round_grade.judge.DRAWS)

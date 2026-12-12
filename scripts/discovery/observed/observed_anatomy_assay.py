@@ -157,7 +157,6 @@ def assay(x, higher, tied, winner):
     out["agree_pool"] = np.add.reduceat((winner[raw] == winner[:n][ids]).astype(int), starts) / np.bincount(
         ids
     )
-    # Take the first acquisition of the declared condition irrespective of the answer.
     out["ce40_count"] = np.bincount(x.local[x.p40], minlength=n)
     out["ce40"] = np.full(n, np.nan)
     matched, ix = np.unique(x.local[x.p40], return_index=True)

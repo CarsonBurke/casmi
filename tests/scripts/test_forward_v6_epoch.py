@@ -87,7 +87,7 @@ def _make_tiny_spectra(tmp_path: Path) -> SpectrumStore:
 
 def test_count_edges_exact_cpu_matches_gpumatch(tmp_path: Path) -> None:
     """Numba exact CPU edge counter must match `casmi.e2s.gpumatch.match` bit-for-bit."""
-    smis = ["CC(=O)Oc1ccccc1C(=O)O", "O=C(O)c1ccccc1O"]  # aspirin, salicylic acid
+    smis = ["CC(=O)Oc1ccccc1C(=O)O", "O=C(O)c1ccccc1O"]
     ms_dir = tmp_path / "molstore"
     build_store(smis, ms_dir, workers=1, chunk=2)
     ms = MolStore(ms_dir)
@@ -119,7 +119,6 @@ def test_count_edges_exact_cpu_matches_gpumatch(tmp_path: Path) -> None:
         np.asarray(ps_fast.carrier_h),
     )
 
-    # Compare each instance individually against `casmi.e2s.gpumatch.match`
     for k in range(len(i_mol)):
         m_arr = i_mol[k : k + 1]
         s_arr = i_spec[k : k + 1]
@@ -155,11 +154,9 @@ def test_v6_scan_weights_and_dropin_checkpoint(tmp_path: Path) -> None:
     assert w.shape == (4,)
     assert np.isfinite(w).all() and (w > 0).all()
     assert abs(float(w.mean()) - 1.0) < 1e-5
-    # Heavy minor-adduct multiplex and heavy QTOF must outweigh repeated synthetic timsTOF
     assert w[2] > w[0] and w[3] > w[0]
     assert info["slices"]["enveda_180_all"]["effective_share"] < info["slices"]["enveda_180_all"]["raw_share"]
 
-    # Verify Forward-v6 config instantiates cleanly and passes `is_forward_v5_checkpoint`
     cfg = PhysicsV5Config(
         d_model=384,
         n_layers=8,
@@ -195,16 +192,15 @@ def test_v6_scan_weights_and_dropin_checkpoint(tmp_path: Path) -> None:
 
 def test_filter_clean_libopen2_structures_enforces_h2_alias_closure() -> None:
     """Opaque-H2 alias closure must drop both tautomer canonical metric_key aliases and train_ik14s aliases."""
-    # 2-pyridone vs 2-hydroxypyridine share canonical metric_key() despite different raw InChIKey14s
     st = pl.DataFrame(
         {
             "mol_id": [0, 1, 2, 3],
             "key": ["UBQKCCHYAOITMY", "FAKEKEYTWO0001", "FAKEKEYTHREE02", "BSYNRYMUTXBXSQ"],
             "smiles": [
-                "O=c1cccc[nH]1",        # mol 0: dropped by h2_drop
-                "Oc1ccccn1",            # mol 1: tautomer of mol 0 (h2_drop=False, raw key differs!)
-                "CCO",                  # mol 2: clean smiles, but train_ik14s hits mol 0's alias
-                "CC(=O)Oc1ccccc1C(=O)O",  # mol 3: genuinely clean aspirin
+                "O=c1cccc[nH]1",
+                "Oc1ccccn1",
+                "CCO",
+                "CC(=O)Oc1ccccc1C(=O)O",
             ],
             "mass": [95.037, 95.037, 46.042, 180.042],
             "train_ik14s": [

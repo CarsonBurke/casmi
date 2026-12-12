@@ -391,7 +391,7 @@ def lease_command(directory: Path, run: Path, number: int, priority: int, reside
         "POLARS_MAX_THREADS": "4", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
     }
     command = [
-        "mlq", "submit", "--json", "--memory", "4608M",  # the slice's own 4G scope below, and the runner around it
+        "mlq", "submit", "--json", "--memory", "4608M",
         "--name", f"casmi-guarded-forward-v2-{number}",
         "--cwd", str(repo), "--priority", str(priority), "--max-parallel-runs", "1",
         "--time-limit", f"{OUTER_LEASE_SECONDS}s", "--yield-signal", "SIGUSR1", "--yield-exit-code", str(YIELD_EXIT),

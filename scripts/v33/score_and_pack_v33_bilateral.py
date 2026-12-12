@@ -102,11 +102,6 @@ def _peak_rss_mb() -> float:
     return float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) / 1024.0
 
 
-# ---------------------------------------------------------------------------
-# 1. C3 `curated_missing` Leak Guard + Extra-Gen Merge + Adduct Extraction
-# ---------------------------------------------------------------------------
-
-
 def strip_c3_curated_missing_leaks(
     df: pl.DataFrame,
     q_info_by_id: Mapping[str, Mapping[str, Any]],
@@ -128,7 +123,6 @@ def strip_c3_curated_missing_leaks(
     is_c3_q_arr = df["is_c3_query"].fill_null(0).to_numpy().astype(np.int64) if has_is_c3_q else None
     is_true_arr = df["is_true"].fill_null(0).to_numpy().astype(np.int64) if has_is_true else None
 
-    # Gather truth keys per C3 query from both q_info metadata and any is_true==1 rows.
     c3_truth_keys: dict[str, set[str]] = {}
     c3_qids: set[str] = set()
     for i, q_raw in enumerate(qids):
@@ -205,7 +199,6 @@ def merge_extra_gen_candidates(base_df: pl.DataFrame, extra_df: pl.DataFrame) ->
         sub = sub.with_columns(pl.lit(1, dtype=pl.Int64).alias("is_c3"))
     else:
         sub = sub.with_columns(pl.col("is_c3").fill_null(1).cast(pl.Int64))
-    # Align columns cleanly (preserve base schema + any new columns from extra).
     base_cols = list(base_df.columns)
     extra_cols = list(sub.columns)
     all_cols = base_cols + [c for c in extra_cols if c not in base_cols]
@@ -213,7 +206,6 @@ def merge_extra_gen_candidates(base_df: pl.DataFrame, extra_df: pl.DataFrame) ->
     e_exprs = [pl.lit(None).cast(base_df.schema[c]).alias(c) for c in all_cols if c not in sub.columns]
     b_aligned = base_df.with_columns(b_exprs).select(all_cols) if b_exprs else base_df.select(all_cols)
     e_aligned = sub.with_columns(e_exprs).select(all_cols) if e_exprs else sub.select(all_cols)
-    # Cast compatible numeric types cleanly via diagonal_relaxed concat, keeping base rows first.
     merged = pl.concat([b_aligned, e_aligned], how="diagonal_relaxed")
     return merged.unique(subset=["query_id", "metric_key"], keep="first", maintain_order=True)
 
@@ -235,11 +227,6 @@ def extract_cand_adducts_from_df(df: pl.DataFrame) -> list[str | None] | None:
         vals = [str(a) if a else None for a in df["cand_adduct"].to_list()]
         return vals if any(v is not None for v in vals) else None
     return None
-
-
-# ---------------------------------------------------------------------------
-# 2. Exact `cand_phys_feat (C, 16)` & Rule-5-Clean `ctx_feat (C, 24)` Builders
-# ---------------------------------------------------------------------------
 
 
 def _col_f32(g: pl.DataFrame, name: str, default: float = 0.0) -> np.ndarray:
@@ -306,7 +293,6 @@ def build_ctx_feat_24(g: pl.DataFrame) -> np.ndarray:
     is_db = 1.0 - is_c3
 
     ctx[:, 0] = is_c3
-    # Rule 5 hard lock: np_likeness MUST be identically 0.0 on all generated (is_c3 == 1) candidates!
     ctx[:, 1] = np.where(is_c3 > 0.5, 0.0, _col_f32(g, "np_likeness", 0.0))
 
     in_coco = _col_f32(g, "in_coconut", 0.0)
@@ -348,14 +334,8 @@ def build_ctx_feat_24(g: pl.DataFrame) -> np.ndarray:
     else:
         ctx[:, 23] = -np.clip(is_alt, 0.0, 1.0)
 
-    # Final defensive Rule-5 assertion
     ctx[is_c3 > 0.5, 1] = 0.0
     return np.nan_to_num(ctx, nan=0.0, posinf=0.0, neginf=0.0)
-
-
-# ---------------------------------------------------------------------------
-# 3. Core Bilateral Bag Packer from Single-Pass (or 2-Fold Ensemble) Outputs
-# ---------------------------------------------------------------------------
 
 
 def _build_cand_spos_index(pp: Mapping[str, Any]) -> dict[tuple[int, int], int]:
@@ -416,7 +396,6 @@ def pack_scored_bags_bilateral(
         fmap: dict[str, int] = {}
         fids = np.fromiter((fmap.setdefault(f, len(fmap)) for f in forms), dtype=np.int64, count=C)
 
-        # Average candidate-level ll_fwd & absence scalars across passes (1 pass for OOF, 2 for ensemble).
         ll_fwd_c = np.zeros(C, dtype=np.float64)
         ll_obs_c = np.zeros(C, dtype=np.float64)
         unm_c = np.zeros(C, dtype=np.float64)
@@ -431,7 +410,6 @@ def pack_scored_bags_bilateral(
             unm_c += w_pass * pp["cand_unmatched_mass"][cidxs]
             slm_c += w_pass * pp["cand_smooth_log_m"][cidxs]
 
-        # Build unmerged multi-scan ScanPeaks list for this bag.
         sids_q = q_valid_sids0[qi]
         kept_scans_q = q_kept_scans0[qi]
         raw_scans_q = q_raw_scans.get(qid) if q_raw_scans is not None else None
@@ -453,7 +431,6 @@ def pack_scored_bags_bilateral(
             ad_id_s = int(packed_sp0.adduct_id[sid0])
             inst_id_s = int(packed_sp0.domain_id[sid0])
 
-            # Raw peaks & denoiser-suppressed peaks for exact physical absence check!
             raw_mz_s: np.ndarray | None = None
             raw_in_s: np.ndarray | None = None
             if raw_scans_q is not None and spos < len(raw_scans_q):
@@ -536,7 +513,6 @@ def pack_scored_bags_bilateral(
             obs_sketch = pack_frag_comp_sketch(obs_f32, obs_c32, sketch_dim=cfg.sketch_dim)
 
             sup_mz = mz_s[~keep_mask_scan] if np.any(~keep_mask_scan) else None
-            # Keep denoised peaks in P_obs while keeping raw_mz_s + sup_mz for exact physical absence testing!
             if np.any(keep_mask_scan) and not np.all(keep_mask_scan):
                 km = keep_mask_scan
                 mz_obs = mz_s[km]
@@ -584,7 +560,6 @@ def pack_scored_bags_bilateral(
                 )
             )
 
-        # Candidate physics (16d) and Rule-5-sanitized context (24d)
         qmeta = q_info_by_id.get(qid, {}) if q_info_by_id is not None else {}
         mol_id_q = int(qmeta.get("mol_id", qmeta.get("owner_id", g["mol_id"][0] if "mol_id" in g.columns else -1)))
         s2_p = None
@@ -636,11 +611,6 @@ def pack_scored_bags_bilateral(
         bags.append(bag)
 
     return bags
-
-
-# ---------------------------------------------------------------------------
-# 4. Template Retrieval Helper (Pure Spectral Similarity, Strict Leak Exclusions)
-# ---------------------------------------------------------------------------
 
 
 def retrieve_templates_for_queries(
@@ -714,8 +684,6 @@ def retrieve_templates_for_queries(
                             "Refusing to run template retrieval with broken key exclusion."
                         )
         own_rows = qinfo.get("scan_ids") or ()
-        # Strict exclusions: on pretrain ALWAYS withhold truth structure (same-ik14 + mirrors + own scans);
-        # on eval, follow exact eval_exclusions (withhold_structure on C2/C3, mirrors/copies on C1).
         withhold = True if is_pretrain else (not bool(qinfo.get("is_c1", False)))
         exclude = reflib.eval_exclusions(
             r_scans,
@@ -745,11 +713,6 @@ def retrieve_templates_for_queries(
         if t_list:
             out[qid] = t_list
     return out
-
-
-# ---------------------------------------------------------------------------
-# 5. Slate / Query Loading, OOF Fold Resolution, and Multi-Shard Orchestration
-# ---------------------------------------------------------------------------
 
 
 def _scans_from_store(store: SpectrumStore, spec_ids: Sequence[int]) -> list[ServeScanRecord]:
@@ -832,7 +795,6 @@ def _join_optional_table(df: pl.DataFrame, table_path: Path, part_name: str | No
     if src is None:
         return df
     aux = pl.read_parquet(src).unique(subset=["query_id", "metric_key"], keep="first")
-    # Drop overlapping columns from df that aux explicitly provides (except keys and is_true/is_c3/smiles/formula).
     protected = {"query_id", "metric_key", "mol_id", "smiles", "formula", "is_true", "is_c3", "ik14"}
     aux_new = [c for c in aux.columns if c not in protected]
     drop_from_df = [c for c in aux_new if c in df.columns]
@@ -929,7 +891,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         sketch_dim=int(args.sketch_dim),
     )
 
-    # Optional templates store + reflib_v2 (graceful fallback when omitted!)
     sketch_store: ReflibV10SketchStore | None = None
     reflib = None
     if args.templates_store is not None and args.templates_store.is_dir():
@@ -941,7 +902,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print("[v33_pack] --templates-store omitted/absent -> emitting clean empty template arrays (tmpl_valid=False)", flush=True)
 
-    # Optional Spec2FP + FP cache for cand_phys_feat[2..7]
     s2fp_map: dict[Any, np.ndarray] | None = None
     fp_u8_map: dict[str, np.ndarray] | None = None
     if args.spec2fp_cache is not None and args.spec2fp_cache.is_file():
@@ -959,7 +919,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     use_domain_em = not bool(args.no_domain_em)
     amp_dtype = torch.bfloat16 if device.type == "cuda" else None
 
-    # Model cache (loads ONE model onto GPU at a time to bound VRAM!)
     active_model_state: dict[str, Any] = {"ckpt": None, "model": None, "ad_vocab": None, "hwm": None}
 
     def _get_model(ckpt_p: Path) -> tuple[Any, tuple[str, ...]]:
@@ -991,10 +950,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         nonlocal ms_heavy
         t_u = time.perf_counter()
 
-        # Track base-slate (query_id, metric_key) set for --export-pass1-ll-parquet.
         base_keys_df = df_base.select(["query_id", "metric_key"]).unique() if args.export_pass1_ll_parquet is not None else None
 
-        # Optional extra union-generator negatives merged BEFORE scoring.
         df = df_base
         if args.extra_gen_parquet is not None:
             src_eg: Path | None = None
@@ -1005,7 +962,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             if src_eg is not None:
                 df = merge_extra_gen_candidates(df, pl.read_parquet(src_eg))
 
-        # C3 curated_missing leak guard BEFORE scoring/packing!
         df, leak_stats = strip_c3_curated_missing_leaks(df, q_info_by_id)
         if leak_stats["n_c3_leaked_rows_stripped"] > 0:
             print(
@@ -1014,7 +970,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 flush=True,
             )
 
-        # Optional context tokens and/or C1 feature joins.
         if args.c1_dir is not None:
             df = _join_optional_table(df, args.c1_dir, part_name=part_name)
         if args.context_parquet is not None:
@@ -1025,7 +980,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             _save_shard_bags(out_path, [], args.out_format)
             return {"unit": unit_name, "n_bags": 0, **leak_stats}, None
 
-        # Ensure all unique SMILES are in mol_cache() and refresh Heavy3CutMolStore.
         uniq_smis = sorted(s for s in df["smiles"].drop_nulls().unique().to_list() if s)
         uniq_mc_idx = np.asarray(
             featurise.ensure(pl.Series("smiles", uniq_smis, dtype=pl.String), {"molstore": mc}, workers=workers)["molstore"],
@@ -1040,7 +994,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fresh._upgraded_bytes = ms_heavy._upgraded_bytes
             ms_heavy = fresh
 
-        # Optional templates retrieval (pure spectral similarity across all non-excluded reflib_v2 spectra).
         q_templates = (
             retrieve_templates_for_queries(
                 qids_u,
@@ -1057,7 +1010,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             else None
         )
 
-        # Partition queries by fold routing if oof2fold, else score all together.
         if args.oof_mode == "oof2fold":
             fold_map = resolve_bag_oof_folds(qids_u, q_info_by_id)
             groups: list[tuple[str, list[str], list[Path]]] = []
@@ -1080,7 +1032,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             q_to_qi = {q: i for i, q in enumerate(grp_qids)}
             q_scans_list = [q_scans_map[q] for q in grp_qids]
 
-            # Deduplicate scoring rows by (query_id, smiles, eff_cand_adduct) — preserving per-candidate adducts!
             sub_df = sub_df.with_columns(
                 (
                     pl.when((pl.col("is_alt_precursor_hyp").fill_null(0) != 0) & pl.col("hyp_adduct").is_not_null())
@@ -1102,7 +1053,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             cand_q_idx = np.fromiter((int(q_to_qi[str(q)]) for q in u_qids), dtype=np.int64, count=uniq_p.height)
             cand_adducts = extract_cand_adducts_from_df(uniq_p)
 
-            # Map (query_id, metric_key) -> deduplicated candidate score index.
             key_to_uidx = {(str(q), str(s), str(a)): i for i, (q, s, a) in enumerate(zip(u_qids, u_smis, u_ads, strict=True))}
             pair_to_cidx = {
                 (str(r["query_id"]), str(r["metric_key"])): key_to_uidx[(str(r["query_id"]), str(r["smiles"]), str(r["_eff_adduct"]))]
@@ -1184,7 +1134,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"[v33_pack:{unit_name}] {json.dumps(st_unit)}", flush=True)
         return st_unit, p1_out
 
-    # Determine whether input is a sharded pretrain dir or a single assembled parquet.
     unit_reports: list[dict[str, Any]] = []
     pass1_all: list[pl.DataFrame] = []
     ext = ".npz" if args.out_format == "npz" else ".pt"
@@ -1194,7 +1143,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         slates_dir = args.slates / "slates" if (args.slates / "slates").is_dir() else args.slates
         queries_dir = args.queries_parquet if args.queries_parquet is not None else (args.slates / "queries")
         all_parts = sorted(slates_dir.glob("part-*.parquet"))
-        # Group foldA parts before foldB parts so we swap GPU checkpoints AT MOST ONCE per shard worker!
         if args.oof_mode == "oof2fold":
             all_parts.sort(key=lambda p: (0 if (p.stem.endswith("-f0") or p.stem.endswith("-f1")) else 1, p.name))
         my_parts = [p for i, p in enumerate(all_parts) if i % int(args.n_shards) == int(args.shard_idx)]
@@ -1245,7 +1193,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             if p1_u is not None:
                 pass1_all.append(p1_u)
     else:
-        # Single assembled slate parquet (eval_1012, eval_1012_v13cond, extra_2148, or custom).
         df_all = _select_topk_by_sret(pl.read_parquet(args.slates), top_k=int(args.top_k))
         meta_p = args.panel_meta if args.panel_meta is not None else (args.slates.parent / "panel_meta.json")
         if args.templates_store is not None and not meta_p.is_file():
@@ -1284,7 +1231,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "truth_ik14": tik_map.get(q),
             }
 
-        # Load query scans from --queries-parquet (if pretrain-style) or SpectrumStore.
         q_scans_map = {}
         q_raw_scans = {}
         if args.queries_parquet is not None and args.queries_parquet.is_file():

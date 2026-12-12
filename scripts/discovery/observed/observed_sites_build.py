@@ -27,7 +27,6 @@ FIELDS = ("status", "atom_off", "atom", "bond_off", "bond", "bond_feat")
 
 @njit(cache=True, inline="always")
 def _label(atom):
-    # Every field is retained. Validate before packing to disjoint bit ranges.
     e, degree, h, z, ar, ring, size, hyb, val = atom
     if not (
         0 <= e < 16
@@ -56,7 +55,6 @@ def _label(atom):
 
 @njit(cache=True, nogil=True)
 def _encode(status, ao, atom, bo, bond, feat):
-    # At most one entry per distinct atom label in this physical tile.
     lookup = np.full(131072, -1, np.int32)
     symbol = np.empty(131072, np.uint16)
     labels = np.empty((65536, 9), np.int8)
@@ -70,7 +68,6 @@ def _encode(status, ao, atom, bo, bond, feat):
         sizes[i, 0], sizes[i, 1] = n, m
         for j in range(ao[i], ao[i + 1]):
             key = _label(atom[j])
-            # Multiplicative high bits, then probe and verify the full word.
             slot = ((key * 2654435761) >> 15) & 131071
             while lookup[slot] >= 0 and lookup[slot] != key:
                 slot = (slot + 1) & 131071

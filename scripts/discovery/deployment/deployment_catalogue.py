@@ -56,7 +56,6 @@ def assignments(keys, skeleton, formula, ids, words, certs, composition):
 
 
 def words(rows, permitted_cold):
-    # Authenticate the native bytes even for sparse keys. No hidden role mask is opened.
     for name, pin in KEYS.items():
         path = catalogue.ISO / (name + ".npy")
         require(path.resolve() == path.absolute() and sha(path) == pin, "changed catalogue labels")
@@ -66,8 +65,6 @@ def words(rows, permitted_cold):
     indexed = address[pos] == rows
     result = np.zeros(len(rows), "S14")
     result[indexed] = key[pos[indexed]]
-    # Ask the common persistent cache once for every sparse match. Agreement
-    # between its keys and the store is an independent witness of the axis.
     names = pl.Series("smiles", [heap[off[r] : off[r + 1]].tobytes().decode() for r in rows], pl.String)
     held = chem._held_keys(names)
     known = held != b""
@@ -99,8 +96,6 @@ def resolve(keys, skeleton, formula, permitted_cold=0):
     require(np.array_equal(physical[rows], store.skeleton[rows]), "mismatched skeleton definitions")
     off, rep, vectors = map(catalogue._read, ("group_off", "group_rep", "group_formula"))
     group = np.searchsorted(off, rows, side="right") - 1
-    # Preserve possible aliases under every composition. The four equivalent
-    # physical pairs follow the same canonical representative as live search.
     visible = (rows < off[group] + rep[group]) & ~np.isin(rows, observed_search.exclusions([]))
     ids = rows[visible]
     labels, stats = words(ids, permitted_cold)

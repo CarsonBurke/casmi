@@ -134,7 +134,6 @@ def supply(trial, variant):
         and cases["e180_writer_only"]["n"] == held_pos,
         "37722 counts do not reconcile",
     )
-    # 37722 verified that none of the purged relatives in this split was an exclusive positive.
     p = np_pos / receiving["train"]
     q = held_pos / receiving["test"]
     return dict(
@@ -189,7 +188,6 @@ def analyze(trial, libraries):
         for role, cell in source.subtract(shared).subtract(added).split_missing():
             roles[k + "/" + role] = cell
     require_partition(whole, roles.values())
-    # No owner-level claim equating a library to a masked pool. These are alternative partitions.
     library = {"library/" + k: read("library/" + k) for k in libraries}
     require_partition(whole, library.values())
     for k, row in libraries.items():

@@ -33,7 +33,6 @@ PANELS = {
     "legacy": MODELS["legacy"],
     "exact": MODELS["exact"],
 }
-# Floating-point roundoff on the unit scale. Published scores use 3 decimals.
 EPS = 32 * np.finfo(float).eps
 
 
@@ -53,7 +52,7 @@ def _gap(x: np.ndarray, y: np.ndarray) -> np.ndarray:
 class Forecast:
     low: np.ndarray
     high: np.ndarray
-    upper_delta: np.ndarray  # [i,j] is the largest attainable public(i) - public(j)
+    upper_delta: np.ndarray
 
     @property
     def midpoint(self) -> np.ndarray:
@@ -150,7 +149,6 @@ def held_family(h: History, held: tuple[str, ...]) -> dict:
     f = fit.predict(q)
     winner = _selection(names, -f.worst_regret, y)
     truth = y[:, None] - y[None, :]
-    # Each strict sign consumes one unordered pair. A tie cannot be a forced win.
     forced_loss = f.upper_delta < -EPS
     wrong = forced_loss & (truth >= 0)
     deletion = {}
@@ -271,7 +269,7 @@ class FamilyOffsets:
     x: np.ndarray
     y: np.ndarray
     group: np.ndarray
-    slack: float  # twice the least uniform residual radius
+    slack: float
 
     @classmethod
     def fit(cls, cells: np.ndarray, public: np.ndarray, family: np.ndarray) -> FamilyOffsets:
@@ -280,9 +278,6 @@ class FamilyOffsets:
         if y.shape != (len(x),) or not np.all((y >= 0) & (y <= 1)) or np.shape(family) != y.shape:
             raise ValueError("inconsistent family observations")
         groups, ix = np.unique(family, return_inverse=True)
-        # For every pair a,b of groups we need offset[a] - offset[b] >= B[a,b] - slack.
-        # Feasible exactly when every directed cycle sum is nonpositive.
-        # A maximum-mean cycle may be taken simple, so only lengths 1..n are needed.
         b = np.full((len(groups), len(groups)), -np.inf)
         np.maximum.at(b, (ix[:, None], ix[None, :]), y[:, None] - y[None, :] - _gap(x, x))
         path = b
@@ -299,8 +294,6 @@ class FamilyOffsets:
             raise ValueError("incompatible panel cells")
         all_rows = np.vstack([q, self.x])
         n = len(all_rows)
-        # U[i,j] bounds potential[i] - potential[j]. The first n potentials
-        # are shared response values. Each remaining one is a negative offset.
         size = n + int(self.group.max()) + 1
         u = np.full((size, size), np.inf)
         u[:n, :n] = _gap(all_rows, all_rows)
@@ -308,7 +301,6 @@ class FamilyOffsets:
         u[rows, n + self.group] = self.y + self.slack / 2
         u[n + self.group, rows] = -self.y + self.slack / 2
         np.fill_diagonal(u, 0)
-        # Closure gives sharp bounds, with a common intercept cancelling for the new pair.
         for k in range(size):
             u = np.minimum(u, u[:, k, None] + u[None, k, :])
         upper = np.minimum(1, u[: len(q), : len(q)] + self.slack)

@@ -29,17 +29,17 @@ def peaks(spectra, mode, prec, adduct=None):
 def test_align_channels():
     q = [(100.0, 1.0), (150.0, 0.5), (300.0, 0.2)]
     pk = peaks([q,
-                [(100.004, 0.8), (150.2, 0.6), (250.0, 1.0)],              # fine hit at 100, coarse at 150
-                [(100.0 - 2 * PROTON, 1.0), (150.0 - 2 * PROTON, 0.4)],     # negative-mode twin
-                [(122.0, 0.9), (172.0, 0.3)]],                              # +22 precursor shift (Na adduct)
+                [(100.004, 0.8), (150.2, 0.6), (250.0, 1.0)],
+                [(100.0 - 2 * PROTON, 1.0), (150.0 - 2 * PROTON, 0.4)],
+                [(122.0, 0.9), (172.0, 0.3)]],
                mode=[0, 0, 1, 0], prec=[300.0, 300.0, 300.0 - 2 * PROTON, 322.0])
     cell, pair, _ = align(pk, torch.tensor([0]), torch.tensor([[[1], [2], [3]]]))
     d_f, d_c, _, s_f, _ = cell[0, :, 0].unbind(-1)
     assert abs(d_f[0, 0].item() - 0.8) < 1e-3 and d_f[0, 1:3].tolist() == [0.0, 0.0]
     assert abs(d_c[0, 1].item() - 0.6) < 1e-3
-    assert d_f[1, 0] > 0.99 and d_f[1, 1] > 0.39            # polarity shift aligns
-    assert d_f[2].max() == 0 and s_f[2, 0] > 0.89 and s_f[2, 1] > 0.29  # precursor shift aligns
-    assert pair[0, 1, 0, 5] == 0 and pair[0, 0, 0, 5] == 1  # same-mode flag
+    assert d_f[1, 0] > 0.99 and d_f[1, 1] > 0.39
+    assert d_f[2].max() == 0 and s_f[2, 0] > 0.89 and s_f[2, 1] > 0.29
+    assert pair[0, 1, 0, 5] == 0 and pair[0, 0, 0, 5] == 1
 
 
 def test_padding_candidates_zeroed():
@@ -61,16 +61,15 @@ def test_reader_masks_and_duplicate_invariance():
 
     a = run(torch.tensor([[[1, 1], [2, 3], [-1, -1]]]), torch.tensor([[True, True, False]]))
     b = run(torch.tensor([[[1, 1], [2, 3], [3, 3]]]), torch.tensor([[True, True, False]]))
-    assert torch.isinf(a[0, 3]) and torch.allclose(a[0, :3], b[0, :3], atol=1e-5)   # masked row ignored
+    assert torch.isinf(a[0, 3]) and torch.allclose(a[0, :3], b[0, :3], atol=1e-5)
     c = run(torch.tensor([[[1, 1], [2, 3]]]), torch.tensor([[True, True]]))
     d = run(torch.tensor([[[1, 1], [3, 2]]]), torch.tensor([[True, True]]))
-    assert torch.allclose(c, d, atol=1e-5)                                           # reference order
+    assert torch.allclose(c, d, atol=1e-5)
     e = run(torch.tensor([[[1, 1, 1, 1], [2, 3, 2, 3]]]), torch.tensor([[True, True]]))
-    assert torch.allclose(c, e, atol=1e-5)                                           # duplication / k
+    assert torch.allclose(c, e, atol=1e-5)
 
 
 def lists_fixture():
-    # list 0: 2 scans, 2 candidates (truth 1); list 1: 1 scan, 1 candidate, no truth; list 2: 3 scans, 3 candidates
     return Lists(q_off=np.array([0, 2, 3, 6]), q_rows=np.array([10, 11, 12, 13, 14, 15], np.int32),
                  c_off=np.array([0, 2, 3, 6]), c_key=np.array([5, 6, 7, 8, 9, 4], np.int32),
                  r_off=np.array([0, 1, 4, 5, 6, 8, 10]), r_rows=np.arange(100, 110, dtype=np.int32),
@@ -85,8 +84,8 @@ def test_batch_twin_and_draws():
     assert target.tolist() == [0, 0, 1]
     assert ul.tolist() == [0, 0, 1, 2, 2] and up.tolist() == [0, 1, 0, 0, 1]
     assert set(q_row[:2].tolist()) == {10, 11} and q_row[2] == 12 and set(q_row[3:].tolist()) <= {13, 14, 15}
-    assert mask[0].tolist() == [True, False, False, False]                 # twin masks the truth
-    assert sorted(r_row[0, 0].tolist()) == [100, 100, 100]                  # one reference, cycled
+    assert mask[0].tolist() == [True, False, False, False]
+    assert sorted(r_row[0, 0].tolist()) == [100, 100, 100]
     assert sorted(r_row[3, 1].tolist()) == [106, 106, 107] or sorted(r_row[3, 1].tolist()) == [106, 107, 107]
     assert (r_row[0, 2:] == -1).all()
 

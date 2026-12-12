@@ -35,12 +35,10 @@ from casmi.cache import ROOT, locked
 from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, RaggedShape, canonical, size_class
 from casmi.omni.contracts import OmniShape
 
-VERSION = 1  # bump when what a family's fields mean changes: every family on disk is then refitted
+VERSION = 1
 DIR = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / "omni_shapes"
-# The read config's fields its fit reads (`train.QueryLayout._fit`, `fit_count`): equal ones fit the same shapes.
 FIT_FIELDS = ("eval_pairs", "shape_quantile", "read_shapes", "row_len", "chunk_len", "cands", "query", "emission",
               "count_pairs")
-# A shape's fields that are no capacity: equal in every shape of a family, never merged.
 FIXED = frozenset({"row_len", "chunk_len", "cands", "members", "weighted", "raw_peaks", "drop", "lattice_sample",
                    "prior_inputs", "peak_feats"})
 
@@ -64,8 +62,6 @@ def merge(a, b):
             out[f.name] = x
         else:
             out[f.name] = (x or y) if isinstance(x, bool) else max(x, y)
-    # Chunks carry a row's padding each (`RaggedShape.from_caps`): the fragment chunks are the larger of the two
-    # beside the larger rows, so the merge's fragment room (`RaggedShape.limits`) is at least either's.
     out["chunks"] = out["rows"] + max(a.chunks - a.rows, b.chunks - b.rows)
     return type(a)(**out)
 
@@ -203,8 +199,6 @@ def fit_count(fam: ShapeFamily, costs, cfg) -> tuple[ShapeFamily, RaggedShape]:
     own = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
     sh = own if fam.count is None else merge(fam.count, own)
     rows = int(size_class(sh.rows, SIZE_BITS["rows"]))
-    chunks = int(size_class(sh.chunks - sh.rows, SIZE_BITS["chunks"])) + rows  # chunks carry a row's padding each
-    # Every capacity in its size class (`READ_SNAPPED`: fragments, codes and pairs too), so the count shape, and with
-    # it the held count's graph (`serve.OmniServer.count_graph`), moves only when a table outgrows a class.
+    chunks = int(size_class(sh.chunks - sh.rows, SIZE_BITS["chunks"])) + rows
     sh = canonical(replace(sh, rows=rows, chunks=chunks, atoms=rows * sh.row_len), READ_SNAPPED)
     return replace(fam, count=sh), sh

@@ -14,8 +14,6 @@ from scripts.v33 import profile_weak_ions as diag
 
 
 def _fixture():
-    # .002 * 11 clears the .02 floor only as a sum. The 73 Da center is
-    # vetoed solely by a raw peak. The near 45 Da bins share a support set.
     mz = [41.0] * 11 + [42.0, 43.0, 73.0, 45.0, 45.01, 95.0]
     pp = torch.tensor([[0.002] * 11 + [0.1, 0.001, 0.01, 0.019, 0.003, 0.01]])
     return dict(

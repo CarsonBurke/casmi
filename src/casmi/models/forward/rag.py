@@ -64,14 +64,13 @@ from casmi.molstore import MolStore
 from casmi.spectra import LIB_INDEX, LIBS, SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
-CHANNELS = 2  # same formula, formula shifted by the molecules' difference
-N_LEVELS = MAPPED_RADIUS + 4  # 0: no reference; 1 + matched radii 0..3 (`reference.correspondence`)
+CHANNELS = 2
+N_LEVELS = MAPPED_RADIUS + 4
 SPEC_FEATURES = ("has", "similarity", "same_adduct", "same_domain", "ce_known", "ce_gap", "spectra",
                  "same_formula", "explained", "heavy_gap")
 FRAG_FEATURES = ("has", "unmapped_inside", "holds_all_unmapped", "unmapped_share_in", "unmapped_share_out",
                  "fully_mapped")
 NO_LIB = len(LIBS)
-# Reference weights w in [0, 1] enter as log1p(w / TAU): zero for no peak, about 4.6 for a base peak alone.
 TAU = 0.01
 RAG_INDEX_FIELDS = frozenset({"tok_ref", "spec_ref_lib", "ref_row", "ref_item"})
 
@@ -80,11 +79,11 @@ RAG_INDEX_FIELDS = frozenset({"tok_ref", "spec_ref_lib", "ref_row", "ref_item"})
 class RagSettings:
     """The reference side of a retrieval-augmented forward run (`casmi.forward.train` `architecture="rag"`)."""
 
-    reference_dir: str = "data/tmp/ragfwd_20261108/ref"  # `casmi.forward.reference` artifacts
-    neighbours: str = "neighbours_corpus.npz"  # of the training store's molecules
-    n_ref_spectra: int = 3  # nearest-collision-energy reference spectra averaged per target spectrum
+    reference_dir: str = "data/tmp/ragfwd_20261108/ref"
+    neighbours: str = "neighbours_corpus.npz"
+    n_ref_spectra: int = 3
     ref_dropout: float = 0.15
-    ref_entries_per_spectrum: int = 384  # static capacity of reference (row, item) entries (measured: mean 233, batch max 248)
+    ref_entries_per_spectrum: int = 384
     lib_alias: dict[str, str] = field(default_factory=lambda: {"enveda-np-examples": "enveda-180"})
 
 
@@ -155,7 +154,6 @@ def transfer(same, shift, formula, item, weight, n_ref_formulas, scale):
     """Reference item weights per target formula row: for target formula u, the (summed, times `scale`)
     annotated weights of reference formula same[u] (channel 0) and shift[u] (channel 1), -1 for none.
     Returns (row, channel * ITEMS + item, weight) entries."""
-    # CSR of the merged annotations by reference formula, duplicates (several spectra) summed.
     flat = formula.astype(np.int64) * ITEMS + item.astype(np.int64)
     order = np.argsort(flat, kind="mergesort")
     keys = flat[order]
@@ -315,7 +313,6 @@ class RefCollator(Collator):
             slots = slice(placement.frag_slot[b], placement.frag_slot[b] + len(lo))
             v["frag_size"][slots], v["frag_unm"][slots] = size, unm
             v["mol_unm"][b] = int(unmapped.sum())
-            # Formula join: same formula, and shifted by the molecules' difference.
             fv = np.asarray(st.formula_table(i)[0])
             t_keys = formula_keys(fv)
             delta = molecule_formula(st, i) - ref_formula
@@ -324,7 +321,7 @@ class RefCollator(Collator):
                 shift = _lookup(ref_keys, ref_order, t_keys - formula_keys(delta[None])[0])
             else:
                 shift = np.full(len(t_keys), -1)
-            heavy_gap = abs(int(delta.sum() - delta[1]))  # heavy atoms (H is element 1)
+            heavy_gap = abs(int(delta.sum() - delta[1]))
             for k, (s, refs) in enumerate(zip(specs, a.spectra, strict=True)):
                 q = placement.spec_start[b] + k
                 if not len(refs):
@@ -365,7 +362,6 @@ class RagForwardModel(ForwardModel):
             raise ValueError("the retrieval-augmented model extends the plain fwd-v2 recipe only")
         self.rag = rag
         d, dp = cfg.d_model, cfg.d_pair
-        # New modules never shift the base model's initialization stream.
         with torch.random.fork_rng(devices=[]):
             self.atom_ref = nn.Embedding(N_LEVELS, d)
             self.ref_cond = nn.Linear(len(SPEC_FEATURES), d)
@@ -375,7 +371,7 @@ class RagForwardModel(ForwardModel):
             self.gate_presence = nn.Linear(CHANNELS, CHANNELS + 1, bias=False)
             self.ref_in = nn.Linear(ITEMS + 2 * CHANNELS + 1, dp)
             self.copy = nn.Linear(dp, ITEMS)
-            for module in (self.atom_ref, self.ref_cond, self.ref_lib, self.frag_ref, self.ref_in, self.copy):  # enter at zero
+            for module in (self.atom_ref, self.ref_cond, self.ref_lib, self.frag_ref, self.ref_in, self.copy):
                 nn.init.zeros_(module.weight)
                 if getattr(module, "bias", None) is not None:
                     nn.init.zeros_(module.bias)
@@ -410,26 +406,24 @@ class RagForwardModel(ForwardModel):
         projected = self.frag_proj(frag) + self.frag_ref(frag_feats)
         h = projected[batch["pair_frag"]] * (1 + torch.tanh(gamma[pair_spec])) + beta[pair_spec]
 
-        # Reference item weights per row, both channels; zero where the spectrum has no reference.
         R = row_spec.shape[0]
         row_has = spec_has[row_spec]
         dense = torch.zeros(R, CHANNELS * ITEMS, device=h.device)
         dense = dense.index_put((batch["ref_row"], batch["ref_item"]), batch["ref_val"].float(), accumulate=True)
         act = h.dtype
-        phi = (torch.log1p(dense / TAU) * row_has[:, None]).to(act)[pair_row]  # (P, CHANNELS * ITEMS)
+        phi = (torch.log1p(dense / TAU) * row_has[:, None]).to(act)[pair_row]
         bits = batch["row_ref_bits"].long()
         present = torch.stack([(bits & 1) > 0, (bits & 2) > 0], -1) & row_has[:, None]
         present = present.to(act)[pair_row]
         gate = torch.softmax((self.ref_gate(h) + self.gate_presence(present)).float(), -1).to(act)
         t = gate[:, :1] * phi[:, :ITEMS] + gate[:, 1:2] * phi[:, ITEMS:]
-        gate_in = gate * row_has[pair_row, None].to(act)  # no reference: every reference input is zero
+        gate_in = gate * row_has[pair_row, None].to(act)
         hidden = self.item_hidden(h + self.ref_in(torch.cat([t, gate_in, present], -1)))
         with torch.autocast(h.device.type, enabled=False):
             hidden32 = hidden.float()
             raw_logits = self.item_out(hidden32) + self.copy(hidden32) * t.float()
             logits = LOGIT_CAP * torch.tanh(raw_logits / LOGIT_CAP)
         row_logits = scatter_lse(logits, pair_row, R)
-        # A per-peak noise model re-encodes the acquisition alone: `cond` carries the candidate's reference.
         t_gate = self.noise_logits(batch, glob, cond)
         return mixture_likelihood(batch, row_logits, t_gate, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
                                   per_peak=self.per_peak_noise) | {"logit_absmax": raw_logits.detach().abs().amax()}

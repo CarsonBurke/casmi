@@ -57,7 +57,6 @@ from casmi.ionize.train import predict_molecules_batched
 from casmi.metric import grouped_rr
 from casmi.spectra import SpectrumStore
 
-# Fixed evaluation panel paths
 W1_EVAL = Path("data/tmp/iso_unified_20261124/eval/w1")
 W1_PACKED = Path("data/tmp/iso_unified_20261124/w1-packed/packed")
 NP500_K128_EVAL = Path("data/tmp/iso_unified_20261124/eval/np500-k128")
@@ -120,7 +119,6 @@ def _reg_metrics(y: np.ndarray, mu: np.ndarray) -> dict[str, float]:
     ss_res = float(np.sum((y - mu) ** 2))
     ss_tot = float(np.sum((y - y.mean()) ** 2))
     r2 = 1.0 - ss_res / max(ss_tot, 1e-8)
-    # Offset-invariant R^2 (after removing single constant instrument shift b)
     mu_c = mu - mu.mean() + y.mean()
     r2_centered = 1.0 - float(np.sum((y - mu_c) ** 2)) / max(ss_tot, 1e-8)
     sp = float(spearmanr(y, mu).statistic)
@@ -170,7 +168,6 @@ def eval_calibration_on_dir(
 
     out = {}
 
-    # 1. Dual-polarity BPI log-ratio
     df = pl.read_parquet(data_dir / "pol_obs.parquet")
     if lib_filter is not None and len(df) > 0:
         df = df.filter(pl.col("lib_idx") == lib_filter)
@@ -185,7 +182,6 @@ def eval_calibration_on_dir(
             preds[i] = tp - tn
         out["pol_bpi"] = _reg_metrics(df["y_pol"].to_numpy(), preds)
 
-    # 2. Adduct BPI log-ratios (all + per pair)
     df = pl.read_parquet(data_dir / "adduct_obs.parquet")
     if lib_filter is not None and len(df) > 0:
         df = df.filter(pl.col("lib_idx") == lib_filter)
@@ -204,7 +200,6 @@ def eval_calibration_on_dir(
             if m.sum() >= 5:
                 out[f"adduct_{name}"] = _reg_metrics(y_all[m], preds[m])
 
-    # 3. Single-CE BPI decay
     df = pl.read_parquet(data_dir / "ce_obs.parquet")
     if lib_filter is not None and len(df) > 0:
         df = df.filter(pl.col("lib_idx") == lib_filter)
@@ -220,7 +215,6 @@ def eval_calibration_on_dir(
         preds = (c1 * xhi + c2 * xhi * xhi) - (c1 * xlo + c2 * xlo * xlo)
         out["ce_bpi"] = _reg_metrics(df["y_ce"].to_numpy(), preds)
 
-    # 4. Stepped-vs-single CE BPI
     df = pl.read_parquet(data_dir / "step_obs.parquet")
     if lib_filter is not None and len(df) > 0:
         df = df.filter(pl.col("lib_idx") == lib_filter)
@@ -235,7 +229,6 @@ def eval_calibration_on_dir(
         preds = _step_curve_np(c1, c2, ds) - (c1 * x + c2 * x * x)
         out["step_bpi"] = _reg_metrics(df["y_step"].to_numpy(), preds)
 
-    # 5. Precursor survival logit & BPI-weighted precursor survival
     df = pl.read_parquet(data_dir / "prec_obs.parquet")
     if lib_filter is not None and len(df) > 0:
         df = df.filter(pl.col("lib_idx") == lib_filter)
@@ -266,7 +259,6 @@ def eval_calibration_on_dir(
         preds = (q1 * xhi + q2 * xhi * xhi) - (q1 * xlo + q2 * xlo * xlo)
         out["prec_bpi"] = _reg_metrics(df["y_pbpi"].to_numpy(), preds)
 
-    # 6. Systematic polarity & adduct presence AUROC
     df = pl.read_parquet(data_dir / "presence.parquet")
     if lib_filter is not None and len(df) > 0:
         df = df.filter(pl.col("lib_idx") == lib_filter)
@@ -338,7 +330,7 @@ def predict_unique_pack_rows(
 
 
 def score_panel_table(
-    cand_df: pl.DataFrame,  # must have bag_col, row, key, is_true
+    cand_df: pl.DataFrame,
     bag_col: str,
     obs_by_bag: dict[int, BagObservation],
     row_to_u: dict[int, int],
@@ -407,12 +399,10 @@ def oof_blend_lift(
 ) -> dict:
     """Strict 5-fold family-grouped OOF weight selection + canonical fixed alpha=1.0 read."""
     _, base_rr = compute_bag_rr(bags, is_true, base_scores, keys, all_bag_ids=bag_ids_meta)
-    # Precompute RR grid for all alphas
     grid_rr = {}
     for a in alphas:
         _, grid_rr[a] = compute_bag_rr(bags, is_true, base_scores + a * add_scores, keys, all_bag_ids=bag_ids_meta)
 
-    # Family-grouped deterministic folds
     uniq_fams = np.unique(families_meta)
     fam_to_fold = {f: i % n_folds for i, f in enumerate(uniq_fams)}
     folds = np.array([fam_to_fold[f] for f in families_meta], dtype=np.int64)
@@ -429,7 +419,6 @@ def oof_blend_lift(
     fixed1_rr = grid_rr[1.0] if 1.0 in grid_rr else grid_rr[alphas[len(alphas) // 2]]
     best_fixed_a = max(alphas, key=lambda a: float(grid_rr[a].mean()))
 
-    # Exact HIT hurt vs MISS gain breakdown (using OOF blend)
     base_hit = base_rr >= 0.9999
     base_miss = ~base_hit
     diff_oof = oof_rr - base_rr
@@ -474,7 +463,6 @@ def _spearman_per_bag(
                 rhos.append(r)
                 rhos_active.append(r)
         elif not active_only:
-            # One or both constant zero -> zero rank correlation!
             rhos.append(0.0)
     return {
         "n_all": int(len(rhos)),
@@ -488,7 +476,7 @@ def _spearman_per_bag(
 def run_within_formula_swapguard(
     cand_df: pl.DataFrame,
     bag_col: str,
-    bag_meta: pl.DataFrame,  # bag_col, truth_formula
+    bag_meta: pl.DataFrame,
     obs_by_bag: dict[int, BagObservation],
     row_to_u: dict[int, int],
     u_params: np.ndarray,
@@ -510,7 +498,6 @@ def run_within_formula_swapguard(
     for b, f in zip(meta_bids, meta_forms):
         by_form.setdefault(f, []).append(int(b))
 
-    # Build derangements: within-formula wherever len >= 2, else across remaining queries
     multi_form_bids = [b for f, lst in by_form.items() if len(lst) >= 2 for b in lst]
     single_form_bids = [b for f, lst in by_form.items() if len(lst) == 1 for b in lst]
 
@@ -522,15 +509,12 @@ def run_within_formula_swapguard(
     for seed in range(n_seeds):
         rng = np.random.default_rng(1000 + seed)
         perm_obs: dict[int, BagObservation] = {}
-        # Within-formula derangements
         for f, lst in by_form.items():
             if len(lst) >= 2:
-                # Guaranteed derangement via random cycle
                 p = list(rng.permutation(lst))
                 for i, src_b in enumerate(p):
                     dst_b = p[(i + 1) % len(p)]
                     perm_obs[int(dst_b)] = obs_by_bag[int(src_b)]
-        # Derangement across single-formula queries
         if len(single_form_bids) >= 2:
             p = list(rng.permutation(single_form_bids))
             for i, src_b in enumerate(p):
@@ -608,7 +592,6 @@ def evaluate_all(
 
     results: dict = {"use_hetero": use_hetero}
 
-    # --- 1. Cross-library & Held-Out Calibration (BOTH e180-only and v4-full!) ---
     e180_model, e180_meta = load_checkpoint(e180_ckpt, device)
     v4_model, v4_meta = load_checkpoint(v4_ckpt, device)
 
@@ -629,18 +612,15 @@ def evaluate_all(
     print("=== Pure Cross-Library Transfer (e180-only -> gnps & enveda-np) ===", flush=True)
     print(json.dumps(results["calibration"]["e180_only_to_gnps_clean"], indent=2), flush=True)
 
-    # Use v4-full as primary model for full panel scoring, SwapGuard, and additive lifts
     lsb = np.asarray(v4_meta["log_sigma_base"], dtype=np.float64)
     nu = np.asarray(v4_meta["nu"], dtype=np.float64)
 
-    # Collect all corpus scan indices needed across W1 and NP500 (right & perm)
     w1_bags = pl.read_parquet(W1_EVAL / "bags.parquet").filter(pl.col("variant") == "primary").sort("bag_id")
     ql = pl.read_parquet(NP500_ROOT / "query_list.parquet")
     qr = pl.read_parquet(NP500_ROOT / "queries.parquet")
     qp = pl.read_parquet(NP500_ROOT / "queries_perm.parquet")
     rq = pl.read_parquet(ROSTER_V2, columns=["qid", "scans"])
     ql_j = ql.join(rq, left_on="roster_qid", right_on="qid", how="left")
-    # Build exact local->corpus spectrum mapping for NP500 (verified 3618/3618 exact match!)
     local_to_corpus: dict[int, int] = {}
     for loc_list, corp_list in zip(qr["spectra"].to_list(), ql_j["scans"].to_list()):
         for ls, cs in zip(loc_list, corp_list):
@@ -658,8 +638,6 @@ def evaluate_all(
 
     scan_lookup = CorpusScanLookup(np.array(sorted(needed_corpus_scans), dtype=np.int64))
 
-    # --- 2. W1 Panel (2,750 bags: W1 all, W1 disjoint, W1 np = enveda-np-examples, W1 pub, W1 e180) ---
-    # Note: `lists_s3.parquet`'s `row` indexes eval_v2g, whereas `w1-packed/packed` is indexed by `w1_fwd["row"]` (0..341524)!
     w1_lists = pl.read_parquet(W1_EVAL / "lists_s3.parquet").drop("row").sort(["bag_id", "qid", "ik14"])
     w1_fwd = pl.read_parquet(FWD_V4_DIR / "w1.parquet", columns=["bag_id", "qid", "ik14", "row", "forward_v3_ll"])
     w1_e2e = pl.read_parquet(E2E_V102_DIR / "w1.parquet", columns=["bag_id", "qid", "ik14", "score"]).rename({"score": "e2e_v10_2"})
@@ -672,7 +650,6 @@ def evaluate_all(
     )
     w1_obs = {int(r["bag_id"]): scan_lookup.bag_obs(r["spectra"]) for r in w1_bags.iter_rows(named=True)}
 
-    # Quarantine & exact_donor flags for W1 disjoint (matching e2e_v10_2/read.py)
     from scripts.iso_rag.donor_signal_audit import quarantine, read as read_json
     w1_spec = read_json(W1_EVAL / "eval.json")
     quar_mask, _ = quarantine(
@@ -689,7 +666,6 @@ def evaluate_all(
     w1_scores["ll_bpi_pres_minor"] = w1_scores["ll_bpi_only"] + 0.5 * w1_scores["ll_pres_minor"]
     w1_scores["ll_full"] = w1_scores["ll_bpi_only"] + 0.5 * w1_scores["ll_prec_surv"] + 0.5 * w1_scores["ll_pres_full"]
 
-    # Build W1 per-bag stratum masks
     w1_bids = w1_bags["bag_id"].to_numpy()
     w1_fams = w1_bags["family"].to_numpy()
     w1_pools = w1_bags["pool"].to_numpy()
@@ -746,7 +722,6 @@ def evaluate_all(
             w1_res["additive"][base_name][ch] = bl
     results["w1"] = w1_res
 
-    # SwapGuard on W1 np (enveda-np-examples, n=250!)
     w1_np_bids = set(w1_bags.filter(pl.col("pool") == "np")["bag_id"].to_list())
     w1_np_df = w1_df.filter(pl.col("bag_id").is_in(list(w1_np_bids))).sort(["bag_id", "qid", "ik14"])
     w1_np_meta = w1_bags.filter(pl.col("pool") == "np").select("bag_id", "truth_formula")
@@ -756,7 +731,6 @@ def evaluate_all(
         n_seeds=10, use_hetero=use_hetero,
     )
 
-    # --- 3. NP500-table & NP500-table_perm (Official SwapGuard + Additive Lifts!) + NP500-k128 ---
     np_tbl_r = pl.read_parquet(FWD_V4_DIR / "np500-table.parquet")
     np_tbl_p = pl.read_parquet(FWD_V4_DIR / "np500-table_perm.parquet")
     np_truth_r = pl.read_parquet(NP500_ROOT / "table/table.parquet", columns=["qid", "ik14", "is_true"]).unique(["qid", "ik14"])
@@ -777,7 +751,6 @@ def evaluate_all(
         .sort(["qid", "ik14"])
     )
 
-    # Build NP500 right & perm observations
     np500_obs_r: dict[int, BagObservation] = {}
     for row in ql_j.iter_rows(named=True):
         np500_obs_r[int(row["qid"])] = scan_lookup.bag_obs(row["scans"])
@@ -786,7 +759,6 @@ def evaluate_all(
         corp_scans = [local_to_corpus[int(s)] for s in row["spectra"] if int(s) in local_to_corpus]
         np500_obs_p[int(row["qid"])] = scan_lookup.bag_obs(corp_scans)
 
-    # Also load NP500-k128
     npk_bags = pl.read_parquet(NP500_K128_EVAL / "bags.parquet").filter(pl.col("variant") == "primary").sort("bag_id")
     npk_lists = pl.read_parquet(NP500_K128_EVAL / "lists_s3.parquet").filter(
         pl.col("bag_id").is_in(npk_bags["bag_id"].implode())
@@ -809,7 +781,6 @@ def evaluate_all(
         sc["ll_bpi_pres_minor"] = sc["ll_bpi_only"] + 0.5 * sc["ll_pres_minor"]
         sc["ll_full"] = sc["ll_bpi_only"] + 0.5 * sc["ll_prec_surv"] + 0.5 * sc["ll_pres_full"]
 
-    # Official NP500 table vs table_perm SwapGuard (standalone + blended!)
     np_qids = np_r_df["qid"].to_numpy()
     np_r_true = np_r_df["is_true"].to_numpy()
     np_r_keys = np_r_df["key"].to_numpy()
@@ -817,7 +788,6 @@ def evaluate_all(
     np_p_true = np_p_df["is_true"].to_numpy()
     np_p_keys = np_p_df["key"].to_numpy()
 
-    # Common (qid, ik14) join for exact Spearman rho between right and perm
     r_idx_df = np_r_df.with_row_index("ri").select("qid", "ik14", "ri")
     p_idx_df = np_p_df.with_row_index("pi").select("qid", "ik14", "pi")
     common_rp = r_idx_df.join(p_idx_df, on=["qid", "ik14"], how="inner").sort("qid")
@@ -854,7 +824,6 @@ def evaluate_all(
         }
     results["swapguard_np500_official"] = sg_official
 
-    # Within-formula ionization permutation SwapGuard on NP500-table
     np_meta_f = ql.select(pl.col("qid"), pl.col("formula").alias("truth_formula")).sort("qid")
     results["swapguard_np500_within_formula"] = run_within_formula_swapguard(
         np_r_df, "qid", np_meta_f, np500_obs_r, np_r2u, np_params, lsb, nu,
@@ -862,7 +831,6 @@ def evaluate_all(
         n_seeds=10, use_hetero=use_hetero,
     )
 
-    # NP500-table additive lifts on Forward-v4.0 and E2E v10.2 (plus blended SwapGuard!)
     np_tbl_add = {}
     for base_col, base_name in [("forward_v3_ll", "forward_v4_0"), ("e2e_v10_2", "e2e_v10_2")]:
         br = np_r_df[base_col].fill_null(-1e9).to_numpy().astype(np.float64)
@@ -894,7 +862,6 @@ def evaluate_all(
             np_tbl_add[base_name][ch] = bl
     results["np500_table_additive"] = np_tbl_add
 
-    # NP500-k128 standalone & additive lifts
     npk_obs = {int(r["bag_id"]): np500_obs_r[int(r["qid"])] for r in npk_bags.iter_rows(named=True)}
     npk_sc = score_panel_table(npk_df, "bag_id", npk_obs, np_r2u, np_params, lsb, nu, use_hetero=use_hetero)
     npk_sc["ll_bpi_prec"] = npk_sc["ll_bpi_only"] + 0.5 * npk_sc["ll_prec_surv"]
@@ -934,7 +901,6 @@ def evaluate_all(
             npk_res["additive"][base_name][ch] = bl
     results["np500_k128"] = npk_res
 
-    # --- 4. H1-k128 (154 Orbitrap queries — adduct/polarity presence signal!) ---
     h1_bags = pl.read_parquet(H1_K128_EVAL / "bags.parquet").filter(pl.col("variant") == "primary").sort("bag_id")
     h1_lists = pl.read_parquet(H1_K128_EVAL / "lists_s3.parquet").filter(
         pl.col("bag_id").is_in(h1_bags["bag_id"].implode())
@@ -963,7 +929,6 @@ def evaluate_all(
     h1_r2u, h1_params = predict_unique_pack_rows(v4_model, H1_PACKED, h1_df["row"].to_numpy(), device)
     h1_sc = score_panel_table(h1_df, "bag_id", h1_obs, h1_r2u, h1_params, lsb, nu, use_hetero=use_hetero)
 
-    # H1 truth presence AUROC (how well does IonizeBayes predict which adduct/polarity an H1 molecule ionized in?)
     h1_truth_rows = h1_df.filter(pl.col("is_true")).unique("bag_id").sort("bag_id")
     h1_auroc = {}
     if len(h1_truth_rows) >= 20:
@@ -1010,10 +975,8 @@ def evaluate_all(
             h1_res["additive"][base_name][ch] = bl
     results["h1_k128"] = h1_res
 
-    # --- 5. T4-FP16 Safety & Speed Check ---
     results["fp16_bench"] = bench_fp16_t4_safety(v4_model, W1_PACKED, device, n_mols=25000)
 
-    # Save per-panel score parquets for downstream Stage-2 integration
     w1_df.select("bag_id", "qid", "ik14", "row").with_columns(
         *[pl.Series(c, w1_scores[c].astype(np.float32)) for c in ("ll_pol", "ll_adduct", "ll_ce_bpi", "ll_bpi_only", "ll_prec_surv", "ll_pres_minor", "ll_pres_obs", "ll_pres_full", "ll_bpi_prec", "ll_bpi_pres_minor", "ll_full")]
     ).write_parquet(out_dir / "w1_ionize_scores.parquet")

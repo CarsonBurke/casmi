@@ -163,7 +163,6 @@ def observations(rows, raw, inputs):
     hashes = np.zeros((base[-1], 3), np.uint64)
     split = np.zeros((base[-1], 2), np.float32)
     events.project(0, len(uid), uid, base, graph, geom[:4], hashes, split)
-    # Different queries can contain the same drawing. Expand only K1 addresses.
     width = lengths[restore]
     edges = np.r_[0, 0, np.cumsum(width)]
     active = np.repeat(base[restore] - edges[1:-1], width) + np.arange(edges[-1])

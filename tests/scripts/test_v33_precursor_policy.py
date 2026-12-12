@@ -45,7 +45,6 @@ def test_whole_database_only_scores_requested_mass_windows():
         precursor_hyp_cfg=PrecursorHypConfig(enable_alt_hypotheses=False),
     )
     assert {r["precursor_hyp_type"] for r in rows} == {"declared"}
-    # The radical and M-1 rows must never reach Spec2FP.
     assert scores.rows == [[6, 9]]
 
 

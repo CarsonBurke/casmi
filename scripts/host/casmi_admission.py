@@ -21,28 +21,18 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-# 20 min: long enough to fill threads and memory a big head leaves idle for most of its wait (a typical gap before
-# room for it opens is one short job's run, a few minutes), short against the hour-long jobs it waits behind. Its
-# worst delay is the bound plus the longest job started by backfill.
 STARVE_S = 20 * 60
 USER_CGROUP = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
 
-# The host's worker rule (the lead's brief of 2026-11-23, after an omni.serve of 6 workers and an 8-process pool
-# thrashed the host together): a job runs 4 workers or fewer, and more only with the lead's explicit OK, on a quiet
-# host. cpujob (--threads) and snap_submit (--cpus) refuse more without `--lead-approved REASON`, which reaches the
-# job as APPROVAL. Inside the job `clamp_cpus` holds it there whatever mlq granted: a direct `mlq submit --cpus 8`, or
-# the grant mlq doubles for a command that waited for its CPUs.
 MAX_WORKERS = 4
 APPROVAL = "CASMI_LEAD_APPROVED"
-# mlq sizes these to the grant (mlqueue resources.rs THREAD_POOL_VARS); a narrowed job sizes them to its CPUs.
 POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS",
              "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMEXPR_MAX_THREADS", "NUMBA_NUM_THREADS",
              "RAYON_NUM_THREADS", "POLARS_MAX_THREADS", "TORCHINDUCTOR_COMPILE_THREADS", "TF_NUM_INTRAOP_THREADS",
              "GOMAXPROCS", "PYTHON_CPU_COUNT")
 
 
-
-MLQ_DEFAULT_CAP = 24 * 2 ** 30  # mlqd's default_memory_max (~/.config/mlqueue/config.toml): a job given no --memory
+MLQ_DEFAULT_CAP = 24 * 2 ** 30
 
 
 def own_cap(cgroup: Path | None = None) -> int | None:

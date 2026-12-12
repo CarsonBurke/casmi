@@ -203,7 +203,6 @@ def prepare(args) -> None:
     classes = source_classes(data, spectra, groups, fit)
     public = classes[0]
     costs = ktrain.CostTables(store, spectra, edges)
-    # Certify the entire allowed inventory, including draws an individual tape may not sample.
     rows = np.repeat(groups.row, np.diff(groups.spec_off))
     keys = (rows.astype(np.int64) << 32) | groups.spec
     found = np.searchsorted(costs.keys, keys)
@@ -331,14 +330,12 @@ def pack(args) -> None:
         store = ktrain.PackedStore(data / "e2s/kgroups/packed")
         spectra = ktrain.PackedSpectra.load(data / "e2s/kgroups/spectra")
         raw = odata.store_peak_counts(spectra, data / "corpus/spectra_store")
-        # No list units are passed to the collator; it never reads Groups or alternative structures.
         collate = odata.OmniCollator(store, spectra, plan.nll_shape, None, raw_peaks=raw,
                                     dropout=DROPOUT_RATES, seed=meta["seed"])
         n = meta["a_steps"] + meta["b_steps"]
         workers = min(args.workers, grant())
         batches = DataLoader(startup.PackedSteps(plan, [collate], 0, n, False), batch_size=None,
                              num_workers=workers, prefetch_factor=2 if workers else None)
-        # Clean interrupted private stages under the same lock through TemporaryDirectory on ordinary exits.
         with TemporaryDirectory(dir=place, prefix=".mle-tape-") as temp:
             stage = Path(temp)
             digest, offsets, sizes = hashlib.sha256(), [0], []

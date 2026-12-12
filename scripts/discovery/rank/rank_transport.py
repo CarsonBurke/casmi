@@ -248,7 +248,6 @@ def bounds(pop, cells, contributions, *, parts=None, targets=None):
     vertices = pop.vertices(support)
     z = vertices @ means
     low, high = z.min(axis=0), z.max(axis=0)
-    # A small independent set of LPs checks the vertex calculation.
     for j in np.unique(np.linspace(0, z.shape[1] - 1, 5, dtype=int)):
         for sign, expected in ((1, low[j]), (-1, high[j])):
             out = linprog(sign * means[:, j], *pop.constraints(support))

@@ -80,7 +80,7 @@ def case(seed: int = 0, explain: float = 0.6, pad_edges: int = 7, drop_cells=())
                 slot_peaks.append(list(range(pu, pu + k)))
                 member_slots[u, i].append(len(slot_peaks) - 1)
                 pu += k
-    Pu = pu + 3  # padding distinct peaks
+    Pu = pu + 3
     inst_cell, inst_slot = [], []
     for u in range(U):
         for i in range(K):
@@ -88,10 +88,10 @@ def case(seed: int = 0, explain: float = 0.6, pad_edges: int = 7, drop_cells=())
                 for sl in member_slots[u, i]:
                     inst_cell.append((u * K + i) * C + c)
                     inst_slot.append(sl)
-    inst_cell.append(cells)  # an NLL instance
+    inst_cell.append(cells)
     inst_slot.append(0)
     n_inst = len(inst_cell)
-    S = n_inst + 1  # the dummy instance last
+    S = n_inst + 1
     peak_spec, peak_u = [], []
     for x in range(n_inst):
         for p in slot_peaks[inst_slot[x]]:
@@ -131,7 +131,7 @@ def case(seed: int = 0, explain: float = 0.6, pad_edges: int = 7, drop_cells=())
     q = QueryOut(z=torch.zeros(1, 4), du1=torch.zeros(1), du2=torch.zeros(1), dr=torch.zeros(1, 8),
                  floor_shift=torch.zeros(1), log_rho=torch.zeros(1), gate=q_gate,
                  state=torch.tensor(rng.normal(size=(Pu, D_Q)), dtype=torch.float32))
-    w = np.r_[rng.uniform(0.05, 1.0, Pu)[peak_u[:P_real]], np.zeros(P - P_real)]  # a distinct peak's weight
+    w = np.r_[rng.uniform(0.05, 1.0, Pu)[peak_u[:P_real]], np.zeros(P - P_real)]
     batch = {"peak_u": t(peak_u), "peak_spec": t(peak_spec), "peak_w": torch.tensor(w, dtype=torch.float32),
              "inst_spec": t(inst_slot + [0])}
     v = {"i_cell": t(inst_cell + [cells], torch.int32), "n": t([4, n_inst]),
@@ -213,7 +213,7 @@ def reference(r: Readout, c: Case) -> torch.Tensor:
             values.append(r.value(y).view(H, d // H))
         if not logits:
             continue
-        a = torch.softmax(torch.stack(logits), 0)  # (peaks, H)
+        a = torch.softmax(torch.stack(logits), 0)
         pooled = (a[..., None] * torch.stack(values)).sum(0).reshape(d)
         out[cell] = r.out(F.gelu(r.hidden(pooled)))[0]
     return out
@@ -254,11 +254,9 @@ def test_edge_order_within_a_peak_does_not_matter_and_across_peaks_is_required()
     t = c.e.table
     n, E = int(t.n), t.peak.shape[0]
     g = torch.Generator().manual_seed(0)
-    # Within each peak: sort by (peak, random key), so the grouping the contract states is kept.
     key = t.peak[:n].double() + torch.rand(n, generator=g, dtype=torch.float64) * 0.5
     within = torch.cat([torch.argsort(key), torch.arange(n, E)])
     torch.testing.assert_close(c.run(r, e=permuted_edges(c, within)), base, rtol=1e-6, atol=1e-6)
-    # Real edges out of peak order break the contract R's presorted segment sums rely on: refused, not misread.
     anyorder = torch.cat([torch.randperm(n, generator=g), torch.arange(n, E)])
     with pytest.raises(ValueError, match="presorted"):
         c.run(r, e=permuted_edges(c, anyorder))
@@ -269,7 +267,6 @@ def test_padding_edges_have_no_effect():
     r = perturbed(4)
     base = tight.run(r)
     assert torch.equal(padded.run(r), base)
-    # Padding entries carrying arbitrary finite values besides their sentinels are still dropped.
     t = padded.e.table
     pad = torch.arange(t.peak.shape[0]) >= t.n
     noisy = {f: torch.where(pad, torch.randn(pad.shape) * 50, getattr(t, f)) for f in ("dmz", "ppm", "gate", "log_share")}
@@ -359,12 +356,10 @@ def test_a_cells_logit_reads_only_its_own_edges_rows_and_peaks():
 
 
 def test_unexplained_peaks_are_evidence():
-    # Cells 0 and 1 (unit 0, member 0, columns 0 and 1): the same member's spectra, no edges under either.
     c = case(6, drop_cells=(0, 1))
     r = perturbed(6)
     out = c.run(r)
-    assert out[0] != 0 and out[0] == out[1]  # a function of the query alone: what the candidate decides is "unexplained"
-    # The unexplained peaks' states and gates move the cell's logit.
+    assert out[0] != 0 and out[0] == out[1]
     peaks = c.slot_peaks[c.inst_slot[c.inst_cell.index(0)]]
     qs = c.q.state.clone()
     qs[peaks[0]] += 1.0
@@ -373,7 +368,6 @@ def test_unexplained_peaks_are_evidence():
     gate = c.q.gate.clone()
     gate[peaks[0]] += 1.0
     assert c.run(r, q=c.q._replace(gate=gate))[0] != out[0]
-    # Explaining one of those peaks (one edge added) changes that cell alone among the two.
     t = c.e.table
     n = int(t.n)
     p = next(j for j in range(c.batch["peak_w"].shape[0]) if c.inst_cell[int(c.batch["peak_spec"][j])] == 0)
@@ -420,9 +414,9 @@ def test_dummy_and_nll_instances_feed_no_cell():
     ref = c.run(r)
     v = dict(c.v)
     v["i_cell"] = c.v["i_cell"].clone()
-    v["i_cell"][-1] = 0  # the dummy instance pointing at a live cell
+    v["i_cell"][-1] = 0
     assert torch.equal(c.run(r, v=v), ref)
-    nll = len(c.inst_cell) - 1  # the NLL instance: moving its edges' values moves nothing
+    nll = len(c.inst_cell) - 1
     t = c.e.table
     on_nll = torch.tensor([c.inst_cell[int(c.batch["peak_spec"][int(p)])] == c.shape.cells if j < int(t.n) else False
                            for j, p in enumerate(t.peak)])
@@ -435,10 +429,10 @@ def test_cells_without_peaks_or_not_live_are_zero():
     r = perturbed(12)
     ref = c.run(r)
     live = c.u.live.clone()
-    live[1, :, 2] = True  # unit 1's column 2: no list row, so no instance and no peak
+    live[1, :, 2] = True
     assert torch.equal(c.run(r, u=c.u._replace(live=live)), ref)
     live = c.u.live.clone()
-    live[0, 0, 0] = False  # a cell with instances that is not live
+    live[0, 0, 0] = False
     got = c.run(r, u=c.u._replace(live=live))
     assert got[0] == 0 and ref[0] != 0 and torch.equal(got[1:], ref[1:])
 
@@ -471,11 +465,8 @@ def test_bf16_autocast_keeps_an_fp32_logit():
         half = c.run(r)
     live = c.u.live.reshape(-1)
     assert half.dtype == torch.float32 and ref[live].abs().max() > 10
-    assert (half[live] != half[live].bfloat16().float()).any()  # a bf16 head would leave every logit on bf16's grid
+    assert (half[live] != half[live].bfloat16().float()).any()
     torch.testing.assert_close(half, ref, rtol=2e-2, atol=5e-2)
-
-
-# ------------------------------------------------------------------------------------------- in OmniModel
 
 
 def model_cfg(names) -> ForwardConfig:
@@ -516,8 +507,6 @@ def units_case(packed, kg):  # noqa: F811
     assert widest <= 16 and trimmed == 0
     shape = OmniShape(**base | {"edges": -(-int(n.sum()) // 64) * 64 + 64})
     v = shape.views(OmniCollator(store, ps, shape, g, lists, raw_peaks=raw)(nll, us)["buf"])
-    # `write_slots` leaves the padding slots' condition ids as the buffer held them, and Q gathers them before it
-    # masks (reported to the integration owner): written valid here, as the contract asks of index padding.
     pad = v["s_peaks"] == 0
     for k in ("s_adduct", "s_lib", "s_domain", "s_charge"):
         v[k][pad] = 0
@@ -559,7 +548,6 @@ def test_neutral_domain_is_shared_by_omni_and_frozen_backbone(units_case, tmp_pa
     assert (original["s_domain"] == DOMAIN_INDEX["timstof"]).all()
     assert (independent["s_domain"] == DOMAIN_INDEX["qtof"]).all()
 
-    # Old EMA checkpoint schema, with no explicit domain option.
     del payload["omni"]["neutral_domain"]
     torch.save(payload, ckpt)
     legacy = load_frozen_omni(ckpt, torch.device("cpu"))
@@ -577,7 +565,7 @@ def test_omni_model_with_readout(units_case):
     net = omni(names)
     loss = OmniLoss(net, shape, 16)
     out = net.forward_parts(v, shape, 16)
-    assert torch.equal(out.readout, torch.zeros(shape.cells))  # zero init: the +R arm starts from the previous arm
+    assert torch.equal(out.readout, torch.zeros(shape.cells))
     res = loss._forward_tensor(v)
     assert all(torch.isfinite(res[k]) for k in ("nll", "ce", "qce")) and int(res["edge_overflow"]) == 0
     (res["ce"] + res["qce"]).backward()
@@ -597,11 +585,9 @@ def test_s_gets_rs_gradient_only_with_readout_grad(units_case, readout_grad):
     net = omni(names, readout_grad=readout_grad)
     perturb(net)
     out = net.forward_parts(v, shape, 16)
-    # Through either path S's rows reach R: their states, and the row terms behind the edges' log shares.
     for t in (out.s.row_state, out.s.row_terms):
         g = torch.autograd.grad(out.readout.sum(), t, allow_unused=True, retain_graph=True)[0]
         assert (g is not None and g.abs().sum() > 0) == readout_grad
-    # Q's peak states are R's input either way.
     q_grad = torch.autograd.grad(net.forward_parts(v, shape, 16).readout.sum(), net.query.state_out.weight)[0]
     assert q_grad.abs().sum() > 0
 
@@ -687,8 +673,6 @@ def rebuild_likelihood(net, out, q, batch, v):
     return ll, real_spec
 
 
-# ------------------------------------------------------------------------------------------------------- GPU
-
 needs_cuda = pytest.mark.gpu
 
 
@@ -731,8 +715,6 @@ def test_compiled_captured_deterministic_and_bf16():
     def step(fn):
         out = fn()
         grads = torch.autograd.grad(out.square().sum(), xs + params)
-        # Detached: a kept output would hold its graph, and with it the leaves' AccumulateGrad nodes on the default
-        # stream, which a later capture on another stream may not reference.
         return out.detach(), grads
 
     eager = lambda: c.run(r)  # noqa: E731
@@ -795,7 +777,6 @@ def test_omni_model_with_readout_on_the_gpu(units_case):
 
     live = units(v, shape).live.reshape(-1)
     assert torch.isfinite(r).all() and not r[~live].any() and r[live].ne(0).all()
-    # The fused kernel's table: R's responsibilities rebuild its likelihood (fp32).
     from casmi.e2s.gpumatch import expand
     from casmi.forward.model import INDEX_FIELDS
 

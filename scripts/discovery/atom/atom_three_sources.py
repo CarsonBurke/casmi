@@ -51,7 +51,6 @@ def _copy(ids, key, at, off, words, dest, base):
 
 
 def graph(x, pool):
-    # Compact native graph: one slice per exact spelling. Widen if next role needs it.
     offsets = [np.zeros(len(x.parts) + 1, np.int32) for _ in range(2)]
     columns = [np.empty(0, np.int32) for _ in range(2)]
     base = 0
@@ -98,7 +97,6 @@ def corrections(x):
 
 
 def historical(frame):
-    # No target, query, score or family fields. Use only the historical repair crosswalks.
     hits = pl.read_parquet(
         plan.checked(
             NEAR / "proposal-repairs.parquet",

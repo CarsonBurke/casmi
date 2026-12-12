@@ -7,7 +7,6 @@ from scripts.discovery.assembly_union import DENOMINATOR, OUTPUTS, interleave, i
 
 def test_consensus_respects_family_dependence_and_duplicates():
     result = merge([["a", "a", "p"], ["a", "p"], ["b", "p"], ["c", "p"]])
-    # p scores 1/3 + 1/2 + 1 + 1. No other spelling gets more than 2.
     assert result["union"][0] == "p"
     assert votes(["a", "a"])["a"] == DENOMINATOR
     assert all(len(v) == 25 for v in result.values())

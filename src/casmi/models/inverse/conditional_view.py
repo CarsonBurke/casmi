@@ -37,7 +37,6 @@ def _perpendicular(groups, half, full, delta):
 
     def center(z):
         x = z[r, c]
-        # Subtract a reference first, so a constant column has exactly zero variance.
         x = x - np.repeat(x[cuts], sizes)
         return x - np.repeat(np.add.reduceat(conditional * x, cuts), sizes)
 
@@ -71,8 +70,6 @@ def prices(groups, native, base, physical, views):
     u = np.asarray(native, dtype=np.float64)
     half = price(u)
     orthogonal, slope = _perpendicular(groups, half, u, u - a)
-    # Average credit from inserting the retained anchors first and last.
-    # The difference form preserves exact equality on identical views.
     shared = a + 0.5 * ((u - a) - (b - c))
     return dict(
         unchanged=price(u, "unchanged"),

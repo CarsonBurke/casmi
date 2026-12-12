@@ -16,8 +16,6 @@ def test_matched_populations_share_bootstrap_families_and_exclude_pub_only_in_se
     delta = stats["contrasts"]["a - b"]
     assert delta["np"]["delta"] == pytest.approx(0.85 * 0.5)
     assert delta["enveda"]["delta"] == pytest.approx(0.85 * 0.5 + 0.15)
-    # Each family has the same sum across NP and Enveda. Independent
-    # resamples would give a nonzero width here.
     assert delta["balanced"]["ci95"] == pytest.approx([0.5, 0.5])
     assert delta["exact"]["delta"] == pytest.approx(0.85 * 2 / 3 + 0.15 * 0.5)
     assert stats["support"]["c3"] == {"n": 20, "groups": 10}

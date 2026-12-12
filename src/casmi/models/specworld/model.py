@@ -65,7 +65,7 @@ class AutoregressiveInputs(WholeStructureInputs):
 class DiscreteStructureInputs(WholeStructureInputs):
     """Additional held-safe evidence for the discrete whole-structure editor."""
 
-    posterior: torch.Tensor | None = None  # (B, F, bits), or (B, bits) for one formula per query
+    posterior: torch.Tensor | None = None
     donors: DiscreteDonors | None = None
 
 
@@ -187,8 +187,6 @@ class SpecWorld(nn.Module):
 
     @staticmethod
     def _restore_confidence_width(model, state, prefix, *_):
-        # Historical rollout checkpoints include both targets. Default judge
-        # checkpoints carry a single exact head.
         weight = state.get(prefix + "judge.confidence.weight")
         if model.judge.confidence is not None and weight is not None and weight.shape[0] == 2:
             model.enable_judge_confidence()
@@ -230,7 +228,6 @@ class SpecWorld(nn.Module):
         judge_out: JudgeOut,
     ) -> JudgeOut:
         if judge_out.pred_tanimoto_residual is not None:
-            # The integrated generator-rollout fit uses a zero Morgan baseline.
             if judge_out.pred_tanimoto is None:
                 return replace(judge_out, pred_tanimoto=judge_out.pred_tanimoto_residual.clamp(0., 1.))
             return judge_out
@@ -319,7 +316,6 @@ class SpecWorld(nn.Module):
             ph_c = self.physics(
                 ms_c, spec_state, mb_c.frag_mass, mb_c.frag_mask, mb_c.frag_valid, chemistry=ch_c, geometry=mb_c
             )
-            # Drop h_frag/frag_valid after physics: ComplexJudge never touches fragments
             states.append(replace(ms_c, h_frag=None, frag_valid=None))
             phys_parts.append(ph_c)
 
@@ -373,8 +369,6 @@ class SpecWorld(nn.Module):
             from casmi.specworld.substructure import FrozenSubstructure
 
             if isinstance(self.spec_trunk, FrozenSubstructure):
-                # The graph branch reads packed donors directly. The frozen spectrum branch was
-                # fitted with measured peak context and has no fitted donor atom projections.
                 peak_batch = replace(spec_batch, analog_h_atom=None, analog_atom_mask=None)
                 bit_query, spec_state = self.spec_trunk.encode(peak_batch, with_analog=True)
         if bit_query is None:
@@ -508,7 +502,6 @@ def specworld_joint_loss(
     spec_state = model.encode_spectrum(spec_batch)
     mol_state = model.encode_molecules(mol_batch)
 
-    # 1) Module 1 Retrieval + SwapGuard
     ret_scores = retrieve(mol_state, spec_state)
     if wrong_spec is not None and wrong_valid is not None:
         wrong_spec_state = model.encode_spectrum(wrong_spec)
@@ -522,7 +515,6 @@ def specworld_joint_loss(
         l_ret_anti = l_ret_rank.new_zeros(())
         l_ret = l_ret_rank
 
-    # 2) Module 2 HybridFragPhysics + SwapGuard (call physics directly — never double-run ComplexJudge!)
     fragments = model.physics.encode_fragments(
         mol_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid, chemistry.frag_counts, mol_batch,
     )
@@ -541,7 +533,6 @@ def specworld_joint_loss(
         phys_real, phys_wrong, mol_state.cand_valid, truth_idx, wrong_valid=wrong_valid, swap_weight=swap_weight
     )
 
-    # 3) Module 3 ComplexJudge with 30% DB truth deletion + SwapGuard pair antisymmetry penalty
     judge_valid = mol_state.cand_valid
     if delete_db_truth is not None:
         if delete_db_truth.shape != (correct.shape[0], 1) or delete_db_truth.dtype != torch.bool:
@@ -571,7 +562,6 @@ def specworld_joint_loss(
         tanimoto_residual_weight=0.0,
     )
 
-    # 4) Optional AF3-style supervised structural fidelity.
     l_fid = l_judge.new_zeros(())
     if true_tanimoto is not None and judge_valid.any():
         predicted = judge_real.pred_tanimoto_residual

@@ -32,7 +32,6 @@ def test_channel_order_and_separate_sides():
     assert series.groups["selected"].to_list() == [True, False, True]
     z = pack.model.Evidence(("raw", "dose", "link"), series.index[:, None].astype(float), np.zeros((6, 3)), 2)
     models = fit.fit(series, z, [1, 2, 3])
-    # An adversarial held replacement must not affect any learned weight.
     z.scans[6:] *= -100
     z.grouped[4:] += 100
     assert models == fit.fit(series, z, [1, 2, 3])

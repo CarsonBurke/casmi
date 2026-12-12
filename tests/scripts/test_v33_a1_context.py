@@ -46,7 +46,6 @@ def _index(path, monkeypatch):
     np.save(path / "fp", db.fp_u64)
     np.save(path / "key_rows", db.key_rows)
     np.save(path / "key", db.key_vals)
-    # Physical rows 5,11,1,3 survive. Both real source bits can occur with zero organisms.
     flags = np.full(N, 7, dtype=np.uint8)
     flags[[5, 11, 1, 3]] = [2, 4, 1, 7]
     np.save(path / "flags", flags)
@@ -163,7 +162,6 @@ def test_export_labels_and_reach_use_bound_context_and_reject_manifest_downgrade
     )
     with pytest.raises(ValueError, match="retriever and checkpoint"):
         serve.run_v33_serving(**args, output_csv=root / "forbidden.csv", slate_capture=capture)
-    # Only curated injection candidates here. No unsupported PubChem evidence.
     args["retriever"] = SimpleNamespace(a1_context=a1.A1_CONTEXT, retrieve=lambda *_a, **_kw: [])
     serve.run_v33_serving(**args, output_csv=root / "forbidden.csv", slate_capture=capture)
     receipt = verify_export(root / "export", seed, training_cache=train._binding())

@@ -117,7 +117,6 @@ def _spec_sources(path):
         path = Path(args["resume_v4_ckpt"])
         require(path.is_file() and str(path) not in hashes, "missing or cyclic retriever checkpoint")
         previous = torch.load(path, map_location="meta", weights_only=False)
-        # Checkpoint steps restart at zero for each continuation.
         require(
             0 < previous["step"] <= previous["args"]["steps"] and 0 < ckpt["step"] <= args["steps"],
             "invalid resume step",

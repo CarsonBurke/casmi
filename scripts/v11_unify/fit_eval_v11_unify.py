@@ -95,7 +95,7 @@ SEV2_7M_NAMES: tuple[str, ...] = (
 class ArmSpec:
     name: str
     desc: str
-    specuni_tag: str  # "6m", "5m_v28", or "7m"
+    specuni_tag: str
     engine_cols: tuple[str, ...]
     formula_local_cols: tuple[str, ...]
     w_su_inv_ortho: float
@@ -243,7 +243,6 @@ def _load_specuni_panel_df(
         if v28_slate.equals(slate):
             pm.update(v28_pm)
         else:
-            # Align by (qid, ik14) if row order differs
             for nm, d in v28_pm.items():
                 tmp = v28_slate.with_columns([pl.Series(f, arr, dtype=pl.Float64) for f, arr in d.items()])
                 al = slate.join(tmp, on=["qid", "ik14"], how="left", maintain_order="left")
@@ -601,7 +600,6 @@ def _eval_swapguard(
     right_mrr = _mrr(sg_right, sc_r)
     perm_mrr = _mrr(sg_perm, sc_p)
 
-    # Per-query Spearman correlation between right and perm scores across shared (qid, ik14)
     j = (
         sg_right.select("qid", "ik14")
         .with_columns(pl.Series("sr", sc_r))
@@ -807,7 +805,6 @@ def _evaluate_arm(
     w1_rr, _, key_map = eval_issued_rr(w1_issued, w1_owners, key_map, workers=workers)
     c3_diag = _c3_hyp_diagnostics(w1_slots, oof_scores, w1_owners, oof_pi)
 
-    # Full-W1 fit for zero-shot H1, NP500, SwapGuard & production bundle export
     full_bundle = _fit_one_bundle(w1_slots, w1_truth, w1_owners, sf_weights, spec)
     h1_sc, h1_pi, h1_diag = _score_with_bundle(h1_panel.slots, full_bundle, sf_weights, use_e2e_p_absent=spec.use_e2e_p_absent)
     h1_iss, key_map = issue_top25_from_scores(h1_panel.slots, h1_sc, key_map, workers=workers)
@@ -819,7 +816,6 @@ def _evaluate_arm(
 
     sg_res = _eval_swapguard(full_bundle.pure_physics, sg_right, sg_perm)
 
-    # Paired 5,000-draw family-cluster bootstraps vs deployed v8-release (0.526 LB) & v7-fix (0.518 LB)
     w1_fam = w1_owners["family"].to_numpy()
     h1_fam = h1_panel.owners["family"].to_numpy()
     np_fam = np_panel.owners["family"].to_numpy()
@@ -912,20 +908,17 @@ def main() -> None:
         w1_base = load_w1_held_panel(DATA, include_archived_plugins=False)
         h1_v8_panel = load_h1_panel(DATA, include_archived_plugins=True, extra_plugins=_v8_e0_plugins("h1"))
         np_v8_panel = load_np500_panel(DATA, include_archived_plugins=True, extra_plugins=_v8_e0_plugins("np500"))
-        # Deployed e0_all3_fast_lean dropped w5_q and fwd44_ll (lean 4-engine bundle)
         for _p in (h1_v8_panel, np_v8_panel):
             drop_v8 = [c for c in ("w5_q", "fwd44_ll") if c in _p.slots.columns]
             if drop_v8:
                 _p.slots = _p.slots.drop(drop_v8)
 
         key_map: dict[str, str] = {}
-        # Exact W1 v7-fix and v8-release paired RR from archived e0_all3_fast_lean
         w1_v8_df = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         w1_v8_aligned = w1_base.owners.select("qid").join(w1_v8_df, on="qid", how="left", validate="1:1", maintain_order="left")
         w1_rr_v7 = w1_v8_aligned["control_rr"].to_numpy().astype(np.float64)
         w1_rr_v8 = w1_v8_aligned["candidate_rr"].to_numpy().astype(np.float64)
 
-        # Exact H1 & NP500 v7-fix and v8-release paired RR
         h1_rr_v7, _, key_map = eval_issued_rr(h1_v8_panel.base_issued, h1_v8_panel.owners, key_map, workers=args.workers)
         h1_sc_v8, _ = score_bundle(h1_v8_panel.slots, v8_bundle, sf_weights, arm="arm2")
         h1_iss_v8, key_map = issue_top25_from_scores(h1_v8_panel.slots, h1_sc_v8, key_map, workers=args.workers)
@@ -981,7 +974,6 @@ def main() -> None:
                 EnginePlugin("e2e_v2", (sg_e2e_p_p,), {"phys_e2e_tta": "e2e_score", "score_fast": "e2e_score"}, replace_existing=True),
             ],
         )
-        # Attach formula onto SwapGuard tables for formula-local tc_v3_norag
         sg_f_r = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/table.parquet"), columns=["qid", "ik14", "formula"]).with_columns(pl.col("qid").cast(pl.Int64)).unique(["qid", "ik14"])
         sg_f_p = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table_perm/table.parquet"), columns=["qid", "ik14", "formula"]).with_columns(pl.col("qid").cast(pl.Int64)).unique(["qid", "ik14"])
         sg_right_base = sg_right_base.join(sg_f_r, on=["qid", "ik14"], how="left", maintain_order="left")
@@ -997,7 +989,6 @@ def main() -> None:
         )
         print(f"  W1 K=96 cache active: {has_w1_k96} | v28-ScratchHead1 available across W1/H1/NP500/SG: {has_v28}", flush=True)
 
-        # Build SpecUni ensemble DataFrames per tag
         su_cache: dict[str, dict[str, pl.DataFrame]] = {}
         tags_to_build: list[tuple[str, tuple[str, ...]]] = [("6m", SEV2_6M_NAMES)]
         if has_v28:
@@ -1013,19 +1004,11 @@ def main() -> None:
                 "sg_p": _load_swapguard_specuni(args.cache_dir, "perm", specuni_tag=tag, v28_dir=v28_dir if use_v28 else None),
             }
 
-        # SwapGuard-PASS physics consensuses (align_partial_coverage=True):
-        #  - Lean: 0.40 SpecUni + 0.15 TC-v3 + 0.45 Fwd-v11 + 0.08 su_inv_ortho
-        #  - +E2E-v2: 0.25 SpecUni + 0.25 E2E-v2 + 0.10 TC-v3 + 0.40 Fwd-v11 + 0.05 su_inv_ortho
         lean_engines = ("specuni_eff", "tc_v3_rag_eff", "fwd_v11_family")
         lean_weights = (0.40, 0.15, 0.45)
         e2e_engines = ("specuni_eff", "e2e_score", "tc_v3_rag_eff", "fwd_v11_family")
         e2e_weights = (0.25, 0.25, 0.10, 0.40)
 
-        # Principled domain-invariant Arm2 absence feature sets:
-        #  - v11_pure_wf: ZERO-domain-shift physics+slotfill features (NO inc_rank_adv / s2_hm_gap H1 shift!)
-        #  - v11_hyb_wf:  Hybrid Stage-A + v11 physics including pq_m1_level (C3vH1=0.743, C3vNP=0.807) & su_m1_level
-        #  - v11_pure_cf / v11_hyb_cf: same using u_m1_margin_z for cross-formula member model
-        #  - + e2e variants adding ZeroCE-native E2E-v2 e2e_p_absent_c
         v11_pure_wf = (
             "pm_hm_gap",
             "h1_m_level",
@@ -1064,7 +1047,6 @@ def main() -> None:
             "u_m1_margin_z",
             "c1_m1_prob",
         )
-        # Drops broken Stage-A `inc_rank_adv` (ungated c2) while keeping `s2_hm_gap` + `pm_hm_gap` + `h1_m_level`!
         v11_nodrift_wf = (
             "s2_hm_gap",
             "pm_hm_gap",
@@ -1083,7 +1065,6 @@ def main() -> None:
         )
         su_primary = "5m_v28" if has_v28 else "6m"
         arms: list[ArmSpec] = [
-            # --- GROUP A: Full v11-Unify (+ E2E-v2-10xData-ZeroCE, 5m+v28, c1_prob>=0.80) ---
             ArmSpec(
                 name="wf_e2ev2_v28_hyb_d10",
                 desc="v11-Unify Full WF (5m+v28 + E2E-v2 + TC-v3 + Fwd-v5/4.5 + FH + C1>=0.80) + Hybrid Arm2, d=1.00",
@@ -1326,7 +1307,6 @@ def main() -> None:
                 member_gap_col="__u_member",
                 extra_plugin_cols=("c1_prob",),
             ),
-            # --- GROUP B: Ensemble Size (6m vs 5m+v28 vs 7m) & Lean (No E2E-v2) Anchors ---
             ArmSpec(
                 name="wf_e2ev2_6m_hyb_d80",
                 desc="v11-Unify Full WF (SEv2-6m + E2E-v2 + C1>=0.80) + Hybrid Arm2, d=0.80",

@@ -282,7 +282,6 @@ def build(stage):
     cert, core, bits = codes(names)
     require((cert > 0).all() and not core.null_count() and bits.any(1).all(), "unresolved chemical component")
     flags, group, work = membership(names, [alias[s] for s in names], cert, core, bits)
-    # A malformed or ambiguous sibling cannot be pruned away to rescue its identity.
     conflicts = np.array([s in invalid or len(labels[s]) != 1 for s in names])
     available = flags["family_clean"] & ~groups.touches(group, conflicts)
     names_to_keep = dict(zip(names, available, strict=True))

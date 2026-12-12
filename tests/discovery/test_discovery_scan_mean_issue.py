@@ -44,7 +44,6 @@ def test_exact_controls_and_independent_reliability_and_assignment_branches():
         setattr(net, flag, False)
         assert torch.equal(effects[name], net(*args, context))
         setattr(net, flag, True)
-    # One anchor per scan. Replacing scan means now preserves both coordinates.
     args[1][0, 1, 5] = 2
     per_peak = issue.interventions(net, args, context)
     for key in ("quality_aligned", "assignments_aligned", "mean_scan", "reverse"):

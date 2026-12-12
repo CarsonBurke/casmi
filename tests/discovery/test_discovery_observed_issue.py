@@ -215,7 +215,6 @@ def test_judge_does_not_offer_unseen_formula():
 
     bank = fixture()
     layout = issue.Layout(bank)
-    # The same physical candidate is only offered to owners that actually selected its group.
     visible = [[(0, 1)], [(0, 1)], [(3, 1)], [(0, 1)], [(24, 4)]]
     offering, pos, groups = grade.addresses(bank, layout, visible)
     assert [v.tolist() for v in offering] == [[0], [], [], [0], [24]]

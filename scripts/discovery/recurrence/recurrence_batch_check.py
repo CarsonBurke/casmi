@@ -130,7 +130,6 @@ def expand(ids, owner, width):
     starts = np.cumsum(lengths, 1) - lengths
     page = np.zeros((len(ids), width), np.int32)
     page[np.arange(len(ids))[:, None], starts] = begin[ids] - starts
-    # Explicitly propagate even a negative or repeated row shift.
     index = np.zeros_like(page)
     index[np.arange(len(ids))[:, None], starts] = starts
     index = np.maximum.accumulate(index, axis=1)

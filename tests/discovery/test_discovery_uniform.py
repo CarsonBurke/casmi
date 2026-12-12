@@ -15,8 +15,6 @@ from scripts.discovery.density_inputs import Inputs
 
 def _fixture_pair(w):
     arrays = _fixture(w, False)
-    # The first drawing, the fifth and the last are the same formula
-    # but use two owners. One supported slot abstains from the new read.
     tokens = arrays["tokens"].copy()
     for idx, s in ((0, "COC"), (4, "CCO"), (len(tokens) - 1, "CCO")):
         tok = w.vocab.encode(s)

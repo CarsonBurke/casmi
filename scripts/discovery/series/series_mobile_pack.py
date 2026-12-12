@@ -31,7 +31,6 @@ def inventory(production):
         and not np.any(np.isin(full, corpus.observed_search.exclusions("prospective"))),
         "public source discrepancy",
     )
-    # Restore ordinary public data without encoding any panel in the emitted row set.
     add = np.concatenate([corpus.edges(ids, g) for ids, g in corpus.chunks(more)])
     pos = np.searchsorted(e["f4"], add["f4"]) + np.arange(len(add))
     data = np.empty(len(e) + len(add), e.dtype)

@@ -62,7 +62,6 @@ def simulation_lookup(keys, catalogue):
 
 
 def sparse(values):
-    # Never fault all pages from the 27 GiB shared graph arrays.
     if isinstance(values, np.memmap):
         values._mmap.madvise(mmap.MADV_RANDOM)
     return values
@@ -99,7 +98,6 @@ def flag(targets, bits, ids):
 
 
 def project(table, active):
-    # Avoid reconstructing complete token arrays or an 8M Python-object roster.
     keep = np.flatnonzero(active)
     parts = []
     n = 0
@@ -174,8 +172,6 @@ def main(context_sha=CONTEXT, prior_sha=PRIOR_SHA):
     _, target = annotate(graph, cols, owners["smiles"])
     check((target != 0).all(), "unavailable query graph")
     specific = target[ref != OTHER]
-    # Validate against known matches, capping duplicate witnesses per scaffold
-    # without dropping rare query families from this check.
     witness = np.zeros(len(tags), bool)
     _, at = np.unique(tags, return_index=True)
     witness[at] = True

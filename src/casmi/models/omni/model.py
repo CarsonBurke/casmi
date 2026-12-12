@@ -89,15 +89,13 @@ class OmniConfig:
     edit: bool = False
     matching: str = "list"
     prior: str = "head"
-    prior_hidden: int = 256  # "head": rung 1's `KConfig.prior_hidden`
-    gate_detach: bool = False  # "pair" without Q: rung 1's `KConfig.gate_detach`
-    readout_grad: bool = False  # R reads S's row states and E's edge numbers with their gradient (an arm; C1)
-    readout_list: bool = False  # R's list term, R_list (`casmi.omni.readout`); its evidence detached in every arm
-    inverse: bool = False  # J, the inverse channel (`casmi.omni.inverse`): added to R's per-cell term; needs Q
-    inverse_grad: bool = False  # J reads S's molecule states with their gradient (an arm; C1)
-    adducts: tuple[str, ...] = ()  # the spectra's adduct vocabulary ("kinetics")
-    # The kinetics acquisition's detection floor and scale: per domain, or per domain plus an offset by the raw peak
-    # count ("density", `casmi.forward.kinetics.Acquisition`).
+    prior_hidden: int = 256
+    gate_detach: bool = False
+    readout_grad: bool = False
+    readout_list: bool = False
+    inverse: bool = False
+    inverse_grad: bool = False
+    adducts: tuple[str, ...] = ()
     floor: str = "domain"
     d_row: int = 128
     d_psi: int = 32
@@ -112,21 +110,21 @@ class OmniConfig:
     inverse_dim: int = 128
     inverse_heads: int = 4
     neutral_domain: bool = False
-    no_ce_quadrature: bool = False  # 3-point learned monotonic quadrature for CE=NaN scans
-    learned_stepped_weights: bool = False  # learned energy-dependent mixture weights for stepped-CE scans
-    domain_blind_r: bool = False  # remove domain_id from r(x) & Q.dr so domain enters ONLY low-DOF measurement/CE calibration
-    grass_tau: float = 0.0  # >0: soft <1% grass peak reweighting in Emission (Forward-v5-Physics-v3 style)
-    absence_weight: float = 0.0  # >0: bilateral absent-peak matching weight (c * smooth_log_m via item_presence)
-    intensity_scale: float = 0.0  # conditional relative-intensity score from the existing kinetic edges
-    bilateral_scale: float = 0.0  # divergence of conserved detected ion mass and linear retained intensities
-    missing_peak_scale: float = 0.0  # penalty of a high-intensity predicted ion outside retained peak windows
-    fragment_pathways: str = ""  # "early"/"late" fixed-state controls, "energy" trainable nodewise pooling
+    no_ce_quadrature: bool = False
+    learned_stepped_weights: bool = False
+    domain_blind_r: bool = False
+    grass_tau: float = 0.0
+    absence_weight: float = 0.0
+    intensity_scale: float = 0.0
+    bilateral_scale: float = 0.0
+    missing_peak_scale: float = 0.0
+    fragment_pathways: str = ""
 
     def __post_init__(self):
-        if isinstance(self.model, dict):  # a JSON round trip
+        if isinstance(self.model, dict):
             self.model = ForwardConfig(**self.model)
         self.adducts = tuple(self.adducts)
-        self.model = replace(self.model, library=False)  # no arm embeds the library: a label, not a measurement
+        self.model = replace(self.model, library=False)
         if self.emission not in EMISSIONS or self.matching not in MATCHINGS or self.prior not in PRIORS:
             raise ValueError(f"emission in {EMISSIONS}, matching in {MATCHINGS}, prior in {PRIORS}")
         if self.floor not in FLOORS or (self.floor != "domain" and self.emission != "kinetics"):
@@ -177,8 +175,6 @@ def _fresh(on: bool, part, *args, **kwargs):
         return part(*args, **kwargs)
 
 
-# The losses a step may carry: every batch's NLL; a unit batch's matching (and the prior head's CE); an edit batch's
-# edit CE. A parameter set is stepped in a step iff one of its losses is there (`OmniModel.param_sets`).
 LOSSES = frozenset({"nll", "units", "edit"})
 
 
@@ -216,8 +212,7 @@ class OmniModel(nn.Module):
         self.prior = Prior(d, cfg.prior_hidden) if cfg.prior == "head" else None
         self.scalar_prior = _fresh(cfg.prior == "scalar", ScalarPrior)
         if cfg.query and not kinetics:
-            pair.drop_gate()  # Q's per-peak gate replaces it
-        # The kinetics emission keeps its own per-peak gate (fwd-v2's config) only with Q off: Q's replaces it.
+            pair.drop_gate()
         pathway = _fresh(cfg.fragment_pathways in ("early", "late"), FragmentPathways,
                          d_frag, cfg.adducts, cfg.fragment_pathways == "early")
         energy_pathway = _fresh(cfg.fragment_pathways == "energy", FragmentEnergyPathways, d_frag, cfg.adducts)
@@ -239,7 +234,6 @@ class OmniModel(nn.Module):
                               cfg.inverse_heads, cfg.inverse_grad)
         self.intensity = _fresh(intensity, IntensityHead, cfg.d_row, cfg.model.n_adducts)
 
-    # The pair-reduction protocol `RaggedModel` checks (scatter reduction; nothing of a batch to admit).
     pair_lse_backend = "scatter"
 
     def _validate_forward(self, batch, *, amp_dtype=None):
@@ -255,8 +249,6 @@ class OmniModel(nn.Module):
         the rest of the head's keys are dropped. The condition's library embedding (`cond.lib`, fwd-v2's) is dropped
         in every arm: none reads the library (`OmniConfig`)."""
         enc = set(self.structure.encoder.state_dict())
-        # fwd-v2's full head's keys under either gate (the checkpoint's may be other than this config's: fwd-v2's is
-        # the molecule gate, the kinetics emission's the peak gate), on the meta device: no memory, no draws.
         with torch.random.fork_rng(devices=[]), torch.device("meta"):
             head = {k for g in NOISE_GATES
                     for k in PairHead(replace(self.cfg.model, noise_gate=g, library=True)).state_dict()}
@@ -352,7 +344,7 @@ class OmniModel(nn.Module):
         s = self.structure(batch, v, shape, s_index)
         q = self.query(v, shape, q_index) if self.query is not None else None
         e = self.emission(s, q, batch, v, shape, s_index, shape.edges, hits, gate_detach, read)
-        glob = s.glob.detach().float()  # rung 1's: the prior trains on the states, never into them
+        glob = s.glob.detach().float()
         if self.prior is not None:
             prior = self.prior(glob)
         elif self.scalar_prior is not None:
@@ -362,14 +354,14 @@ class OmniModel(nn.Module):
         readout = edit = lists = None
         if self.readout is not None and not intensity_only:
             rs, re = s, e
-            if not cfg.readout_grad:  # C1: R's loss trains R alone, never S's or E's numbers (Q's inputs keep theirs)
+            if not cfg.readout_grad:
                 t = e.table
                 rs = s if s.row_state is None else s._replace(row_state=s.row_state.detach())
                 re = e._replace(table=t._replace(dmz=t.dmz.detach(), ppm=t.ppm.detach(),
                                                  log_share=t.log_share.detach()))
             readout, lists = self.readout(rs, q, re, batch, v, shape, units(v, shape) if shape.units else None, read)
         if self.inverse is not None and shape.units:
-            j = self.inverse(s.glob, q, units(v, shape))  # R's per-cell term gains J's: centred and pinned with it
+            j = self.inverse(s.glob, q, units(v, shape))
             readout = j if readout is None else readout + j
         if self.edit is not None:
             edit = self.edit(s, q, batch, edits(v, shape))
@@ -485,22 +477,19 @@ def load_physics_warm_start(
 
     loaded_qer: dict[str, int] = {}
     if omni_state is not None:
-        # 1. Readout: strict load
         if net.readout is not None:
             sub = {k.removeprefix("readout."): v for k, v in omni_state.items() if k.startswith("readout.")}
             net.readout.load_state_dict(sub, strict=True)
             loaded_qer["readout"] = sum(t.numel() for t in net.readout.state_dict().values())
-        # 2. Query: adapt domain_out if domain_blind_r
         if net.query is not None:
             sub = {k.removeprefix("query."): v for k, v in omni_state.items() if k.startswith("query.")}
             if net.cfg.domain_blind_r and "domain_out.weight" in sub:
-                w = sub["domain_out.weight"]  # (D, 12) -> (D, 4) for [du1, du2, floor_shift, log_rho]
+                w = sub["domain_out.weight"]
                 if w.shape[1] != 4:
                     row = w[DOMAIN_UNKNOWN, [0, 1, w.shape[1] - 2, w.shape[1] - 1]]
                     sub["domain_out.weight"] = row[None, :].expand(w.shape[0], 4).clone()
             net.query.load_state_dict(sub, strict=True)
             loaded_qer["query"] = sum(t.numel() for t in net.query.state_dict().values())
-        # 3. Emission: load compatible keys, broadcast DOMAIN_UNKNOWN across D rows for neutral->per-domain transition
         sub = {k.removeprefix("emission."): v for k, v in omni_state.items() if k.startswith("emission.")}
         em_sd = net.emission.state_dict()
         adapted: dict[str, torch.Tensor] = {}
@@ -525,7 +514,6 @@ def load_physics_warm_start(
         net.emission.load_state_dict(adapted, strict=False)
         loaded_qer["emission"] = sum(t.numel() for t in adapted.values())
 
-    # 4. Transplant Forward-v5-Physics-v3's trained low-DOF measurement & CE quadrature/stepped weights!
     transplanted: list[str] = []
     obs_map = {
         "obs.offset_ppm": "offset_ppm",
@@ -604,7 +592,6 @@ class OmniLoss(RaggedModel):
         if self.ce_missing > 0.0 and self.training:
             v = mask_ce_by_query(v, self.ce_missing, sh.queries)
         valid = torch.arange(sh.spectra, device=v["n"].device) < v["n"][1]
-        # The rank instances' gates read their molecules' states detached: the CE's path into the gate stops there.
         detach = valid & (v["i_nll"] == 0) if self.gate_detach else None
         out = net.forward_parts(v, sh, self.hits, detach, intensity_only=self.intensity_only)
         e = out.e
@@ -619,8 +606,6 @@ class OmniLoss(RaggedModel):
         is_nll = valid & (v["i_nll"] == 1)
         res |= {"nll": objective.nll(spec_ll, is_nll), "n_nll": is_nll.sum()}
         u = units(v, sh)
-        # The units' truth cells: each member's spectra under its own truth column, stream A's quantity (the plain
-        # log-likelihood, rho out of it) on the unit's members and the list's form of their truths.
         cell = v["i_cell"].long()
         slot = (cell // sh.cands).clamp(max=sh.units * sh.members - 1)
         truth = valid & (cell < sh.cells) & (cell % sh.cands == u.truth.view(-1)[slot])
@@ -638,7 +623,7 @@ class OmniLoss(RaggedModel):
             res["ce"] = res["ce"] + self.blocker_readout_weight * self.blocker_loss(s, u, ordinary)
         if net.prior is not None:
             res["prior_ce"] = objective.prior_ce(out.prior[u.mol], u)
-        else:  # no prior head: nothing to train (`KStep` adds the key whenever "ce" is there)
+        else:
             res["prior_ce"] = torch.zeros((), device=spec_ll.device)
         return res
 
@@ -661,6 +646,6 @@ class OmniRead(RaggedModel):
             res["log_rho"] = out.log_rho
         if out.readout is not None:
             res["readout"] = out.readout
-        if out.readout_list is not None:  # R's list term's inputs, per instance peak (`LIST_READ`)
+        if out.readout_list is not None:
             res |= {f"list_{k}": t for k, t in out.readout_list._asdict().items()}
         return res

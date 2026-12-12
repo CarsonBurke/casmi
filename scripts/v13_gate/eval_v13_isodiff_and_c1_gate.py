@@ -480,7 +480,6 @@ def _evaluate_track_b_tp_fp_curve(
     workers: int,
 ) -> tuple[dict[str, object], dict[str, str]]:
     """Exact CPU TP/FP precision-recall audit for C1 margin-gating across W1, H1, and NP500."""
-    # Resolve W1 truth metric_keys
     w1_smis = w1_owners["truth_smiles"].drop_nulls().unique().to_list() if "truth_smiles" in w1_owners.columns else []
     if w1_smis:
         km = resolve_metric_keys(w1_smis, km, workers=workers)
@@ -531,7 +530,6 @@ def _evaluate_track_b_tp_fp_curve(
                 is_tp=(pl.col("k1") == pl.col("truth_key"))
             )
         else:
-            # Zero-exposure panels (H1 / NP500): ZERO truths in V4-blocked library -> EVERY trigger is an FP!
             q_top = q_top.with_columns(pl.lit("ZERO_EXP").alias("cls"), pl.lit(False).alias("is_tp"))
 
         out: dict[str, dict[str, object]] = {}
@@ -564,12 +562,10 @@ def _evaluate_track_b_tp_fp_curve(
         return out
 
     report: dict[str, object] = {}
-    # 1. w1_gnps_xpol_c1_scores.parquet (with exact c1_max_n_matched)
     xpol_p = check_unsealed(DATA / "tmp/c1_peakformer_v3_20261202/w1_gnps_xpol_c1_scores.parquet")
     report["w1_gnps_xpol_with_peaks"] = _summarize_c1_table(
         pl.read_parquet(xpol_p), "bag_id", "key", w1_truth_df, w1_owners.height
     )
-    # 2. Live K=96 tcv3_{w1_k96,h1,np500}.parquet (note: no c1_max_n_matched col)
     report["tcv3_w1_k96_no_peaks"] = _summarize_c1_table(
         pl.read_parquet(check_unsealed(V11_CACHE / "tcv3_w1_k96.parquet")), "qid", "ik14", w1_truth_df, w1_owners.height
     )
@@ -579,7 +575,6 @@ def _evaluate_track_b_tp_fp_curve(
     report["tcv3_np500_no_peaks"] = _summarize_c1_table(
         pl.read_parquet(check_unsealed(V11_CACHE / "tcv3_np500.parquet")), "qid", "ik14", None, np_owners.height
     )
-    # 3. specuni_stage2b_pf3_cache/{w1,h1,np500}_c1_scores.parquet (with exact c1_max_n_matched)
     pf3_dir = check_unsealed(DATA / "tmp/specuni_stage2b_pf3_cache")
     report["pf3_cache_w1_with_peaks"] = _summarize_c1_table(
         pl.read_parquet(pf3_dir / "w1_c1_scores.parquet"), "bag_id", "key", w1_truth_df, w1_owners.height
@@ -606,7 +601,6 @@ def _evaluate_track_b_specembed_rescue(
         pl.col("qid").cast(pl.Int64),
         pl.col(w1_tkey_col).cast(pl.String).alias("truth_key"),
     )
-    # Keys present in K=96 scored slate (where fwd5_lce_bilat or tc_v3_rag is finite)
     k96_rows = w1_c.filter(pl.col("tc_v3_rag").is_finite() | pl.col("fwd5_bilat").is_finite())
     k96_keys_by_q: dict[int, set[str]] = {}
     for q_v, mk_v, ik_v in k96_rows.select("qid", "metric_key", "ik14").iter_rows():
@@ -629,7 +623,6 @@ def _evaluate_track_b_specembed_rescue(
             if tk in lib_key_set:
                 missing_in_lib_qids.append(qi)
 
-    # Run actual `inject_specembed_c1_candidates` on CPU for ALL W1 C1 queries (fast: ~240q -> ~1-2s on CPU!)
     c1_qids_list = sorted(truth_by_q.keys())
     c1_slate = k96_rows.filter(pl.col("qid").is_in(c1_qids_list)).select(
         "qid", "smiles", "ik14", "metric_key", "formula", "member", "written", "generated", "hyp"
@@ -663,7 +656,6 @@ def _evaluate_track_b_specembed_rescue(
     rescued_all = [q for q in missing_c1_qids if truth_by_q[q] in aug_keys_by_q.get(q, set())]
     rescued_in_lib = [q for q in missing_in_lib_qids if truth_by_q[q] in aug_keys_by_q.get(q, set())]
 
-    # Also test V4 exclude_keys strictly on those rescued keys -> MUST be 0 leaks!
     excl_test = {truth_by_q[q] for q in rescued_in_lib}
     aug_excl, tel_excl = inject_specembed_c1_candidates(
         c1_slate.filter(pl.col("qid").is_in(missing_in_lib_qids[:20] if missing_in_lib_qids else c1_qids_list[:10])),
@@ -727,7 +719,6 @@ def main() -> None:
         w1_folds = make_family_folds(w1_base.owners["family"].to_numpy(), n_folds=5, seed=20261129)
         q_to_fold = dict(zip(w1_base.owners["qid"].to_list(), w1_folds.tolist(), strict=True))
 
-        # Deployed v8-release (0.526 LB)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_df = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         rr_w1_v8 = (
@@ -757,7 +748,6 @@ def main() -> None:
         del h1_v8_p, np_v8_p
         gc.collect()
 
-        # Acquisition + qmeta + SwapGuard
         w1_qdf = pl.read_parquet(
             check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"), columns=["qid", "spectra"]
         ).with_columns(pl.col("qid").cast(pl.Int64))
@@ -828,7 +818,6 @@ def main() -> None:
         w1_truth, km = _build_truth_mask(w1_c, w1_base.owners, km, args.workers)
         row_folds = np.array([q_to_fold[int(q)] for q in w1_c["qid"].to_list()], dtype=np.int32)
 
-        # --- Step 2: Baseline v12-Grand (`grand_5m_rf_k96_c18`) ---
         print("\n[2/5] Fitting baseline v12-Grand (`grand_5m_rf_k96_c18`) strictly 5-fold OOF...", flush=True)
         base_bnd, base_lps, base_qpreds, base_fit_meta = _fit_commonkey_oof_and_full(
             w1_c, w1_truth, w1_base.owners, w1_folds, row_folds, w1_qmeta,
@@ -875,7 +864,6 @@ def main() -> None:
         }
         bundles: dict[str, CommonKeyBundle] = {"v12_grand_base": base_bnd}
 
-        # --- Step 3: Track A — Channel-Factored IsoDiff-v2 + Calibrated Novelty + Hybrid Gate ---
         print("\n[3/5] Evaluating Track A (within_channel, calibrated iso_hyp_vs_mem_delta, & hybrid gate)...", flush=True)
         w1_cls = w1_base.owners["cls"].to_numpy()
         abs_feats_iso = (*DEFAULT_ABSENCE_FEATURES, "iso_hyp_vs_mem_delta")
@@ -886,7 +874,6 @@ def main() -> None:
             h1_iso, cov_h1 = _attach_isodiff_scores(h1_c, ev_dir / "h1_isodiff.parquet")
             np_iso, cov_np = _attach_isodiff_scores(np_c, ev_dir / "np500_isodiff.parquet")
 
-            # Fit calibrated CommonKey with `iso_hyp_vs_mem_delta` strictly 5-fold OOF for this epoch!
             cal_bnd, cal_lps, cal_qpreds, cal_fit_meta = _fit_commonkey_oof_and_full(
                 w1_iso, w1_truth, w1_base.owners, w1_folds, row_folds, w1_qmeta,
                 h1_iso, h1_qmeta, np_iso, np_qmeta, sf_w, proto, bcfg,
@@ -899,7 +886,6 @@ def main() -> None:
                 flush=True,
             )
 
-            # Also record calibrated-novelty-ONLY (alpha=0) to isolate the calibrated scalar effect cleanly!
             top_w1_c0, km = issue_top25_from_scores(w1_iso, cal_lps["w1"], km, workers=args.workers)
             top_h1_c0, km = issue_top25_from_scores(h1_iso, cal_lps["h1"], km, workers=args.workers)
             top_np_c0, km = issue_top25_from_scores(np_iso, cal_lps["np500"], km, workers=args.workers)
@@ -972,7 +958,6 @@ def main() -> None:
                     flush=True,
                 )
 
-        # --- Step 4: Track B — C1 Margin-Gated Acceptance + SpecEmbed-v2 ±20ppm Rescue Audit ---
         print("\n[4/5] Evaluating Track B (C1 TP/FP curve, CommonKey OOF c1_margin_gate, & SpecEmbed-v2 ±20ppm rescue)...", flush=True)
         tb_tp_fp, km = _evaluate_track_b_tp_fp_curve(w1_base.owners, h1_base.owners, np_base.owners, km, args.workers)
         for tbl_nm, tbl_res in tb_tp_fp.items():
@@ -986,7 +971,6 @@ def main() -> None:
                 flush=True,
             )
 
-        # Attach `c1_max_n_matched` from w1_gnps_xpol / pf3_cache onto w1_c, h1_c, np_c to test CommonKey OOF `c1_margin_gate=True`
         def _attach_c1_peaks(df_c: pl.DataFrame, score_path: Path) -> pl.DataFrame:
             sc = pl.read_parquet(check_unsealed(score_path))
             id_c = "bag_id" if "bag_id" in sc.columns else "qid"
@@ -1067,7 +1051,6 @@ def main() -> None:
             flush=True,
         )
 
-        # B3: SpecEmbed-v2 ±20ppm rescue audit on W1 C1 missing truths
         tb_se_rescue = _evaluate_track_b_specembed_rescue(w1_base.owners, w1_c, w1_qdf, w1_st, lib_structs)
         print(
             f"  [SpecEmbed-v2 ±max(20ppm,0.01Da) Top-5] W1 C1 missing from K=96: {tb_se_rescue['n_missing_from_k96']} "
@@ -1079,7 +1062,6 @@ def main() -> None:
             flush=True,
         )
 
-        # --- Step 5: Paired 5,000-Draw Family-Cluster Bootstraps vs BOTH v8-release AND v12-Grand ---
         print("\n[5/5] Computing 5,000-draw paired family-cluster bootstraps vs v8-release AND v12-Grand...", flush=True)
         for nm, r in arm_results.items():
             rr = rr_store[nm]

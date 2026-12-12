@@ -85,8 +85,6 @@ def prices(role, fields, rows, after):
         tuple(views) == SINGLE and all(np.array_equal(np.isfinite(x), live) for x in views.values()),
         "changed proposal support",
     )
-    # Preserve one metric identity per market. Only the novel route changes
-    # its price. A common answer in two proposal paths receives one entry.
     result = np.full((len(ARMS), *rows["alias"].shape), -np.inf)
     result[: len(views), :, 128:] = np.stack(list(views.values()))
     for name in BOTH:

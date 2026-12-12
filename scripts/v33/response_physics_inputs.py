@@ -23,7 +23,7 @@ from scripts.v33.ion_teacher_features import MAX_IONS, observations
 RESPONSE = Path("data/tmp/v34_response_20261211")
 RECEIPT = "cd481f515c62838fc2a66f3a9595e22c702eff4921e944a355501e788f38ddf2"
 MANIFEST = "6310865d6be7985119e646845733890dc006486130706c52ae696e1b6a95b979"
-FEATURES = "a331ffe855de60f10958031db9f56f5331fb02950a0ea42e3aa7acdb0bd534dd"
+FEATURES = "1771212dbd63db34c8f25e0b9f1e83a99579ca74f0ca6757f9a47e5ec56e1706"
 FRAGS = 120_000
 INSTANCES = 512
 
@@ -62,8 +62,6 @@ class Inputs:
 
 
 def inputs():
-    # Use the exact graph roster and observation selector of checked_inputs.
-    # Co-detection labels and the competing measurement are never necessary.
     _, ids, rows, meta = ion_teacher.roster()
     require(meta["manifest"] == MANIFEST and meta["features"] == FEATURES, "changed input contract")
     hashes = json.loads((OUT / "pairs.json").read_bytes())["input_hashes"]

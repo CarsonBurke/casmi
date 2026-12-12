@@ -22,8 +22,6 @@ import torch.nn.functional as F
 
 from casmi.specworld.specdelta import N_PAIR_FEATURES, N_PAIR_FEATURES_V2
 
-# Indices strictly independent of `mu_cons` (index 3) and ALL `mu_cons`-derived centered/contradiction
-# coordinates (indices 11..15, 18..19, 24..25): pure shift/conserved/novel/vanish ion & raw alignment only!
 SHIFT_ONLY_INDICES: tuple[int, ...] = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 16, 17, 20, 21, 22, 23)
 SHIFT_ONLY_INDICES_V2: tuple[int, ...] = SHIFT_ONLY_INDICES + (26, 27, 28, 29, 36, 40)
 
@@ -42,7 +40,6 @@ class SpecDeltaConfig:
 def _compress_features(x: torch.Tensor) -> torch.Tensor:
     """Smooth bounded compression of raw 26-dim physics features (counts & ratios)."""
     x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
-    # Signed log1p keeps exact sign and zero at 0 while compressing tail outliers
     return torch.sign(x) * torch.log1p(torch.abs(x))
 
 
@@ -61,8 +58,6 @@ class CrossAnalogBlock(nn.Module):
         )
 
     def forward(self, h: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tensor:
-        # h: (N, M, D), valid_mask: (N, M) bool (True = valid)
-        # Guard against all-masked rows (prevent NaN in softmax)
         any_valid = valid_mask.any(dim=-1, keepdim=True)
         safe_valid = torch.where(any_valid, valid_mask, torch.ones_like(valid_mask))
         key_pad = ~safe_valid
@@ -81,7 +76,6 @@ class SpecDeltaNetV1(nn.Module):
         ds = self.cfg.d_shift
         drop = self.cfg.dropout
 
-        # Full cross-analog branch (all 26 physics features)
         self.in_norm = nn.LayerNorm(self.cfg.n_features)
         self.in_proj = nn.Sequential(
             nn.Linear(self.cfg.n_features, d),
@@ -100,7 +94,6 @@ class SpecDeltaNetV1(nn.Module):
             nn.Linear(d // 2, 1),
         )
 
-        # Strictly `mu_cons`-free pure peak-shift / conserved / vanish localization branch
         n_shift = len(SHIFT_ONLY_INDICES)
         self.register_buffer("shift_idx", torch.tensor(SHIFT_ONLY_INDICES, dtype=torch.long), persistent=False)
         self.shift_norm = nn.LayerNorm(n_shift)
@@ -144,9 +137,8 @@ class SpecDeltaNetV1(nn.Module):
         n = int(torch.tensor(lead_shape).prod().item()) if lead_shape else 1
         x_flat = _compress_features(x.reshape(n, m, self.cfg.n_features))
         v_flat = valid_mask.reshape(n, m).bool()
-        has_any = v_flat.any(dim=-1).to(x_flat.dtype)  # (N,)
+        has_any = v_flat.any(dim=-1).to(x_flat.dtype)
 
-        # 1. Pure shift-alignment branch (strictly zero `mu_cons`)
         xs = x_flat.index_select(-1, self.shift_idx)
         hs = self.shift_proj(self.shift_norm(xs)) * v_flat.unsqueeze(-1).to(x_flat.dtype)
         hs = self.shift_block(hs, v_flat)
@@ -156,7 +148,6 @@ class SpecDeltaNetV1(nn.Module):
         ps = (hs * ws.unsqueeze(-1)).sum(dim=-2)
         s_shift = self.shift_head(ps).squeeze(-1) * has_any
 
-        # 2. Full cross-analog branch
         hf = self.in_proj(self.in_norm(x_flat)) * v_flat.unsqueeze(-1).to(x_flat.dtype)
         for blk in self.blocks:
             hf = blk(hf, v_flat)
@@ -186,7 +177,6 @@ def specdelta_loss(
     w_perm_unif: float = 0.0,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Listwise CE on real bags (index 0 = truth) + explicit SwapGuard anti-shortcut loss."""
-    # Real listwise cross-entropy (truth is always candidate index 0)
     mask_neg = ~cand_valid
     logits_f = (s_real_full / temp).masked_fill(mask_neg, -1e4)
     logits_s = (s_real_shift / temp).masked_fill(mask_neg, -1e4)
@@ -218,12 +208,10 @@ def specdelta_loss(
                 logits_p = (sp / temp).masked_fill(mask_neg, -1e4)
                 log_probs_p = F.log_softmax(logits_p, dim=-1)
                 unif_t = vf / cnt
-                # KL(Uniform || softmax(sp/temp)) = -sum(unif * log_p) - log(K_valid) >= 0
                 l_unif = (-(unif_t * log_probs_p).sum(dim=-1) - torch.log(cnt.squeeze(-1))).mean()
             else:
                 l_unif = 0.0
 
-            # Decorrelate permuted bag scores from real bag scores (drives med_rho -> 0)
             mu_r = (sr * vf).sum(dim=-1, keepdim=True) / cnt
             diff_r = (sr - mu_r) * vf
             num = (diff_r * diff_p).sum(dim=-1)
@@ -243,11 +231,6 @@ def specdelta_loss(
                 metrics["perm_corr"] = float(corr.detach().mean().item())
 
     return total, metrics
-
-
-# ---------------------------------------------------------------------------
-# SpecDeltaNetV2 — 4L Cross-Analog + 2L Sibling-Contrast Transformer (~2.5M params)
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -291,16 +274,14 @@ class MaskedSelfAttnBlock(nn.Module):
         )
 
     def forward(self, h: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tensor:
-        # h: (N, L, D), valid_mask: (N, L) bool (True = valid)
         n, seq_len, d = h.shape
         any_valid = valid_mask.any(dim=-1, keepdim=True)
         safe_valid = torch.where(any_valid, valid_mask, torch.ones_like(valid_mask))
-        # (N, 1, 1, L) bool mask: True = attend
         attn_mask = safe_valid.unsqueeze(1).unsqueeze(2)
 
         qkv = self.qkv(self.ln1(h)).reshape(n, seq_len, 3, self.n_heads, self.head_dim)
         q, k, v = qkv.unbind(dim=2)
-        q = q.transpose(1, 2)  # (N, H, L, Dh)
+        q = q.transpose(1, 2)
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
 
@@ -322,9 +303,9 @@ def _per_analog_relative_contrast(
     100% permutation-equivariant over candidates `K`. Zeroes out slots with `< 2` valid siblings
     or invalid `(k, m)` entries.
     """
-    vm = valid_mask & cand_valid.unsqueeze(-1)  # (B, K, M)
-    vm_f = vm.unsqueeze(-1).to(x_comp.dtype)  # (B, K, M, 1)
-    cnt_m = vm_f.sum(dim=1, keepdim=True)  # (B, 1, M, 1)
+    vm = valid_mask & cand_valid.unsqueeze(-1)
+    vm_f = vm.unsqueeze(-1).to(x_comp.dtype)
+    cnt_m = vm_f.sum(dim=1, keepdim=True)
     mean_m = (x_comp * vm_f).sum(dim=1, keepdim=True) / cnt_m.clamp(min=1.0)
     has_pair = (cnt_m >= 2.0).to(x_comp.dtype)
     return (x_comp - mean_m) * vm_f * has_pair
@@ -340,7 +321,6 @@ class SpecDeltaNetV2(nn.Module):
         ds = self.cfg.d_shift
         drop = self.cfg.dropout
 
-        # Full branch: [x_comp, x_rel] -> 2 * F
         in_full = self.cfg.n_features * 2
         self.in_norm = nn.LayerNorm(in_full)
         self.in_proj = nn.Sequential(
@@ -370,7 +350,6 @@ class SpecDeltaNetV2(nn.Module):
             nn.Linear(d // 2, 1),
         )
 
-        # Strictly `mu_cons`-free auxiliary shift-alignment branch
         n_shift = len(SHIFT_ONLY_INDICES_V2)
         self.register_buffer("shift_idx", torch.tensor(SHIFT_ONLY_INDICES_V2, dtype=torch.long), persistent=False)
         in_shift = n_shift * 2
@@ -434,18 +413,17 @@ class SpecDeltaNetV2(nn.Module):
         b, k, m, f = x.shape
         v_mask = valid_mask.bool()
         c_mask = v_mask.any(dim=-1) if cand_valid is None else cand_valid.bool()
-        v_eff = v_mask & c_mask.unsqueeze(-1)  # (B, K, M)
-        active_cand = c_mask & v_eff.any(dim=-1)  # (B, K)
+        v_eff = v_mask & c_mask.unsqueeze(-1)
+        active_cand = c_mask & v_eff.any(dim=-1)
         active_f = active_cand.to(x.dtype)
 
-        x_comp = _compress_features(x)  # (B, K, M, F)
-        x_rel = _per_analog_relative_contrast(x_comp, v_eff, c_mask)  # (B, K, M, F)
+        x_comp = _compress_features(x)
+        x_rel = _per_analog_relative_contrast(x_comp, v_eff, c_mask)
 
         bk = b * k
         v_flat = v_eff.reshape(bk, m)
         v_flat_f = v_flat.unsqueeze(-1).to(x_comp.dtype)
 
-        # 1. Pure shift-alignment branch (strictly 0.0 ULP invariant to `mu_cons`)
         xs_abs = x_comp.index_select(-1, self.shift_idx)
         xs_rel = x_rel.index_select(-1, self.shift_idx)
         xs_in = torch.cat([xs_abs, xs_rel], dim=-1).reshape(bk, m, -1)
@@ -463,7 +441,6 @@ class SpecDeltaNetV2(nn.Module):
             hs_sib = blk(hs_sib, active_cand)
         s_shift = self.shift_head(torch.cat([hs_sib, hs_cand], dim=-1)).squeeze(-1) * active_f
 
-        # 2. Full Cross-Analog (4L) + Sibling-Contrast (2L) branch
         xf_in = torch.cat([x_comp, x_rel], dim=-1).reshape(bk, m, f * 2)
         hf = self.in_proj(self.in_norm(xf_in)) * v_flat_f
         for blk in self.analog_blocks:

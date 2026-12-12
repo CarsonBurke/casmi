@@ -84,7 +84,7 @@ def test_exact_retained_adduct_mass_isotopes_and_scan_locality():
     model = flat_model()
     with torch.no_grad():
         model.variant.bias.fill_(-80.)
-        model.variant.bias[12:14] = 0.  # H0, water loss 0, both carriers
+        model.variant.bias[12:14] = 0.
     out = model(mol, spec, mass, member[:, :, :1], torch.ones_like(mass, dtype=torch.bool), chemistry=chemistry)
     light_carbon = NUCLIDES["C"][0][1]
     expected = torch.tensor([light_carbon / 2, light_carbon * cl_light, light_carbon * cl_heavy, 0.])
@@ -111,7 +111,7 @@ def test_h_transfer_water_loss_and_acquisition_only_emission():
     model = flat_model()
     with torch.no_grad():
         model.variant.bias.fill_(-80.)
-        model.variant.bias[8] = 0.  # H−1 transfer, H2O loss, proton carrier
+        model.variant.bias[8] = 0.
     out = model(mol, spec, mass, member, valid, chemistry=chemistry)
     torch.testing.assert_close(out.peak_hit_prob[..., 0], torch.full((1, 2), NUCLIDES["C"][0][1] ** 3))
     torch.testing.assert_close(out.peak_hit_prob[..., 1:], torch.zeros(1, 2, 2), atol=1e-6, rtol=0)
@@ -187,7 +187,6 @@ def test_missing_query_and_padding_are_finite_and_neutral():
 
 @pytest.mark.parametrize(("with_chemistry", "version"), [(False, 3), (True, 3), (True, 4)])
 def test_fixed_shapes_compile_once_when_peak_and_fragment_masks_change(with_chemistry, version, monkeypatch):
-    # Dynamo's host trace should not initialize CUDA to snapshot its RNG.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     calls = []
 

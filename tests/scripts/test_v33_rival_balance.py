@@ -8,7 +8,6 @@ from scripts.v33.rival_balance import ScoreTape, analyze, contrast_weights
 
 
 def test_overlap_weights_are_information_weighted_and_reject_one_sided_cells():
-    # Three strata sizes 1:2, 1:1, 0:1. Effective weights 2/3 : 1/2 : 0.
     seen = np.array([1, 0, 0, 1, 0, 0], bool)
     groups = np.array([1, 1, 1, 2, 2, 3])
     w = contrast_weights(seen, groups)
@@ -47,7 +46,7 @@ def fixture():
 
 def scorer(b, m, offset=0.0):
     scores = b.ctx_feat[:, 0] - 2 * b.ctx_feat[:, 7] + offset * np.isin(b.cand_ik14, ["A", "B"])
-    scores[[0, -1]] = 500  # truth and wrong formula should never enter
+    scores[[0, -1]] = 500
     return ScoreTape(["q"], [m["metric_keys"]], scores[None], np.ones((1, len(scores)), bool))
 
 
@@ -71,7 +70,6 @@ def test_exact_control_preserves_membership_contrast_excluding_reused_negative()
     scores.cleared_ll_phys[0, 1] += 0.25
     s = analyze([b], [m], set(), {"A"}, {"B": 2}, scores)["comparisons"]
     assert s["prior_support"]["results"]["cleared_ll_phys"]["gap"] == 0.25
-    # B is the only eligible control with the same literature exposure.
     assert s["reuse"]["results"] is None
     assert s["vs_never_used"]["unseen"] == 3
     assert s["joint"]["owners"] == 1 and s["forward"]["owners"] == 0
@@ -97,7 +95,7 @@ def test_common_support_separates_restriction_from_reweighting():
     b, n = fixture()
     b.owner_id = n["owner_id"] = "q2"
     b.bag_formula = "other"
-    b.ctx_feat[2:, 0] = 1  # only seen rows remain in catalogue
+    b.ctx_feat[2:, 0] = 1
     s = analyze([a, b], [m, n], {"A"}, set(), {})["comparisons"]
     assert s["raw"]["results"]["catalogue"]["gap"] == 0.75
     assert s["raw"]["results"]["catalogue"]["ci95"] == [0.5, 1.0]
@@ -109,8 +107,6 @@ def test_common_support_separates_restriction_from_reweighting():
 def test_retrieval_control_interpolates_only_with_same_stratum_negatives():
     from scripts.v33.rival_balance import _bracket
 
-    # One bracketed positive. Another at 10 outside the range. Two lower
-    # controls tied at 1. Exclude the exact match in a different stratum.
     seen = np.array([1, 1, 0, 0, 0, 0], bool)
     strata = np.array([0, 0, 0, 0, 0, 1])[:, None]
     ret = np.array([2, 10, 1, 1, 5, 2], float)
@@ -126,7 +122,6 @@ def test_retrieval_controls_exclude_other_positive_roles():
     b.cand_phys_extra[:, 8] = [0, 4, 3, 5, 1, 2, 6]
     b.ctx_feat[:, 7] = 0
     matches = analyze([b], [m], {"A"}, {"B"}, {})["comparisons"]
-    # C alone cannot bracket A or B. Other positives never act as controls.
     assert matches["matched"]["results"] is None
     assert matches["matched_forward"]["results"] is None
     assert matches["matched_joint"]["results"] is None

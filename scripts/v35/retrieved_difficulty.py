@@ -60,7 +60,6 @@ def measure(start, raw, *, checkpoint: str, quantity: str, unit: str, aggregatio
     active = width >= 2
     gap, leader, uniform = np.full((3, len(width)), np.nan)
     if active.any():
-        # Guard int64 products in the existing segmented search and n-choose-three.
         limit = (2**61 // len(width) - 1002) / 1000
         require(width.max() <= 2_000_000 and np.max(abs(raw)) < limit, "unsafe millinat arithmetic")
         scan = np.repeat(np.arange(len(width)), width)

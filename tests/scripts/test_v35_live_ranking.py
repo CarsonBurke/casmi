@@ -41,7 +41,6 @@ def test_differential_all_support_masks_permutations_and_challenger_ties():
     actual = rank(start, keys, direct, offer, valid)
     assert old.tobytes() == actual.scores.tobytes()
     np.testing.assert_array_equal(actual.start, start)
-    # Independent literal ordering checks the complete key sequence on each owner.
     expected = []
     for mask, _ in cases:
         incumbent = sorted(range(4), key=lambda j: (-base[j], labels[j]))

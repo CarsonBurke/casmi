@@ -19,8 +19,6 @@ BATCH = 128
 
 
 def _schedule(cost: np.ndarray):
-    # Interleave low and high cost rows using a deterministic permutation.
-    # Include the final partial batch using repeated real owner indices.
     order = np.random.default_rng(37883).permutation(len(cost)).astype(np.int32)
     order = np.resize(order, BATCH * ((len(order) + BATCH - 1) // BATCH)).reshape(-1, BATCH)
     counts = cost[order].sum(1)

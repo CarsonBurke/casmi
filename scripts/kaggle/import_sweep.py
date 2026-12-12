@@ -28,8 +28,6 @@ print(json.dumps({"casmi": casmi.__file__, "modules": len(names), "failed": fail
 
 
 def main() -> None:
-    # numba's `cache=True` functions otherwise create __pycache__ beside their source, i.e. inside the tree; an
-    # inherited NUMBA_CACHE_DIR is kept.
     with tempfile.TemporaryDirectory(prefix="import-sweep-numba-") as numba:
         for src in map(Path, sys.argv[1:]):
             path = os.pathsep.join(filter(None, (str(src), os.environ.get("PYTHONPATH"))))

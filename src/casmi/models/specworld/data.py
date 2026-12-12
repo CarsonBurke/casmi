@@ -103,7 +103,6 @@ def _fragment_buckets(indices, widths, batch_size, candidates, max_cells):
         stop = min(start + batch_size, len(widths))
         if max_cells > 0:
             allowed = np.arange(1, stop - start + 1) * candidates * widths[start:stop]
-            # A single indivisible slate keeps the legacy oversized-slate path.
             stop = start + max(1, np.searchsorted(allowed, max_cells, side="right"))
         yield indices[start:stop]
         start = stop
@@ -137,9 +136,9 @@ def _pair_codes_from_bonds(n_atoms: int, bonds: np.ndarray, bond_type: np.ndarra
 
 
 class _MolRecord(NamedTuple):
-    atoms: np.ndarray        # (A, F_a) float32/int8
-    pair_code: np.ndarray    # (A, A) int64
-    wl: np.ndarray           # (A, R) int64
+    atoms: np.ndarray
+    pair_code: np.ndarray
+    wl: np.ndarray
     fragments: FragmentRecord | None
 
 
@@ -580,7 +579,6 @@ class SpecWorldSpecCollator:
             ce0 = float(ce_r[0]) if np.ndim(ce_r) > 0 and len(ce_r) > 0 else float(ce_r)
             ce_b = int(round(ce0 / 10.0)) if np.isfinite(ce0) else -1
             buckets.setdefault((aid, ce_b), []).append(sid)
-        # Round-robin across distinct adducts first, then distinct (adduct, CE) buckets
         by_adduct: dict[int, list[list[int]]] = {}
         for (aid, _cb), lst in buckets.items():
             by_adduct.setdefault(aid, []).append(lst)
@@ -772,17 +770,15 @@ class SpecWorldBatch(NamedTuple):
     mol: MolBatch | ResidentMolPlan
     spec: SpecAnalogBatch
     chemistry: PhysicsChemistry
-    correct: torch.Tensor               # (B, K) bool
-    from_db: torch.Tensor               # (B, K) bool
-    truth_idx: torch.Tensor             # (B,) int64
+    correct: torch.Tensor
+    from_db: torch.Tensor
+    truth_idx: torch.Tensor
     wrong_spec: SpecAnalogBatch | None = None
     wrong_chemistry: PhysicsChemistry | None = None
     wrong_valid: torch.Tensor | None = None
     true_tanimoto: torch.Tensor | None = None
 
     def _map_tensors(self, convert) -> SpecWorldBatch:
-        # Spectrum and chemistry share acquisition arrays. Both views also
-        # reference the same neutral fragment formulas.
         cache = {}
 
         def tensor(value):
@@ -926,11 +922,9 @@ class SpecWorldV4Dataset:
             if near >= 0:
                 self.nearest.setdefault((grp, form, int(near)), []).append(pair_rk)
 
-        # Precompute per-owner approximate fragment count for size-aware bucketing
         foff = self.mol_collator.stores[0].frag_off
         self.owner_frag_cost = (foff[self.rows + 1] - foff[self.rows]).astype(np.int64)
 
-        # Filter sampling pool to owners with >= min_rivals distinct same-formula rivals (eliminates 68% dead singleton steps!)
         if self.min_rivals > 0:
             active: list[int] = []
             for idx in range(len(self.rows)):
@@ -956,7 +950,6 @@ class SpecWorldV4Dataset:
         else:
             self.active_indices = np.arange(len(self.rows), dtype=np.int64)
 
-        # Deterministic held-out V4 validation split (cleanly disjoint from train sampling pool for plateau stopping)
         if val_owners > 0 and len(self.active_indices) > val_owners * 2:
             split_rng = np.random.default_rng(self.seed + 7919)
             perm_all = self.active_indices[split_rng.permutation(len(self.active_indices))]
@@ -1163,7 +1156,6 @@ class SpecWorldV4Dataset:
             if wrong_prim[i] >= 0:
                 wrong_valid[i, :n] = np.asarray(c_keys) != str(self.keys[donors[i]])
             else:
-                # Fallback cross-query wrong spectrum guarantees ~100% live SwapGuard signal (up from 16.9%!)
                 alt_idx = int(indices[(i + 1) % b]) if b > 1 else int(self.active_indices[int(rng.integers(len(self.active_indices)))])
                 alt_key = str(self.keys[alt_idx])
                 if alt_key in sel:
@@ -1176,7 +1168,7 @@ class SpecWorldV4Dataset:
 
         formula_id = np.where(valid, 0, -1).astype(np.int64)
         source_feat = np.zeros((b, k, 3), dtype=np.float32)
-        source_feat[valid, 0] = 1.0  # is_db=1 for V4 catalogue candidates
+        source_feat[valid, 0] = 1.0
         if self.read_ahead and self.resident_molecules is None:
             self.mol_collator.prefetch(rows[valid])
 
@@ -1205,7 +1197,6 @@ class SpecWorldV4Dataset:
             rng=rng,
             caps=caps,
         )
-        # Symmetric analog collation on wrong_spec eliminates the binary ev==[0,0,0,1] SwapGuard shortcut!
         w_spec, w_delta, w_charge = self.spec_collator.collate(
             wrong_views,
             analog_index=self.analog_index,

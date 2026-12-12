@@ -43,7 +43,7 @@ def test_tasks_complete_in_any_order_and_yield_in_order_within_the_window():
             out.append(r)
             with slow.lock:
                 slow.yielded += 1
-            time.sleep(0.0005 * (r % 7 == 0))  # a consumer that sometimes lags (a commit)
+            time.sleep(0.0005 * (r % 7 == 0))
     assert out == list(range(200)) and slow.ahead <= 4 * 3
 
 
@@ -72,15 +72,15 @@ def test_cached_values_compute_only_missing(tmp_path):
     path = tmp_path / "lengths"
     first = cached_values(path, SMILES[:3] + SMILES[:1], _lengths, {"n": pl.Int64}, workers=2)
     assert first.sort("smiles").rows() == sorted((s, len(s)) for s in SMILES[:3])
-    second = cached_values(path, SMILES[1:5], _minus_one, {"n": pl.Int64}, workers=2)  # computes the missing only
+    second = cached_values(path, SMILES[1:5], _minus_one, {"n": pl.Int64}, workers=2)
     assert dict(second.rows()) == {s: len(s) if s in SMILES[:3] else -1 for s in SMILES[1:5]}
-    assert dict(cached_values(path, ["CCN"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCN": -1}  # cached
+    assert dict(cached_values(path, ["CCN"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCN": -1}
     assert sorted(p.name for p in (path / "values").iterdir()) == ["000000000000.arrow", "000000000003.arrow"]
 
 
 def test_missing_is_the_sorted_anti_join_and_nothing_when_all_are_found():
     want = pl.Series(["c", "a", "é", "b"], dtype=pl.String)
-    assert missing(want, pl.Series(["b"], dtype=pl.String)) == sorted({"a", "c", "é"})  # Python's order, as before
+    assert missing(want, pl.Series(["b"], dtype=pl.String)) == sorted({"a", "c", "é"})
     assert missing(want, want.reverse()) == []
     assert missing(want, pl.Series([], dtype=pl.String)) == sorted(want.to_list())
 
@@ -88,7 +88,7 @@ def test_missing_is_the_sorted_anti_join_and_nothing_when_all_are_found():
 def test_a_value_store_keeps_the_first_commit_of_a_key(tmp_path):
     store = casmi.cache.ValueStore(tmp_path / "s", {"n": pl.Int64})
     assert store.put(["CCO", "CCN"], pl.DataFrame({"n": [3, 3]})) == 2
-    assert store.put(["CCO", "CC"], pl.DataFrame({"n": [-1, 2]})) == 1  # another run's CCO came first
+    assert store.put(["CCO", "CC"], pl.DataFrame({"n": [-1, 2]})) == 1
     assert sorted(store.get(pl.Series(["CCO", "CC", "absent"])).rows()) == [("CC", 2), ("CCO", 3)]
 
 
@@ -96,13 +96,13 @@ def test_value_store_lookups_span_parts_through_the_key_index(tmp_path, monkeypa
     """Nested and nullable values round-trip; rows spread over many parts are found through the built key index
     (a tail of one row is merged at each commit) as through the tail."""
     monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 7)
-    monkeypatch.setattr(casmi.cache.ValueStore, "BATCH_BYTES", 40)  # a few rows a record batch, a few batches a part
+    monkeypatch.setattr(casmi.cache.ValueStore, "BATCH_BYTES", 40)
     schema = {"products": pl.List(pl.String), "sites": pl.List(pl.Int32), "mass": pl.Float64}
     keys = [f"k{i}" for i in range(20)]
     vals = pl.DataFrame({"products": [[f"p{i}", "q"] if i % 3 else [] for i in range(20)],
                          "sites": [list(range(i % 4)) for i in range(20)],
                          "mass": [None if i % 5 == 0 else i / 7 for i in range(20)]}, schema=schema)
-    vals = pl.concat([vals[:4], vals[4:9], vals[9:]], rechunk=False)  # batches cut across the input's chunks
+    vals = pl.concat([vals[:4], vals[4:9], vals[9:]], rechunk=False)
     for tail in (1 << 21, 1):
         monkeypatch.setattr(casmi.cache.ValueStore, "KEY_TAIL", tail)
         store = casmi.cache.ValueStore(tmp_path / f"t{tail}", schema)
@@ -127,8 +127,8 @@ def test_a_value_store_imports_the_old_layout_and_later_old_parts(tmp_path, monk
     casmi.cache.write_part(pl.DataFrame({"smiles": ["C"], "n": [1]}), path / f"{2:019d}5.parquet")
     got = cached_values(path, ["CCO", "CCN", "CC"], _lengths, {"n": pl.Int64}, workers=1)
     assert sorted(got.rows()) == [("CC", 2), ("CCN", 3), ("CCO", 3)]
-    assert sorted(p.name for p in (path / "values").iterdir())[:2] == [f"{0:012d}.arrow", f"{3:012d}.arrow"]  # 2+1, 1
-    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCCC"], "n": [-4]}), path / f"{3:020d}.parquet")  # old code
+    assert sorted(p.name for p in (path / "values").iterdir())[:2] == [f"{0:012d}.arrow", f"{3:012d}.arrow"]
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCCC"], "n": [-4]}), path / f"{3:020d}.parquet")
     assert cached_values(path, ["CCCC"], _lengths, {"n": pl.Int64}, workers=1).rows() == [("CCCC", -4)]
     assert len(json.loads((path / "legacy.json").read_text())) == 4
 
@@ -146,11 +146,11 @@ def test_a_legacy_import_conforms_streams_and_survives_a_torn_manifest(tmp_path,
     store = casmi.cache.ValueStore(path, {"n": pl.Int64})
     want = {"CCO": 3, "CCN": 3, "C": 1, "CC": 2, "CCC": 3, "CCCC": 4}
     assert dict(store.get(pl.Series(list(want))).rows()) == want
-    assert len(list((path / "values").iterdir())) == 3  # 2 + 2 + (1 + 1): the big part in commits of two
-    (path / "legacy.json").write_text("")  # torn by a crash
+    assert len(list((path / "values").iterdir())) == 3
+    (path / "legacy.json").write_text("")
     assert dict(store.get(pl.Series(list(want))).rows()) == want and len(store) == 12
     monkeypatch.setattr(casmi.cache.ValueStore, "KEY_TAIL", 4)
-    assert not (path / "keys").exists()  # a tail of 12 rows, never merged
+    assert not (path / "keys").exists()
     assert dict(store.get(pl.Series(["CCCC"])).rows()) == {"CCCC": 4} and (path / "keys").exists()
 
 
@@ -187,16 +187,16 @@ def test_fingerprint_cache_appends_and_matches_store(tmp_path):
     first = cache.rows(pl.Series(SMILES[:4]), workers=2, chunk=2, commit_rows=2)
     query = pl.Series([SMILES[i] for i in (6, 0, 4, 0, 5, 3)])
     rows = cache.rows(query, workers=2, chunk=2, commit_rows=2)
-    assert rows[1] == rows[3] == first[0] and rows[5] == first[3]  # cached rows are reused
+    assert rows[1] == rows[3] == first[0] and rows[5] == first[3]
     store = FingerprintStore.cached(cache)
-    assert len(store) == len(SMILES)  # the three new structures appended once each
+    assert len(store) == len(SMILES)
     assert _rows(store, rows) == _rows(ref, np.array([6, 0, 4, 0, 5, 3]))
 
 
 def test_fingerprint_cache_recovers_from_interrupted_append(tmp_path):
     cache = FingerprintCache(tmp_path, _fp_chunk)
     cache.rows(pl.Series(SMILES[:2]), workers=2, chunk=1, commit_rows=1)
-    for name in ("idx.bin", "val.bin", "off.bin"):  # bytes of rows that were never indexed
+    for name in ("idx.bin", "val.bin", "off.bin"):
         with open(tmp_path / name, "ab") as f:
             f.write(b"\x07" * 24)
     rows = cache.rows(pl.Series(SMILES[2:4] + SMILES[:1]), workers=2, chunk=1, commit_rows=1)
@@ -228,7 +228,7 @@ def _length_columns(smiles: list[str]) -> tuple[dict, dict]:
 
 class _Lengths(CSRCache):
     KEY_TAIL = 3
-    LOOKUP_CHUNK = 2  # several lookup chunks per query
+    LOOKUP_CHUNK = 2
 
     def __init__(self, root):
         super().__init__(root, _length_columns, {None: {"n": (np.int64, ())}})
@@ -247,15 +247,15 @@ def test_found_reads_the_key_index_and_its_tail(tmp_path):
     cache = _Lengths(tmp_path)
     first = cache.rows(pl.Series(WORDS[:5]), workers=1, chunk=2, commit_rows=2)
     covered, arrays = KeyIndex(tmp_path).open(cache.generation())
-    assert covered == 5 and len(arrays["hash"]) == 5  # an append of >= KEY_TAIL rows merges them
+    assert covered == 5 and len(arrays["hash"]) == 5
     rows = cache.rows(pl.Series([WORDS[6], WORDS[0], WORDS[5], WORDS[0]]), workers=1, chunk=2, commit_rows=2)
-    assert KeyIndex(tmp_path).open(cache.generation())[0] == 5  # a tail of 2 < KEY_TAIL stays a tail
+    assert KeyIndex(tmp_path).open(cache.generation())[0] == 5
     assert rows[1] == rows[3] == first[0] and len(cache) == 7
     query = WORDS[:9] + ["absent"]
     assert dict(cache.found(pl.Series(query)).rows()) == _joined(cache, query)
-    cache.rows(pl.Series(WORDS[7:10]), workers=1, chunk=2, commit_rows=2)  # tail reaches KEY_TAIL: merged
+    cache.rows(pl.Series(WORDS[7:10]), workers=1, chunk=2, commit_rows=2)
     covered, arrays = KeyIndex(tmp_path).open(cache.generation())
-    assert covered == 10 and len(KeyIndex(tmp_path).versions()) == 1  # the older version is removed
+    assert covered == 10 and len(KeyIndex(tmp_path).versions()) == 1
     assert dict(cache.found(pl.Series(WORDS + ["absent"])).rows()) == _joined(cache, WORDS)
     values = cache.columns()["n"]
     assert [values[r] for r in cache.rows(pl.Series(WORDS[:10]), workers=1)] == [len(w) for w in WORDS[:10]]
@@ -266,7 +266,7 @@ def test_keys_sharing_a_primary_hash_are_told_apart_by_the_check(tmp_path, monke
 
     def colliding(keys):
         q = real(keys).copy()
-        q[:, 0] = 7  # every key's primary half is equal
+        q[:, 0] = 7
         return q
 
     monkeypatch.setattr(casmi.cache, "key_hashes", colliding)
@@ -282,10 +282,10 @@ def test_a_key_index_of_another_generation_is_not_read(tmp_path):
     (version,) = KeyIndex(tmp_path).versions()
     meta = json.loads((version / "keys.json").read_text())
     (version / "keys.json").write_text(json.dumps({**meta, "generation": "another"}))
-    np.save(version / "row.npy", np.load(version / "row.npy") + 100)  # wrong rows, which must not be read
+    np.save(version / "row.npy", np.load(version / "row.npy") + 100)
     assert KeyIndex(tmp_path).open(cache.generation()) == (0, None)
     assert dict(cache.found(pl.Series(WORDS[:4])).rows()) == _joined(cache, WORDS[:4])
-    cache.refresh_keys(workers=1, min_tail=0)  # rebuilt for this generation
+    cache.refresh_keys(workers=1, min_tail=0)
     assert KeyIndex(tmp_path).open(cache.generation())[0] == 4
     assert dict(cache.found(pl.Series(WORDS[:4])).rows()) == _joined(cache, WORDS[:4])
 
@@ -294,7 +294,7 @@ def test_an_unreadable_key_index_is_not_used_and_is_replaced(tmp_path):
     cache = _Lengths(tmp_path)
     cache.rows(pl.Series(WORDS[:4]), workers=1, chunk=2, commit_rows=2)
     (version,) = KeyIndex(tmp_path).versions()
-    (version / "check.npy").unlink()  # a removal cut short
+    (version / "check.npy").unlink()
     assert KeyIndex(tmp_path).open(cache.generation()) == (0, None)
     assert dict(cache.found(pl.Series(WORDS[:5])).rows()) == _joined(cache, WORDS[:4])
     cache.refresh_keys(workers=1, min_tail=0)
@@ -305,9 +305,8 @@ def test_an_unreadable_key_index_is_not_used_and_is_replaced(tmp_path):
 def test_add_appends_only_rows_not_held(tmp_path):
     cache = _Lengths(tmp_path)
     assert cache.add(WORDS[:3], {"n": np.array([len(w) for w in WORDS[:3]])}) == 3
-    # another run committed WORDS[1:3] meanwhile: its rows stand, and only the rest are added
     assert cache.add(WORDS[1:6], {"n": np.array([-1] * 5)}) == 3
-    assert len(cache) == 6 and KeyIndex(tmp_path).open(cache.generation())[0] == 6  # merged past KEY_TAIL
+    assert len(cache) == 6 and KeyIndex(tmp_path).open(cache.generation())[0] == 6
     values = cache.columns()["n"]
     found = dict(cache.found(pl.Series(WORDS[:7])).rows())
     assert {w: int(values[r]) for w, r in found.items()} == {**{w: len(w) for w in WORDS[:3]}, **dict.fromkeys(WORDS[3:6], -1)}
@@ -334,7 +333,7 @@ def _resident_kib(path) -> int:
     with open("/proc/self/smaps") as smaps:
         for line in smaps:
             head = line.split()
-            if "-" in head[0] and ":" not in head[0]:  # a mapping's header
+            if "-" in head[0] and ":" not in head[0]:
                 ours = head[-1] == str(path)
             elif ours and head[0] == "Rss:":
                 total += int(head[1])
@@ -345,14 +344,14 @@ def test_release_random_unmaps_read_only_random_maps_and_keeps_their_data(tmp_pa
     """A store read at random (`random_access`) is unmapped by `release_random`: its pages leave the process's
     resident set, a later read still sees the file. A private map is never released, even through a read-only view (its writes would go)."""
     src, rw = tmp_path / "store.npy", tmp_path / "rw.npy"
-    want = np.arange(1 << 20, dtype=np.int64)  # 8 MiB
+    want = np.arange(1 << 20, dtype=np.int64)
     np.save(src, want)
     np.save(rw, want)
     store, private = np.load(src, mmap_mode="r"), np.load(rw, mmap_mode="c")
     casmi.cache.random_access(store)
     private[:] = -1
     view = private[:]
-    view.flags.writeable = False  # read-only array, private map: still never released
+    view.flags.writeable = False
     casmi.cache.random_access(view)
     assert int(store.sum()) == int(want.sum()) and _resident_kib(src) >= 8 << 10
     casmi.cache.release_random()

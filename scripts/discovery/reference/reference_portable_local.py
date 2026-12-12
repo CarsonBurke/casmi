@@ -40,7 +40,6 @@ def profile():
         name.startswith(("scripts.discovery", "casmi.")) for name in sys.modules
     ):
         raise ValueError("unexpected project dependency or wrong fixture")
-    # Import resource metering only after standalone execution has returned.
     import numpy as np
 
     from casmi import usage

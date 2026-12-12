@@ -17,14 +17,12 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 PATCH = ROOT / "kaggle/overlay_s2o/src"
-FROZEN = ROOT / "data/kaggle/casmi-overlay-v10-guided/src"  # a worktree links data/ to the main checkout's
+FROZEN = ROOT / "data/kaggle/casmi-overlay-v10-guided/src"
 if not FROZEN.is_dir() and ROOT.parent.name == ".worktrees":
     FROZEN = ROOT.parent.parent / FROZEN.relative_to(ROOT)
 
 pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="the frozen W1 overlay is not staged here")
 
-# omni's serve call as the hook runs it (`casmi.omni.serve`'s interface and refusals): spectrum 2 is not one omni
-# reads, a row whose ik14 is UNSCORED has no record.
 FAKES = {
     "casmi/omni/serve.py": """
 import argparse, json, os
@@ -74,21 +72,20 @@ if __name__ == "__main__":
     main()
 """,
 }
-ADDUCTS = "[M+H]+\n[M-H]-\n"  # the network's vocabulary and the test store's
+ADDUCTS = "[M+H]+\n[M-H]-\n"
 
 
 @pytest.fixture(scope="module")
 def tree(tmp_path_factory) -> Path:
     root = tmp_path_factory.mktemp("overlay")
     shutil.copytree(FROZEN, root / "src", ignore=shutil.ignore_patterns("__pycache__"))
-    for f in PATCH.rglob("*.py"):  # links (casmi/structure: this repository's modules) copied as files
+    for f in PATCH.rglob("*.py"):
         (root / "src" / f.relative_to(PATCH)).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(f, root / "src" / f.relative_to(PATCH))
     (root / "store").mkdir()
     (root / "store/adducts.txt").write_text(ADDUCTS)
     (root / "other_store").mkdir()
     (root / "other_store/adducts.txt").write_text("[M+Na]+\n")
-    # The release as the kernel lays it out: its files links into a read-only input dataset.
     dataset = tmp_path_factory.mktemp("input") / "omni"
     for name, source in FAKES.items():
         (dataset / "src" / name).parent.mkdir(parents=True, exist_ok=True)
@@ -970,8 +967,6 @@ def test_the_inverse_only_mode_ranks_by_inv_mean_with_unscored_rows_last(tree):
     assert done.stdout.strip().endswith("ok")
 
 
-# The release's ranking levels with every stage's work stubbed: two queries, three candidates each, each level
-# preferring another candidate (prior: "a"/"d", stage 1: "b"/"e", guided: "c"/"f", stage 2: back to "a"/"d").
 LEVELS = """
 import json, os, sys
 from pathlib import Path

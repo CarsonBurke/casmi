@@ -198,8 +198,6 @@ def build_sidecar(
         return name, prepare_reference(peak[:, 0], np.sqrt(peak[:, 1]), ion)
 
     for b, (bag, query_rows) in enumerate(bags.iter_rows()):
-        # Keep the bag in the signed denominator. The native geometry has
-        # no packed acquisitions to project when it has no nominated cells.
         cand = candidate_groups.get((bag,))
         if cand is None:
             continue
@@ -243,7 +241,6 @@ def build_sidecar(
                     best[r] = anchor
                     if donor_present is not None:
                         donor_present[b, r] = True
-                    # CE units are absent from the signed SpectrumStore. Leave that coordinate neutral.
                     donor_a[b, r] = (cosine, modified, np.log1p(matching) / 5, (q_ion.mz - donor.ion.mz) / 100,
                                      q_name == d_name, 0)
             keep = np.flatnonzero(v.any(axis=1))
@@ -407,7 +404,6 @@ def pack_live_library(
             and np.intersect1d(donor_rows, scans).size):
         raise ValueError("a live donor is one of the query acquisitions")
 
-    # Exact-key evidence needs keys only where a qualified donor could share one.
     distinct = ordered.unique(["bag_id", "row"], keep="first", maintain_order=True)
     exact = donors.filter("exact_eligible")
     exact_owners = reference_store.mol_id[exact["lib_row"].to_numpy()]

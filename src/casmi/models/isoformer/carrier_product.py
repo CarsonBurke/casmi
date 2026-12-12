@@ -20,15 +20,13 @@ if TYPE_CHECKING:
     from casmi.isoformer.model import PeakBag
 
 SCAN_FEATURES = 8
-POSTERIOR_FEATURES = 4  # log-evidence change, signal, retained carrier, transferred charge
+POSTERIOR_FEATURES = 4
 LATENT_WIDTH = 16
 
 
 def retention_correction(odds: torch.Tensor, retains: torch.Tensor, enabled: torch.Tensor) -> torch.Tensor:
     """Log probability relative to a neutral 50:50 odds adjustment, applied only for external carriers."""
     signed = torch.where(retains, odds, -odds).float()
-    # log(2 sigmoid(x)), arranged to yield exactly zero at the neutral odds on
-    # every backend while remaining finite and differentiable at large logits.
     removed = -torch.expm1(-signed.abs())
     relative = torch.minimum(signed, torch.zeros_like(signed)) + torch.log1p(removed / (2.0 - removed))
     return torch.where(enabled, relative, 0.0)
@@ -50,8 +48,6 @@ def product_posterior(
     unconditional product spectrum and its normalizer to kinetics.
     """
     grids = torch.stack((native, native + correction), dim=-1).masked_fill(~real[:, None], -torch.inf)
-    # All native real edges precede the sentinel and are grouped in instance-peak order.
-    # Other masks leave those indices in their original groups, with zero weight.
     top = segment_amax(grids, peak, n_peaks + 1)[:n_peaks].clamp_min(0.0)
     safe = peak.clamp(max=n_peaks - 1)
     w = torch.exp(grids - top[safe])
@@ -139,8 +135,6 @@ class CarrierProduct(nn.Module):
         parent_formula = mol_formula[formula_mol.clamp(0, mol_formula.shape[0] - 1)]
         cand_formula = mol_formula[bag.cand_mol.clamp(0, mol_formula.shape[0] - 1)]
         n_peaks = bb.peak_u.shape[0]
-        # Lattice normalizer rows can follow the fragment table in row_state.
-        # They have no exact cut hypothesis and do not enter this branch.
         n_rows = formula.shape[0]
         formula_edge = (edge.table_row >= 0) & (edge.table_row < n_rows)
         row = torch.where(resp.real & formula_edge, edge.table_row, 0)
@@ -172,7 +166,6 @@ class CarrierProduct(nn.Module):
         post = product_posterior(resp.lam + bb.peak_evidence_offset[up], correction, resp.dead, real,
                                  carrier & retain, carrier & ~retain, n_peaks)
 
-        # Readout only sees the peaks chosen by the shared native selector.
         evidence = torch.where(ok[..., None], F.embedding(inst_peak, post), 0.0)
         contrast, has_peer = peer_contrast(evidence, cand_formula, bag.cand_valid, bag.ctx_mask, ok)
         cell = self.out(torch.cat((evidence, contrast), dim=-1).to(row_state.dtype))

@@ -70,7 +70,6 @@ def relations(t, banned, shards):
     cuts = pl.concat(cutparts)
     owner = pl.concat(owners)
     require(owner["idx"].n_unique() == len(owner), "multiple world records per physical key")
-    # Different metric keys sharing the same marked core differ in the substituent.
     direct = shared(cuts, ["core"])
     positional = shared(cuts.drop_nulls("free"), ["free", "sub"])
     redox = shared(owner.drop_nulls("graph"), ["graph"])
@@ -81,7 +80,6 @@ def relations(t, banned, shards):
         .join(x.rename({"idx": "other", "metric": "peer"}), on="other")
         .filter(C("metric") != C("peer"))
     )
-    # Count an alias group only once via its earliest dated witness.
     edges = edges.sort("idx", "peer", "first", "other").unique(
         ["idx", "peer"], keep="first", maintain_order=True
     )

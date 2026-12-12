@@ -40,8 +40,6 @@ def test_score_bound_skips_only_nonreturnable_chemistry(monkeypatch):
 
 
 def test_cutoff_tie_outside_returned_list_requires_earlier_identity_variant():
-    # The low-scoring variant inserts B before A in exhaustive input order.
-    # Top1 itself has no score tie, but a discarded key ties its cutoff.
     entries = {'OCCCC': -100., 'CCC(C)O': -5., 'CCCCO': -5.}
     actual = select_valid(entries, 'C4H10O', 1)
     assert actual == exhaustive(entries, 'C4H10O', 1)
@@ -101,8 +99,6 @@ def test_cached_chemistry_shares_canonical_identity_but_not_formula_scores_or_or
         return original(smiles)
 
     monkeypatch.setattr(chemistry, 'metric_key', identify)
-    # Different traversals have the same stereo-free canonical spelling. Formula
-    # rejection must remain outside the cached identity, including on warm hits.
     first = {'CCO': -2., 'OCC': -1., 'COC': -3.}
     assert select_valid(first, 'C2H6O', 3) == exhaustive(first, 'C2H6O', 3)
     assert len(seen) == 2
@@ -116,7 +112,6 @@ def test_cached_chemistry_shares_canonical_identity_but_not_formula_scores_or_or
 
 
 def test_stereo_free_clears_the_bond_directions_remove_stereochemistry_keeps():
-    # an exocyclic double bond to an aromatic ring: RDKit keeps its neighbours' directions (/ and \)
     smiles = "CCN1C(=C)S/C(=C/2\\N(C(=O)C(=CC)S2)CC(=O)O)/C1=O"
     drawn = Chem.MolToSmiles(stereo_free(Chem.MolFromSmiles(smiles)))
     assert "/" not in drawn and "\\" not in drawn

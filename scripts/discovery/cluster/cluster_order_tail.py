@@ -29,8 +29,6 @@ def fill(a, u):
 
 
 def exact(graph, k, limit=50000):
-    # After elimination, paths whose interiors lie among the removed
-    # vertices determine all fill edges. The surviving mask suffices.
     failed = set()
 
     def visit(a, live):
@@ -53,9 +51,6 @@ def exact(graph, k, limit=50000):
                 if missed:
                     common &= (1 << v) | (missed if missed.bit_count() == 1 else 0)
             if common or not d:
-                # Contract to a common endpoint of all missing edges.
-                # The resulting minor coincides with clique fill, and
-                # adding the bag back requires width d <= k.
                 choices = [(gaps, d, u)]
                 break
             choices.append((gaps, d, u))

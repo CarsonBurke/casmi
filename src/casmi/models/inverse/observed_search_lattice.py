@@ -19,8 +19,6 @@ from casmi.physics import precursor_iso_ppm as iso
 
 MASSES = chem.ELEMENT_MASSES
 ELECTRON = chem.ELECTRON
-# Twice the valence surplus relative to a saturation count, excluding the
-# component's two terminal valences. P and S use the broad admissible side.
 VALENCE = np.array([2, -1, 1, 0, 3, 4, -1, -1, -1, -1, 2, 1, 4, -1, -1, 3], np.int32)
 FEATURES = (
     "any",
@@ -67,7 +65,6 @@ def _hydrogen(masses, active, hydrogen):
     if not 0.0 < band < 0.44:
         raise ValueError("product window outside unique nominal radius")
     pad = int(np.ceil(band * RESOLUTION)) + 1
-    # One copy in the central period and at most one near either boundary.
     count = len(active) * (hydrogen + 1)
     keys = np.empty(2 * count, np.int32)
     entries = np.empty(2 * count, np.int32)
@@ -214,7 +211,6 @@ def _scan(masses, measured, atoms, delta, trust, out, workspace, required, eleme
     keys, age, starts, stops, records = workspace
     carbon = int(np.max(atoms[:, 0]))
     hydrogen = int(np.max(atoms[:, 1]))
-    # At <0.44 Da, H counts 1–11 apart cannot share an integral-C witness.
     n_limit = len(records) - (required + 1) * len(masses) * (1 + hydrogen // 12)
     if n_limit <= 0:
         raise ValueError("insufficient event workspace")
@@ -227,8 +223,6 @@ def _scan(masses, measured, atoms, delta, trust, out, workspace, required, eleme
         intensity += masses[j, 2] ** 2
     if not len(active) or not intensity:
         return 0, 0, 0
-    # Each isotope assignment points back to one observed peak. Hydrogen
-    # lookup operates on its mass corrected to the monoisotopic equivalent.
     probes = masses
     expanded = active
     if required:
@@ -243,8 +237,6 @@ def _scan(masses, measured, atoms, delta, trust, out, workspace, required, eleme
     marks = np.full(len(masses), -1, np.int32)
     touched = np.empty(len(masses), np.int32)
     matches = np.empty((len(masses), 6), np.float64)
-    # Mixed radix gives every attainable heavy-state vector its own integer.
-    # Check the cardinality before multiplication to avoid key collisions.
     radix = np.empty(16, np.int64)
     stride = 1
     for j in range(2, 16):
@@ -274,7 +266,6 @@ def _scan(masses, measured, atoms, delta, trust, out, workspace, required, eleme
             if used >= TABLE // 2 or n_records >= n_limit:
                 n_records = used = 0
                 epoch += 1
-            # Fibonacci hashing avoids collisions among mixed-radix neighbors.
             slot = np.int64((np.uint64(key) * np.uint64(11400714819323198485)) >> np.uint64(50))
             while age[slot] == epoch and keys[slot] != key:
                 slot = (slot + 1) & (TABLE - 1)
@@ -429,7 +420,6 @@ def _ions(channels, formula, mass, pmz, envelope, atoms, delta, trust, branches,
                 two += n * (R2[e] - 0.5 * R1[e] ** 2)
         two += 0.5 * one * one
         delta[i] = best_err
-        # Outlying acquisitions remain in the denominator even if no carrier fits.
         tau = max(0.008, 30e-6 * pmz * abs(z))
         trust[i] = weight * np.exp(best) / total * _score(best_err / tau) if valid else 0
         if m0 > 0 and valid and not leading[5]:

@@ -99,7 +99,6 @@ def protected_swap(original, plans, draw):
     for slots, ranked in plans:
         require(not assigned.intersection(slots) and len(set(slots)) == len(slots), "overlapping live slots")
         assigned.update(slots)
-        # Earlier groups have no access to these slots until now.
         reserved.difference_update(ids[i] for i in slots)
         filled = 0
         for pair in ranked:

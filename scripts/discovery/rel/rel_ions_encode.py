@@ -75,7 +75,6 @@ def _select(offsets, starts, pmz, adduct, ce, mz, power):
                 if power[i] > power[best] or (power[i] == power[best] and mz[i] < mz[best]):
                     best = i
             for i in range(a, b):
-                # Ties prefer lower observed mass and then the earlier peak.
                 entry = (i == best, power[i] / total, -mz[i], -i, s)
                 if len(heap) < PEAKS:
                     heappush(heap, entry)
@@ -87,7 +86,6 @@ def _select(offsets, starts, pmz, adduct, ce, mz, power):
             i = -neg
             row = out[owner, j]
             row[0] = mz[i]
-            # Form the difference at measurement precision, including negative losses.
             row[1] = pmz[s] - mz[i]
             row[2] = pmz[s]
             row[3] = fraction

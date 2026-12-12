@@ -66,7 +66,6 @@ def compare(args, out, *, with_writer: bool = True, with_forward: bool = True, s
     stages["issued"] = pl.read_parquet(root / "issue/issued.parquet")
     smiles = pl.concat([scope["smiles"], *(rows["smiles"].explode(empty_as_null=False) for rows in stages.values())])
     smiles = smiles.drop_nulls().unique()
-    # Keep the frozen issue order and evaluate it with the benchmark's stereo-free identities.
     source = Path(__file__).resolve().parents[2] / "src"
     resolver = Path(__file__).with_name("incumbent_projection.py")
     with tempfile.TemporaryDirectory(dir=out) as tmp:

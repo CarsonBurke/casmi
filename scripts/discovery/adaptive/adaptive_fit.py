@@ -154,8 +154,6 @@ def optimize(arm, table, alternate, epochs):
     steps = 0
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
-    # Graphs keep no outputs between invocations. Model, optimizer and per-owner
-    # history were allocated before capture and all bucket replays are serial.
     pool = torch.cuda.graph_pool_handle()
     with torch.cuda.stream(stream):
         for epoch in range(epochs):

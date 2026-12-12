@@ -134,7 +134,6 @@ class Inventory:
             and not np.isposinf(before).any()
         ):
             raise ValueError("inconsistent physical inventory")
-        # Formula codes must be distinct across owners. Code zero never carries a score.
         owners = np.nonzero(index)[0]
         identity = index[index != 0]
         last = np.zeros(len(increment), np.int64)
@@ -157,7 +156,6 @@ class Inventory:
         self.present = present
         self.measured = present[index[:, w:]]
         ids = index[:, w:]
-        # Per-formula mass credited once even when two routes reconstruct one molecule.
         available = _grouped(self.cross.conditioned(ids).distinct(before), ids, self.size)
         within = self.within.conditioned(ids).distinct(before)
         strongest = np.maximum.reduce(
@@ -201,8 +199,6 @@ class Inventory:
         shared[:, 2 * w :] += self.gain
         shared = self.cross.distinct(shared)
         unified = np.column_stack((db, shared))
-        # Conditional comparison. Preserve each nonempty catalogue formula's physical
-        # volume exactly. Outside the measured roster leave the writer's own mass.
         anchor = _grouped(db, self.index[:, :w], self.size)
         combined = _grouped(unified, self.index, self.size)
         correction = np.zeros(self.size)

@@ -64,8 +64,6 @@ def signatures(selected, step, starts, pairs, off, first, extra, second_hits):
         raise ValueError("invalid edge axes")
     width = int(selected.max()) + 1
     signature = np.zeros((width, 4, tree.WORDS), np.uint64)
-    # Edges are grouped by assignment tile. Check both endpoints' physical
-    # owner and candidate before treating either peak as a witness.
     for block in range(len(starts) - 1):
         start = block * step
         end = start + step
@@ -81,8 +79,6 @@ def signatures(selected, step, starts, pairs, off, first, extra, second_hits):
             b = int(pairs[j, 1])
             if a >= total or b >= total:
                 raise ValueError("ancestry address outside tile")
-            # The issuer emits the pairs of each offer contiguously. As a
-            # result only one monotonic scan of offer boundaries is needed.
             if a < primary:
                 pa = off[start] + a
                 while slot < end and off[slot + 1] <= pa:

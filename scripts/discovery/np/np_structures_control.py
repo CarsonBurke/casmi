@@ -28,7 +28,6 @@ def proposals(order, chemistry):
 
 
 def evaluate(panel, orders, chemistry, base):
-    # Grade only after producing all proposals.
     ranked = [orders[u] for u in panel["uid"]]
     actions = [proposals(order, chemistry) for order in ranked]
     scores = {"direct": base}

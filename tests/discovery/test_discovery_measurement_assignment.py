@@ -23,7 +23,6 @@ def test_exact_components_and_gradients(n):
 
 
 def test_offsets_and_individual_failure():
-    # Both prefer the first drawing, while conditional assignment is nearly perfect.
     x = torch.tensor([[[20.0, 0], [1, 0]]])
     result = exchange.loss(x)
     assert result.assignment < 1e-6 and result.individual > 0.5
@@ -52,8 +51,6 @@ def test_formulas_and_disjoint_components():
 
 
 def test_settings_count_multiplicity_and_unknowns():
-    # 0,1 same settings in reverse order. 2 shares one, 3 an extra repeat.
-    # 4,5 are both unknown. 6 differs by source. 7 has different collision.
     ce = np.array([10, 20, 20, 10, 10, 10, 20, 10, np.nan, np.nan, 10, 30], float)
     lib = np.zeros(len(ce), int)
     lib[10] = 1

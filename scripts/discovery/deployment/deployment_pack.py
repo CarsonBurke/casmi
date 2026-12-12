@@ -39,8 +39,6 @@ def layout(scan, physical, keys, vectors, component):
         and np.array_equal(component[parent[ix]], component[physical]),
         "unresolved identity or composition",
     )
-    # Obscure source and metric-key sorting with a deterministic permutation
-    # unrelated to chemistry, based solely on the first physical ordinal.
     permutation = np.argsort(scan[first].astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15), kind="stable")
     rank = np.argsort(permutation)[ix]
     order = np.argsort(rank, kind="stable")
@@ -51,7 +49,6 @@ def layout(scan, physical, keys, vectors, component):
 
 @nb.njit(cache=True)
 def _copy(start, offset, x, y, mz, intensity):
-    # A ragged gather in native order without a 64-bit index per peak.
     for i in range(len(start)):
         s = start[i]
         for k in range(offset[i], offset[i + 1]):

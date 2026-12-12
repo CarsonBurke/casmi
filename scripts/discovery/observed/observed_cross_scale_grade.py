@@ -93,7 +93,6 @@ def rivals(menu, target, reference, new):
         original, final = scores[name]
         pos = spans.index[yes]
         eligible = spans.length[pos] > 1
-        # One position per physical group or owner, stable on exact ties.
         other = original.copy()
         other[yes] = -np.inf
         maximum = np.maximum.reduceat(other, spans.starts)

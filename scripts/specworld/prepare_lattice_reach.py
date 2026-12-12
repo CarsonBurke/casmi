@@ -90,8 +90,6 @@ def packed_projection(store, spectra, mol, scan, sidecar, cache):
 def owner_lists(epoch, source):
     fit = FitData(source=source)
     lists = fit._all_slates(RIVALS)
-    # One signed physical acquisition per eligible owner. Stable spread over
-    # scan ordinals without preferring acquisition order or an outcome.
     owner = np.flatnonzero(lists.valid[:, 1])
     index = fit.scan_starts[owner] + (fit.owners[owner] % fit.scan_counts[owner])
     scans = fit.scans[index]

@@ -85,11 +85,6 @@ REPORT_CELLS: tuple[str, ...] = (
 )
 
 
-# ---------------------------------------------------------------------------
-# 1. Per-Candidate Adduct Preservation + Deduplicated GPU Scoring
-# ---------------------------------------------------------------------------
-
-
 def extract_cand_adducts(df: pl.DataFrame) -> list[str | None] | None:
     """Extract per-candidate adduct overrides WITHOUT overwriting normal rows with query-level `[M+H]+`.
 
@@ -239,11 +234,6 @@ def score_dedup_pairs_with_ckpt(
     return out_ll
 
 
-# ---------------------------------------------------------------------------
-# 2. Exact Panel Cells, Same-Formula Truth-Wins / Margin, Family Bootstrap CIs
-# ---------------------------------------------------------------------------
-
-
 def paired_family_bootstrap(
     val_a: Mapping[str, float],
     val_b: Mapping[str, float],
@@ -319,7 +309,6 @@ def compute_query_rr_and_sf_metrics(
         rr_map[u] = rr_val
         h1_map[u] = h1_val
 
-        # Same-formula truth-wins & margin (only on bags with >= 1 same-formula rival!).
         forms = g["formula"].to_list()
         t_form = str(forms[int(t_pos[0])] or "")
         if t_form:
@@ -382,7 +371,6 @@ def build_eval_panel_cells(
                 cho.append(u)
             tan[u] = float(r.get("max_tan_to_lib") or 0.0)
     else:
-        # Synthetic / standalone fallback when panel_v1 parquet isn't present.
         for (u_raw,), g in df_slate.filter(pl.col("is_true") == 1).group_by("query_id", maintain_order=False):
             u = str(u_raw)
             if CHO_RE.match(str(g["formula"][0] or "").strip()):
@@ -408,7 +396,6 @@ def build_eval_panel_cells(
     else:
         v13_c2 = [str(u) for u in slices.get("pure_c2", uids)]
 
-    # v13_C2_sf and v13_C2_sf_no_c1 breakdowns.
     c2_set = set(v13_c2)
     c1_col = "c1_sim_max" if "c1_sim_max" in df_slate.columns else ("s_c1" if "s_c1" in df_slate.columns else None)
     v13_c2_sf: list[str] = []
@@ -489,11 +476,6 @@ def evaluate_score_columns_on_panel(
             "cells": cell_res,
         }
     return report
-
-
-# ---------------------------------------------------------------------------
-# 3. Pretrain OOF Margin & Fold-Parity Check (`--check-oof-margin-pack`)
-# ---------------------------------------------------------------------------
 
 
 def _shard_fold_group(path: Path) -> str:
@@ -662,7 +644,6 @@ def run_oof_margin_pack_check(
         sub_B_qids = set(pl.concat([pl.read_parquet(p, columns=["query_id"]) for p in sel_B[:k_half]])["query_id"].unique().to_list())
         df_sub_A = df_A.filter(pl.col("query_id").is_in(list(sub_A_qids)))
         df_sub_B = df_B.filter(pl.col("query_id").is_in(list(sub_B_qids)))
-        # Score fold 0,1 with foldB (IN-SAMPLE) and fold 2,3 with foldA (IN-SAMPLE)
         is_A = _score_df(foldB_ckpt, df_sub_A, scans_A)
         is_B = _score_df(foldA_ckpt, df_sub_B, scans_B)
         is_df = pl.concat([is_A, is_B], rechunk=True)
@@ -678,11 +659,6 @@ def run_oof_margin_pack_check(
         "n_shards_foldB": len(sel_B),
         **summarize_oof_fold_parity(mA, mB, is_metrics=is_m, oos_sub_metrics=oos_sub_m),
     }
-
-
-# ---------------------------------------------------------------------------
-# 4. Main CLI Entrypoint
-# ---------------------------------------------------------------------------
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -744,7 +720,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 read_cols.append(opt)
         df = pl.read_parquet(cands_p, columns=read_cols).unique(subset=["query_id", "metric_key"], keep="first")
 
-        # Deduplicate unique (mol_id, smiles, eff_cand_adduct) across all queries in this split!
         df = df.with_columns(
             (
                 pl.when((pl.col("is_alt_precursor_hyp").fill_null(0) != 0) & pl.col("hyp_adduct").is_not_null())
@@ -791,7 +766,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         joined = df.join(v10_df, on=["mol_id", "smiles", "_eff_adduct"], how="left")
 
-        # Load existing Forward-v8 scores or score on GPU if absent.
         v8_pq = (args.v8_scores_dir / f"fwd_v8_3dom_{split}.parquet") if args.v8_scores_dir else None
         if v8_pq is not None and v8_pq.is_file():
             v8_df = pl.read_parquet(v8_pq, columns=["mol_id", "metric_key", "ll_fwd_sum"]).rename({"ll_fwd_sum": "ll_v8"})

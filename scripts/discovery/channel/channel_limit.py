@@ -35,7 +35,6 @@ def frontier(start, truth, gen, scores, weights):
         oracle[i] = expected_rr(above.sum(), tied.sum())
         rival = s[g != g[t]]
         sign = 1 if g[t] else -1
-        # At minus infinity every catalogue key beats every generated key.
         n = len(rival)
         initial[i] = expected_rr(above.sum() + (n if g[t] else 0), tied.sum())
         if not n:

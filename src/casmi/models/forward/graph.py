@@ -24,7 +24,7 @@ class TrainStep(GraphedStep):
     def __init__(self, model: torch.nn.Module, fwd, opts: list[torch.optim.Optimizer], ema, batch: StaticBatch,
                  spectra_per_batch: float, max_grad_norm: float = 1.0, warmup: int = 3, *,
                  acquisition_augmentation: bool = False, initial_step: int = 0):
-        super().__init__(batch, warmup)  # gradients are allocated inside the graph's own pool and stay there
+        super().__init__(batch, warmup)
         self.model, self.fwd, self.opts, self.ema = model, fwd, opts, ema
         self.spectra_per_batch, self.max_grad_norm = spectra_per_batch, max_grad_norm
         self.params = list(model.parameters())
@@ -56,7 +56,7 @@ class TrainStep(GraphedStep):
             norms = self.grad_norms()
             valid = self.batch.views["spec_valid"]
             n = valid.sum()
-            gate = out["noise_gate"]  # per spectrum, or per peak (`mixture_likelihood`)
+            gate = out["noise_gate"]
             real = self.batch.views["peak_w"] > 0 if "peak_log_noise" in out else valid
             gate_stats = [torch.where(real, gate, 0).sum() / real.sum().clamp(min=1),
                           torch.where(real, gate, torch.inf).amin(), torch.where(real, gate, -torch.inf).amax(),

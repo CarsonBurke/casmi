@@ -82,7 +82,6 @@ def available(lib, key, q, source_libs, own_ids, *, blocked=None):
     rows = exact_rows(lib, key)
     own = np.isin(lib.spec_orig_row[rows], own_ids)
     extra = rows[~own]
-    # Per-question copy policy for Arm A. Check against *all* acquired scans.
     keep = ~ref.is_query_copy_mask(lib, q, extra) if blocked is None else ~blocked[extra]
     valid = extra[keep]
     aligned = valid[np.isin(lib.is_neg[valid], q.neg)]
@@ -220,7 +219,6 @@ def development(lib):
     from scripts.v33.blind_split import SLATES
     from scripts.v33.verify_blind_split import ARM_A_SHA256, _check_hash, _check_shards
 
-    # Check only the dedicated development shards. No other fold files, ranks or model outputs.
     root = DATA / "tmp/v33_blind_20261211"
     split = json.loads(checked(root / "manifest.json", ARM_A_SHA256).read_bytes())
     shards = sorted((root / "dev").glob("*.pt"))

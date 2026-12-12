@@ -72,12 +72,12 @@ import tempfile
 import time
 from pathlib import Path
 
-_HOME = Path(__file__).resolve().parents[2]  # the worktree, or a snapshot of it at <worktree>/.snap/<hash>
+_HOME = Path(__file__).resolve().parents[2]
 TREE = _HOME.parents[1] if _HOME.parent.name == ".snap" else _HOME
 FROZEN = ("src", "tests", "scripts", "configs", "pyproject.toml", "kaggle/image-requirements.txt")
 LINKS = ("data", "runs")
 SNAP = TREE / ".snap"
-KEEP = 24 * 3600  # seconds a snapshot no live job uses is kept
+KEEP = 24 * 3600
 LIVE = {"queued", "held", "running"}
 PYTHON = "/home/marvin/Documents/repositories/casmi/.venv/bin/python"
 GPUSCOPE = _HOME / "scripts/host/gpuscope"
@@ -152,7 +152,7 @@ def snapshot(tries: int = 3) -> Path:
         paths = files()
         dst = SNAP / content_hash(paths, TREE)
         if dst.exists():
-            os.utime(dst)  # in use again: its age (`prune`) counts from now
+            os.utime(dst)
             return dst
         SNAP.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(dir=SNAP, prefix=".build-"))
@@ -162,7 +162,7 @@ def snapshot(tries: int = 3) -> Path:
             (tmp / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(TREE / p, tmp / p)
         dst = SNAP / content_hash(paths, tmp)
-        if provenance() != (record, patch):  # the tree moved under the copy
+        if provenance() != (record, patch):
             shutil.rmtree(tmp)
             continue
         for name in LINKS:
@@ -172,7 +172,7 @@ def snapshot(tries: int = 3) -> Path:
             (tmp / "WORKTREE.diff").write_bytes(patch)
         try:
             tmp.rename(dst)
-        except OSError:  # another submit made the same snapshot first
+        except OSError:
             shutil.rmtree(tmp)
         return dst
     raise SystemExit(f"the tree kept changing during {tries} snapshot attempts")
@@ -204,7 +204,7 @@ def prune() -> list[str]:
     return gone
 
 
-CHECK_MEM_CAP = 8 * 1024  # MiB: the check holds the job's host side (tables, networks), never more
+CHECK_MEM_CAP = 8 * 1024
 
 
 def is_score(cmd: list[str]) -> bool | None:
@@ -261,15 +261,13 @@ def submit(argv: list[str]) -> None:
     memory_max, vram = take(opts, "--memory-max"), take(opts, "--vram")
     if memory_max is None or vram is None:
         raise SystemExit(f"snap_submit: {DECLARE}")
-    line = take(opts, "--line", "omni")  # the job is named casmi-LINE-NAME and its usage row LINE/NAME
-    compile_threads = take(opts, "--compile-threads")  # fewer workers than the grant; casmi caps more to it
+    line = take(opts, "--line", "omni")
+    compile_threads = take(opts, "--compile-threads")
     pool = "" if compile_threads is None else f"export TORCHINDUCTOR_COMPILE_THREADS={int(compile_threads)}; "
     skip_check = "--no-check" in opts
     if skip_check:
         opts.remove("--no-check")
     check = gpuscope()
-    # The host's worker limit (scripts/host/casmi_admission.py): more than MAX_WORKERS CPUs needs the lead's OK, which
-    # reaches the job as APPROVAL; gpuscope narrows a job without it to MAX_WORKERS whatever mlq grants.
     approved = take(opts, "--lead-approved")
     if (given := take(opts, "--cpus")) is not None:
         try:
@@ -283,11 +281,11 @@ def submit(argv: list[str]) -> None:
         check.mib(memory_max), check.vram_gib(vram)
     except argparse.ArgumentTypeError as e:
         raise SystemExit(f"snap_submit: {e}; {DECLARE}") from None
-    try:  # gpuscope keeps the admission wait off this limit; one it can't parse it reads back from mlq
+    try:
         own_limit = ["--time-limit", limit] if check.seconds(limit) else []
     except argparse.ArgumentTypeError:
         own_limit = []
-    prune()  # first: what this submit uses is then never pruned under it
+    prune()
     if (given := take(opts, "--snapshot")) is not None:
         snap = SNAP / given
         if not snap.is_dir():
@@ -307,10 +305,6 @@ def submit(argv: list[str]) -> None:
         precheck(name, cmd, snap, memory_max, check.mib(memory_max), env)
     if "--priority" not in opts:
         opts += ["--priority", "2"]
-    # No --max-parallel-runs unless the caller gives one: under controlled admission mlq sizes concurrency from measured
-    # headroom, and a fixed N would hold the job until the queue shrinks to N - 1.
-    # mlq charges a command never measured its declarations, then its measured peaks; under controlled admission
-    # gpuscope steps aside (MLQ_ADMISSION) and these are the job's only admission. --memory is also its cap.
     if (snap / "scripts/host/casmi_admission.py").exists() and "--vram" not in opts:
         opts += ["--vram", f"{vram}G"]
     if "--memory" not in opts:
@@ -319,19 +313,14 @@ def submit(argv: list[str]) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
     cache = compiler_cache()
-    # scripts/host/gpuscope admits the command by its declarations, then puts it in its own scope in mlq-jobs.slice
-    # (which caps all GPU jobs' host memory together), named so the host's run-*.scope drop-in can't move it to
-    # agents.slice; MemoryHigh reclaims page cache before a kill.
     declare_env = {}
     if "DECLARE_ENV" in ((snap / "scripts/host/gpuscope").read_text() if (snap / "scripts/host/gpuscope").exists()
                          else ""):
-        # Through the environment, not argv: the job's argv is mlq's history key, and a rerun under another
-        # declaration or LIMIT is then still the command mlq measured, charged its peak rather than the declaration.
         declare, declare_env = [], {"CASMI_GPUSCOPE_MEM": memory_max, "CASMI_GPUSCOPE_VRAM": vram,
                                     **({"CASMI_GPUSCOPE_TIME_LIMIT": limit} if own_limit else {})}
     elif (snap / "scripts/host/casmi_admission.py").exists():
         declare = ["--mem", memory_max, "--vram", vram, *own_limit]
-    else:  # a `--snapshot` from before admission: its gpuscope takes --mem only, and the ledger counts it as unseen
+    else:
         declare = ["--mem", memory_max]
         print(f"snap_submit: snapshot {snap.name} predates GPU admission; its job runs unadmitted", file=sys.stderr)
     scope = [str(snap / "scripts/host/gpuscope"), *declare, "--"]

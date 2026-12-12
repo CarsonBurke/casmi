@@ -50,8 +50,6 @@ PUBLIC = (
     "w.npy",
     "max_peaks.txt",
 )
-# A model with a per-peak noise model (`ForwardConfig.noise_gate` "peak") also exports each candidate peak's
-# bounded noise logit (float32, aligned with dens.npy): one value per query peak, repeated for every candidate.
 NOISE = "noise.npy"
 SCHEMA_VERSION = 1
 HOST_TABLES = ("cands.parquet", "queries.parquet", "desc.npy", "w.npy", "max_peaks.txt")
@@ -72,7 +70,6 @@ def _json_hash(value) -> str:
 def _table_hash(table: pl.DataFrame) -> str:
     arrow = table.to_arrow()
     digest = hashlib.sha256(arrow.schema.serialize())
-    # Storage chunk boundaries are not execution inputs. Canonicalize only a small slice at a time.
     for start in range(0, table.height, 8192):
         for batch in arrow.slice(start, 8192).combine_chunks().to_batches():
             digest.update(batch.serialize())
@@ -224,7 +221,6 @@ def acquisition_plan(cands, mol_rows, supported, query_spectra, lengths, max_pea
             kept = np.minimum(lengths[specs], max_peaks)
             relative = np.r_[0, kept.cumsum()[:-1]]
             slots = np.arange(len(specs))
-            # Every candidate in this bag uses the same immutable scan chunks.
             chunks = [slice(a, a + spectra_per_mol) for a in range(0, len(specs), spectra_per_mol)]
             templates[qid] = (int(kept.sum()), len(specs), [(specs[s], relative[s], slots[s]) for s in chunks])
         n_peaks, n_scans, chunks = templates[qid]
@@ -304,7 +300,7 @@ class PeakPlan:
     acquisitions: np.ndarray
     supported: np.ndarray
     query_acquisitions: dict
-    parts: int = 0  # the loader's collation parts (blocks), before any lease selects some of them
+    parts: int = 0
 
 
 def lease_parts(parts: int, lease: tuple[int, int]) -> range:
@@ -448,7 +444,6 @@ class _ScoreAndPeaks(PeakExport):
         return self._tensor(batch)
 
 
-# What a `.partial` export holds beside its payload: removed before it is published.
 _SCRATCH = ("started.json", "written.npy", "spec_ll.npy", "spec_explained.npy", "acquisition_written.npy")
 
 
@@ -524,7 +519,7 @@ def forward_scores_with_peaks(
     if staged is not None and loader_workers is not None:
         raise ValueError("loader workers apply to live collation only")
     if lease is not None:
-        lease_parts(0, lease)  # validates (k, n)
+        lease_parts(0, lease)
     cands = cands.select(*KEYS, "smiles")
     if staged is None:
         if spectra is None:
@@ -544,7 +539,6 @@ def forward_scores_with_peaks(
     bindings = _bindings(ckpt, host, precision)
     partial = peaks.with_name(peaks.name + ".partial")
     if (partial / "complete.json").is_file() and not peaks.exists():
-        # an export that died between its receipt and its rename: finish publishing it (reuse checks every hash)
         for name in _SCRATCH:
             (partial / name).unlink(missing_ok=True)
         partial.rename(peaks)
@@ -552,9 +546,8 @@ def forward_scores_with_peaks(
     if (cached := _reuse(peaks, bindings)) is not None:
         return cached
     protocol = None if lease is None else {"leases": lease[1], "shuffle_seed": shuffle_seed}
-    # a lease resumes the export lease k - 1 left, or (a retry) the one it left itself part way
     resuming = lease is not None and partial.exists()
-    mark = 1 if lease is None else lease[0] + 1  # what `written.npy` records for this call's positions
+    mark = 1 if lease is None else lease[0] + 1
     if resuming:
         started_record = json.loads((partial / "started.json").read_text())
         if (started_record["bindings"] != bindings or started_record.get("protocol") != protocol
@@ -562,7 +555,6 @@ def forward_scores_with_peaks(
                 or started_record.get("running") not in (None, lease[0])):
             raise ValueError(f"lease {lease[0]} of {lease[1]} has no matching export left by lease {lease[0] - 1}")
         retry = started_record.get("running") == lease[0]
-        # the last lease's slice is durable and only its validation or publishing died: it is not scored again
         scored = retry and started_record.get("scored") == lease[0]
         started_record |= {"running": lease[0], "retries": started_record.get("retries", 0) + retry}
         _write_durably(partial / "started.json", started_record)
@@ -589,7 +581,6 @@ def forward_scores_with_peaks(
     if has_model_inputs:
         model, cfg = load_model(ckpt, torch.device("cuda"))
     else:
-        # Configuration loading is not neural execution; all-unusable inputs need no GPU model.
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
         cfg = TrainConfig()
         apply_overrides(cfg, state["config"], ignore_unknown=True)
@@ -611,7 +602,6 @@ def forward_scores_with_peaks(
             _write_durably(partial / "started.json", started_record)
     shape, offsets, acquisitions, supported = plan.shape, plan.offsets, plan.acquisitions, plan.supported
     aoff = np.r_[0, acquisitions.cumsum()]
-    # the arrays exist once a lease got as far as scoring (a retry of lease 0 may find none)
     reopen = resuming and (partial / "acquisition_written.npy").is_file()
     mode = "r+" if reopen else "w+"
 
@@ -636,7 +626,7 @@ def forward_scores_with_peaks(
         ll[:] = explained[:] = np.nan
         written[:] = acquisition_written[:] = 0
     elif retry and not scored:
-        for owner in (written, acquisition_written):  # the failed attempt's positions are scored again
+        for owner in (written, acquisition_written):
             for a in range(0, len(owner), 1 << 24):
                 chunk = owner[a : a + (1 << 24)]
                 chunk[chunk == mark] = 0
@@ -671,13 +661,11 @@ def forward_scores_with_peaks(
             explained[apos] = out["explained"][:n].double().cpu().numpy()
             acquisition_written[apos] = mark
             timing["blocks"] += 1
-            timing["compute_s"] += time.monotonic() - computed  # the copies back synchronise the device
+            timing["compute_s"] += time.monotonic() - computed
     for stored in (density, written, ll, explained, acquisition_written, *(() if noise is None else (noise,))):
         stored.flush()
     timing["seconds"] = time.monotonic() - started
     if lease is not None and not scored:
-        # the slice is durable before the record that says so. The last lease is done only once it publishes: till
-        # then it stays running, its slice marked scored, so a retry goes straight to the validation
         _durable_files(partial, (*(n for n in outputs if n != "scores.parquet"), "written.npy",
                                  "acquisition_written.npy", "spec_ll.npy", "spec_explained.npy"))
         final = lease[0] == lease[1] - 1

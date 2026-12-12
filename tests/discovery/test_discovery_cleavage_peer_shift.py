@@ -7,7 +7,6 @@ from scripts.discovery import cleavage_peer_shift as peer
 
 
 def test_hypergeometric():
-    # Different chemistry groups. Freeze the same three foreground peaks.
     groups = [np.array([[1, 0, 1], [0, 1, 0], [0, 0, 1], [1, 0, 0]]), np.array([[1, 0, 1], [0, 0, 1]])]
     draw = [2, 1]
     hits = np.array([[g.sum(0) for g in groups]])

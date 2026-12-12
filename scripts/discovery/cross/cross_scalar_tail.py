@@ -85,7 +85,6 @@ def prepare():
     shared, col = prior.common(at, rep, db)
     prev = np.where(shared, db.absolute[at, col], 0)
     audit.update(shared=int(shared.sum()))
-    # One independent direct parity witness per owner with previously priced positions.
     known = s.eligible[x.owner, x.slot]
     witness = np.flatnonzero(known)
     witness = witness[np.unique(x.owner[witness], return_index=True)[1]]

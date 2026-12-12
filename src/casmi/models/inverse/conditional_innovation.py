@@ -62,7 +62,6 @@ class Reader(cooperative_cleavage.Reader):
 
     def parameters_for_price(self):
         a, b = (self.overlap * 4).sigmoid().unbind()
-        # A smooth scale in [exp(-3), exp(3)] with unit initial bandwidth.
         sigma = (3 * self.log_bandwidth.tanh()).exp() if self.arm == "conditional" else None
         return a, b, sigma
 

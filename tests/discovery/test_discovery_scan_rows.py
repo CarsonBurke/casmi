@@ -56,7 +56,6 @@ def test_nonidentifiability_from_pooled_and_first_energy_moments():
     assert not len(energy_moments_issue.encode(x)[0][1])
     left, right = dense(x), dense(y)
     np.testing.assert_array_equal(left.mean(0), right.mean(0))
-    # The two centered outer products differ on the physically observed pair.
     for rows, expected in ((left, 0.0625), (right, -0.0625)):
         centered = rows - rows.mean(0)
         assert (centered[:, 60] @ centered[:, 90]) / len(rows) == expected
@@ -143,7 +142,6 @@ def test_invalid_scan_ordering():
 
 def roster():
     x = sample([(60.0, 90.0), (60.0, 90.0), (70.0, 80.0), (45.0,), (46.0,)], owners=(1, 1, 2, 3, 3))
-    # Physical scan order crosses both roles and owners.
     x = replace(x, scan=np.array([0, 4, 2, 1, 3], np.uint32))
     rows = np.column_stack((x.scan, x.mol_id))[np.argsort(x.scan)]
     return x, dict(fit=rows[rows[:, 1] != 2], receiver=rows[rows[:, 1] == 2])

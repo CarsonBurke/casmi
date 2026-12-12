@@ -14,7 +14,6 @@ from casmi.inverse import trajectory_site_inputs, trajectory_site_pack, yield_re
 
 
 def graph_oracle(edges, slots, n):
-    # Per-row neighbors that can pass a signal to this directed bond.
     adj = torch.zeros(n, n)
     for j, (u, v) in enumerate(edges):
         for d, w in enumerate((u, v)):

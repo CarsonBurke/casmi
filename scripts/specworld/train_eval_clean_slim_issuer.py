@@ -64,11 +64,6 @@ ENRICHED_SLATES_DIR = DATA / "tmp/specmaster_zero_lgbm_issuer_20261205/slates"
 DEFAULT_OUT = DATA / "tmp/clean_slim_stack_issuer_20261205"
 
 
-# ---------------------------------------------------------------------------
-# Metric & SwapGuard Helpers
-# ---------------------------------------------------------------------------
-
-
 def _eval_scores_mrr_at_25(
     df: pl.DataFrame,
     scores: np.ndarray,
@@ -433,24 +428,17 @@ def _run_terminal_swapguard(
     if isodiff_p:
         kw_p["isodiff_parquets"] = isodiff_p
 
-    # Full issuer (with flat-top deadband fit_gate)
     iss_r, _, sc_r, aud_r = issuer.issue_top25(mix_r, **kw_r)
     iss_p, _, sc_p, aud_p = issuer.issue_top25(mix_p, **kw_p)
 
-    # Standalone u_phys check (DB-roster, excluding issuer-rejected rows <= -5e5 from MRR & Spearman rho)
     _, _, sc_r_phys, _ = issuer.issue_top25(sg_r_db, physics_only=True, **kw_r)
     _, _, sc_p_phys, _ = issuer.issue_top25(sg_p_db, physics_only=True, **kw_p)
     ev_phys = _eval_swapguard_excluding_rejected(sg_r_db, sg_p_db, sg_queries, sc_r_phys, sc_p_phys)
 
-    # Independent DB-roster SwapGuard: run full issuer directly on the DB-only roster (never slice mixed scores!)
     _, _, sc_r_db, _ = issuer.issue_top25(sg_r_db, **kw_r)
     _, _, sc_p_db, _ = issuer.issue_top25(sg_p_db, **kw_p)
     ev_db = _eval_swapguard_excluding_rejected(sg_r_db, sg_p_db, sg_queries, sc_r_db, sc_p_db)
 
-    # Terminal Mixed-Roster MRR@25 & median Spearman rho on ACTUAL Top-25 issued keys!
-    # Build qid -> truth_key from the UNION of right DB, right mixed, and permuted rosters
-    # so writer/permuted hits are never undercounted, and keep ALL registered `sg_queries`
-    # in the denominator (missing truth => 0.0 RR).
     truth_parts = [
         f.filter(pl.col("is_true").fill_null(False)).select(
             pl.col("qid").cast(pl.Int64),
@@ -482,9 +470,6 @@ def _run_terminal_swapguard(
     right_mix = round(float(rr_r_mix.mean()), 5)
     perm_mix = round(float(rr_p_mix.mean()), 5)
 
-    # Strict 3-gate aggregate: Terminal Mixed-Roster (<= 0.095, finite union & common-candidate
-    # rho <= 0.250 with >= max(10, 80%) comparable coverage, 0 C1 FP including learned u_full flips)
-    # AND DB-Roster (<= 0.100, rho <= 0.250) AND Pure-Physics (<= 0.100, rho <= 0.250)
     term_passed = _terminal_swapguard_term_passed(
         perm_mix=perm_mix,
         med_rho_mix=med_rho_mix,
@@ -674,7 +659,6 @@ def main() -> None:
     enr = check_unsealed(ENRICHED_SLATES_DIR)
 
     with usage.Scope() as scope:
-        # 1. Load canonical enriched slates + owners
         w1_df = pl.read_parquet(enr / "w1_enriched.parquet")
         h1_df = pl.read_parquet(enr / "h1_enriched.parquet")
         np_df = pl.read_parquet(enr / "np500_enriched.parquet")
@@ -711,7 +695,6 @@ def main() -> None:
         c3np_qids = set(int(q) for q in c3np_df["qid"].unique().to_list())
         c3np_owners = w1_owners.filter(pl.col("qid").is_in(c3np_qids))
 
-        # Attach optional external physics plug-in parquets (resolve symlink ONCE so all panels pin one generation!)
         extra_phys_dir = Path(args.extra_physics_dir).resolve() if args.extra_physics_dir is not None else None
         e2e_eq_dir = Path(args.e2e_eq_dir).resolve() if args.e2e_eq_dir is not None else None
         e2e_eq_mode = str(args.e2e_eq_mode)
@@ -758,7 +741,6 @@ def main() -> None:
             flush=True,
         )
 
-        # 2. Extract Slim W1 features ONCE and train 5-fold family-grouped OOF + nested `(f+1)%5`
         t_feat = time.monotonic()
         w1_feats = extract_clean_slim_features(w1_df, slim_engines=True, extra_physics_cols=extra_cols)
         print(
@@ -801,7 +783,6 @@ def main() -> None:
             fold_models.append(fm)
             fold_logs.append(log)
 
-            # Strictly out-of-fold W1 predictions on val_fold == f
             fold_issuer = CleanSlimStackIssuer(cfg, [fm])
             va_row_m = row_folds == f
             va_q_m = q_folds == f
@@ -828,7 +809,6 @@ def main() -> None:
         issuer = CleanSlimStackIssuer(cfg, fold_models)
         issuer.save(args.out_dir / "model")
 
-        # 3. Strict OOF evaluation on W1 C3/np DB-only (routed strictly through held-out outer fold!)
         c3np_row_folds = np.array([q_to_fold.get(int(q), -1) for q in c3np_df["qid"].to_list()], dtype=np.int32)
         sc_c3 = np.full(c3np_df.height, -1e9, dtype=np.float64)
         if (sub_f6v2 and not c3_plug) or (need_e2e_eq and not c3_has_e2e):
@@ -864,7 +844,6 @@ def main() -> None:
                 "p2_r1_queries": c3_aud_p2_r1,
             }
 
-        # 3b. Zero-shot evaluation on blind panels (H1, NP500, z_np_DB, z_np_Empty)
         iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(h1_df, k=25, extra_physics_parquets=h1_plug)
         iss_np, _, sc_np, aud_np = issuer.issue_top25(np_df, k=25, extra_physics_parquets=np_plug)
         if (sub_f6v2 and not zd_plug) or (need_e2e_eq and not zd_has_e2e):
@@ -883,7 +862,6 @@ def main() -> None:
         h1_r1_theft = _count_r1_theft(iss_h1, h1_owners)
         np_r1_theft = _count_r1_theft(iss_np, np_owners)
 
-        # Control 1: v13-v8contract (`base_score`)
         v13_w1 = w1_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
         v13_h1 = h1_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
         v13_np = np_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
@@ -940,7 +918,6 @@ def main() -> None:
         sum_v13, rr_v13 = _summarize("v13_v8contract", v13_w1, v13_h1, v13_np, v13_c3, v13_zd, v13_ze)
         sum_css, rr_css = _summarize("clean_slim_issuer_v2", oof_row_scores, sc_h1, sc_np, sc_c3, sc_zd, sc_ze)
 
-        # Also check DB-only `u_phys` & `u_full` diagnostics on H1 / NP500 / W1_EnvNP_DB (with extra_physics attached!)
         h1_diag_df, _ = (
             attach_extra_physics_parquets(
                 h1_df, h1_plug, slim_engines=True, allowed_cols=extra_cols, substitute_fwd6v2=sub_f6v2, e2e_eq_mode=e2e_eq_mode
@@ -969,7 +946,6 @@ def main() -> None:
             flush=True,
         )
 
-        # 4. REAL Terminal Mixed-Roster + DB-Roster SwapGuard
         sg = _run_terminal_swapguard(
             issuer,
             sg_r_df,
@@ -994,7 +970,6 @@ def main() -> None:
             flush=True,
         )
 
-        # 5. Paired 5,000-draw family bootstraps vs v13_v8contract
         w1_fams = w1_owners["family"].to_numpy()
         cls_w1 = w1_owners["cls"].to_numpy()
         pool_w1 = w1_owners["pool"].to_numpy()

@@ -13,7 +13,6 @@ from numba import njit
 from casmi.inverse import observed_calibration_atlas as source
 from casmi.inverse import observed_search_lattice as base
 
-# Four 12-bit counters with an independent subtraction guard in each word.
 GUARD = sum(1 << (13 * k + 12) for k in range(4))
 STEP = 128
 CALIBRATION = (
@@ -110,7 +109,6 @@ def _span(lookup, kind, left, right):
 
 @njit(cache=True, inline="always")
 def _sigma(x):
-    # mDa floor for low-mass rounding, increasing proportional spread at high m/z.
     return source.SIGMA_DA + source.SIGMA_PPM * x
 
 
@@ -146,7 +144,6 @@ def _estimate(x, power, pmz, ref, kind, fold):
             z[n, 2] = quality * (0.5 + 0.5 * np.sqrt(power[i] / scale)) / np.sqrt(alternatives)
             n += 1
 
-    # Prior std 0.35 mDa and 4 ppm. An isolated peak cannot fix a slope.
     intercept = slope = 0.0
     ppm = pmz * 0.001
     uncertainty = 0.0
@@ -281,8 +278,6 @@ def _visit(
             best[i, 4] = max(best[i, 4], a)
             best[i, 5] = max(best[i, 5], b)
 
-    # The loss is the exact theoretical ion mass minus the drift-corrected product.
-    # Root errors are sorted. Sweep a moving admissible interval backwards in mass.
     low = high = first
     for j in range(lh - 1, ll - 1, -1):
         if rel[j, fold] == 0:
@@ -337,7 +332,6 @@ def _scan(ref, fold, kind, atom, branches, channels, delta, trust, x, power, mea
         unit = channels[branch, 2] / max(1, req)
         first = 0
         while first < len(order):
-            # Do not sweep across a different nominal carrier, even on an outlier scan.
             last = first + 1
             while last < len(order) and delta[order[last]] - delta[order[first]] < 0.04:
                 last += 1

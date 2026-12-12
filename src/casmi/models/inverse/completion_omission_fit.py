@@ -83,8 +83,6 @@ def fit(pos, neg, p, q, owners):
     )
     if not solution.success:
         raise ArithmeticError(solution.message)
-    # Normalize on the fitted null. A stronger generic proposal bias should
-    # alter neither the prior probability of novelty nor the available mass.
     correction = logsumexp(design[len(p) :] @ solution.x, b=q)
     return Model(center, scale, solution.x, float(correction), float(coverage), n)
 

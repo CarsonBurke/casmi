@@ -178,7 +178,6 @@ def policies(per: pl.DataFrame) -> np.ndarray:
     p = per["p_absent"].to_numpy()
     finite = np.isfinite(p)
     keep = [finite & (p >= threshold) for threshold in THRESHOLDS]
-    # qid resolves equal probabilities reproducibly and without late-label conditions.
     ids = np.flatnonzero(finite)
     order = ids[np.lexsort((per["qid"].to_numpy()[ids], -p[ids]))]
     for percent in BUDGET_PERCENT:

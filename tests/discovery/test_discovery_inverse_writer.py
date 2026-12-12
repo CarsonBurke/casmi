@@ -275,7 +275,6 @@ def test_competition_dedup_and_ties(monkeypatch):
     keys[1, 1] += 1
     dig = compete.digests(keys)
     monkeypatch.setattr(compete.grammar, "graph_arrays", lambda columns, row: ethanol())
-    # Even an apparent digest collision must fail closed on actual drawing.
     assert compete.duplicates(keys, np.arange(2), dig, {}).tolist() == [True, False]
 
 

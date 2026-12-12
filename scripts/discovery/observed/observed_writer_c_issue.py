@@ -42,7 +42,6 @@ def inputs(role):
         bank, layout, z, _ = deployment_inverse_issue.load(role, pins["inverse"], pins["upstream"])
         native = z["balanced"][:1]
         sweep = deployment_regate_issue.IssuingSweep()
-        # Reuse the complete signed late prefix. Its gate is the native evidence order.
         path = deployment_regate_issue.ROOT / (role + "_balanced.npz")
         record = regate["reports"][role]
         require(

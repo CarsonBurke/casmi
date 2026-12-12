@@ -16,14 +16,12 @@ def _interval(x, y, q):
     v = tl.rsqrt(y * y + q)
     a, b = x * u, y * v
     same = x * y > 0
-    # (b-a)(b+a)=q*(y*y-x*x)*u*u*v*v, preserving the exact interval length.
     diff = q * ((y - x) * (y + x)) * (u * v) * (u * v)
     return tl.where(same, diff / tl.where(same, b + a, 1.0), b - a)
 
 
 @triton.jit
 def _component(d, e, r, center, q):
-    # q = 2 * scale**2. Split the union at the first interval's right edge.
     a = tl.minimum(e, 0.0) - center
     b = tl.maximum(e, 0.0) - center
     z = _interval(a - r, a + r, q) + _interval(tl.maximum(a + r, b - r), b + r, q)

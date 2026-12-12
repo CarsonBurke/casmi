@@ -150,7 +150,6 @@ def main() -> None:
         truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),
                                pl.col("smiles").alias("true_smiles"))
     if args.guided is not None:
-        # Onto a built pool (`--candidates`), whose score tables `--new-rows` lets one extend.
         base = pl.read_parquet(args.candidates)
         pool = merge_guided(base, pl.read_parquet(args.guided), truth, args.workers)
         if args.new_rows is not None:

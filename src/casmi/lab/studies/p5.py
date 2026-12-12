@@ -80,7 +80,6 @@ def group_features(dens, w, starts, poff, qoff, npk, eps):
         W = 0.0
         for p in range(P):
             W += w[qo + p]
-        # Forward posterior over the group.
         lpi = np.zeros(M)
         for i in range(M):
             for p in range(P):
@@ -103,7 +102,7 @@ def group_features(dens, w, starts, poff, qoff, npk, eps):
             if M > 1:
                 order = np.argsort(col)
                 k = 0
-                while k < M:  # average ranks over ties
+                while k < M:
                     e = k
                     while e + 1 < M and col[order[e + 1]] == col[order[k]]:
                         e += 1
@@ -137,7 +136,7 @@ def standalone(t: pl.DataFrame, scores: list[str]) -> dict[str, float]:
         x = pl.col(c).cast(pl.Float64).fill_null(-np.inf)
         above, level = place_expr(x, x.filter(pl.col("is_true")).max())
         r = (t.group_by(g).agg(better=(above & neg).sum(), tied=(level & neg).sum())
-             .sort("better").group_by("qid").first())  # a query's truths in several formula groups: the best one
+             .sort("better").group_by("qid").first())
         out[c] = float(expected_rr(r["better"].to_numpy(), r["tied"].to_numpy()).mean())
     out["queries"] = t["qid"].n_unique()
     return out
@@ -164,7 +163,6 @@ def main() -> None:
     poff = t["peak_off"].fill_null(0).to_numpy()
     npk = t["n_peaks"].fill_null(0).to_numpy()
     qoff = t["qoff"].to_numpy()
-    # The few rows the forward model could not score form their own groups, left null like their `fwd_ll`.
     gid = t.select(pl.struct("qid", "formula", "has").rank("dense") - 1).to_series().to_numpy()
     starts = np.flatnonzero(np.r_[True, gid[1:] != gid[:-1], True])
     dens = np.load(PEAKS / "dens.npy", mmap_mode="r").astype(np.float32)

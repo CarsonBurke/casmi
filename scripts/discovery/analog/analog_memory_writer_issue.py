@@ -103,7 +103,6 @@ def select(x, k):
 
 
 def prices(x, prior_scores, costs):
-    # Existing H baseline is a separate control, never an input to the two-route posterior.
     old = prior.issued.prepare(x)
     all_three = next(y for name, y in old.price(x.db[SELECT], x.delta[SELECT]) if name == "raw")
     require(io.sha(all_three) == prior_scores[0][READER]["raw"]["scores"], "unmatched three-route control")

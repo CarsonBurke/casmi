@@ -201,7 +201,6 @@ def assess(run, fit, pin, role):
         and (fit, pin) == (FIT, PIN),
         "wrong internal loss development grade",
     )
-    # This replay checks repeat on both roles and both policies as uint32 before labels.
     values, menus, doc = previous.replay(run, fit, pin)
     pairs = comparisons(tuple(values[role]["products"]))
     require(

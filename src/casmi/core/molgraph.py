@@ -133,7 +133,7 @@ def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, bond_pos, b
             e = used[r] + b
             bond_pos[r, e, 0] = o + 1 + data[bd + 2 * b]
             bond_pos[r, e, 1] = o + 1 + data[bd + 2 * b + 1]
-            bond[r, e] = data[bf + b * N_BOND_FEAT]  # bond type, 1..4
+            bond[r, e] = data[bf + b * N_BOND_FEAT]
         used[r] += m
     return -1
 
@@ -200,5 +200,5 @@ def graph_pairs(batch: dict[str, torch.Tensor]) -> torch.Tensor:
     code = torch.where(atom[:, :, None] & glob[:, None, :] & same, SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND, code)
     code = torch.where(eye & ~atom[:, :, None], SPD_SELF * N_BOND_CODES + NO_BOND, code)
     code = code.view(-1).index_add(0, uv, bond.view(-1)).index_add(0, vu, bond.view(-1)).view(R, L, L)
-    return code.to(torch.uint8)  # what a compiled backward keeps of it, where int64 would be 8x
+    return code.to(torch.uint8)
 

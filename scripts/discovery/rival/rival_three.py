@@ -67,7 +67,6 @@ class _Merge:
             self.tensor[start : start + len(raw)].copy_(torch.from_numpy(raw))
 
     def finish(self):
-        # An insertion after the very last occupied base row belongs to no streamed block.
         a = np.searchsorted(self.cuts, self.total)
         added = self.side[self.inserted[a] :]
         if len(added):

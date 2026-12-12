@@ -171,7 +171,6 @@ def summary(arm, slots, mod, hyp_score, no_hyp, design, engines, final, judge):
             why = "both"
         elif truth[h].any():
             why = "hyp"
-            # A listed hypothesis gets at most ±3.5 times its fitted coefficient.
             radius = 3.5 * arm.hyp_phys_weight * np.isfinite(q_physics[h])
             if (no_hyp[h] + radius)[truth[h]].max() < (no_hyp[h] - radius)[~truth[h]].max() - EPS:
                 counts["hyp_bound"] += 1
@@ -230,7 +229,6 @@ def paired_isolation(name, raw, judge, variants, sf, corrected_ko):
                 alone, groups = score_by_owner(module, slots, bundle, sf)
             reference = judge.grade(base)
             require(abs(reference.rr.mean() - target) < 1e-12, f"pair mismatch {arm} {policy}")
-            # Direct one-owner check for the largest observed displacement.
             worst = owner == owner[np.abs(base - alone).argmax()]
             one = module.score_bundle(slots.filter(pl.Series(worst)), bundle, sf)[0]
             np.testing.assert_allclose(one, alone[worst], rtol=0, atol=1e-10)

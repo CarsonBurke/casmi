@@ -22,7 +22,6 @@ def _mask(start, second=False):
 
 
 def _tape(start, mask):
-    # Fixed ranking scores, separate outside logits for every arm and owner.
     scores = {"visible": mask}
     x = np.arange(start[-1], dtype=np.float64)
     for k, arm in enumerate(ARMS):
@@ -54,7 +53,6 @@ def test_restore_canonical_slots_before_grading_both_anonymous_orders(example):
 def test_grader_agrees_with_physical_view_on_synthetic_candidate_ids(example):
     start, _ = example
     queries, slots, bounds = arrangement(start)
-    # Put synthetic slot IDs in one global and give some queries no ions.
     lengths = np.repeat(np.array([0, 1, 2, 0, 3])[queries], np.diff(bounds))
     signals = np.zeros((len(slots), 4), dtype=np.float32)
     signals[:, 0] = slots
@@ -84,7 +82,6 @@ def test_tampered_visible_set_rejected_even_if_all_columns_agree(example, replac
         mask[:] = False
     assert not np.array_equal(mask, scores["visible"])
     if replacement != "no_keys":
-        # Counts alone cannot establish which choice was hidden.
         np.testing.assert_array_equal(np.add.reduceat(mask, start[:-1]), np.diff(start) // 2)
     with pytest.raises(ValueError):
         judge.validate(start, _tape(start, mask))
@@ -99,7 +96,6 @@ def test_every_repeat_of_outside_checked_including_invisible_candidates(example,
         damaged[i] = np.nextafter(value, np.inf)
         with pytest.raises(ValueError):
             judge.validate(start, {**scores, name: damaged})
-    # A uniform nonfinite group satisfies the repetition condition in isolation.
     damaged = scores[name].copy()
     damaged[start[1] : start[2]] = np.inf
     with pytest.raises(ValueError):
@@ -180,7 +176,7 @@ def test_reject_misaligned_or_extra_columns(example, tamper):
 def test_missing_or_borrowed_answer_is_invalid_even_if_other_owners_have_keys(example, index):
     start, scores = example
     truth = start[:-1].copy()
-    truth[1] = index  # only [2, 8) belongs to this owner
+    truth[1] = index
     with pytest.raises(ValueError):
         judge.measure(
             start, truth, scores["visible"], scores["hard_full"], scores["hard_seen"], scores["hard_outside"]
@@ -200,10 +196,9 @@ def test_outside_logits_and_answer_visibility_stay_on_the_owner_axis(example, ar
         candidates = slots[mask[slots]]
         target = slots[mask[slots] != missing][0]
         truth.append(target)
-        rr.append(0.0 if missing else 1 / len(candidates))  # increasing logits, lowest visible key
+        rr.append(0.0 if missing else 1 / len(candidates))
         conditional.append(0.0 if missing else np.log(np.exp(seen[candidates] - seen[target]).sum()))
     result = judge.measure(start, np.array(truth), mask, full, seen, outside)
-    # An owner contributes once even if it has many visible or hidden keys.
     log_odds = np.arange(len(hidden)) * 0.7 - ARMS.index(arm)
     probability = 1 / (1 + np.exp(-log_odds))
     outside_loss = -np.log(np.where(hidden, probability, 1 - probability))

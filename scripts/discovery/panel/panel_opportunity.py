@@ -79,8 +79,6 @@ def _credits(start, control, treatment):
 def _extrema(start, rr, coefficients):
     """One key fixes all scores for the owner. Include the zero row for a miss."""
     a, b, c, d = coefficients
-    # Pair opposing terms before adding the two conditions, preserving exact
-    # zero on unchanged scores even when the mixture coefficients are inexact.
     change = (a * rr[0] + b * rr[1]) + (c * rr[2] + d * rr[3])
     return np.column_stack((np.minimum.reduceat(change, start), np.maximum.reduceat(change, start)))
 
@@ -125,8 +123,6 @@ class Bounds:
         member = _extrema(self._start, self._rr, ((1 - weight) @ table) / (n - k))
         missing = _extrema(self._start, self._rr, (weight @ table) / k)
         if absent is None:
-            # Starting from all members, exactly k increments must be taken.
-            # Two partitions give the k smallest lower and k largest upper.
             delta = missing - member
             assignment = np.zeros((2, n), dtype=bool)
             assignment[0, np.argpartition(delta[:, 0], k - 1)[:k]] = True
@@ -173,10 +169,8 @@ class Bounds:
 
 
 def _bounds(issued: Issue) -> Bounds:
-    # The signed producer guarantees one slot per (owner, metric key).
     start = issued.start
     width = np.diff(start)
-    # One extra row per owner represents the common miss, including empty bags.
     boundary = start + np.arange(len(start))
     rr = np.zeros((4, boundary[-1]), dtype=np.float64)
     offered = np.ones(boundary[-1], dtype=bool)

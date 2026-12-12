@@ -11,8 +11,6 @@ from scripts.v33 import reference_ceiling_transfer as model
 
 
 def test_retrieval_distinct_keys_polarity_alias_and_hidden_ions():
-    # c appears twice for the same identity. A hidden perfect hit and a raw-key
-    # spelling must lose even when they dominate every visible analogue.
     fp = np.zeros((7, 32), np.uint64)
     fp[:, 0] = [7, 7, 7, 1, 3, 5, 7]
     keys = np.array([b"a", b"b", b"v", b"c", b"c", b"d", b"e"])

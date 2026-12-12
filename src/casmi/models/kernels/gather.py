@@ -42,7 +42,6 @@ def _block_sums_kernel(grad, perm, keys, offsets, out, partial, nnz, rows, F, st
     i = tl.arange(0, BLOCK)
     k = b * BLOCK + i
     kmask = k < nnz
-    # Keys clamped to [-1, rows] before narrowing: out-of-range keys stay out of range (and sorted).
     seg = tl.minimum(tl.maximum(tl.load(keys + k, mask=kmask, other=rows), -1), rows).to(tl.int32)
     nxt = tl.minimum(tl.maximum(tl.load(keys + k + 1, mask=k + 1 < nnz, other=rows), -1), rows).to(tl.int32)
     src = tl.load(perm + k, mask=kmask, other=0).to(tl.int64) // K
@@ -86,7 +85,6 @@ def _block_finish_kernel(keys, offsets, out, partial, rows, F, stride_o, BLOCK: 
             acc = tl.load(partial + (b0 * 2 + which).to(tl.int64) * F + cols, mask=fmask, other=0.0)
             j = tl.arange(0, BLOCK_B)
             tile = tl.zeros((BLOCK_B, BLOCK_F), tl.float32)
-            # Unrolled: a long row's (the padding's) chain of partials keeps 8 loads in flight; the adds stay in order.
             for c in tl.range(b0 + 1, b1 + 1, BLOCK_B, loop_unroll_factor=8):
                 bb = c + j
                 tile += tl.load(partial + ((bb * 2).to(tl.int64) * F)[:, None] + cols[None, :],
@@ -123,7 +121,7 @@ def segment_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int, presorted: boo
     offsets = torch.searchsorted(keys, torch.arange(rows + 1, device=idx.device, dtype=keys.dtype))
     nnz, F = keys.shape[0], grad.shape[1]
     blocks = triton.cdiv(nnz, _BLOCK)
-    out = torch.zeros(rows, F, device=grad.device, dtype=grad.dtype)  # rows without entries
+    out = torch.zeros(rows, F, device=grad.device, dtype=grad.dtype)
     partial = torch.empty(blocks, 2, F, device=grad.device, dtype=torch.float32)
     block_f = min(64, triton.next_power_of_2(F))
     if blocks:
@@ -131,7 +129,6 @@ def segment_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int, presorted: boo
         wrap_triton(_block_sums_kernel)[grid](
             grad, perm, keys, offsets, out, partial, nnz, rows, F, grad.stride(0), out.stride(0), K,
             BLOCK=_BLOCK, BLOCK_F=block_f)
-        # One program per block, not per output row: a gradient table may hold far more rows than entries.
         wrap_triton(_block_finish_kernel)[grid](
             keys, offsets, out, partial, rows, F, out.stride(0), BLOCK=_BLOCK, BLOCK_F=block_f, BLOCK_B=16)
     return out

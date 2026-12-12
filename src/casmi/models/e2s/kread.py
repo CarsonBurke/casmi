@@ -159,7 +159,7 @@ class S1:
         other half (ties: the smallest)."""
         best = []
         for h in (True, False):
-            fit = self.half != h  # the other half
+            fit = self.half != h
             by = [split(self.own("all", lam)["rr"], self.e180, fit)["sel"] for lam in lambdas]
             best.append(float(lambdas[int(np.nanargmax(by))]) if np.isfinite(by).any() else 0.0)
         return best[0], best[1]
@@ -172,7 +172,7 @@ class S1:
     def swap(self, rivals: str) -> dict[str, np.ndarray]:
         """Mean over each query's donors (u alone: the prior is never part of the swap-controlled read)."""
         per = [self.per_query(self.u[:, r], rivals, self.donor_row[:, r]) for r in range(1, self.u.shape[1])]
-        with warnings.catch_warnings():  # a query without donors: NaN, not a warning
+        with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             return {k: np.nanmean(np.stack([p[k] for p in per]), 0) if per else np.full(self.nq, np.nan)
                     for k in ("rr", "top1")}
@@ -279,7 +279,7 @@ def probes(index: dict, raw: dict, glob: np.ndarray | None) -> dict:
         out[f"{name}_gate"] = auc_se(gate[sel], lab)
         if x is not None:
             out[f"{name}_lin"] = linear_probe(x[sel], lab, grp[sel])
-        out[f"{name}_chance_2se"] = 2 * auc_se(np.zeros(sel.sum()), lab)["se"]  # the SE at AUC .5
+        out[f"{name}_chance_2se"] = 2 * auc_se(np.zeros(sel.sum()), lab)["se"]
     return out
 
 
@@ -307,7 +307,7 @@ def s2_reads(index: dict, raw: dict) -> dict[str, np.ndarray]:
     order (`group_reads`), every member of a group over the same list, so a list offset is a position in each."""
     df = group_reads(index, raw, "s2")
     m, u = df["m"].to_numpy(), df["u"].to_numpy()
-    _, start, count = np.unique(m, return_index=True, return_counts=True)  # sorted by m: each member's rows contiguous
+    _, start, count = np.unique(m, return_index=True, return_counts=True)
     mi = np.repeat(np.arange(len(start)), count)
     off = np.arange(len(m)) - start[mi]
     truth = df["truth"].to_numpy()[start].astype(np.int64)
@@ -323,15 +323,14 @@ def s2_reads(index: dict, raw: dict) -> dict[str, np.ndarray]:
 
     rows = np.arange(len(m))
     own_rr, own_top1 = rank(rows, mi, (start + truth)[mi], off != truth[mi], len(start))
-    # Every ordered pair (a, b) of members of one group, a != b: a's truth under b's spectra.
     order = np.argsort(group, kind="stable")
     _, g_start, g_count = np.unique(group[order], return_index=True, return_counts=True)
-    per = np.repeat(g_count, g_count)  # each member's group size, in `order`
+    per = np.repeat(g_count, g_count)
     a = np.repeat(order, per)
     first = np.repeat(np.repeat(g_start, g_count), per)
     b = order[first + np.arange(len(a)) - np.repeat(np.cumsum(per) - per, per)]
     a, b = a[a != b], b[a != b]
-    pi = np.repeat(np.arange(len(a)), count[b])  # pair of each expanded row
+    pi = np.repeat(np.arange(len(a)), count[b])
     p_rows = start[b][pi] + np.arange(len(pi)) - np.repeat(np.cumsum(count[b]) - count[b], count[b])
     p_off = p_rows - start[b][pi]
     rival = (p_off != truth[a][pi]) & (p_off != truth[b][pi])
@@ -379,7 +378,7 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
     e180 = cur.e180
     lams = cur.lambdas(lambdas)
     own_x, own0 = cur.own_x("all", lams), cur.own("all")
-    ref_own, base_own = ref.own("all"), b.own("all")  # neither has a prior: lambda is moot
+    ref_own, base_own = ref.own("all"), b.own("all")
     out: dict = {"reference": "mle" if mle is not None else "base",
                  "sel": {"lambda_halves": lams, "sel": split(own_x["rr"], e180)["sel"], "sel_lambda0": split(own0["rr"], e180)["sel"],
                          "ref": split(ref_own["rr"], e180)["sel"], "base": split(base_own["rr"], e180)["sel"],
@@ -400,11 +399,9 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
             r["dep_vs_base"] = paired(o0["rr"] - sw["rr"], bo["rr"] - bs["rr"])
         s1[rivals] = r
     out["s1"] = s1
-    # The pre-registered comparisons against the reference (full vs mle): paired sel and paired dep gain.
     out["vs_ref"] = {"sel": paired_sel(own_x["rr"], ref_own["rr"], e180), "sel_lambda0": paired_sel(own0["rr"], ref_own["rr"], e180),
                      "dep_all": s1["all"]["dep_vs_ref"], "dep_generated": s1["generated"]["dep_vs_ref"]}
     out["vs_base"] = {"sel": paired_sel(own_x["rr"], base_own["rr"], e180), "dep_generated": s1["generated"]["dep_vs_base"]}
-    # Gates, against the reference.
     sw = s1["all"]["swap_vs_ref"]["rr"]
     out["swap_gate"] = {"gain": sw["mean"], "se": sw["se"], "ok": bool(sw["mean"] + sw["se"] <= 0.01),
                         "vs_base": s1["all"]["swap_vs_base"]["rr"]["mean"]}
@@ -421,12 +418,11 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
     out["gate"] = gate_means(index, raw)
     out["overflow"] = int(raw["overflow"])
     out["read_seconds_gpu"] = raw["seconds"].tolist()
-    if "s1_u32" in raw:  # read with `fp32_reads`
+    if "s1_u32" in raw:
         out["fp32"] = fp32_agreement(index, raw)
-    if "s2_u" not in raw:  # an S1-only read (`ktrain.Reader`; omni's without `kg_reads`): the diagnostics below are not in it
+    if "s2_u" not in raw:
         return out
     out["probe"] = probes(index, raw, glob)
-    # S2 and memorisation.
     s2, s2r, s2b = s2_reads(index, raw), s2_reads(index, mle if mle is not None else base), s2_reads(index, base)
     dr = s2["drawn"]
     out["s2"] = {k: {"all": float(np.nanmean(s2[k])), "drawn_truth": float(np.nanmean(s2[k][dr])),

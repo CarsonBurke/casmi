@@ -91,15 +91,12 @@ from casmi.rank import KEYS, shortlist_view, stage2_shortlist
 from casmi.studies.fgate_standalone import QUERIES, per_query
 
 OUT = otrain.ROOT / "data/e2s/omni/w1"
-KIN_NETWORK = "omni-control"  # the ladder preset a rung 2 checkpoint is read as (`--kin`)
-COUNT_HITS = 32  # the edge count's window cap (rung 2's count's); the reads' is the widest window it saw
+KIN_NETWORK = "omni-control"
+COUNT_HITS = 32
 GROUP = ["qid", "formula"]
 RANKS = ("rank_score", "rank_score_non_np")
-PRECISIONS = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}  # a `Read`'s @PRECISION
-UNSCORED = 2  # `casmi.molstore` status of a structure without a record
-
-
-# ------------------------------------------------------------------------------------------------------ build
+PRECISIONS = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
+UNSCORED = 2
 
 
 def table(all_formulas: bool = False) -> pl.DataFrame:
@@ -300,7 +297,7 @@ def prepare(t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, workers: int = 8
     smiles = t["smiles"].unique(maintain_order=True)
     order = smiles.to_frame().with_row_index("row").with_columns(pl.col("row").cast(pl.Int64))
     located = order.join(records(smiles, workers, log), on="smiles", how="left", maintain_order="left")
-    mols = MolStore(mol_cache())  # opened after `records`, so its view covers what they appended
+    mols = MolStore(mol_cache())
     rows = located["idx"].to_numpy().astype(np.int64)
     has_record = np.asarray(mols.status)[rows] != UNSCORED
     t = t.join(order, on="smiles", how="left", maintain_order="left").drop("smiles")
@@ -311,7 +308,7 @@ def prepare(t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, workers: int = 8
     ids = np.unique(np.concatenate([np.asarray(s, np.int64) for s in q["spectra"].to_list()]))
     packed = PackedSpectra.build(spectra, ids, max_peaks=fwd_cfg.max_peaks, power=fwd_cfg.intensity_power)
     summary = {"rows": t.height, "queries": t["qid"].n_unique(),
-               "truths": int(t["is_true"].sum()) if "is_true" in t.columns else None,  # a table without truths
+               "truths": int(t["is_true"].sum()) if "is_true" in t.columns else None,
                "scored_rows": int(t["ok"].sum()), "records": len(smiles), "records_missing": int((~has_record).sum()),
                "queries_without_spectra": q.filter(pl.col("spectra").list.len() == 0)["qid"].to_list(),
                "spectra": len(ids), "spectra_per_query": float(q["spectra"].list.len().mean()),
@@ -341,9 +338,6 @@ def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: 
     summary = p.summary | {"inputs": {k: file_digest(f) for k, f in inputs.items()}, "seconds": time.monotonic() - t0}
     (out / "build.json").write_text(json.dumps(summary, indent=1) + "\n")
     log(json.dumps(summary))
-
-
-# ---------------------------------------------------------------------------------------------------- degrade
 
 
 class DegradedSpectra:
@@ -421,9 +415,6 @@ def degrade(src: Path, out: Path, floor: float | None = None, cap: int | None = 
     return summary["degraded"]
 
 
-# ------------------------------------------------------------------------------------------------------ score
-
-
 def read_cells(t: pl.DataFrame, q: pl.DataFrame) -> odata.QueryCells:
     """The table's scored rows as per-query cells (`data.QueryCells`): a cell per row (its id the row's table
     index), its store row against every spectrum of its query (queries numbered in `q`'s order)."""
@@ -457,17 +448,13 @@ class TableReader(otrain.QueryLayout):
                 family: oshapes.ShapeFamily | None = None) -> None:
         """Read `tables` (`__init__`'s) from now on, their read sets fitted afresh (under `family`, if any); the
         graphs held for shapes they keep are reused on the next `graphs` call."""
-        # The read's window rows in their size class, as the graphs compile them (`gpumatch.RaggedModel`), and under a
-        # family its widest yet.
         self.hits = max(oshapes.read_hits(hits), 0 if family is None else family.hits)
-        # Read shapes carry raw peak counts for the kinetics emission (its cut flag) and for Q (`QueryReader`'s).
         carry = self.cfg.emission == "kinetics" or self.cfg.query
         self.raw_peaks = {n: raw for n, (_, _, raw) in tables.items()} if carry else None
         self.qsets = {n: rs for n, (rs, _, _) in tables.items()}
         self.cts = {n: CostTables(rs.store, rs.spectra, edges) for n, (rs, edges, _) in tables.items()}
         self._fit(self.cfg, family)
         self.family = replace(self.family, hits=self.hits)
-        # The last tables' graphs and collators index the last ladder: none is read until `graphs` binds the new one.
         self.amp = self.fp32 = self.qcollate = None
 
     def release(self) -> None:
@@ -633,7 +620,6 @@ def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.nda
     np.savez(out / "edges.npz", keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(eff_hits))
     if missing.any():
         part.unlink()
-    # count.json is written last: a count it does not record is redone.
     (out / "count.json").write_text(json.dumps(res | {"widest": widest, "basis": count_basis(out, adducts)}, indent=1) + "\n")
     return json.loads((out / "count.json").read_text())
 
@@ -650,11 +636,10 @@ def load_table(out: Path, *, raw_spectra_store: Path | None = None) -> tuple | p
     if not len(cells.cell):
         return t
     store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
-    # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
     source = build.get("store")
     if raw_spectra_store is None and source:
         raw_spectra_store = Path(source)
-    degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
+    degraded = out / "raw_peaks.npy"
     raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, raw_spectra_store)
     base = build.get("edges_base")
     return t, cells, queries, store, spectra, raw, Path(base) if base else None
@@ -689,7 +674,6 @@ def count_plan(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: n
         check_counted(out, keys)
         return CountPlan(True, len(keys))
     edges, widest, missing = np.zeros(len(keys), np.int64), 0, np.ones(len(keys), bool)
-    # A base counted under another vocabulary than the network's (bases count under the corpus's) is not used.
     if base is not None and tuple(adducts) == tuple(otrain.corpus_adducts()):
         have = np.load(base)
         assert int(have["hits"]) == COUNT_HITS, f"{base} was counted at another window cap"
@@ -733,7 +717,7 @@ class Read:
             raise ValueError(f"a read is NAME=PATH or NAME=kin:PATH, optionally @PRECISION: not {spec!r}")
         head, at, precision = rest.rpartition("@")
         amp = PRECISIONS.get(precision) if at else None
-        if amp is not None:  # an "@" that ends in no precision is the path's own
+        if amp is not None:
             rest = head
         else:
             amp = torch.float16
@@ -743,10 +727,6 @@ class Read:
         return cls(name, Path(rest.removeprefix("kin:")), kin, amp)
 
 
-# What a read never sees of a run's config: its training schedule, losses, kills, culls and bookkeeping. Networks whose
-# configs differ in these alone read under one reader and one compile (`graph_key`). Only listed fields are ignored:
-# a difference anywhere else, a new field included, costs a compile and never a wrong read. The tests read under a
-# config that raises on every listed field (`test_omni_evaluate.guarded`).
 UNREAD = frozenset({
     "steps", "nll_pairs", "rank_pairs", "phase_b", "read_every", "full_read_every", "diag_every", "log_every", "seed",
     "lambdas", "kill_wait", "kill_wait_steps", "kill_nll", "kill_nll_after", "kill_donor", "nll_tol", "run_dir",
@@ -817,7 +797,7 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
     if any(r.amp == torch.float32 for r in reads) and not check:
         require_fp32_matmul(device)
     if not check:
-        otrain._Bypasses.installed()  # before any compile
+        otrain._Bypasses.installed()
     tables, unread = {}, {}
     for out in outs:
         got = load_table(out)
@@ -828,14 +808,12 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         else:
             tables[out] = got
     networks = list(dict.fromkeys((r.path, r.kin) for r in reads))
-    # Before any read, so no network's scores are written beside a refusal.
     partial = [o for o in outs if any(k.startswith("complement") for k in json.loads((o / "build.json").read_text()).get("inputs", {}))]
     listed = [p for p, k in networks if network_config(None if k else p, p if k else None).readout_list]
     if partial and listed:
         raise ValueError(f"{partial} complete other tables' rows: R's list term of {listed} would read partial lists")
-    # Every network built (on the host) before anything is paid, and grouped by the graphs it reads under.
     families: dict[str, list] = {}
-    built = {}  # seconds each network's build took, recorded on its first read
+    built = {}
     for path, kin in networks:
         b0 = time.monotonic()
         cfg, net, record = network(None if kin else path, path if kin else None)
@@ -848,7 +826,7 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         for family in families.values():
             first, _, cfg, net, _ = family[0]
             for out, (_, cells, _, store, spectra, _, base) in tables.items():
-                if out not in keys:  # every cell against its query's spectra: the same under any unit width
+                if out not in keys:
                     rs = odata.QueryReadSet(str(out), store, spectra, cells, cfg.cands)
                     keys[out] = np.unique(keys_of(rs.i_mol, rs.i_spec))
                 plan[f"{first} | {out}"] = count_plan(out, cfg, net.cfg.adducts, keys[out], base).summary()
@@ -873,7 +851,7 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
     for family in families.values():
         n0 = time.monotonic()
         first, _, cfg, net, _ = family[0]
-        net = copy.deepcopy(net).to(device)  # the members stay on the host, each loaded into it in turn
+        net = copy.deepcopy(net).to(device)
         sets, counted = {}, {}
         file = None if shapes is True else shapes
         held = [oshapes.load(cfg, file)] if shapes is not False else None
@@ -890,9 +868,8 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         log(f"{first}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; "
             f"layout {reader.layout}; {len(family)} networks")
         setup = time.monotonic() - n0
-        # Each member's reads, by precision (one capture each), every member loaded in before its own.
         for (path, kin, own_cfg, own, record), read, capture in read_order(family, reads):
-            torch.cuda.reset_peak_memory_stats(device)  # each read's own peak, not the process's so far
+            torch.cuda.reset_peak_memory_stats(device)
             graphs, compiled = 0.0, {}
             setup += built.pop((path, kin), 0.0)
             if capture:
@@ -920,7 +897,7 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
                     write_read(out, name, t, queries, sets[str(out)][0], r, reader, own_cfg,
                                record | {"compile": compiled} | ({"inverse_dropped": True} if drop else {}),
                                counted[out], seconds, together, log)
-                    graphs = setup = 0.0  # paid once, recorded on the first read under them
+                    graphs = setup = 0.0
                     compiled = {}
                 if kept is not None:
                     with torch.no_grad():
@@ -941,7 +918,7 @@ def write_read(out: Path, name: str, t: pl.DataFrame, queries: pl.DataFrame, rs:
         "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
         "reader_hits": reader.hits, "layout": reader.layout, "batches": len(rs.ends), "seconds": seconds,
         "peak_vram_gib": torch.cuda.max_memory_reserved(reader.device) / 2**30}
-    if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
+    if lists is not None:
         res["lists"] = otrain.list_summary(lists)
         pl.DataFrame({"qid": queries["qid"].gather(lists[:, 0].astype(np.int64)), "cells": lists[:, 1].astype(np.int64),
                       "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{name}_lists.parquet")
@@ -970,7 +947,6 @@ def nothing_read() -> dict:
 def _write_scores(out: Path, name: str, t: pl.DataFrame, i_cell: np.ndarray, r: dict) -> np.ndarray:
     """A read's `<name>.parquet` and `<name>_channels.parquet` in `out`/scores; its score per table row."""
     (out / "scores").mkdir(exist_ok=True)
-    # The score first, straight from the read, so the channels' post-processing cannot cost the GPU read.
     s = np.full(t.height, np.nan)
     s[: len(r["score"])] = r["score"]
     t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
@@ -985,9 +961,6 @@ def _read_record(record: dict, cfg: otrain.OConfig, amp: torch.dtype, together: 
                                           "readout_list": cfg.readout_list, "inverse": cfg.inverse,
                                           "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
             "precision": str(amp).removeprefix("torch."), "tables_read_together": together}
-
-
-# ----------------------------------------------------------------------------------------------------- report
 
 
 def within_formula(t: pl.DataFrame, scores: tuple[str, str] = ("score", "score_non_np")) -> pl.DataFrame:

@@ -30,8 +30,6 @@ def belongs(mask, atom, flip):
 
 @njit(cache=True)
 def pair(masks, first, hits, loss, mass, amount, moves, scores, active, weight):
-    # Origin weights use the measured orientation for every arm, including
-    # forced direct and opposite. Only the compatibility test changes.
     size = 0
     best = 0.0
     for h in hits:

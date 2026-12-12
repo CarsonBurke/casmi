@@ -19,8 +19,6 @@ def _rows(*n):
 
 
 def _physical():
-    # Bridge products are (4,4),(2,6),(2,6). Connected bridge-pair
-    # products are 2,2,4. Ring products are 2,6,4,4,2,6 and 4,4.
     bridge = SimpleNamespace(
         sha256="drawing",
         index=np.array([[1, 0, 2], [0, 0, 0]], np.int32),
@@ -31,7 +29,7 @@ def _physical():
         hit_off=np.array([0, 1, 1, 1, 1, 1, 1], np.int32),
         hits=np.zeros((1, 8), np.uint8),
     )
-    bridge.whole[2, 0] = 1  # Disconnected, no primary/secondary opportunities.
+    bridge.whole[2, 0] = 1
     events = np.zeros((7, 8), np.uint8)
     events[:, :4] = [
         (0, 6, 0, 1),
@@ -70,7 +68,6 @@ def test_overlap_joint_conservation_and_measured_duplicates():
     assert ctx.hits[:7].exp().round().tolist() == [6, 6, 7, 6, 4, 7, 6]
     assert not ctx.primary[6:].any() and not ctx.hits[7:].any()
     area = ctx.integral(torch.ones(7), torch.ones(11), torch.tensor(1.0))
-    # One unit rate per unique molecular formula across both path families.
     assert area[0] + (-ctx.primary[:6]).exp().sum() == pytest.approx(3.0)
     assert not area[1:].any()
     raw = ctx.integral(torch.ones(7), torch.ones(11), torch.tensor(0.0))

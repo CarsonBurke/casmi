@@ -47,19 +47,14 @@ from __future__ import annotations
 
 import numpy as np
 
-# The LightGBM parameters a recipe may carry and how each maps; anything else is refused, so no parameter is dropped
-# silently. Metric and evaluation parameters act on no tree; threads, verbosity and determinism are run settings.
 _IGNORED = frozenset({"metric", "eval_at", "verbosity", "num_threads", "deterministic", "force_col_wise",
                       "force_row_wise", "device_type"})
 _MAPPED = frozenset({"objective", "lambdarank_truncation_level", "learning_rate", "num_leaves", "max_depth",
                      "min_data_in_leaf", "min_sum_hessian_in_leaf", "feature_fraction", "bagging_fraction",
                      "bagging_freq", "lambda_l2", "lambda_l1", "max_bin", "seed", "min_gain_to_split"})
-# LightGBM's defaults for the mapped parameters a recipe may leave out.
 LGB_DEFAULTS = {"max_depth": -1, "min_sum_hessian_in_leaf": 1e-3, "feature_fraction": 1.0, "bagging_fraction": 1.0,
                 "bagging_freq": 0, "lambda_l2": 0.0, "lambda_l1": 0.0, "max_bin": 255, "seed": 0,
                 "min_gain_to_split": 0.0, "min_data_in_leaf": 20, "lambdarank_truncation_level": 30}
-# LightGBM's max_cat_to_onehot default; XGBoost one-hot splits below its own value and partition-splits from it, as
-# LightGBM does for these features (e-m1:mk's fold 0 holds two-category splits on edit_kind/guided_kind).
 MAX_CAT_TO_ONEHOT = 4
 
 
@@ -86,20 +81,19 @@ def row_hessians(qids: np.ndarray, label: np.ndarray, group_weight: np.ndarray, 
     pos = np.arange(n_rows) - starts[group]
     gain = np.exp2(label.astype(np.float64)) - 1.0
     discount = 1.0 / np.log2(np.arange(max(sizes.max(initial=0), truncation)) + 2.0)
-    # IDCG@k: each query's gains in decreasing order, the first k discounted.
     order = np.lexsort((-gain, group))
     ideal = np.where(pos < truncation, gain[order] * discount[np.minimum(pos, len(discount) - 1)], 0.0)
     idcg = np.bincount(group, ideal, len(starts))
     inv_idcg = np.divide(1.0, idcg, out=np.zeros_like(idcg), where=idcg > 0)
     h = np.zeros(n_rows)
     for i in range(min(truncation, sizes.max(initial=0))):
-        below = pos > i  # rows j > i of a query holding a row at rank i
+        below = pos > i
         head = starts[group[below]] + i
         delta = (np.abs(gain[head] - gain[below]) * np.abs(discount[i] - discount[pos[below]])
                  * inv_idcg[group[below]])
         h[below] += delta / 2
         h += np.bincount(head, delta / 2, n_rows)
-    s = np.bincount(group, h, len(starts))  # each pair's |delta| reached both its rows as |delta| / 2
+    s = np.bincount(group, h, len(starts))
     norm = np.divide(np.log2(1.0 + s), s, out=np.ones_like(s), where=s > 0)
     w = np.asarray(group_weight, np.float32).astype(np.float64)
     return h * (norm * w * weight_factor(group_weight))[group]
@@ -181,5 +175,5 @@ def predict_ladder(booster, x, ladder: list[int]) -> np.ndarray:
     out = np.empty((len(ladder), x.shape[0]), np.float32)
     for j, k in enumerate(ladder):
         p = booster.inplace_predict(x, iteration_range=(0, k), predict_type="margin")
-        out[j] = p.get() if hasattr(p, "get") else p  # a CuPy array on the GPU
+        out[j] = p.get() if hasattr(p, "get") else p
     return out

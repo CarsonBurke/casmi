@@ -69,8 +69,6 @@ def extension_holds(drawings: pl.Series, wanted: pl.Series) -> pl.DataFrame:
         reports.append(cut_holds(got, wanted))
         todo.extend(chunk.filter(~chunk.is_in(got["smiles"].implode())).to_list())
     print(f"{CUT_CORES}: {len(drawings) - len(todo):,} cached, {len(todo):,} distinct drawings to cut", flush=True)
-    # Each worker emits a small ordered chunk. Commit periodically so an interrupted job retains the cut work
-    # that completed, and the host need not hold millions of strings from the whole missing population.
     pending, start = [], 0
     for rows in _imap(cut_cores_chunk, todo, grant(), 128, CUT_CORES):
         pending.extend(rows)
@@ -150,9 +148,6 @@ def choose_members(group: np.ndarray, e180: np.ndarray, n_scans: np.ndarray, sha
     n_public = n_scans[public]
     if public.sum() < 3:
         raise ValueError("too few public owners to bound one-to-two-scan exposure")
-    # Keep a whole e180 subset of each chosen group so the existing donor loss can still sample siblings.
-    # Match the nominal share for both the physical pool and 4:1 single/double draws. The final bound uses
-    # worst-case public single draws and all available synthetic second draws over one full population pass.
     choices, inverse = np.unique(group[synthetic], return_inverse=True)
     order = np.random.default_rng(SEED).permutation(len(choices))
     n_synthetic = n_scans[synthetic]
@@ -324,8 +319,6 @@ def projection(data: Path, guard: Path, stage: Path, share: float | None, *,
 
     eligible_members = pre_core & ~protected
     synthetic_scan = (scan_meta["lib"] == E180_LIB).to_numpy()[rows]
-    # A mixed-source owner may contribute its independent public scans. Enveda-180 acquisitions count only in the
-    # synthetic class, which the unit sampler already uses to keep donor cells within source.
     safe_scans &= eligible_members[position]
     if share is not None:
         safe_scans &= synthetic_scan == e180[position]

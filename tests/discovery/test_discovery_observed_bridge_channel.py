@@ -10,8 +10,6 @@ from scripts.discovery import observed_bridge_channel as channel
 
 
 def _raw(pmz, mz, adduct=6):
-    # C2H6 + C3H8 are distinct physical candidates. Include a padded owner
-    # and a measured owner whose known candidates have no bridge support.
     index = np.array([[2, 1, 0], [0, 0, 0], [1, 0, 0]], np.int32)
     whole = np.zeros((3, 24), np.uint8)
     whole[1, 5:10] = (2, 128, 0, 2, 6)

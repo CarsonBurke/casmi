@@ -11,7 +11,6 @@ from scripts.discovery import trajectory_site_graph as g
 
 
 def drawing(site=3, reorder=False):
-    # Attach an oxygen and a nitrogen to an otherwise uniform eight-ring.
     edges = [(i, (i + 1) % 8) for i in range(8)] + [(0, 8), (site, 9)]
     bonds = np.asarray(edges, np.uint8)
     columns = np.array([(4, 1, 1)] * 8 + [(1, 1, 0)] * 2, np.int8)
@@ -48,7 +47,6 @@ def test_separation_is_through_retained_arc():
     _, _, _, pos, head, links = drawing()
     q = np.empty(10, np.int32)
     dist = np.empty(10, np.uint8)
-    # Cut 0-1 and 6-7. Endpoints 1 and 6 are five steps apart, not three.
     assert g.separation(head, links, pos[0] ^ 1, pos[6], q, dist) == 5
     assert g.separation(head, links, pos[6] ^ 1, pos[0], q, dist) == 1
     assert g.separation(head, links, pos[0] ^ 1, pos[1], q, dist) == 0
@@ -80,8 +78,6 @@ def test_legacy_reconstruction():
 def test_leading_rival_census():
     from scripts.discovery import trajectory_site_alias as counter
 
-    # Two competing sites differing only beyond two steps, then the identical
-    # leader once more. All three share the product and parent inventories.
     selected = np.array([[0, 1, 2], [-1, -1, -1]], np.int64)
     head, links, codes, posa = [], [], [], []
     offset = np.arange(4, dtype=np.int32)

@@ -18,7 +18,6 @@ from scripts.discovery import panel_spectra as spectra
 from scripts.discovery import panel_spectra_issue as issue
 from scripts.discovery import panel_training as training
 
-# Owners 1 and 2 are relatives. 3 and 4 form a second family.
 OWNERS = np.array([1, 3, 2, 4, 6, 7, 5, 1, 7, 8], dtype="<u4")
 GROUPS = np.array([11, 11, 21, 21, 31, 41, 51, 61], dtype="<u4")
 
@@ -195,7 +194,6 @@ def test_locally_rebound_receipt_omitting_teacher_disagrees_with_training_recipe
     meta["parents"] = {}
     warm.receipt.write_bytes(ancestry._encode(meta))
     rebound = replace(warm, receipt_sha256=_digest(warm.receipt))
-    # The old byte check regards a freshly supplied pin as authoritative.
     ancestry.verify({"warm_start": rebound}, **spectra.observed_sources())
     child = _declaration("child", {"fit": [7]}, warm_start=rebound)
     _rejected(child, inner.Split(0), "recipe differs")

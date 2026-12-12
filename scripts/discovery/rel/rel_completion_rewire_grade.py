@@ -23,7 +23,6 @@ def evaluate(pin):
     require(np.isfinite(series).all() and series.shape[:2] == menu.sid.shape, "bad chemical lift")
     control = np.where(menu.valid, menu.scores, -np.inf)
     scores = [control, *(control + series[:, :, j] for j in range(2))]
-    # The prior is already locked over the exact ordered catalogue positions.
     labels = rel_issue_grade.attach(menu)
     rank = np.stack([grade.positions(x, labels.target)[0] for x in scores], axis=1)
     grade.verify_reference(menu, labels, rank[:, 0])

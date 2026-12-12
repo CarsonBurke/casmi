@@ -46,7 +46,6 @@ def reweight(y, channel, head, widths=isomer.CHANNELS):
     widths = (*widths, *([(y.shape[-1] - sum(widths)) // h] * h))
     contributions = torch.stack([a.sum(-1) for a in y.split(widths, dim=2)], dim=2)
     bits, latent = contributions.split((c, h), dim=2)
-    # Decompose y=q*x, then replace a softmax p by 1/n per direction.
     bit_shift = (bits * (1 / (c * channel[:, None, :]) - 1)).sum(-1)
     latent_shift = (latent * (1 / (h * head[:, None, :]) - 1)).sum(-1)
     return dict(uniform_bits=bit_shift, uniform_heads=latent_shift, uniform_both=bit_shift + latent_shift)

@@ -70,7 +70,6 @@ def interval(role, family, cells, rows):
 
 
 def grade(role):
-    # Validate both signed roles and their complete lists before access to any answers.
     locked, doc = issue.load(PIN)
     base, old = baseline.load(issue.BASE)
     selected = locked[role]

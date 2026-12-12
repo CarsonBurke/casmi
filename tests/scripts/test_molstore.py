@@ -41,16 +41,16 @@ from casmi.structure.graph import DrawnCache
 from scripts.maint import compact_molstore as compact
 
 SMILES = [
-    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",  # quercetin
-    "COC(=O)C1C(OC(=O)c2cc(OC)c(OC)c(OC)c2)CC2CN3CCc4c([nH]c5cc(OC)ccc45)C3CC2C1OC",  # reserpine
-    "CC(=O)Oc1ccccc1C(=O)O",  # aspirin
-    "C[C@H](N)C(=O)O",  # L-alanine
-    "C[C@@H](N)C(=O)O",  # D-alanine: its own record
+    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+    "COC(=O)C1C(OC(=O)c2cc(OC)c(OC)c(OC)c2)CC2CN3CCc4c([nH]c5cc(OC)ccc45)C3CC2C1OC",
+    "CC(=O)Oc1ccccc1C(=O)O",
+    "C[C@H](N)C(=O)O",
+    "C[C@@H](N)C(=O)O",
     "OCC1OC(O)C(O)C(O)C1O",
     "CS(=O)(=O)c1ccc(Cl)cc1Br",
     "[Na+].[Cl-]",
     "not a smiles",
-    "C[Xe]C",  # an element outside the table: unusable
+    "C[Xe]C",
     "CCCCCCCCCCCCCCCCCCCC(=O)OCC(COP(=O)(O)OCCN)OC(=O)CCCCCCCC=CCCCCCCCC",
 ]
 
@@ -84,8 +84,8 @@ def _assert_unique_matches(formulas: np.ndarray) -> None:
 
 def test_unique_formulas_signed_wide_and_empty():
     rng = np.random.default_rng(0)
-    _assert_unique_matches(rng.integers(-3, 4, (500, 16)).astype(np.int16))  # negative entries
-    _assert_unique_matches(rng.integers(0, 2000, (300, 16)).astype(np.int16))  # ranges overflow int64: row sort
+    _assert_unique_matches(rng.integers(-3, 4, (500, 16)).astype(np.int16))
+    _assert_unique_matches(rng.integers(0, 2000, (300, 16)).astype(np.int16))
     _assert_unique_matches(np.zeros((0, 16), np.int16))
 
 
@@ -96,7 +96,7 @@ def test_shared_store_records_match_built_store(tmp_path):
     ref = MolStore(tmp_path / "ref")
     first_store, first = candidate_store(SMILES[:5], workers=2)
     assert len(first_store) == 5 and sorted(first) == list(range(5))
-    assert [SMILES[i] for i in np.argsort(first)] == sorted(SMILES[:5])  # appended in SMILES order
+    assert [SMILES[i] for i in np.argsort(first)] == sorted(SMILES[:5])
     order = [7, 0, 9, 5, 7, 10, 1, 8, 2, 6, 3, 4]
     store, rows = candidate_store([SMILES[i] for i in order], workers=2)
     assert len(store) == len(SMILES) and rows[0] == rows[4]
@@ -120,7 +120,7 @@ def test_shared_store_recovers_from_interrupted_append(tmp_path):
     ref, store = MolStore(tmp_path / "ref"), MolStore(cache)
     for k, i in enumerate(range(3, 7)):
         assert _record(store, int(rows[k])) == _record(ref, i)
-    for name in names:  # nothing left over beyond the committed rows
+    for name in names:
         assert (tmp_path / f"{name}.bin").stat().st_size == getattr(store, name).nbytes
 
 
@@ -132,8 +132,6 @@ def test_featuriser_identity_ignores_docstrings_and_comments():
     assert ident[0] == ident[1] != ident[2]
 
 
-# Beyond `SMILES`: more than 64 atoms (fragments reach `frag_hi`), a cage, a charged aromatic ring, NH4+ (4 H, the
-# clip) and a fragment count over `MAX_FRAGMENTS` at three cuts (status 1).
 GRAPH_SMILES = [*SMILES, "C" * 70 + "O", "C12C3C4C1C5C2C3C45", "c1cc[n+](C)cc1", "[NH4+].[Cl-]", "C1CC2CCC1CC2",
                 "CC(C)" * 40 + "C"]
 
@@ -175,12 +173,12 @@ def test_graph_filled_cache_records_match_built_store(tmp_path):
     ref = MolStore(tmp_path / "ref")
     graphs = DrawnCache(tmp_path / "graphs")
     cache = GraphRecordCache(tmp_path / "records", graphs)
-    rows = cache.rows(pl.Series(GRAPH_SMILES[:4]), workers=2)  # no database rows yet: process_smiles
+    rows = cache.rows(pl.Series(GRAPH_SMILES[:4]), workers=2)
     assert len(graphs) == 0
     graphs.rows(pl.Series(GRAPH_SMILES[2:8]), workers=2)
     (graphs.root / "database.json").write_text("{}")
     rows = np.r_[rows, cache.rows(pl.Series(GRAPH_SMILES[4:]), workers=2, chunk=3)]
-    assert len(graphs) == len(GRAPH_SMILES) - 2  # the graphs of 0 and 1 were never needed
+    assert len(graphs) == len(GRAPH_SMILES) - 2
     store = MolStore(cache)
     for k, smiles in enumerate(GRAPH_SMILES):
         assert _record(store, int(rows[k])) == _record(ref, k), smiles
@@ -214,7 +212,6 @@ def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(
         assert len(graphs) == (len(GRAPH_SMILES) if with_graphs else 0)
 
 
-# ---------------------------------------------------------------- the shared store compacted, computed on read
 MORE = ["CCO", "c1ccccc1O", "CC(C)(C)OC(=O)N1CCC(CC1)C(=O)O"]
 
 
@@ -255,7 +252,7 @@ def test_compaction_keeps_every_record_and_refuses_old_readers(compacted, ref):
         assert _record(store, i) == _record(ref, GRAPH_SMILES.index(s)), s
     with pytest.raises(AttributeError, match="computes its frag_lo"):
         store.frag_lo  # noqa: B018
-    for name in COMPUTED:  # code from before reads none of them
+    for name in COMPUTED:
         assert (store_root / f"{name}.bin").is_dir()
     with pytest.raises(OSError):
         CSRCache(store_root, None, GROUPS).columns()
@@ -270,7 +267,7 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     cache = GraphRecordCache(root / "store", graphs)
     assert cache.computed
     rows = cache.rows(pl.Series(MORE), workers=1)
-    assert sorted(rows.tolist()) == list(range(len(smiles), len(smiles) + len(MORE)))  # in SMILES order
+    assert sorted(rows.tolist()) == list(range(len(smiles), len(smiles) + len(MORE)))
     store = MolStore(cache)
     for k, s in enumerate(MORE):
         assert _record(store, int(rows[k])) == _record(ref, len(GRAPH_SMILES) + k), s
@@ -289,7 +286,7 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     _same_files(tmp_path / "want", tmp_path / "grown")
     from casmi.e2s.kpack import source_of
 
-    assert source_of(tmp_path / "grown")[2].tolist() == order  # the cache's rows, packed then appended
+    assert source_of(tmp_path / "grown")[2].tolist() == order
 
     offs = layout_of(store, order)
     out = {name: np.zeros((int(offs[GROUP_OF[name]][-1]) + 2, *np.load(tmp_path / "want" / f"{name}.npy",
@@ -302,10 +299,10 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
         for name in GROUP_OF:
             want = np.load(tmp_path / "want" / f"{name}.npy")
             assert out[name][: len(want)].tobytes() == want.tobytes(), (threads, name)
-            assert not out[name][len(want):].any()  # nothing past the layout
+            assert not out[name][len(want):].any()
     with pytest.raises(ValueError, match="layout"):
         gather_into(store, order[::-1], out, offs)
-    for name in ("frag_lo", "atom_feat"):  # a short buffer is refused, not written past
+    for name in ("frag_lo", "atom_feat"):
         short = out | {name: out[name][: int(offs[GROUP_OF[name]][-1]) - 5]}
         with pytest.raises(ValueError, match="room"):
             gather_into(store, order, short, offs)
@@ -314,7 +311,7 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
                                                                   "formula_off": np.zeros(2, np.int64)})
 
 
-@pytest.mark.parametrize("piece", [1, 1 << 20])  # a piece a row (threads at work) and one piece in all
+@pytest.mark.parametrize("piece", [1, 1 << 20])
 @pytest.mark.parametrize("computed", [True, False])
 def test_a_window_of_a_store_is_its_rows_byte_for_byte(compacted, ref, piece, computed):
     """`graphtable.molstore_window`: its row k reads as the source's row rows[k] (record, fill, gather_into), any
@@ -333,7 +330,7 @@ def test_a_window_of_a_store_is_its_rows_byte_for_byte(compacted, ref, piece, co
     assert window.computed is computed and window._groups is store._groups
     assert len(window) == len(rows) and window._checked
     assert set(window._mapped) == set(store._mapped)
-    assert all(type(x) is np.ndarray and not x.flags.writeable for x in window._mapped.values())  # copies, read-only
+    assert all(type(x) is np.ndarray and not x.flags.writeable for x in window._mapped.values())
     assert pinned_bytes(window) == sum(x.nbytes for x in window._mapped.values()) > 0
     assert window_bytes(store, rows) == pinned_bytes(window)
     for k, i in enumerate(rows.tolist()):
@@ -360,14 +357,14 @@ def test_a_csr_window_copies_rows_in_pieces_of_bytes():
 
     rng = np.random.default_rng(0)
     lengths = rng.integers(0, 9, 500)
-    lengths[[7, 300]] = 4000  # two heavy rows: each is a piece alone at a small piece size
+    lengths[[7, 300]] = 4000
     off = np.r_[0, np.cumsum(lengths)].astype(np.int64)
     a = rng.integers(-100, 100, (int(off[-1]), 3)).astype(np.int16)
     b = rng.integers(0, 255, int(off[-1])).astype(np.uint8)
     nbytes = lengths * (a.itemsize * 3 + b.itemsize)
     work = pieces(nbytes, 1000)
-    assert [x for ab in work for x in range(*ab)] == list(range(len(lengths)))  # every row once, in order
-    assert all(nbytes[s:e].sum() < 1000 + nbytes[e - 1] for s, e in work)  # a piece passes its size by one row at most
+    assert [x for ab in work for x in range(*ab)] == list(range(len(lengths)))
+    assert all(nbytes[s:e].sum() < 1000 + nbytes[e - 1] for s, e in work)
     assert (7, 8) in work and (300, 301) in work
     assert pieces(np.zeros(0, np.int64)) == []
     for rows in (np.arange(500), np.sort(rng.choice(500, 200, replace=False)), rng.integers(0, 500, 300),
@@ -409,13 +406,13 @@ def test_read_ahead_holds_copies_and_a_failed_batch_fails_only_its_bad_row(compa
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
     rows = np.arange(len(smiles))
     store.read_ahead(rows, threads=1)
-    for i in rows[1:].tolist():  # row 0 computed by `read_ahead` itself: its graph columns are the map's
+    for i in rows[1:].tolist():
         rec = store.record(i)
         assert all(x.base is None for x in vars(rec).values() if isinstance(x, np.ndarray)), i
     assert store._held_bytes == sum(molstore._record_bytes(r) for r in store._held.values())
 
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
-    store.record(0)  # loaded and checked: the batch below is the read-ahead thread's
+    store.record(0)
     bad, compute = int(rows[-1]), MolStore._fill
 
     def failing(self, rows_, out, fa, ua, radix=molstore._RADIX):
@@ -441,9 +438,9 @@ def test_a_forked_reader_reads_ahead_on_one_thread_with_the_compiled_pass_loaded
     hold = MolStore._hold
     monkeypatch.setattr(MolStore, "_hold", lambda self, rows, threads: (seen.append(threads), hold(self, rows, threads))[1])
     store.read_ahead(np.arange(len(smiles)))
-    assert 0 in store._held  # computed here, first
+    assert 0 in store._held
     pid = os.fork()
-    if pid == 0:  # the child: its own state, one thread
+    if pid == 0:
         code = 1
         try:
             store.record(1)
@@ -468,12 +465,12 @@ def test_a_dropped_store_is_freed_and_its_read_ahead_thread_ends(compacted):
     for _ in range(3):
         store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
         store.read_ahead(np.arange(len(smiles)), threads=1)
-        store.record(len(smiles) - 1)  # its batch done
+        store.record(len(smiles) - 1)
         refs.append(weakref.ref(store))
         threads.append(next(t for t in threading.enumerate() if t.name == "molstore-ahead" and t.is_alive()
                             and t not in threads))
         del store
-    assert molstore._load_dispatchers.cache_info().currsize == 1  # before the first thread ran
+    assert molstore._load_dispatchers.cache_info().currsize == 1
     gc.collect()
     assert all(r() is None for r in refs)
     for t in threads:
@@ -499,7 +496,7 @@ def test_a_read_ahead_thread_that_dies_fails_its_batches_and_is_started_again(co
     monkeypatch.setattr(MolStore, "_hold", dying)
     store.read_ahead(rows[:2], threads=1)
     entered.wait(5)
-    store.read_ahead(rows[2:], threads=1)  # queued behind the dying batch
+    store.read_ahead(rows[2:], threads=1)
     release.set()
     for i in rows.tolist():
         assert _record(store, i) == _record(ref, GRAPH_SMILES.index(smiles[i]))
@@ -560,7 +557,7 @@ def _same_files(want: Path, got: Path) -> None:
 def test_a_store_held_records_bound_and_a_moved_computation_fails_the_canary(compacted, monkeypatch):
     root, smiles = compacted
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
-    monkeypatch.setattr(MolStore, "HELD_BYTES", 1)  # one held record: every read past it computed again
+    monkeypatch.setattr(MolStore, "HELD_BYTES", 1)
     a = [np.array(x) for x in store.fragments(3)]
     store.formula_table(4)
     assert len(store._held) == 1 and all((x == y).all() for x, y in zip(a, store.fragments(3), strict=True))
@@ -571,14 +568,14 @@ def test_a_store_held_records_bound_and_a_moved_computation_fails_the_canary(com
     path.write_text(json.dumps(canary))
     try:
         moved = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
-        for _ in range(2):  # and stays failed: no read after the first is served
+        for _ in range(2):
             with pytest.raises(RuntimeError, match="canary"):
                 moved.fragments(0)
     finally:
         path.write_text(kept)
-    with pytest.raises(ValueError, match="read-only"):  # a held record is every reader's: not to be written
+    with pytest.raises(ValueError, match="read-only"):
         store.fragments(3)[0][0] = 1
-    assert store.atoms(0).shape[1] == COLUMNS["atom_feat"][1][0]  # graph columns need no computation
+    assert store.atoms(0).shape[1] == COLUMNS["atom_feat"][1][0]
 
 
 def test_verify_reports_a_differing_row_and_swap_refuses(tmp_path):
@@ -587,7 +584,7 @@ def test_verify_reports_a_differing_row_and_swap_refuses(tmp_path):
     store = MolStore(CSRCache(root, None, GROUPS))
     usable = int(np.flatnonzero(np.diff(store.frag_off) > 1)[0])
     at = int(store.frag_off[usable]) + 1
-    with open(root / "frag_formula.bin", "r+b") as f:  # one fragment's formula index moved
+    with open(root / "frag_formula.bin", "r+b") as f:
         f.seek(at * 4)
         f.write(np.int32(store.frag_formula[at] + 1).tobytes())
     tally = compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)
@@ -607,7 +604,7 @@ def test_rollback_restores_the_full_store_with_the_rows_appended_since(tmp_path)
     compact.swap(root, tmp_path / "out", workers=1, log=lambda _: None)
     graphs = DrawnCache(tmp_path / "graphs")
     GraphRecordCache(root, graphs).rows(pl.Series(MORE[:2]), workers=1)
-    stale = GraphRecordCache(root, graphs)  # opened compact, appending after the rollback
+    stale = GraphRecordCache(root, graphs)
     compact.rollback(root, tmp_path / "out", log=lambda _: None)
     assert stored_groups(root) is GROUPS and (root / "hydrogens.bin").is_dir()
     with pytest.raises(RuntimeError, match="layout changed"):
@@ -619,7 +616,7 @@ def test_rollback_restores_the_full_store_with_the_rows_appended_since(tmp_path)
     for name in [*COLUMNS, *(g for g in GROUPS if g)]:
         assert (root / f"{name}.bin").read_bytes() == (tmp_path / "want" / f"{name}.bin").read_bytes(), name
 
-    compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)  # a rolled-back store compacts again
+    compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)
     compact.swap(root, tmp_path / "out", workers=1, log=lambda _: None)
     assert stored_groups(root) is STORED_GROUPS and (root / "hydrogens.bin").is_file()
 
@@ -663,7 +660,7 @@ def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, 
     quiet, stops = {"log": lambda _: None}, {}
     _full_store(tmp_path / "base" / "store", smiles)
     compact.verify(tmp_path / "base" / "store", tmp_path / "base" / "out", workers=1, **quiet)
-    shutil.copytree(tmp_path / "base", tmp_path / "again", symlinks=True)  # a rolled-back store, verified again
+    shutil.copytree(tmp_path / "base", tmp_path / "again", symlinks=True)
     compact.swap(tmp_path / "again" / "store", tmp_path / "again" / "out", workers=1, **quiet)
     compact.rollback(tmp_path / "again" / "store", tmp_path / "again" / "out", **quiet)
     compact.verify(tmp_path / "again" / "store", tmp_path / "again" / "out", workers=1, **quiet)
@@ -705,4 +702,4 @@ def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, 
                 break
         else:
             raise AssertionError(f"{step} never finished unstopped")
-    assert min(stops.values()) >= 8, stops  # each rename a stop: none skipped
+    assert min(stops.values()) >= 8, stops

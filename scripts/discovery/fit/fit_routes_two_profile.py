@@ -20,9 +20,6 @@ from scripts.discovery.refit_model_data import require, sha
 
 
 def recipes(archive, n):
-    # Uniform sample on the unlabelled FIT axis. Carrier grouping and both
-    # assignments use observed tuples unchanged. Omit half the exact shared
-    # placements deliberately to exercise the cache-miss path.
     old = archive.bridge
     take = np.linspace(0, len(old.index) - 1, n, dtype=np.int32)
     raw = replace(old, index=old.index[take], values=old.values[take])

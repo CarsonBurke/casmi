@@ -44,18 +44,16 @@ from numba import njit
 import casmi
 from casmi.cache import file_arrays
 
-# The tree's root by `casmi`'s own place, which no layout moves: this file also serves, copied to its former place
-# (`casmi/data/mirrors.py`), in archived trees from before the layer layout (`kaggle/build_assets.py`'s S2o adapters).
 ROOT = Path(casmi.__file__).resolve().parents[2]
 LIBRARY_STORE = ROOT / "data/library/spectra_store"
 MIRRORS = ROOT / "data/library/mirrors"
-TOL = 1e-3  # Da: every m/z of a copy, in sorted order
-TOL_BUILD = 5e-3  # Da: what the stored candidate pairs pass; a looser rule than TOL can be read off them
-ICOS = 0.99  # aligned intensity cosine of a copy (rescaled or rounded intensities keep it near 1)
-N_MIN = 4  # peaks
+TOL = 1e-3
+TOL_BUILD = 5e-3
+ICOS = 0.99
+N_MIN = 4
 PROCESSED_MIN_PEAKS = 8
-PREC = 1.5  # Da: precursor m/z of a copy
-VERSION = 1  # of the pair search and rule; part of the cache directory's name
+PREC = 1.5
+VERSION = 1
 
 
 @njit(cache=True)
@@ -199,7 +197,7 @@ def pairs_with(store, mz: np.ndarray, intensity: np.ndarray, off: np.ndarray, pr
     modes = np.concatenate([store.meta["mode"].to_numpy()[rows], np.asarray(mode)])
     pairs = annotate(pairs, both_off, precursor, modes)
     index = np.concatenate([rows, len(store) + np.arange(len(n_new))]).astype(np.int64)
-    keep = pairs["b"] >= len(rows)  # at least one new spectrum (b > a)
+    keep = pairs["b"] >= len(rows)
     return {k: (index[v[keep]] if k in ("a", "b") else v[keep]) for k, v in pairs.items()}
 
 

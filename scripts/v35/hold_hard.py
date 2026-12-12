@@ -92,7 +92,6 @@ def cohort(start, pairs, raw):
 
 
 def summarize(start, component, truth, partner, scores, groups):
-    # Preserve the exact 37246 grader under a local treatment name.
     controls = {k: v for k, v in scores.items() if k != "stable"}
     require("full" not in controls, "reserved treatment label")
     cells = hold_judge.summarize(

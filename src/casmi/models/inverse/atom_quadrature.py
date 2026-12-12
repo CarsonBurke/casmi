@@ -37,7 +37,6 @@ def addresses(groups, offsets, mz, intensity, precursor, charge, views=VIEWS, po
                 weights[k - a] = total
             if not total > 0:
                 raise ValueError("empty acquisition mass")
-            # Draw all integer r for which (r+1/2)/size belongs to this scan.
             lo = int(np.ceil(size * (s - first) / (end - first) - 0.5))
             hi = int(np.ceil(size * (s - first + 1) / (end - first) - 0.5))
             k = a
@@ -62,7 +61,6 @@ class Peaks(NamedTuple):
 def select(x, positions):
     """One physical ion, its complementary loss, intensity and acquisition state."""
     peak, scan = positions.long().unbind(-1)
-    # No positions are requested for unsupported owners at scoring time.
     mz = x.mz[peak]
     precursor = x.pmz[scan]
     charge = x.charge[scan].float()

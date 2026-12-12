@@ -355,7 +355,6 @@ def inspect(role):
         np.all(reach[ids >= 0] < tolerance[ids >= 0]),
         "a control requires matched events beyond the authenticated incidence",
     )
-    # Decline calibrated shifts beyond the authenticated incidence window.
     unbound = reach + np.abs(values[:, 2]) >= tolerance
     omitted = np.unique(ids[unbound & (ids >= 0)])
     summary.update(ineligible_calibrated=len(omitted))

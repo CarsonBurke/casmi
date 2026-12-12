@@ -81,7 +81,6 @@ def issue(scope):
     banned = exclusions([])
     sids = np.full((len(g), KEEP), -1, np.int32)
     sims = np.full((len(g), KEEP), -1, np.float32)
-    # Precompile without a search; workers write to disjoint request rows.
     buf = np.empty((1 << 20, 32), np.uint64)
     search(buf, 0, 0, 0, banned, rows[:0], refs, bits, sids, sims)
     start = perf_counter()

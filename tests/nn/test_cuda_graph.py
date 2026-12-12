@@ -75,20 +75,16 @@ def test_first_host_copy_follows_pending_writes_to_recycled_staging_allocation()
     size = 1 << 20
     device = torch.device('cuda')
     host = torch.full((size,), 73, dtype=torch.uint8).pin_memory()
-    # Other tests may leave equal-sized unused blocks in the cache. Remove
-    # those so the two allocations below are the blocks subsequently reused.
     torch.cuda.empty_cache()
     first = torch.empty(size, dtype=torch.uint8, device=device)
     second = torch.empty_like(first)
     pointers = {first.data_ptr(), second.data_ptr()}
-    # Queue enough work to let the independent copy stream finish H2D first.
-    # This diagnostic uses byte buffers only, without executing a model.
     torch.cuda._sleep(100_000_000)
     first.fill_(11)
     second.fill_(19)
     del first, second
     batch = StaticBatch(ByteShape(size), device)
-    batch.load(host)  # makes the staging buffer, on the first host batch
+    batch.load(host)
     assert batch.staging.data_ptr() in pointers, 'regression must exercise allocator reuse'
     assert torch.equal(batch.buf.cpu(), host)
     assert torch.equal(batch.staging.cpu(), host)
@@ -148,19 +144,19 @@ def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
         made = steps()
         prewarm([(s, h) for s, h in zip(made, hosts, strict=False)])
         for s, h in zip(made, hosts, strict=False):
-            s(h)  # captures, then replays
+            s(h)
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
         used = torch.cuda.memory_reserved(device) - before
         return used, made
 
-    _, made = reserved_after(lambda: graphs(True)[:1])  # one-time costs (cuBLAS workspaces) out of the figures
+    _, made = reserved_after(lambda: graphs(True)[:1])
     del made
     single, made = reserved_after(lambda: graphs(True)[:1])
     del made
     both, made = reserved_after(lambda: graphs(True))
     assert all(s.graph is not None for s in made)
-    for s, h in zip(made, hosts, strict=True):  # replays compute what the body computes eagerly
+    for s, h in zip(made, hosts, strict=True):
         s(h)
         torch.cuda.synchronize()
         want = _mlp_loss(net, s.batch.views['x'])
@@ -193,9 +189,9 @@ def test_a_call_without_a_buffer_replays_on_inputs_written_in_place():
     seen = []
     step.after_load = lambda buf: seen.append(buf.view(torch.float32)[:1].clone())
     source = torch.randn(256, 32, device=device)
-    for call in range(4):  # eager, capture, then replays
+    for call in range(4):
         rows = torch.randint(0, 256, (64,), device=device)
-        torch.cuda._sleep(5_000_000)  # the gather queued behind other work, as a pipeline's is
+        torch.cuda._sleep(5_000_000)
         torch.index_select(source, 0, rows, out=step.batch.views['x'])
         step(None)
         torch.testing.assert_close(step.out, source[rows].sum(1) * 2, rtol=0, atol=0)
@@ -233,7 +229,7 @@ def test_blocking_sync_takes_on_the_primary_context_and_a_late_call_checks_it():
 
     import casmi
 
-    env = os.environ | {"CASMI_SRC": str(Path(casmi.__file__).parents[1])}  # the children import this tree
+    env = os.environ | {"CASMI_SRC": str(Path(casmi.__file__).parents[1])}
     probe = ("import ctypes, torch\n"
              "from casmi.cuda_graph import use_blocking_sync\n"
              "use_blocking_sync()\n"
@@ -245,16 +241,14 @@ def test_blocking_sync_takes_on_the_primary_context_and_a_late_call_checks_it():
              "print(flags.value & 7)\n")
     out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.split()[-1] == "4"  # cudaDeviceScheduleBlockingSync
+    assert out.stdout.split()[-1] == "4"
     late = "import torch\nfrom casmi.cuda_graph import use_blocking_sync\ntorch.ones(1, device='cuda')\nuse_blocking_sync()\n"
     late_run = subprocess.run([sys.executable, "-c", late], capture_output=True, text=True, env=env)
     assert late_run.returncode != 0 and "before CUDA initialisation" in late_run.stderr
 
 
-
-
 def _graph_broken(x):
-    torch._dynamo.graph_break()  # its resume function is one frame every caller's specialisations add to
+    torch._dynamo.graph_break()
     return x + 1
 
 
@@ -292,7 +286,7 @@ def host_dynamo(monkeypatch):
     monkeypatch.setattr(torch, "compile", lambda fn, mode=None, **kw: compile(fn, backend="eager", **kw))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 8)
-    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", True)  # casmi's, at import
+    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", True)
     monkeypatch.setattr(cuda_graph, "_DECLARED", 0)
     monkeypatch.setattr(cuda_graph, "_REGIONS", {})
     torch._dynamo.reset()
@@ -312,7 +306,7 @@ def test_each_compiled_region_runs_its_declared_shapes_then_fails_and_nothing_el
     lengths = iter(range(3, 1000))
     toys = [cuda_graph.compile_static(m, variants=3) for m in (*(Toy() for _ in range(5)), Sub())]
     p, q = cuda_graph.compile_static(P(), variants=3), cuda_graph.compile_static(Q(), variants=3)
-    for region in (*toys, p, q):  # 24 shapes over one forward and one shared resume frame
+    for region in (*toys, p, q):
         for _ in range(3):
             n = next(lengths)
             assert region(torch.zeros(n)).shape == (n,)
@@ -320,12 +314,12 @@ def test_each_compiled_region_runs_its_declared_shapes_then_fails_and_nothing_el
     for region in (toys[0], toys[5], p):
         with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
             region(torch.zeros(next(lengths)))
-    fn = cuda_graph.compiled(lambda x: x * 2, variants=2, fullgraph=True)  # fullgraph raises past its own limit
+    fn = cuda_graph.compiled(lambda x: x * 2, variants=2, fullgraph=True)
     fn(torch.zeros(1)), fn(torch.zeros(2))
     with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
         fn(torch.zeros(3))
 
-    plain = torch.compile(lambda x: x - 1, dynamic=False)  # undeclared: Dynamo's 8, then an error
+    plain = torch.compile(lambda x: x - 1, dynamic=False)
     for n in range(1, 9):
         assert torch.equal(plain(torch.zeros(n)), -torch.ones(n))
     with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
@@ -341,7 +335,6 @@ def test_without_region_budgets_compiled_regions_share_the_summed_declaration(ho
     monkeypatch.setattr(cuda_graph, "_REGION_BUDGETS", False)
     Toy, Sub, P, Q = _toy_classes()
     lengths = iter(range(3, 1000))
-    # 2 variants each: 12 over one forward (five Toys and a Sub), 4 over P and Q's shared resume frame; 16 in all.
     toys = [cuda_graph.compile_static(m) for m in (*(Toy() for _ in range(5)), Sub())]
     p, q = cuda_graph.compile_static(P()), cuda_graph.compile_static(Q())
     for region in (*toys, p, q):
@@ -349,12 +342,12 @@ def test_without_region_budgets_compiled_regions_share_the_summed_declaration(ho
             n = next(lengths)
             assert region(torch.zeros(n)).shape == (n,)
     assert torch._dynamo.config.recompile_limit == 8
-    for _ in range(4):  # Toy's forward takes what the declarations leave (12 used of 16), then fails
+    for _ in range(4):
         toys[0](torch.zeros(next(lengths)))
     with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
         toys[0](torch.zeros(next(lengths)))
 
-    plain = torch.compile(lambda x: x - 1, dynamic=False)  # undeclared: Dynamo's 8, then an error
+    plain = torch.compile(lambda x: x - 1, dynamic=False)
     for n in range(1, 9):
         assert torch.equal(plain(torch.zeros(n)), -torch.ones(n))
     with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
@@ -391,7 +384,7 @@ def test_a_site_compiled_anew_at_every_call_reuses_its_region_and_its_entries(ho
     assert eval_frame._get_total_cache_entry_count(Toy.forward.__code__) == 1
 
     a, b = cuda_graph.compile_static(Toy(), variants=2), cuda_graph.compile_static(Toy(), variants=2)
-    for region, lengths in ((a, (5, 6)), (b, (7, 8))):  # together 4 shapes; each its own 2
+    for region, lengths in ((a, (5, 6)), (b, (7, 8))):
         for n in lengths:
             region(torch.zeros(n))
     for region in (a, b):
@@ -441,7 +434,7 @@ def test_without_region_budgets_a_compiled_function_inlines_into_a_compiled_call
     outer = torch.compile(lambda x: inner(x) * 2, fullgraph=True)
     x = torch.linspace(0, 1, 5)
     assert torch.allclose(outer(x), x.sin() * 2)
-    assert torch.allclose(inner(x), x.sin())  # and called eagerly, its own compiled region
+    assert torch.allclose(inner(x), x.sin())
 
 
 def test_with_failing_off_a_fullgraph_region_runs_eager_past_its_limit(host_dynamo, monkeypatch):
@@ -455,8 +448,6 @@ def test_with_failing_off_a_fullgraph_region_runs_eager_past_its_limit(host_dyna
         assert torch.equal(fn(torch.zeros(n)), torch.ones(n))
 
 
-# Raw `torch.compile` calls left in src/casmi, each with why it is not `cuda_graph.compiled`: ahead-of-time compiles
-# (`.aot_compile`: one fixed signature, no recompile path).
 RAW_COMPILES = {
     "f0_runtime.py": 1,
     "one/fread_fixed.py": 1,
@@ -481,7 +472,6 @@ def test_every_compile_in_casmi_goes_through_the_one_budgeted_entry():
         if rel == "cuda_graph.py" or "compile" not in text:
             continue
         for node in ast.walk(ast.parse(text)):
-            # torch.compile and torch._dynamo.optimize, called or as a bare decorator, and either imported by name
             if isinstance(node, ast.Attribute) and (
                     (node.attr == "compile" and isinstance(node.value, ast.Name) and node.value.id == "torch")
                     or (node.attr == "optimize" and isinstance(node.value, ast.Attribute)
@@ -528,7 +518,7 @@ def test_one_libdevice_is_pinned_at_import_and_an_explicit_one_is_kept(monkeypat
     assert env == {"TRITON_LIBDEVICE_PATH": str(want)} and want.is_file()
     import os
 
-    assert os.environ.get("TRITON_LIBDEVICE_PATH")  # this process's, pinned at import
+    assert os.environ.get("TRITON_LIBDEVICE_PATH")
 
 
 @pytest.mark.gpu
@@ -561,5 +551,5 @@ def test_capture_collects_a_dead_cycle_that_holds_a_default_stream_graph():
     graph.replay()
     torch.cuda.synchronize()
     with torch.no_grad():
-        expected = (2 * lin(x)).sum(0)  # the bias's gradient of sum(y^2): sum over rows of 2y
+        expected = (2 * lin(x)).sum(0)
     torch.testing.assert_close(lin.bias.grad, expected, rtol=1e-5, atol=1e-6)

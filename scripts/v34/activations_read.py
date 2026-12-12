@@ -100,7 +100,6 @@ def run_all():
         scores["neutral"][sl] = neutral.view(-1, 2).numpy()
         h[sl] = z.view(-1, 2, 64).numpy()
         if first == 0:
-            # Reorder independent measurements and reverse both candidates.
             order = torch.arange(0, len(x), 3).flip(0)
             torch.testing.assert_close(
                 -reader(x[order].flip(2), q[order], valid[order]).margin, margin[order], rtol=1e-5, atol=1e-5

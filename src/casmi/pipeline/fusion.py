@@ -39,7 +39,6 @@ def reordered(t: pl.DataFrame, ranks: Sequence[str], scores: Sequence[str], grou
     scored row are unchanged."""
     group = list(group)
     groups = t.select(group).unique(maintain_order=True).with_row_index("gid")
-    # A missing key is a value of its own: unmatched, its rows would share one group across the whole table.
     gid = (t.select(group).join(groups, on=group, how="left", maintain_order="left", nulls_equal=True)["gid"]
            .to_numpy().astype(np.int64))
     rows = np.flatnonzero(t.select(pl.col(scores[0]).is_not_null().any().over(group)).to_series().to_numpy())
@@ -53,10 +52,9 @@ def reordered(t: pl.DataFrame, ranks: Sequence[str], scores: Sequence[str], grou
         start = np.r_[True, (gid[by_score][1:] != gid[by_score][:-1]) | (key[by_score][1:] != key[by_score][:-1])]
         block = np.cumsum(start) - 1
         v = t[c].to_numpy().astype(np.float64)
-        sorted_v = v[rows[np.lexsort((-v[rows], g))]]  # group by group, as `by_score`
+        sorted_v = v[rows[np.lexsort((-v[rows], g))]]
         first = np.flatnonzero(start)
         lo, hi = np.minimum.reduceat(sorted_v, first), np.maximum.reduceat(sorted_v, first)
-        # A run of equal values keeps its value exactly: a mean's rounding would split it from equal values elsewhere.
         mean = np.where(lo == hi, lo, np.add.reduceat(sorted_v, first) / np.diff(np.r_[first, len(sorted_v)]))
         new = v.copy()
         new[by_score] = mean[block]

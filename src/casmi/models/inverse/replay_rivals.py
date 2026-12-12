@@ -35,14 +35,12 @@ class Replay:
             raise ValueError("catalogue address out of range")
         device = table.bits.device
         batch = table.rows.shape[-1]
-        # Keep padded rows out of owner state, even when every pad repeats a live ID.
         self.scratch = torch.arange(self.count, self.count + batch, device=device)
         total = self.count + batch
         self.history = torch.full((total, DRAWS * PASSES), self.sentinel, dtype=torch.int32, device=device)
         self.winner = torch.full((total,), self.sentinel, dtype=torch.int32, device=device)
         self.steps = torch.zeros(total, dtype=torch.long, device=device)
         self.columns = torch.arange(DRAWS, device=device)
-        # A separate draw for each owner and visit. This never advances the model's dropout stream.
         gen = torch.Generator(device=device).manual_seed(38232)
         self.draw = torch.rand((total, PASSES), device=device, generator=gen)
 
@@ -73,8 +71,6 @@ class Replay:
         packet, sort = packet.sort(dim=1)
         pos = pos.gather(1, sort)
 
-        # Rotation can wrap inside a packet. Keep each repeated address exact,
-        # and mark only previously unseen addresses for the next history write.
         col = torch.searchsorted(packet, old).clamp_max_(DRAWS - 1)
         seen = old != self.sentinel
         overlap = seen & (packet.gather(1, col) == old)
@@ -85,7 +81,6 @@ class Replay:
         unique = (~valid[:, 1:] | (packet[:, 1:] != packet[:, :-1])).all()
         torch._assert_async(unique & (n_fresh == torch.minimum(left, count)).all(), "inconsistent rotation")
 
-        # Exclude both routes of exact exposure from the old residual.
         keep = (best != self.sentinel) & (packet != best).all(1, keepdim=True)
         residual = seen & ~overlap & (old != best)
         ranks = residual.cumsum(1, dtype=torch.int32)
@@ -111,8 +106,6 @@ class Replay:
         self.steps[contest.owner] = contest.step + live.long()
 
     def expanded(self, model, query, scores, other, composition, live, contest):
-        # Only the requesting owner sees the stored candidate. No cross-owner
-        # multiplication or broadcast of 2B independently retrieved structures.
         addresses = contest.addresses[:, DRAWS:].contiguous().view(-1).long()
         data, _, _ = self.table.gather(addresses)
         embeddings = model.candidate(data).view(len(query), 2, -1)

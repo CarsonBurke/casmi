@@ -44,8 +44,6 @@ def _groups(data, indices, split):
 
 
 def _reweight(logits, incumbent, start, counts):
-    # Use extended-precision sums as an independent reference for normalization
-    # at temperature 1. Shift by a within-group maximum before exponentiation.
     def partition(values):
         peak = np.maximum.reduceat(values, start)
         scaled = np.exp(values - np.repeat(peak, counts))

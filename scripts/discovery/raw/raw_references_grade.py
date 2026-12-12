@@ -72,7 +72,6 @@ def summary(x, truth, group, external, cut):
     if external:
         rows &= x["external"]
     count = len(x["off"]) - 1
-    # Distinct query and donor indices imply a non-sharing choice of two pairs.
     link = x["link"][rows]
     repeated = np.ones(count, bool)
     for col in ("qscan", "reference"):

@@ -22,11 +22,11 @@ def _masks() -> dict[str, tuple[torch.Tensor | None, int]]:
     """Masks by kind, with the query-axis dimension a `queries` call slices (None: the mask broadcasts)."""
     g = torch.Generator().manual_seed(1)
     lengths = torch.tensor([9, 6, 3])
-    keys = torch.arange(N)[None] < lengths[:, None]                 # (B, N) key padding
+    keys = torch.arange(N)[None] < lengths[:, None]
     seg = torch.tensor([[0] * 4 + [1] * 5, [0] * 6 + [-1] * 3, [2] * 3 + [-1] * 6])
-    block_diag = (seg[:, :, None] == seg[:, None, :])[:, None]      # (B, 1, N, N): packed spectra
-    block_diag |= torch.eye(N, dtype=torch.bool)                    # padding rows attend to themselves
-    bias = torch.randn(B, H, N, N, generator=g, dtype=torch.float64)  # additive, per head
+    block_diag = (seg[:, :, None] == seg[:, None, :])[:, None]
+    block_diag |= torch.eye(N, dtype=torch.bool)
+    bias = torch.randn(B, H, N, N, generator=g, dtype=torch.float64)
     return {"none": (None, -1), "key_padding": (keys[:, None, None], -1), "block_diagonal": (block_diag, 2),
             "additive": (bias, 2)}
 
@@ -51,7 +51,7 @@ def test_queries_still_attend_to_every_token():
     block = _block()
     x = torch.randn(B, N, D, dtype=torch.float64)
     y = x.clone()
-    y[:, -1] += torch.randn(D, dtype=torch.float64)  # not a constant shift, which LayerNorm would erase
+    y[:, -1] += torch.randn(D, dtype=torch.float64)
     with torch.no_grad():
         assert not torch.allclose(block(x, None, queries=2), block(y, None, queries=2))
 
@@ -67,9 +67,6 @@ def test_queries_gradients_are_those_of_the_full_block_sliced():
     torch.testing.assert_close(x.grad, x_ref.grad, rtol=1e-10, atol=1e-12)
     for (name, p), q in zip(block.named_parameters(), ref.parameters(), strict=True):
         torch.testing.assert_close(p.grad, q.grad, rtol=1e-10, atol=1e-12, msg=name)
-
-
-# make_optimizers(lr_scale=...)
 
 
 class _Model(torch.nn.Module):
@@ -96,7 +93,7 @@ def _groups(opts) -> dict[int, tuple[str, float, float]]:
     for opt in opts:
         for g in opt.param_groups:
             for p in g["params"]:
-                assert id(p) not in out  # every parameter in one group
+                assert id(p) not in out
                 out[id(p)] = (type(opt).__name__, g["base_lr"], g["weight_decay"])
     return out
 
@@ -114,13 +111,11 @@ def test_lr_scale_scales_just_the_given_parameters(optimizer):
     trained = {id(p) for p in model.parameters() if p.requires_grad}
     assert set(plain) == set(scaled) == trained
     for pid, (opt, lr, wd) in scaled.items():
-        assert (opt, wd) == plain[pid][::2]  # same optimiser and weight decay as unscaled
+        assert (opt, wd) == plain[pid][::2]
         assert lr == pytest.approx(plain[pid][1] * scale.get(pid, 1.0), rel=1e-6)
-    # Scaled parameters get groups of their own.
     for opt in opts:
         for g in opt.param_groups:
             assert len({scale.get(id(p), 1.0) for p in g["params"]}) == 1
-    # The schedule multiplies each group's own base.
     set_lr_scale(opts, 0.5)
     for opt in opts:
         for g in opt.param_groups:
@@ -153,10 +148,6 @@ def test_uniform_lr_scale_scales_every_group_and_the_step():
     for o in (*opts, *opts_ref):
         set_lr_scale([o], 1.0)
 
-    # This tests optimizer scaling, independently of a neural forward/backward.
-    # Zero weights expose the displacement directly, without cancellation from
-    # subtracting a tiny float32 step from its initial weight. Identical, nonzero
-    # gradients and a binary half-rate give exactly half the first update.
     for p, q in zip(model.parameters(), ref.parameters(), strict=True):
         if p.requires_grad:
             gradient = (torch.arange(p.numel(), dtype=p.dtype).reshape(p.shape) % 7 + 1) / 8

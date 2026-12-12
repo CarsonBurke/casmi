@@ -42,7 +42,6 @@ def contrasts(leaders, generated, values, n, scale):
     mm = ~generated & valid
     for col in (values, per):
         out.append(col[hm].max() - col[mm].max() if hm.any() and mm.any() else 0.0)
-    # One standardized difference for a drawing and one for mean token quality.
     return np.arcsinh(np.array(out).reshape(-1, 2) / np.array([scale, scale / 55.0])).ravel()
 
 

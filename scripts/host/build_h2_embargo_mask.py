@@ -108,34 +108,29 @@ def main() -> None:
     lib_keys = [str(k)[:14] if k else "" for k in lib_df["key"].to_list()]
     lib_smiles = [str(s) if s else "" for s in lib_df["smiles"].to_list()]
 
-    # 1. Exact key match
     drop_exact = np.array([k in h2_keys for k in lib_keys], dtype=bool)
 
-    # 2. Morgan2 Tanimoto >= 0.85 (chunked popcount over packed uint8[N, 256])
     h2_fps, h2_v = _smiles_to_fp_bytes(h2_smiles)
     h2_fps = h2_fps[h2_v]
-    h2_bits = np.unpackbits(h2_fps, axis=1, bitorder="little").astype(np.float32)  # [M, 2048]
-    h2_pop = h2_bits.sum(axis=1)  # [M]
+    h2_bits = np.unpackbits(h2_fps, axis=1, bitorder="little").astype(np.float32)
+    h2_pop = h2_bits.sum(axis=1)
 
     lib_fps, lib_v = _smiles_to_fp_bytes(lib_smiles)
     drop_tan85 = np.zeros(n_lib, dtype=bool)
     chunk = 8192
-    h2_bits_T = h2_bits.T  # [2048, M]
+    h2_bits_T = h2_bits.T
     for s in range(0, n_lib, chunk):
         e = min(n_lib, s + chunk)
         sub_v = lib_v[s:e]
         if not np.any(sub_v):
             continue
         sub_bits = np.unpackbits(lib_fps[s:e], axis=1, bitorder="little").astype(np.float32)
-        sub_pop = sub_bits.sum(axis=1, keepdims=True)  # [C, 1]
-        inter = sub_bits @ h2_bits_T  # [C, M]
+        sub_pop = sub_bits.sum(axis=1, keepdims=True)
+        inter = sub_bits @ h2_bits_T
         union = np.maximum(sub_pop + h2_pop[None, :] - inter, 1.0)
         max_tan = (inter / union).max(axis=1)
         drop_tan85[s:e] = sub_v & (max_tan >= 0.70)
 
-    # 3. Exact Murcko scaffold match (use cached scaffolds if available, else compute via RDKit)
-    # Fast path: only compute Murcko scaffold for molecules whose key is not already dropped,
-    # using multiprocessing pool sized from casmi.compile_cache.grant().
     n_workers = min(max(1, grant()), 8)
     todo_idx = np.flatnonzero(~(drop_exact | drop_tan85))
     todo_smiles = [lib_smiles[i] for i in todo_idx]

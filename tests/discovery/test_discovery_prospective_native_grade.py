@@ -7,7 +7,6 @@ from scripts.discovery import prospective_native_grade as g
 
 
 def test_disposition_upper_bound_distinguishes_native_error_from_direction_error():
-    # In the second row no scale wins against both peers.
     z = np.array([[0.0, 2, -1], [0.0, 2, -1], [0.0, 1, 4]])
     native = np.array([[0.0, 4, 0], [0.0, 3, -4], [0.0, 3, -4]])
     terms = dict(native=native, fingerprint=native, learned=native * 0, physical=z - native)

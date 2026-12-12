@@ -29,7 +29,7 @@ PINS = {
     "panel_v1": "65a463a3e79e44182e29c835d4dae2ce38611e5d7e097d9c95a1f3ba41d2bf17",
     "queries_parquet": "28d45e3df1e434f293e58b2c51777d6841a1dffe3e23f1822efa5a43cf876e6f",
     "v13_replay": "86bd4434410dc93fc2daeb916be2ee837a7b7f2380ae09b89f7dc19ebc74c0b6",
-    "evaluator": "aa4369fe6e4f45c411f582de4c01c70d460d9422debb6753cbaf5f6f27bb704a",
+    "evaluator": "ed1c7fba3060054f2c484f357424dd7cfae4e70764a4250aee275727b38f9b78",
 }
 GROUPS = {
     "shards": "1195f961b576a066ab37933d7a82a689b273e8f5a0f3391db824ab8cdf784ea7",
@@ -112,8 +112,6 @@ def _issue_context(m: dict, report: dict) -> str:
 
 def register_publication(data, bindings, report, cells, outcomes):
     """Register every development headline before disclosure, including failed diagnostics."""
-    # The signed panel uses w1:<owner> IDs. Check overlap even for a copied
-    # subset with new metadata. Unrelated synthetic panels have no ledger.
     pinned = any(
         (bindings.get(k) or {}).get("sha256") == PINS[k] for k in ("packer_meta", "panel_meta", "issued_keys")
     )
@@ -173,7 +171,6 @@ def _publication(m, report):
         issued and issued == report.get("publication") and issued["comparison"] == key,
         "missing or different panel publication",
     )
-    # Do not expose stale intervals from the issue-time head as current.
     return {k: issued[k] for k in ("comparison", "as_of", "allow_promotion")}
 
 
@@ -230,7 +227,7 @@ def scoring_code(files: dict) -> dict[str, str]:
     }
     require(files and required.issubset(files), "missing scoring code")
     for name, entry in files.items():
-        current = _moved.current_path(f"src/casmi/{name}")  # a name is a file's place before the layer layout
+        current = _moved.current_path(f"src/casmi/{name}")
         places = ("/casmi/" + name, *(["/" + current.removeprefix("src/")] if current else []))
         require(Path(entry["path"]).as_posix().endswith(places), "misbound scoring source")
         _verify_file(entry)
@@ -404,16 +401,12 @@ def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dic
     )
     for key in ("evaluator", "scoring_mode", "molecule_generation"):
         require(bindings["trial"][key] == bindings["control"][key], f"different {key}")
-    # The optional K-subset comparison does not contribute to any graded
-    # score. Keep it comparable when both runs requested it.
     if all(b["policy"] is not None for b in bindings.values()):
         require(bindings["control"]["policy"] == bindings["trial"]["policy"], "different training policy")
     same = (
         bindings["trial"]["declared_training_exposure"] == bindings["control"]["declared_training_exposure"]
     )
     bindings = {name: dict(b, same_declared_training_exposure=same) for name, b in bindings.items()}
-    # Also covers the prior, transfer and acquisition screens that share this reader.
-    # Register before returning any outcomes, including comparisons to a new control.
     keep = cells["v13_C1C2"] | cells["c3"]
     bindings["trial"]["v13_exposure"] = decision_exposure(data, panel.filter(keep))
     publications = [

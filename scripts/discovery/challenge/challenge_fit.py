@@ -131,8 +131,6 @@ def train(arm, table, views, epochs):
     stream.wait_stream(torch.cuda.current_stream())
     graphs, history, timers = {}, [], []
     steps = 0
-    # Each graph is a full step, not a forward whose saved tensors would be
-    # consumed by another capture. All persistent state lives outside the pool.
     pool = torch.cuda.graph_pool_handle()
     with torch.cuda.stream(stream):
         for epoch in range(epochs):

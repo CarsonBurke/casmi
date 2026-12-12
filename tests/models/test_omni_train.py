@@ -19,10 +19,7 @@ from test_omni import pair, rung1_name
 
 from casmi.omni.train import LADDER, OConfig, parse
 
-# Group units' flags (one stream: no phase B, the base read as the reference).
 GROUP = {"units": "group", "matching": "donor", "phase_b": 0.0, "reference": "base"}
-# The matching arm on the toy stores: group units (one stream, so no phase B and the base read as reference: its NLL
-# is not the mle run's), donor matching, under the pair emission (no rung 2 network or kinetics edges on the toy).
 TOY_MATCH = GROUP | {"arm": "full", "emission": "pair", "base_read": "read.npz", "members": 3, "cands": 8}
 
 
@@ -31,12 +28,12 @@ def test_ladder_is_cumulative_and_explicit_flags_win():
     assert LADDER["emission"] == {"arm": "full", "emission": "kinetics"}
     assert LADDER["omni"].items() >= {"units": "group", "matching": "donor", "readout": True, "query": True,
                                       "prior": "scalar", "phase_b": 0.0}.items()
-    assert not any(LADDER[n].get("lattice") for n in LADDER)  # not before S's faster enumeration
+    assert not any(LADDER[n].get("lattice") for n in LADDER)
     stage, cfg, _ = parse(["train", "--ladder", "omni", "--no-readout", "--rank-pairs", "7"])
     assert stage == "train" and cfg.name == "omni" and cfg.arm == "full" and cfg.matching == "donor"
     assert cfg.emission == "kinetics" and not cfg.readout and cfg.query and cfg.rank_pairs == 7
     _, cfg, _ = parse(["plan"])
-    assert cfg == OConfig()  # no preset, no flag: the defaults (rung 1's full arm)
+    assert cfg == OConfig()
     _, cfg, _ = parse(["train", "--ladder", "control", "--alphas", "0.5,0"])
     assert cfg.alphas == (0.5, 0.0)
 
@@ -45,9 +42,9 @@ def test_a_length_is_given_in_steps_or_unit_epochs_never_both():
     """Each of `EPOCH_TWINS` is one length: given, a flag replaces its twin's preset; both given is an error."""
     _, cfg, _ = parse(["train", "--ladder", "omni", "--steps", "500", "--read-every", "100"])
     assert (cfg.steps, cfg.unit_epochs, cfg.read_every, cfg.read_epochs) == (500, 0.0, 100, 0.0)
-    assert cfg.cull_epochs == 0.25  # the twin not given keeps the preset's
+    assert cfg.cull_epochs == 0.25
     _, cfg, _ = parse(["train", "--ladder", "omni", "--unit-epochs", "2"])
-    assert cfg.unit_epochs == 2.0 and cfg.steps == OConfig().steps  # the plan sizes the steps (`OConfig.sized`)
+    assert cfg.unit_epochs == 2.0 and cfg.steps == OConfig().steps
     with pytest.raises(SystemExit):
         parse(["train", "--steps", "5", "--unit-epochs", "1"])
     for name in ("omni", "omni-control", "omni-list"):
@@ -55,7 +52,7 @@ def test_a_length_is_given_in_steps_or_unit_epochs_never_both():
     with pytest.raises(ValueError, match="--no-likelihood"):
         OConfig(**LADDER["omni"] | {"likelihood": False, "diag_every": 10})
     with pytest.raises(ValueError, match="--no-likelihood"):
-        OConfig(**LADDER["control"] | {"likelihood": False})  # rank units: stream A, always
+        OConfig(**LADDER["control"] | {"likelihood": False})
     with pytest.raises(ValueError, match="one stream"):
         OConfig(**LADDER["omni"] | {"phase_b": 0.5})
 
@@ -87,7 +84,6 @@ def test_cull_lines_each_need_two_reads_and_wait_for_cull_after():
                 "s1": {"all": {"own_vs_ref": {"rr": {"mean": own}}}}, "swap_gate": {"gain": swap}}
 
     rising = lambda step: _trace(np.array([0.1, 0.3, 0.2, 0.4]) * step, [5.0 - step] * 4)  # noqa: E731
-    # Neither: sel gains 0.004 a read (SE 0.021: not rising, nor a stall), NLL moves 0 (SE > 0: not falling).
     noisy = lambda step: _trace(0.5 + np.array([0.034, -0.026, 0.034, -0.026]) * step,  # noqa: E731
                                 1.0 + np.array([0.1, -0.1, 0.1, -0.1]) * step)
 
@@ -96,30 +92,26 @@ def test_cull_lines_each_need_two_reads_and_wait_for_cull_after():
         return [cull(cfg, c, step, summ(**kw), trace(step)) for step, kw in reads]
 
     assert verdicts([(s, {}) for s in range(1, 7)], trace=rising) == [None] * 6
-    low = {"vs": (-0.05, 0.01)}  # 5 SE below
+    low = {"vs": (-0.05, 0.01)}
     got = verdicts([(1, low), (2, low), (3, {}), (4, low), (5, low)])
-    assert got[:4] == [None] * 4 and got[4].startswith("sel below")  # reads before cull_after do not count
-    assert verdicts([(3, low), (4, low), (5, low)], trace=rising) == [None] * 3  # below, but rising
+    assert got[:4] == [None] * 4 and got[4].startswith("sel below")
+    assert verdicts([(3, low), (4, low), (5, low)], trace=rising) == [None] * 3
     assert verdicts([(3, low), (4, low)], cull=False) == [None, None]
     over = {"excess": 0.02}
     got = verdicts([(3, over), (4, over)])
     assert got == [None, "NLL excess over tol + 2 SE at two consecutive reads, not falling"]
-    assert verdicts([(3, over), (4, over)], trace=rising) == [None, None]  # over, but falling
-    assert verdicts([(3, {"excess": 0.011}), (4, {"excess": 0.011})]) == [None, None]  # within tol + 2 SE
+    assert verdicts([(3, over), (4, over)], trace=rising) == [None, None]
+    assert verdicts([(3, {"excess": 0.011}), (4, {"excess": 0.011})]) == [None, None]
     got = verdicts([(3, {"swap": 0.01}), (4, {"swap": 0.01}), (5, {"own": -0.01, "swap": 1.0})], trace=rising)
     assert got == [None, "swap share of the own-spectra gain over 1/3 at two consecutive reads", None]
 
-    # The gain line: sel's paired gain since two reads before, under cull_gain by over 1 SE. Two of the four queries
-    # move by d, one in each half: a gain of d / 2 with an SE of |d| / (2 sqrt 2).
     cfg, c = OConfig(**LADDER["omni"] | {"cull_epochs": 0.0, "cull_after": 3}), json.loads(json.dumps(CULL_STATE))
     gained = lambda d: _trace([0.5 + d, 0.5, 0.5 + d, 0.5], [1.0] * 4)  # noqa: E731
     got = [cull(cfg, c, s, summ(), gained(d)) for s, d in ((3, 0.0), (4, 0.0), (5, -0.005))]
     assert got[:2] == [None, None] and got[2] == "sel gained under 0.003 by over 1.0 SE over two reads"
     assert c["trend"]["vs_two_before"]["sel"] == pytest.approx({"mean": -0.0025, "se": 0.005 / 8**0.5})
     c = json.loads(json.dumps(CULL_STATE))
-    # +0.002 is under 0.003, but within 1 SE (0.0014) of it: not a stall the reads can tell from noise.
     assert [cull(cfg, c, s, summ(), gained(d)) for s, d in ((3, 0.0), (4, 0.0), (5, 0.004))] == [None] * 3
-    # A half of one query has no SE: the gain line judges the gain alone, the guards fire as without a trend.
     one = lambda rr, nll: {"rr": np.asarray(rr, float), "nll": np.asarray(nll, float),  # noqa: E731
                            "e180": np.array([1, 0, 0], bool), "nll_q": np.arange(3)}
     c = json.loads(json.dumps(CULL_STATE))
@@ -128,7 +120,7 @@ def test_cull_lines_each_need_two_reads_and_wait_for_cull_after():
     assert got[2] == "sel gained under 0.003 by over 1.0 SE over two reads"
     c = json.loads(json.dumps(CULL_STATE))
     rise = [cull(cfg, c, s, summ(vs=(-0.05, 0.01)), one([0.1 * s, 0.5, 0.6], [1.0] * 3)) for s in (3, 4)]
-    assert rise[1].startswith("sel below")  # rising by 0.05, but with no SE: not shown to be rising
+    assert rise[1].startswith("sel below")
     assert len(c["trail"]) == 2
 
 
@@ -173,19 +165,17 @@ def test_profile_attributes_each_parts_forward_and_backward():
         with record_function(SCOPE + "optimiser"):
             opt.step()
     parts = attribute(prof.events(), "self_cpu_time_total")
-    # A device event (a kernel: its launching op's self time holds it already) is not counted again.
     kernel = FunctionEvent(id=10**9, name="kernel", thread=0, start_us=0, end_us=1e6, device_type=DeviceType.CUDA)
     assert attribute([*prof.events(), kernel], "self_cpu_time_total") == parts
     assert {"fwd:S", "bwd:S", "fwd:Q", "bwd:Q", "fwd:loss", "bwd:loss", "optimiser"} <= set(parts), parts
     assert all(v >= 0 for v in parts.values())
     total = sum(e.self_cpu_time_total for e in prof.events()) / 1e3
     assert sum(parts.values()) == pytest.approx(total)
-    assert not net.structure._forward_hooks and not net.structure._forward_pre_hooks  # removed on exit
-    # Kernels by name land on the part of the op that launched them, keyed "op | kernel", in ms.
+    assert not net.structure._forward_hooks and not net.structure._forward_pre_hooks
     from casmi.omni.train import _parts_of, kernels_by_part
 
     events = prof.events()
-    assert kernels_by_part(events) == {}  # the CPU profiler records no kernels
+    assert kernels_by_part(events) == {}
     (op, _), *_ = [(e, p) for e, p in _parts_of(events) if p == "bwd:Q"]
     op.append_kernel("index_put_kernel", 0, 1500.0)
     op.append_kernel("index_put_kernel", 0, 500.0)
@@ -270,15 +260,15 @@ def test_kinetics_counts_are_rung2s_plus_prepares(tmp_path):
     pair_ = OConfig(base_dir=str(tmp_path), groups=str(tmp_path), sel=str(tmp_path / "sel"))
     assert pair_.read_edges() == (tmp_path / "edges.npz", tmp_path / "sel/edges.npz")
     assert pair_.hits() == 3 and pair_.edges_path() == tmp_path / "edges.npz"
-    np.savez(tmp_path / "edges.npz", widest=np.int64(5))  # training instances wider than the reads': the wider
+    np.savez(tmp_path / "edges.npz", widest=np.int64(5))
     assert pair_.hits() == 5
     query = dataclasses.replace(pair_, read_layout="query")
     assert query.read_edges()[1] == tmp_path / "sel/edges_query.npz"
     (tmp_path / "sel").mkdir()
-    np.savez(tmp_path / "sel/edges_query.npz", widest=np.int64(9))  # a donor read's window wider still
-    assert query.hits() == 9 and pair_.hits() == 5  # instance reads never read it
+    np.savez(tmp_path / "sel/edges_query.npz", widest=np.int64(9))
+    assert query.hits() == 9 and pair_.hits() == 5
     assert dataclasses.replace(pair_, **GROUP).edges_path() == EDGES
-    with pytest.raises(ValueError, match="per query"):  # Q and R read per query (`QueryReader`)
+    with pytest.raises(ValueError, match="per query"):
         dataclasses.replace(mle, query=True)
     with pytest.raises(ValueError, match="QueryReader"):
         OmniReader.check(dataclasses.replace(mle, query=True, read_layout="query"))
@@ -304,13 +294,12 @@ def test_control_trains_knets_two_sides_in_the_right_steps(toy):  # noqa: F811
     f_opts, p_opts = net.optimizers(tcfg)
     assert [type(o).__name__ for o in opts["core"]] == [type(o).__name__ for o in f_opts]
     assert len(opts["prior"]) == len(p_opts)
-    # R reads the kinetics emission's edge table: a kinetics model (two adducts named; the shapes are not run).
     kin = dataclasses.replace(net.f.cfg, n_adducts=2, noise_gate="peak", noise_dim=16)
     r = OmniModel(OmniConfig(kin, emission="kinetics", adducts=("[M+H]+", "[M-H]-"), query=True, readout=True,
                              matching="donor", prior="head", prior_hidden=16))
     ps = r.param_sets()
     sets = [k for k, _, _ in step_sets(ps, r.optimizers(tcfg), comb)]
-    r_sets = {k for k, p in ps.items() if p.losses == {"units"}} - {"prior"}  # R's side (and Q's state projection)
+    r_sets = {k for k, p in ps.items() if p.losses == {"units"}} - {"prior"}
     assert r_sets and sets[0] == "core" and set(sets[1:-1]) == r_sets and sets[-1] == "prior"
     assert [k for k, _, _ in step_sets(ps, r.optimizers(tcfg), only)] == ["core"]
 
@@ -406,7 +395,6 @@ def test_warm_start_groups_and_schedule(tmp_path, kin_checkpoint):
     kin = kinetics_lr(path)
     scale = lr_at(6, 10, 3, TrainConfig(model=cfg, lr=train["lr"], min_lr_frac=train["min_lr_frac"])) / train["lr"]
     assert kin == pytest.approx({"lr": 4e-4 * scale, "muon_lr": 5e-3 * scale, "scale": scale})
-    # A run's last checkpoint took its last step at the floor (min_lr_frac), as kin's ema_16400 did.
     last = kinetics_lr(_kin_run(kin_checkpoint, tmp_path, cfg, adducts, step=2000, steps=2000)[0])
     assert last["scale"] == pytest.approx(0.05, abs=1e-6) and last["lr"] == pytest.approx(2e-5, rel=1e-4)
 
@@ -440,10 +428,8 @@ def test_warm_start_groups_and_schedule(tmp_path, kin_checkpoint):
         for o in opts:
             for g in o.param_groups:
                 assert float(g["lr"]) == pytest.approx(g["base_lr"] * (w if g["warm"] else f), rel=1e-6, abs=1e-12)
-    assert warm_lr_scale(99, total, 100, mult) == pytest.approx(4.0)  # the multiple at the warm-up's end
+    assert warm_lr_scale(99, total, 100, mult) == pytest.approx(4.0)
 
-    # A resume (`Run.load`) from a checkpoint saved before the marks: the loaded groups are the saved ones, the marks
-    # this run's again.
     from types import SimpleNamespace
 
     from casmi.omni.train import Run
@@ -458,11 +444,9 @@ def test_warm_start_groups_and_schedule(tmp_path, kin_checkpoint):
     assert [g["warm"] for o in opts for g in o.param_groups] == marks
     set_lrs(opts, 1.0, 1.0)
 
-    plain = [o for os in warm_optimizers(net, tcfg, None).values() for o in os]  # no warm start: no warm group
+    plain = [o for os in warm_optimizers(net, tcfg, None).values() for o in os]
     assert not any(g["warm"] for o in plain for g in o.param_groups)
 
-    # Fast parameters (`OConfig.fast_params`): AdamW groups of their own, undecayed, at the factor times the rate
-    # they had (the warm start's for a loaded one); a NorMuon matrix or an unknown name is refused.
     names = ["emission.acquisition.floor", "emission.acquisition.log_detect", "emission.acquisition.log_t_domain"]
     named = dict(net.named_parameters())
     fast = [o for os in warm_optimizers(net, tcfg, kin, dict.fromkeys(names, 10.0)).values() for o in os]
@@ -482,7 +466,7 @@ def test_warm_lr_needs_init():
         OConfig(**(LADDER["omni"] | {"init": ""}))
     with pytest.raises(ValueError, match="warm_lr_mult"):
         OConfig(**(LADDER["omni"] | {"warm_lr_mult": 0.5}))
-    assert OConfig(**LADDER["omni"] | {"init": "", "warm_lr_mult": 0.0}).warm_lr_mult == 0  # fresh: the run's schedule
+    assert OConfig(**LADDER["omni"] | {"init": "", "warm_lr_mult": 0.0}).warm_lr_mult == 0
 
 
 def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
@@ -504,9 +488,6 @@ def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
     assert all(k.startswith((*KIN_LIBRARY, "cond.", "peak_noise.")) for k in rec["dropped"])
     assert rec["loaded"]["encoder"] and rec["loaded"]["rows"] and rec["loaded"]["emission"]
     assert kinetics_lr(Path(cfg.init)) == pytest.approx({"lr": 2e-5, "muon_lr": 2.5e-4, "scale": 0.05}, rel=1e-6)
-
-
-# ------------------------------------------------------------------------------------------------------- GPU
 
 
 def _eager(loss: torch.nn.Module):
@@ -560,7 +541,7 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     o_emas = {k: EMA(params[k], 0.9) for k in ps}
     o_alpha = torch.tensor(0.3, device=dev)
     os_, on_ = OmniShape(**dataclasses.asdict(shape)), OmniShape(**dataclasses.asdict(nll_shape))
-    norms = GradNorms.of(omni, ps)  # per-step norm rows beside the totals: the step stays KStep's bitwise
+    norms = GradNorms.of(omni, ps)
     oa = OmniStep(_eager(OmniLoss(omni, os_, 4)), [(s, sets[s], params[s]) for s in ("core", "prior")],
                   [o_emas["core"], o_emas["prior"]], StaticBatch(os_, dev), 3.0, 3.0, o_alpha, totals=Totals(dev, norms, 8),
                   warmup=1)
@@ -587,8 +568,6 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
         k = dict(zip(K_TOTALS, ks_step.totals.tolist(), strict=True))
         assert all(o[x] == k[x] for x in K_TOTALS), {x: (o[x], k[x]) for x in K_TOTALS if o[x] != k[x]}
         assert o["qce"] == 0 and o["readout_grad_norm"] == 0
-    # The norm rows: one a step (eager warm-up, capture, replays), each set's the norm the clip read (their sum the
-    # totals'), each set the root sum of its modules' squares; the NLL-only step trains no prior: NaN.
     col = {c: i for i, c in enumerate(norms.cols)}
     mods = {s: sorted({norms.group[id(q)] for q in params[s]}) for s in ("core", "prior")}
     assert not set(mods["core"]) & set(mods["prior"]) and len(mods["core"]) > 6
@@ -602,7 +581,7 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
                 continue
             np.testing.assert_allclose(x.sum(), tot[{"core": "grad_norm", "prior": "prior_grad_norm"}[s]], rtol=1e-6)
             np.testing.assert_allclose(np.sqrt((rows[:, mods[s]].astype(np.float64) ** 2).sum(1)), x, rtol=1e-5)
-        assert os_step.totals.take_all()[1].shape == (0, len(norms.cols))  # taken: the next window starts empty
+        assert os_step.totals.take_all()[1].shape == (0, len(norms.cols))
 
 
 @pytest.mark.gpu
@@ -621,13 +600,13 @@ def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # 
     from casmi.omni import train as otrain
 
     monkeypatch.setattr(torch._inductor.config, "deterministic", True)
-    kmodel = ktrain.KConfig.model  # rung 1 minus the library: the control's reference
+    kmodel = ktrain.KConfig.model
     monkeypatch.setattr(ktrain.KConfig, "model", lambda self, b: dataclasses.replace(kmodel(self, b), library=False))
     root, groups, sel, fwd = kdirs
     base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
                 eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
                 kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
-                mle_dir=str(root / "mle"), exclude="")  # toy stores: no corpus panel to hold out
+                mle_dir=str(root / "mle"), exclude="")
     reads = [10, 20, 30, 31, 40, 41]
     load = lambda d, f: [json.loads(x) for x in (root / d / f).read_text().splitlines()]  # noqa: E731
     raw = lambda d, s: dict(np.load(root / d / "reads" / f"{s}.npz"))  # noqa: E731
@@ -639,21 +618,20 @@ def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # 
 
     for ladder, ref in (("control-mle", "mle"), ("control", "full")):
         run = f"omni_{ref}"
-        # fp32 reads on, as the e2s reference's are by default: its reads are matched key for key.
         otrain.train(OConfig(**otrain.LADDER[ladder] | {"ladder": ladder, "run_dir": str(root / run),
                                                         "fp32_reads": True} | base))
         assert json.loads((root / run / "result.json").read_text())["status"] == "done"
         assert json.loads((root / run / "plan.json").read_text())["nll"] == json.loads(
             (root / ref / "plan.json").read_text())["nll"]
         assert [r["step"] for r in load(run, "reads.jsonl")] == reads
-        la, lb = load(run, "log.jsonl"), load(ref, "log.jsonl")  # the steps first: a read differs after them
+        la, lb = load(run, "log.jsonl"), load(ref, "log.jsonl")
         for x, y in zip(la, lb, strict=True):
             for k in ("step", "nll", "ce", "prior_ce", "train_top1", "grad_norm", "prior_grad_norm", "alpha"):
                 assert x[k] == y[k], (ladder, x["step"], k, x[k], y[k])
         for s in reads:
             a, b = raw(run, s), raw(ref, s)
             assert a.keys() == b.keys()
-            for k in a.keys() - {"seconds"}:  # the read's wall time, not a number it computes
+            for k in a.keys() - {"seconds"}:
                 np.testing.assert_array_equal(a[k], b[k], err_msg=f"{ladder} read {s}: {k}")
 
     edges = root / "omni_edges.npz"
@@ -666,17 +644,15 @@ def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # 
     res = json.loads((root / "omni_match/result.json").read_text())
     assert res["status"] == "done", res
     plan = json.loads((root / "omni_match/plan.json").read_text())
-    assert plan["units"]["members_k"] == 3 and plan["nll"]["members_a"] > 0  # the solo members, in the same steps
+    assert plan["units"]["members_k"] == 3 and plan["nll"]["members_a"] > 0
     log = load("omni_match", "log.jsonl")
-    assert all(r["phase"] == "A" for r in log) and sum(r["steps"] for r in log) == 41  # one stream: no phase B
-    # A step may hold no unit or no solo (both share its budget), and a gradient-cosine step logs alone: the windows
-    # of several steps each hold both on the toy.
+    assert all(r["phase"] == "A" for r in log) and sum(r["steps"] for r in log) == 41
     windows = [r for r in log if r["steps"] > 1]
     assert all(r["ce"] > 0 and r["qce"] > 0 and r["prior_ce"] > 0 and r["nll"] > 0 and r["unit_nll"] > 0 for r in windows)
     assert all(r["raw_ce"] > 0 and 0 <= r["raw_top1"] <= 1 for r in windows)
-    assert all(r["neg_bare_share"] == 0 for r in log)  # toy: all measured
+    assert all(r["neg_bare_share"] == 0 for r in log)
     assert res["matching_weight"]["combined_steps"] == 41 and sum(res["matching_weight"]["steps"].values()) == 41
-    assert sum("grad_cos" in r for r in log) == 9  # steps 0, 5, ..., 40
+    assert sum("grad_cos" in r for r in log) == 9
     match_reads = sorted(cfg.read_steps())
     assert [r["step"] for r in load("omni_match", "reads.jsonl")] == match_reads
     assert all(r["reference"] == "base" for r in load("omni_match", "reads.jsonl"))
@@ -705,7 +681,7 @@ def _toy_base(kdirs):  # noqa: F811
     base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
                 eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
                 kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
-                mle_dir=str(root / "mle"), exclude="")  # toy stores: no corpus panel to hold out
+                mle_dir=str(root / "mle"), exclude="")
     if not (root / "base/prepare.json").exists():
         ktrain.prepare(ktrain.KConfig(arm="mle", **base))
     return root, base
@@ -729,12 +705,11 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
 
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
-    # `kg_reads`: the query layout's full read reads S2, memo and the probes too, as the instance layout's always does.
     cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "fp32_reads": True, "kg_reads": True,
                                         "read_shapes": 1})
     if not edges.exists():
         otrain.prepare(cfg)
-    if not cfg.query_read_edges().exists():  # `prepare` counts them for per-query arms; this one reads both ways
+    if not cfg.query_read_edges().exists():
         otrain.prepare_read_edges(cfg)
     inp = otrain.inputs(cfg)
     run = otrain.Run(cfg, inp, torch.device("cuda"))
@@ -755,14 +730,12 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
         np.testing.assert_allclose(rb[k], ra[k], rtol=2e-2, atol=0.5, err_msg=k)
     np.testing.assert_allclose(gb, ga, rtol=2e-2, atol=2e-2)
     assert np.isnan(ra["s1_u"]).sum() == np.isnan(rb["s1_u"]).sum()
-    # `kg_reads` off (the default) skips the kg pass alone: the same shapes and graphs read S1 bit for bit, and no
-    # S2, memo or probe field is returned (rather than one left stale).
     c = otrain.QueryReader(dataclasses.replace(cfg, read_layout="query", kg_reads=False), inp.g, inp.hits, run.device,
                            inp.raw_peaks)
     assert c.shapes == b.shapes
     c.graphs(run.net, run.pool)
     rc, gc = c(full=True)
-    rb_again = b(full=True)[0]  # `rb` was masked above
+    rb_again = b(full=True)[0]
     assert gc is None and not any(k.startswith(("s2", "memo")) for k in rc)
     for k in rc.keys() - {"seconds"}:
         np.testing.assert_array_equal(rc[k], rb_again[k], err_msg=k)
@@ -777,8 +750,6 @@ def _whole(kdirs, monkeypatch) -> tuple[Path, OConfig]:  # noqa: F811
     from casmi.omni import train as otrain
 
     monkeypatch.setattr(torch._inductor.config, "deterministic", True)
-    # Q's shapes carry raw peak counts, read from the corpus the pack was built from; the toy pack's own are its counts
-    # (none cut).
     monkeypatch.setattr(otrain.odata, "store_peak_counts", lambda spectra, store=None: np.diff(spectra.off).astype(np.int32))
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
@@ -788,7 +759,7 @@ def _whole(kdirs, monkeypatch) -> tuple[Path, OConfig]:  # noqa: F811
               "members": 3, "cands": 8, "phase_b": 0.0, "steps": 41, "kg_reads": True}
     if not edges.exists():
         otrain.prepare(OConfig(**whole))
-    if not OConfig(**whole).query_read_edges().exists():  # another test prepared `edges` for instance reads
+    if not OConfig(**whole).query_read_edges().exists():
         otrain.prepare_read_edges(OConfig(**whole))
     return root, OConfig(**whole)
 
@@ -851,40 +822,34 @@ def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, mo
     res = json.loads((root / "omni_whole/result.json").read_text())
     assert res["status"] == "done", res
     reads = load("omni_whole", "reads.jsonl")
-    # The cull's two fast reads (`cull_reads`), then the full read at the end.
     assert [(r["step"], r["read"]) for r in reads] == [(10, "fast"), (20, "fast"), (41, "full")]
     n_fast, n_full = reads[0]["queries"], reads[-1]["queries"]
     assert 0 < n_fast < n_full and all(r["reference"] == "base" for r in reads)
     assert "s2" in reads[-1] and not any("s2" in r for r in reads[:-1])
     log = load("omni_whole", "log.jsonl")
     assert all(r["instances_per_s"] > 0 for r in log)
-    # A step may hold no unit or no solo (one stream: both share its budget); a gradient-cosine step logs alone.
     for k in ("nll_epochs", "unit_epochs"):
         assert all(np.diff([r[k] for r in log]) >= 0) and log[-1][k] > log[0][k], k
-    assert res["gauge_weight"] is None and all("gauge" not in r for r in log)  # no R: no pin
+    assert res["gauge_weight"] is None and all("gauge" not in r for r in log)
     assert all(r["qce"] > 0 for r in log if r["steps"] > 1)
-    # The pair emission reports its logits' all-entry |max| alone; Q's gate passes its depth and signed extremes on.
     assert all("logit_absmax" in r and "logit_max" not in r and "logit_cap_near_share" not in r for r in log)
     assert all(-np.inf < r["gate_min"] <= r["gate_max"] < np.inf and "gate_cap_near_share" in r for r in log)
-    # No fp32 agreement unless asked (`fp32_reads`), and no prior fit in the run: its own stage fits it after, on CPU.
     assert "fp32" not in reads[-1] and {"s1_u32", "nll32", "ll_absdiff_max"}.isdisjoint(np.load(root / "omni_whole/reads/41.npz"))
     assert "with_prior" not in res and not (root / "omni_whole/prior_fit.json").exists()
-    prior = otrain.fit_prior_run(root / "omni_whole")  # the scalar prior, on the last full read (`train.fit_prior`)
+    prior = otrain.fit_prior_run(root / "omni_whole")
     assert prior["step"] == 41 and prior["served"] == "none" and set(prior["betas"]) == {"s1", "s2"}
     assert np.isfinite(prior["s1_with_s2_prior"]["sel"]) and set(prior["non_natural_share"]) == {"truths", "s1", "s2"}
     assert set(prior["s1_rr_by_source"]) >= {"none", "s1", "s2"} and set(prior["s2_rr_by_source"]) >= {"none", "s1", "s2"}
     assert "np_conformed" in reads[-1] or not any(~np.load(root / "omni_whole/index.npz")["s1_e180"].astype(bool))
     assert (root / "omni_whole/reads/41_prior.npz").exists() and (root / "omni_whole/prior_fit.json").exists()
 
-    # The bench on the same plan: the step timing, the eager profile by part and the reads by stage.
     bench = otrain.bench(whole, 0, 12, profile_steps=2)
     assert np.isfinite(bench["steady"]["ms_per_step"]) and "error" not in bench["profile"], bench["profile"]
     prof = bench["profile"]
     assert {"S", "Q", "E", "optimiser"} <= set(prof["by_part_ms"]), prof
     assert prof["steps"] == 2 and prof["eager_wall_ms_per_step"] > 0, prof
-    if prof["kernels_recorded"]:  # else CUPTI was unusable in this process (logged): the attribution is the CPU test's
+    if prof["kernels_recorded"]:
         assert sum(prof["by_part_share"].values()) == pytest.approx(1.0), prof
-        # One stream: the kernels' time within the eager step's wall (each kernel counted once).
         assert prof["kernel_ms_per_step"] <= prof["eager_wall_ms_per_step"], prof
     else:
         warnings.warn(f"the profiler recorded no CUDA kernels: {prof}", stacklevel=1)
@@ -902,21 +867,21 @@ def test_reads_before_the_last_are_the_culls_alone():
                                       "read_every": 250, "cull_after": 250})
     assert cfg.read_steps() == [250, 500, 1000] and cfg.full_reads() == {1000}
     assert dataclasses.replace(cfg, cull_reads=3).read_steps() == [250, 500, 750, 1000]
-    assert dataclasses.replace(cfg, cull_reads=9).read_steps() == [250, 500, 750, 1000]  # never past the end
+    assert dataclasses.replace(cfg, cull_reads=9).read_steps() == [250, 500, 750, 1000]
     assert dataclasses.replace(cfg, cull=False).read_steps() == [1000]
     plain = dataclasses.replace(cfg, fast_reads=0.0)
     assert plain.read_steps() == KConfig.read_steps(plain) == [250, 500, 750, 1000]
-    assert dataclasses.replace(cfg, cull_reads=0).read_steps() == [250, 500, 750, 1000]  # a run from before the cap
-    cfg.check_cull()  # the lines count from the first read: the second can fire
+    assert dataclasses.replace(cfg, cull_reads=0).read_steps() == [250, 500, 750, 1000]
+    cfg.check_cull()
     with pytest.raises(ValueError, match="no two"):
         dataclasses.replace(cfg, cull_after=400).check_cull()
-    dataclasses.replace(cfg, cull_after=10**9).check_cull()  # held off past the end
+    dataclasses.replace(cfg, cull_after=10**9).check_cull()
     sized = OConfig(**LADDER["omni"]).sized(types.SimpleNamespace(info={"units": {"epoch_steps": 3020}},
                                                                     nll=types.SimpleNamespace(ends=[0] * 3020)))
     assert sized.read_steps() == [755, 1510, 3020] and sized.cull_after == 755
     sized.check_cull()
     rank = types.SimpleNamespace(fast_reads=1 / 3, cull=False, read_every=250, steps=1000, cull_reads=2, boundary=750)
-    assert OConfig.read_steps(rank) == [750, 1000]  # rank units' phase-B boundary read stays, the cull off
+    assert OConfig.read_steps(rank) == [750, 1000]
     assert OConfig().cull_reads == 0 and LADDER["omni"]["cull_reads"] == 2
     with pytest.raises(ValueError, match="cull_reads"):
         dataclasses.replace(cfg, cull_reads=1)
@@ -947,7 +912,7 @@ def test_the_fp32_read_and_the_prior_fit_are_opt_in():
     assert stage == "fit-prior" and cfg.run_dir == "runs/omni/ladder/x"
 
 
-@pytest.mark.gpu  # the toy's prepare counts edges on the device
+@pytest.mark.gpu
 def test_without_fp32_reads_no_fp32_graph_or_pass_is_planned(kdirs):  # noqa: F811
     """Off, neither reader plans an fp32 graph or warmup batch; their read shapes, layout and read sets are the same
     either way (the fp32 set "s1_own" is still fitted under them), so switching it compiles no other bf16 graph."""
@@ -993,7 +958,7 @@ def test_the_kinetics_arms_network_is_rung_2s_kin_field_for_field():
     model = cfg.model(tcfg.model)
     omni = cfg.omni(model, kinetics_adducts(cfg, model))
     mine = dataclasses.asdict(model) | {"head": omni.emission, "adducts": list(omni.adducts)}
-    assert omni.model == model and mine.pop("library") is False and want.pop("library", True) is True  # kin's: fwd-v2's
+    assert omni.model == model and mine.pop("library") is False and want.pop("library", True) is True
     assert mine == want
     gate = OmniModel(dataclasses.replace(omni, query=False, readout=False)).emission
     state = torch.load(emas[-1], map_location="cpu", mmap=True, weights_only=False)["model"]
@@ -1003,11 +968,8 @@ def test_the_kinetics_arms_network_is_rung_2s_kin_field_for_field():
         assert {k: t.shape for k, t in getattr(gate, name).state_dict().items()} == ref, name
 
 
-RECORDED = {"omni-full2": None,  # job 20811: NLL excess .198, .105, .064 (falling), sel still rising: no cull at 2400
-            # job 20799, culled at 2400 by the sel-below line while its sel rose (+.0207 +- .0112 paired since 1600)
-            # and its NLL fell (-.0495 +- .0074): recovering from the warm start's LR shock, not done
+RECORDED = {"omni-full2": None,
             "omni-full-control": None,
-            # job 20812: NLL excess flat (.219, .220, .218; -.0022 +- .0088 since 1600) while sel fell: culled
             "omni-full-control2": "NLL excess over tol + 2 SE at two consecutive reads, not falling"}
 
 
@@ -1023,11 +985,10 @@ def test_cull_on_the_recorded_ladder_runs(run):
     out = RUNS / run
     if not (out / "reads" / "2400.npz").exists():
         pytest.skip(f"no recorded run {out}")
-    cfg = run_config(json.loads((out / "config.json").read_text()))  # the run's own: its preset is gone
+    cfg = run_config(json.loads((out / "config.json").read_text()))
     index = dict(np.load(out / "index.npz"))
     recs = {(r["step"], r["read"]): r for r in map(json.loads, (out / "reads.jsonl").read_text().splitlines())}
     raws = {s: dict(np.load(out / "reads" / f"{s}.npz")) for s in (800, 1600, 2400)}
-    # The fast reads' queries: those the fast read scored (`Reader.fast_queries`'s draw).
     fast_q = np.bincount(index["s1_q"], weights=np.isfinite(raws[800]["s1_u"][:, 0]), minlength=len(index["s1_e180"])) > 0
     assert fast_q.sum() == recs[(800, "fast")]["queries"]
     idx = s1_subset(index, raws[800], fast_q)[0]
@@ -1081,15 +1042,15 @@ def test_per_step_norms_ring_file_and_summary(tmp_path):
 
     steps = np.arange(300)
     x = np.ones((300, 2), np.float32)
-    x[:, 1] = np.nan  # a set no step trains
-    x[150, 0] = 6.0  # over 5x its window's median
-    x[250, 0] = 4.0  # large, not a spike
+    x[:, 1] = np.nan
+    x[150, 0] = 6.0
+    x[250, 0] = 4.0
     summ = norm_summary(steps, x, ("set/core", "set/edit"), window=100)
     assert list(summ) == ["set/core"]
     c = summ["set/core"]
     assert c["spikes"] == 1 and c["spike_steps"] == [150] and c["max_ratio"] == 6.0 and c["top"][:2] == [[150, 6.0], [250, 4.0]]
     assert c["nonfinite"] == 0
-    x[20, 0] = np.inf  # a non-finite step: a spike, counted, never dropped
+    x[20, 0] = np.inf
     c = norm_summary(steps, x, ("set/core", "set/edit"), window=100)["set/core"]
     assert c["nonfinite"] == 1 and c["spikes"] == 2 and c["spike_steps"] == [20, 150] and c["max_ratio"] is None
     assert c["top"][0] == [20, "inf"] and c["max"] == 6.0
@@ -1116,7 +1077,7 @@ def test_cap_stats_and_their_log_record():
 
     inf = float("inf")
     raw = torch.tensor([[-35.0, 25.0, 1.0], [40.0, -24.5, 50.0]])
-    valid = torch.tensor([[True], [False]])  # the second row's entries are padding: never counted
+    valid = torch.tensor([[True], [False]])
     got = cap_stats(raw, 30.0, valid)
     assert got.dtype == torch.float64 and got.tolist() == [3.0, 2.0, 1.0, 60.0, 35.0, 25.0, -35.0]
     every = cap_stats(raw, 30.0)
@@ -1129,22 +1090,22 @@ def test_cap_stats_and_their_log_record():
 
     assert TOTALS[-1] == "logit_absmax" and set(CAP_TOTALS) <= set(TOTALS)
     totals = Totals("cpu")
-    for absmax in (40.0, 50.0):  # two steps: logits reported, the gate not (`OmniStep`'s `cap_empty`)
+    for absmax in (40.0, 50.0):
         now = dict.fromkeys(TOTALS, 1.0) | dict(zip(CAP_TOTALS, [*got.tolist(), *none], strict=True))
         totals.fold(torch.tensor([(now | {"logit_absmax": absmax})[k] for k in TOTALS], dtype=torch.float64))
     tot = totals.take()
     assert tot["steps"] == 2 and tot["logit_absmax"] == 50.0 and (tot["gate_cap_max"], tot["gate_cap_min"]) == (-inf, inf)
-    assert torch.equal(totals.t, totals.init)  # restarted
+    assert torch.equal(totals.t, totals.init)
     rec = cap_record(tot)
     assert rec == {"logit_max": 25.0, "logit_min": -35.0, "logit_cap_near_share": 2 / 3, "logit_cap_near_mean": 30.0,
-                   "logit_cap_over_share": 1 / 3, "logit_cap_over_mean": 35.0}  # no gate entries: no gate keys
+                   "logit_cap_over_share": 1 / 3, "logit_cap_over_mean": 35.0}
     tot |= {"gate_cap_n": 4.0, "gate_cap_max": 2.0, "gate_cap_min": -7.0}
     assert cap_record(tot)["gate_cap_near_share"] == 0 and "gate_cap_near_mean" not in cap_record(tot)
     assert cap_record(tot)["gate_min"] == -7.0
-    no_depth = cap_record(tot | {"logit_cap_n": 0.0})  # the pair emission: its all-entry |max| alone
+    no_depth = cap_record(tot | {"logit_cap_n": 0.0})
     assert no_depth["logit_absmax"] == 50.0 and "logit_max" not in no_depth
     assert set(cap_record(tot)) | set(no_depth) <= set(TRAIN_TAGS) and len(CAP_STATS) == 7
-    assert all(TRAIN_TAGS[k].count("/") == 1 for k in rec)  # `casmi.tb`'s flat section/name
+    assert all(TRAIN_TAGS[k].count("/") == 1 for k in rec)
 
 
 def test_the_board_marks_the_superseded_logit_absmax(tmp_path):
@@ -1206,7 +1167,6 @@ def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, mon
     from casmi.omni import acquire as aq
     from casmi.omni import train as otrain
 
-    # The toy's pack is not the corpus store's rows: its raw counts are its own peaks.
     monkeypatch.setattr(otrain.odata, "store_peak_counts", lambda spectra, store=None: np.diff(spectra.off).astype(np.int32))
     root, base = _toy_base(kdirs)
     _, groups, _, _ = kdirs
@@ -1220,7 +1180,7 @@ def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, mon
     from casmi.e2s.kpack import PackedSpectra
 
     ps = PackedSpectra.load(groups / "spectra")
-    src = tmp_path / "store"  # a source store recording the packed peaks (intensity is w ** (1 / power))
+    src = tmp_path / "store"
     src.mkdir()
     np.save(src / "peak_off.npy", np.asarray(ps.off))
     np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / aq.PEAK_POWER)).astype(np.float32))
@@ -1235,7 +1195,7 @@ def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, mon
     assert inp.acquire.prior.broad == 0.25 and inp.acquire.prior.seed == cfg.seed
     np.testing.assert_array_equal(inp.acquire.prior.floor_cdf, want.floor_cdf)
     np.testing.assert_array_equal(inp.acquire.prior.cap_sf, want.cap_sf)
-    assert inp.acquire.prior.floor_cdf[0] < 1  # the target is floored: the matched part draws floors
+    assert inp.acquire.prior.floor_cdf[0] < 1
     shapes = (*([inp.plan.nll_shape] if inp.plan.nll_shape is not None else []), *inp.plan.comb_shapes)
     for c in otrain.Run.collates(SimpleNamespace(inp=inp, cfg=inp.cfg), shapes):
         assert c.acquire is inp.acquire and c.spectra is inp.spectra and c.raw is inp.raw_peaks

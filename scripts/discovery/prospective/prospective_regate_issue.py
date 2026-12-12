@@ -17,7 +17,7 @@ from scripts.discovery.prospective_frame import require, sha
 ROOT = Path("data/tmp/discovery_prospective_regate_20261212")
 READER = "2b34a41c1e5984f3f9fe93e099396ab161f9a64a8ce5f9ce5fedf6082c765884"
 SHIFT = "2fa957495010f877783619a5eae86c01984e4e5f70f14e2e87c9cea4bbf5237f"
-PORTABLE = "cd9aa497a114f045c27d10f15ac699d47b04e2e2f80ec9cbd26bbd1c8f5860e4"
+PORTABLE = "0e8cbd6eded1eef7ab115a8a745d903e7171da138df7b489f04d822ab2fc1ffc"
 MODES = ("unchanged", "half", "cross")
 ROLES = ("history", "prospective")
 CONFIGS = (

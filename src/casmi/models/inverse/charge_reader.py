@@ -48,7 +48,6 @@ class Products(nn.Module):
         b, sides, first = primal[:3]
         k = secondary.batch
         side = b.edge * 2 + b.hit[:, 2].int()
-        # Only the two-boundary sum is chemically meaningful for rings.
         one = path_kernels.gather(fields, side)[:, :D]
         two = path_kernels.pair_sum(fields, k.link)[:, :D]
         a = sides[:, :, 20].flatten()[side]

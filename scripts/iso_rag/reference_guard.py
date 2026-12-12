@@ -95,8 +95,6 @@ def c1_pairs(
     ref = references.select("key", *ACQUISITION).cast({"spec_row": pl.Int64})
     _check_physical(ref["spec_row"], len(components))
 
-    # Entire active acquisition bags are held out, including copies carried by
-    # a different library or a different molecule label.
     qgroups = np.unique(components[queries["query_row"].to_numpy()])
     independent = ~np.isin(components[ref["spec_row"].to_numpy()], qgroups)
     ref = (ref.filter(pl.Series(independent) & pl.col("high_res"))

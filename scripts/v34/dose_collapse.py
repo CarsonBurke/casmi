@@ -50,7 +50,6 @@ def collapse_doses(ce: np.ndarray, scores: np.ndarray, off: np.ndarray) -> DoseS
 
     levels = np.sort(np.where(ce > 0, ce, 0))
     levels[:, 1:] *= levels[:, 1:] != levels[:, :-1]
-    # Pack distinct levels left, keeping ascending order and zero padding.
     levels = np.take_along_axis(levels, np.argsort(levels == 0, stable=True), axis=1)
     width = np.count_nonzero(levels, axis=1)
     if not width.all():
@@ -60,14 +59,13 @@ def collapse_doses(ce: np.ndarray, scores: np.ndarray, off: np.ndarray) -> DoseS
     order = np.lexsort((*levels.T[::-1], energy, group))
     levels = levels[order]
     start = np.r_[True, np.any(levels[1:] != levels[:-1], axis=1)]
-    start[off[:-1]] = True  # sorting keeps each series in its original slice
+    start[off[:-1]] = True
     first = np.flatnonzero(start)
     result = scores[order[first]].astype(float)
     columns = result.reshape(len(first), -1)
     sizes = np.diff(np.r_[first, n])
     for i in np.flatnonzero(sizes > 1):
         block = scores[order[first[i] : first[i] + sizes[i]]].reshape(sizes[i], -1)
-        # Accurate cancellation even when reversing the sign reverses sorted order.
         for column, values in enumerate(block.T):
             distinct = np.unique(values)
             columns[i, column] = fsum(distinct) / len(distinct)

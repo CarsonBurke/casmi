@@ -35,8 +35,6 @@ def _vector(value, n, name):
 
 
 def _declared(c):
-    # Producer-generated C3 rows can lack hypothesis tags. Catalogue rows
-    # always pass tag_declared_candidate or carry an explicit alternate flag.
     alt = c.get("is_alt_precursor_hyp", 0 if c.get("is_c3") == 1 else None)
     _require(isinstance(alt, (int, np.integer)) and alt in (0, 1), "missing precursor hypothesis")
     kind = c.get("precursor_hyp_type", "declared")
@@ -61,15 +59,12 @@ class _Complete(Exception):
 
 
 def _bind(f, **deps):
-    # Historical functions bind these dependencies as module globals.
-    # A private namespace per invocation never patches a concurrent query.
     local = FunctionType(f.__code__, dict(f.__globals__, **deps), f.__name__, f.__defaults__, f.__closure__)
     local.__kwdefaults__ = f.__kwdefaults__
     return local
 
 
 def _validate_peaks(packed, n):
-    # The old E feature loader silently replaces NaN and infinity with zeros.
     mz = np.asarray(packed.get("peak_mz"))
     p = mz.size
     _require(p > 0, "no observed peaks")
@@ -87,8 +82,6 @@ class _Capture:
     def __init__(self, columns, fps, attach, factorised):
         self.names = tuple(_string(c["smiles"]) for c in columns)
         self.raw_keys = tuple(_string(c["metric_key"]) for c in columns)
-        # The archived prior orders raw metric keys ascending before its
-        # stable top-three reduction of tied catalogue E values.
         positions = np.flatnonzero([_declared(c) for c in columns])
         self.idx = positions[np.argsort(np.asarray(self.raw_keys)[positions])]
         _require(len(set(self.raw_keys)) == len(columns), "ambiguous v32 row keys")
@@ -103,7 +96,6 @@ class _Capture:
         _require(tuple(kwargs["cand_smiles"]) == self.names, "changed evidence drawing order")
         self.ppm = _vector(kwargs["log_p_ppm"], n, "log_p_ppm")
         self.iso = _vector(kwargs["log_p_iso"], n, "log_p_iso")
-        # Reuse lookup bytes for the E network and returned SearchHit objects.
         pop = _POPCOUNT[self.fp].sum(axis=1, dtype=np.int16)
         self.evidence = self.attach(packed, **kwargs, cand_fp_u8=self.fp, cand_fp_pop=pop)
         return self.evidence
@@ -119,9 +111,6 @@ class _Capture:
             "missing or changed v32 evidence",
         )
         n = len(smiles)
-        # In the archived drop-alt head, E was an independently scored full
-        # slate. Excluding alternates only after the prior changes every
-        # normalized logit and can even change primary ordering.
         likelihood, _ = evidence_ensemble.score_bag(evidence_bag, amp_dtype=amp_dtype)
         ll_e = _vector(likelihood, n, "log_L_E")
         idx = self.idx
@@ -247,8 +236,6 @@ class V32Search:
             _vector(packed.get(field), n, field)
         capture = _Capture(candidates, fps, self.attach, self.factorised)
         canonical = kwargs["mk_fn"]
-        # Native finalization silently falls back to the raw key. Direct
-        # requires a verified canonical key even if the raw key looks valid.
         kwargs = dict(kwargs, mk_fn=lambda smiles: _key(canonical(smiles)))
         local = _bind(
             self.finalize,

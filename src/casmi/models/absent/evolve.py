@@ -29,8 +29,8 @@ from casmi.structure.certify import certificate, csr
 
 CACHE_PATH = CACHE / "c3-evolve-bridge-graphs-v1"
 MAX_ATOMS = 96
-_HEADER = Struct("<BHB")  # atoms, edges, directed bridges
-_PORT = Struct("<BBH")  # outside atom, inside atom, rooted certificate bytes
+_HEADER = Struct("<BHB")
+_PORT = Struct("<BBH")
 _FIELD_BITS = 16
 _FORMULA_BYTES = len(ELEMENTS) * (_FIELD_BITS // 8)
 _WEIGHTS = tuple(1 << (_FIELD_BITS * i) for i in range(len(ELEMENTS)))
@@ -43,7 +43,7 @@ _SMALL_ROOTED = 12
 class Parent:
     smiles: str
     key: str
-    prior: float  # comparable [0, 1] score or rank fraction
+    prior: float
     wire: bytes | None
 
 
@@ -72,7 +72,6 @@ class _Record:
 
 
 def _encode_formula(vector: Sequence[int]) -> int:
-    # Even three 96-atom pieces with int8 hydrogen counts cannot overflow a digit.
     return sum(n * place for n, place in zip(vector, _WEIGHTS, strict=True))
 
 
@@ -190,8 +189,6 @@ def _priority(prior: float, evidence: _Evidence, formula: int) -> float:
 
 def _add_sides(records: list[_Record], parents: list[Parent], evidence: _Evidence, target: int
                ) -> dict[int, list[list[_Piece]]]:
-    # Alias one rooted piece across donors while retaining enough independent
-    # aliases to assign every port of a three-parent product to a different donor.
     aliases = defaultdict(dict)
     for owner, (record, parent) in enumerate(zip(records, parents, strict=True)):
         for cut in record.cuts:
@@ -223,8 +220,6 @@ def _cores(records: list[_Record], parents: list[Parent], evidence: _Evidence, t
            ) -> Iterator[tuple[int, _Piece]]:
     for owner, (record, parent) in enumerate(zip(records, parents, strict=True)):
         all_atoms = (1 << len(record.graph)) - 1
-        # A two-port core retains the scaffold between two peripheral bridges.
-        # Choose bridge sides by spectral support of their retained complements.
         sides = [c for c in record.cuts if c.mask.bit_count() * 2 <= len(record.graph)]
         sides = nlargest(12, sides, key=lambda c: evidence.support(record.formula - c.formula))
         seen = set()
@@ -273,8 +268,6 @@ def _routes(records: list[_Record], parents: list[Parent], evidence: _Evidence, 
     pairs = [_pair_stream(*args) for args in _complements(codes, groups, target)]
     if not three_parent or len(records) < 3:
         return pairs, []
-    # Distinct cores often retain the same formula. Build the complement index
-    # once for every residual they ask for.
     complements = {}
 
     def routes_with_mates():
@@ -398,9 +391,6 @@ def propose(parents: Sequence[Parent], formula: str, spectra: Sequence[tuple[str
     known = set(seen) | {p.smiles for p in parents}
     certificates = set()
     lanes = [_emit(routes, records, selected, target, known, certificates, limit) for routes in (pair_routes, triple_routes)]
-    # The first two nominations in each three slots come from simple joins.
-    # Limit the dominance of any one pair/triple of founder identities, then
-    # fall back to its unused proposals if fewer families are available.
     max_family = max(4, limit // 6)
     families = Counter()
     selected_rows, overflow = [], []

@@ -46,7 +46,6 @@ MONOISOTOPIC = {
 }
 PROTON = MONOISOTOPIC["H"] - ELECTRON
 
-# Element order for count vectors used throughout (formulas, fragments).
 ELEMENTS = ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "Si", "B", "Se", "Na", "K", "As")
 ELEMENT_INDEX = {e: i for i, e in enumerate(ELEMENTS)}
 ELEMENT_MASSES = np.array([MONOISOTOPIC[e] for e in ELEMENTS], dtype=np.float64)
@@ -208,7 +207,6 @@ def adduct_mix(scans: pl.DataFrame, key: str = "qid", adduct: str = "adduct") ->
     )
 
 
-# The ten adducts that occur in the test set.
 TEST_ADDUCTS = (
     "[M+H]+",
     "[M+NH4]+",
@@ -222,8 +220,6 @@ TEST_ADDUCTS = (
     "[M+Cl]-",
 )
 
-
-# --- structure identity -------------------------------------------------------------------------
 
 _TAUTOMER = rdMolStandardize.TautomerEnumerator()
 
@@ -284,7 +280,7 @@ class TruthMatch:
         return self._keys[smiles] == self.key
 
 
-KEY = np.dtype("S14")  # a metric key as stored: ASCII, b"" where `metric_key` gives none
+KEY = np.dtype("S14")
 
 
 def _key_column(smiles: list[str]) -> np.ndarray:
@@ -305,11 +301,11 @@ class StructureValues(CSRCache):
     index, so a query costs its own size, not the store's. Missing values are computed outside the lock in small
     tasks and committed every `COMMIT_ROWS`, so a long job keeps its progress and never blocks another run."""
 
-    NAME: str  # the store's directory under `CACHE`
+    NAME: str
     DTYPE: np.dtype
-    COLUMN = "value"  # the store's one column
+    COLUMN = "value"
     COMMIT_ROWS = 1 << 17
-    CHUNK = 64  # SMILES a task
+    CHUNK = 64
 
     def __init__(self, root: Path | None = None):
         super().__init__(root or CACHE / self.NAME, self._columns, {None: {self.COLUMN: (self.DTYPE, ())}})
@@ -346,7 +342,7 @@ class StructureValues(CSRCache):
         """(smiles, `COLUMN`) of the distinct `smiles` the store holds, nothing computed."""
         found = self.found(smiles)
         rows = found["row"].to_numpy()
-        order = np.argsort(rows)  # read the memory-mapped column in file order
+        order = np.argsort(rows)
         values = np.empty(len(rows), self.DTYPE)
         values[order] = self.columns()[self.COLUMN][rows[order]] if len(rows) else values[:0]
         return self._frame(found["smiles"], values)
@@ -362,7 +358,7 @@ class StructureValues(CSRCache):
         out = np.empty(len(smiles), self.DTYPE)
         if not smiles:
             return out
-        if workers <= 1 or len(smiles) <= chunk:  # one task: a pool would only add its start-up
+        if workers <= 1 or len(smiles) <= chunk:
             out[:] = type(self).column(smiles)
             self.add(smiles, {self.COLUMN: out})
             return out
@@ -529,7 +525,7 @@ def key_duplicates(smiles: Sequence[str | None], groups: Sequence | np.ndarray, 
     keys = _held_keys(smiles)
     frame = _texts(smiles, groups)
     loose = pl.col("comp") == 0
-    n_loose = loose.sum().over("group")  # rows of unknown composition in the group
+    n_loose = loose.sum().over("group")
     by_comp = pl.len().over("group", "comp")
     unknown_rings = (pl.col("rings") < 0).sum().over("group", "comp")
     partner = pl.when(loose).then(pl.len().over("group") > 1).otherwise(
@@ -580,11 +576,10 @@ def canonical_drawing(mol: Chem.Mol, tautomers: rdMolStandardize.TautomerEnumera
         return mol
 
 
-
 def structure_smiles(smiles: str | None) -> str | None:
     """The structure `smiles` spells as RDKit's canonical SMILES (stereo kept): one string for every spelling of it.
     None where RDKit cannot read it."""
-    mol = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    mol = Chem.MolFromSmiles(smiles) if smiles else None
     return Chem.MolToSmiles(mol) if mol is not None else None
 
 
@@ -598,10 +593,10 @@ def drawing_smiles(smiles: str | None, max_tautomers: int | None = None) -> str 
     SMILES (stereo kept). Drawn from the structure's canonical SMILES (`structure_smiles`), so the drawing is a
     function of the structure: where enumeration stops at its limits, which tautomers RDKit reaches follows the
     input's atom order. None where RDKit cannot read it."""
-    given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    given = Chem.MolFromSmiles(smiles) if smiles else None
     if given is None:
         return None
-    mol = Chem.MolFromSmiles(Chem.MolToSmiles(given)) or given  # RDKit can fail to read back its own SMILES (rare)
+    mol = Chem.MolFromSmiles(Chem.MolToSmiles(given)) or given
     return Chem.MolToSmiles(canonical_drawing(mol, _enumerator(max_tautomers)))
 
 
@@ -634,7 +629,7 @@ class CanonicalDrawings(CSRCache):
     and never blocks another."""
 
     COMMIT_ROWS = 1 << 15
-    KEY_CHUNK = 4096  # SMILES canonicalised a task
+    KEY_CHUNK = 4096
 
     def __init__(self, max_tautomers: int | None = None, root: Path | None = None):
         name = "canonical_drawings" if max_tautomers is None else f"canonical_drawings_t{max_tautomers}"
@@ -659,7 +654,7 @@ class CanonicalDrawings(CSRCache):
         rows = found["row"].to_numpy()
         cols = self.columns() if len(rows) else {}
         drawn: list[str | None] = [None] * len(rows)
-        for i in np.argsort(rows).tolist():  # read the memory-mapped column in file order
+        for i in np.argsort(rows).tolist():
             r = rows[i]
             drawn[i] = bytes(cols["drawing"][cols["off"][r]:cols["off"][r + 1]]).decode() or None
         return pl.DataFrame({"smiles": found["smiles"], "drawing": drawn}, schema={"smiles": pl.String, "drawing": pl.String})
@@ -700,7 +695,7 @@ class CanonicalDrawings(CSRCache):
                 print(f"{self.root.name}: drew {done:,} of {len(smiles):,} in {s:.0f}s, {done / s:.0f}/s, "
                       f"about {(len(smiles) - done) * s / done:.0f}s left", file=sys.stderr, flush=True)
 
-        if workers <= 1 or len(tasks) == 1:  # one process: a pool would only add its start-up
+        if workers <= 1 or len(tasks) == 1:
             results = map(_drawing_task, tasks)
             pool = nullcontext()
         else:
@@ -733,7 +728,7 @@ def neutral_drawings(mol: Chem.Mol) -> Iterator[Chem.Mol]:
     key, start = metric_key(Chem.MolToSmiles(mol)), charged(mol)
     if key is None or start == 0:
         return
-    seen = {Chem.MolToSmiles(mol)}  # the drawing given is not another one
+    seen = {Chem.MolToSmiles(mol)}
     forms = [_UNCHARGER.uncharge(mol)]
     for r in Chem.ResonanceMolSupplier(mol, Chem.ALLOW_CHARGE_SEPARATION):
         if r is not None:

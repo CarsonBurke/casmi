@@ -22,7 +22,6 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 def encode(net, physical):
     available = np.diff(physical.owner_offsets) > 0
     require(available.any(), "empty measurements")
-    # Empty rows retain their index but never contribute to scores.
     ids = torch.as_tensor(np.where(available, np.arange(len(physical)), available.argmax()), device="cuda")
     q = quadrature.Quadrature(physical, "cuda")
     return [net.measurements(q.get(ids, view)) for view in range(quadrature.VIEWS)]

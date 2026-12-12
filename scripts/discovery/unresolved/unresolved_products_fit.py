@@ -40,8 +40,6 @@ def verify(table):
     rows = router.length.sum().item()
     require(rows + 1 == len(table.peaks), "wrong number of virtual carriers")
     actual = table.peaks[:-1]
-    # Compare each pair of consecutive real profiles. Within a single
-    # owner's run the adduct coordinate may change, the product order may not.
     adjacent = torch.ones(len(actual), device=actual.device, dtype=torch.bool)
     adjacent[router.start.long()] = False
     first, second = actual[1:], actual[:-1]

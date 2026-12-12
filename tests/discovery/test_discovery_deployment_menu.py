@@ -19,7 +19,6 @@ def test_missing_group_or_hash_collision_does_not_fall_back_to_a_neighbor():
     k = formula_keys(table)
     order = np.argsort(k)
     np.testing.assert_array_equal(source.identify(items, table, k[order], order), [0, 1, -1])
-    # A structure outside the database could in principle share a table hash.
     np.testing.assert_array_equal(source.identify(table, table[::-1], k[order], order), [-1, -1])
     with pytest.raises(ValueError):
         source.identify(-table, table, k[order], order)
@@ -41,7 +40,6 @@ def test_physical_counts_distinguish_alias_slots_unknown_groups_and_block_union(
     monkeypatch.setattr(source.observed_bank, "TILE", 4)
     meta = SimpleNamespace(off=np.array([0, 1, 3, 6, 10, 15, 21]))
     check = source.costs(groups, grid, removed, meta)
-    # The first inventory uses rows 0..5, the second 6..8, and the last 17..20.
     assert check["tile_bound"] == 5
     assert check["read_bytes_bound"] == 17
     assert check["queries_without_group"] == 1
@@ -106,7 +104,6 @@ def candidate_bank():
     groups, grid, removed = geometry()
     groups = groups[::-1].copy()
     r = source.routes(groups, grid, removed)
-    # Physical order skips both uncertified aliases and whole unrequested groups.
     sid = np.array([0, 1, 3, 4, 5, 8, 9, 27, 29, 30], np.int32)
     ids = np.arange(len(groups), dtype=np.uint32) + 30
     bank = SimpleNamespace(

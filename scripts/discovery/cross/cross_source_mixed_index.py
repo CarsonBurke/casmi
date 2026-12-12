@@ -23,7 +23,7 @@ SHIFT = 2
 @njit(cache=True)
 def capped_key(root, labels, ends, kinds):
     saturated = labels.copy()
-    saturated[root] += 16  # restore one H
+    saturated[root] += 16
     off, nbr, bond = csr_of(len(saturated), ends, kinds)
     return certificate(saturated, off, nbr, bond).astype(np.uint32)
 

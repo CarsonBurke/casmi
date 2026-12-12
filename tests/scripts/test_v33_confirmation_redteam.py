@@ -16,8 +16,6 @@ def test_valid_formula_evidence_survives_the_same_formula_swap():
 
     from casmi.v33.joint_forward_pairformer import audit_joint_same_formula_swap
 
-    # A and B are positional isomers. Their mass alone cannot distinguish them.
-    # C and D are other formulas retrieved under alternative mass hypotheses.
     bags = [
         JointBagSpec(np.arange(4), np.array([0, 0, 1, 2]), np.array([i]), target=i, bag_formula="F")
         for i in range(2)
@@ -25,7 +23,6 @@ def test_valid_formula_evidence_survives_the_same_formula_swap():
 
     class MassOnly(torch.nn.Module):
         def forward(self, batch, ms, spectra, **_):
-            # The scorer reads only the scan mass and the mass of each candidate.
             query = spectra[[b.scan_ids[0] for b in batch]]
             candidates = ms[np.stack([b.cand_mc_rows for b in batch])]
             score = -(query[:, None] - candidates).abs()
@@ -142,12 +139,10 @@ def slates():
 
 def test_alias_count_and_bias_change_have_identical_score_support(slates):
     bags, meta, scores = slates
-    # T and X are registered, but the target and a different formula never count as rivals.
     narrow, expanded = set("TRX"), set("TRXA")
     report = audit.sensitivity(bags, meta, narrow, expanded, scores)
     assert report["n_common_bags"] == 2 and report["n_same_formula_rivals"] == 9
     raw, alias, both = report["definitions"].values()
-    # Use the trainer's actual gate without any forward pass.
     stub = SimpleNamespace(training=False, eval=lambda: None, joint_cfg=SimpleNamespace(k_total=128))
     for row, keys in ((raw, narrow), (alias, expanded)):
         base = audit_train_truth_rival_bias(
@@ -159,7 +154,6 @@ def test_alias_count_and_bias_change_have_identical_score_support(slates):
     assert [x["all_seen_instances"] for x in (raw, alias, both)] == [3, 5, 6]
     assert [x["n_compared_bags"] for x in (raw, alias, both)] == [3, 2, 3]
     assert both["mean_bag_bias_nats"] == pytest.approx((3 - 1 + 2) / 3)
-    # Isolate a genuine reclassification effect from changed case mix.
     assert raw["common_bias_nats"] == alias["common_bias_nats"] == both["common_bias_nats"] == 1
 
 

@@ -11,15 +11,12 @@ from casmi.denovo.model import DecodeCache
 
 
 def _move_prefix(cache, owners, index, prefix):
-    # Strictly increasing owners imply that all stationary rows come first.
     count = len(owners)
     first = next((i for i, owner in enumerate(owners) if i != owner), count)
     if not prefix or first == count:
         return
     _, heads, length, dim = cache.keys[0].shape
     shape = (len(cache.mask), cache.cross_draws * heads, length, dim)
-    # A disjoint tail can land directly in its final storage. For overlapping
-    # ranges, reuse a single prefix buffer across both K and V of every layer.
     origin = owners[first] if owners[first] >= count else 0
     select = index[first:] - origin if origin else index[first:]
     scratch = None if origin else cache.keys[0].new_empty((count - first, shape[1], prefix, dim))
@@ -73,7 +70,6 @@ def compact(cache: DecodeCache, owners: tuple[int, ...], prefix: int) -> DecodeC
         not isinstance(prefix, Integral)
         or isinstance(prefix, bool)
         or not 0 <= prefix <= first.shape[2]
-        # Use the scheduler's known prefix on device without another synchronization.
         or (cache.position.device.type == "cpu" and int(cache.position) != prefix)
     ):
         raise ValueError("Expected the consumed token prefix at the current EOS check")
@@ -84,7 +80,6 @@ def compact(cache: DecodeCache, owners: tuple[int, ...], prefix: int) -> DecodeC
     def take(t):
         if len(t) != n:
             raise ValueError("Expected one memory row per old owner")
-        # Preserve the projected head / token strides used by grouped attention.
         return torch.index_select(t, 0, index, out=torch.empty_like(t[: len(owners)]))
 
     lanes = len(owners) * draws

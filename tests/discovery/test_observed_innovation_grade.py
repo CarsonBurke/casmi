@@ -38,8 +38,6 @@ def test_unchanged_matched_event_contract():
     assert issue.event.arms(run) == issue.ARMS
     assert run.PRIMARY == issue.PRIMARY and issue.PAIRS[0] == issue.PRIMARY
     arms = tuple(dict.fromkeys(k for pair in issue.PAIRS for k in pair))
-    # The raw correction release has five arms. The decision release also
-    # contains restored, post-fit interventions of those same weights.
     post = SimpleNamespace(ARMS=arms, PRIMARY=run.PRIMARY)
     assert grade.matched.comparisons(post, arms, issue.PAIRS) == issue.COMPARISONS
     with pytest.raises(ValueError):

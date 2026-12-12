@@ -20,13 +20,13 @@ from scripts.discovery.observed_sites import require
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Plan:
-    measured: np.ndarray  # [physical page,96,16] before carrier interpretation
-    occurrences: np.ndarray  # [physical page,96] address, -1 padding
-    origin: np.ndarray  # [row] parent virtual row
-    page: np.ndarray  # [row] physical page id
-    ordinal: np.ndarray  # [row] one-based extra page
-    index: np.ndarray  # [row,K] parent column, under new profile mask
-    channel: np.ndarray  # [row,96] modal search choice
+    measured: np.ndarray
+    occurrences: np.ndarray
+    origin: np.ndarray
+    page: np.ndarray
+    ordinal: np.ndarray
+    index: np.ndarray
+    channel: np.ndarray
 
 
 def _profiles(v, batch, x):
@@ -41,8 +41,6 @@ def _profiles(v, batch, x):
     offset, table, ids = modal.channels()
     for owner in np.unique(absent_owner):
         missing = absent[absent_owner == owner]
-        # One representative peak identifies a scan's adduct and precursor.
-        # No measured product property enters the posterior.
         queries = np.full(((len(missing) + 95) // 96, 96), -1, np.int32)
         queries.ravel()[: len(missing)] = x.peaks[missing]
         targets = np.full(len(queries), owner, np.int32)

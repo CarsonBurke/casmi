@@ -73,8 +73,6 @@ def relations(data, intersection, union):
     )
     k = np.eye(n)
     k[u, v] = k[v, u] = intersection.astype(float) / union
-    # Shared fingerprint bits cancel in the difference of log likelihoods.
-    # Normalize by the square root of distinguishing bit count.
     b = np.zeros((n, n))
     odds = data[:, 2].astype(float)
     b[u, v] = np.tanh((odds[u] - odds[v]) / (4 * np.sqrt(1.0 + union - intersection)))
@@ -90,8 +88,6 @@ def interactions(geometry, confidence, search, writer, origin):
     vote = np.nan_to_num(writer)
     vote /= max(vote.sum(), 1.0)
     beliefs = np.column_stack((weights, vote))
-    # Exclude self from all six competitor summaries. Smooth a collapsed
-    # rival distribution so a single remote key cannot dominate by default.
     other = np.maximum(0.15, 1 - beliefs)
     support = ((kernel**2) @ beliefs - beliefs) / other
     beat = (bit @ beliefs) / other
@@ -156,8 +152,6 @@ def menus(d, physical, observations):
         direct_terms[sl] = direct(data[sl], physical[sl], origin[sl])
         pair[sl] = interactions(terms, confidence, search[sl], writer[sl], origin[sl])
         weak_pair[sl] = interactions(terms, confidence, weak[sl], writer[sl], origin[sl])
-        # A separate stress removes incumbent score gaps. Rebuild both the
-        # candidate logits and outside features from ordinal rankings only.
         ranks = np.sort(weak[sl][np.isfinite(weak[sl])])[::-1]
         gap = ranks[0] - weak[sl]
         alt[sl, 1] = -np.log1p(np.nan_to_num(gap))

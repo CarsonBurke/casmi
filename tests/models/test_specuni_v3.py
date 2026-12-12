@@ -61,13 +61,11 @@ def test_v3_architecture_depth_and_freeze_bottom_gnn_2() -> None:
         cascade_lr_scale=0.05,
         freeze_bottom_gnn_layers=2,
     )
-    # Layers 0 and 1 frozen; layers 2, 3, 4, 5 trainable!
     for idx, layer in enumerate(model.forward_v5.mol.layers):
         expected = idx >= 2
         for p in layer.parameters():
             assert p.requires_grad is expected, f"layer {idx} requires_grad={p.requires_grad}, expected {expected}"
 
-    # Verify backbone_lr_scale=0.10 is applied to unfrozen GNN params
     lrs = sorted({round(g["lr"], 7) for g in groups})
     assert round(3e-4 * 0.10, 7) in lrs
     assert round(3e-4 * 0.05, 7) in lrs
@@ -87,8 +85,6 @@ def test_v3_warm_start_from_v1_stage1_state_dict() -> None:
     missing, unexpected = m_v3.load_state_dict(m_v1.state_dict(), strict=False)
     assert len(unexpected) == 0
     assert len(missing) > 0
-    # Every missing key must belong strictly to cross_layers.{2,3} (layer 2 gains interior atom-update)
-    # or duel_head.{obs,abs}_axial.2
     for k in missing:
         assert (
             k.startswith("cross_layers.2.")
@@ -96,7 +92,6 @@ def test_v3_warm_start_from_v1_stage1_state_dict() -> None:
             or k.startswith("duel_head.obs_axial.2.")
             or k.startswith("duel_head.abs_axial.2.")
         ), f"Unexpected missing key on v1->v3 warm-start: {k}"
-    # Trunk & IonizeSubHead weights must be bit-exact copies
     for k, v in m_v1.forward_v5.state_dict().items():
         assert torch.equal(v, m_v3.forward_v5.state_dict()[k])
     for k, v in m_v1.ionize_head.state_dict().items():

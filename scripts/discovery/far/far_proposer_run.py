@@ -35,7 +35,6 @@ def one_arm(staged, signal, output):
             if key in os.environ
         }
         env["CASMI_CACHE_ROOT"] = str(folder / "empty-cache")
-        # Same input and output names in both runs. The issuer receives no arm or role indicator.
         offer = folder / "submission.parquet"
         subprocess.run(
             [sys.executable, "-I", str(ISSUER), str(files), str(offer), signal],

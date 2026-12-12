@@ -76,7 +76,7 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
     """
     torch.manual_seed(seed)
     B_tot = B_r + B_p
-    N_mol = B_r * C  # shared between right and perm bags
+    N_mol = B_r * C
     rows, row_len = 1, N_mol * 5 + 2
     T = rows * row_len
     chunks, chunk_len = 1, N_mol * 2
@@ -101,7 +101,6 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
         for a in range(4):
             tok_kind[base + 1 + a] = 2
             tok_mol[base + 1 + a] = m
-            # Vary heteroatom position across isomers so GNN produces distinct representations
             tok_feat[base + 1 + a, 0] = ELEMENT_INDEX["O"] if a == (m % 4) else ELEMENT_INDEX["C"]
             tok_feat[base + 1 + a, 1] = 2
             tok_feat[base + 1 + a, 2] = 2
@@ -117,7 +116,6 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
     bond_u = torch.tensor(bond_u_l, dtype=torch.uint8)
     bond_feat = torch.tensor(bond_feat_l, dtype=torch.uint8)
 
-    # 2 formulas per molecule: one shared backbone (C2H4O ~44) and one isomer-specific (C3H6O ~58 or C3H4O ~56 or C4H6O ~70)
     n_formulas = N_mol * 2
     fv = torch.zeros((n_formulas, len(ELEMENTS)), dtype=torch.int16)
     fmass = torch.zeros(n_formulas, dtype=torch.float64)
@@ -146,13 +144,11 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
         frag_cut_bonds[m * 2 + 1, 0] = m * 3 + 1
     chunk_row = torch.zeros(chunks, dtype=torch.int32)
 
-    # 1 scan per bag -> B_tot * C real instances + 1 dummy
     n_inst = B_tot * C
     S = n_inst + 1
-    Q_per = 4  # 4 peaks per scan: backbone (~45), iso0 (~59), iso1 (~57), unmatched (~99)
+    Q_per = 4
     Q = n_inst * Q_per + 1
 
-    # Rows: 2 rows per real instance + 1 dummy row
     R = n_inst * 2 + 1
     row_spec = torch.empty(R, dtype=torch.int32)
     row_mass = torch.zeros(R, dtype=torch.float64)
@@ -169,10 +165,10 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
     mh = float(ELEMENT_MASSES[ELEMENT_INDEX["H"]])
     base_peaks = torch.tensor(
         [
-            44.026215 + mh,  # C2H4O + H+
-            58.041865 + mh,  # C3H6O + H+ (matches cand % 3 == 0)
-            56.026215 + mh,  # C3H4O + H+ (matches cand % 3 == 1)
-            99.123456,       # unmatched noise peak
+            44.026215 + mh,
+            58.041865 + mh,
+            56.026215 + mh,
+            99.123456,
         ],
         dtype=torch.float64,
     )
@@ -192,7 +188,6 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
             inst_valid[s_idx] = True
             inst_is_truth[s_idx] = (b < B_r) and (c == 0)
 
-            # Sort the 2 formulas by mass (already sorted: 44 < 56/58/70)
             for k in range(2):
                 ri = s_idx * 2 + k
                 fi = m * 2 + k
@@ -203,7 +198,6 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
                 pair_frag[ri] = fi
 
             p0 = s_idx * Q_per
-            # Shift peaks slightly for perm bags
             shift = 0.0 if b < B_r else 12.0
             peak_mz[p0 : p0 + Q_per] = base_peaks + shift
             peak_w[p0 : p0 + Q_per] = torch.tensor([0.40, 0.30, 0.20, 0.10], dtype=torch.float32)
@@ -214,7 +208,6 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
     row_mass[R - 1] = 100.0
 
     ce = torch.full((S, MAX_CE_VALUES), float("nan"), dtype=torch.float32)
-    # Mix known CE (bag 0) and missing CE (bag 1) to exercise LatentCEEstimator!
     ce[:C, 0] = 30.0
     spec_valid = inst_valid.clone()
 
@@ -262,7 +255,6 @@ def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: in
         "peak_mz": peak_mz,
     }
 
-    # Build group alignment for 1 scan per bag (G = B_tot)
     G = B_tot
     group_bag = torch.arange(G, dtype=torch.long)
     group_real = torch.ones(G, dtype=torch.bool)
@@ -457,7 +449,7 @@ def test_candidate_permutation_equivariance_and_shift_invariance() -> None:
 
     Q = G * C * Q_per + 1
     peak_signal = torch.randn(Q) * 2.0 - 3.0
-    peak_signal[::4] = -torch.inf  # unmatched peaks
+    peak_signal[::4] = -torch.inf
     noise = torch.randn(Q) * 0.5
     log_range = torch.full((G * C + 1,), 5.0)
     peak_spec = torch.zeros(Q, dtype=torch.long)
@@ -482,7 +474,6 @@ def test_candidate_permutation_equivariance_and_shift_invariance() -> None:
         rep_gp=gp_idx[:, 0],
     )
 
-    # Permute candidate columns
     perm = torch.tensor([2, 0, 3, 1])
     inv_perm = torch.argsort(perm)
     out_p = out._replace(ll_fwd=ll_right[:, perm], ll_fwd_perm=ll_perm[:, perm], gp_idx=gp_idx[:, perm])
@@ -500,7 +491,6 @@ def test_candidate_permutation_equivariance_and_shift_invariance() -> None:
     l_sg_2 = fwd_swapguard_loss(out_p.ll_fwd, out_p.ll_fwd_perm, cand_valid[:, perm], truth_p, bag_has_truth, active)
     assert abs(l_sg_1.item() - l_sg_2.item()) < 1e-5
 
-    # Shift invariance: adding arbitrary constant -7.5 to ll_perm must NOT change fwd_swapguard_loss
     l_sg_shift = fwd_swapguard_loss(ll_right, ll_perm - 7.5, cand_valid, truth_idx, bag_has_truth, active)
     assert abs(l_sg_1.item() - l_sg_shift.item()) < 1e-5
 
@@ -516,7 +506,6 @@ def test_fp16_bf16_finiteness_and_specuni_warmstart_compat(tmp_path: Path) -> No
     assert out.ll_fwd_perm is not None and torch.isfinite(out.ll_fwd_perm).all()
     assert out.ce_hat is not None and torch.isfinite(out.ce_hat).all()
 
-    # Save drop-in forward_v5 checkpoint and load into SpecUni via load_forward_v5_warm_start
     ckpt = tmp_path / "ema_forward_v5.pt"
     torch.save({"weights": model.forward_v5.state_dict()}, ckpt)
     uni_cfg = SpecUniConfig(

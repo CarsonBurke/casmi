@@ -47,7 +47,6 @@ def binding(role):
 def sample():
     doc = read_receipt(SAMPLE / "receipt.json", PIN)
     require(doc["binding"]["role"] == "fit", "foreign cohort")
-    # Only expose the fixed case-control ordinals. No condition or label columns enter.
     with np.load(checked(SAMPLE / "labels.npz", doc["sha"]), allow_pickle=False) as f:
         ix = f["source"]
     require(len(ix) == 3329 and (np.diff(ix) > 0).all(), "wrong FIT ordinals")

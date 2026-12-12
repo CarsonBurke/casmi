@@ -47,8 +47,6 @@ def interactions(group, fp, assigned):
     data.require((mass > 0).all(), "empty target fingerprint")
     similarity = np.empty(len(i))
     times = np.empty(len(i), dtype=np.int16)
-    # The exact cohort test uses all epochs, preserving split chunks at
-    # batch boundaries. Keep the temporary intersection rows contiguous.
     for a in range(0, len(i), 8192):
         sl = slice(a, a + 8192)
         x, y = i[sl], j[sl]

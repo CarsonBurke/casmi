@@ -65,7 +65,6 @@ def relation_scores(slots, available):
     )
     checked(fit_path.with_name("weights.pt"), fit["weights"])
     tapes._all_scans(meta, PHYSICS)
-    # The issuer keys its modules by `__name__`: current names since the layer layout, former ones before it
     dependencies = {_moved.canonical(k): v for k, v in meta["dependencies"].items()}
     require(
         dependencies[_moved.canonical("casmi.v35.relational")] == fit["sources"]["relational.py"]
@@ -118,7 +117,6 @@ def comparisons():
 
 
 def placements(c, formulas, gates, prior, predictions, labels):
-    # The historical masked-prior arms permute their own incumbent slots.
     surfaces = {"direct": c.score, **{k: prior[k] for k in judge.MATCHED.values()}}
     outcomes = {"direct": c.outcomes["direct"]}
     plans, reports = {}, {}

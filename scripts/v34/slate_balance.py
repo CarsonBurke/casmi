@@ -45,7 +45,6 @@ def readout(raw, basis, beta, scan_ids, slot_off, slot_instance, multiplier):
     )
     values = raw + basis @ beta
     start = np.r_[0, np.flatnonzero(np.diff(scan_ids)) + 1]
-    # Every scan's signed row sums must cancel, independently of scan offsets.
     require(
         np.isfinite(values).all()
         and np.all(
@@ -99,7 +98,6 @@ def issue(model_sha):
         len(raw) == evidence["instances"] == projection["coverage"]["instances"] and len(axes[1]) == 34_616,
         "changed slot or acquisition count",
     )
-    # Same coordinate order and acquisition averaging as the authenticated control.
     ordinary = readout(raw, basis, issuer.beta, *axes, 1.0)
     with np.load(checked(MODEL / "scores.npz", model["predictions"]), allow_pickle=False) as reference:
         expected = reference["conditional"]

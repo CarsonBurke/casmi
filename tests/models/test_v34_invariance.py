@@ -29,8 +29,6 @@ def test_no_side_channel_from_acquisition_slot_or_partner(scans, precision):
     model, x, q, valid = scans
     with torch.autocast("cpu", dtype=torch.bfloat16, enabled=precision == torch.bfloat16):
         reference = model(x, q, valid)
-        # Issue an odd number of unrelated requests. The same measurement
-        # appears on both sides of a putative pair, then after another scan.
         ids = torch.tensor([0, 0, 2, 1, 0])
         evidence, context, keep = x[ids], q[ids], valid[ids]
         evidence[4] = evidence[4].flip(1)
@@ -52,8 +50,6 @@ def test_information_can_move_between_ions_but_never_between_scans(scans, layers
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(73)
         model = ResponseReader(7, width=16, layers=layers)
-    # Make every measured ion in scan 0 equally plausible except ion 2.
-    # A signal at the common ion 0 must have arrived through attention.
     x[0, :, 1] = x[0, :, 0]
     x[0, 2, 1, 0] += 1
     x.requires_grad_()
@@ -78,7 +74,6 @@ def test_relabeling_a_pair_preserves_weighted_loss_and_parameter_gradient(scans)
     side = torch.tensor([0, 1, 0, 1])[:, None]
     shared = valid & torch.tensor([True, True, False, False, False])
     labels = torch.where(shared, 2, side)
-    # Labels describe the current scan over its partner, even after relabeling.
     ratio = torch.tensor([0.8, -0.8, 1.1, 0.])[:, None].expand_as(valid)
     weight = torch.tensor([1.75, 0.6])
 
@@ -93,7 +88,6 @@ def test_relabeling_a_pair_preserves_weighted_loss_and_parameter_gradient(scans)
         return cost, torch.autograd.grad(cost.sum(), tuple(model.parameters()))
 
     costs, grads = evaluate(torch.arange(4), torch.zeros(4, dtype=torch.bool))
-    # Move pair 1 before pair 0 and reverse only pair 0's graphs and scans.
     relabeled, new_grads = evaluate(torch.tensor([2, 3, 1, 0]), torch.tensor([False, False, True, True]))
     torch.testing.assert_close(costs, relabeled.flip(0))
     for grad, new in zip(grads, new_grads, strict=True):

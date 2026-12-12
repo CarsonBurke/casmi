@@ -162,8 +162,6 @@ def generate(role, x, grid, ref, stage, pin):
         n = x.counts[rows]
         exposures = np.diff(batch.peak_off[batch.owner_offsets])
         require(np.array_equal(np.diff(batch.owner_offsets), x.scans[rows]), "different scan counts")
-        # Raw acquisitions can include empty owners between supported rows. The
-        # intervening physical and scan segments must be empty in both columns.
         a, b = source[rows[0]], source[rows[-1] + 1]
         left, right = (rows[0], rows[-1] + 1) if pin else (i, j)
         require(
@@ -182,7 +180,6 @@ def generate(role, x, grid, ref, stage, pin):
     queue = deque()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for block, (sl, batch) in enumerate(blocks(role, x, selected)):
-            # Break at a profile gap even if both runs occupy a single on-disk block.
             boundaries = [0, len(batch.owners)]
             if role == "fit":
                 boundaries[1:1] = list(1 + np.flatnonzero(np.diff(selected[sl]) > 1))

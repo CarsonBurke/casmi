@@ -35,8 +35,6 @@ def test_path_ion_emission_distinguishes_equal_mean_path_sets_by_condition():
         model.transition.bias.zero_()
         model.release.weight.fill_(1)
         model.release.bias.zero_()
-    # Each scan has one ion with heterogeneous paths and one with the same
-    # mean path state. A preconditioner that retained only the mean ties them.
     path = torch.tensor([[-2.], [2.], [0.], [0.]])
     cond = torch.tensor([[.1], [-3.]])
     link_path = torch.arange(4).repeat(2)
@@ -48,7 +46,6 @@ def test_path_ion_emission_distinguishes_equal_mean_path_sets_by_condition():
     delta = out.ion_log_mass[::2] - out.ion_log_mass[1::2]
     assert delta[0] > .01 and delta[1] < -.001
     assert not torch.allclose(delta[0], delta[1])
-
 
 
 def test_slate_peak_features_pool_only_real_candidates_of_the_same_physical_peak():

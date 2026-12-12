@@ -50,7 +50,6 @@ if _HAS_TRITON:
         lo = tl.load(LO + s, mask=valid, other=0).to(tl.uint64)
         hi = tl.load(HI + s, mask=valid, other=0).to(tl.uint64)
         tl.atomic_add(ROW_N + sf, 1, mask=valid)
-        # Heavy atom `a` lives at token index `1 + a` in `mol_tokens` (index 0 is `glob`).
         max_atoms = A_BATCH - 1
         for a in range(0, max_atoms):
             if a < 64:
@@ -92,7 +91,6 @@ def compute_row_atom_membership(bb: BackboneOut, a_batch: int) -> torch.Tensor:
         )
         return counts.float() / row_n.clamp(min=1).float()[:, None]
 
-    # Exact PyTorch fallback (CPU unit tests or A_batch > 129)
     valid = (sf >= 0) & (sf < F_rows)
     sf_safe = torch.where(valid, sf, 0)
     n_atoms = min(a_batch - 1, 128)
@@ -136,11 +134,11 @@ def compute_peak_atom_membership(
 
     F_rows = bb.row_state.shape[0]
     P_inst = bb.peak_w.shape[0]
-    m_row = compute_row_atom_membership(bb, a_batch)  # (F_rows, a_batch) fp32
+    m_row = compute_row_atom_membership(bb, a_batch)
     row_safe = torch.where(rp.real, t_live.table_row.long().clamp(0, F_rows - 1), 0)
     pi = torch.where(rp.real, rp.pi.detach().float(), 0.0)
-    e_mem = pi[:, None] * m_row.index_select(0, row_safe)  # (E_real, a_batch) fp32
-    p_inst_mem = segment_pool(e_mem, rp.dead, P_inst, presorted=True)  # (P_inst, a_batch) fp32
+    e_mem = pi[:, None] * m_row.index_select(0, row_safe)
+    p_inst_mem = segment_pool(e_mem, rp.dead, P_inst, presorted=True)
     ip_safe = torch.where(ok, inst_peak.clamp(0, P_inst - 1), 0)
     grid_mem = p_inst_mem.index_select(0, ip_safe.reshape(-1)).view(B_q, K, P, a_batch)
     grid_mem = grid_mem * (has_grid & ok)[..., None].float()

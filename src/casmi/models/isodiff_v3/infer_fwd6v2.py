@@ -37,7 +37,6 @@ INFER_CAPS = np.array(
     [32, 1024, 16384, 1024, 12288, 32768, 48, 8192, 256, 65536, 131072, 65536, 262144],
     dtype=np.int64,
 )
-# Tight multi-bag micro-batch caps keeping peak FP16 VRAM <= 2.0 GiB on 2xT4!
 BATCH_INFER_CAPS = np.array(
     [128, 2560, 24576, 2560, 16384, 49152, 128, 16384, 512, 65536, 131072, 65536, 262144],
     dtype=np.int64,
@@ -95,7 +94,6 @@ def load_isodiff_v3_fwd6v2(
         forward_v6_ckpt, device, epoch_v2_dir=epoch_v2_dir, expected_sha256=expected_fwd6_sha256
     )
     state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    # FAIL-CLOSED: reject any legacy/superseded checkpoint lacking wrong_scans donor embargo audit or with nonzero leaks!
     meta = state.get("meta") if isinstance(state.get("meta"), dict) else {}
     data_audit = meta.get("data_audit") if "data_audit" in meta else state.get("data_audit")
     if (
@@ -112,7 +110,6 @@ def load_isodiff_v3_fwd6v2(
     cfg = IsoDiffV3Fwd6v2Config(**cfg_d)
     model = IsoDiffV3Fwd6v2(fwd6, cfg).to(device).eval()
     sd = state["weights"] if "weights" in state else state["model"]
-    # FAIL-CLOSED: never allow an IsoDiff checkpoint to overwrite SHA-256-pinned frozen Forward-v6b-v2 weights!
     forbidden_backbone = [k for k in sd if k.startswith("extractor.forward_v6.")]
     if forbidden_backbone:
         raise RuntimeError(
@@ -179,7 +176,6 @@ class IsoDiffV3Fwd6v2Scorer:
         inst_group = np.tile(np.arange(M, dtype=np.int64), K)
         n_inst = K * M
 
-        # Compute exact peak count for gpeaks_cap
         pk_counts = np.diff(packed_spectra.off)[scan_slots]
         gpeaks_cap = max(64, int(pk_counts.sum()) + 16)
 
@@ -254,7 +250,6 @@ class IsoDiffV3Fwd6v2Scorer:
         results: list[dict[str, np.ndarray] | None] = [None] * len(bags)
         pk_lens = np.diff(packed_spectra.off)
 
-        # Group bags into micro-batches fitting within BATCH_INFER_CAPS
         cur_indices: list[int] = []
         cur_mol_list: list[np.ndarray] = []
         cur_scan_list: list[np.ndarray] = []
@@ -287,7 +282,6 @@ class IsoDiffV3Fwd6v2Scorer:
             try:
                 coll(mol_arr, scan_arr, out=host)
             except BatchOverflow:
-                # Fallback to per-bag scoring for oversized bags
                 for idx in cur_indices:
                     mr, sc = bags[idx]
                     results[idx] = self.score_bag(store, packed_spectra, mr, sc)

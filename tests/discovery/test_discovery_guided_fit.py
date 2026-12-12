@@ -6,7 +6,6 @@ from scripts.discovery import guided_fit_rank as rank
 
 
 def test_six_formula_deltas():
-    # propene alcohol, C=C-C-O; check all valid sites, H transfer and exact new valence.
     z = np.array([6, 6, 6, 8]) + ops.NEUTRAL + ops.H * np.array([2, 1, 2, 1])
     e = np.array([[0, 1], [1, 2], [2, 3]])
     b = np.array([2, 1, 1])
@@ -38,7 +37,6 @@ def test_tanimoto_order_exclusions_and_ties():
 
 
 def test_witness_and_view_separation():
-    # Same physical structure via two symmetric sites and one independent parent.
     ptr = np.array([0, 5, 7, 7])
     rows = np.array([0, 0, 1, 0, 2, 1, 0])
     eq = np.array([0, 0, 0, 1, 1, 0, 1])

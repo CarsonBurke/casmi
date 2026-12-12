@@ -54,7 +54,6 @@ def fit_choice(x, mask, y):
 
 
 def partitions(x):
-    # The held selection uses the top four hash bits. Partition the independent low-order block here.
     group = (((x.family.astype(np.uint64) * np.uint64(0xD2B74407B1CE6E93)) >> 32) & 3).astype(np.int8)
     for fold in range(1, 5):
         route = x.fold == fold

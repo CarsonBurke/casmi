@@ -11,16 +11,14 @@ from casmi.eval.transfer import checked
 from scripts.discovery import sibling
 
 REVISIONS = {
-    # Physical now takes a measured domain by default, plus legacy_zero_domain.
     (
         sibling("ion_transfer_ancestry.py"),
         "54187659223247d60493e7ca8bc9c1aa316b492bf1d082f4f50dedde73159d8d",
-    ): "1f437265392af57223cfeda582093fc6781b724a618e2c409602b53e5b7ab2fc",
-    # The signed local-query scorer changed only its check of the ancestry source.
+    ): "e62610725551e76df3a239c289d49200d57a605a426ff18830c3a5e518908695",
     (
         sibling("ion_transfer_score.py"),
         "17dd921cf60bfcfd68c3990efc427f8d45df7a865da9de2b9d338b40c69982c6",
-    ): "497ec44986406355570ae01e0ca897d83705de2bdccb895a96ce14b4e3f287e9",
+    ): "01504e15958f6fb221d03c97fc79e5fb01ec63829bdea756e9056c51146fdd5c",
 }
 
 

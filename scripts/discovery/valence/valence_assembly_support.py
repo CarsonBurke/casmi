@@ -104,7 +104,6 @@ def shortest_residual(pairs, allowed, sizes, n):
 def hub(links, blocks, support, sizes, exact, capped):
     fixed = open_ = reset = reusable = False
     for j in np.flatnonzero(np.bincount(links[:, 2:].ravel(), minlength=len(blocks)) >= 2):
-        # Each branch is the terminal at the endpoint opposite j.
         refs = np.flatnonzero(links[:, 2:].ravel() == j) ^ 1
         if support[refs].all():
             fixed |= bool(exact[j])

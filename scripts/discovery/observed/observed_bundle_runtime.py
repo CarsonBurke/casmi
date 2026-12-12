@@ -28,7 +28,6 @@ def menu(raw, index):
 
 def select(m, values):
     require(values.shape == m.sid.shape and np.isfinite(values).all(), "invalid score")
-    # The offline operator uses stable proposal order for exact score ties.
     order = np.argsort(-np.where(m.sid >= 0, values, -np.inf), axis=1, kind="stable")
     return np.take_along_axis(m.sid, order[:, :25], axis=1)
 
@@ -78,7 +77,6 @@ def submit(path, ids, text, sample=None):
             reader = csv.reader(f)
             require(next(reader) == columns, "different submission schema")
             names = [row[0] for row in reader]
-        # The hidden rerun may replace the test roster without replacing the public sample.
         if len(names) == len(order) and set(names) == set(order):
             order = names
     tmp = path.with_suffix(".csv.partial")

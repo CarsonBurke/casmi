@@ -75,7 +75,6 @@ def run(table, paired, rows, capacities):
 
     cheap, previous = cleavage_two_profile._capture(before)
     corrected, current = cleavage_two_profile._capture(after)
-    # Interleave the unchanged chemistry with and without endpoint substitution.
     timing = []
     for i, row in enumerate(ids.unbind()):
         active.copy_(row)
@@ -110,7 +109,6 @@ def run(table, paired, rows, capacities):
             )
         )
         sample.append(row)
-    # Call the same hooks as the unchanged physical learner and ring decoder.
     b2, _, ctx = table.context(active, (c, h))
     require(torch.equal(ctx, current[0]) and torch.equal(b2[0].roots, b.roots), "table activation mismatch")
     exact2 = paired.batch(active, c, r, e)
@@ -141,7 +139,6 @@ def profile():
     ).sum(1)
     balanced, counts = cleavage_two_profile.balanced(cost)
     typical = run(table, paired, balanced, counts.max(0))
-    # Use the 32 highest actual raw-correction loads together, on their own cap.
     heavy = np.argsort(-burdens, kind="stable")[:32].astype(np.int32)
     worst = run(table, paired, np.tile(heavy, (27, 1)), cost[heavy].sum(0))
     return dict(

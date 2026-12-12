@@ -20,7 +20,7 @@ def receipt(tmp_path, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "RECEIPTS", tmp_path / "data/kaggle/receipts")
-    monkeypatch.setattr(module, "STRESS", {})  # the stress sets' own test below
+    monkeypatch.setattr(module, "STRESS", {})
     (tmp_path / "data/tmp").mkdir(parents=True)
     return module
 
@@ -75,12 +75,10 @@ if key not in uploads:
 
 
 def test_a_push_needs_the_exact_bundle_a_local_e2e_passed(receipt, tmp_path, monkeypatch):
-    # The local copy's directory name is not its Kaggle id (data/kaggle/assets is marvintmb/casmi-assets).
     ds = {"assets": dataset(tmp_path / "ds", "assets", "assets v1"),
           "overlay-x": dataset(tmp_path / "ds", "overlay-x", "overlay v1")}
     run = scratch(tmp_path, ["m1,CCO", "m2,CC"], ds)
     written = receipt.write(run)
-    # Keyed by Kaggle id; the competition mount is not one of ours.
     assert json.loads(written.read_text())["datasets"].keys() == {"marvintmb/casmi-assets", "marvintmb/casmi-overlay-x"}
 
     (tmp_path / "push").mkdir()
@@ -91,11 +89,9 @@ def test_a_push_needs_the_exact_bundle_a_local_e2e_passed(receipt, tmp_path, mon
     fake_kaggle(tmp_path, monkeypatch, {"marvintmb/casmi-assets": "assets v1", "marvintmb/casmi-overlay-x": "overlay v1"})
     assert receipt.check(meta, kernel) == written.stem
 
-    # The upload differs from what passed locally (a restage not uploaded, or uploaded and not rerun): refused.
     fake_kaggle(tmp_path, monkeypatch, {"marvintmb/casmi-assets": "assets v1", "marvintmb/casmi-overlay-x": "overlay v2"})
     with pytest.raises(SystemExit, match="no passing local e2e(.|\n)*differs in marvintmb/casmi-overlay-x"):
         receipt.check(meta, kernel)
-    # Another kernel, or a dataset never uploaded: refused.
     fake_kaggle(tmp_path, monkeypatch, {"marvintmb/casmi-assets": "assets v1", "marvintmb/casmi-overlay-x": "overlay v1"})
     kernel.write_text("kernel v2\n")
     with pytest.raises(SystemExit, match="differs in kernel"):
@@ -130,9 +126,9 @@ def test_compact_morgan_replaces_only_a_verified_dense_default(receipt, tmp_path
     seal(overlay, {**compact, Path("src/casmi/models/generate/morgan_rows.py"): b"reader",
                    Path("casmi-overlay.json"): json.dumps(marker).encode()})
     if fault == "changed-database":
-        (base / receipt.DB).write_bytes(b"xx")  # same length, different database
+        (base / receipt.DB).write_bytes(b"xx")
     if fault == "changed-bits":
-        (overlay / receipt.COMPACT_MORGAN / "gaps.bin").write_bytes(b"Compact")  # same length, different bytes
+        (overlay / receipt.COMPACT_MORGAN / "gaps.bin").write_bytes(b"Compact")
     if fault == "missing-receipt":
         (overlay / receipt.RELEASE).unlink()
     sources = ["marvintmb/casmi-assets", source, receipt.DENSE_MORGAN, "marvintmb/casmi-torch-site"]
@@ -186,7 +182,7 @@ def test_a_push_needs_every_stress_set_passed_on_the_exact_bundle(receipt, tmp_p
     with pytest.raises(SystemExit, match="has not passed stress set\\(s\\) big"):
         receipt.check(meta, kernel)
     monkeypatch.setenv("STRESS_WAIVED", "lead approved the push before big finished")
-    assert receipt.check(meta, kernel) == base.stem  # a waiver names its reason and the sets it skips
+    assert receipt.check(meta, kernel) == base.stem
     assert "WAIVED stress set(s) big" in capsys.readouterr().out
     monkeypatch.delenv("STRESS_WAIVED")
     monkeypatch.setenv("STRESS_SET", "big")

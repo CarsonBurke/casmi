@@ -14,8 +14,6 @@ from casmi.inverse import yield_reader
 
 
 def test_window_normalization_for_all_branches():
-    # Independently integrate with a dense product axis, including coincident,
-    # partially overlapping, touching and disconnected accepted windows.
     for e in (0.0, -0.2, 4000.0, 5400.0, -62000.0, 25781.0):
         r = 2000.0
         left, right = min(e, 0), max(e, 0)
@@ -32,7 +30,6 @@ def test_window_normalization_for_all_branches():
 
 
 def _case(a, b):
-    # [slot, peak, direct, complement, live]
     def pack(rows, one):
         array = np.asarray(rows, dtype=np.int32).reshape(-1, 5)
         hit = np.zeros((len(array), 8), np.uint8)
@@ -110,7 +107,6 @@ def test_same_weights_coarse_control_and_full_reader():
         if arm == "chemistry":
             assert net.precision[-1].bias.grad[-1].abs() > 0
         with torch.no_grad():
-            # Force the original mark channels and an exact unit residual prior.
             net.coarse.fill_(True)
             net.precision[-1].bias[4] = 200
             torch.testing.assert_close(net(*args, neighbors), baseline, atol=2e-6, rtol=2e-6)

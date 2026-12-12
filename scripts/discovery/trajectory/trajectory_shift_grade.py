@@ -69,8 +69,6 @@ def assess(role, pin):
     m = menus["products"]
     mask = probe.questions(m, slots["products"], signature, sid, clear, heavy)
     transfer = probe.grade(m, scores["products"], mask, slots["products"], labels.family)
-    # All same-formula contests reconstitute the corresponding part of the
-    # conditional NLL when the answer lacks competitors exactly at zero.
     for key, z in transfer["group"]["formula"]["scores"].items():
         require(
             abs(z["nll"] * transfer["group"]["formula"]["n"] - losses["products"][key][0].sum()) < 1e-8,

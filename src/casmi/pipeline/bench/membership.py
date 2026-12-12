@@ -29,7 +29,6 @@ def classify(queries: pl.DataFrame, owners: Path, database: Path) -> pl.DataFram
                                            maintain_order="left")
     if linked["train_ik14s"].null_count():
         raise ValueError("a bench truth is absent from the measured owner registry")
-    # The standard keys and source flags are static and independent of any scored candidate roster.
     spellings = linked.select("qid", "train_ik14s").explode("train_ik14s", empty_as_null=False).drop_nulls()
     keys = spellings["train_ik14s"].unique().implode()
     members = (

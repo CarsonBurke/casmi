@@ -9,8 +9,8 @@ from test_massbank import OPEN, catalog, msp, record
 from casmi.data import hmdb
 from casmi.data.massbank import read_release
 
-METHYL = "COC(=O)/C=C/c1ccc(O)cc1"  # [M+H]+ 179.0703
-ETHYL = "CCOC(=O)/C=C/c1ccc(O)cc1"  # [M+H]+ 193.0859
+METHYL = "COC(=O)/C=C/c1ccc(O)cc1"
+ETHYL = "CCOC(=O)/C=C/c1ccc(O)cc1"
 PEAKS = ((91.054, 30.0), (119.049, 60.0), (147.044, 100.0))
 
 
@@ -56,8 +56,8 @@ def release(tmp_path):
     files = {
         "HMDB1_ms_ms_spectrum_1_experimental.xml": xml("HMDB1", source="MassBank", source_id="AU000001"),
         "HMDB1_ms_ms_spectrum_2_experimental.xml": xml("HMDB1", source="MoNA", source_id="VF-NPL-1"),
-        "HMDB1_ms_ms_spectrum_3_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA000003"),  # no license
-        "HMDB1_ms_ms_spectrum_4_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA000004"),  # ND
+        "HMDB1_ms_ms_spectrum_3_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA000003"),
+        "HMDB1_ms_ms_spectrum_4_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA000004"),
         "HMDB1_ms_ms_spectrum_5_experimental.xml": xml(
             "HMDB1", adduct=None, adduct_mass=None,
             notes="adduct_type [M+H]+ original_collision_energy 20 CannabisDB spectra from NIST14 2020 June"),
@@ -65,17 +65,17 @@ def release(tmp_path):
             "HMDB1", adduct=None, adduct_mass=None, notes="From Sumner Library",
             reference=("Bruker-Sumner MetaboBASE Plant Library", "Plant Biology, The Noble Foundation")),
         "HMDB1_ms_ms_spectrum_7_experimental.xml": xml("HMDB1", source="iTree", source_id=None),
-        "HMDB1_ms_ms_spectrum_8_experimental.xml": xml(  # names MoNA but no record id
+        "HMDB1_ms_ms_spectrum_8_experimental.xml": xml(
             "HMDB1", adduct=None, adduct_mass=None, notes="instrument=qTof",
             reference=("MoNA", "MoNA - MassBank of America")),
-        "HMDB1_ms_ms_spectrum_9_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA000009"),  # ethyl
-        "HMDB1_ms_ms_spectrum_10_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA000010"),  # [M+Na]+
+        "HMDB1_ms_ms_spectrum_9_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA000009"),
+        "HMDB1_ms_ms_spectrum_10_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA000010"),
         "HMDB1_ms_ms_spectrum_11_experimental.xml": xml("HMDB1", source="MoNA", source_id="VF-NPL-1",
                                                         adduct_mass="-1.0"),
         "HMDB1_ms_ms_spectrum_12_experimental.xml": xml("HMDB1", source="MoNA", source_id="VF-NPL-1",
                                                         predicted="true"),
         "HMDB1_ms_ms_spectrum_13_experimental.xml": xml("HMDB1", source="MassBank", source_id="AU000002"),
-        "HMDB1_ms_ms_spectrum_14_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA999999"),  # absent
+        "HMDB1_ms_ms_spectrum_14_experimental.xml": xml("HMDB1", source="MoNA", source_id="MoNA999999"),
         "HMDB2_ms_ms_spectrum_15_experimental.xml": xml("HMDB2", source="HMDB", source_id="HMDB2_1",
                                                         adduct="M-H", adduct_mass="191.0714", mode="Negative"),
     }
@@ -123,7 +123,6 @@ def test_admitted_rows_take_the_copied_records_fields(release):
     assert rows["adduct"].to_list() == ["[M+H]+", "[M+H]+", "[M-H]-"]
     assert rows["ionization_mode"].to_list() == ["positive", "positive", "negative"]
     assert rows["precursor_mz"].to_list() == [179.0703, 179.0703, 191.0714]
-    # The copied record's instrument and energies; HMDB's analyser class and bare number where it has none.
     assert rows["instrument_type"].to_list() == ["LC-ESI-ITFT", "LC-ESI-QTOF", "QTOF"]
     assert rows["collision_energy_ev"].to_list() == [[20.0], [40.0], [20.0]]
     assert rows["license"].to_list() == [OPEN, "CC BY", hmdb.LICENSE]

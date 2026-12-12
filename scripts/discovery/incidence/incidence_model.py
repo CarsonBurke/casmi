@@ -31,8 +31,6 @@ def excess(events):
     top, tail = events.T
     a = (top & ~tail).sum() + 0.5
     b = (tail & ~top).sum() + 0.5
-    # Total mass U and the top fraction V within this mass are independent.
-    # The desired expectation is E[U] * E[max(2V - 1, 0)], V ~ Beta(a,b).
     return float((2 * a * betaincc(a + 1, b, 0.5) - (a + b) * betaincc(a, b, 0.5)) / (len(top) + 1.5))
 
 
@@ -51,8 +49,6 @@ def count_posterior(sample, truth, target):
     j = np.arange(hits + 1)[None, :]
     likelihood = betabinom.logpmf(k, n, 0.5, 0.5)
 
-    # j and hits-j are independent beta-binomial counts conditional on k.
-    # Integrate each sensitivity separately, then marginalize j.
     def predict(count, total, rows):
         win = sample[rows].sum()
         return betabinom.logpmf(count, total, win + 0.5, rows.sum() - win + 0.5)
@@ -67,7 +63,6 @@ def count_posterior(sample, truth, target):
 def mixture(train_logits, target_logits):
     """Maximum likelihood class fraction assuming invariant class densities."""
     source_rate = np.clip(expit(train_logits).mean(), EPS, 1 - EPS)
-    # Use bounded rescaled class likelihoods to avoid overflow at extreme odds.
     a = expit(target_logits - logit(source_rate))
     b = 1 - a
 

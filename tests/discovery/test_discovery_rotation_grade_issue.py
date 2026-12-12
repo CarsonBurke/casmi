@@ -60,7 +60,6 @@ def test_authenticate_and_join_only_corresponding_controls(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="untrusted receipt"):
         issue.tape("bad", "new")
 
-    # Even a byte in a reference row that the grade never reads must fail.
     for mod in (prior, issue):
         path = mod.ISSUE / "scores.f32"
         raw = path.read_bytes()

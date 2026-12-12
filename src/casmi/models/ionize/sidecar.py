@@ -32,7 +32,6 @@ H2_QUERIES = Path("data/splits/h2_frozen_20261127/queries.parquet")
 CORPUS_SPECTRA = Path("data/corpus/spectra.parquet")
 CORPUS_STRUCTURES = Path("data/corpus/structures.parquet")
 CORPUS_MOLSTORE = Path("data/molstore/corpus")
-# All dual-polarity libraries (excluding pos-only drug_plus & masaryk); each gets its own learned library logit offset!
 SYSTEMATIC_PRESENCE_LIBS = frozenset(
     ("enveda-180", "pluskal_ms2", "riken", "massbank", "mona", "msdial", "spectraverse", "gnps")
 )
@@ -92,7 +91,6 @@ def _extract_group_records(
     pbpi_rows = []
     pres_rows = []
 
-    # Sort by (mol_id, lib) so contiguous slicing is fast in Python
     df_s = df.sort(["mol_id", "lib"])
     mols = df_s["mol_id"].to_numpy()
     libs = df_s["lib"].to_list()
@@ -168,7 +166,6 @@ def build_sidecar(out_dir: Path, val_frac: float = 0.05) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Strict V4 zero-exposure closure + explicit H2 + enveda-np-examples veto
     members = pl.read_parquet(V4_CORPUS / "members.parquet", columns=["mol_id", "formula", "split", "e180"])
     blocked_scans = set(np.load(V4_CORPUS / "blocked-copy-scans.npy").tolist())
     blocked_owners = set(np.load(V4_CORPUS / "blocked-owners.npy").tolist())
@@ -190,20 +187,17 @@ def build_sidecar(out_dir: Path, val_frac: float = 0.05) -> dict:
         .filter(~pl.col("key").is_in(list(veto_keys)) & ~pl.col("mol_id").is_in(list(blocked_owners)))
         .sort("mol_id")
     )
-    # Hard leakage assertion
     allowed_keys = set(allowed["key"].to_list())
     assert len(allowed_keys & h2_keys) == 0, "H2 key leak detected!"
     assert len(allowed_keys & enp_keys) == 0, "enveda-np-examples key leak detected!"
     assert len(allowed_keys & blocked_keys) == 0, "V4 blocked key leak detected!"
 
-    # Deterministic formula-disjoint internal validation split (5%)
     is_val = [_formula_is_val(f, val_frac) for f in allowed["formula"].to_list()]
     allowed = allowed.with_columns(
         pl.Series("is_val", is_val, dtype=pl.Boolean),
         pl.arange(0, len(allowed), dtype=pl.Int32).alias("idx"),
     )
 
-    # 2. Compute prec_tic in Numba over SpectrumStore for allowed spectra + enveda-np-examples spectra
     clean_spec = meta.join(allowed.select("mol_id"), on="mol_id", how="inner").filter(
         ~pl.col("row_idx").is_in(list(blocked_scans))
     )
@@ -218,7 +212,6 @@ def build_sidecar(out_dir: Path, val_frac: float = 0.05) -> dict:
     enp_prec = compute_prec_tic_numba(store.mz, store.intensity, store.peak_off, store.precursor_mz, enp_rows)
     enp_spec = enp_spec.with_columns(pl.Series("prec_tic", enp_prec, dtype=pl.Float32))
 
-    # 3. Extract strictly within-molecule observations for V4-clean set
     mol_to_idx = dict(zip(allowed["mol_id"].to_list(), allowed["idx"].to_list()))
     recs = _extract_group_records(clean_spec, mol_to_idx, require_systematic_pres=True)
 
@@ -270,7 +263,6 @@ def build_sidecar(out_dir: Path, val_frac: float = 0.05) -> dict:
     for name, df in tables.items():
         df.write_parquet(out_dir / f"{name}.parquet")
 
-    # 4. Also extract held-out `enveda-np-examples` (250 mols) for zero-shot calibration evaluation
     enp_mols_df = structures.filter(pl.col("mol_id").is_in(list(enp_mols))).sort("mol_id").with_columns(
         pl.arange(0, len(enp_mols), dtype=pl.Int32).alias("idx")
     )
@@ -290,7 +282,6 @@ def build_sidecar(out_dir: Path, val_frac: float = 0.05) -> dict:
     ]:
         _to_df(enp_recs[key], schema).write_parquet(enp_dir / f"{name}.parquet")
 
-    # 5. Pre-extract zero-RDKit graph PhysChem (54) & WL r0-r3 count-FP (4096) for allowed & enveda-np-examples
     graphs = PackedGraphs.open(CORPUS_MOLSTORE)
     mol_ids_arr = allowed["mol_id"].to_numpy().astype(np.int64)
     phys, wl_off, wl_idx, wl_val = extract_physchem_and_wl(graphs, mol_ids_arr, wl_dim=WL_DIM)

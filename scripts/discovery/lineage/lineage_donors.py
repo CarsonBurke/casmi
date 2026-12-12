@@ -16,7 +16,6 @@ from lineage_core import MANIFEST, ROOT, check, filtered_index, occupied, same_c
 
 from casmi import receipt, usage
 
-# issue_blind is in another group, beside this one's (`casmi.lab.layout`).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "issue"))
 from issue_blind import BUNDLE, REVISION, bound, prepare, read, runtime, verify
 
@@ -53,8 +52,6 @@ def replay(measured_sha=MEASURED):
         return occupied(ids, scores, length, capacity, cfg.context)
 
     original = slots(*[np.stack(field) for field in zip(*donors, strict=True)])
-    # Reconstruct exactly the _acquire carrier tuple, reusing its acquired
-    # and retained peak rows so no second spectrum transformation is needed.
     names = (BUNDLE / "raw/adducts.txt").read_text().split("\n")
     carriers = [carrier_of_adduct(name) for name in names]
     off = source.peak_off

@@ -18,7 +18,6 @@ class Coordinates(NamedTuple):
 
 def coordinates(peaks, width=2048, ticks=512):
     c = peaks.context
-    # No measured product mass or mass-derived feature enters the conditioning vector.
     context = torch.cat((c[..., :2], c[..., 4:6], c[..., 7:10], c[..., 13:14]), -1)
     precursor = (c[..., 4] * (500 * ticks)).round().long()
     product = (peaks.mz * ticks).round().long()
@@ -62,7 +61,6 @@ class Decoder(nn.Module):
         self.register_buffer("side", torch.arange(2))
 
     def forward(self, graph, sites, valid, condition, nominal, defect):
-        # Reuse the same site keys for the entire acquisition.
         key, value = self.keys(sites).chunk(2, -1)
         state = graph[:, None] + condition
         gate = self.orientation(state).float().log_softmax(-1)
@@ -73,7 +71,6 @@ class Decoder(nn.Module):
         coarse = coarse + logp(self.offset(middle), nominal % self.span)
         token = address * self.span + nominal % self.span
         query = middle + self.mass_embedding(token).to(middle.dtype)
-        # An empty padded graph is ignored at issuance. Make attention finite there too.
         attention = F.scaled_dot_product_attention(
             query.flatten(1, 2)[:, None], key[:, None], value[:, None], attn_mask=valid[:, None, None]
         )

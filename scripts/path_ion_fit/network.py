@@ -143,8 +143,6 @@ class PathIonScorer(nn.Module):
         cells = v["i_cell"][inst]
         active = (cells < shape.cells) & batch["spec_valid"][inst]
         density = out["peak_signal"] + batch["log_range"][inst]
-        # Packed distinct peaks are indexed by (owner query, physical scan,
-        # peak ordinal). NLL-only scans and padding do not enter slate context.
         sentinel = torch.arange(len(peak), device=peak.device) % 256 + shape.upeaks
         group = torch.where(active, peak, sentinel)
         n = shape.upeaks + 256

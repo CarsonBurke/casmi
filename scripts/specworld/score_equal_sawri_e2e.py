@@ -221,7 +221,6 @@ def _prep_pack_dir(
     ).write_parquet(pack_dir / "table.parquet")
     lib_rows.select("qid", pl.col("_lib_ik14").alias("ik14")).write_parquet(pack_dir / "slate.parquet")
 
-    # Build CountFP sidecar once (shared by E2E-v10.2 and E2E-v2!)
     fp_dir = pack_dir / "fp_sidecar"
     n_packed = int(json.loads((packed_dir / "packed.json").read_text())["molecules"])
     uniq_mol = mat_slate.select("row", "smiles").unique("row").sort("row")
@@ -382,7 +381,6 @@ def cmd_parity(out_dir: Path, *, workers: int, n_queries: int = 20, max_units: i
 
     report: dict[str, Any] = {}
 
-    # 1. sg_right 20-query DB sample (exact match against existing sg_right e2e_score from np500-table-k64!)
     sgr_db = pl.read_parquet(
         check_unsealed(DATA / "tmp/specmaster_zero_lgbm_issuer_20261205/slates/sg_right_enriched.parquet"),
         columns=["qid", "ik14", "smiles", "e2e_score", "e2e_v2_score"],
@@ -419,7 +417,6 @@ def cmd_parity(out_dir: Path, *, workers: int, n_queries: int = 20, max_units: i
         "mean_abs_diff": float(d10.mean()),
     }
 
-    # E2E-v2 stock (tta_mode=None) vs fast_v1 on sg_right 20q
     torch.cuda.reset_peak_memory_stats()
     m_v2_stock, tel_v2_stock = _score_one_model_on_pack(
         ckpt=E2E_V2_CKPT,
@@ -447,7 +444,6 @@ def cmd_parity(out_dir: Path, *, workers: int, n_queries: int = 20, max_units: i
         "pearson_r": round(corr2s, 6),
     }
 
-    # 2. W1 20-query DB sample (compare vs w1-norag.parquet for E2E-v10.2 AND e2e_v2_score for E2E-v2)
     w1_enr = pl.read_parquet(
         check_unsealed(DATA / "tmp/specmaster_zero_lgbm_issuer_20261205/slates/w1_enriched.parquet"),
         columns=["qid", "ik14", "smiles", "formula", "is_db", "e2e_score", "e2e_v2_score"],
@@ -649,7 +645,6 @@ def cmd_score(
         for col in EXPORT_COLS:
             sg_checks[col] = verify_sg_perm_vs_right(panel_dfs["sg_right"], panel_dfs["sg_perm"], col)
 
-    # Include parity_report if present
     parity_p = out_dir / "parity_check/parity_report.json"
     parity_info = json.loads(parity_p.read_text()) if parity_p.is_file() else None
 

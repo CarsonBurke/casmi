@@ -87,7 +87,7 @@ class TrainConfig:
     comparative: bool = False
     d_model: int = 192
     n_heads: int = 6
-    cross_heads: int = 0  # 0 => match n_heads
+    cross_heads: int = 0
     q_layers: int = 3
     ax_layers: int = 3
     ffn_mult: int = 2
@@ -127,12 +127,12 @@ class TrainConfig:
     min_lr_frac: float = 0.05
     warmup_frac: float = 0.08
     max_grad_norm: float = 1.0
-    backbone_max_grad_norm: float = 0.0  # >0: clip IsoFormer & unfrozen backbone independently (stops bb clip crush)
+    backbone_max_grad_norm: float = 0.0
     qce_weight: float = 1.0
-    gauge_share: float = 0.01  # auto-sized at step 0 from L0 unless gauge_weight > 0
+    gauge_share: float = 0.01
     gauge_weight: float = 0.0
     ema_epochs: float = 0.25
-    val_every_steps: int = 0  # 0 => twice per epoch
+    val_every_steps: int = 0
     skip_initial_validation: bool = False
     log_every: int = 50
     workers: int = 4
@@ -572,7 +572,6 @@ def _optimizer_parts(model: IsoFormer, backbone: OmniModel, selected: dict[str, 
             if p.requires_grad and getattr(p, "scalar", False):
                 scales[id(p)] = scales.get(id(p), 1.0) * scalar_mult
     opts = make_optimizers(network, hidden, cfg, lr_scale=scales, params=params)
-    # Give sparse 7,168-dim CountFP embedding explicit AdamW weight decay (prevents popularity memorization on table_perm)
     fp_emb_w = (
         model.mol_contrastive.fp_emb.weight
         if (getattr(model, "mol_contrastive", None) is not None and model.mol_contrastive.fp_emb is not None)
@@ -981,7 +980,6 @@ def _resume_config(cfg: TrainConfig) -> dict:
 def _resume_binding_matches(saved: dict | None, current: dict) -> bool:
     if saved is None or "config" not in saved:
         return False
-    # Checkpoints predating these opt-in fields encode the disabled defaults.
     config = {"fit_exclusions": "", "raw_spectra_store": "", "use_carrier_product": False}
     return (saved | {"config": config | saved["config"]}) == current
 

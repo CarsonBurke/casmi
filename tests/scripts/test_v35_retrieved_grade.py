@@ -11,7 +11,6 @@ def readers(x, z):
 
 
 def test_empty_and_unreached_owners_stay_in_denominator_and_filter_cost_is_visible():
-    # Two empties, a retrieved tie, and one nonempty slate with a missing answer.
     result = grade(
         [0, 0, 2, 3, 3],
         [-1, 0, -1, -1],
@@ -42,7 +41,6 @@ def test_empty_and_unreached_owners_stay_in_denominator_and_filter_cost_is_visib
 
 
 def test_tie_straddles_cutoff_at_original_logit_scale():
-    # Only position 25 in the three-way tie pays, under the canonical 1e-5 relative tolerance.
     x = np.r_[np.full(24, 200.0), 100.0, 100.0005, 99.9995]
     result = grade([0, 27], [24], [1], readers(x, [-1.0]))
     s = result["scores"]["source"]
@@ -69,7 +67,6 @@ def test_extreme_logits_do_not_clip_or_overflow():
 
 
 def test_paired_component_bootstrap_preserves_large_components_and_hit_denominators():
-    # One large component with 11 misses and 9 gains, 20 singleton losses.
     ids = np.r_[np.zeros(20, int), np.arange(1, 21)]
     target = np.r_[np.full(11, -1), np.zeros(29, int)]
     arms = readers(np.tile([0.0, 1.0], len(ids)), np.zeros(len(ids)))

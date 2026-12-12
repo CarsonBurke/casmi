@@ -83,8 +83,6 @@ class Panel:
             levels[name] = shift(p, y, train)
         relative = logit(y[train])[None, :, :] + self.paired[:, train, None]
         levels["discordant"] = expit(np.median(relative, axis=1))
-        # No mixed-coverage within-lineage pairs. All four modern runs have
-        # the intervention, and no other lineage has it.
         observed = np.isfinite(self.cleared)
         local = dict(levels)
         for name, p in (("c2_shift", d.c2), ("exact_shift", d.mix), ("legacy_shift", d.legacy)):
@@ -174,7 +172,6 @@ def crossfit(panel, y):
                 compare = (local if n == 1 else p)[method][:, 0]
                 pairs[k][use] = compare[i[use]] - compare[j[use]]
     require(all(np.isfinite(x).all() for x in (*levels.values(), *pairs.values())), "missing prediction")
-    # Keep contrasts on exactly the same orientation as the original ledger.
     losses = {}
     for k in keys:
         values = []
@@ -222,8 +219,6 @@ def permutations(panel, y, draws=4096):
         for key, p in local.items():
             diff = p[hold][i] - p[hold][j]
             losses[key] = losses.get(key, 0.0) + (abs(truth) * (0.5 - 0.5 * np.sign(truth * diff))).sum(0)
-    # Zero change pays half the gap. The three quarter controls have exactly
-    # the same signs as their *_shift local counterparts on every shuffle.
     i, j = np.triu_indices(len(y), 1)
     gap = abs(y[i] - y[j])[family[i] == family[j]]
     losses["zero"] = np.full(draws + 1, 0.5 * gap.sum())

@@ -60,29 +60,27 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DATA = (Path(__file__).resolve().parents[3] / "data").resolve()  # a worktree's data/ links to the main checkout's
+DATA = (Path(__file__).resolve().parents[3] / "data").resolve()
 REPO = DATA.parent
 TMP = DATA / "tmp"
 LOG = TMP / "disk_gc" / "log.jsonl"
 KEEP = ".keep"
-RECENT_H = 12.0  # a target changed this recently is not deleted: something may be writing it
+RECENT_H = 12.0
 TEXT = {".md", ".json", ".csv", ".tsv", ".txt", ".log", ".py", ".sh", ".yaml", ".yml", ".toml", ".jsonl", ".html",
         ".svg", ".png", ".err", ".out"}
-SCRIPT = {".sh", ".py", ".json", ".yaml", ".yml", ".toml", ".txt", ".cfg"}  # a job's files whose paths it reaches
+SCRIPT = {".sh", ".py", ".json", ".yaml", ".yml", ".toml", ".txt", ".cfg"}
 TERMINAL = {"succeeded", "failed", "cancelled"}
-RETRY = {"failed", "lost"}  # a job in these may be queued again (`mlq retry`), but runs nothing now
-DIGEST = re.compile(r"^(.*?)_?([0-9a-f]{12})$")  # a store named by a code digest: its family, the digest
-DATED = re.compile(r"[_-]20\d{6}.*$")  # an entry's date and what follows: the rest names its line
+RETRY = {"failed", "lost"}
+DIGEST = re.compile(r"^(.*?)_?([0-9a-f]{12})$")
+DATED = re.compile(r"[_-]20\d{6}.*$")
 _SEG = r"[A-Za-z0-9_.+@=-]+"
-# A path may follow `=`, `,`, `@`, `:` (`--out=data/...`, `a2=data/....pt@fp16`, `a.pt,data/...`)
 _DATA_PATH = re.compile(rf"(?<![A-Za-z0-9_.-])data/{_SEG}(?:/{_SEG})*")
-_TMP_PATH = re.compile(rf"(?<![A-Za-z0-9_./-])tmp/{_SEG}(?:/{_SEG})*")  # relative to data/; not /var/tmp/...
+_TMP_PATH = re.compile(rf"(?<![A-Za-z0-9_./-])tmp/{_SEG}(?:/{_SEG})*")
 _TOKEN = re.compile(r"[A-Za-z0-9_.+-]+")
 MLQ_DB = Path.home() / ".local" / "state" / "mlqueue" / "mlqueue.db"
-# The directories a compiler writes its cache to: rebuilt on a miss, so nothing but a current use keeps one.
 COMPILE_CACHE = re.compile(r"(torch)?inductor(_.*)?|triton(_cache)?|numba(_cache)?")
-RETRYABLE_DAYS = 3.0  # a failed or lost job this recent may be retried (`mlq retry`): its inputs are kept
-_CUT = set("<*{$[(%")  # a path cut off by a placeholder, a glob or a variable: what follows is not known
+RETRYABLE_DAYS = 3.0
+_CUT = set("<*{$[(%")
 
 
 def clone(src: Path | str, dst: Path | str, *, keep_times: bool = False, fallback: bool = False) -> None:
@@ -101,7 +99,7 @@ def clone(src: Path | str, dst: Path | str, *, keep_times: bool = False, fallbac
     if dst.exists() or dst.is_symlink():
         raise FileExistsError(dst)
     preserve = "--preserve=mode,timestamps,links" if keep_times else "--preserve=mode,links"
-    tree = ["-R", "-H"] if src.is_dir() else []  # -H: `src` itself followed if a link; links inside it kept
+    tree = ["-R", "-H"] if src.is_dir() else []
     cmd = ["cp", *tree, preserve, f"--reflink={'auto' if fallback else 'always'}", "--", str(src), str(dst)]
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True)
@@ -129,9 +127,6 @@ class CloneError(subprocess.CalledProcessError):
         return f"{super().__str__()}: {(self.stderr or '').strip()}"
 
 
-# --- references --------------------------------------------------------------------------------------------------
-
-
 def data_paths(text: str, partial: bool = False) -> set[str]:
     """The data paths `text` names, normalised, as `data/...`: absolute ones (through any checkout's data/ link),
     `data/...` relative to a checkout, and `tmp/...` relative to data/ (as `bench.build`'s and the records' are).
@@ -151,7 +146,7 @@ def data_paths(text: str, partial: bool = False) -> set[str]:
                 continue
             path = posixpath.normpath(path if cut else path.rstrip(".,")) + ("/" if slash else "")
             if not path.startswith("data/") and path != "data":
-                continue  # .. past data/
+                continue
             out.add(path + "*" if cut else path)
     return out
 
@@ -197,7 +192,7 @@ def live_jobs() -> list[dict]:
     for row in rows:
         j = dict(zip(cols, row, strict=True))
         by_id[j["id"]] = by_id.get(j["id"], j) | {"env": j["env"], "started_at": started.get(j["id"])}
-    by_id.pop(int(os.environ.get("MLQ_JOB_ID") or -1), None)  # this one: what it names is what it was asked to check
+    by_id.pop(int(os.environ.get("MLQ_JOB_ID") or -1), None)
     return list(by_id.values())
 
 
@@ -241,7 +236,7 @@ def _rel(path: Path | str) -> str | None:
     return "data/" + path[len(str(DATA)) + 1:] if path.startswith(str(DATA) + "/") else None
 
 
-CODE_DIRS = ("src", "scripts", "configs", "tests")  # what `Code.scan` reads in each checkout and snapshot
+CODE_DIRS = ("src", "scripts", "configs", "tests")
 
 
 def _is_code(path: Path) -> bool:
@@ -264,7 +259,7 @@ def _entry_names() -> set[str]:
     return set()
 
 
-_OUTPUT = re.compile(r"(?:\d?>>?|&>|\btee(?:\s+-a)?)\s*['\"]?([^\s'\";|&)]+)")  # `> out.txt`, `| tee -a run.log`
+_OUTPUT = re.compile(r"(?:\d?>>?|&>|\btee(?:\s+-a)?)\s*['\"]?([^\s'\";|&)]+)")
 
 
 def _text_refs(text: str, bases: list[Path], names: set[str], depth: int = 3, budget: int = 400,
@@ -305,7 +300,7 @@ def _job_paths(job: dict, names: set[str] | None = None) -> set[str]:
             env = json.loads(env)
     env = " ".join(f"{k}={v}" for k, v in env.items()) if isinstance(env, dict) else str(env or "")
     text = " ".join(map(str, (job.get("args"), job.get("cwd"), job.get("context"), env)))
-    started = job.get("started_at")  # a job not yet started reads its scripts as they are now, edits included
+    started = job.get("started_at")
     before = started / 1000 if isinstance(started, int | float) else None
     return _text_refs(text, [Path(job.get("cwd") or "/")], _entry_names() if names is None else names, before=before)
 
@@ -345,7 +340,7 @@ def open_paths(names: set[str] | None = None) -> set[str]:
     return out
 
 
-NOTES = {".md"} | SCRIPT  # under data/tmp: a note's or a script's citations of other entries' paths
+NOTES = {".md"} | SCRIPT
 
 
 def _kept_by(path: str, own: str | None, link: bool = False) -> bool:
@@ -370,7 +365,7 @@ def _cited_and_linked(roots: list[Path]) -> tuple[set[str], set[str]]:
     for root in roots:
         for f in [root / "AGENTS.md", *root.glob("docs/**/*.md")]:
             cite(f, None)
-    for alias in (DATA / "cache").glob("*/*"):  # a store's aliases (cache/ isn't walked: it is the stores' bytes)
+    for alias in (DATA / "cache").glob("*/*"):
         with contextlib.suppress(OSError, RuntimeError):
             if alias.is_symlink() and (t := _rel(alias.resolve())):
                 linked.add(t)
@@ -412,7 +407,7 @@ class Code:
                     with contextlib.suppress(OSError):
                         text = path.read_text(errors="ignore")
                         digest = hashlib.blake2b(text.encode(), digest_size=16).digest()
-                        if digest in seen:  # the same file in many checkouts
+                        if digest in seen:
                             continue
                         seen.add(digest)
                         code.paths |= data_paths(text)
@@ -485,13 +480,13 @@ def _above(paths: set[str]) -> set[str]:
 class References:
     """What refers to data paths (as `data/...`)."""
 
-    jobs: dict[str, set[int]]  # a data path a live job names (itself or in its scripts): the jobs
-    open: set[str]  # data paths open or mapped, and processes' working directories
-    cited: set[str]  # data paths cited in docs and notes
-    links: set[str]  # data paths a symlink under data/ or runs/ points to
+    jobs: dict[str, set[int]]
+    open: set[str]
+    cited: set[str]
+    links: set[str]
     code: Code
-    roots: set[Path] = field(default_factory=set)  # the checkouts and snapshots whose code `code` read
-    retryable: set[int] = field(default_factory=set)  # jobs in `jobs` failed or lost: not running, but may be retried
+    roots: set[Path] = field(default_factory=set)
+    retryable: set[int] = field(default_factory=set)
 
     def __post_init__(self):
         self._names = sorted(e.name for e in TMP.iterdir()) if TMP.is_dir() else []
@@ -508,7 +503,7 @@ class References:
         if len(parts) < 3 or parts[:2] != ["data", "tmp"]:
             return []
         if len(parts) > 3:
-            return [parts[2]]  # the entry spelled out in full, a path under it cut off
+            return [parts[2]]
         return [n for n in self._names if n.startswith(parts[2])] if len(parts[2]) >= 4 else []
 
     def _entries(self) -> dict[str, set[str]]:
@@ -525,7 +520,7 @@ class References:
                 out[e].add("code")
         for e in self._names:
             if e not in out and DATED.search(e) and self.code.names(e, templates=False):
-                out[e].add("code")  # a dated name code spells out (an undated one is too generic to tell)
+                out[e].add("code")
         return out
 
     @classmethod
@@ -562,7 +557,7 @@ class References:
         """What keeps a store or a product: a live job or open file at or (`tree`) under it; a citation or link of it or
         of anything under it; code naming it."""
         why = set()
-        for p, jobs in self.jobs.items():  # a job naming only a directory above it (data/cache) doesn't keep it
+        for p, jobs in self.jobs.items():
             if p == rel or (tree and p.startswith(rel + "/")) or (p.endswith("*") and _partial_holds(p, rel)):
                 why.update(f"job {j}" for j in jobs)
         if any(o == rel or (tree and o.startswith(rel + "/")) for o in self.open):
@@ -594,9 +589,6 @@ def _parents(rel: str) -> list[str]:
     """`rel`'s directories below data/ (data/tmp/x/y/z: data/tmp, data/tmp/x, data/tmp/x/y)."""
     parts = rel.split("/")
     return ["/".join(parts[:i]) for i in range(2, len(parts))]
-
-
-# --- walking -----------------------------------------------------------------------------------------------------
 
 
 def _entries_of(root: Path):
@@ -639,9 +631,6 @@ def _size(root: Path) -> tuple[int, int]:
 
 def line_of(name: str) -> str:
     return DATED.sub("", name) or name
-
-
-# --- data/tmp ----------------------------------------------------------------------------------------------------
 
 
 def _tmp_sizes() -> tuple[dict[str, list[int]], set[str]]:
@@ -719,7 +708,7 @@ def _target(arg: str | Path) -> tuple[str, Path]:
     """A named target's data path and path: its directory resolved (a checkout's data/ link, `..`), itself not (a
     link named is the link). Raises ValueError for anything not below data/x, or gc's own log."""
     p = Path(arg).absolute()
-    p = p.resolve() if p.name in {"", ".", ".."} else p.parent.resolve() / p.name  # what is checked is what goes
+    p = p.resolve() if p.name in {"", ".", ".."} else p.parent.resolve() / p.name
     rel = _rel(p)
     if rel is None or rel.count("/") < 2:
         raise ValueError(f"{arg}: not a data path below data/x (data/tmp/<entry>, data/e2s/<product>, ...)")
@@ -745,7 +734,7 @@ def gc(targets: list[str | Path], do: bool = False, refs: References | None = No
         current = _with_aliases(current)
         families = _families(current)
     if do:
-        refs.refresh_live()  # what started since the gather, the stores' processes included
+        refs.refresh_live()
     freed, kept, failed = 0, {}, {}
     if do:
         LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -774,7 +763,7 @@ def gc(targets: list[str | Path], do: bool = False, refs: References | None = No
                         shutil.rmtree(path)
                     else:
                         path.unlink()
-                except OSError as e:  # what went is logged; the rest of the targets still go
+                except OSError as e:
                     left = 0 if not path.exists() or path.is_symlink() else _size(path)[0]
                     failed[rel] = str(e)
                     log.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "path": rel,
@@ -789,8 +778,6 @@ def gc(targets: list[str | Path], do: bool = False, refs: References | None = No
           + (f", {len(failed)} failed" if failed else ""), file=out)
     return {"deleted" if do else "would_delete": freed, "kept": kept, "failed": failed}
 
-
-# --- data/cache and products -------------------------------------------------------------------------------------
 
 _CURRENT = """
 import importlib, json

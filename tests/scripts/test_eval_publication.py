@@ -34,7 +34,6 @@ def panel(tmp_path, monkeypatch):
     monkeypatch.setattr(screen, "decision_exposure", lambda *_: {"selection_eligible": False})
     reference = (i % 3 == 1).astype(float)
     monkeypatch.setattr(screen, "anchors", lambda *_: {k: reference for k in c.PANEL_REFS})
-    # Full screen data and a truth roster independent of is_true.
     rows = (
         view.select(pl.col("uid").alias("qid"))
         .join(
@@ -50,8 +49,6 @@ def panel(tmp_path, monkeypatch):
     monkeypatch.setattr(screen, "checked", lambda *_: canon)
     monkeypatch.setattr(screen, "N_ROWS", len(rows))
 
-    # Stub the disk input pins and expensive checks unrelated to publication.
-    # Retain real parquet grading, anchors, membership, issued IDs and the SQL journal.
     def read(path: Path):
         m, report = json.loads(path.with_suffix(".receipt.json").read_bytes()), json.loads(path.read_bytes())
         return dict(
@@ -134,11 +131,9 @@ def test_publication_covers_unpaired_failed_and_json_only_runs(panel):
     assert json.loads(bad.read_bytes())["publication"] == original
     assert original["panel_publications"] == 1 and original["allow_promotion"] is False
     assert set(original["scores"]) == c.MENUS[c.ISSUE].union(c.POLICY)
-    # Exact reruns and adding a tape do not restart or expand this search.
     assert panel.issue("failed", fail=True, policy=True)[1] == original
     _, other, newer = panel.issue("other", shift=2)
     assert other["panel_publications"] == 2
-    # Check the full joint max-t adjustment against one single resampling pass.
     joint = {}
     for n, run in enumerate([outcomes, newer]):
         a = {k: np.array([v[uid] for uid in panel.ids]) for k, v in run.items()}
@@ -167,7 +162,6 @@ def test_reused_panel_must_be_logged_before_any_disclosure(panel):
             panel.issue("lost", json_only=json_only, fail=True)
     for name in ("partial", "lost"):
         assert not list(panel.root.glob(name + ".*"))
-    # An unrelated custom roster causes no false positive, even with the same namespace.
     assert screen.register_publication(panel.root, {}, {}, {"all_1012": ["w1:independent"]}, {}) is None
 
 
@@ -180,8 +174,6 @@ def test_pair_includes_intervening_attempts_and_rejects_a_rollback(panel):
     grade = bindings["trial"]["cumulative"]
     assert grade["panel_publications"] == 3 and grade["comparisons"] == 4
     assert grade["critical95"] >= last["critical95"] >= first["critical95"]
-    # Restore an older internally consistent history and replay both inputs,
-    # silently dropping the intervening failure. Both keys exist but the chain changed.
     panel.db.write_bytes(saved)
     alternate, again, _ = panel.issue("c", shift=2)
     assert again["comparisons"] == 2
@@ -202,7 +194,6 @@ def test_publication_detects_changed_owner_values_under_a_new_control(panel):
     b, _, _ = panel.issue("b", shift=1)
     screen.read_pair(panel.root, a, b)
     other, _, _ = panel.issue("other", shift=2)
-    # Same checkpoint, rows, mean, winners and journal key, different owner values.
     tape = b.with_suffix(".parquet")
     frame = pl.read_parquet(tape)
     values = frame["ll_total"].to_numpy().copy().reshape(-1, 2)

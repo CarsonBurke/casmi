@@ -59,8 +59,6 @@ def _memories():
 
 @torch.inference_mode()
 def test_real_cached_writer_noncontiguous_survivors_keep_every_score_bit():
-    # All three atom tokens consume exactly one C. EOS therefore has known
-    # boundaries, while sampled tokens and log probabilities vary per draw.
     vocab = Vocab(("<pad>", "<bos>", "<eos>", "C", "c", "[C]"))
     config = WriterConfig(
         vocab=len(vocab.tokens),
@@ -76,7 +74,6 @@ def test_real_cached_writer_noncontiguous_survivors_keep_every_score_bit():
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(632)
         model = Writer(config, vocab).eval()
-        # Exercise memory, prefix and context paths, which initialize at zero.
         model.token.weight.normal_(0, 0.25)
         for block in model.decoder:
             block.out.weight.normal_(0, 0.12)
@@ -140,8 +137,6 @@ def test_dummy_straggler_changes_stop_without_desynchronizing_arms(monkeypatch, 
     packed = packed_draw.PackedWorkspace(model, model.vocab)
     stream = free_draw.stream(route, 26)
     assert stream == 173 + 5 * (3 * 26 + route)
-    # The actual final slab has 13 real owners and repeats the last
-    # owner 19 times, preserving its conditioning but drawing independently.
     index = torch.arange(Q).clamp_max(12)
     memory, mask, _, _, context, _ = _memories()
     present = (index == 12)[:, None].expand(-1, 2)
@@ -153,9 +148,6 @@ def test_dummy_straggler_changes_stop_without_desynchronizing_arms(monkeypatch, 
         sampled = original(probs, n, generator=generator)
         log.append((generator.initial_seed(), generator.get_state().numpy().tobytes()))
         if probs[0, 5] > 0:
-            # Force one legal low-probability first-step outcome *after* the
-            # real full-size draw. A single hidden lane needs one more atom
-            # step, triggering an extra chunk even though all real draws end.
             sampled.masked_fill_(sampled == 5, 3)
             sampled[-1, 0] = 5
         return sampled
@@ -181,16 +173,12 @@ def test_dummy_straggler_changes_stop_without_desynchronizing_arms(monkeypatch, 
             arms[native] = actual[0]
         assert packed.trace == [ALL, (0, 1, 2, 31)] * rounds + [ALL] * rounds
         native, free = arms[True], arms[False]
-        # The first twelve owners receive identical conditions. Each round
-        # consumes an extra 23 native draws yet the next round must realign.
         assert torch.equal(native[0][:12, :, :24], free[0][:12, :, :24])
         assert torch.equal(native[1][:12].view(torch.uint8), free[1][:12].view(torch.uint8))
         assert (native[0][:13, :, 23:47] == model.vocab.eos).all()
         assert (native[0][31, WIDTH - 1 :: WIDTH, 23] != model.vocab.eos).all()
         assert (native[0][..., 47:] == model.vocab.pad).all()
         assert (free[0][..., 24:] == model.vocab.pad).all()
-        # Reusing the workspace after the other arm must reproduce a smaller
-        # allocation even when the requested prefix cuts a round in half.
         smaller, _ = run(packed, True, (prefix + WIDTH - 1) // WIDTH)
         for full, part in zip(native, smaller[0], strict=True):
             assert torch.equal(full[:, :prefix].view(torch.uint8), part[:, :prefix].view(torch.uint8))
@@ -210,8 +198,6 @@ def test_detects_packed_owner_number_substituted_for_logical_index(monkeypatch):
     try:
         reference = _sample(dense, *args)
         _equal(reference, _sample(packed, *args))
-        # Common bug: use compacted offsets to gather and scatter. This has
-        # valid shapes and consumes the same RNG but loses active rows 9,25.
         monkeypatch.setattr(
             packed_draw,
             "lane_indices",

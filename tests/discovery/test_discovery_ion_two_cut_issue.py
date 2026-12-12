@@ -15,8 +15,6 @@ from scripts.discovery import ion_two_cut_raw as raw
 
 
 def test_molstore_geometry_bounds_and_order():
-    # MolStore rows 1,0 and missing on the physical axis. Row 0 has a tree,
-    # the other has two bridges and one ring of four bonds.
     whole = np.zeros((4, 24), np.uint8)
     whole[:, 5] = [0, 6, 3, 3]
     single = SimpleNamespace(whole=whole, cut_off=np.array([0, 0, 2, 4, 5], np.int32))

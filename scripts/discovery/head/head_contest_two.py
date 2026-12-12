@@ -61,7 +61,6 @@ def boundaries(ids, g, b, t):
     count = width * (width - 1) // 2
     slot = np.repeat(np.arange(len(ids)), count)
     draw = ids[slot]
-    # Enumerate triangular rows in increasing larger index.
     off = one.offsets(np.zeros_like(count), count)
     j = ((1 + np.sqrt(1 + 8 * off)) // 2).astype(int)
     i = off - j * (j - 1) // 2

@@ -16,7 +16,6 @@ from scripts.discovery.packed_draw import ALL, CHUNK, PackedWorkspace, lane_indi
 def test_pack_noncontiguous_owners_by_local_offset_with_retired_fillers():
     current = ALL
     for active_count in range(BATCH, -1, -1):
-        # A multiplicative permutation keeps active rows away from a contiguous prefix.
         active = {i * 19 % BATCH for i in range(active_count)}
         offsets = retained(current, [q not in active for q in ALL])
         chosen = tuple(current[i] for i in offsets)
@@ -51,7 +50,6 @@ def fixture(length=70):
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.random.default_generator.manual_seed(827)
         model = Writer(config, vocab).eval()
-        # The fresh model zeros these branches. Exercise all of them in the comparison.
         model.token.weight.mul_(0.2)
         for block in model.decoder:
             for layer in (block.out, block.cross_out, block.ffn[-1]):
@@ -64,8 +62,6 @@ def fixture(length=70):
         mask[:, 0] = True
         ctx_mask = torch.rand(BATCH, 5) > 0.4
         ctx_mask[::3] = False
-    # Only real atoms and EOS are legal. Each draw consumes n atoms in a
-    # stochastic order, then either emits EOS or reaches the token limit.
     sizes = torch.arange(BATCH) % 19 + 2
     sizes[[2, 4, 9, 11, 14, 19, 22, 27, 29, 30, 31]] = torch.tensor(
         [23, 29, 34, 45, 46, 60, 23, 37, 45, 68, 72]

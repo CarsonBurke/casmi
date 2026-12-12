@@ -16,8 +16,6 @@ def test_surviving_physical_rows_are_addressable():
 
 @pytest.mark.parametrize("tile", [1, 3, 7, 8, 13])
 def test_layout_matches_exact_masked_scatter(tile):
-    # History lacks rows that the second cohort can use. The same graph may
-    # appear under several admissible transformations and gets one price each.
     cols = np.array([0, 1, 4, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7], np.int32)
     start = np.array([0, 1, 1, 6, 8, 5])
     width = np.array([3, 4, 4, 7, 2, 7])

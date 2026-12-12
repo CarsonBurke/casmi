@@ -99,12 +99,9 @@ def _moments(off, pairs, x):
             a = x[pair[0]]
             b = x[pair[1]]
             d = pair[2]
-            # Code 1..7 corresponds to signed transfer -3..+3.
             base = (np.int32(pair[3]) - 1) * 4
             code = np.int32(pair[4]) + np.int32(pair[5]) * 256
             residual = code if code < 32768 else code - 65536
-            # Same error model as the direct reader. Independent terms
-            # at both observed endpoints, expressed in 1e-5 Da ticks.
             var = 20000.0 + 0.25 * (a[0] * a[0] + b[0] * b[0])
             close = var / (var + residual * residual)
             ratio = np.sqrt(np.sqrt(a[3] * b[3]))
@@ -125,8 +122,6 @@ def _moments(off, pairs, x):
                 energy += max(0.0, a[10 + e])
             acc[d, 30] += path * energy / (50 * max(1, count))
             acc[d, 31] += path * a[0] / a[2]
-        # Smooth companding keeps zero exact. Each possible hydrogen state
-        # has its own 4-vector even for higher-order unsaturated links.
         for d in range(2):
             for t in range(DIM):
                 x0 = acc[d, t]
@@ -194,8 +189,6 @@ def verify_fit(bridge, q, code, direct):
 
 
 def verify_receiver(bridge, q, low, idx, alias, direct):
-    # Original menu is sorted by ranking. One physical interval can meet
-    # several distinct owners and one owner's formula can straddle two tiles.
     draw = bridge.index[q]
     sid = bridge.sid[draw]
     where = np.flatnonzero((sid >= low) & (sid < low + len(idx.start) - 1)).astype(np.int32)

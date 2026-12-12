@@ -35,7 +35,6 @@ def test_local_order_does_not_cross_unrelated():
     from scripts.discovery.inverse_edit_adjacent import adjacent
 
     prices = np.array([3.0, 2.0, 1.0])
-    # Last candidate would clear first, but cannot cross the middle with no witness.
     score = {(0, 2): -1.0}
     order, swaps = adjacent(np.arange(3), prices, score, 1)
     np.testing.assert_array_equal(order, [0, 1, 2])

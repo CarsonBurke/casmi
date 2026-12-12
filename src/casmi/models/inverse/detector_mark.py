@@ -37,8 +37,6 @@ class Emitter(poly_hydrogen.Emitter):
         self.adduct = Condition(self.adduct)
 
     def response(self, graph, obs, tree, level):
-        # Only the learned environmental embedding changes. Carrier phases use
-        # the original acquisition ID, independent of the intensity label.
         conditioned = obs._replace(adduct=obs.adduct + ADDUCTS * level)
         params = self.parameters_for(graph, conditioned, tree)
         return self.spectrum(graph, obs, tree, params)

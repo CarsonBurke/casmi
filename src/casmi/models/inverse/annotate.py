@@ -41,7 +41,6 @@ TOL_PPM = 20.0
 TOL_ABS = 0.002
 M_H = MONOISOTOPIC["H"]
 I_H = ELEMENT_INDEX["H"]
-# Ring-plus-double-bond equivalents: 1 + sum(v - 2) / 2 over atoms of valence v.
 _VALENCE = {"C": 4, "H": 1, "N": 3, "O": 2, "P": 3, "S": 2, "F": 1, "Cl": 1, "Br": 1, "I": 1, "Si": 4, "B": 3, "Se": 2,
             "Na": 1, "K": 1, "As": 3}
 RDBE_WEIGHT = np.array([(_VALENCE[e] - 2) / 2 for e in ELEMENTS])
@@ -80,7 +79,6 @@ def annotate(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, out: np.nd
     Q = len(mz)
     best = np.full(Q, np.inf)
     counts = np.zeros(nh, np.int64)
-    # Heaviest subformula worth trying: ion deltas can be negative (carriers that are losses, [M-CH3]-).
     top = mz.max() - np.nanmin(deltas) + 1.0 if Q else 0.0
     while True:
         m = 0.0
@@ -112,7 +110,6 @@ def annotate(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, out: np.nd
                         out[q, I_H] = h
                         out[q, A_KIND] = k
                         out[q, A_ERR] = int(np.round(err / mz[q] * 1e7))
-        # Next heavy-element count vector (odometer); done after the last.
         j = 0
         while j < nh and counts[j] == formula[heavy[j]]:
             counts[j] = 0

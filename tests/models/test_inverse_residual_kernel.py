@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-import torch.utils._triton  # Register the cache reset in the shared GPU fixture.
+import torch.utils._triton
 
 from casmi.inverse.residual_kernel import VOCAB, moments, moments_reference, sum_sites, sum_sites_reference
 

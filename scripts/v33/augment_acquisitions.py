@@ -114,7 +114,6 @@ def _eligible(panel):
     ).explode("scan_id", empty_as_null=False)
     actual = source_ids.join(clean, on=["scan_id", "mol_id"], validate="1:1")
     parse = {ad: parse_adduct(ad) for ad in clean["adduct"].unique()}
-    # Census by stored mass. The final selection also requires agreement with chemical formula.
     good = [
         (a := parse[ad]) is not None
         and abs(a.charge) == 1
@@ -212,7 +211,6 @@ def _bound(arm):
     train._check_hash(path / "references.json", receipt["reference_sha256"])
     if arm == "augmented":
         ids, _ = selection(source)
-        # Roster and row order are pinned by the independently generated acquisition manifest.
         measured = (
             pl.read_parquet(path / "test.parquet")
             .group_by("molecule_id", maintain_order=True)

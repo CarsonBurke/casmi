@@ -14,7 +14,6 @@ from casmi.tb import SummaryWriter, flat_tag, rewrite
 
 RUNS = Path(__file__).resolve().parents[2] / "runs"
 
-# One of each kind of tag the writers make, with what it becomes.
 CASES = {
     "train/nll": "train/nll",
     "perf/steps_per_s": "perf/steps_per_s",
@@ -40,9 +39,9 @@ CASES = {
     "read/probe/p1_u/n0": None,
     "read/nll/guard/tol": None,
     "read/s2/members": None,
-    "development/mixed_all/recall_32": "development/mixed_all_recall_32",  # condition_factorial
-    "running/clean/completed/recall_1": "running/clean_completed_recall_1",  # dev_generation
-    "profile/fast_v3_steady/beam/wall_seconds": "profile/fast_v3_steady_beam_wall_seconds",  # export_profile
+    "development/mixed_all/recall_32": "development/mixed_all_recall_32",
+    "running/clean/completed/recall_1": "running/clean_completed_recall_1",
+    "profile/fast_v3_steady/beam/wall_seconds": "profile/fast_v3_steady_beam_wall_seconds",
     "config/text_summary": "config/text_summary",
     "profile/original_cold/scope/text_summary": "profile_original_cold_scope/text_summary",
     "loss": "misc/loss",
@@ -118,7 +117,7 @@ def test_rewrite_keeps_every_point(tmp_path):
             w.add_scalar("read/s1/all/own/rr/e180", 0.5 * step, step, walltime=1000.0 + step)
             w.add_scalar("read/vs_ref/sel/n", 40, step, walltime=1000.0 + step)
         w.add_text("config", "x", 0, walltime=999.0)
-    (tmp_path / "old/legacy_export_state.json").write_text('{"points": {}}')  # another tool's state, kept as is
+    (tmp_path / "old/legacy_export_state.json").write_text('{"points": {}}')
     rewrite(tmp_path / "old", tmp_path / "new")
 
     def points(d):

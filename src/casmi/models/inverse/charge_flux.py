@@ -141,7 +141,6 @@ def _integrate(
     if tl.max((live & invalid).to(tl.int32), 0):
         tl.atomic_or(ERROR, 1, sem="relaxed")
     else:
-        # Padded lanes use valid local gather indices, never addresses in another graph.
         active = live[:, None]
         child = (live & (j > 0))[:, None]
         total = tl.zeros((B, D), tl.float32)
@@ -172,13 +171,11 @@ def _integrate(
             pick = tl.where(live, (j + n // 2) % n, 0)
             prob = tl.where(active, _at(prob, pick, B, D), 0.0)
         if BACK:
-            # Each open interval contributes its outbound minus inbound adjoint.
             u = tl.load(GRAD + arm[:, None] * (2 * D) + lane[None, :], child, 0.0)
             v = tl.load(GRAD + (arm ^ 1)[:, None] * (2 * D) + lane[None, :], child, 0.0)
             delta = (u - v).to(tl.float32)
             finished = tl.cumsum(_at(delta, post, B, D), 0)
             mass = tl.cumsum(delta, 0) - _at(finished, j - depth, B, D)
-            # Softmax removes the arbitrary constant in the atom gradient.
             gp = mass + adjoint * (n / (1.0 + n * prob))
             gs = prob * (gp - tl.sum(prob * gp, 0)[None, :])
             if ROTATE:
@@ -194,8 +191,6 @@ def _integrate(
             tl.store(DST + arm[:, None] * (2 * D) + lane[None, :], flow, child)
             tl.store(DST + (arm ^ 1)[:, None] * (2 * D) + lane[None, :], -flow, child)
             value = tl.log((1.0 + n * prob) * 0.5)
-        # Each outgoing arm has exactly one owner site, so no atomics even
-        # when the physical drawing appears several times in a batch.
         for z in tl.static_range(K + 1):
             if z == 0:
                 column = arm

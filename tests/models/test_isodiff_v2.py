@@ -39,7 +39,7 @@ def _make_synthetic_bag(
 
     group_bag = torch.arange(B, dtype=torch.int64).repeat_interleave(M_per_bag)
     bag_cand_valid = torch.ones((B, K), dtype=torch.bool)
-    bag_cand_valid[1, -2:] = False  # test variable K <= 8 masking!
+    bag_cand_valid[1, -2:] = False
     group_valid = bag_cand_valid[group_bag]
     group_real = torch.ones(G, dtype=torch.bool)
     gpeak_group = torch.arange(G, dtype=torch.int64).repeat_interleave(P_per_scan)
@@ -94,8 +94,6 @@ def _make_synthetic_bag(
         explained = torch.zeros_like(explained)
 
     if identical_predictions:
-        # Completely DIFFERENT graphs (u_obs_pair, top_u_pair, sub_diff_emb, e_obs, top_e all distinct!)
-        # yet IDENTICAL Forward-v5 predictions across all candidates!
         spec_ll = spec_ll[:, :1].expand(G, K).clone()
         bilateral_ll = bilateral_ll[:, :1].expand(G, K).clone()
         explained = explained[:, :1].expand(G, K).clone()
@@ -169,7 +167,6 @@ def test_exact_antisymmetry_and_zero_sum():
     torch.manual_seed(0)
     cfg = IsoDiffV2Config(d_model=32, d_frag_emb=16, top_ions=10, max_absent_channels=16)
     model = IsoDiffV2Arbitrator(cfg).eval()
-    # Amplify readout weights to stress non-trivial logits (not near-zero init!)
     with torch.no_grad():
         model.readout[-1].weight.normal_(0.0, 0.5)
 
@@ -183,18 +180,13 @@ def test_exact_antisymmetry_and_zero_sum():
     assert torch.isfinite(A_n).all()
     assert torch.isfinite(A_t).all()
     assert torch.isfinite(delta).all()
-    # Exact antisymmetry A == -A^T
     assert float((A_n + A_n.transpose(1, 2)).abs().max()) < 1e-6
     assert float((A_t + A_t.transpose(1, 2)).abs().max()) < 1e-5
-    # Exact zero diagonal
     diag = torch.diagonal(A_n, dim1=1, dim2=2)
     assert float(diag.abs().max()) == 0.0
-    # Strictly non-dormant logits!
     assert float(A_n.abs().max()) > 0.05
-    # Exact zero-sum Copeland projection over valid candidates
     valid_sum = (delta * inp["bag_cand_valid"].float()).sum(dim=1)
     assert float(valid_sum.abs().max()) < 1e-5
-    # Invalid slots strictly 0.0
     assert float(delta[~inp["bag_cand_valid"]].abs().max()) == 0.0
 
 
@@ -213,13 +205,10 @@ def test_exact_candidate_permutation_equivariance():
         out1 = model(**inp)
         out2 = model(**inp_p)
 
-    # delta_score(pi(C)) == pi(delta_score(C))
     d1_p = out1["delta_score"][:, perm]
     assert float((d1_p - out2["delta_score"]).abs().max()) < 1e-5
-    # A_neural(pi(i), pi(j)) == A_neural(i, j)
     A1_p = out1["A_neural"][:, perm][:, :, perm]
     assert float((A1_p - out2["A_neural"]).abs().max()) < 1e-5
-    # Candidate-symmetric spectrum gate must be strictly invariant!
     assert float((out1["bag_spec_gate"] - out2["bag_spec_gate"]).abs().max()) < 1e-6
 
 
@@ -230,7 +219,6 @@ def test_exact_zero_spectrum_and_uninformative_vanishing():
     with torch.no_grad():
         model.readout[-1].weight.normal_(0.0, 1.0)
 
-    # 1) Empty spectrum (peak_w == 0, explained == 0): bit-exact 0.0!
     inp_empty = _make_synthetic_bag(B=2, K=8, T=10, de=16, empty_spectrum=True)
     with torch.no_grad():
         out_empty = model(**inp_empty)
@@ -238,7 +226,6 @@ def test_exact_zero_spectrum_and_uninformative_vanishing():
     assert float(out_empty["delta_score"].abs().max()) == 0.0
     assert float(out_empty["bag_spec_gate"].abs().max()) == 0.0
 
-    # 2) Uninformative spectrum (different molecular graphs, identical Forward-v5 predictions): exact 0.0!
     inp_uninf = _make_synthetic_bag(B=2, K=8, T=10, de=16, identical_predictions=True)
     with torch.no_grad():
         out_uninf = model(**inp_uninf)
@@ -247,7 +234,6 @@ def test_exact_zero_spectrum_and_uninformative_vanishing():
 
 
 def test_pairwise_wl_multiset_diff_and_projection():
-    # Molecule 0 has hashes [10, 10, 20]; Molecule 1 has hashes [10, 30, 40]
     hashes = torch.tensor(
         [[[[10], [10], [20]], [[10], [30], [40]]]],
         dtype=torch.int64,
@@ -255,20 +241,16 @@ def test_pairwise_wl_multiset_diff_and_projection():
     avalid = torch.ones((1, 2, 3), dtype=torch.bool)
     cvalid = torch.ones((1, 2), dtype=torch.bool)
 
-    diff = compute_pairwise_wl_diff(hashes, avalid, cvalid)  # (1, 2, 2, 3, 4)
-    # Diagonal strictly 0
+    diff = compute_pairwise_wl_diff(hashes, avalid, cvalid)
     assert float(diff[0, 0, 0].abs().max()) == 0.0
     assert float(diff[0, 1, 1].abs().max()) == 0.0
-    # Mol 0 vs Mol 1: hash 10 appears 2x in mol 0 and 1x in mol 1 -> excess (2-1)/2 = 0.5; hash 20 -> 1.0!
     assert torch.allclose(diff[0, 0, 1, 0], torch.full((WL_RADII,), 0.5))
     assert torch.allclose(diff[0, 0, 1, 1], torch.full((WL_RADII,), 0.5))
     assert torch.allclose(diff[0, 0, 1, 2], torch.full((WL_RADII,), 1.0))
-    # Mol 1 vs Mol 0: hash 10 appears 1x in mol 1 and 2x in mol 0 -> excess 0.0; hashes 30, 40 -> 1.0!
     assert torch.allclose(diff[0, 1, 0, 0], torch.zeros(WL_RADII))
     assert torch.allclose(diff[0, 1, 0, 1], torch.ones(WL_RADII))
     assert torch.allclose(diff[0, 1, 0, 2], torch.ones(WL_RADII))
 
-    # Fragment mask projection test
     m_in, n_in, m_cut = build_fragment_atom_masks(
         torch.tensor([0b101, 0b010], dtype=torch.int64),
         torch.zeros(2, dtype=torch.int64),
@@ -281,7 +263,6 @@ def test_pairwise_wl_multiset_diff_and_projection():
         m_in[None], n_in[None], m_cut[None], torch.tensor([[3.0, 3.0]]), diff
     )
     assert proj.shape == (1, 2, 2, N_PAIR_WL_FEATURES)
-    # Candidate 0 fragment 0b101 (atoms 0, 2) vs candidate 1: u_in = (0.5 + 1.0)/2 = 0.75, u_out (atom 1) = 0.5, u_cut = 0.75
     assert torch.allclose(proj[0, 0, 1, :WL_RADII], torch.full((WL_RADII,), 0.75))
     assert torch.allclose(proj[0, 0, 1, WL_RADII : 2 * WL_RADII], torch.full((WL_RADII,), 0.5))
     assert torch.allclose(proj[0, 0, 1, 2 * WL_RADII :], torch.full((WL_RADII,), 0.75))
@@ -310,12 +291,10 @@ def test_direct_loss_and_non_dormant_gradients():
     )
     losses["loss"].backward()
 
-    # Verify non-zero finite gradients reach readout, cross-attn queries, and spectrum gate!
     assert torch.isfinite(losses["loss"])
     assert float(model.readout[-1].weight.grad.abs().max()) > 1e-4
     assert float(model.sub_obs_q[-1].weight.grad.abs().max()) > 1e-6
     assert float(model.spec_gate[-1].weight.grad.abs().max()) > 1e-6
-    # Verify ALL trainable parameter grads are strictly finite with padding bags AND single-polarity bags!
     model.zero_grad(set_to_none=True)
     inp_pad = _make_synthetic_bag(B=2, K=8, T=10, de=16, seed=30, dual_pol=False, multi_ce=False)
     inp_pad["bag_cand_valid"][1, :] = False

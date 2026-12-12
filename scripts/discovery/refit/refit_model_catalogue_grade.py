@@ -60,7 +60,6 @@ def rank(bank, layout, scores, answers, keys):
         and np.array_equal(displaced == np.arange(n), size == 1),
         "invalid answer or shift",
     )
-    # A missing key gets zero even with a short list. Keep ranks on the target's row.
     counts = np.zeros((2, len(refit.ARMS), n, 2), np.int32)
     counts[..., 0] = metric.MAX_RANK
     order = np.full((len(refit.ARMS), n, metric.MAX_RANK), -1, "<i4")
@@ -77,8 +76,6 @@ def rank(bank, layout, scores, answers, keys):
             cutoff[j] = row[chosen[-1]]
         if not len(present):
             continue
-        # Only possible nonzero permutation credits need a full rank. Keep
-        # aligned and shifted counts even outside the top 25 for diagnostics.
         refs = block[:, answers[present] - layout.starts[i]]
         above, _ = metric.place(cutoff[:, None], refs)
         take = np.flatnonzero(~above.all(0) | (present == i) | (present == alt))
@@ -179,7 +176,6 @@ def summarize(counts, family, group, width, similarity, drawing, uniform):
             cells[name]["aligned_minus_rotated"] = {
                 arm: float((values[arm] - values[arm + "_rotated"])[:, 0].mean()) for arm in refit.ARMS
             }
-        # The uniform null includes every member and miss of the permutation.
         if name == "trial_population":
             null = uniform[:, use].mean(1)
             cells[name]["uniform"] = {

@@ -206,13 +206,11 @@ def _prune_cross_formula_donor(
     t_vec = [int(counts.get(e, 0)) for e in ELEMENTS]
     n = len(elems)
     deg = (kek > 0).sum(axis=1)
-    # Score each atom: higher = keep! Prefer high Atom-pLDDT, ring atoms, higher degree
     keep_prio = np.zeros(n, dtype=np.float64)
     for i in range(n):
         sc_i = float(atom_score[i]) if (atom_score is not None and i < len(atom_score)) else 0.5
         keep_prio[i] = 2.0 * sc_i + 0.35 * float(in_ring[i]) + 0.10 * float(deg[i])
 
-    # 1. Remove any atom whose element exceeds target inventory (lowest priority first)
     by_e: dict[int, list[int]] = defaultdict(list)
     for i in range(n):
         eidx = _ATOMIC_TO_ELEM_IDX.get(int(elems[i]), -1)
@@ -227,7 +225,6 @@ def _prune_cross_formula_donor(
 
     n_target_heavy = sum(c for e, c in counts.items() if e != "H")
     out: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
-    # Never emit an unmodified same-size copy (`e_rem == 0`); require strictly fewer heavy atoms than target!
     keep_ordered = sorted(keep_set, key=lambda i: -keep_prio[i])
     for frac in (1.0, 0.88, 0.74, 0.58):
         k = max(3, min(n_target_heavy - 1, int(round(len(keep_ordered) * frac))))
@@ -239,7 +236,6 @@ def _prune_cross_formula_donor(
             if len(out) >= 2:
                 break
 
-    # If DBE was still too high on the full cross-formula analog, try deleting one ring!
     if not out:
         rings = [set(r) for r in mol.GetRingInfo().AtomRings() if len(r) >= 3]
         for rset in rings[:3]:
@@ -282,7 +278,6 @@ def build_partial_donors_for_query(
             return True
         return False
 
-    # Reserve up to 3 slots for cross-formula SpecEmbed-v3 analogs when available
     n_cross_reserve = 3 if cross_formula_smiles else 0
     same_cap = max(2, max_donors - n_cross_reserve) if seed_smiles else 0
 
@@ -300,18 +295,15 @@ def build_partial_donors_for_query(
         sc_raw = atom_scores.get(smi) if atom_scores is not None else None
         sc = sc_raw[:n] if (sc_raw is not None and len(sc_raw) >= n) else None
 
-        # A. Atom-pLDDT confidence pruning (highest priority when available!)
         if sc is not None:
             rank = np.argsort(-sc)
             for frac in (0.90, 0.78, 0.62):
                 k = max(3, min(n - 1, int(round(n * frac))))
                 _try_add(_extract_connected_subgraph(elems, kek, charges, rank[:k].tolist()), same_cap)
-            # Drop low-confidence atoms (p_atom < 0.45) directly
             hi_idx = [i for i in range(n) if float(sc[i]) >= 0.45]
             if 3 <= len(hi_idx) < n:
                 _try_add(_extract_connected_subgraph(elems, kek, charges, hi_idx), same_cap)
 
-        # B. Single-ring deletion (exact fix for QID 2973 missing-ring & substituted ring systems!)
         rings = [list(r) for r in mol.GetRingInfo().AtomRings() if 3 <= len(r) <= 8]
         if rings:
             ring_membership = np.zeros(n, dtype=np.int32)
@@ -322,14 +314,12 @@ def build_partial_donors_for_query(
             def _ring_drop_key(
                 r_at: list[int], _sc=sc, _rm=ring_membership
             ) -> tuple[float, float]:
-                # Drop lowest Atom-pLDDT ring first, tie-breaking by fewest shared fusion atoms (peripheral ring!)
                 mean_p = float(np.mean([_sc[a] for a in r_at])) if _sc is not None else 0.5
                 n_shared = float(sum(1 for a in r_at if _rm[a] > 1))
                 return (mean_p, n_shared)
 
             rings.sort(key=_ring_drop_key)
             for r_at in rings[:2]:
-                # First try deleting only non-bridgehead atoms of the ring, then the whole ring
                 non_shared = {a for a in r_at if ring_membership[a] == 1}
                 for drop_set in (non_shared, set(r_at)):
                     if not drop_set or len(drop_set) >= n - 2:
@@ -338,16 +328,13 @@ def build_partial_donors_for_query(
                     if _try_add(_extract_connected_subgraph(elems, kek, charges, keep), same_cap):
                         break
 
-        # C. Acyclic linker / amide / ester / glycosidic bond cuts (keeps the higher-pLDDT or larger half!)
         cut_cands: list[tuple[float, list[int]]] = []
         for b in mol.GetBonds():
             if b.IsInRing() or int(round(b.GetBondTypeAsDouble())) != 1:
                 continue
             u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
-            # Focus on exocyclic or heteroatom-adjacent linkers
             if not (in_ring[u] or in_ring[v] or elems[u] != 6 or elems[v] != 6):
                 continue
-            # Split across bond (u, v) via BFS from u without crossing (u, v)
             comp_u = {u}
             q_bfs = [u]
             h_bfs = 0
@@ -371,7 +358,6 @@ def build_partial_donors_for_query(
         for _, part in cut_cands[:2]:
             _try_add(_extract_connected_subgraph(elems, kek, charges, part), same_cap)
 
-        # D. Peripheral leaf/branch drop & Murcko scaffold fallback
         deg = (kek > 0).sum(axis=1)
         leaves = [i for i in range(n) if deg[i] == 1 and in_ring[i] == 0]
         if leaves:
@@ -391,7 +377,6 @@ def build_partial_donors_for_query(
             if m_idx:
                 _try_add(_extract_connected_subgraph(elems, kek, charges, list(m_idx)), same_cap)
 
-    # E. Cross-formula SpecEmbed-v3 analog cores (formula-constrained pruning!)
     if cross_formula_smiles:
         for smi in cross_formula_smiles[:6]:
             if len(donors) >= max_donors:
@@ -438,7 +423,6 @@ def _resolve_mkeys_and_fps(
     missing = sorted({s for s in smis if s and (s not in mkey_cache or s not in fp_cache)})
     if not missing:
         return
-    # Fast persistent metric_key lookup where available
     if mk_store is not None:
         need_mk = [s for s in missing if s not in mkey_cache]
         if need_mk:
@@ -542,7 +526,6 @@ def retrieve_specembed_v3_analogs(
     mid_to_tiks = dict(zip(st_df["mol_id"].to_list(), st_df["train_ik14s"].to_list(), strict=True))
     del keys_df, st_df
 
-    # Precompute global clean-bank mask (excludes ALL v4_embargo + H2-embargoed library keys!)
     global_blocked = np.zeros(len(lib_keys), dtype=np.bool_)
     if v4_clean_forbid:
         for i, lk in enumerate(lib_keys):
@@ -554,7 +537,6 @@ def retrieve_specembed_v3_analogs(
             if any(str(t)[:14] in v4_clean_forbid for t in tiks if t):
                 global_blocked[i] = True
 
-    # GPU chunked matmul against 406k FP16 library bank (< 0.4s on RTX 5090!)
     zq_f = z_q.float()
     top_n = 64
     best_scores = torch.full((n_q, top_n), -1e9, device=device, dtype=torch.float32)
@@ -563,7 +545,7 @@ def retrieve_specembed_v3_analogs(
     for c0 in range(0, len(emb_lib), chunk):
         c1 = min(c0 + chunk, len(emb_lib))
         eb = torch.from_numpy(np.asarray(emb_lib[c0:c1], dtype=np.float16)).to(device=device, dtype=torch.float32)
-        sims = zq_f @ eb.T  # (Q, C)
+        sims = zq_f @ eb.T
         if v4_clean_forbid:
             blk_t = torch.from_numpy(global_blocked[c0:c1]).to(device)
             sims.masked_fill_(blk_t[None, :], -1e9)
@@ -666,7 +648,7 @@ def evaluate_panel(
     *,
     formula_field: str = "blind_formula",
     fh_top2_map: dict[int, list[tuple[str, float]]] | None = None,
-    mode: str = "hybrid",   # "empty" | "partial" | "hybrid"
+    mode: str = "hybrid",
     draws_empty: int = 32,
     draws_per_donor: int = 8,
     max_donors: int = 10,
@@ -693,7 +675,6 @@ def evaluate_panel(
         for i in range(n_q)
     ]
 
-    # Phase 1: Generate all raw draws on GPU + predict per-query Morgan2-2048 probabilities
     raw_by_q: list[list[tuple[int, int, str, float]]] = []
     pred_fp_by_q: list[np.ndarray] = []
     all_gen_smis: list[str] = []
@@ -715,7 +696,6 @@ def evaluate_panel(
             f_menu = [(str(rec[formula_field]), 1.0)]
             quotas = [32]
 
-        # Predict Morgan2-2048 substructure probs from top-1 formula + query scans ONCE
         fvec0, pmass0 = _formula_vec_and_mass(f_menu[0][0])
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda", cache_enabled=False):
             fp_p0 = model.predict_fp_probs(
@@ -793,10 +773,8 @@ def evaluate_panel(
 
     t_gpu_s = time.monotonic() - t0
 
-    # Phase 2: Resolve canonical `metric_key` & Morgan2-2048 for ALL unique generated SMILES BEFORE capping!
     _resolve_mkeys_and_fps(all_gen_smis, mkey_cache, fp_cache, mk_store, workers=4)
 
-    # Deduplicate per query BEFORE capping
     dedup_by_q: list[dict[int, tuple[int, dict[str, tuple[str, float, int]]]]] = []
     pre_cap_hit_qids: list[int] = []
     total_unique_mk_pre_cap = 0
@@ -821,7 +799,6 @@ def evaluate_panel(
             if fi not in by_fi_mk:
                 by_fi_mk[fi] = (quota, {})
             d_mk = by_fi_mk[fi][1]
-            # Native v2 score: taken-frontier + bonded-edge log-prob + predicted Morgan2 soft-Tanimoto!
             sc_nat = float(sc) + 1.5 * _soft_fp_tanimoto(fp_q, fp_cache.get(smi))
             prev = d_mk.get(mk)
             if prev is None:
@@ -833,7 +810,6 @@ def evaluate_panel(
             pre_cap_hit_qids.append(qid)
         dedup_by_q.append(by_fi_mk)
 
-    # Optional Phase 3: Frozen SpecUni v29 + Atom-pLDDT reranking of ALL unique pre-cap proposals!
     specuni_scores_by_qid: dict[int, dict[str, dict]] = {}
     if specuni is not None and plddt_head is not None and packed_spectra is not None and rerank_work_dir is not None:
         rerank_bags: list[dict[str, Any]] = []
@@ -1207,7 +1183,6 @@ def main() -> None:
         all_seed_smis = [s for r in (*znp_records, *w1_c3_records) for s in r.get("seed_smiles", [])]
         _resolve_mkeys_and_fps(all_seed_smis, mkey_cache, fp_cache, mk_store, workers=4)
 
-        # 0. Retrieve strictly V4+H2-clean cross-formula SpecEmbed-ANN v3 analogs (real AND shuffled foreign control!)
         v4_h2_forbid = _load_v4_h2_clean_forbid()
         for r in (*znp_records, *npex_records):
             for col in ("truth_key", "truth_ik14"):
@@ -1232,7 +1207,6 @@ def main() -> None:
             w1_c3_records, sp_store, "w1_spectra", device, v4_clean_forbid=v4_h2_forbid, shuffle_spec=True
         )
 
-        # Build PackedSpectra for z_np & load PackedSpectra for W1, plus frozen SpecUni v29 + Atom-pLDDT
         scan_ids_z = sorted({int(s) for r in znp_records for s in r["raw_spectra"]})
         spectra_znp = PackedSpectra.build(sp_store, ids=np.asarray(scan_ids_z, dtype=np.int64), max_peaks=128)
         spectra_w1 = PackedSpectra.load(check_unsealed(DATA_ROOT / "data/tmp/iso_unified_20261124/w1-packed/spectra"))
@@ -1266,7 +1240,6 @@ def main() -> None:
             "draws_per_donor": args.draws_per_donor,
         }
 
-        # 1. z_np (204q, 96 heavy): blind FH Top-2, matched-seed foreign control, empty-only, oracle
         fh_znp = _load_fh_top2_map("z_np")
         z_fh2_hyb, _, _ = evaluate_panel(
             model, znp_records, sp_store, adduct_lut, pol_lut, "raw_spectra", device, mkey_cache, fp_cache, mk_store,
@@ -1319,7 +1292,6 @@ def main() -> None:
             rerank_work_dir=work_root / "rr_z_oracle",
         )
 
-        # 2. W1 C3/np (97q): blind hybrid, matched-seed foreign control, blind empty, empty foreign, oracle hybrid
         w1_blind_hyb, w1_nat_props, w1_rr_props = evaluate_panel(
             model, w1_c3_records, sp_store, adduct_lut, pol_lut, "w1_spectra", device, mkey_cache, fp_cache, mk_store,
             formula_field="blind_formula", mode="hybrid",
@@ -1384,7 +1356,6 @@ def main() -> None:
             znp_records, w1_c3_records, z_oracle_hyb["specuni_rerank"], w1_oracle_hyb["specuni_rerank"], modular_regime="v4clean"
         )
 
-        # 3. Full-chain W1 C3/np MRR with SpecUni v29 + Atom-pLDDT reranking
         if not args.skip_mrr:
             report["w1_c3np_mrr_native32"] = score_w1_c3_mrr(
                 w1_c3_records, w1_nat_props, specuni, plddt_head, spectra_w1, device, work_root / "mrr_nat"
@@ -1397,7 +1368,6 @@ def main() -> None:
         gc.collect()
         torch.cuda.empty_cache()
 
-        # 4. Pure FP16 T4 safety check on 16 heavy z_np queries
         heavy_16 = [r for r in znp_records if r["is_heavy_500"]][:16]
         m16 = copy.deepcopy(model).to(device=device, dtype=torch.float16).eval()
         fp16_t0 = time.monotonic()

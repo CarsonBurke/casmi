@@ -50,13 +50,11 @@ for _var in ("CASMI_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NU
              "NUMEXPR_MAX_THREADS", "POLARS_MAX_THREADS", "NUMBA_NUM_THREADS", "RAYON_NUM_THREADS",
              "TORCHINDUCTOR_COMPILE_THREADS"):
     os.environ[_var] = THREADS
-os.environ.pop("CASMI_SRC", None)  # it would override the script rule in every subprocess
+os.environ.pop("CASMI_SRC", None)
 os.environ["CASMI_PARENT_SRC"] = str(TREE / "src")
 os.environ["PYTHONPATH"] = os.pathsep.join([str(TREE / "src"), *filter(None, [os.environ.get("PYTHONPATH")])])
 if (_hook := sys.modules.get("casmi_tree")) is not None:
     _hook.SRC, _hook.WHY = str(TREE / "src"), "tests/conftest.py"
-# Test files sit in areas (tests/core, tests/models, ...: `casmi.lab.layout`) but share one module namespace, as when
-# they all sat in tests/: a test imports another's helpers by its bare name (`from test_e2s_kpack import ...`).
 sys.path += [str(p) for p in sorted((TREE / "tests").iterdir()) if p.is_dir() and not p.name.startswith(("_", "."))]
 
 
@@ -70,7 +68,7 @@ def _alive(pid: int) -> bool:
     return True
 
 
-for _old in Path(tempfile.gettempdir()).glob("casmi-test-caches-*-*"):  # left by an interrupted session
+for _old in Path(tempfile.gettempdir()).glob("casmi-test-caches-*-*"):
     with contextlib.suppress(ValueError):
         if not _alive(int(_old.name.split("-")[3])):
             shutil.rmtree(_old, ignore_errors=True)
@@ -79,7 +77,6 @@ _CACHE_LINK = _CACHES / "cache"
 (_CACHES / "session").mkdir()
 _CACHE_LINK.symlink_to(_CACHES / "session")
 os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
-
 
 
 def gpu_admitted(environ, cgroup: str) -> bool:
@@ -98,8 +95,6 @@ def _own_cgroup() -> str:
         return ""
 
 
-# GPU work goes through mlq or gpuscope; any other run hides the devices, so GPU-marked tests skip. Set before
-# anything initialises CUDA, which reads the variable then. CASMI_ALLOW_LOCAL_GPU=1 overrides it.
 GPU_ADMITTED = gpu_admitted(os.environ, _own_cgroup())
 GPU_HIDDEN = not GPU_ADMITTED and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
 
@@ -114,7 +109,6 @@ def _hide_gpu() -> None:
 if GPU_HIDDEN:
     _hide_gpu()
 
-# Deterministic cuBLAS for tests that compare runs bitwise (`deterministic`); set before CUDA initialises.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import importlib._bootstrap as _bootstrap  # noqa: E402
@@ -123,13 +117,13 @@ import pytest  # noqa: E402
 
 CPU_BUDGET = float(os.environ.get("CASMI_TEST_CPU_BUDGET", "2"))
 CPU_STRICT = os.environ.get("CASMI_TEST_CPU_STRICT") == "1"
-MEM_BUDGET = float(os.environ.get("CASMI_TEST_MEM_BUDGET", "300"))  # MB
-_OVER: list[tuple[str, float]] = []  # (test, CPU-s) over the budget and not marked slow
-_USAGE: list[tuple[str, float, float, float | None]] = []  # (test, CPU-s, own peak MB, cgroup peak MB) of every test
-_STRAYS: list[tuple[str, list[int]]] = []  # (test, pids of its subprocesses still running after it)
+MEM_BUDGET = float(os.environ.get("CASMI_TEST_MEM_BUDGET", "300"))
+_OVER: list[tuple[str, float]] = []
+_USAGE: list[tuple[str, float, float, float | None]] = []
+_STRAYS: list[tuple[str, list[int]]] = []
 
 
-_USAGE_TSV = None  # CASMI_TEST_USAGE's file, a row written as each test ends
+_USAGE_TSV = None
 
 
 def _selects_no_gpu_test(markexpr: str) -> bool:
@@ -206,10 +200,6 @@ def _forkserver() -> int | None:
     return getattr(server, "_forkserver_pid", None)
 
 
-# The hooks below read /proc with os-level calls, not pathlib: a test may patch Path's methods (`Path.open`) for the
-# duration of its call, which these run within.
-
-
 def _read(path: str) -> str:
     with open(path) as f:
         return f.read()
@@ -218,9 +208,9 @@ def _read(path: str) -> str:
 def _children(pid: int | str = "self") -> set[int]:
     """The live (not zombie) child processes of `pid`."""
     pids = set()
-    with contextlib.suppress(OSError):  # gone
+    with contextlib.suppress(OSError):
         for task in os.listdir(f"/proc/{pid}/task"):
-            with contextlib.suppress(OSError):  # a thread that ended
+            with contextlib.suppress(OSError):
                 pids.update(int(p) for p in _read(f"/proc/{pid}/task/{task}/children").split())
     return {p for p in pids if _state(p) not in ("Z", None)}
 
@@ -247,7 +237,7 @@ def _strays() -> set[int]:
     return (_children() - {server, tracker}) | (_children(server) if server else set())
 
 
-_PATH_MEMOS: dict[str, list] = {}  # module -> its functools-cached functions taking a Path
+_PATH_MEMOS: dict[str, list] = {}
 
 
 def _clear_path_memos() -> None:
@@ -279,7 +269,7 @@ def _point_cache_link(target: Path) -> None:
     """Repoint the cache link at `target` in one step (a link renamed over it)."""
     link = _CACHES / f".link-{target.name}"
     os.symlink(target, link)
-    if os.path.isdir(_CACHE_LINK) and not os.path.islink(_CACHE_LINK):  # something replaced the link with a directory
+    if os.path.isdir(_CACHE_LINK) and not os.path.islink(_CACHE_LINK):
         shutil.rmtree(_CACHE_LINK)
     os.replace(link, _CACHE_LINK)
 
@@ -358,8 +348,6 @@ def pytest_runtest_setup(item) -> None:
 
         if not torch.cuda.is_available():
             pytest.skip("a GPU test: this mlq job has no CUDA device")
-        # Cached for the process, and False if first asked while a CPU test stubbed `torch.cuda.is_available`
-        # (test_cuda_graph's host_dynamo, ...): every later GPU test's Inductor compile would then fail TritonMissing.
         torch.utils._triton.has_triton.cache_clear()
     torch = sys.modules.get("torch")
     if torch is not None:
@@ -376,7 +364,7 @@ def pytest_runtest_call(item):
     torch = sys.modules.get("torch")
     was = torch is not None and torch.cuda.is_initialized()
     if torch is not None:
-        lazy_init, initialized = torch.cuda._lazy_init, torch.cuda.is_initialized  # the real ones: a test may patch
+        lazy_init, initialized = torch.cuda._lazy_init, torch.cuda.is_initialized
 
         def refuse():
             raise AssertionError(f"{item.nodeid} initialises CUDA without the gpu mark: mark it @pytest.mark.gpu")
@@ -388,7 +376,7 @@ def pytest_runtest_call(item):
         if torch is not None:
             torch.cuda._lazy_init = lazy_init
     if torch is None and (torch := sys.modules.get("torch")) is not None:
-        initialized = torch.cuda.is_initialized  # torch imported in the test body: read as the test left it
+        initialized = torch.cuda.is_initialized
     if not was and torch is not None and initialized():
         raise AssertionError(f"{item.nodeid} initialised CUDA without the gpu mark: mark it @pytest.mark.gpu")
     return result
@@ -543,7 +531,7 @@ def pytest_runtest_makereport(item, call):
     """Measure a test's call phase against the CPU budget (outside imports): listed after the run, failed under
     CASMI_TEST_CPU_STRICT=1, unless marked slow."""
     report = yield
-    if call.when == "teardown":  # the whole test, fixtures included; on the report, where the junit xml reads it
+    if call.when == "teardown":
         own, group, loads = item.stash[_MEM]
         loads = _FIRST_USE.rss - loads
         cpu, own = _cpu() - item.stash[_START], max(0, _own_peak() - own - loads) / _MB

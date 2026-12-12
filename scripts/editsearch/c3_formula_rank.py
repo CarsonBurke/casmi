@@ -245,7 +245,6 @@ def stage(data: Path, diagnosis: Path, audit: Path, out: Path, losses: bool = Fa
         vectors = {f: formula_vector(parse_formula(f)) for f in candidates["formula"].unique()}
         formula = np.stack([vectors[f] for f in candidates["formula"]]).astype(np.int64)
         size = np.prod(1 + formula[:, [e != "H" for e in ELEMENTS]], axis=1)
-        # Scatter heavy hypotheses across the native scheduler's contiguous partitions.
         workers = min(grant(), numba.config.NUMBA_NUM_THREADS)
         numba.set_num_threads(workers)
         expensive = np.argsort(-size, kind="stable")

@@ -22,8 +22,6 @@ class Moves(NamedTuple):
 
 
 def _range(ordered, parent, center):
-    # Match the original intact neutral mass interval. At an inclusive
-    # endpoint move back to the intact mass calculation for final authority.
     width = np.maximum(center * 2e-5, 0.004)
     left = np.searchsorted(ordered, center - parent - width - 1e-10)
     right = np.searchsorted(ordered, center - parent + width + 1e-10, side="right")

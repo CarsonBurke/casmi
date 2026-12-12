@@ -169,7 +169,6 @@ def _stitch(shared, old, added):
 def _audit(index, heavy, off, hits, retained, previous, k1):
     modes = np.zeros(4, np.int64)
     labels = np.zeros(3, np.int64)
-    # One measured tuple per physical slot, including assignment-free peaks.
     mask = np.zeros(96, np.int8)
     support = np.zeros(4, np.int64)
     clipped = 0

@@ -90,7 +90,6 @@ def _encode(scans, off, mz, power, precursor, charge, old_ptr, old_idx, old_val)
             occupied[i, c] = count[c]
             if not count[c]:
                 continue
-            # Same physical channel budget and lower-bin tie choice as the release.
             keep = [(0.0, np.int64(-1)) for _ in range(0)]
             full = 0.0
             for j in range(count[c]):
@@ -115,7 +114,6 @@ def _encode(scans, off, mz, power, precursor, charge, old_ptr, old_idx, old_val)
                 idx[size] = token
                 val[size] = w * factor
                 size += 1
-        # Copy the other six channels byte-for-byte, preserving the global norm.
         end = size + old_ptr[i + 1] - old
         idx[size:end] = old_idx[old : old_ptr[i + 1]]
         val[size:end] = old_val[old : old_ptr[i + 1]]

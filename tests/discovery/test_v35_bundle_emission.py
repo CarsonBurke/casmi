@@ -57,15 +57,13 @@ def _parent(root):
             "casmi.v34.physical_grid",
         ),
     )
-    for src in closure:  # at its former place, as the snapshot `raw_reader_stage` archives has it
+    for src in closure:
         dst = root / bundle_name(src, ROOT / "src")
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
     body = Path(raw_reader.__file__).read_text()
     for name, pin in raw_reader.PINS.items():
         body = body.replace(pin, digest(root / name))
-    # Use the real manifest verifier even in the fixture. Its three asset
-    # identities refer exclusively to the generated files above.
     body += """
 def _load_forward(root, device):
     assert device == "cpu" and (root / "forward.pt").read_text() == "synthetic forward"
@@ -82,7 +80,6 @@ def _fit(template, root):
     for arm in weights.values():
         for parameter in arm.values():
             parameter.zero_()
-    # g[...,1] is ll_obs/10. The summary adds 20*SiLU(g[...,1]).
     weights["full"]["summary.0.weight"][0, -3] = 1
     weights["full"]["summary.2.weight"][0, 0] = 20
     root.mkdir()
@@ -98,8 +95,6 @@ def _build(tmp_path, template):
     raw, fit, bridge = tmp_path / "raw", tmp_path / "fit", tmp_path / "bridge"
     _parent(raw)
     _fit(template, fit)
-    # Keep production trust anchors immutable. Only temporary copies of the
-    # two standalone stagers receive pins computed from these synthetic assets.
     code = Path(live_stage.__file__).read_text()
     for original, generated in (
         (live_stage.V34, raw / "manifest.json"),
@@ -202,8 +197,6 @@ def _exercise():
             if pmz == 101
             else [hit(s, 100.0) for s in chains + extras]
         )
-        # Winning primary spelling differs from the writer spelling. A
-        # tempting alternate hypothesis must not replace the primary row.
         return hits + [hit("CCO", 1.0, "B"), hit("OCC", 1.0, "A"), hit("CCO", 999.0, "alt", 1)]
 
     packet = (root.parent / "direct.json").read_bytes()
@@ -222,8 +215,6 @@ def _exercise():
         g = np.zeros((len(ids), 4), np.float32)
         for i, (row, sid) in enumerate(zip(rows, ids, strict=True)):
             symbols = store.atoms(row)[:, 0]
-            # Only the exact winning atom order can put OCC first. The
-            # calibrated raw evidence alone always prefers C.
             g[i, 0] = -50 if ELEMENT_INDEX["N"] in symbols else -len(symbols)
             g[i, 1] = 20 if symbols[0] == ELEMENT_INDEX["O"] else 0
             votes.append((int(spectra.precursor_mz[sid]), tuple(symbols.tolist())))
@@ -307,7 +298,6 @@ def _exercise():
 
 @pytest.mark.slow(reason="stages a real module closure and loads both readers in an isolated subprocess")
 def test_isolated_bundle_to_csv(tmp_path, request, monkeypatch):
-    # Temporary filesystems need not support btrfs extent sharing.
     monkeypatch.setattr(disk, "clone", partial(disk.clone, fallback=True))
     api, directory, pin = _build(tmp_path, request.getfixturevalue("inputs").fit)
     weights = np.zeros((5, len(direct_issue.DIRECT)))

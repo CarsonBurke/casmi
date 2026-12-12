@@ -21,8 +21,6 @@ from scripts.discovery.refit_model_data import digest
 
 @njit(cache=True)
 def _expand(slots, index, co, ro, group, off, hits, offsets, codes, c, e, count):
-    # Independent forward pass through the source CSR rows. Never read any
-    # packed GPU group labels or link addresses to determine the expected m.
     all_pairs = np.empty((4, count), np.int32)
     primary = np.zeros(c * 2, np.int32)
     observed = np.zeros(e, np.int32)
@@ -162,7 +160,6 @@ def _run():
         analytic_errors.append(
             [float((x - y).detach().abs().max()) for x, y in zip(previous, same, strict=True)]
         )
-    # Only one event packer is over capacity at a time.
     over_one = one_store.batch(active, c, 0)
     over_two = two_store.batch(active, c, r, 0)
     if not bool(over_one.overflow and over_two.overflow):

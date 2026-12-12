@@ -25,11 +25,9 @@ def test_rooted_graph_requires_port_location_cycle_bonds_and_backtracking():
     a = sites(6, edges)
     flipped = [0, 2, 1, 3, 4, 5]
     b = sites(6, [(flipped[x], flipped[y]) for x, y in edges])
-    # Both branches look the same at their first atom. Trying shorter first
-    # on one and longer first on the other must trigger backtracking.
     b[0, 4:6] = b[0, 4:6][::-1]
     assert equal(a, b, 0, 0, 63)
-    assert equal(a, b, 0, 1, 63)  # the two central atoms of this path are symmetric
+    assert equal(a, b, 0, 1, 63)
     assert not equal(a, b, 0, 2, 63)
     b[3, 2] |= 64
     assert not equal(a, b, 0, 0, 63)
@@ -118,7 +116,6 @@ def test_charge_and_atom_inventory_reject_isobaric_false_match():
 def test_port_match_exhaustive_over_every_permutation():
     from itertools import permutations
 
-    # Six carbons, five ring/chain geometries. Compare anchored bijections.
     variants = [
         [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)],
         [(0, 1), (1, 2), (1, 3), (3, 4), (4, 5)],

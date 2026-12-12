@@ -49,7 +49,6 @@ class Forecast:
         )
 
 
-# Matches the pre-issue table in discovery_uniform.md, including rounded thresholds.
 BETS = (
     Forecast("member_standalone", 0.420, 0.15, True, 0.75),
     Forecast("masked_standalone", 0.600, 0.698, False, 0.75),
@@ -84,7 +83,6 @@ def _report(study, sha, expected):
         raise ValueError("different grade inputs")
     report = doc["reports"]["refit"]
     scores = report["paired"]["scores"]
-    # The first judge recorded standalones only in the per-cell summaries.
     for label, methods in report["summary"].items():
         scores[label].update({k: v["rr"] for k, v in methods.items() if k.startswith("spelling/")})
     return scores

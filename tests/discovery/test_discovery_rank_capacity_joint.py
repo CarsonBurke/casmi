@@ -9,8 +9,6 @@ from scripts.discovery.rank_capacity_joint import joint
 
 def test_joint_vs_library_protection_and_zero_price_inheritance():
     x = np.zeros((8, 29))
-    # The third pair cannot be repaired together with both other libraries
-    # without the interaction. The last pair needs no interaction.
     x[:, [6, 22]] = [[1, 0], [0, 0], [0, 1], [0, 0], [0, 0], [1, 1], [0, 2], [4, 0]]
     y = np.array([0, 2, 4, 6])
     q = np.arange(4)

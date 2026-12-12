@@ -104,8 +104,6 @@ def main() -> None:
     spectra = SpectrumStore(args.spectra)
     qids = queries["qid"].to_list()
 
-    # Phase seconds of each pass: the blocks' setup (`JointBlocks.__init__`, and their planning where it exists) and the
-    # spectrum encoding; the rest of the wall is the block loop (collation, upload, kernels).
     phases: dict[str, float] = {}
 
     def timed(owner, name, key):
@@ -120,7 +118,7 @@ def main() -> None:
         setattr(owner, name, wrapper)
 
     timed(score.JointBlocks, "__init__", "blocks_init_seconds")
-    if "window" in inspect.signature(score.JointBlocks.plan).parameters:  # the first window's plan is on the critical path; the others overlap
+    if "window" in inspect.signature(score.JointBlocks.plan).parameters:
         plan = score.JointBlocks._first_plan = score.JointBlocks._ahead_plan = score.JointBlocks.plan
         timed(score.JointBlocks, "_first_plan", "blocks_plan_seconds")
         timed(score.JointBlocks, "_ahead_plan", "blocks_plan_ahead_seconds")
@@ -130,7 +128,7 @@ def main() -> None:
     elif hasattr(score.JointBlocks, "plan"):
         timed(score.JointBlocks, "plan", "blocks_plan_seconds")
     timed(score, "encode_query_spectra", "encode_spectra_seconds")
-    made = []  # each pass's JointBlocks, for the measured pass's part timeline
+    made = []
     if hasattr(score.JointBlocks, "uploads"):
         uploads = score.JointBlocks.uploads
         score.JointBlocks.uploads = lambda self, *a, **k: (made.append(self), uploads(self, *a, **k))[1]
@@ -156,7 +154,7 @@ def main() -> None:
     warm = time.perf_counter() - t
 
     if args.pairs:
-        run(qids[-args.warm:], record=True)[1]()  # the sink's variant (final states) compiles here too
+        run(qids[-args.warm:], record=True)[1]()
         pairs.clear()
     part, call = run(qids[: args.first], record=args.pairs is not None)
     phases.clear()

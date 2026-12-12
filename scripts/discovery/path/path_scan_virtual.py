@@ -81,9 +81,6 @@ def _check(table, owner, n, pin):
         and not peaks[-1].any().item(),
         "changed virtual owner or terminal padding",
     )
-    # fit_routes_bridge.load builds values = rel_ions.values[owner], then
-    # replaces only column 6 with the signed code. Its digest binds all 16
-    # columns jointly. Check all resident bytes in bounded chunks once.
     h = hashlib.sha256()
     cells = peaks[:-1]
     for start in range(0, len(cells), 2048):

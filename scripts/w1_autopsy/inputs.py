@@ -21,7 +21,6 @@ R4 = Path("tmp/iso_rag_20261124/eval-w1-sidecar")
 V3 = Path("tmp/gemini_20261125/stage3_v3/eval")
 V3_CHECKPOINT = Path("runs/isoformer/stage3-v3-v2clean-rag/ema_fixed.pt")
 FOLDS_SHA = "53565bcb62c98de552c945a233563fecc7730ee07a25508344494b2d2cf0c194"
-# The nopop OOF files were published separately from the held-slate receipt.
 NOPOP = {
     "fit": {"bytes": 1926, "sha256": "d28c8c547065ae536592ab7cd30adb9ba4f38c18ffa910136840aa95bd96cd69"},
     "predictions": {"bytes": 27426508, "sha256": "b4b81bdabb38aa108aa62307d21544d695f0befaa7b8126fa02d75193d5a032e"},
@@ -118,7 +117,6 @@ def _donor_flags(
     candidates = rows.sort("bag_id", "row")
     expected = candidates.select("bag_id", "row").to_numpy().astype(np.int64, copy=False)
     query_bags = pl.read_parquet(paths["native_bags"], columns=["bag_id", "spectra"]).sort("bag_id")
-    # The native producer retains candidate-empty bags in bag_ids but never projects their scans.
     bearing_bags = query_bags.join(candidates.select("bag_id").unique(), on="bag_id", how="semi")
     expected_scans = (bearing_bags.explode("spectra", empty_as_null=False).select("bag_id", "spectra")
                       .sort("bag_id", "spectra").to_numpy().astype(np.int64, copy=False))

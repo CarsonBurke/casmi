@@ -27,7 +27,6 @@ def expected_rr25(scores: Tensor, target: Tensor) -> Tensor:
         raise ValueError("expected one long target per slate")
     if scores.element_size() < 4:
         scores = scores.float()
-    # Slot zero is a safe gather for misses, even on a zero-width slate.
     truth = F.pad(scores, (1, 0)).gather(1, target[:, None] + 1)
     if not torch.isfinite(truth).all() or not (torch.isfinite(scores) | scores.isneginf()).all():
         raise ValueError("expected finite truth and finite or -inf rival scores")
@@ -37,14 +36,9 @@ def expected_rr25(scores: Tensor, target: Tensor) -> Tensor:
     slots = torch.arange(width, device=scores.device)
     delta = (scores - truth).masked_fill(slots == target[:, None], -torch.inf)
 
-    # Integrate in log t so even large rate ratios have resolved transitions.
-    # Bound omitted Exp(1) mass below 1.3e-14 (double) or 1.8e-8 (float).
-    # The shorter float grid also reduces saved states for backpropagation.
     lo, hi, steps = (-32, 4, 8) if scores.dtype == torch.double else (-18, 3, 5)
     log_t = torch.arange(lo * steps, hi * steps + 1, device=scores.device, dtype=scores.dtype) / steps
     weights = (log_t - log_t.exp()).softmax(0)
-    # Beyond exp(5) the survival probability is below 4e-65. Cap before
-    # exp to avoid inf * 0 in backward for widely separated logits.
     ahead = -torch.expm1(-(delta.unsqueeze(-1) + log_t).clamp_max(5).exp())
     ranks = torch.arange(1, min(width, 25) + 1, device=scores.device, dtype=scores.dtype)
     value = ranks.reciprocal().expand(len(scores), len(log_t), -1)

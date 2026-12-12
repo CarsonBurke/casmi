@@ -37,8 +37,6 @@ def payload(root, name, text):
 def inputs(tmp_path_factory):
     folder = tmp_path_factory.mktemp("staging")
     raw, fit = folder / "raw", folder / "fit"
-    # Stub only the upstream V34 implementation and tensor payload. The
-    # V35 runtime, planner, feature calculations and neural classes are real.
     for module in ("scripts", "casmi", "casmi/v32", "casmi/v33", "casmi/v34"):
         payload(raw, module + "/__init__.py", "")
     payload(
@@ -87,8 +85,6 @@ def inputs(tmp_path_factory):
         weights=digest(fit / "weights.pt"),
     )
     payload(fit, "receipt.json", json.dumps(receipt))
-    # A test-only copy of the standalone issuer has independent, synthetic
-    # trust anchors. The production command has no pin override arguments.
     code = Path(live_stage.__file__).read_text()
     for expected, actual in (
         (live_stage.V34, digest(raw / "manifest.json")),
@@ -105,7 +101,6 @@ def inputs(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def tmpfs(monkeypatch):
-    # Test fixture directories can be tmpfs. Production staging requires reflink.
     monkeypatch.setattr(disk, "clone", partial(disk.clone, fallback=True))
 
 
@@ -193,7 +188,6 @@ def test_invalid_inputs_never_publish_partial_output(inputs, tmp_path):
         with pytest.raises(ValueError):
             inputs.api.stage(inputs.raw, damaged, out, source=ROOT)
         assert not out.exists()
-    # Supply an apparently complete source tree with changed model logic.
     src = tmp_path / "src"
     for name in (*live_stage.SIGNED, live_stage.TRAIN, *live_stage.BRIDGE, "scripts/v35/choices.py"):
         rel = Path("src") / name if name.startswith("casmi/") else Path(name)
@@ -232,8 +226,6 @@ def test_inference_in_an_interpreter_without_editable_installs(inputs, tmp_path)
         "obs": np.zeros((0, 16), np.float32),
     }
     expected = {k: x.tolist() for k, x in live_model.score(models, data, "cpu").items()}
-    # -I -S skips both PYTHONPATH and the workspace's .pth hook. Add the
-    # dependency directory explicitly, without the repository or working tree.
     probe = """
 import json, runpy, sys
 from pathlib import Path

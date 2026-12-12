@@ -14,8 +14,6 @@ def test_local_addresses_do_not_sort_like_global_slots():
     z[:, 0] = [11, 3, 7, 8]
     y[:, 0] = [9, 2, 6, 4, 5]
     slots = np.array([0, 1, 2, 3])
-    # Group 0 interleaves K1 and K2 addresses. Group 1 has no
-    # links in slot 2 and a repeated pair of K2 peak assignments.
     pairs = np.array([[0, 1], [3, 1], [2, 5], [2, 1], [2, 1]], np.uint16)
     off = np.array([0, 3, 5], np.int32)
     windows = audit.ranges(slots, 2, off, pairs, h, k)

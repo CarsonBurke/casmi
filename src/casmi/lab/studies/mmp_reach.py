@@ -81,13 +81,12 @@ from casmi.studies.temporal_reach import DB, world_lookup
 
 RDLogger.DisableLog("rdApp.*")
 KINDS = ("removed", "added", "exchanged", "moved")
-THRESHOLDS = (5, 20, 100)  # vocabulary sizes read on the cost side: distinct world cores per substituent
-SIZES = (6, 10)  # heavy atoms of the molecule's substituent that the smaller vocabularies of `reach_tables` stop at
-ONE = pl.any_horizontal("removed", "added", "exchanged")  # `reach`'s flags: one exchange on a marked core
-ONE_FORM = pl.any_horizontal("removed_form", "added_form", "exchanged_form")  # ... seed and molecule in one form
+THRESHOLDS = (5, 20, 100)
+SIZES = (6, 10)
+ONE = pl.any_horizontal("removed", "added", "exchanged")
+ONE_FORM = pl.any_horizontal("removed_form", "added_form", "exchanged_form")
 
 
-# ------------------------------------------------------------------------------------------------ chemistry
 def graph(smiles: str) -> str:
     """The structure's atoms and connections alone: bond orders, hydrogens and charges erased, attachment marks
     kept. Tautomers share it, so it is a cheap screen before two structures' keys are compared."""
@@ -98,7 +97,7 @@ def double_sites(mol: Chem.Mol) -> Iterator[tuple[tuple[int, ...], tuple[int, ..
     """(bonds, hydrogens, the core's atoms) of every cut of two substituents off one core."""
     bonds, hydrogens = sites(mol)
     everything = frozenset(range(mol.GetNumAtoms()))
-    side = {}  # bond -> per end atom, the atoms on that end's side
+    side = {}
     for b in bonds:
         i, j = mol.GetBondWithIdx(b).GetBeginAtomIdx(), mol.GetBondWithIdx(b).GetEndAtomIdx()
         side[b] = {i: frozenset(_terminal_group_atoms(mol, i, j)), j: frozenset(_terminal_group_atoms(mol, j, i))}
@@ -116,7 +115,6 @@ def double_sites(mol: Chem.Mol) -> Iterator[tuple[tuple[int, ...], tuple[int, ..
             yield (), (h, k), everything
 
 
-# ------------------------------------------------------------------------------------------------ tables
 MOLS = {"id": pl.UInt32, "canonical": pl.String, "key": pl.String, "heavy": pl.UInt16, "formula": pl.String,
         "graph": pl.String}
 CUTS = {"id": pl.UInt32, "core": pl.String, "sub": pl.String, "n_core": pl.UInt16, "n_sub": pl.UInt16,
@@ -231,7 +229,6 @@ def vocabulary(cuts: pl.LazyFrame) -> pl.DataFrame:
             .sort("cores", "sub", descending=[True, False]).collect())
 
 
-# ------------------------------------------------------------------------------------------------ one exchange
 MATCH = ("id", "kind", "core", "sub", "cores", "seed", "seed_sub", "how")
 
 
@@ -462,7 +459,7 @@ def reach(args: argparse.Namespace) -> None:
     per = (sample.join(near.group_by("id").agg(nn_tanimoto=pl.col("tanimoto").max()), on="id", how="left")
            .join(flags, on="id", how="left").join(leak, on="id", how="left")
            .with_columns(booleans.fill_null(False), pl.col("cores", "form_cores", "near_cores").fill_null(0)))
-    for name in ("searched", "doubles", "two", "cost"):  # `pairs`' and `cost`'s tables of an earlier sample
+    for name in ("searched", "doubles", "two", "cost"):
         (args.out / f"{name}.parquet").unlink(missing_ok=True)
     shutil.rmtree(args.out / "pairs", ignore_errors=True)
     for name, frame in (("sample", per), ("sample_cuts", cuts), ("vocabulary", vocab), ("neighbours", near),
@@ -471,7 +468,6 @@ def reach(args: argparse.Namespace) -> None:
     (args.out / "reach.json").write_text(json.dumps({"world": world_digest(args.out)}))
 
 
-# ------------------------------------------------------------------------------------------------ two exchanges
 def _hashes(strings: Sequence[str]) -> np.ndarray:
     return np.array([int.from_bytes(hashlib.blake2b(s.encode(), digest_size=8).digest(), "little") for s in strings],
                     np.uint64)
@@ -504,7 +500,7 @@ def _double_cores(task: tuple[int, str]) -> list[tuple[int, str]]:
     hashes, elements = _WANTED
     mol = Chem.MolFromSmiles(smiles)
     symbols = [(a.GetSymbol(), a.GetTotalNumHs()) for a in mol.GetAtoms()]
-    wanted = {}  # per core atoms and marks on hydrogens, whether a sample core has the formula
+    wanted = {}
     cores = set()
     for bonds, hydrogens, atoms in double_sites(mol):
         key = atoms, len(hydrogens)
@@ -536,7 +532,7 @@ def pairs(args: argparse.Namespace) -> None:
                     for r in part]
         doubles = pl.DataFrame(rows, schema={"id": pl.UInt32, "core": pl.String, "sub_a": pl.String, "sub_b": pl.String,
                                              "elements": pl.String}, orient="row")
-        count = pl.read_parquet(args.out / "sample_cuts.parquet").select("id", "sub", "cores").unique()  # `own_counts`
+        count = pl.read_parquet(args.out / "sample_cuts.parquet").select("id", "sub", "cores").unique()
         doubles = (doubles.join(count.rename({"sub": "sub_a", "cores": "cores_a"}), on=["id", "sub_a"])
                    .join(count.rename({"sub": "sub_b", "cores": "cores_b"}), on=["id", "sub_b"])
                    .filter(pl.min_horizontal("cores_a", "cores_b") >= args.min_cores).drop("cores_a", "cores_b"))
@@ -564,7 +560,6 @@ def pairs(args: argparse.Namespace) -> None:
            .with_columns(two_form=pl.col("two_seeds").is_not_null()), args.out / "two.parquet")
 
 
-# ------------------------------------------------------------------------------------------------ cost
 def cost(args: argparse.Namespace) -> None:
     """Per target one exchange reaches, what a generator makes with the target's formula from two sets of seeds:
     `near`, the nearest world molecules, exchanging at any of their cuts; and `shared`, every world molecule
@@ -611,7 +606,7 @@ def cost(args: argparse.Namespace) -> None:
                                               "cores": pl.UInt32}, orient="row")
     products = products.join(cores, on="core_id").join(subs.select("sub_id", "sub"), on="sub_id")
     stage = args.out / "stages" / f"cost-{world_digest(args.out)}-{keyed.len()}"
-    with _pool(args.workers) as pool:  # in parts, so that a run stopped at a time limit resumes
+    with _pool(args.workers) as pool:
         def staged(name: str, frame: pl.DataFrame, size: int, column: str, work: Callable[[pl.DataFrame], list]) -> pl.DataFrame:
             return pl.concat([_staged(stage / f"{name}-{n:03d}.parquet", lambda part=part: part.with_columns(
                 pl.Series(column, work(part), dtype=pl.String))) for n, part in enumerate(frame.iter_slices(size))])
@@ -620,7 +615,7 @@ def cost(args: argparse.Namespace) -> None:
         print(f"products to write: {distinct.height}", flush=True)
         distinct = staged("smiles", distinct, 500_000, "smiles",
                           lambda part: pool.map(_product_smiles, part.iter_rows(), chunksize=256))
-        products = (products.join(distinct, on=["core", "sub"]).drop_nulls("smiles")  # no SMILES: not a molecule
+        products = (products.join(distinct, on=["core", "sub"]).drop_nulls("smiles")
                     .join(reached.select("id", truth="key"), on="id")
                     .join(sample.select("id", "canonical"), on="id"))
         to_key = (products.filter((pl.col("set") == "near") & pl.col("id").is_in(keyed.implode()))
@@ -636,13 +631,12 @@ def cost(args: argparse.Namespace) -> None:
     by_key = (products.filter(pl.col("set") == "near").join(to_key.drop_nulls("key"), on="smiles").group_by("id").agg(
         *[pl.col("key").filter(at[t]).n_unique().alias(f"near_keys_{t}") for t in THRESHOLDS],
         *[(pl.col("key") == pl.col("truth")).filter(at[t]).any().alias(f"near_truth_{t}") for t in THRESHOLDS]))
-    made = pl.col("^near_(keys|truth)_.*$")  # a target with no product has no row
+    made = pl.col("^near_(keys|truth)_.*$")
     _write(counts.join(by_smiles, on="id", how="left").with_columns(pl.col("^.*_(smiles|same)_.*$").fill_null(0))
            .join(by_key, on="id", how="left").with_columns(pl.when("keyed").then(made.fill_null(0))),
            args.out / "cost.parquet")
 
 
-# ------------------------------------------------------------------------------------------------ report
 BINS = {"heavy": ((0, 16, 21, 26, 31, 41), "heavy atoms"), "nn_tanimoto": ((0, .3, .4, .5, .6, .7, .8, .9), "nearest world NP")}
 
 
@@ -683,7 +677,7 @@ def reach_tables(sample: pl.DataFrame) -> dict[str, pl.DataFrame]:
              **{f"from the nearest seeds, count >= {t}": (pl.col("near_cores") >= t).mean() for t in THRESHOLDS},
              "grammar": pl.col("grammar").mean(), "grammar, NP seed": pl.col("grammar_np").mean()}
     if "two_form" in sample.columns:
-        two = pl.col("two_form").filter(~ONE)  # null for a molecule `pairs` did not search
+        two = pl.col("two_form").filter(~ONE)
         rates |= {"two: searched, of those one exchange does not reach": two.count(),
                   "two: found, of those searched": two.mean(),
                   "two exchanges or fewer": ONE.mean() + (~ONE).mean() * two.mean()}
@@ -762,7 +756,6 @@ def report(args: argparse.Namespace) -> None:
     print(text)
 
 
-# ------------------------------------------------------------------------------------------------ commands
 def index(args: argparse.Namespace) -> None:
     started = time.monotonic()
     world = world_structures(pl.read_parquet(args.years), args.year, args.cid_cut)
@@ -800,7 +793,6 @@ def main() -> None:
     commands["cost"].add_argument("--n-keyed", type=int, default=200, help="targets whose products from the nearest seeds are keyed")
     args = ap.parse_args()
     globals()[args.cmd](args)
-    # The pools are forkserver's children, not ours, so their memory is not in this figure.
     print(f"peak RSS of the main process: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20:.1f} GiB", flush=True)
 
 

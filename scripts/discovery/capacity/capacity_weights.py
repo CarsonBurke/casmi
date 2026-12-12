@@ -30,7 +30,6 @@ def geometry(mass, odds, query, structure):
     q = query.double()
     qa = q @ a
     c = qa @ q.T
-    # tr(M Lᵀ Wᵀ Q Mᵀ) = <W L, Q Mᵀ M>.
     overlap = ((structure @ odds).double() * qa).sum()
     alignment = overlap / ((a * b).sum() * (c * d).sum()).sqrt()
     require(torch.isfinite(alignment) and alignment.abs() <= 1 + 1e-5, "invalid alignment")
@@ -43,7 +42,6 @@ def geometry(mass, odds, query, structure):
         query=tower_weights.energy(q @ q.T),
         structure=tower_weights.energy(d),
         explicit=tower_weights.product(a, b),
-        # W Wᵀ is full rank even if Q Mᵀ M Qᵀ loses a dimension.
         learned=tower_weights.product(d, c),
     )
 
@@ -82,7 +80,7 @@ def main():
     pin = parser.parse_args().fit
     require(
         data.digest(tower_weights.__file__)
-        == "f96cd1ebdb262398b65b34cca4ac4465eb4eb8baededb4e5aceb735751a6e58b",
+        == "692b9285bbb1dad5a0967e7ea7ad2c125b0c9afe91583329ac0eb5775df876f1",
         "changed diagnostic",
     )
     torch.set_num_threads(grant())

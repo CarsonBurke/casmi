@@ -109,8 +109,6 @@ def centered(target: Tensor, group: Tensor) -> Tensor:
 
 
 def ridge(statistics, excluded=None):
-    # Never subtract a self contribution from an accumulated total. Cancellation
-    # in finite precision would retain the current family's numerical residue.
     donors = [x for j, x in enumerate(statistics) if j != excluded]
     if not donors:
         raise ValueError("no external donors")
@@ -121,7 +119,6 @@ def ridge(statistics, excluded=None):
 
 def apply(x: Tensor, basis: Tensor) -> Tensor:
     response = (x @ basis).float()
-    # Cap the power of each correction at .25. Keep zero signal exactly zero.
     return response * torch.rsqrt(1 + 4 * response.square().sum(1, keepdim=True))
 
 

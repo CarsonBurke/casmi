@@ -368,7 +368,6 @@ def build_sketch_store(
     n_mol_total = int(len(mol_ik14))
     all_smiles = _read_reflib_mol_smiles(reflib_dir, n_mol_total)
 
-    # Group spectra by molecule ID (deduplicates unique molecules for BOTH q_unif and v10_post!).
     mol_to_specs: dict[int, list[int]] = defaultdict(list)
     for s in range(n_spec):
         m = int(spec_mol[s])
@@ -377,7 +376,6 @@ def build_sketch_store(
         mol_to_specs[m].append(s)
     active_mols = sorted(mol_to_specs.keys())
 
-    # Pass 1: compute exact kept peak counts per spectrum -> spec_off & preallocate memmaps!
     t_p1 = time.perf_counter()
     spec_lens = np.zeros(n_spec, dtype=np.int64)
     active_specs = [s for m in active_mols for s in mol_to_specs[m]]
@@ -411,7 +409,6 @@ def build_sketch_store(
         flush=True,
     )
 
-    # Ensure all active SMILES exist in MolStore.
     if mol_store is None:
         mc = mol_cache()
         uniq_smis = sorted({all_smiles[m] for m in active_mols if all_smiles[m]})
@@ -427,7 +424,6 @@ def build_sketch_store(
         ms_use: MolStore = Heavy3CutMolStore(mc, max_cache_bytes=512 << 20)
     else:
         ms_use = mol_store
-        # Caller supplied a pre-indexed MolStore aligned 1-to-1 with reflib mol IDs (e.g. unit tests).
         smi_to_mc = {all_smiles[m]: m for m in active_mols if m < len(ms_use) and all_smiles[m]}
 
     adduct_carrier_cache: dict[tuple[str, bool], tuple[int, float, int]] = {}
@@ -442,9 +438,6 @@ def build_sketch_store(
         n_threads = max(1, min(int(workers), 8))
 
         if mol_store is None and n_threads > 1 and len(active_mols) >= 512:
-            # True multi-process parallel build via forkserver: zero GIL contention,
-            # zero IPC of arrays (each worker writes strictly disjoint spec_off slices
-            # into the preallocated memmaps). Release parent handles before spawning.
             mm_mz.flush()
             mm_in.flush()
             mm_frag.flush()
@@ -453,7 +446,6 @@ def build_sketch_store(
             mm_ent.flush()
             del mm_mz, mm_in, mm_frag, mm_comp, mm_mat, mm_ent
 
-            # Dynamic fine-grained chunks (~2048 mols/task) prevent straggler serialization.
             tasks: list[tuple[Any, ...]] = []
             task_chunk = max(256, min(int(chunk_mols), 2048))
             for tid, c0 in enumerate(range(0, len(active_mols), task_chunk)):
@@ -594,7 +586,6 @@ def build_sketch_store(
                         flush=True,
                     )
     else:
-        # GPU Forward-v10 posterior mode (single ckpt, 2-fold ensemble_mean, or 2-fold oof2fold).
         dev = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if dev.type == "cuda":
             use_expandable_segments()
@@ -751,7 +742,6 @@ def build_sketch_store(
                     mm_ent[o0 : o0 + nk] = ent_i[:nk]
                     total_matched += int(mat_i[:nk].sum())
         elif has_two:
-            # 2-fold ensemble mean (streamed chunk-by-chunk if huge, or per-fold map for bounded chunks).
             for c0 in range(0, len(active_mols), max(1, int(chunk_mols) * 4)):
                 sub_m = active_mols[c0 : c0 + chunk_mols * 4]
                 res_A, _ = _score_mols_with_ckpt(foldA_ckpt, sub_m)

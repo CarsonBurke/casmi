@@ -8,8 +8,6 @@ def test_partial_replay_cannot_flip_winner_or_weight_another_column():
     ce = np.zeros((4, 6))
     ce[:, 0] = [10, 10, 10, 30]
     scores = np.array([[9, -1], [-3, -1], [-3, 5], [-4, 2]])
-    # At 10, distinct evidence averages to (3, 2). Replaying just the
-    # first scan would make the naive scan average favor the other candidate.
     replay = [3, 0, 2, 0, 1, 0]
     assert scores[replay, 0].mean() > 0
     for rows in (np.arange(4), replay, replay[::-1]):

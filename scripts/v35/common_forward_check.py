@@ -54,7 +54,6 @@ def verify(pin):
         expected.append(np.divide(summed, n, out=np.full(m, np.nan), where=n > 0))
     reconstructed = np.column_stack(expected)
     err = np.nanmax(np.abs(reconstructed - d["slots"]), axis=0)
-    # "global" is float32. The four slot values are the exact float64 reductions.
     bound = np.bincount(owner, weights=np.abs(ll), minlength=m) * np.finfo(np.float32).eps
     tape.require(np.array_equal(np.isnan(reconstructed), np.isnan(d["slots"])), "adduct support drift")
     tape.require(np.all(np.nan_to_num(abs(reconstructed - d["slots"])) <= bound[:, None]), "beyond rounding")

@@ -31,8 +31,6 @@ ALL = ~ONE | ONE
 
 @nb.njit(cache=True, parallel=True)
 def index(order, off, mz):
-    # A tile is 4096 consecutive donors in precursor order. Each thread
-    # writes complete disjoint 1 MiB tiles of the transposed bit matrix.
     n = (len(order) + WIDTH - 1) // WIDTH
     bits = np.empty((n, BINS, TILE), np.uint64)
     for t in nb.prange(n):
@@ -123,8 +121,6 @@ def one(q, order, sorted_mass, bits, shifts, pmz, event, off, mz, power):
             for word in range(low, high):
                 first = t * WIDTH + word * 64
                 candidates = mask_a[word] | mask_b[word]
-                # Even when no entropy match is possible, all shorter-list
-                # containment opportunities reach the authoritative test.
                 if first < core_b and first + 64 > core_a:
                     candidates = ALL
                 while candidates:

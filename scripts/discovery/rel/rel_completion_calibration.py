@@ -124,7 +124,6 @@ def rows(callback=None):
 
 
 def predict(x, owners, family):
-    # Fresh outcomes do not appear in this function, including the standardization pass.
     old = search.ORIGINAL
     with archive() as f:
         missing = f["earlier_missing"]

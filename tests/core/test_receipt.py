@@ -72,7 +72,6 @@ def test_receipt_binds_content_config_and_tables(tmp_path):
     require(path, base)
     require(path, receipt({"a": a, "many": [a, a]}, {"k": 1, "p": tmp_path}, {"folds": folds}))
     assert json.loads(path.read_text()) == base
-    # Same size, new content: a size-and-mtime key would miss it.
     pl.DataFrame({"x": [3, 4]}).write_parquet(a)
     changed = receipt({"a": a, "many": [a, a]}, {"k": 2, "p": tmp_path}, {"folds": folds.with_columns(fold=pl.lit(0))})
     assert set(differences(base, changed)) >= {"inputs.a.sha256", "inputs.many", "config.k", "tables.folds"}
@@ -85,7 +84,7 @@ def test_receipt_binds_the_running_script(tmp_path):
     script = tmp_path / "drive.py"
     script.write_text("import json\nfrom casmi.receipt import receipt\nprint(json.dumps(receipt({}, {})['source']))\n")
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
-    for run, key in (([script], "drive.py"), (["-m", "drive"], "drive")):  # a script by its file, `-m` by its module
+    for run, key in (([script], "drive.py"), (["-m", "drive"], "drive")):
         source = json.loads(subprocess.run([sys.executable, *run], capture_output=True, text=True, check=True,
                                            cwd=tmp_path).stdout)
         assert source[key] == digest and "casmi.core.receipt" in source and "__main__" not in source

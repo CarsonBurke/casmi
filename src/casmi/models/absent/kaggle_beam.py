@@ -79,7 +79,6 @@ def served_founders(incumbent: pl.LazyFrame, qids: pl.LazyFrame, workers: int) -
         def keyed(frame: pl.DataFrame) -> pl.DataFrame:
             return frame.with_columns(mkey=pl.Series(metric_keys(frame["smiles"], workers), dtype=pl.Binary).cast(pl.String))
 
-        # Resolve the common prefix first. Only bags with fewer than eight valid keys need any tail keys.
         position = pl.col("ik14").cum_count().over("qid")
         ordered = rows.with_columns(position=position)
         head = keyed(ordered.filter(pl.col("position") <= 2 * cap))
@@ -105,7 +104,6 @@ def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, 
     if incumbent is None:
         acquisitions = bags.select("qid", "formula", "spectra")
     else:
-        # Rank the full pre-IsoFormer pool, including drawings outside the nominated slate.
         pool = (incumbent.select(*KEYS, "score", "formula").cast({"qid": gate.schema["qid"]})
                 .join(gate.select("qid").lazy(), on="qid", how="semi").collect())
         acquisitions = bags.select("qid", "spectra").join(top_formulas(pool), on="qid", how="left", validate="1:1")
@@ -189,8 +187,6 @@ def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, 
 
 
 def _store_stamp(root: Path) -> dict:
-    # The signed physical scan order stays in gate.parquet. Bind the mounted
-    # generation without rereading whole peak arrays.
     stamps = {}
     for name in STORE_FILES:
         st = (root / name).stat()

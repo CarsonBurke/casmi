@@ -106,7 +106,6 @@ def increments(nets, table):
             out[:, i].copy_(z)
     torch.cuda.current_stream().wait_stream(stream)
     require(not bad.item() and torch.isfinite(out).all().item(), "invalid physical score or ragged overflow")
-    # Never write masked duplicates over a real prediction.
     inverse = order[active].argsort()
     return out[:, active][:, inverse]
 

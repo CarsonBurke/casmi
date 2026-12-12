@@ -25,7 +25,6 @@ def test_formula_and_directed_boundary_consistency():
     flags, composition = assay.signatures(full, cuts)
     assert composition.tolist() == [16 * 256 + 31]
     assert flags.tolist() == [[0, 0], [1, 0], [2, 0]]
-    # Reverse orientations of both outer cuts.
     cuts[:, 2:4] = cuts[:, 2:4][:, ::-1]
     cuts[:, 5] = full[5] - cuts[:, 5]
     cuts[:, 8:] = full[8:] - cuts[:, 8:]

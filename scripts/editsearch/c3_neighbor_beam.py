@@ -59,7 +59,6 @@ def _observations(data: Path, scans: list[int]) -> list[tuple[str, np.ndarray]]:
 
 
 def _sources(seeds: pl.DataFrame) -> pl.DataFrame:
-    # Original lane ranks are comparable orderings, unlike raw model scores.
     return (seeds.sort(*KEY, "rank", "source", "mkey")
             .unique([*KEY, "mkey"], keep="first", maintain_order=True))
 
@@ -168,9 +167,6 @@ def _issue(rows: list[dict], seen: pl.DataFrame, workers: int) -> pl.DataFrame:
     if not rows:
         return pl.DataFrame(schema=STATE)
     nominees = pl.DataFrame(rows).cast({"proxy": pl.Float64})
-    # A binned issue queue spends exact-key work only where a slot remains.
-    # Crossovers receive a quarter of the closed slots when both menus fill.
-    # An empty lane leaves its slots available to the other lane.
     nominees = nominees.with_columns(cross=pl.col("move") == "cross2").with_columns(
         issue=pl.when("cross").then(pl.col("order") * 4 + 3).otherwise(pl.col("order") + pl.col("order") // 3),
         limit=pl.when(~pl.col("terminal")).then(pl.lit(OPEN_CAP)).otherwise(
@@ -214,9 +210,6 @@ def _sealed(path: Path, expected: dict, name: str) -> pl.DataFrame:
 def _choices(first: pl.DataFrame, protected: pl.Series, scores: pl.DataFrame | None) -> pl.DataFrame:
     viable = first.filter((pl.col("move") != "cross2") & ~pl.col("mkey").is_in(protected.implode()))
     by = [*KEY, "order", "mkey"]
-    # A branch whose formula has not closed has exactly one move left. It is
-    # retained on the same order for both arms because the verifier is only
-    # admitted on observed-formula candidates.
     closed = viable.filter("terminal")
     opened = viable.filter(~pl.col("terminal")).sort(*by).group_by(KEY, maintain_order=True).head(OPEN_CAP // 2)
     control = closed.sort(*by).group_by(KEY, maintain_order=True).head(BEAM_WIDTH)

@@ -50,7 +50,7 @@ def test_verify_release_rejects_incomplete_or_changed_payload(kernel, tmp_path, 
     make_release(tmp_path / "assets")
     path = tmp_path / "assets/wheels/example.whl"
     if change == "modified":
-        path.write_bytes(b"other")  # Same size: checking size alone must not admit this file.
+        path.write_bytes(b"other")
     elif change == "truncated":
         path.write_bytes(b"x")
     elif change == "missing":
@@ -196,7 +196,7 @@ def test_release_source_data_must_be_declared_and_held_by_a_bundle(kernel, tmp_p
     assets, overlay = tmp_path / "assets", tmp_path / "overlay"
     make_release(assets)
     make_release(overlay, "casmi-overlay.json")
-    kernel.required_data(assets, overlay)  # older source declares nothing and reads its own assets
+    kernel.required_data(assets, overlay)
     add_library_source(overlay)
     with pytest.raises(ValueError, match="declares no required data"):
         kernel.required_data(assets, overlay)
@@ -211,7 +211,7 @@ def test_release_source_data_must_be_declared_and_held_by_a_bundle(kernel, tmp_p
     add_library_source(overlay, [*library, "data/db/structures.parquet"], library)
     kernel.verify_release(assets)
     kernel.verify_release(overlay)
-    kernel.required_data(assets, overlay)  # the overlay carries the library, the assets the database
+    kernel.required_data(assets, overlay)
 
 
 def test_a_library_comes_whole_from_one_bundle(kernel, tmp_path):
@@ -220,7 +220,7 @@ def test_a_library_comes_whole_from_one_bundle(kernel, tmp_path):
     make_release(overlay, "casmi-overlay.json")
     library = list(kernel.LIBRARY_DATA)
     add_library_source(assets, None, library)
-    add_library_source(overlay, library, library[:1])  # a structures table without its store
+    add_library_source(overlay, library, library[:1])
     with pytest.raises(ValueError, match="part of the reference library"):
         kernel.required_data(assets, overlay)
 
@@ -297,7 +297,7 @@ def rehash_release(root):
 def test_explicit_legacy_and_poe_kernel_arguments(kernel, tmp_path):
     assets = tmp_path / "assets"
     make_release(assets)
-    assert kernel.stage2_arguments(assets, None) == []  # Existing source keeps its old CLI.
+    assert kernel.stage2_arguments(assets, None) == []
     add_poe(assets)
     kernel.verify_release(assets)
     assert kernel.stage2_arguments(assets, None) == ["--stage2-backend", "poe", "--ranker-s2", "data/models/ranker_s2"]
@@ -327,7 +327,7 @@ def test_invalid_poe_fails_before_install_without_backend_fallback(kernel, tmp_p
         else:
             metadata["validation"]["exact_oof_rr"] = False
         artifact.write_text(json.dumps(metadata))
-    rehash_release(assets)  # Integrity alone does not imply backend compatibility.
+    rehash_release(assets)
     monkeypatch.setattr(kernel, "INPUT", tmp_path)
     monkeypatch.setattr(kernel.subprocess, "run", lambda *a, **kw: pytest.fail("installed/executed invalid PoE release"))
     with pytest.raises(ValueError):
@@ -464,7 +464,7 @@ def test_tampered_declared_header_cannot_downgrade_to_legacy_fallback(kernel, tm
     assets = tmp_path / "assets"
     make_release(assets)
     add_poe(assets)
-    (assets / "casmi-assets.json").write_text("{}")  # Remove declaration, leaving its content receipt stale.
+    (assets / "casmi-assets.json").write_text("{}")
     (tmp_path / "test.parquet").touch()
     prior = tmp_path / "submission.csv"
     prior.write_text("prior output\n")

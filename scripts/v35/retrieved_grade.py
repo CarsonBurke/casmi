@@ -44,8 +44,6 @@ def _measure(start, target, owner, score, outside):
         top[present] = (better == 0) / tied
         hit[present] = np.minimum(tied, np.maximum(0, MAX_RANK - better)) / tied
 
-        # Keep only nonempty starts for reduceat. Empty starts can repeat,
-        # including the terminal offset, and must never borrow the next slot.
         peak = np.zeros(n)
         active = start[:-1][nonempty]
         peak[nonempty] = np.maximum.reduceat(x, active)
@@ -111,7 +109,6 @@ def _contrasts(components, present, measured, draws):
     _, groups = np.unique(components, return_inverse=True)
     n = int(groups.max()) + 1
     pairs = PAIRS + (("full", "tied_within"),) if "tied_within" in measured else PAIRS
-    # Columns end with the hit-only loss, then one denominator per population.
     diff = np.column_stack([measured[a][0] - measured[b][0] for a, b in pairs])
     grouped = np.zeros((n, diff.shape[1] + 2))
     np.add.at(grouped, groups, np.column_stack([diff, np.ones(len(groups)), present]))

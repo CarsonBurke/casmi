@@ -28,7 +28,7 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = challenge_live_measure.ROOT
 FIT = "6ed8dcf35b437f6de67bf2b769c0bb437f5b52a4c98c7f8f612595ab7057f4c9"
-LOADER = "a0982cd29ae16c0c04cc90f4ca2f09c5251ab17b80177ad4662a002c827ee94f"
+LOADER = "100f90b8d9b14280500e20aa3938f1a67ca42e7fb3194a5781c8732e4b4f8f56"
 SUPPLEMENT = "fc00ba902173ab4155da0d810f6eef7abea6fa50b4f4a3c87b8962dc376e25fe"
 REFERENCE = "e1edf2ee3b104a2d3d853fbcc2f8ff14d28aa91b4d53c263388648f68a9bd33e"
 ARMS = (*adaptive_issue.NAMES, "tower")
@@ -95,8 +95,6 @@ def encode(models, sources, modes):
                 "unfrozen or incompatible projection",
             )
             query, logits = model.spectrum(ids, val.float(), kernel=refit_model.KERNEL)
-            # Restore unnormalized evidence before applying that network's own
-            # fitted offset. Native scores always use untouched query outputs.
             residual = logits - model.prior
             require(
                 torch.allclose(40 * F.normalize(residual), query[:, : refit.BITS], atol=1e-5, rtol=1e-5),

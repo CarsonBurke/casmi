@@ -87,7 +87,7 @@ def main() -> None:
     record = json.loads(args.config.read_text())
     record.pop("shape", None)
     apply_overrides(cfg, record)
-    cfg.model.noise_gate = "peak"  # collate the spectrum features
+    cfg.model.noise_gate = "peak"
     spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
 
     sample = e180_sample(args.e180_per_cell, args.seed)

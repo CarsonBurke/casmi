@@ -150,7 +150,6 @@ def fit_predict(data, fit, test, p):
     weight = n * np.array([1 - p, p]) / source
     weights = weight[mask.astype(int)]
     status = estimate(train, np.arange(n), logit(p), mask, weights)
-    # Select head-training owners before looking up their costs or outcomes.
     use = fit[data.owner]
     ids = (np.cumsum(fit) - 1)[data.owner[use]]
     cost = data.cost[use] * weights[ids]

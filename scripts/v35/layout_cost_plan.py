@@ -51,8 +51,6 @@ def coalesce(owner, rows, cost, workers=2, limit=census.BUDGET):
     length = np.bincount(labels, weights=size).astype(np.int64)
     ordered = np.lexsort((first, labels))
     chunk = labels.copy()
-    # Only split exceptional shared-drawing clusters. Allow a single owner to
-    # exceed the soft limit as in the pinned implementation.
     for cid in np.flatnonzero(length > limit):
         idx = ordered[labels[ordered] == cid]
         batch = census.blocks(size[idx], limit)

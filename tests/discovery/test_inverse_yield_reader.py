@@ -31,7 +31,6 @@ def test_repeat_geometry_uses_equality_and_rejects_padding():
     torch.testing.assert_close(f[:, order], yield_reader.coincidences(y))
     torch.testing.assert_close(f.bfloat16(), yield_reader.cache(x))
     z = x[:, :1]
-    # An isolated ion cannot provide its own repeat or isotope evidence.
     assert yield_reader.coincidences(z)[0, 0, :11].count_nonzero() == 0
 
 

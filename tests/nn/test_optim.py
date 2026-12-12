@@ -11,8 +11,6 @@ cuda = pytest.mark.gpu
 def test_polar_express_orthogonalises(shape):
     g = torch.randn(*shape, device="cuda")
     s = torch.linalg.svdvals(torch.compile(polar_express)(g).float())
-    # The bulk of the spectrum is pushed to about 1 (a random square matrix's few near-zero singular
-    # values stay small after 5 iterations, as with Newton-Schulz).
     assert ((s > 0.7) & (s < 1.25)).float().mean() > 0.95 and s.max() < 1.25
 
 
@@ -30,8 +28,6 @@ def test_muon_matches_torch_muon(shape):
         ours.grad, ref.grad = g.clone(), g.clone()
         opt.step()
         ref_opt.step()
-    # Both orthogonalise in bfloat16 (compiled vs eager), which moves coordinates by a few percent of the
-    # update; a wrong out/in factor would be off by 30-40%.
     ours, ref = ours.detach() - p0, ref.detach() - p0
     assert (ours - ref).norm() < 0.05 * ref.norm()
 
@@ -69,16 +65,13 @@ def test_normuon_step_matches_reference(shape):
     buf = (1 - m) * g
     v = polar_express(g.lerp(buf, m)).float()
     second = (1 - b2) * v.square().mean(-1, keepdim=True)
-    scaled = v * second.rsqrt()  # one weight: the stack's norms are this weight's
+    scaled = v * second.rsqrt()
     v = scaled * v.norm() / scaled.norm()
     mask = (v * p0) >= 0
     expected = p0 - lr * max(1, shape[0] / shape[1]) ** 0.5 * v - lr * wd * p0 * mask
-    # The bf16 polar factor differs between compiled and eager by up to about 0.03 per coordinate (rms of v
-    # is about 0.1), so where |v| is that small the cautious mask may flip; those coordinates are left out.
     clear = v.abs() > 0.05
     assert clear.float().mean() > 0.5
     assert torch.allclose(w.detach()[clear], expected[clear], atol=1e-3)
-    # Coordinates whose update grows the weight are not decayed.
     assert 0.2 < mask.float().mean() < 0.8
 
 
@@ -176,7 +169,6 @@ def test_stacked_muon_is_bitwise_the_gathering_one(normuon):
         assert sa.keys() == sb.keys()
         for k in sa:
             assert torch.equal(sa[k], sb[k])
-    # The weights are views of their stack: the step wrote them without a copy back.
     ps, opt = runs[1]
     assert ps[0].untyped_storage().data_ptr() == ps[2].untyped_storage().data_ptr()
 
@@ -186,10 +178,10 @@ def test_stacked_muon_survives_backward_and_zero_grad_and_refuses_replaced_grads
     ps, opt = _stack_fixture(True, True)
     x = torch.randn(8, 96, device="cuda")
     ptrs = [p.grad.data_ptr() for p in ps]
-    (x @ ps[0].T).square().sum().backward()  # accumulates into the standing view
+    (x @ ps[0].T).square().sum().backward()
     assert [p.grad.data_ptr() for p in ps] == ptrs and ps[0].grad.abs().sum() > 0 and ps[2].grad.abs().sum() == 0
     opt.step()
-    opt.zero_grad()  # set_to_none by default: the stacks are zeroed, the views stay
+    opt.zero_grad()
     assert [p.grad.data_ptr() for p in ps] == ptrs and all(p.grad.abs().sum() == 0 for p in ps)
     ps[1].grad = torch.zeros_like(ps[1])
     with pytest.raises(RuntimeError, match="no longer"):
@@ -278,7 +270,7 @@ def test_stacked_optimisers_in_a_captured_train_step_are_bitwise_the_gathering_o
         s = torch.cuda.Stream()
         s.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(s):
-            for bx, by in batches[:2]:  # warm-up steps, eager
+            for bx, by in batches[:2]:
                 x.copy_(bx), y.copy_(by)
                 body()
         torch.cuda.current_stream().wait_stream(s)

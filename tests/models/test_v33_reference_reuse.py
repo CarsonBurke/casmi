@@ -24,8 +24,6 @@ def test_tied_analog_partition_keeps_distinct_cutoffs_and_dense_insertion_order(
     lib = _mk_library(tmp_path, [(375.0, i >= 12, [100.0], [1.0]) for i in range(17)])
     scans = [rl.Scan(np.array([100.0]), np.ones(1), 300.0, False)] * 2
 
-    # Equal overlaps for all rows. Two valid argpartition tie choices differ at
-    # the boundary, just as dense and sparse calls may on different NumPy builds.
     def partition(values, k):
         return (
             np.argsort(values, kind="stable")
@@ -67,8 +65,6 @@ def test_quota_scores_full_templates_keep_best_fragment_and_filter_copies(tmp_pa
 
 
 def test_entropy_scores_match_both_original_preparation_directions(tmp_path):
-    # Centroid order, close intensity ties, peaks just below and above the
-    # fragment boundary, and a shifted loss match with no shared fragments.
     peaks = np.array([50.0, 50.004, 50.009, 80.0, 201.0, 299.398, 299.401, 301.0])
     intens = np.array([0.1, 0.3, 0.4, 0.1, 0.1, 0.2, 0.9, 1.0])
     lib = _mk_library(
@@ -102,8 +98,6 @@ def test_no_visible_reference_rows(kind, tmp_path):
 
 
 def test_late_scan_improves_previous_second_choice_to_tie_at_output_boundary():
-    # Scan 1 sparse order [4, 2, 1], scores [.99, .9, .7], dense [1, 4, 2].
-    # Scan 2 promotes 1 to .9. 4 already filled the C1 quota.
     selections = [
         rl._Prefilter(np.array([4, 2, 1]), np.array([]), lambda: np.array([1, 4, 2])),
         rl._Prefilter(np.array([1]), np.array([])),

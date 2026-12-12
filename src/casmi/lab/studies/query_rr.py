@@ -37,15 +37,14 @@ from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[4]
 EVAL = ROOT / "data/eval_v2"
-# name -> ranked table; the LB-scored and pending submissions plus the library-only reference.
 RANKED = {
-    "v2base": "ranked.parquet",            # LB 0.318 (casmi-models-v2base)
-    "e7": "ranked_e7.parquet",             # LB 0.325 (kernel v2)
-    "e7fix_k": "ranked_e7fix_k_nppub.parquet",  # LB 0.351
+    "v2base": "ranked.parquet",
+    "e7": "ranked_e7.parquet",
+    "e7fix_k": "ranked_e7fix_k_nppub.parquet",
     "k_np0": "ranked_k_np0.parquet",
-    "k_np22": "ranked_k_np22.parquet",     # LB 0.346
+    "k_np22": "ranked_k_np22.parquet",
     "joint_x2": "ranked_joint_x2.parquet",
-    "joint_x2_hn": "ranked_joint_x2_hn.parquet",  # LB 0.380
+    "joint_x2_hn": "ranked_joint_x2_hn.parquet",
     "libonly": "ranked_libonly.parquet",
 }
 def per_query(starts: np.ndarray, is_true: np.ndarray, s: np.ndarray,
@@ -91,11 +90,10 @@ def main() -> None:
     assert (np.diff(qid.astype(np.int64)) >= 0).all()
     starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
     is_true = pool["is_true"].to_numpy()
-    keys_of = pool_keys(args.pool)  # rivals count once per metric key; keys are read for the contending rows only
+    keys_of = pool_keys(args.pool)
     member = (pool["in_coconut"] | pool["in_lotus"]).fill_null(False).to_numpy().astype(np.float64)
     prior = pool.select(prior_score()).to_series().to_numpy()
     out = {"qid": qid[starts]}
-    # Truth attributes (max over true rows).
     t = pool.filter(pl.col("is_true")).group_by("qid").agg(
         (pl.col("in_coconut") | pl.col("in_lotus")).any().alias("truth_member"),
         prior_score().max().alias("truth_pop"), pl.col("generated").any().alias("truth_generated"),
@@ -117,7 +115,6 @@ def main() -> None:
         cols = [c for c in ("qid", "is_true", "rank_score", "rank_score_non_np") if c in pq.read_schema(path).names]
         r = pl.read_parquet(path, columns=cols)
         if r.height != len(qid) or not ((r["qid"].to_numpy() == qid).all() and (r["is_true"].to_numpy() == is_true).all()):
-            # Not row-aligned with the pool: align by (qid, ik14); pool rows missing from the table score -inf.
             keys = pl.read_parquet(args.pool, columns=["qid", "ik14"]).with_row_index("row")
             r = keys.join(pl.read_parquet(path, columns=[*cols, "ik14"]).drop("is_true"), on=["qid", "ik14"],
                           how="left").sort("row")

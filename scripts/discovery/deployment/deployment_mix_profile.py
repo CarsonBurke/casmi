@@ -30,7 +30,6 @@ def audit(initial, table):
         original = rows[sample]
         actual = torch.as_tensor(ids, dtype=torch.int32, device=table.sites.device)
         c, h, r, e = map(int, sizes[sample].sum(0))
-        # Leave zeroed tails in all four output domains to check full padding.
         cap = (c + 13, h + 17, r + 19, e + 23)
         left = table.store.batch(actual, cap[0], cap[1])
         right = table.extra.batch(actual, cap[0], cap[2], cap[3])

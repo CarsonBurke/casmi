@@ -5,7 +5,6 @@ from scripts.discovery import unified_graphs as graphs
 
 
 def inputs():
-    # Three rooted chains. First two have identical inventory and distinct attachment sites.
     edge = graphs.pack.bits.BOND_LABELS
     port = graphs.grammar.PORT
     c = 6 + (16 << 8)
@@ -44,7 +43,6 @@ def inputs():
 def test_private_menus_empty_owner_and_reused_features(tmp_path, monkeypatch):
     monkeypatch.setattr(graphs.search, "K", 1)
     lex, prior, cached = inputs()
-    # A new formula sorts ahead of the cached one. A third has no legal proposals.
     formula = np.array([[6, 14, 0], [5, 12, 1], [6, 14, 0], [8, 18, 0], [6, 14, 0]], np.int32)
     prices = np.array([[2, 0, 1], [0, 2, 1], [0, 2, 1], [0, 0, 0], [2, 0, 1]], np.float32)
     out = graphs.write(tmp_path, formula, prices, lex, prior, cached)

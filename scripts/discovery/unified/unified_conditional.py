@@ -73,7 +73,6 @@ def evaluate():
     identity = archive.identity
     codes = grade.database.digests(menu["exact"])
     counts = np.zeros((len(ids), len(PRIORS), 2), np.int32)
-    # Probability allocated to a generated answer outside the catalogue.
     exposure = np.zeros((len(ids), 2 + len(PRIORS)), float)
     for i, j in enumerate(ids):
         sl = slice(*menu["ptr"][i : i + 2])
@@ -85,8 +84,6 @@ def evaluate():
         log_db, z_db = normalize(db)
         log_new, z_new = normalize(offered)
         projected = [conditional(log_db, log_new, p) for p in PRIORS.values()]
-        # Only after fixing both orders reveal the labels. Reproduce raw decisions
-        # including targets seen in more than one drawing.
         graph = grammar.graph_arrays(columns, truth_rows[i])
         target = grade.certificates.key(graph)
         hits = grade.certificates.grade.locate(menu["exact"][slots], target)
@@ -115,8 +112,6 @@ def endpoints(delta, draws):
     def threshold(values):
         indexed, absent = values[..., 0], values[..., 1]
         gap = absent - indexed
-        # If the measured missing gain vanishes then no positive shift is possible
-        # below 100%. If both improvements are zero then no cost at any mix.
         ratio = np.divide(-indexed, gap, out=np.ones_like(gap), where=gap > 0)
         return np.where(indexed >= 0, 0.0, ratio)
 
@@ -132,7 +127,6 @@ def summarize(ref, counts, exposure, baseline):
     values = grade.credit(counts)
     missing = ref["missing"]
     indexed = ~missing
-    # Reuse paired family choices across target mixes and contrasts.
     delta = np.stack((values - old[:, None], values - raw[:, None]), axis=2)
     point = np.stack([delta[indexed].mean(0), delta[missing].mean(0)])
     draws = grade.resample(delta.reshape(len(missing), -1), missing, ref["family"])

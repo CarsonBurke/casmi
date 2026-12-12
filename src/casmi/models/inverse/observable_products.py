@@ -51,8 +51,6 @@ class Reader(yield_reader.Reader):
     def exponents(self):
         if not isinstance(self.power, nn.Parameter):
             return self.power
-        # Allow superlinear effective counts and complete saturation, while
-        # bounding the gain at the most symmetric training molecules.
         return 1.25 * torch.tanh(self.power * 0.8)
 
     def first(self, b, state, width, peaks, marks, log_count, exponent):

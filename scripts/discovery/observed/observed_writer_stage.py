@@ -84,7 +84,6 @@ def modules():
 
 
 def augment(files):
-    # Return the same measured Structure state and exact native logits from the original sweep.
     name = D + "observed_physical_runtime.py"
     files[name] = patch(
         files[name],
@@ -104,7 +103,6 @@ def augment(files):
             ),
         ],
     )
-    # Share the graph stream. Compute the metric skeleton before any ring repair.
     name = D + "observed_geometry_paths.py"
     files[name] = patch(
         files[name],

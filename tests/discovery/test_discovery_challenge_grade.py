@@ -59,7 +59,6 @@ def test_signed_earlier_control_counts_and_order_must_replay(tmp_path):
 
 
 def test_assignment_without_independent_wins_and_full_list_competition():
-    # Four distinct failure modes. A tied assignment receives half credit.
     u = np.array([[2, 1], [1, 1], [1, 1], [1, 1]], np.float32)
     v = np.array([[-1, 1], [1, 1], [1, -2], [-1, 1]], np.float32)
     values = np.stack((u, np.zeros_like(u), v, np.zeros_like(v)))

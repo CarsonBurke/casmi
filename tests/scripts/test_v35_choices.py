@@ -27,8 +27,6 @@ def test_only_fit_measurements_survive_permutation_and_recover_real_target():
         np.testing.assert_array_equal(direct[key], uniform[key])
         assert direct[key].flags.c_contiguous
     choices._validate(direct, empty_queries=1)
-    # Each old global score identifies its scan and side independently of
-    # the implementation of the random permutation.
     expected = old["global"][d["original"], np.arange(len(d["original"])) % 2]
     index = direct["start"][:-1] + direct["target"]
     actual = direct["global"][index]

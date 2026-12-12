@@ -85,7 +85,6 @@ def attach(role):
     valid = np.isfinite(base.transfer)
     pair = original.merge(base, tape, audit.PINS[role], role, tape.menu, valid)
     words, flags, _ = original.census(role, valid, pair, tape.menu)
-    # All scores and physical axes verified first.
     keys, rows, smiles, formulas = None, None, None, None
     if role == "receiver":
         menu = original.rel_issue.load_receiver()
@@ -294,8 +293,6 @@ def turnover(p, mask, metrics, leaders, source, full, *, details):
     )
     if details and p.smiles is not None:
         cases = []
-        # Individual top-one switches and large paid losses retain their literal
-        # source strings. Both support and hypothesis counts refer to the same tape.
         for i in np.flatnonzero(wins | costs | (mask & (lost > 0.2))):
             a = p.target[i]
             b = before[i] if wins[i] else after[i]

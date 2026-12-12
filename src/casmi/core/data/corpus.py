@@ -30,7 +30,6 @@ RAW = ROOT / "data/raw/competition/train.parquet"
 OUT = ROOT / "data/corpus"
 
 MAX_PEAKS = 512
-# Fragments heavier than the precursor plus its isotopes are contaminants (the test file was cut at +2 Da).
 ABOVE_PRECURSOR = 2.0
 
 
@@ -172,8 +171,6 @@ def spectra_table(keep: pl.DataFrame, offsets: np.ndarray, mz: np.ndarray, inten
     return spectra.append_column("mz", mz_arr).append_column("intensity", in_arr)
 
 
-# Per-SMILES structure info (formula, mass, charge, heavy atoms, RDKit canonical SMILES), cross-run; versioned with
-# `_structure_info` and the elements it admits.
 INFO_CACHE = CACHE / "corpus_structure_info_v1"
 _INFO = {"formula": pl.String, "mass": pl.Float64, "charge": pl.Int64, "n_heavy": pl.Int64, "canonical": pl.String}
 
@@ -244,7 +241,6 @@ def main() -> None:
     ]
     meta = pl.read_parquet(RAW, columns=meta_cols).with_row_index("row")
 
-    # --- structures -------------------------------------------------------------------------
     smiles_counts = meta.group_by("normalized_smiles", "inchikey14").agg(pl.len().alias("n"))
     per_smiles = build_structures(smiles_counts, args.workers)
     structures = identities(per_smiles).sort("key").with_row_index("mol_id")
@@ -252,11 +248,9 @@ def main() -> None:
         structures.select("key", "mol_id"), on="key"
     )
 
-    # --- spectra metadata -------------------------------------------------------------------
     meta = acquisition(meta.join(smiles_to_mol, on="normalized_smiles", how="left", maintain_order="left"),
                        structures.select("mol_id", pl.col("mass").alias("mol_mass")))
 
-    # --- peaks ------------------------------------------------------------------------------
     pf = pq.ParquetFile(RAW)
     mz_parts, int_parts, off_parts = [], [], []
     base = 0

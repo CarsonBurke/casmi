@@ -25,14 +25,14 @@ SCALE = 16
 
 
 class Profile(NamedTuple):
-    owners: np.ndarray  # physical owner of each virtual row
-    cells: np.ndarray  # virtual row -> alternate adduct continuations
-    index: np.ndarray  # virtual row x original slot -> continuation id
-    start: np.ndarray  # continuation -> scan choice
+    owners: np.ndarray
+    cells: np.ndarray
+    index: np.ndarray
+    start: np.ndarray
     choices: np.ndarray
-    scans: np.ndarray  # physical owner -> physical scan
-    scan_id: np.ndarray  # physical mark -> physical scan
-    adduct: np.ndarray  # physical scan -> declared carrier id
+    scans: np.ndarray
+    scan_id: np.ndarray
+    adduct: np.ndarray
 
 
 class Chemistry(NamedTuple):
@@ -184,7 +184,6 @@ def _isotope(total, left, right, kind, element, adduct, carrier, heavy, isotope)
 
 @njit(cache=True)
 def _emit(row, search, whole, local, i, j, kind, inside, outside, events, n):
-    # Negative kinds are K1 directions. Nonnegative kinds are the signed K2 modes.
     k = search.heads[int(np.floor(inside * SCALE)) & (BINS - 1)]
     if k < 0:
         return events, n

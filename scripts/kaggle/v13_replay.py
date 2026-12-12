@@ -132,8 +132,6 @@ def score_by_owner(module, slots, bundle, sf):
     )
     module.validate_required_physics_engines(slots, physics)
     _, owner = np.unique(slots["qid"].to_numpy(), return_inverse=True)
-    # Coverage is the same for the within-formula and query-level scores.
-    # Both calls in Arm1 use listed rows only, including listed hypotheses.
     effective = module.add_bilat_forward_column(slots, group=["qid"])
     finite = np.isfinite(effective.select(*physics.engine_cols).to_numpy())
     finite[slots["written"].to_numpy()] = False

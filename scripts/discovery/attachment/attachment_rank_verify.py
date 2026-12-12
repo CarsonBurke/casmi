@@ -53,7 +53,6 @@ def verify():
         if i != previous:
             obs = ranker.observations(raw[int(offsets[i]) : int(offsets[i + 1])])
             previous = i
-        # The individual measured site index is never read from the tape.
         decision = ranker.predict(keys[0], drawings[b], obs)
         require(decision is not None and decision.keys == keys and len(keys) == counts[idx], "root drift")
         require(decision.equal_one_cut == equal[idx], "wrong group")

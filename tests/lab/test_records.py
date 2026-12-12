@@ -120,8 +120,6 @@ def test_the_split_moves_every_line_verbatim_and_keeps_the_queue_and_plan(repo):
     recs = records.records()
     names = sorted(recs)
     committed = git(repo, "log", "-1", "--format=%cs", "HEAD~2").strip()
-    # dated by their title, else by the commit that wrote their heading; the line by an agent tag, a line name
-    # opening the title (stripped from the arm), else the parent entry's
     assert names == ["2026-10-03_legacy_plan-a-shared-model.md", "2026-10-05_legacy_old-study.md",
                      "2026-10-06_legacy_speed-memory.md",
                      "2026-11-20_omni-full_a-readout.md", "2026-11-20_omni-full_decision-layer-results.md",
@@ -129,9 +127,6 @@ def test_the_split_moves_every_line_verbatim_and_keeps_the_queue_and_plan(repo):
                      f"{committed}_omni-full_notes-without-a-date.md"]
     assert recs["2026-10-05_legacy_old-study.md"][1].startswith("### Old study (2026-10-05)\n\n<a id=\"record-old\"></a>\nOld result.\n\n```bash")
     assert recs["2026-11-20_omni-full_decision-layer-results.md"][0]["parent"].startswith("2026-11-20: omni-full")
-    # every line of the old file is in exactly one place, rebuilt from what the split wrote: the records (each at
-    # the line its header says it moved from), the sections ABLATIONS.md keeps, and the protocol docs/validation.md
-    # took; only the preamble and the container headings are new
     log = (repo / "ABLATIONS.md").read_text()
     assert log.startswith(records.PREAMBLE) and "## Queued\n\n| ablation | jobs |" in log
     assert "## Planned, in order\n\n1. Next thing.\n" in log and "Plan text" not in log
@@ -144,7 +139,6 @@ def test_the_split_moves_every_line_verbatim_and_keeps_the_queue_and_plan(repo):
     pieces[protocol.start] = protocol.lines[0] + validation.split(records.VALIDATION_HEADING + "\n", 1)[1]
     pieces |= {e.start: e.text for e in old.values() if e.kind in ("preamble", "container")}
     assert "".join(pieces[i] for i in sorted(pieces)) == LOG
-    # links into moved anchors follow them; one to an anchor that never existed is left for check to report
     assert (repo / "docs/notes.md").read_text() == (
         NOTES.replace("../ABLATIONS.md#old-study-2026-10-05-1", f"experiments/{committed}_omni-full_notes-without-a-date.md")
         .replace("../ABLATIONS.md#old-study-2026-10-05", "experiments/2026-10-05_legacy_old-study.md")
@@ -243,7 +237,7 @@ def test_an_entry_the_branch_has_from_main_is_not_a_new_record(repo):
     (repo / "ABLATIONS.md").write_text(LOG + "\n## 2026-11-19: side, a shared entry\n\nShared.\n")
     git(repo, "commit", "-qam", "main's entry")
     git(repo, "checkout", "-q", "npchem")
-    git(repo, "cherry-pick", "-x", "main")  # the branch has main's entry; its merge base with main does not
+    git(repo, "cherry-pick", "-x", "main")
     git(repo, "checkout", "-q", "main")
     cut(repo)
     git(repo, "checkout", "-q", "npchem")
@@ -268,7 +262,7 @@ def test_appending_an_entry_after_the_last_does_not_conflict_with_main_appending
 
 @pytest.mark.parametrize(("gone", "until", "record"), [
     ("### Old study", "### Speed | memory", "2026-10-05_legacy_old-study.md"),
-    ("### Speed | memory", "## Queued", "2026-10-06_legacy_speed-memory.md"),  # short: alike only in blank lines
+    ("### Speed | memory", "## Queued", "2026-10-06_legacy_speed-memory.md"),
 ])
 def test_a_deletion_beside_an_addition_is_not_a_retitle(repo, gone, until, record):
     def swap(text):
@@ -329,7 +323,7 @@ def test_links_in_files_the_branch_brings_follow_the_entries_to_their_records(re
 
 def test_a_merge_that_does_not_start_changes_nothing(repo):
     branch_then_cut(repo, lambda t: t + "\n## 2026-11-21: npchem, new\n\nNew.\n")
-    git(repo, "checkout", "-q", "main~1")  # before the cutover, MOVED.md is untracked here and in the merge's way
+    git(repo, "checkout", "-q", "main~1")
     git(repo, "checkout", "-q", "npchem")
     (repo / "docs/experiments").mkdir(exist_ok=True)
     (repo / "docs/experiments/MOVED.md").write_text("in the way\n")
@@ -349,7 +343,7 @@ def test_a_preamble_edit_is_reported_and_a_header_field_main_added_survives(repo
     converted(repo, rc=1)
     fields, body = records.parse((repo / "docs/experiments" / name).read_text())
     assert fields["jobs"] == "22900" and "Its caveat, amended." in body
-    command = re.search(r"`(git diff [^`]+)`", capsys.readouterr().out)[1]  # the way it says to see the change
+    command = re.search(r"`(git diff [^`]+)`", capsys.readouterr().out)[1]
     assert "+Intro, amended." in git(repo, *command.split()[1:])
 
 
@@ -379,7 +373,7 @@ def test_past_the_cutover_an_edit_to_the_kept_preamble_merges(repo):
     log.write_text(log.read_text().replace("| ablation | jobs |\n", "| ablation | jobs |\n| main's arm | 7 |\n"))
     git(repo, "commit", "-qam", "main queues")
     git(repo, "checkout", "-q", "npchem")
-    git(repo, "merge", "-q", "main")  # main is in the branch now: convert merges nothing
+    git(repo, "merge", "-q", "main")
     converted(repo)
     text = log.read_text()
     assert "This file\nstill keeps what" in text and "| main's arm | 7 |" in text
@@ -404,7 +398,6 @@ ARM = "\n## 2026-11-21: npchem, an arm\n\nArm result.\n"
 
 
 def test_an_addendum_written_under_another_lines_entry_goes_to_the_lines_own(repo):
-    # every line appends to the tail: after a merge of main, the branch's next addendum follows main's entry
     git(repo, "branch", "ranker")
     git(repo, "checkout", "-qb", "npchem")
     (repo / "ABLATIONS.md").write_text(LOG + ARM)
@@ -464,7 +457,6 @@ def test_a_sub_entry_naming_another_line_is_that_lines():
                            "2026-11-20: omni-scale, is omni under-trained? (agent omni-scale)",
                        "2026-11-21 · ranker: a read": None,
                        "Notes without a line": "2026-11-20: omni-full, a readout (agent omni-full)"}
-    # a line name opens a title before a colon in any case, before a space only as its branch spells it
     assert [records.named_line(t, lines) for t in ("Omni-full: x", "omni-scale step 0: x", "One model (v5)",
                                                    "2026-11-19: one writer w0, x", "Ranker results")] == \
         ["omni-full", "omni-scale", None, "one", None]
@@ -478,8 +470,8 @@ OMNI_FULL = "2026-11-20_omni-full_decision-layer-results.md"
 
 
 @pytest.mark.parametrize(("old", "new"), [
-    ("Its caveat.\n", "Its caveat.\n\nnpchem's cross-line note.\n"),  # an insertion
-    ("Decision result.\n", "Decision result (npchem's correction).\n"),  # an edit
+    ("Its caveat.\n", "Its caveat.\n\nnpchem's cross-line note.\n"),
+    ("Decision result.\n", "Decision result (npchem's correction).\n"),
 ])
 def test_a_branch_writing_inside_another_lines_entry_meant_it_there(repo, old, new):
     git(repo, "branch", "omni-full")
@@ -559,7 +551,7 @@ def test_a_title_both_sides_wrote_keeps_each_sides_text(repo):
     (repo / "ABLATIONS.md").write_text(LOG + theirs)
     git(repo, "commit", "-qam", "main notes")
     git(repo, "checkout", "-q", "npchem")
-    merge_resolving(repo, LOG + theirs + ours)  # the resolution puts main's first: occurrence 1 is now main's
+    merge_resolving(repo, LOG + theirs + ours)
     git(repo, "checkout", "-q", "main")
     cut(repo)
     mains = {p.name: p.read_text() for p in (repo / "docs/experiments").glob("20*.md")}
@@ -623,16 +615,14 @@ def finish(repo):
     print("rc", rc)
 
 
-# A ref of another name holding the line's commits (a backup, a sub-branch merged back, a merge branch)
 def test_a_backup_ref_of_the_lines_commits_leaves_them_the_lines(repo):
     arm_then_main(repo)
     commit(repo, LOG + ARM + RANKER + "\nAddendum: the arm's second read.\n", "npchem's addendum")
-    git(repo, "branch", "npchem-merge")  # cf. servefast-merge, gpu-threads, admission-c
+    git(repo, "branch", "npchem-merge")
     finish(repo)
     assert holding(repo, "Addendum: the arm's second read.") == [REC_ARM]
 
 
-# an edit of the last line of the file in the commit that appends
 def test_an_edit_of_the_files_last_line_in_an_appending_commit_stays_where_it_was(repo):
     arm_then_main(repo)
     commit(repo, LOG + ARM + RANKER.replace("Ranker text.", "Ranker text (npchem's correction).")
@@ -642,7 +632,6 @@ def test_an_edit_of_the_files_last_line_in_an_appending_commit_stays_where_it_wa
     assert holding(repo, "Ranker text (npchem's correction).") == [REC_RANKER]
 
 
-# a file without a trailing newline: the append rewrites main's last line
 def test_mains_last_line_without_a_newline_stays_mains(repo):
     tail = RANKER.rstrip("\n")
     arm_then_main(repo, main_tail=tail)
@@ -652,7 +641,6 @@ def test_mains_last_line_without_a_newline_stays_mains(repo):
     assert holding(repo, "Ranker text.") == [REC_RANKER]
 
 
-# the line later edits its own addendum (a typo): the edited line is no tail append
 def test_an_addendum_the_line_later_corrected_moves_whole(repo):
     arm_then_main(repo)
     add = "\nAddendum: the arm's second read.\nIts second line.\n"
@@ -662,7 +650,6 @@ def test_an_addendum_the_line_later_corrected_moves_whole(repo):
     assert holding(repo, "Its second line.") == holding(repo, "Addendum: the arm's second reading.") == [REC_ARM]
 
 
-# the line later inserts a line into its own addendum
 def test_a_line_inserted_into_the_lines_own_addendum_moves_with_it(repo):
     arm_then_main(repo)
     add = "\nAddendum: the arm's second read.\n\nIts last line.\n"
@@ -672,7 +659,6 @@ def test_a_line_inserted_into_the_lines_own_addendum_moves_with_it(repo):
     assert holding(repo, "An inserted line.") == holding(repo, "Its last line.") == [REC_ARM]
 
 
-# main's entry naming no line: the addendum after it is never "foreign", so it stays
 def test_an_addendum_after_mains_unnamed_entry_goes_to_the_lines_own(repo):
     lead = "\n## 2026-11-21: Lead's queue decision\n\nThe lead's text.\n"
     arm_then_main(repo, main_tail=lead)
@@ -681,7 +667,6 @@ def test_an_addendum_after_mains_unnamed_entry_goes_to_the_lines_own(repo):
     assert holding(repo, "Addendum: the arm's second read.") == [REC_ARM]
 
 
-# the walk-up stops at main's unnamed entry above the foreign one
 def test_the_walk_up_passes_mains_unnamed_entry(repo):
     lead = "\n## 2026-11-21: Lead's queue decision\n\nThe lead's text.\n"
     arm_then_main(repo, main_tail=lead + RANKER)
@@ -690,7 +675,6 @@ def test_the_walk_up_passes_mains_unnamed_entry(repo):
     assert holding(repo, "Addendum: the arm's second read.") == [REC_ARM]
 
 
-# a trailing blank line: where does the diff put the append?
 def test_append_after_a_trailing_blank_line(repo):
     tail = RANKER + "\n"
     arm_then_main(repo, main_tail=tail)
@@ -699,7 +683,6 @@ def test_append_after_a_trailing_blank_line(repo):
     assert holding(repo, "Addendum: the arm's second read.") == [REC_ARM]
 
 
-# a "---" separator the line appends, repeated in main's text
 def test_a_separator_repeated_in_mains_text(repo):
     tail = RANKER + "\n---\n"
     arm_then_main(repo, main_tail=tail)
@@ -709,16 +692,12 @@ def test_a_separator_repeated_in_mains_text(repo):
     assert holding(repo, "Ranker text.") == [REC_RANKER]
 
 
-# the addendum written in the merge commit itself (resolving the tail conflict)
 def test_an_addendum_written_in_the_merge_resolution(repo):
     arm_then_main(repo, resolution=LOG + ARM + RANKER + "\nAddendum: the arm's second read.\n")
     finish(repo)
     assert holding(repo, "Addendum: the arm's second read.") == [REC_ARM]
 
 
-# judge's shape: an addendum under main's unnamed entry, a second merge puts main's next entry after it, and
-# the line keeps writing right after its own addendum (an insertion, not a tail append). Real: judge's J1/J2 text,
-# 442 lines, merges into main's 2026-11-20_legacy_development-panel-...-bench.md.
 def test_the_lines_text_continued_above_a_later_merged_entry(repo):
     bench = "\n### 2026-11-20 · Development panel audit · planned\n\nBench text.\n"
     arm_then_main(repo, main_tail=bench)
@@ -734,12 +713,10 @@ def test_the_lines_text_continued_above_a_later_merged_entry(repo):
     assert holding(repo, "J1: the arm's first read.") == holding(repo, "J2: the arm's second read.") == [REC_ARM]
 
 
-# the origin line, whose commits a line branched from it holds (gpufast and judge-served hold judge's;
-# refs/archive/kaggle-qualfix holds all 46 of gpufast's)
 def test_a_line_branched_from_this_one_leaves_its_commits_this_lines(repo):
     arm_then_main(repo)
     commit(repo, LOG + ARM + RANKER + "\nAddendum: the arm's second read.\n", "npchem's addendum")
-    git(repo, "branch", "npfast")  # another line forks from npchem here
+    git(repo, "branch", "npfast")
     finish(repo)
     assert holding(repo, "Addendum: the arm's second read.") == [REC_ARM]
 
@@ -748,8 +725,6 @@ def test_an_agent_tag_in_backticks_names_its_line():
     assert records.named_line("Judge — a ranker (agent `judge`, 2026-11-20)", {"judge": False}) == "judge"
 
 def test_a_line_forked_from_another_places_the_origins_text_as_the_origin_does(repo):
-    # gpufast forked from judge: judge's addendum after main's entry was made on judge, so converting the fork puts
-    # it in judge's entry, where judge's own convert does, not in the fork's (nor left in main's, a duplicate).
     lead = "\n## 2026-11-21: Lead's queue decision\n\nThe lead's text.\n"
     git(repo, "checkout", "-qb", "ranker")
     commit(repo, LOG + RANKER, "ranker's read")
@@ -765,7 +740,6 @@ def test_a_line_forked_from_another_places_the_origins_text_as_the_origin_does(r
 
 
 def test_a_line_the_merge_wrote_inside_the_merged_entry_stays_there(repo):
-    # After the branch's last line, but before main's: an insertion into ranker's entry, not an append.
     arm_then_main(repo, resolution=LOG + ARM + RANKER.replace("\nRanker text.", "\nA merge note.\nRanker text."))
     finish(repo)
     assert holding(repo, "A merge note.") == [REC_RANKER]
@@ -777,12 +751,10 @@ REC_BENCH = "2026-11-20_legacy_development-panel-audit-planned.md"
 
 
 @pytest.mark.parametrize(("where", "home"), [
-    (lambda t, add: t.replace(DC2, add + DC2), REC_ARM),  # at the end of main's entry: the line's own, continued
-    (lambda t, add: t.replace("\nBench text.", add + "\nBench text."), REC_BENCH),  # inside it: meant there
+    (lambda t, add: t.replace(DC2, add + DC2), REC_ARM),
+    (lambda t, add: t.replace("\nBench text.", add + "\nBench text."), REC_BENCH),
 ])
 def test_the_line_writing_at_the_end_of_an_entry_a_merge_put_after_its_own_continues_its_own(repo, where, home):
-    # judge's J1 text: a merge put main's entry and the next line's after judge's, and judge went on writing
-    # at the end of its section, which was now main's entry, before the next heading
     arm_then_main(repo, main_tail=BENCH + DC2)
     commit(repo, where(LOG + ARM + BENCH + DC2, "\nJ1: the arm's first read.\n"), "npchem's read")
     finish(repo)
@@ -792,10 +764,6 @@ def test_the_line_writing_at_the_end_of_an_entry_a_merge_put_after_its_own_conti
 LEAD = "\n## 2026-11-21: Lead's queue decision\n\nThe lead's text.\n"
 
 
-# A merge resolution that edits main's last line (a conflict on a shared line) is a merge commit: `version` computes
-# `others` only for one-parent commits, so the edited line counts as the line's own (`mine`), joins the run of the
-# addendum right after it (rule e), and goes with it into npchem's record. Ranker's record loses its last line.
-# that parent another line wrote is an edit of others' text.
 def test_a_merge_resolution_editing_mains_last_line_keeps_it_in_mains_entry(repo):
     arm_then_main(repo, resolution=LOG + ARM + RANKER.replace("Ranker text.", "Ranker text (both sides)."))
     commit(repo, LOG + ARM + RANKER.replace("Ranker text.", "Ranker text (both sides).")
@@ -805,17 +773,11 @@ def test_a_merge_resolution_editing_mains_last_line_keeps_it_in_mains_entry(repo
     assert holding(repo, "Ranker text (both sides).") == [REC_RANKER]
 
 
-# entry, which judge's own rehome moves to "J1 profile". Base left them under the bench entry on all three branches.
-# A line forked from another leaves the origin's text where it sits (it is the origin's, `own_commits`); the
-# origin's own convert moves that text to the origin's entry. Converting both puts it in both records: the fork's
-# 3-way merge adds it to main's entry (its base and main's record lack it), and the origin's puts it in its own.
-# to the line that made it (its reflog, `made_on` of each line's ref), so the fork places the origin's text
-# exactly where the origin's convert does.
 def test_a_fork_and_its_origin_converted_place_the_origins_addendum_once(repo):
     git(repo, "checkout", "-qb", "ranker")
     commit(repo, LOG + RANKER, "ranker's read")
     git(repo, "checkout", "-q", "main")
-    git(repo, "merge", "-q", "--ff-only", "ranker")  # ranker's read is main's at the cutover
+    git(repo, "merge", "-q", "--ff-only", "ranker")
     commit(repo, LOG + RANKER + LEAD, "main's tail")
     git(repo, "checkout", "-q", "ranker")
     git(repo, "merge", "-q", "--ff-only", "main")
@@ -834,10 +796,6 @@ def test_a_fork_and_its_origin_converted_place_the_origins_addendum_once(repo):
     assert len(holding(repo, "Ranker's addendum.")) == 1
 
 
-# A cherry-pick of another line's tail addendum is "cherry-pick:" in this branch's reflog, so `made_on` counts it as
-# made here; at the tail under ranker's entry, it walks up to npchem's arm. c2-rank's and perf-integrate's reflogs
-# hold 8 cherry-picks touching ABLATIONS.md (none of whose text sits under a foreign entry today: latent).
-# (`git cherry` / `git patch-id`), or read the "(cherry picked from commit X)" trailer when present.
 def test_a_cherry_picked_addendum_of_another_line_stays_that_lines(repo):
     git(repo, "checkout", "-qb", "npchem")
     commit(repo, LOG + ARM, "npchem's arm")
@@ -854,8 +812,6 @@ def test_a_cherry_picked_addendum_of_another_line_stays_that_lines(repo):
     assert holding(repo, "Ranker's addendum.") == [REC_RANKER]
 
 
-# A typo npchem fixes in ranker's heading blames the heading to npchem's commit, but an entry is its heading's
-# first writer's (an edit of another's text is followed back to it): the addendum still goes to npchem's arm.
 def test_a_typo_fixed_in_another_lines_heading_does_not_make_its_entry_this_lines(repo):
     arm_then_main(repo, main_tail=RANKER + LEAD)
     add = "\nAddendum: the arm's second read.\n"
@@ -866,11 +822,6 @@ def test_a_typo_fixed_in_another_lines_heading_does_not_make_its_entry_this_line
     assert holding(repo, "Addendum: the arm's second read.") == [REC_ARM]
 
 
-# Rule (d): an insertion followed only by blank lines up to the next heading counts as an append. Judge's real case
-# is a "###" that a merge put inside judge's own "##" section, closed by the next "##" (dc2). Here the entry
-# ending in the note is another line's own "##" section (omni-full's), merged in after npchem's arm: a note to
-# omni-full, not npchem's section continued; (d) still sends it to npchem's arm.
-# lower level than its entry's is this line's, and the next heading is of that level or lower (or the file ends).
 def test_a_note_at_the_end_of_another_lines_section_stays_there(repo):
     omni = "\n## 2026-11-21: omni-full, a later read (agent omni-full)\n\nIts first result.\n"
     arm_then_main(repo, main_tail=omni + DC2)
@@ -880,9 +831,6 @@ def test_a_note_at_the_end_of_another_lines_section_stays_there(repo):
     assert holding(repo, "npchem: our arm reproduces") == holding(repo, "Its first result.")
 
 
-# A note the line inserted at the end of ranker's text, right above the line's own addendum (both in ranker's entry
-# after a merge), is contiguous with the addendum, so the run takes it to npchem's arm.
-# them (a fix or insertion inside an addendum, or text after it, not text before it).
 def test_a_note_inserted_above_the_lines_own_addendum_stays_in_the_entry_it_ends(repo):
     arm_then_main(repo)
     add = "\nAddendum: the arm's second read.\n"
@@ -893,11 +841,6 @@ def test_a_note_inserted_above_the_lines_own_addendum_stays_in_the_entry_it_ends
     assert holding(repo, "npchem's note on ranker's read.") == [REC_RANKER]
 
 
-# Rule (c) pushes the tail past as many lines as the commit took off the parent's end. A commit that deletes main's
-# trailing note (maint's "merging main into this branch (... delete this section in the merge)", real on judge)
-# and appends its addendum in the same commit: the addendum's first lines pair with the deleted ones as "edits",
-# are in `others` (they rewrite maint's lines), stay, and the rest moves.
-# difflib, as `similarity` does for entries); a deletion beside an insertion is a deletion and an append.
 def test_an_addendum_written_where_the_line_deleted_mains_trailing_note_moves_whole(repo):
     note = "\nA note from maint: delete this paragraph in the merge.\nIts second line.\n"
     arm_then_main(repo, main_tail=RANKER + note)
@@ -907,11 +850,6 @@ def test_an_addendum_written_where_the_line_deleted_mains_trailing_note_moves_wh
     assert holding(repo, "Addendum: the arm's second read.") == holding(repo, "Its third line.") == [REC_ARM]
 
 
-# A commit made detached and attached by a fast-forward
-# (`merge <sha>: Fast-forward`, not counted by `made_on`) while a scratch branch still holds it: not made here, and
-# another ref holds it, so it is not own. `git pull --rebase` ("pull --rebase (finish): ...") and a non-ff
-# `git pull` ("pull: Merge made by ...") are missed the same way.
-# branch later fast-forwarded to, and match "pull" / "pull --rebase (finish)" like "merge" / "rebase (finish)".
 def test_an_addendum_committed_detached_then_fast_forwarded_is_the_lines(repo):
     arm_then_main(repo)
     git(repo, "checkout", "-q", "--detach")
@@ -940,8 +878,6 @@ def test_a_pull_rebase_is_made_on_the_branch(repo):
     assert git(repo, "rev-parse", "HEAD").strip() in records.made_on("refs/heads/npchem").made
 
 
-# omni-scale ran librival and recall, and headed librival's entries itself: an entry the line headed is its own,
-# whatever line its title names, so nothing moves to the line's entry above it.
 def test_a_heading_the_line_wrote_naming_another_line_keeps_the_lines_text(repo):
     git(repo, "branch", "ranker")
     git(repo, "checkout", "-qb", "npchem")
@@ -952,8 +888,6 @@ def test_a_heading_the_line_wrote_naming_another_line_keeps_the_lines_text(repo)
     assert holding(repo, "Its addendum.") == holding(repo, "The read npchem ran.") != [REC_ARM]
 
 
-# perf-generate's snapshot headed an entry; a later snapshot by perf-integrate rewrote the heading's status: the
-# entry is still the first writer's, so its text written under it stays.
 def test_another_lines_edit_of_the_lines_heading_leaves_the_entry_the_lines(repo):
     first = "\n## 2026-11-20: A first arm\n\nFirst arm.\n"
     arm = "\n## 2026-11-21: A second arm\n\nArm result.\n"
@@ -969,8 +903,6 @@ def test_another_lines_edit_of_the_lines_heading_leaves_the_entry_the_lines(repo
     assert holding(repo, "The arm's addendum.") == holding(repo, "Arm result.") != holding(repo, "First arm.")
 
 
-# A heading written where another line's text was deleted pairs with it in the diff, as an edit; unlike it, it is
-# the writer's own: main's trailing note dropped, or main's placeholder entry overwritten.
 @pytest.mark.parametrize(("main_tail", "kept"), [
     (RANKER + "\nA note from maint: delete this paragraph in the merge.\n", RANKER),
     ("\n## Next: placeholder\n\nTBD.\n", ""),

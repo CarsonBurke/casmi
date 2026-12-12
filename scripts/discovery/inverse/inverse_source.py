@@ -48,8 +48,6 @@ def variants(menu, raw, tau, coefficient):
         np.isin(indicators, [0, 1]).all() and (indicators.sum(axis=1) <= 1).all(),
         "ambiguous provenance",
     )
-    # Keep physical channels, source priors and auxiliary agreement. Replace
-    # all three terms together, since two are interactions with provenance.
     replaced = x.copy()
     replaced[:, [6, 13, 14]] = ref["replacement"][:, -3:]
     channels = x[:, 7:9]

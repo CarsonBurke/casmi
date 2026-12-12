@@ -42,11 +42,9 @@ from casmi.specuni.model import SpecUni
 class SpecUniTTAConfig:
     """Configuration for zero-retraining shared-trunk SpecUni-TTA."""
 
-    # Head-1 mass-calibration grid (ppm) & centered prior
     delta_ppm_grid: tuple[float, ...] = (-5.0, 0.0, 5.0)
     delta_ppm_prior: tuple[float, ...] = (0.20, 0.60, 0.20)
     delta_ppm_tau: float = 0.25
-    # Head-2 view weights: (stock, grass_soft_01, ce_nuisance_grass)
     w_stock: float = 0.45
     w_grass: float = 0.30
     w_ce_grass: float = 0.25
@@ -59,22 +57,20 @@ class SpecUniTTAConfig:
 class SpecUniTTAOut(NamedTuple):
     """Unified stock + TTA outputs (both NoRAG and optional RAG) from ONE shared-trunk pass."""
 
-    # Stock scores
-    score_stock_norag: torch.Tensor  # (B_q, C)
-    score_stock_rag: torch.Tensor | None  # (B_q, C)
-    ll_fwd_stock: torch.Tensor  # (B_q, C)
-    ll_ion: torch.Tensor  # (B_q, C)
-    r_cross_stock: torch.Tensor  # (B_q, C)
-    s_duel: torch.Tensor  # (B_q, C)
-    p_absent_stock: torch.Tensor  # (B_q,)
-    bag_spec_gate: torch.Tensor  # (B_q,)
-    # TTA scores
-    score_tta_norag: torch.Tensor  # (B_q, C)
-    score_tta_rag: torch.Tensor | None  # (B_q, C)
-    ll_fwd_tta: torch.Tensor  # (B_q, C)
-    r_cross_tta_norag: torch.Tensor  # (B_q, C)
-    r_cross_tta_rag: torch.Tensor | None  # (B_q, C)
-    p_absent_tta: torch.Tensor  # (B_q,)
+    score_stock_norag: torch.Tensor
+    score_stock_rag: torch.Tensor | None
+    ll_fwd_stock: torch.Tensor
+    ll_ion: torch.Tensor
+    r_cross_stock: torch.Tensor
+    s_duel: torch.Tensor
+    p_absent_stock: torch.Tensor
+    bag_spec_gate: torch.Tensor
+    score_tta_norag: torch.Tensor
+    score_tta_rag: torch.Tensor | None
+    ll_fwd_tta: torch.Tensor
+    r_cross_tta_norag: torch.Tensor
+    r_cross_tta_rag: torch.Tensor | None
+    p_absent_tta: torch.Tensor
 
 
 def _soft_grass_spec_batch(spec_batch: dict[str, torch.Tensor], tau: float) -> dict[str, torch.Tensor]:
@@ -87,7 +83,6 @@ def _soft_grass_spec_batch(spec_batch: dict[str, torch.Tensor], tau: float) -> d
     n_s = int(spec_batch["s_valid"].shape[1])
 
     w_soft = torch.where(pv, w * (w / (w + float(tau))), torch.zeros_like(w))
-    # Renormalize per (bag, scan) so each live scan retains unit mass
     flat_bs = (torch.arange(B_q, device=w.device)[:, None] * n_s + si.clamp(0, n_s - 1)).reshape(-1)
     scan_sum = torch.zeros(B_q * n_s, dtype=torch.float32, device=w.device).scatter_add_(
         0, flat_bs, w_soft.reshape(-1)
@@ -108,13 +103,10 @@ def _transform_ce_nuisance(ce: torch.Tensor, valid: torch.Tensor, *, fill_nan: f
     is_single = (n_ce == 1) & valid
     is_stepped = (n_ce >= 2) & valid
 
-    # 1. Stepped-CE -> NaN (energy-agnostic fallback for unseen stepped-CE instruments)
     out = torch.where(is_stepped[..., None], torch.full_like(out, math.nan), out)
-    # 2. Missing CE -> fill_nan eV
     fill = torch.full_like(out, math.nan)
     fill[..., 0] = float(fill_nan)
     out = torch.where(is_nan[..., None], fill, out)
-    # 3. Single CE -> shifted by +shift eV (clamped to [5, 150])
     shifted = torch.where(finite, (out + float(shift)).clamp(min=5.0, max=150.0), out)
     out = torch.where(is_single[..., None], shifted, out)
     return out.to(ce.dtype)
@@ -131,11 +123,11 @@ def _ce_grass_spec_batch(
 
 
 def _aggregate_inst_to_bag_cand(
-    inst_val: torch.Tensor,  # (S,)
-    inst_to_bag: torch.Tensor,  # (S,)
-    inst_to_cand: torch.Tensor,  # (S,)
-    inst_valid: torch.Tensor,  # (S,)
-    cand_valid: torch.Tensor,  # (B_q, C)
+    inst_val: torch.Tensor,
+    inst_to_bag: torch.Tensor,
+    inst_to_cand: torch.Tensor,
+    inst_valid: torch.Tensor,
+    cand_valid: torch.Tensor,
 ) -> torch.Tensor:
     B_q, C = cand_valid.shape
     dev = inst_val.device
@@ -218,7 +210,6 @@ def run_specuni_tta_from_raw(
         precomputed_spd_arom = None
         nl_static_feat = None
 
-    # 1. Shared Molecule Trunk ONCE (O(N_mol))
     mol_out = model.encode_molecules_once(
         batch,
         meta["physchem"],
@@ -227,7 +218,6 @@ def run_specuni_tta_from_raw(
         precomputed_spd_arom=precomputed_spd_arom,
     )
 
-    # 3. Stock Head 1 ONCE (with TTA cache for 1.5 ms delta_ppm views!)
     eff_edges = (
         int(shared_ctx.match_edges)
         if (shared_ctx is not None and int(getattr(shared_ctx, "match_edges", 0)) > 0)
@@ -246,7 +236,6 @@ def run_specuni_tta_from_raw(
         overflow_stats=overflow_stats,
     )
 
-    # 3b. Head-1 Query-Shared `delta_ppm` Bayesian Marginalization IMMEDIATELY so `_tta_*` cache is freed before Head 2!
     with torch.autocast(dev.type, enabled=False):
         ll_0 = _aggregate_inst_to_bag_cand(
             fwd_ev["bilateral_ll"], meta["inst_to_bag"], inst_cand, inst_valid, cand_valid
@@ -266,16 +255,15 @@ def run_specuni_tta_from_raw(
             ll_views.append(ll_v)
             lse_views.append(torch.logsumexp(ll_v.masked_fill(~cand_valid, -1e9), dim=1))
 
-        ll_stack = torch.stack(ll_views, dim=0)  # (V, B_q, C)
-        lse_stack = torch.stack(lse_views, dim=0)  # (V, B_q)
+        ll_stack = torch.stack(ll_views, dim=0)
+        lse_stack = torch.stack(lse_views, dim=0)
         log_prior = torch.tensor(cfg_tta.delta_ppm_prior, dtype=torch.float32, device=dev).clamp(min=1e-6).log()[:, None]
         zero_idx = min(range(len(cfg_tta.delta_ppm_grid)), key=lambda i: abs(cfg_tta.delta_ppm_grid[i]))
         lse_delta = (lse_stack - lse_stack[zero_idx : zero_idx + 1]).clamp(-20.0, 20.0)
-        w_post = F.softmax(log_prior + float(cfg_tta.delta_ppm_tau) * lse_delta, dim=0)  # (V, B_q)
+        w_post = F.softmax(log_prior + float(cfg_tta.delta_ppm_tau) * lse_delta, dim=0)
         ll_fwd_tta = (w_post[:, :, None] * ll_stack).sum(dim=0)
         ll_fwd_tta = torch.where(cand_valid, ll_fwd_tta, torch.zeros_like(ll_fwd_tta))
 
-    # Free Head-1 TTA cache tensors immediately BEFORE Head 2/3 to keep peak FP16 VRAM < 5 GiB!
     for k in (
         "_tta_log_p_all",
         "_tta_row_logits_k",
@@ -287,7 +275,6 @@ def run_specuni_tta_from_raw(
     ):
         fwd_ev.pop(k, None)
 
-    # 4. Dense spectrum bag + alignment tensors ONCE
     if shared_ctx is not None:
         spec_batch = shared_ctx.spec_batch
         group_inst = shared_ctx.group_inst
@@ -361,7 +348,6 @@ def run_specuni_tta_from_raw(
         precomputed_form_atoms=precomputed_form_atoms,
     )
 
-    # 5. Stock forward (NoRAG) ONCE (populate view-invariant Head-2 TTA cache when active)
     if nl_static_feat is None and (model.spec.nl_bias is not None or model.cross_nl_bias is not None):
         from casmi.treecross.model import NeutralLossPairBias
 
@@ -412,7 +398,6 @@ def run_specuni_tta_from_raw(
         nl_static_feat=nl_static_feat,
     )
 
-    # Stock RAG directly from cached out_0.h_base (or full forward_unified when in-context library is active)
     has_rag = bool(library is not None and (model.lib_readout is not None or model.cfg.use_in_context_library))
     if has_rag:
         if model.cfg.use_in_context_library:
@@ -480,8 +465,6 @@ def run_specuni_tta_from_raw(
         score_stock_rag = None
         s_duel_rag = out_0.s_duel
 
-    # 6. Head-2 Shared-Trunk Nuisance Views (grass_soft_01 + ce_nuisance_grass)
-    # Build detached per-peak & bag physical summaries ONCE for reuse across views
     with torch.autocast(dev.type, enabled=False):
         gp_valid = grid_peak_idx >= 0
         gp_safe = grid_peak_idx.clamp(0, Q - 1)
@@ -639,7 +622,6 @@ def run_specuni_tta_from_raw(
         if tta_h2_cache is not None:
             tta_h2_cache.clear()
 
-    # 8. Combine final TTA scores & calibrated p_absent
     with torch.autocast(dev.type, enabled=False):
         ll_fwd_tta_eff = out_0.ll_fwd.float() if (model.cfg.use_zeroce_multice_head1 and "multice_bilateral_ll" in fwd_ev) else ll_fwd_tta
         score_tta_norag = model.combine_scores(

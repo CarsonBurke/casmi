@@ -163,7 +163,6 @@ def transitions(virtual, *, pool=None):
         levels += len(moments)
         parts.append(moments)
     require(offset == len(alias) and levels < 2**28, "incomplete neutral transition projection")
-    # The all-empty inventory never addresses this single dummy record.
     table = np.concatenate(parts) if levels else np.zeros((1, 2, 32), np.uint8)
     return Transitions(count, alias, table)
 

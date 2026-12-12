@@ -26,7 +26,6 @@ def _inputs(root):
         orient="row",
     )
 
-    # b has no offers. The winning spelling Y has a witness, its alias X does not.
     def names(text):
         return [[q + v for v in text] if q != "b" else [] for q in owners]
 
@@ -123,7 +122,6 @@ def test_invalid_projection_never_publishes(tmp_path, monkeypatch, damage):
 
 
 def test_prefix_keeps_failed_keys_aliases_and_empty_owners(tmp_path, monkeypatch):
-    # Intentionally nonalphabetic spellings. Equal keys and a failed key still occupy a rank.
     frame = pl.DataFrame(
         {
             "molecule_id": ["a"] * 26 + ["c"],
@@ -160,7 +158,6 @@ def test_prefix_keeps_failed_keys_aliases_and_empty_owners(tmp_path, monkeypatch
 
 
 def test_key_loader_rejects_shifted_or_unbound_ranking(tmp_path, monkeypatch):
-    # Construct a local release with the exact census size, without opening the real one.
     owners = [f"q{i:03}" for i in range(845)]
     order = hashlib.sha256("\n".join(owners).encode()).hexdigest()
     monkeypatch.setattr(keys, "ROOT", tmp_path)

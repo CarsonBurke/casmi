@@ -9,7 +9,6 @@ from scripts.v34 import slate_physics as p
 
 
 def fixture():
-    # Scans 3,4,5 have two, zero, one selected peaks respectively. Same drawing on distinct scans.
     d = dict(
         scan_ids=np.array([3, 3, 3, 4, 4, 4, 5]),
         rows=np.array([1, 2, 7, 2, 3, 4, 2]),

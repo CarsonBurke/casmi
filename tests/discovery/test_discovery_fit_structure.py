@@ -48,8 +48,6 @@ def test_donor_membership_is_the_only_exclusion():
 def test_every_ordered_physical_draw_matches_old_policy_when_witnesses_unchanged():
     bank, donors, slots = inventory()
     lex = np.argsort(bank.formula[:, 0])
-    # Original scheme with an additional held witness in the first group
-    # and one unsupported group. Check all unchanged groups including wraps.
     held_slots = np.r_[slots, 2, bank.off[-2] + 1]
     hit = held_slots >= 0
     native = np.diff(bank.off)[lex]

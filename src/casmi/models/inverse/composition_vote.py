@@ -106,7 +106,6 @@ def allocate(target, native, offer, address, logp, widths, n_targets):
     np.logaddexp.at(z, target[active], native[active])
     z[~np.isfinite(z)] = 0.0
     parent = Choice(target[active], active, native[active] - z[target[active]])
-    # First join repeated rules belonging to one source equation.
     code = (row.astype(np.int64) << 32) + address
     a, begin = _groups(code)
     rep = a[begin]
@@ -115,7 +114,6 @@ def allocate(target, native, offer, address, logp, widths, n_targets):
     uniform = cost - np.log(np.bincount(donor, minlength=len(target))[donor])
     logrule = logp[a].astype(np.float64) - np.log(multiplicity[row[a]])
     paired = cost + np.logaddexp.reduceat(logrule, begin)
-    # Then join paths across different exact donors by drawing identity.
     b, first = _groups(address[rep])
     child = address[rep[b[first]]]
     groups = target[donor[b]]
@@ -218,16 +216,12 @@ def rank(choice, tie, adjust, normalizer, *, depth=128, within=8, verify=False):
         or not np.isfinite(normalizer).all()
     ):
         raise ValueError("invalid target axes")
-    # Scalar offsets leave each target's order invariant. Use exact float64
-    # scores first and a stable physical-key order for equal scores.
     log = np.asarray(choice.value, np.float64)
     keys = np.asarray(tie, np.uint64)
     addresses = np.asarray(choice.address, np.int32)
     p = np.lexsort((keys, -log, choice.target))
     off = np.r_[0, np.bincount(choice.target, minlength=n).cumsum()]
     added = np.column_stack((adjust, adjust + normalizer[:, None]))
-    # Addition can collapse sub-ULP differences. Preserve the conditional
-    # price as secondary order, then use the independent physical key.
     priority = np.empty(len(p), np.uint64)
     priority[np.lexsort((keys, -log))] = np.arange(len(p))
     out = _merge(p, addresses, log, priority, off, added, depth)

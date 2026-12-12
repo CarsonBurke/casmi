@@ -46,45 +46,24 @@ class InverseConfig:
     d_embed: int = 512
     mol_hidden: int = 2048
     dropout: float = 0.1
-    # What a spectrum's condition token reads besides its peaks: "domain", its measured physics (precursor m/z, adduct
-    # and so polarity, collision energies) plus learned embeddings of its instrument domain and library; "physics",
-    # the measured physics alone, so nothing in the conditioning can name the library or the lab a spectrum came
-    # from (the domain and library fields below must be off).
     condition: str = "domain"
-    # Training spectra conditioned as the "unknown" library with this probability, which trains the
-    # slot that spectra of libraries without training spectra (the test's) are conditioned on.
     lib_dropout: float = 0.1
-    # Training spectra conditioned as the "unknown" library *and* the "unknown" instrument domain with this
-    # probability. Library dropout alone trains "unknown library" only within each domain, and every timsTOF
-    # training spectrum is enveda-180's, so "timstof + unknown library" (the test's conditioning) is an
-    # enveda-180 identity; dropping both trains "unknown library + unknown domain" on every library.
     domain_dropout: float = 0.0
-    # The domain test spectra are conditioned as ("": their own; e.g. "unknown" after domain dropout), applied
-    # by `casmi.inverse.score.load_inverse` (SpectrumEncoder.condition_domain_as).
     serve_domain: str = ""
     n_adducts: int = 64
     n_fourier: int = 64
-    # Transformer recipe, as the forward model's (casmi.transformer.TransformerBlock).
     qk_norm: bool = True
     zero_init: bool = True
     relu2: bool = True
-    mol_tower: str = "fp"  # "fp" (fingerprint MLP) or "graph" (graph transformer over the fingerprint MLP)
+    mol_tower: str = "fp"
     graph_d: int = 256
     graph_layers: int = 6
     graph_heads: int = 8
-    # Cross head (graph tower only): layers (0: none), peaks read (the strongest) and heads.
     cross_layers: int = 0
     cross_peaks: int = 64
     cross_heads: int = 8
-    # Fragment evidence for the cross head (casmi.inverse.fragments): each query matched to the
-    # candidate's fragments of at most this many bond cuts (0: none).
     fragment_cuts: int = 0
-    # Packed best-penalty explanations per pair; zero retains the legacy union representation.
     fragment_alternatives: int = 0
-    # > 0: the model is a source prior b(lib, domain, m) = <e(lib, domain), h(m)> of this dimension instead (e an
-    # embedding per library and instrument domain, h a 2-layer MLP of `prior_hidden` over the fingerprint): no
-    # spectrum, precursor or acquisition input, scored and trained as a model of the cross head's batch layout is,
-    # for a fixed logit offset of another run's training (`casmi.inverse.train` priors).
     source_prior: int = 0
     prior_hidden: int = 512
 
@@ -104,7 +83,7 @@ class InverseConfig:
             "a source prior reads every spectrum's own library and domain: no dropout or served domain"
 
 
-TOWER_TOKENS = MAX_ATOMS + 1  # a molecule's global token and atoms
+TOWER_TOKENS = MAX_ATOMS + 1
 
 class Fourier(nn.Module):
     """Sinusoidal features of a mass over periods spanning 1 mDa to 2000 Da."""
@@ -115,7 +94,6 @@ class Fourier(nn.Module):
         self.register_buffer("freq", 2 * math.pi / periods, persistent=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # float64 phase so that milli-dalton periods stay exact at m/z ~ 1000.
         ang = x.double()[..., None] * self.freq.double()
         ang = torch.remainder(ang, 2 * math.pi).float()
         return torch.cat([ang.sin(), ang.cos()], -1)
@@ -129,18 +107,13 @@ class SpectrumEncoder(nn.Module):
         self.peak_in = nn.Sequential(nn.Linear(4 * cfg.n_fourier + 2, d), nn.GELU(), nn.Linear(d, d))
         self.adduct = nn.Embedding(cfg.n_adducts + 1, d)
         self.physics = cfg.condition == "physics"
-        # Whether scoring conditions spectra as test spectra (an unseen library, a served domain): only an encoder
-        # conditioned on its library and domain has that to redirect.
         self.redirectable = not self.physics
         if not self.physics:
             self.domain = nn.Embedding(len(DOMAINS), d)
             self.lib = nn.Embedding(len(LIBS), d)
             self.lib_dropout = cfg.lib_dropout
             self.domain_dropout = cfg.domain_dropout
-            # The domain every spectrum is conditioned as (-1: its own); scoring-time only, not in checkpoints.
             self.register_buffer("domain_as", torch.tensor(-1), persistent=False)
-            # Libraries with training spectra (set by training); the others are conditioned as `unseen_lib`:
-            # "unknown", or a proxy library chosen at scoring time (see `condition_unseen_as`).
             self.register_buffer("lib_seen", torch.ones(len(LIBS), dtype=torch.bool))
             self.register_buffer("unseen_lib", torch.tensor(LIB_INDEX["unknown"]))
         self.cond = nn.Sequential(nn.Linear(2 * cfg.n_fourier + 4, d), nn.GELU(), nn.Linear(d, d))
@@ -157,9 +130,9 @@ class SpectrumEncoder(nn.Module):
 
     def encode(self, batch: dict[str, torch.Tensor], *, return_raw: bool = False):
         """(unit embeddings per spectrum, final states of every token, flattened over the rows)."""
-        mz, inten, seg = batch["tok_mz"], batch["tok_int"], batch["tok_spec"].long()  # (R, L)
-        prec = batch["precursor_mz"]  # (S,)
-        own = seg.clamp(min=0)  # padding tokens (-1) borrow spectrum 0's conditions; they are never read
+        mz, inten, seg = batch["tok_mz"], batch["tok_int"], batch["tok_spec"].long()
+        prec = batch["precursor_mz"]
+        own = seg.clamp(min=0)
         loss = prec[own] - mz
         feats = torch.cat(
             [self.fourier(mz), self.fourier(loss), inten[..., None], torch.log(inten.clamp(min=1e-4))[..., None] / 10],
@@ -178,8 +151,8 @@ class SpectrumEncoder(nn.Module):
         if not self.physics:
             domain, lib = self._source(batch)
             c = c + self.domain(domain) + self.lib(lib)
-        x = torch.where(batch["tok_cond"][..., None], c[own], tok)  # float32 (as c): the residual stream
-        allowed = (seg[:, :, None] == seg[:, None, :])[:, None]  # (R, 1, L, L), block-diagonal by spectrum
+        x = torch.where(batch["tok_cond"][..., None], c[own], tok)
+        allowed = (seg[:, :, None] == seg[:, None, :])[:, None]
         for layer in self.layers:
             x = layer(x, allowed)
         x = self.ln(x).flatten(0, 1)
@@ -241,8 +214,6 @@ def fingerprint_matrix(fp_idx: torch.Tensor, fp_val: torch.Tensor, fp_row: torch
     per (row, feature), except zero-count padding, which writes zeros."""
     x = torch.zeros(n, FP_DIM, dtype=dtype, device=fp_idx.device)
     if bit_dropout:
-        # Entries are unique per real bit. Drop its log-count amplitude, keeping sparse indices and
-        # padding fixed; inverted dropout preserves the expected input to the projection.
         values = F.dropout(torch.log1p(fp_val.float()), p=bit_dropout, training=True).to(dtype)
         return x.index_put_((fp_row.long(), fp_idx.long()), values)
     return x.index_put_((fp_row.long(), fp_idx.long()), torch.log1p(fp_val.float()).to(dtype))
@@ -257,8 +228,8 @@ class MoleculeEncoder(nn.Module):
     def __init__(self, cfg: InverseConfig, d_out: int | None = None):
         super().__init__()
         h = cfg.mol_hidden
-        self.fp_bit_dropout = 0.0  # training recipe only; no checkpoint tensor or inference config
-        self.fp_weight = nn.Parameter(torch.randn(FP_DIM, h) / math.sqrt(150))  # (features, hidden), an embedding table
+        self.fp_bit_dropout = 0.0
+        self.fp_weight = nn.Parameter(torch.randn(FP_DIM, h) / math.sqrt(150))
         self.bias = nn.Parameter(torch.zeros(h))
         self.net = nn.Sequential(
             nn.GELU(), nn.Dropout(cfg.dropout),
@@ -310,7 +281,7 @@ class GraphTower(nn.Module):
 
     def forward(self, batch: dict[str, torch.Tensor], fp_n: int, *, return_raw: bool = False):
         x, g = self.tokens(batch, fp_n)
-        states = x[batch["g_tok"].long()]  # (molecules, TOWER_TOKENS, graph_d)
+        states = x[batch["g_tok"].long()]
         valid = torch.arange(states.shape[1], device=states.device) < batch["g_len"][:, None]
         if return_raw:
             raw = self.out(g)
@@ -382,7 +353,7 @@ class CrossHead(nn.Module):
             self.frag_stat = nn.Linear(N_FRAGMENT_STATS, d)
             self.frag_ln = nn.LayerNorm(d)
             self.frag_states = nn.Linear(2 * d, d)
-            if cfg.zero_init:  # start as the head without evidence
+            if cfg.zero_init:
                 for w in (self.frag_in.weight, self.frag_stat.weight, self.frag_stat.bias, self.frag_states.weight,
                           self.frag_states.bias):
                     nn.init.zeros_(w)
@@ -415,15 +386,12 @@ class CrossHead(nn.Module):
         assert (atoms is None) == (self.cfg_fragments == 0), "fragment evidence is the model's input iff configured"
         assert (alternatives is None) == (self.cfg_alternatives == 0)
         if alternatives is not None:
-            # One pooled state per explanation, not peak x explanation copies of atom values.
             atoms = unpack_atom_masks(alternatives["mask"])[..., :kv.shape[1] - 1]
             inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]
             atom_valid = kv_valid.clone()
             atom_valid[:, 0] = False
             rest = atom_valid[:, None] & ~inside & inside.any(-1, keepdim=True)
             members = torch.stack([inside, rest], 1).to(kv.dtype)
-            # Pool the complement directly: subtracting a BF16 fragment sum from a FP32 total
-            # introduces cancellation error and gives whole-molecule fragments a nonzero complement.
             pooled = (members @ kv[:, None]) / members.sum(-1, keepdim=True).clamp(min=1)
             evidence = self.frag_states(self.frag_ln(pooled).permute(0, 2, 1, 3).flatten(2))
             evidence = evidence + self.frag_in(alternatives["code"].long())
@@ -434,12 +402,12 @@ class CrossHead(nn.Module):
             update = self.alt_attention(x, evidence, allowed[:, None])
             x = x + update * allowed.any(-1)[..., None]
         elif atoms is not None:
-            inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]  # (P, Lq, Lk): tower token 1 + a is atom a
+            inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]
             matched = inside.any(-1, keepdim=True)
             atoms = kv_valid.clone()
             atoms[:, 0] = False
             rest = atoms[:, None] & ~inside & matched
-            members = torch.stack([inside, rest], 1).to(kv.dtype)  # (P, 2, Lq, Lk)
+            members = torch.stack([inside, rest], 1).to(kv.dtype)
             pooled = members @ kv[:, None] / members.sum(-1, keepdim=True).clamp(min=1)
             x = x + self.frag_states(self.frag_ln(pooled).permute(0, 2, 1, 3).flatten(2))
         self_mask = x_valid[:, None, None, :]
@@ -447,8 +415,6 @@ class CrossHead(nn.Module):
         last = len(self.blocks) - 1
         for i, (cross, block) in enumerate(zip(self.cross, self.blocks, strict=True)):
             x = x + cross(x, kv, cross_mask)
-            # Only the condition token is read out: the last block computes its query, attention output and MLP
-            # alone (every token still serves as a key), ~10 % of the training step's FLOPs.
             x = block(x, self_mask, queries=1 if i == last else None)
         with torch.autocast(x.device.type, enabled=False):
             state = self.ln(x[:, 0].float())
@@ -460,7 +426,7 @@ class SourceEmbedding(nn.Module):
     """A source prior's spectrum side: an embedding per (library, instrument domain) of each spectrum, and nothing
     else of it."""
 
-    redirectable = False  # every spectrum is read as its own source, in training as in scoring
+    redirectable = False
 
     def __init__(self, cfg: InverseConfig):
         super().__init__()
@@ -480,8 +446,8 @@ class FingerprintPrior(nn.Module):
     def __init__(self, cfg: InverseConfig):
         super().__init__()
         h = cfg.prior_hidden
-        self.fp_bit_dropout = 0.0  # training recipe only, as MoleculeEncoder's
-        self.fp_weight = nn.Parameter(torch.randn(FP_DIM, h) / math.sqrt(150))  # (features, hidden), as MoleculeEncoder's
+        self.fp_bit_dropout = 0.0
+        self.fp_weight = nn.Parameter(torch.randn(FP_DIM, h) / math.sqrt(150))
         self.bias = nn.Parameter(torch.zeros(h))
         self.net = nn.Sequential(nn.GELU(), nn.Dropout(cfg.dropout), nn.Linear(h, cfg.source_prior))
 
@@ -499,7 +465,6 @@ class InverseModel(nn.Module):
         self.cfg = cfg
         if cfg.source_prior:
             self.spec, self.mol, self.cross = SourceEmbedding(cfg), FingerprintPrior(cfg), None
-            # b is the inner product itself: the scale stays 1.
             self.log_scale = nn.Parameter(torch.zeros(()), requires_grad=False)
             return
         self.spec = SpectrumEncoder(cfg)
@@ -539,20 +504,19 @@ class InverseModel(nn.Module):
             spec, tokens = self.spec.encode(batch)
             mol, states, valid = self.molecules(batch)
             out = {"spec": spec, "mol": mol}
-        if self.cfg.source_prior and self.cfg.cross_layers:  # the cross head's logits of a prior: b at own slots
+        if self.cfg.source_prior and self.cfg.cross_layers:
             own = batch["pair_mol"].long() if "pair_mol" in batch else \
                 torch.arange(mol.shape[0] - 1, device=mol.device).view(spec.shape[0], -1)
             with torch.autocast(spec.device.type, enabled=False):
                 out["cross"] = (spec.float()[:, None] * mol.float()[own]).sum(-1)
         if self.cross is not None:
             S, Lq = batch["x_tok"].shape
-            if "pair_mol" in batch:  # shared lists: each pair's molecule, the dummy for empty slots
+            if "pair_mol" in batch:
                 C = batch["pair_mol"].shape[1]
                 pair_mol = batch["pair_mol"].long().flatten()
                 states, valid = states[pair_mol], valid[pair_mol]
             else:
                 C = (mol.shape[0] - 1) // S
-            # Queries per pair: the spectrum's token states, annotated against each slot's formula.
             frag, fstat, atoms = batch.get("x_frag"), batch.get("x_fstat"), batch.get("x_fatoms")
             x = self.cross.queries(tokens[batch["x_tok"].long()][:, None], batch["x_ann"], frag, fstat).flatten(0, 1)
             x_valid = (torch.arange(Lq, device=x.device) < batch["x_len"][:, None])[:, None].expand(S, C, Lq).flatten(0, 1)

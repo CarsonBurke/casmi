@@ -62,8 +62,6 @@ def formulas(start, support):
         return np.load(io.BytesIO(raw), allow_pickle=False)
 
     index, table, slots, group = map(load, ("index", "formula", "slot_owner", "owner"))
-    # Encoder order is a permutation of menu owners. Authenticate both the
-    # slot projection and the per-owner grouping instead of equating the IDs.
     require(
         judge.sha(slots) == density.PROJECTION["owner"]
         and np.array_equal(np.flatnonzero(np.r_[True, np.diff(slots) != 0]), start)

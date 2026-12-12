@@ -211,7 +211,6 @@ def run(root=ROOT, data=Path("data")):
         delta = residual(net.proposal, support, spectral)
     effect = Intervention(score, evidence, gen, owner, n, delta)
     p, z = base_probabilities(score, tape[ARM + "_miss"].astype(float), gen, owner)
-    # Only the evaluation functions below may see the development labels.
     panel, cells, judge, rep, _, misses = bind_panel(data, root)
     slots = tape["slots"]
     ix = bind_slots(slots, tape["questions"], rep, judge.starts)

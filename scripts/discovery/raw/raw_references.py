@@ -94,7 +94,6 @@ def candidates(lib, tables):
     group = np.searchsorted(off, rows, side="right") - 1
     visible = rows < off[group] + rep[group]
     rows, group = rows[visible], group[visible]
-    # Rank issuance uses exactly the same canonical collision tables and persistent key cache.
     known, _, missing = catalogue._keys(rows)
     print("identities", len(mol), len(words), len(rows), "cold", missing, flush=True)
     if missing:

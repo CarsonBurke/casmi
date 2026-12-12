@@ -27,7 +27,6 @@ def pair(formula, off, charge, adduct, ce):
     code = np.column_stack((formula[owner], charge, adduct, np.where(np.isnan(ce), np.inf, ce)))
     _, key = np.unique(code, axis=0, return_inverse=True)
     key = key.ravel()
-    # A duplicate scan from the same owner contributes once.
     owners = np.unique(np.column_stack((owner, key)), axis=0)
     support = np.bincount(owners[:, 1])
     ix = np.lexsort((np.arange(len(owner)), key, -support[key], owner))

@@ -46,7 +46,6 @@ def pair_integral(rate: Tensor, candidate: Tensor, group: Tensor, groups: int, p
 
 
 def combine_integrals(first: Tensor, second: Tensor, k1, k2, positions: int):
-    # One retained central fragment in a tree, two arcs around a cycle.
     chain = pair_integral(first, k1.candidate, k1.candidate, positions, positions) * 0.5
     group = group_index(k2.ring_candidate, k2.group)
     ring = pair_integral(second, k2.ring_candidate, group, len(group), positions)
@@ -54,8 +53,6 @@ def combine_integrals(first: Tensor, second: Tensor, k1, k2, positions: int):
 
 
 def edge_rates(log_rate: Tensor, mask: Tensor) -> Tensor:
-    # Each endpoint pair has one unordered propensity. Direction and
-    # hydrogen exchange are properties of the observed product.
     return 0.020 * (1.8 * (log_rate.float().view(-1, 2).mean(1) / 1.8).tanh()).exp() * mask
 
 
@@ -102,8 +99,6 @@ class Reader(ion_hazard.Reader):
         _, total = weights(F.silu(path + self.receive(msg).tanh()))
         edge = self.first_pair(state)
         if self.coupled:
-            # Messages for the two possible retained orientations remain
-            # distinct. No first cleavage exists for a connected ring.
             inherited = torch.cat((pooled, pooled.view(-1, 2, cleavage.MESSAGE).flip(1).flatten(0, 1)), 1)
             inherited = self.inherited(inherited).tanh()
         else:
@@ -123,8 +118,6 @@ class Reader(ion_hazard.Reader):
         k = second.batch
         u, v = self.ring_root(torch.cat((second.roots, second.environment), 2)).chunk(2, -1)
         ring = F.silu(u + v.flip(1)).flatten(0, 1)
-        # Factor rates from chemical states before observing the primary
-        # products. Posterior feedback acts on the measured marks alone.
         chain_rate = edge_rates(self.propensity(first), b.cut_live)
         ring_rate = edge_rates(self.propensity(ring), k.ring_live)
         if remove == "chain":

@@ -7,9 +7,6 @@ from scripts.discovery import observed_recurrence_overlap as overlap
 
 
 def fixture():
-    # Owner zero's answer occupies a later virtual slot. Two assignments
-    # support the same measured observation and one matches a displacement.
-    # Owner one lacks a measured answer component despite the same local id.
     position = np.array([[1, -1], [0, -1], [3, 2]], np.int32)
     events = np.zeros((7, 12), np.uint8)
     events[:, [0, 5, 10]] = [[0, 0, 2], [1, 1, 1], [0, 0, 2], [1, 0, 1], [0, 0, 2], [1, 2, 1], [0, 0, 1]]
@@ -105,5 +102,4 @@ def test_strongest_rival_uses_normalized_posterior_and_same_owner_formula():
     target = np.array([0, 1, 1, 4])
     owner, slots = overlap.choose(menu, values, target)
     assert owner.tolist() == [0, 1]
-    # Raw max of 100 goes to col 2. Col 3 dominates its own normalized posterior.
     assert slots.tolist() == [[0, 3, 2, 2], [1, 0, 0, 0]]

@@ -104,7 +104,7 @@ def _stage(tb: Path) -> dict:
             problems.append(f"{flat}: {len(points)} points differ from {sources[0]}'s {len(want)}")
     dropped = sorted(t for t in old if flat_tag(t) not in got)
     missing = [t for t in dropped if flat_tag(t) is not None]
-    if rebuilt:  # read_scalars leaves out the read fields val/ or another read field already carries
+    if rebuilt:
         from casmi.e2s.ktrain import READ_RESTATED, READ_TAGS
 
         restated = tuple(f"read/{path}/" for path in READ_RESTATED)
@@ -143,7 +143,7 @@ def main() -> None:
                 print(json.dumps(result), flush=True)
     elif args.action == "swap":
         for tb in dirs:
-            new, real = tb.parent / NEW, tb.resolve()  # a symlinked tb/ is swapped where it points, the link kept
+            new, real = tb.parent / NEW, tb.resolve()
             orig = real.with_name(real.name + ".orig")
             if not (new / VERIFIED).exists() or orig.exists():
                 continue

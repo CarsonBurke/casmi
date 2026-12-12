@@ -63,8 +63,6 @@ def load_family():
 
 @nb.njit(cache=True)
 def _possible(mz, power, raw):
-    # Upper bound from match contributions ≤ half of the combined matched mass.
-    # Widen ppm for the reversed orientation. The centroid always keeps a native m/z.
     if not len(mz) or not len(raw):
         return False
     rel = ref.TOL_PPM * 1e-6
@@ -111,7 +109,6 @@ def _one(q, ids, sorted_mass, shifts, pmz, owner, off, mz, power):
     frag = ref._prep(x, y, pmz[q] - ref.FRAG_MARGIN)
     seen = 0
     for d in shifts:
-        # Conservative rounding at exact tolerance. No second gate can miss a copy.
         tol = (ref.COPY_PREC if d == 0 else ref.COPY_ADDUCT_TOL) + 1e-9
         center = pmz[q] + d
         lo = np.searchsorted(sorted_mass, center - tol)
@@ -199,8 +196,6 @@ def publish(scope):
         and _checked(*peaks),
         "invalid physical mass axis",
     )
-    # Check all scans of all suffix members in any eligible family, even if a
-    # sibling was ineligible because of source, resolution or ambiguous labels.
     total = np.r_[np.full(base.PREFIX, -1, np.int32), groups]
     clean = family.clean(base.roster())
     rows = clean["scan_id"].to_numpy()

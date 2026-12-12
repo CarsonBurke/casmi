@@ -31,9 +31,9 @@ def _make_fake_donor_store(n_donors: int = 12, d_emb: int = 8):
     emb = rng.standard_normal((n_donors, d_emb)).astype(np.float32)
     emb /= np.linalg.norm(emb, axis=1, keepdims=True)
     formulas = np.zeros((n_donors, N_ELEMENTS), dtype=np.int16)
-    formulas[:, 0] = np.arange(5, 5 + n_donors)  # C
-    formulas[:, 1] = 2 * formulas[:, 0] + 2  # H
-    formulas[:, 3] = np.where(np.arange(n_donors) % 2 == 0, 2, 0)  # O
+    formulas[:, 0] = np.arange(5, 5 + n_donors)
+    formulas[:, 1] = 2 * formulas[:, 0] + 2
+    formulas[:, 3] = np.where(np.arange(n_donors) % 2 == 0, 2, 0)
     keys = [f"KEY{i:011d}" for i in range(n_donors)]
     return SimpleNamespace(
         n_donors=n_donors,
@@ -47,36 +47,30 @@ def _make_fake_donor_store(n_donors: int = 12, d_emb: int = 8):
 def test_select_c3_gate_queries_empty_db_and_budget_cap() -> None:
     """Empty-DB queries are always gated; non-empty queries rank by c3_score and obey max_frac cap."""
     rows = []
-    # qid 1: empty DB (not in slate at all) -> MUST always be gated
-    # qid 2: strong confident DB-present (m1=3.2, m2=1.0, pa=0.10) -> NOT gated
     rows.extend(
         [
             {"qid": 2, "hyp": False, "specuni_rag": 3.2, "specuni_p_absent": 0.10},
             {"qid": 2, "hyp": False, "specuni_rag": 1.0, "specuni_p_absent": 0.10},
         ]
     )
-    # qid 3: weak DB-absent-like (m1=0.6, m2=0.5, pa=0.72) -> HIGH c3_score -> gated
     rows.extend(
         [
             {"qid": 3, "hyp": False, "specuni_rag": 0.6, "specuni_p_absent": 0.72},
             {"qid": 3, "hyp": False, "specuni_rag": 0.5, "specuni_p_absent": 0.72},
         ]
     )
-    # qid 4: borderline weak (m1=1.2, m2=1.0, pa=0.55) -> gated if budget allows
     rows.extend(
         [
             {"qid": 4, "hyp": False, "specuni_rag": 1.2, "specuni_p_absent": 0.55},
             {"qid": 4, "hyp": False, "specuni_rag": 1.0, "specuni_p_absent": 0.55},
         ]
     )
-    # qid 5: moderate confident (m1=2.4, m2=1.2, pa=0.35) -> NOT gated
     rows.extend(
         [
             {"qid": 5, "hyp": False, "specuni_rag": 2.4, "specuni_p_absent": 0.35},
             {"qid": 5, "hyp": False, "specuni_rag": 1.2, "specuni_p_absent": 0.35},
         ]
     )
-    # qid 6..10: confident DB-present queries
     for q in range(6, 11):
         rows.extend(
             [
@@ -88,7 +82,6 @@ def test_select_c3_gate_queries_empty_db_and_budget_cap() -> None:
     slate = pl.DataFrame(rows)
     all_q = list(range(1, 11))
 
-    # Budget cap max_frac=0.20 -> 2/10 queries: must pick qid=1 (empty DB) + qid=3 (highest c3_score)
     gated, gate_df, stats = select_c3_gate_queries(
         slate,
         C3GateConfig(max_frac=0.20),
@@ -99,11 +92,9 @@ def test_select_c3_gate_queries_empty_db_and_budget_cap() -> None:
     assert stats["n_gated"] == 2
     assert gate_df.filter(pl.col("qid") == 1)["gate_reason"].item() == "empty_db"
 
-    # Tighter max_frac=0.05 still ALWAYS gates empty DB query qid=1
     gated_tiny, _, _ = select_c3_gate_queries(slate, C3GateConfig(max_frac=0.05), all_qids=all_q)
     assert gated_tiny == [1]
 
-    # Disabled gate selects all 10 queries
     gated_all, _, stats_all = select_c3_gate_queries(slate, C3GateConfig(enabled=False), all_qids=all_q)
     assert gated_all == all_q
     assert stats_all["gate_frac"] == 1.0
@@ -122,8 +113,6 @@ def test_plan_blind_formula_targets_adaptive_split_and_fallback() -> None:
     )
     fallbacks = {4: "C6H12O6", 5: "C10H14O", 6: "BAD_FORMULA_999"}
 
-    # iso mode: q1 confident (512), q2 split (256+256), q3 p2<0.10 no split (512),
-    # q4 unsupported Xe -> fallback C6H12O6 (512), q5 absent -> fallback C10H14O (512), q6 skipped!
     targets, stats = plan_blind_formula_targets(
         [1, 2, 3, 4, 5, 6],
         fh_df,
@@ -146,10 +135,8 @@ def test_plan_blind_formula_targets_adaptive_split_and_fallback() -> None:
     assert stats["n_split_2formula"] == 1
     assert stats["n_from_fallback"] == 2
     assert stats["n_skipped"] == 1
-    # Iso-compute invariant: 5 covered queries * 512 draws = 2560 total draws (0% extra compute!)
     assert stats["total_draws_per_temp"] == 5 * 512
 
-    # expand mode: q2 gets 512 + 256 = 768
     targets_exp, stats_exp = plan_blind_formula_targets(
         [1, 2],
         fh_df,
@@ -163,13 +150,11 @@ def test_plan_blind_formula_targets_adaptive_split_and_fallback() -> None:
 def test_retrieve_specgen_v4_donors_blind_zero_leak_and_interleave() -> None:
     """Global & per-row donor exclusions guarantee zero leakage, including through Flash interleaving."""
     store = _make_fake_donor_store(n_donors=12, d_emb=8)
-    # Query 0 matches donor 0 identically; Query 1 matches donor 1 identically
     q_embs = np.stack([store.donor_emb[0].astype(np.float32), store.donor_emb[1].astype(np.float32)], axis=0)
     q_forms = np.stack([store.donor_formula[0], store.donor_formula[1]], axis=0)
 
     excl_global = {store.donor_keys[0], store.donor_keys[2]}
     per_row_excl = [None, store.donor_keys[1]]
-    # Intentionally inject forbidden donors (0, 1, 2) into flash_donor_lists to verify exclusion holds!
     flash_lists = [[0, 2, 5, 6], [1, 2, 7, 8]]
 
     nb, sim, stats = retrieve_specgen_v4_donors_blind(
@@ -187,13 +172,10 @@ def test_retrieve_specgen_v4_donors_blind_zero_leak_and_interleave() -> None:
     assert stats["donor_leaks"] == 0
     assert stats["used_flash_interleave"] is True
     assert nb.shape == (2, 4) and sim.shape == (2, 4)
-    # Donor 0 and 2 must NEVER appear in either row; donor 1 must NEVER appear in row 1
     assert 0 not in nb[0].tolist() and 2 not in nb[0].tolist()
     assert 0 not in nb[1].tolist() and 1 not in nb[1].tolist() and 2 not in nb[1].tolist()
-    # Flash donor 5 should appear in row 0 (interleaved) and 7 in row 1
     assert 5 in nb[0].tolist()
     assert 7 in nb[1].tolist()
-    # No duplicates within any row
     assert len(set(nb[0].tolist())) == 4
     assert len(set(nb[1].tolist())) == 4
 
@@ -216,7 +198,6 @@ def test_inject_c3_gated_written_and_merge_pass2_scores() -> None:
             "specuni_p_absent": [0.15, 0.15, 0.15, 0.70, 0.70, 0.70],
         }
     )
-    # Written candidates for gated qid=2 (includes one collision MK_M2A!) and empty-DB qid=3
     written_df = pl.DataFrame(
         {
             "qid": [2, 2, 2, 3, 3, 3],
@@ -241,25 +222,18 @@ def test_inject_c3_gated_written_and_merge_pass2_scores() -> None:
         k_written_empty_db=2,
         drop_legacy_written_ungated=True,
     )
-    # qid 1 (ungated): legacy V7_1 dropped, members intact
     q1 = merged.filter(pl.col("qid") == 1)
     assert sorted(q1["metric_key"].to_list()) == ["MK_M1A", "MK_M1B"]
-    # qid 2 (gated with DB, k_written_with_db=1): MK_M2A deduped, MK_W2A injected, legacy V7_2 removed
     q2 = merged.filter(pl.col("qid") == 2)
     assert sorted(q2["metric_key"].to_list()) == ["MK_M2A", "MK_M2B", "MK_W2A"]
-    # qid 3 (empty DB, k_written_empty_db=2): gets top-2 written candidates!
     q3 = merged.filter(pl.col("qid") == 3)
     assert q3["metric_key"].to_list() == ["MK_W3A", "MK_W3B"]
     assert stats["written_injected"] == 3
     assert stats["legacy_dropped"] == 2
 
-    # Merge Pass-2 scores for gated qids [2, 3] with Pass-1 scores for ungated qid [1].
-    # Simulate 2x global_sd scale inflation + member swap in Pass-2 on qid=2:
-    # Pass-1 qid=2 members have [0.8, 0.7] (mu=0.75, sd=0.07071); Pass-2 has members [1.6, 1.4] (2x)
-    # and written W2A = 2.0 (+0.5 above mu2=1.5 -> +0.25 above mu1=0.75 => exactly 1.00!).
     pass2_gated = merged.filter(pl.col("qid").is_in([2, 3])).with_columns(
         pl.when(pl.col("metric_key") == "MK_M2A")
-        .then(1.4)  # simulated Pass-2 SetTransformer swap!
+        .then(1.4)
         .when(pl.col("metric_key") == "MK_M2B")
         .then(1.6)
         .when(pl.col("metric_key") == "MK_W2A")
@@ -268,8 +242,6 @@ def test_inject_c3_gated_written_and_merge_pass2_scores() -> None:
         .alias("specuni_rag"),
         pl.lit(0.65).alias("specuni_p_absent"),
     )
-    # Default anchor_pass1_nonwritten=True preserves 0.0 ULP bit-identical Pass-1 members on ALL queries
-    # and affine-aligns Pass-2 written scores back onto Pass-1 member (mu, sd) while passing empty-DB qid=3 raw!
     combined = merge_c3_pass2_scores(
         base_slate, pass2_gated, gated_qids=[2, 3], drop_legacy_written_ungated=True, anchor_pass1_nonwritten=True
     )
@@ -277,19 +249,15 @@ def test_inject_c3_gated_written_and_merge_pass2_scores() -> None:
     np.testing.assert_array_equal(c_q1["specuni_rag"].to_numpy(), np.array([2.9, 1.1]))
     c_q2 = combined.filter(pl.col("qid") == 2).sort("metric_key")
     assert c_q2.height == 3
-    # Bit-identical Pass-1 member order & values preserved (MK_M2A=0.8 > MK_M2B=0.7, NOT swapped!)
     q2_map = dict(zip(c_q2["metric_key"].to_list(), c_q2["specuni_rag"].to_list(), strict=True))
     assert q2_map["MK_M2A"] == 0.8 and q2_map["MK_M2B"] == 0.7
-    # Affine-aligned written score: 0.75 + (0.07071 / 0.14142) * (2.0 - 1.5) == 1.00
     assert abs(q2_map["MK_W2A"] - 1.0) < 1e-6
-    # Pass-1 p_absent preserved on DB-present qid=2, Pass-2 p_absent preserved on empty-DB qid=3
     assert all(abs(x - 0.70) < 1e-9 for x in c_q2["specuni_p_absent"].to_list())
     c_q3 = combined.filter(pl.col("qid") == 3)
     assert c_q3.height == 2
     assert all(abs(x - 1.2345) < 1e-9 for x in c_q3["specuni_rag"].to_list())
     assert all(abs(x - 0.65) < 1e-9 for x in c_q3["specuni_p_absent"].to_list())
 
-    # Legacy anchor_pass1_nonwritten=False replaces gated members with Pass-2 scores while keeping ungated intact
     combined_raw = merge_c3_pass2_scores(
         base_slate, pass2_gated, gated_qids=[2, 3], drop_legacy_written_ungated=True, anchor_pass1_nonwritten=False
     )
@@ -340,7 +308,6 @@ def test_extract_candidates_from_draws_two_formula_interleave(monkeypatch) -> No
     df, ext = _extract_candidates_from_draws(vocab, targets, [ids], [scores], [done], max_per_query=6, workers=1)
     assert df.height == 6
     assert ext["valid_draw_rate"] == 1.0
-    # Even though f2 has lower raw log-prob (-10 vs -1), weighted interleave guarantees f2 slots inside top-6!
     f2_cnt = int((df["fh_rank"] == 2).sum())
     assert f2_cnt >= 2
     assert df["release"].to_list() == sorted(df["release"].to_list(), reverse=True)
@@ -426,6 +393,5 @@ def test_specgen_v4_fp16_safe_no_nans() -> None:
     assert cm is not None and torch.isfinite(cm).all()
     assert mkc.any() and cmk is not None and cmk.any()
 
-    # Check Kaggle 2xT4 projection math: 700 ms/q * 1000q * 0.25 * 2.5x / 60 = 7.29 min < 10 min
     assert project_kaggle_2xt4_minutes(700.0, 1000, gate_frac=0.25, t4_scale=2.5) < 10.0
     assert project_kaggle_2xt4_minutes(700.0, 1000, gate_frac=0.25, t4_scale=3.0) < 10.0

@@ -33,7 +33,6 @@ def test_observed_ratios_reverse_and_ignore_held_or_precursor():
     a = ([50, 90, 299], [2, 1, 100])
     b = ([50, 90, 299], [1, 2, 200])
     ids, q, y, sp = fixture([a, b, a, b])
-    # A target calculation must not inspect a held scan after the observation check.
     sp.w[sp.off[2] :] = np.nan
     r, v, mirror, exc, *_ = target.labels(ids, np.array([2, 0]), q, y, sp)
     np.testing.assert_allclose(r, np.log(4) * np.array([1, -1, -1, 1, 0, 0, 0, 0]), atol=1e-6)

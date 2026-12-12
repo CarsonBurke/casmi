@@ -27,7 +27,6 @@ def test_posteriors_and_gradients(arm):
 
 
 def test_signed_configuration_identity():
-    # No production data. The source signature must round-trip through JSON.
     import json
 
     cfg = train.binding()

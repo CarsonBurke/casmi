@@ -57,7 +57,6 @@ def _check(role, virtual=None):
     )
     count = table.primary(torch.from_numpy(ids), b).view(-1, 2)
     marks = table.ladder(torch.from_numpy(ids), b)
-    # Independently concatenate complete ordered raw cuts and owner spans.
     raw = np.concatenate([table.primary.codes[off[d] : off[d + 1]].numpy() for d in idx[ids].ravel()])
     ref = np.log(raw.astype(np.float32))
     require(np.array_equal(count.numpy(), np.column_stack([ref, ref])), "wrong supplied ambiguity")

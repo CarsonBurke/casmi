@@ -51,9 +51,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# ---------------------------------------------------------------------------
-# Strict Zero-LightGBM & Zero-Leak Column Guards
-# ---------------------------------------------------------------------------
 
 BANNED_LEGACY_AND_LEAK_COLUMNS: frozenset[str] = frozenset(
     {
@@ -116,17 +113,11 @@ def assert_clean_feature_names(names: Sequence[str], *, slim_engines: bool = Tru
             raise ValueError(f"[{context}] Scrapped engine feature(s) detected in slim mode: {scrapped}")
 
 
-# ---------------------------------------------------------------------------
-# Engine & Feature Specifications
-# ---------------------------------------------------------------------------
-
-# Each engine tuple: (name, base_col, tta_col_or_None, stock_col_or_None, weight)
 SLIM_STAGEB_ENGINES: tuple[tuple[str, str, str | None, str | None, float], ...] = (
     ("fwd6_lce", "fwd6_lce_bilat", None, None, 0.35),
     ("fwd6_expl", "fwd6_explained", None, None, 0.10),
     ("e2e_v10", "e2e_score", "e2e_tta_score", "e2e_tta_stock", 0.35),
     ("e2e_v2", "e2e_v2_score", None, None, 0.20),
-    # Plug-in slots for clean SpecUni v30 (0-masked automatically when absent)
     ("su30_norag", "su30_norag", None, None, 0.00),
     ("su30_fwd", "su30_fwd", None, None, 0.00),
 )
@@ -141,7 +132,6 @@ FULL_STAGEB_EXTRA_ENGINES: tuple[tuple[str, str, str | None, str | None, float],
     ("su29_fwd", "su29_fwd", None, None, 0.05),
 )
 
-# 5 scan-count-invariant absolute spectral-fit sensors (appended at end of x_phys)
 ABS_FIT_SENSOR_NAMES: tuple[str, ...] = (
     "abs_fwd6_expl",
     "abs_fwd6_lce",
@@ -190,11 +180,6 @@ OUTSIDE_QUERY_FEAT_NAMES: tuple[str, ...] = (
     "q_has_p2",
     "p2_best_phys_minus_db",
 )
-
-
-# ---------------------------------------------------------------------------
-# Low-Level Vectorized Pure-NumPy Transforms (Zero Legacy Dependencies)
-# ---------------------------------------------------------------------------
 
 
 def _safe_f64(df: pl.DataFrame, col: str, default: float = np.nan) -> np.ndarray:
@@ -307,7 +292,6 @@ def _compute_rel_transforms(
         z_seg = np.clip((seg - mu) / sd, -4.5, 4.5)
         z[idx] = np.where(f, z_seg, missing_z)
 
-        # Within-query percentile anchored on `anchor_mask` (DB rows) so non-DB writers never distort DB pct!
         anc_pos = np.flatnonzero(anc) if anc.any() else np.flatnonzero(f)
         fv_anc = np.sort(seg[anc_pos])
         k_anc = len(fv_anc)
@@ -315,7 +299,6 @@ def _compute_rel_transforms(
         if k_anc <= 1:
             pct[idx[f_pos]] = 1.0
         else:
-            # Fraction of anchor values strictly less + 0.5 * equal (matches tie-averaged rank on anchor rows!)
             fv_all = seg[f_pos]
             lo = np.searchsorted(fv_anc, fv_all, side="left").astype(np.float64)
             hi = np.searchsorted(fv_anc, fv_all, side="right").astype(np.float64)
@@ -339,7 +322,6 @@ def _compute_rel_transforms(
         fgap[idx] = np.where(f, np.clip(z_seg - f_mx, -6.0, 2.0), -4.5)
         fmean[idx] = np.where(f, np.clip(z_seg - f_mu, -4.5, 4.5), 0.0)
         fmax_gap[idx] = np.clip(f_mx - q_max_z[idx], -6.0, 2.0)
-        # Within-formula percentile anchored on DB rows
         anc_f_pos = np.flatnonzero(use_f)
         fv_f_anc = np.sort(vals[idx[anc_f_pos]])
         kf = len(fv_f_anc)
@@ -365,31 +347,26 @@ def _compute_rel_transforms(
     }
 
 
-# ---------------------------------------------------------------------------
-# Packed Slate Dataclass & Feature Extraction
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class PackedSpecMasterSlates:
     """Padded per-query tensors ready for GPU Set-Attention training or inference."""
 
-    qids: np.ndarray  # (B,) int64
-    x_phys: np.ndarray  # (B, N, D_phys) float32
-    x_spec_aux: np.ndarray  # (B, N, D_spec_aux) float32  [B (SE3+C1v4) + s1u_v5 + F (route)]
-    x_prior: np.ndarray  # (B, N, D_prior) float32        [A1 (clean non-pc_sids) + C (c2 q/pmi/prior)]
-    q_gate_ctx: np.ndarray  # (B, D_gate) float32         [slate flat-prior / physics-dominance ctx]
-    q_out_feats: np.ndarray  # (B, D_out) float32         [open-support query summary]
-    valid_mask: np.ndarray  # (B, N) bool
-    is_db: np.ndarray  # (B, N) bool
-    is_pass2: np.ndarray  # (B, N) bool
-    has_core_phys: np.ndarray  # (B, N) bool
-    c1_verified_hi: np.ndarray  # (B, N) bool  (single-record verified C1 >= 0.85, >= 2 peaks)
-    c1_prob_raw: np.ndarray  # (B, N) float32
-    phys_consensus: np.ndarray  # (B, N) float32
-    row_indices: np.ndarray  # (B, N) int64 (-1 for padding)
-    metric_keys: list[list[str]]  # (B, N_i)
-    cand_hashes: np.ndarray  # (B, N) int64 (for coherent-swap guard)
+    qids: np.ndarray
+    x_phys: np.ndarray
+    x_spec_aux: np.ndarray
+    x_prior: np.ndarray
+    q_gate_ctx: np.ndarray
+    q_out_feats: np.ndarray
+    valid_mask: np.ndarray
+    is_db: np.ndarray
+    is_pass2: np.ndarray
+    has_core_phys: np.ndarray
+    c1_verified_hi: np.ndarray
+    c1_prob_raw: np.ndarray
+    phys_consensus: np.ndarray
+    row_indices: np.ndarray
+    metric_keys: list[list[str]]
+    cand_hashes: np.ndarray
     phys_feat_names: tuple[str, ...]
     spec_aux_feat_names: tuple[str, ...]
     prior_feat_names: tuple[str, ...]
@@ -403,7 +380,6 @@ def _hash_keys_i64(keys: Sequence[str]) -> np.ndarray:
     out = np.zeros(len(keys), dtype=np.int64)
     for i, k in enumerate(keys):
         if k:
-            # Deterministic FNV-1a 64-bit signed hash
             h = 1469598103934665603
             for b in k.encode("utf-8"):
                 h = ((h ^ b) * 1099511628211) & 0x7FFFFFFFFFFFFFFF
@@ -441,7 +417,6 @@ def extract_specmaster_features(
     is_pass2 = is_p2_c3 | is_gc | (~is_stagea)
     is_multi_route = _safe_bool(df, "is_multi_route", False)
 
-    # Group indices by qid and (qid, formula)
     q_order, q_beg, q_end = _group_bounds(qids)
     if "formula" in df.columns:
         f_list = df["formula"].cast(pl.String).fill_null("").to_list()
@@ -451,12 +426,8 @@ def extract_specmaster_features(
         qf_id = qids.copy()
     qf_order, qf_beg, qf_end = _group_bounds(qf_id)
 
-    # Anchor statistics on Stage-A DB rows when available (prevents Pass-2/writer drift)
     anchor_mask = is_db & is_stagea
 
-    # -----------------------------------------------------------------------
-    # 1. Pure-Physics Feature Matrix `x_phys` (`D_full`)
-    # -----------------------------------------------------------------------
     engines = SLIM_STAGEB_ENGINES if slim_engines else (SLIM_STAGEB_ENGINES + FULL_STAGEB_EXTRA_ENGINES)
 
     phys_cols: list[np.ndarray] = []
@@ -490,7 +461,6 @@ def extract_specmaster_features(
     has_core_phys = w_den >= 0.15
     phys_consensus = np.where(w_den > 1e-8, w_num / np.maximum(w_den, 1e-8), -2.5)
 
-    # Multi-engine agreement (min, neg_std, finite fraction)
     if core_z_list:
         cmat = np.stack(core_z_list, axis=1)
         mmat = np.stack(core_m_list, axis=1)
@@ -547,7 +517,6 @@ def extract_specmaster_features(
         ]
     )
 
-    # Pure spectrum-conditioned FormulaHead & mass-error features
     fh_lp_raw = _safe_f64(df, "fh_logp", np.nan)
     fh_gap_col = _safe_f64(df, "fh_gap", np.nan)
     fh_prob = np.clip(_safe_f64(df, "fh_prob", 0.0), 0.0, 1.0)
@@ -567,7 +536,6 @@ def extract_specmaster_features(
         elif np.isfinite(fh_gap_col[idx]).any():
             fh_logp_rel[idx] = np.where(np.isfinite(fh_gap_col[idx]), np.clip(fh_gap_col[idx], -8.0, 0.0), -2.0)
 
-    # Formula structure counts (purely slate geometry, zero catalogue prior!)
     formula_isomers_log = np.zeros(n, dtype=np.float64)
     formula_share = np.zeros(n, dtype=np.float64)
     n_formulas_log = np.zeros(n, dtype=np.float64)
@@ -605,7 +573,6 @@ def extract_specmaster_features(
         ]
     )
 
-    # 5 Scan-Count-Invariant Absolute Spectral-Fit Sensors + Masks (for `fit_gate`)
     raw_f6_expl = _safe_f64(df, "fwd6_explained", np.nan)
     raw_f6_lce = raw_by_eng["fwd6_lce"]
     raw_e2e10 = raw_by_eng["e2e_v10"]
@@ -643,14 +610,10 @@ def extract_specmaster_features(
     )
     phys_names.extend(list(ABS_FIT_SENSOR_NAMES) + list(ABS_FIT_MASK_NAMES))
 
-    # -----------------------------------------------------------------------
-    # 2. Spectrum-Conditioned Aux Matrix `x_spec_aux` (`B [SE3+C1v4] + s1u_v5 + F [route]`)
-    # -----------------------------------------------------------------------
     ana_lib_max = np.clip(_safe_f64(df, "ana_lib_max", 0.0), 0.0, 1.0)
     ana_lib_cw = np.clip(_safe_f64(df, "ana_lib_cos_tan", 0.0), 0.0, 1.0)
     ana_uni_max = np.clip(_safe_f64(df, "ana_uni_max", 0.0), 0.0, 1.0)
 
-    # Atomic single-record verified C1BagGraphMatcher v4 (fail-closed: missing peaks -> 0!)
     c1_prob_raw = np.clip(_safe_f64(df, "c1_prob", 0.0), 0.0, 1.0)
     c1_nm = _safe_f64(df, "c1_max_n_matched", 0.0)
     if "c1_verified" in df.columns:
@@ -701,7 +664,6 @@ def extract_specmaster_features(
             spec_aux_cols.append(r[tk])
             spec_aux_names.append(f"{cname}__{tk}")
 
-    # s1u_v5 (spectrum-conditioned Stage-1 neural scorer)
     s1u_rel = _compute_rel_transforms(raw_s1u, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_mask, sd_floor=0.50)
     spec_aux_cols.append(abs_s1u)
     spec_aux_names.append("s1u_v5_scaled")
@@ -709,7 +671,6 @@ def extract_specmaster_features(
         spec_aux_cols.append(s1u_rel[tk])
         spec_aux_names.append(f"s1u_v5__{tk}")
 
-    # Route / origin features (Group F)
     n_routes_log = np.log1p(np.clip(_safe_f64(df, "n_routes", 0.0), 0.0, 100.0))
     f_guided = np.clip(_safe_f64(df, "guided_flag", 0.0), 0.0, 1.0)
     spec_aux_cols.extend(
@@ -739,10 +700,6 @@ def extract_specmaster_features(
         ]
     )
 
-    # -----------------------------------------------------------------------
-    # 3. Gated Chemical/Catalogue Prior & Generative Matrix `x_prior` (`A1 + c2`)
-    #    STRICTLY ZERO `pc_sids`, ZERO `in_library`, ZERO `s2`!
-    # -----------------------------------------------------------------------
     log_pc_lit = np.log1p(np.clip(_safe_f64(df, "pc_literature", 0.0), 0.0, 1e7))
     log_pc_syn = np.log1p(np.clip(_safe_f64(df, "pc_synonyms", 0.0), 0.0, 1e7))
     log_pc_pat = np.log1p(np.clip(_safe_f64(df, "pc_patents", 0.0), 0.0, 1e7))
@@ -770,7 +727,6 @@ def extract_specmaster_features(
         + 0.25 * log_lot_org
     )
 
-    # Formula-level clean prior aggregates
     formula_np = np.zeros(n, dtype=np.float64)
     formula_lit = np.zeros(n, dtype=np.float64)
     raw_pc_lit = np.clip(_safe_f64(df, "pc_literature", 0.0), 0.0, 1e7)
@@ -824,7 +780,6 @@ def extract_specmaster_features(
             prior_cols.append(r[tk])
             prior_names.append(f"{cname}__{tk}")
 
-    # Group C (`c2` generative chemical likelihood `q`/`pmi`/`prior`) inside gated branch
     c2_q_raw = _safe_f64(df, "q", np.nan)
     c2_pmi_raw = _safe_f64(df, "pmi", np.nan)
     c2_pri_raw = _safe_f64(df, "prior", np.nan)
@@ -852,9 +807,6 @@ def extract_specmaster_features(
     np.nan_to_num(X_saux_all, copy=False, nan=0.0, posinf=4.5, neginf=-4.5)
     np.nan_to_num(X_pri_all, copy=False, nan=0.0, posinf=4.5, neginf=-4.5)
 
-    # -----------------------------------------------------------------------
-    # 4. Pack per-query tensors + Slate-Level Gate & Open-Support Context
-    # -----------------------------------------------------------------------
     nq = len(q_beg)
     if nq == 0:
         return PackedSpecMasterSlates(
@@ -915,7 +867,6 @@ def extract_specmaster_features(
     for qi, (b, e) in enumerate(zip(q_beg, q_end, strict=True)):
         idx = q_order[b:e]
         if len(idx) > n_max:
-            # Deterministic truncation by pure-physics consensus + verified C1 (NEVER by legacy s2!)
             ord_keep = np.argsort(-(phys_consensus[idx] + 5.0 * c1_verified_hi[idx].astype(np.float64)), kind="stable")
             idx = idx[ord_keep[:n_max]]
         k = len(idx)
@@ -933,7 +884,6 @@ def extract_specmaster_features(
         chash_pad[qi, :k] = all_hashes[idx]
         metric_keys_out.append([all_mkeys[int(r)] for r in idx])
 
-        # Slate-level gate context (`prior_trust_gate`)
         db_m = is_db[idx]
         db_idx = idx[db_m] if db_m.any() else idx
         pr_db = clean_prior_alg[db_idx]
@@ -942,7 +892,6 @@ def extract_specmaster_features(
         pr_max = float(np.max(pr_db))
         pr_fnp = float(np.mean(f_in_np_db[db_idx]))
         pr_flit = float(np.mean(raw_pc_lit[db_idx] > 0.0))
-        # Normalized entropy of softmax(clean_prior_alg)
         pr_shift = pr_db - pr_max
         pr_ex = np.exp(np.clip(pr_shift, -30.0, 0.0))
         pr_p = pr_ex / max(float(pr_ex.sum()), 1e-12)
@@ -964,7 +913,6 @@ def extract_specmaster_features(
         ph_ent = -float(np.sum(ph_p * np.log(np.maximum(ph_p, 1e-12))))
         ph_ent_norm = ph_ent / max(math.log(max(k, 2)), 1e-6)
 
-        # Physics-vs-Prior agreement sensors (critical for OOD H1!)
         if len(db_idx) >= 3 and pr_std > 1e-5 and float(np.std(phys_consensus[db_idx])) > 1e-5:
             p_c = phys_consensus[db_idx] - float(np.mean(phys_consensus[db_idx]))
             r_c = pr_db - float(np.mean(pr_db))
@@ -996,7 +944,6 @@ def extract_specmaster_features(
             dtype=np.float32,
         )
 
-        # Open-support outside query features
         n_nondb = float((~db_m).sum())
         p2_m = is_pass2[idx] & has_core_phys[idx]
         db_p1 = float(np.max(phys_consensus[db_idx])) if len(db_idx) > 0 else -2.5
@@ -1053,11 +1000,6 @@ def extract_specmaster_features(
     )
 
 
-# ---------------------------------------------------------------------------
-# Neural Architecture: Query-Gated Set-Attention Open-Support Issuer
-# ---------------------------------------------------------------------------
-
-
 class _SetAttnBlock(nn.Module):
     """Pre-LN permutation-equivariant Multi-Head Self-Attention + FFN block over slate candidates."""
 
@@ -1076,7 +1018,6 @@ class _SetAttnBlock(nn.Module):
         )
 
     def forward(self, x: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tensor:
-        # Guard against all-masked rows (key_padding_mask=True for all positions causes NaN in SDPA)
         any_valid = valid_mask.any(dim=1, keepdim=True)
         safe_valid = torch.where(any_valid, valid_mask, torch.ones_like(valid_mask))
         kpm = ~safe_valid
@@ -1147,7 +1088,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         self.cfg = cfg
         d = int(cfg.d_model)
 
-        # Per-feature standardization buffers (fit strictly on each training fold!)
         self.register_buffer("phys_mu", torch.zeros(cfg.d_phys, dtype=torch.float32))
         self.register_buffer("phys_sd", torch.ones(cfg.d_phys, dtype=torch.float32))
         self.register_buffer("saux_mu", torch.zeros(cfg.d_spec_aux, dtype=torch.float32))
@@ -1155,7 +1095,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         self.register_buffer("prior_mu", torch.zeros(cfg.d_prior, dtype=torch.float32))
         self.register_buffer("prior_sd", torch.ones(cfg.d_prior, dtype=torch.float32))
 
-        # Branch 1: Pure-Physics Set-Attention
         self.phys_in = nn.Sequential(
             nn.Linear(cfg.d_phys, d),
             nn.LayerNorm(d),
@@ -1167,18 +1106,15 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         self.phys_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1))
         self.phys_lin = nn.Linear(cfg.d_phys, 1)
 
-        # Gate Factor 1: Query-Level 5 Scan-Count-Invariant Absolute-Fit Sensors (`fit_gate_q`)
-        # Reads STRICTLY query-level `(qmax_5, qmean_5, has_sens_5)` — ZERO within-query z-score `p_cons`!
         self.register_buffer("_abs_val_idx", torch.tensor(cfg.abs_val_idx, dtype=torch.long), persistent=False)
         self.register_buffer("_abs_msk_idx", torch.tensor(cfg.abs_msk_idx, dtype=torch.long), persistent=False)
-        d_fit_in = 3 * len(cfg.abs_val_idx)  # qmax_5 + qmean_5 + has_sens_5
+        d_fit_in = 3 * len(cfg.abs_val_idx)
         self.fit_gate_head = nn.Sequential(
             nn.Linear(d_fit_in, d),
             nn.SiLU(),
             nn.Linear(d, 1),
         )
 
-        # Gate Factor 2: Query-Conditioned Prior-Trust Gate (`prior_trust_gate`)
         self.phys_pool_score = nn.Linear(d, 1)
         self.prior_trust_head = nn.Sequential(
             nn.LayerNorm(cfg.d_gate_ctx + d),
@@ -1188,7 +1124,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
             nn.Linear(d, 1),
         )
 
-        # Branch 2: Spectrum-Conditioned Aux Set-Attention (`B + s1u_v5 + F`)
         self.spec_aux_in = nn.Sequential(
             nn.Linear(cfg.d_spec_aux + d + 1, d),
             nn.LayerNorm(d),
@@ -1200,9 +1135,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         self.spec_aux_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1))
         self.spec_aux_lin = nn.Linear(cfg.d_spec_aux, 1)
 
-        # Branch 3: Gated Joint Physics x Prior/Aux Bilinear Interaction Set-Attention (`A1 + c2`)
-        # Computes `[h_phys, h_pr, h_phys * h_pr, u_phys_clean, u_phys_gap]` -> residual Set-Attention head,
-        # strictly gated by `g_prior = fit_gate * prior_trust_q` so `g_prior == 0` reduces EXACTLY to `u_phys`!
         self.prior_drop = nn.Dropout(0.15)
         self.prior_in = nn.Sequential(
             nn.Linear(cfg.d_prior, d),
@@ -1220,7 +1152,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         self.prior_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1))
         self.prior_lin = nn.Linear(cfg.d_prior, 1)
 
-        # Learned Mixed-Slate Open-Support Arbiter (trains on full mixed W1 with frozen `u_db`/`u_phys`!)
         self.open_arbiter = nn.Sequential(
             nn.Linear(cfg.d_open_arb, d),
             nn.LayerNorm(d),
@@ -1232,11 +1163,9 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         )
         self.register_buffer("open_arb_trained", torch.tensor(False, dtype=torch.bool))
 
-        # Calibrated residual scalars
         self.alpha_phys_raw = nn.Parameter(torch.tensor(0.3, dtype=torch.float32))
         self.alpha_c1 = nn.Parameter(torch.tensor(1.2, dtype=torch.float32))
 
-        # Open-support outside head (`[L_omitted, L_absent]`)
         self.out_pool_score = nn.Linear(d, 1)
         self.outside_head = nn.Sequential(
             nn.LayerNorm(d * 2 + cfg.d_out_feats + 2),
@@ -1274,17 +1203,16 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
             h = blk(h, valid_mask)
         u_phys = (self.phys_head(h).squeeze(-1) + self.phys_lin(xp_n).squeeze(-1)).masked_fill(~valid_mask, -1e4)
 
-        # Query-level 5 scan-count-invariant absolute-fit sensors (ZERO within-query z-score!)
-        abs_v = x_phys.index_select(-1, self._abs_val_idx)  # (B, N, 5)
-        abs_m = x_phys.index_select(-1, self._abs_msk_idx)  # (B, N, 5)
+        abs_v = x_phys.index_select(-1, self._abs_val_idx)
+        abs_m = x_phys.index_select(-1, self._abs_msk_idx)
         has_s = (abs_m > 0.5) & valid_mask.unsqueeze(-1)
-        has_any_s = has_s.any(dim=1)  # (B, 5)
+        has_any_s = has_s.any(dim=1)
         qmax_v = abs_v.masked_fill(~has_s, -1e4).max(dim=1).values
         qmax_v = torch.where(has_any_s, qmax_v, torch.zeros_like(qmax_v))
         qmean_v = (abs_v * has_s.float()).sum(dim=1) / has_s.float().sum(dim=1).clamp(min=1.0)
-        gate_q_in = torch.cat([qmax_v, qmean_v, has_any_s.float()], dim=-1)  # (B, 15)
-        fit_gate_q = torch.sigmoid(self.fit_gate_head(gate_q_in))  # (B, 1)
-        fit_gate = fit_gate_q * valid_mask.float()  # (B, N)
+        gate_q_in = torch.cat([qmax_v, qmean_v, has_any_s.float()], dim=-1)
+        fit_gate_q = torch.sigmoid(self.fit_gate_head(gate_q_in))
+        fit_gate = fit_gate_q * valid_mask.float()
         return u_phys, h, fit_gate
 
     def forward(
@@ -1307,19 +1235,14 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         v_f = valid_mask.float()
         v_den = v_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
 
-        # Query-level prior-trust gate (dials down A1/c2 when prior conflicts with physics on OOD H1!)
         pp_logits = self.phys_pool_score(h_phys).squeeze(-1).masked_fill(~valid_mask, -1e4)
         pp_w = torch.softmax(pp_logits, dim=-1).unsqueeze(-1)
-        h_phys_pool = (pp_w * h_phys).sum(dim=1)  # (B, D)
-        prior_trust_q = torch.sigmoid(self.prior_trust_head(torch.cat([q_gate_ctx, h_phys_pool], dim=-1)))  # (B, 1)
-        # Smooth flat-top deadband `fit_gate`:
-        #   - `fg_eff == 1.0` for `fit_gate >= 0.40` (ZERO damping on real W1/H1/NP500 spectra!)
-        #   - `fg_eff == 0.0` for `fit_gate <= 0.15` (hard SwapGuard kill on permuted spectra!)
+        h_phys_pool = (pp_w * h_phys).sum(dim=1)
+        prior_trust_q = torch.sigmoid(self.prior_trust_head(torch.cat([q_gate_ctx, h_phys_pool], dim=-1)))
         u_fg = ((fit_gate - 0.15) / 0.25).clamp(0.0, 1.0)
         fg_eff = u_fg * u_fg * (3.0 - 2.0 * u_fg)
-        g_prior = (fg_eff * prior_trust_q) * v_f  # (B, N)
+        g_prior = (fg_eff * prior_trust_q) * v_f
 
-        # Spectrum-conditioned Aux Set-Attention (`B + s1u_v5 + F`), gated by `fg_eff`
         xa_n = ((x_spec_aux - self.saux_mu) / self.saux_sd).clamp(-6.0, 6.0).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
         sa_in = torch.cat([xa_n, h_phys, u_phys_clean.unsqueeze(-1)], dim=-1)
         h_saux = self.spec_aux_in(sa_in).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
@@ -1330,7 +1253,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         u_saux_c = (u_saux_raw - sa_mean) * v_f
         u_spec_aux = fg_eff * u_saux_c
 
-        # Joint Physics x Prior/Aux Bilinear Interaction (`[h_phys, h_pr, h_phys * h_pr, u_phys, u_phys_gap]`)
         xpr_n = ((x_prior - self.prior_mu) / self.prior_sd).clamp(-6.0, 6.0).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
         xpr_d = self.prior_drop(xpr_n)
         h_pr0 = self.prior_in(xpr_d).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
@@ -1349,13 +1271,11 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         u_prior_c = bound * torch.tanh(((u_pr_raw - pr_mean) * v_f) / bound)
         u_prior = g_prior * u_prior_c
 
-        # Verified high-confidence C1 residual (`0` on SwapGuard perm!)
         u_c1_res = F.softplus(self.alpha_c1) * x_spec_aux[:, :, self.cfg.c1_hc_aux_idx]
 
         alpha_phys = 0.5 + F.softplus(self.alpha_phys_raw)
         u_total = (alpha_phys * u_phys_clean + u_spec_aux + u_prior + u_c1_res).masked_fill(~valid_mask, -1e4)
 
-        # Open-support outside states (`[L_omitted, L_absent]`)
         op_logits = self.out_pool_score(h_saux).squeeze(-1).masked_fill(~valid_mask, -1e4)
         op_w = torch.softmax(op_logits, dim=-1).unsqueeze(-1)
         h_attn_pool = (op_w * h_saux).sum(dim=1)
@@ -1366,9 +1286,9 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         lse_keys = torch.where(has_any, torch.logsumexp(u_total, dim=-1, keepdim=True), torch.zeros_like(q_out_feats[:, :1]))
         max_keys = torch.where(has_any, u_total.max(dim=-1, keepdim=True).values, torch.zeros_like(q_out_feats[:, :1]))
         out_in = torch.cat([h_attn_pool, h_max_pool, q_out_feats, lse_keys, max_keys], dim=-1)
-        out_logits = lse_keys + self.outside_head(out_in)  # (B, 2): [L_omitted, L_absent]
+        out_logits = lse_keys + self.outside_head(out_in)
 
-        full_logits = torch.cat([u_total, out_logits], dim=-1)  # (B, N + 2)
+        full_logits = torch.cat([u_total, out_logits], dim=-1)
         full_probs = torch.softmax(full_logits, dim=-1)
 
         return {
@@ -1386,11 +1306,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
             "prior_trust_q": prior_trust_q.squeeze(-1),
             "g_prior": g_prior,
         }
-
-
-# ---------------------------------------------------------------------------
-# Branchless Training Loop (Zero `.item()` Syncs, `bf16`, Flat-Prior OOD Aug, SwapGuard Reg)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -1435,13 +1350,11 @@ def _compute_specmaster_loss(
     b_sz, n_max = valid_mask.shape
     w_den = weights.sum().clamp(min=1e-6)
 
-    # 1. Clean uncorrupted forward pass: `u_prior` trains ONLY on REAL slates (never corrupted by aug!)
     out = model(x_phys, x_spec_aux, x_prior, q_gate_ctx, q_out_feats, valid_mask)
-    logits_full = out["logits_full"]  # (B, N + 2)
+    logits_full = out["logits_full"]
     loss_ce_vec = F.cross_entropy(logits_full, targets, reduction="none")
     loss_ce = (loss_ce_vec * weights).sum() / w_den
 
-    # Pure-physics ListNet CE on on-slate queries
     on_slate = targets < n_max
     safe_t = targets.clamp(0, n_max - 1)
     on_w = weights * on_slate.float()
@@ -1449,7 +1362,6 @@ def _compute_specmaster_loss(
     loss_phys_vec = F.cross_entropy(out["u_phys"], safe_t, reduction="none")
     loss_phys = (loss_phys_vec * on_w).sum() / on_w_den
 
-    # Smooth MRR top-1 margin loss (softplus(max_neg - pos + 0.5))
     lk = out["logits_keys"]
     pos_score = lk.gather(1, safe_t.unsqueeze(1)).squeeze(1)
     pos_mask = F.one_hot(safe_t, num_classes=n_max).bool()
@@ -1459,22 +1371,17 @@ def _compute_specmaster_loss(
     mrr_pen = F.softplus(max_neg - pos_score + 0.5) * has_neg.float()
     loss_mrr = (mrr_pen * on_w).sum() / on_w_den
 
-    # 2. Decoupled W1-only Prior-Conflict OOD Gate Supervision (NEVER corrupts `u_prior` weights!):
-    # Supervises `prior_trust_q` -> 1 on clean agreeing W1 queries (where truth has high prior_pct)
-    # and `prior_trust_q` -> 0.25 on conflict-perturbed context (low phys_winner_prior_pct & negative corr)!
     if cfg.flat_prior_aug_prob > 0.0 and model.training:
         pt_clean = out["prior_trust_q"].clamp(1e-5, 1.0 - 1e-5)
-        # On real W1 slates, push prior_trust toward 1.0 when phys_winner_prior_pct >= 0.45,
-        # and gently lower when phys_winner_prior_pct < 0.35 (in-training obscure W1 truths!)
         pw_pr_pct = q_gate_ctx[:, 11]
         clean_agree = (on_slate & (pw_pr_pct >= 0.50)).float()
         clean_conflict = (on_slate & (pw_pr_pct < 0.42)).float()
         loss_pt_clean = ((-torch.log(pt_clean)) * clean_agree).sum() / clean_agree.sum().clamp(min=1.0)
         loss_pt_conf_real = ((-torch.log(1.0 - 0.72 * pt_clean)) * clean_conflict).sum() / clean_conflict.sum().clamp(min=1.0)
         conf_ctx = q_gate_ctx.clone()
-        conf_ctx[:, 10] = -0.25  # negative phys_prior_corr
-        conf_ctx[:, 11] = 0.25   # low phys_winner_prior_pct
-        conf_ctx[:, 12] = -3.2   # large negative prior_winner_phys_gap
+        conf_ctx[:, 10] = -0.25
+        conf_ctx[:, 11] = 0.25
+        conf_ctx[:, 12] = -3.2
         with torch.no_grad():
             _, h_ph_det, _ = model.forward_physics_only(x_phys, valid_mask)
             pp_w = torch.softmax(model.phys_pool_score(h_ph_det).squeeze(-1).masked_fill(~valid_mask, -1e4), dim=-1).unsqueeze(-1)
@@ -1485,7 +1392,6 @@ def _compute_specmaster_loss(
     else:
         loss_flat = logits_full.new_zeros(())
 
-    # 3. Coherent-Swap SwapGuard regularization (strictly branchless, calibrated to real `sg_perm` quantiles!)
     if cfg.lambda_sg_perm > 0.0 and b_sz >= 4:
         swap_ok = qids_t != torch.roll(qids_t, shifts=1, dims=0)
         donor_th = torch.roll(truth_hashes_t, shifts=1, dims=0)
@@ -1496,8 +1402,6 @@ def _compute_specmaster_loss(
         s0, s1, s2, s3, s4 = model.cfg.abs_val_idx
         m0, m1, m2, m3, m4 = model.cfg.abs_msk_idx
         u_rnd = torch.rand((b_sz, 1), device=x_phys.device, dtype=x_phys.dtype)
-        # Directly sample degraded sensors covering the FULL `sg_perm` tail (including top-10% false-positive tail!)
-        # W1 p10: s1u=+0.73, expl=0.50; sg_perm p90: s1u=-0.14, expl=0.63 -> separate jointly across all 4-5 sensors!
         xp_swap[:, :, s0] = (xp_swap[:, :, s0] * (0.04 + 0.42 * u_rnd)).clamp(0.0, 0.48)
         xp_swap[:, :, s1] = (-0.55 - 2.6 * u_rnd).expand_as(xp_swap[:, :, s1])
         xp_swap[:, :, s2] = (-0.25 - 2.6 * u_rnd).expand_as(xp_swap[:, :, s2])
@@ -1529,11 +1433,9 @@ def _compute_specmaster_loss(
         fg_sw = out_sw["fit_gate"].clamp(1e-5, 1.0 - 1e-5)
         loss_fg_sw = ((-torch.log(1.0 - fg_sw)) * vm_sw).sum() / v_den_sw
 
-        # Decoupled prior & spec_aux suppression on swapped slates
         u_pr_sw = (fg_sw * out_sw["u_prior_c"].detach()) ** 2
         loss_pr_sw = (u_pr_sw * vm_sw).sum() / v_den_sw
 
-        # Keep fit_gate open on real matching slates
         vm_on = valid_mask.float() * on_slate.float().unsqueeze(1)
         fg_on = out["fit_gate"].clamp(1e-5, 1.0 - 1e-5)
         loss_fg_on = ((-torch.log(fg_on)) * vm_on).sum() / vm_on.sum().clamp(min=1.0)
@@ -1598,7 +1500,6 @@ def train_specmaster_fold(
 
     model = SpecMasterZeroLGBMIssuerNet(cfg).to(dev)
 
-    # Fit per-feature standardization strictly on valid training rows (zero val leakage!)
     vm_tr_flat = train_packed.valid_mask.reshape(-1)
     xp_tr_v = train_packed.x_phys.reshape(-1, cfg.d_phys)[vm_tr_flat]
     xa_tr_v = train_packed.x_spec_aux.reshape(-1, cfg.d_spec_aux)[vm_tr_flat]
@@ -1615,7 +1516,6 @@ def train_specmaster_fold(
     opt = torch.optim.AdamW(model.parameters(), lr=train_cfg.lr, weight_decay=train_cfg.weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(train_cfg.epochs, 1), eta_min=train_cfg.lr * 0.05)
 
-    # Pre-stage full training & val tensors on device once (fits in < 250 MB VRAM!)
     tr_xp = torch.from_numpy(train_packed.x_phys).to(dev, non_blocking=True)
     tr_xa = torch.from_numpy(train_packed.x_spec_aux).to(dev, non_blocking=True)
     tr_xpr = torch.from_numpy(train_packed.x_prior).to(dev, non_blocking=True)
@@ -1648,7 +1548,6 @@ def train_specmaster_fold(
     for ep in range(1, train_cfg.epochs + 1):
         model.train()
         perm = torch.randperm(n_tr, device=dev)
-        # Branchless minibatch loop: ZERO `.item()` syncs!
         for start in range(0, n_tr, bs):
             idx = perm[start : start + bs]
             opt.zero_grad(set_to_none=True)
@@ -1673,7 +1572,6 @@ def train_specmaster_fold(
             opt.step()
         sched.step()
 
-        # Evaluate nested inner-fold MRR@25 (single sync per epoch!)
         if ep >= max(6, train_cfg.epochs // 4) or ep == train_cfg.epochs:
             model.eval()
             with torch.inference_mode(), torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp_enabled):
@@ -1684,7 +1582,6 @@ def train_specmaster_fold(
                     st = va_t[on_m]
                     lk_on = vlk[on_m]
                     pos_s = lk_on.gather(1, st.unsqueeze(1))
-                    # Rank = 1 + count of candidates strictly higher than pos_s
                     ranks = (lk_on > pos_s).sum(dim=1).float() + 1.0
                     rr = torch.where(ranks <= 25.0, 1.0 / ranks, torch.zeros_like(ranks))
                     val_mrr = float(rr.mean().cpu())
@@ -1822,7 +1719,6 @@ def train_open_arbiter_fold(
         tgts, _ = make_open_support_targets(p_all, truth_key_by_qid, cls_by_qid)
         n_max = p_all.valid_mask.shape[1]
         on_m = tgts < n_max
-        # Reweight W1's artificial 35% C3 prevalence to realistic ~14% (`3.5x` on C1+C2 DB truths)
         w = np.array(
             [
                 (2.5 if pool_by_qid.get(int(q)) == "np" else 1.0) * (3.5 if cls_by_qid.get(int(q)) in ("C1", "C2") else 1.0)
@@ -1851,17 +1747,14 @@ def train_open_arbiter_fold(
     for _ in range(epochs):
         model.open_arbiter.train()
         opt.zero_grad(set_to_none=True)
-        delta_nd = model.open_arbiter(tr_af).squeeze(-1)  # (B, N)
-        # Physics-margin gate: non-DB candidate losing badly to DB on pure physics (`arb_feats[:,:,0] < -0.17`,
-        # i.e. `u_phys_nd < best_db_u_phys - 0.5`) cannot displace DB Rank-1!
+        delta_nd = model.open_arbiter(tr_af).squeeze(-1)
         phys_ok = tr_af[:, :, 0] >= -0.17
         delta_nd = torch.where(phys_ok, delta_nd, torch.minimum(delta_nd, torch.full_like(delta_nd, -1.5)))
         nd_logits = tr_bdb.unsqueeze(1) + delta_nd
         full_lk = torch.where(tr_dbm, tr_udb, torch.where(tr_ndm, nd_logits, torch.full_like(tr_udb, -1e4)))
         loss_ce = (F.cross_entropy(full_lk, tr_t, reduction="none") * tr_w).sum() / w_den
-        # Keep non-DB suppressed when fit_gate_q == 0 (SwapGuard perm protection!)
         af_sg = tr_af.clone()
-        af_sg[:, :, 7] = 0.0  # fit_gate_q = 0
+        af_sg[:, :, 7] = 0.0
         delta_sg = model.open_arbiter(af_sg).squeeze(-1)
         loss_sg_nd = (F.relu(delta_sg + 2.0) * tr_ndm.float()).sum() / tr_ndm.float().sum().clamp(min=1.0)
         loss = loss_ce + 0.50 * loss_sg_nd
@@ -1885,11 +1778,6 @@ def train_open_arbiter_fold(
     model.open_arb_trained.fill_(True)
     model.eval()
     return {"arb_val_mrr": round(best_mrr, 5)}
-
-
-# ---------------------------------------------------------------------------
-# Ensemble Wrapper & Exact-Key Open-Support Top-25 Issuer
-# ---------------------------------------------------------------------------
 
 
 class SpecMasterZeroLGBMIssuer:
@@ -2046,11 +1934,6 @@ class SpecMasterZeroLGBMIssuer:
         if enforce_no_lightgbm:
             assert_no_lightgbm_loaded("SpecMasterZeroLGBMIssuer.issue_top25")
 
-        # Decoupled Open-Support Exact-Key Inference:
-        # 1. Run full Set-Attention DB ranker strictly on `is_db` rows (zero non-DB dilution of DB Set-Attention!).
-        # 2. Run pure-physics branch on the full slate for non-DB candidates (`Stage-A writers/edits` + `Pass-2`).
-        # 3. Interleave DB vs eligible non-DB via exact calibrated Bayesian log-probabilities:
-        #    `log(1 - p_open) + log_softmax(u_db)` vs `log(p_open) + log_softmax(u_phys_nondb)`.
         packed_all = extract_specmaster_features(df, slim_engines=self.cfg.slim_engines)
         is_db_col = _safe_bool(df, "is_db", True) if "is_db" in df.columns else _safe_bool(df, "member", True)
         has_mixed = bool(is_db_col.any() and (~is_db_col).any())
@@ -2149,13 +2032,11 @@ class SpecMasterZeroLGBMIssuer:
             has_c1_hi = bool(c1_hi_q.any())
             best_db_pc = float(np.max(pc_q[is_db_q])) if is_db_q.any() else -2.5
 
-            # Hard boolean eligibility mask for Pass-2 writers (`GC v4` + `IsoRefine`)
             p2_elig = is_p2_q & hcp_q & (not has_c1_hi) & ((p_open >= open_thr) | (pc_q >= best_db_pc + pm_thr))
             if bool(p2_elig.any()):
                 p2_eligible_queries += 1
             inelig_p2 = is_p2_q & (~p2_elig)
 
-            # Assemble exact calibrated scores on the canonical slate (zero 1-item softmax inflation!)
             lk = np.full(n_v, -1e6, dtype=np.float64)
             if has_mixed and not physics_only:
                 best_db_lk = -1e6
@@ -2177,7 +2058,6 @@ class SpecMasterZeroLGBMIssuer:
                             d_nd = arb_delta_np[qi, :n_v][nd_elig].astype(np.float64)
                             db_u_phys = pred_phys_all["u_phys"][qi, :n_v][is_db_q].astype(np.float64)
                             best_db_up = float(np.max(db_u_phys))
-                            # Enforce physics-margin + fit_gate guard on Rank-1 non-DB displacement
                             phys_ok = (nd_u >= best_db_up - 0.5) & (fg_mean >= 0.35)
                             d_nd = np.where(phys_ok, d_nd, np.minimum(d_nd, -1.5))
                             lk[nd_elig] = best_db_lk + d_nd
@@ -2197,7 +2077,6 @@ class SpecMasterZeroLGBMIssuer:
                 lk = pred_db["logits_keys"][qi, :n_v].astype(np.float64).copy()
                 lk = np.where(inelig_p2, -1e6, lk)
 
-            # Atomic verified C1 promotion (`0` SwapGuard FP!)
             if has_c1_hi and not physics_only:
                 max_lk = float(np.max(lk))
                 lk = np.where(c1_hi_q, max_lk + 10.0 + packed_all.c1_prob_raw[qi, :n_v].astype(np.float64), lk)
@@ -2205,7 +2084,6 @@ class SpecMasterZeroLGBMIssuer:
 
             row_scores[ridx] = lk
 
-            # Canonical `metric_key` dedupe BEFORE capping at Top-`k`
             order = np.argsort(-lk, kind="stable")
             seen_keys: set[str] = set()
             rank = 0

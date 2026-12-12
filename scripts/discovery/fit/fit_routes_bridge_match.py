@@ -100,7 +100,6 @@ def assign(raw, old, old_slot, start, stop):
     physical = replace(raw, index=raw.index[part], values=raw.values[part])
     require(np.array_equal(physical.values, old.values[part]), "different source peaks")
     owner, position, index, values, profile, heavy, shift, element = channel._profile(physical)
-    # All non-adduct fields are copied unchanged by _profile.
     same = (values[:, :, 6] == physical.values[owner, :, 6]).all(1) & ~heavy.any(1)
     prior = _shared(index, old.index[part], old_slot, owner, same)
     remaining = np.where(prior >= 0, 0, index)

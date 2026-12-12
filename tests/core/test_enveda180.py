@@ -31,7 +31,7 @@ def release(path: Path, rows: list[dict]) -> Path:
 
 
 @pytest.mark.parametrize(("smiles", "expected"), [
-    (SULFOXIDE, "C[S+]([O-])c1ccccc1"),  # the competition file's sulfoxide, without the stereocentre
+    (SULFOXIDE, "C[S+]([O-])c1ccccc1"),
     ("O[C@@H]1C[C@@H](NC(=O)C2=CC=CC=C2)C1", "O=C(NC1CC(O)C1)c1ccccc1"),
     ("not a structure", None),
     (None, None),
@@ -51,7 +51,7 @@ def test_abbreviated_neutrals_become_formulas(name, expected):
 def test_release_rows_take_the_competition_files_columns(tmp_path):
     path = release(tmp_path / "e.parquet", [
         row("enveda_1_01", SULFOXIDE, "[M+H]+", "20"),
-        row("enveda_2_01", AMIDE, "[M+H]+", "40"),  # a molecule the competition file holds
+        row("enveda_2_01", AMIDE, "[M+H]+", "40"),
         row("enveda_1_02", SULFOXIDE, "[M-NH3+H]+", "20,40,60"),
         row("enveda_1_03", SULFOXIDE, "[M+FA-H]-", "-60,-40,-20"),
         row("enveda_1_04", SULFOXIDE, "[2M+Na]+", "60"),
@@ -63,7 +63,6 @@ def test_release_rows_take_the_competition_files_columns(tmp_path):
     assert records["accession"].to_list() == ["enveda_1_01", "enveda_1_02", "enveda_1_03", "enveda_1_04", "enveda_1_05"]
     assert records["normalized_smiles"].unique().to_list() == ["C[S+]([O-])c1ccccc1"]
     assert records["inchikey14"].unique().to_list() == [Chem.MolToInchiKey(Chem.MolFromSmiles(SULFOXIDE))[:14]]
-    # The corpus's spelling of the same ion; an ion it never spelled keeps the release's.
     assert records["adduct"].to_list() == ["[M+H]+", "[M-H2N]+", "[M+CH2O2-H]-", "[2M+Na]+", "[M+O+H]+"]
     assert records["ionization_mode"].to_list() == ["positive", "positive", "negative", "positive", "positive"]
     assert ion_mode_consistent(records).all()

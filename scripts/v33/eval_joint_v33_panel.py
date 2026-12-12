@@ -115,7 +115,6 @@ C3_ROUTES: tuple[tuple[str, str], ...] = (
     ("isorefine", "in_isorefine"),
 )
 
-# Only the catalogue fields are zeroed. Routes, precursor hypotheses and C1 stay live.
 CATALOGUE_PRIORS = tuple(range(1, 12))
 PANEL_SCHEMA = "casmi.v33.panel.v1"
 OOF_PARQUET_COLUMNS: tuple[str, ...] = (
@@ -166,16 +165,12 @@ def bind_scoring_code(inputs: PanelInputs) -> dict:
     )}
     for package in ("v33", "forward"):
         paths.update(_moved.package_file(f"{package}/__init__.py", root).parent.rglob("*.py"))
-    # An explicit CASMI_SRC/PYTHONPATH or an already-imported package can
-    # otherwise run a second checkout while the receipt hashes this one.
     for name, module in tuple(sys.modules.items()):
         if (name == "casmi" or name.startswith("casmi.")) and getattr(module, "__file__", None):
             path = Path(module.__file__).resolve()
             if not path.is_relative_to(root):
                 raise ValueError(f"Foreign scoring module {name}: {path}")
             paths.add(path)
-    # Record the code stack independently of which optional heads are active.
-    # Each by its former name in the package, which receipts written before the layer layout used (`casmi._moved`)
     return {_moved.package_name(p.relative_to(root).as_posix()): inputs.bind(p) for p in sorted(paths)}
 
 
@@ -193,8 +188,6 @@ def bind_molecule_rows(
     if store.root is None:
         return None
     index = KeyedStore(store.root)
-    # Appends preserve all earlier row IDs. Watch the immutable generation
-    # marker rather than the changing size of the entire shared cache.
     parts = index.index_parts()
     if not parts:
         raise ValueError("Missing panel molecule index")
@@ -248,8 +241,6 @@ def publish_diagnostics(
     if rows.height != report["n_rows"] or len(owners) != report["n_bags"]:
         raise ValueError("Panel output counts disagree with the evaluation report")
     inputs.verify()
-    # Even a JSON-only run or a later nonzero exit can influence selection.
-    # Registration must succeed before the first output or console readout.
     roster = cells if cells is not None else {"all_1012": sorted(owners)}
     if not owners.issubset(roster["all_1012"]):
         raise ValueError("Panel output owners absent from the declared roster")
@@ -291,11 +282,6 @@ def _peak_rss_mb() -> float:
 
 def _strip_compiled_prefix(sd: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     return {k.removeprefix("_orig_mod."): v for k, v in sd.items()}
-
-
-# ---------------------------------------------------------------------------
-# 1. Shard, Spectra & Checkpoint Loaders
-# ---------------------------------------------------------------------------
 
 
 def list_bag_shards(paths: Sequence[str | Path]) -> list[Path]:
@@ -428,7 +414,6 @@ def training_policy_bags(
         raise ValueError("Source slate lacks training-policy selection scores")
     cols = ["query_id", "metric_key", "smiles", "formula", "is_c3", score]
     raw = pl.read_parquet(slate_path, columns=cols)
-    # Bind source keys to packed drawings, order-independent and with exact multiplicity.
     packed = pl.DataFrame({
         "query_id": [m["query_id"] for m in metas for _ in m["metric_keys"]],
         "metric_key": [k for m in metas for k in m["metric_keys"]],
@@ -524,8 +509,6 @@ def load_joint_checkpoint(
 
     train_truths = checkpoint_truths(ck, verify_train_truths)
     fwd_cfg = PhysicsV5Config(**_clean_dataclass_dict(ck["forward_cfg"], PhysicsV5Config))
-    # This mask is used only for the cleared control in eval mode, even if training used
-    # narrower prior dropout. The checkpoint and the ordinary forward pass are unchanged.
     pf_args = _clean_dataclass_dict(ck["pairformer_cfg"], BilateralPairformerConfig)
     pf_args["prior_clear_col_indices"] = CATALOGUE_PRIORS
     pf_cfg = BilateralPairformerConfig(**pf_args)
@@ -557,11 +540,6 @@ def load_joint_checkpoint(
         "effective_k_total": int(j_cfg.k_total),
     }
     return model, ck_meta, train_truths
-
-
-# ---------------------------------------------------------------------------
-# 2. Inference Over All Eval Bags
-# ---------------------------------------------------------------------------
 
 
 @torch.no_grad()
@@ -623,11 +601,6 @@ def scored_rows(metas: Sequence[Mapping[str, Any]], scores: Mapping[str, np.ndar
     return pl.DataFrame(data)
 
 
-# ---------------------------------------------------------------------------
-# 3. Exact Panel Cells, BoardClassMix, Paired Family Bootstrap & Per-Route C3 MRR
-# ---------------------------------------------------------------------------
-
-
 def _mol_id_from_uid(uid: str) -> int | None:
     if ":" not in uid:
         return None
@@ -652,7 +625,6 @@ def build_panel_cells(
     if len(set(meta_uids)) != len(meta_uids) or not df_uid_set.issubset(meta_uids):
         raise ValueError("Scored queries and declared roster disagree")
     uids = meta_uids
-    # Keep roster members without a scored row in every applicable denominator.
     df_uid_set = set(uids)
 
     slices = panel_meta.get("slices_uids", {})
@@ -686,7 +658,6 @@ def build_panel_cells(
                 cho.append(u)
             tan[u] = float(r.get("max_tan_to_lib") or 0.0)
     else:
-        # Standalone / synthetic fallback using panel_meta slices or candidate formulas.
         np_low = [str(u) for u in slices.get("np_lowlit", slices.get("low_lit_low_fam_np_c2", [])) if str(u) in df_uid_set]
         np_high = [str(u) for u in slices.get("np_highlit", []) if str(u) in df_uid_set]
         for (u_raw,), g in df.filter(pl.col("is_true") == 1).group_by("qid", maintain_order=False):
@@ -697,7 +668,6 @@ def build_panel_cells(
     h550_raw = [str(u) for u in slices.get("non_mh_and_heavy550", []) if str(u) in df_uid_set]
     heavy550_notwin = [u for u in h550_raw if tan.get(u, 0.0) < 0.99]
 
-    # Exact C3_238 cell (invariant across eval_1012 & eval_1012_v13cond).
     if meta_of and len(meta_of) == len(uids):
         c3_238 = [u for u in uids if bool(meta_of[u].get("is_c3_query", False))]
     elif c3_slices.get("combined_c3"):
@@ -705,7 +675,6 @@ def build_panel_cells(
     else:
         c3_238 = [u for u in uids if bool(is_c3_meta.get(u, False))]
 
-    # Exact v13 class partition (C1, C2, C3) for BoardClassMix_v13cond & v13_C2(zp).
     v13_c1: list[str] = []
     v13_c2: list[str] = []
     v13_c3: list[str] = []
@@ -729,7 +698,6 @@ def build_panel_cells(
             else:
                 raise ValueError(f"Missing or invalid v13 class for {u!r}")
     else:
-        # Fallback for synthetic / custom panels without v13 replay file.
         c3_set = set(c3_238)
         is_c1_meta = panel_meta.get("uid_is_c1", {})
         c1_set = {str(u) for u in slices.get("c1_48q", []) if str(u) in df_uid_set} | {
@@ -739,7 +707,6 @@ def build_panel_cells(
         v13_c3 = list(c3_238)
         v13_c2 = [u for u in uids if u not in c1_set and u not in c3_set]
 
-    # v13_C2_sf and v13_C2_sf_no_c1 breakdowns.
     c2_set = set(v13_c2)
     v13_c2_sf: list[str] = []
     v13_c2_sf_no_c1: list[str] = []
@@ -795,7 +762,6 @@ def bind_issued_keys(
     if bound["issued_key"].null_count() or (bound["issued_key"] == "").any():
         raise ValueError("Canonical key map does not cover all scored drawings")
     if truth_keys is None:
-        # Replay compares ranked outputs without consulting the reference answers.
         return bound
     truth = pl.DataFrame({"qid": list(truth_keys), "_truth": list(truth_keys.values())})
     bound = bound.join(truth, on="qid", how="left", validate="m:1", maintain_order="left")
@@ -816,7 +782,6 @@ def compute_query_metrics(
     sf_margin_map: dict[str, float] = {}
     result = {"rr": rr_map, "h1": h1_map, "sf_win": sf_win_map, "sf_margin": sf_margin_map}
     key = "issued_key" if "issued_key" in df.columns else "metric_key"
-    # A submitted key gets its best finite drawing. Use the same rival set for all diagnostics.
     rows = (
         df.select("qid", key, "formula", "is_true", score_col)
         .filter(pl.col(score_col).is_finite())
@@ -1020,7 +985,6 @@ def compare_training_policy(
             by_cell[name] = {
                 "all": paired_family_bootstrap(raw, live, us, families, **boot),
                 "retained": paired_family_bootstrap(raw, live, retained, families, **boot),
-                # At fixed issued keys, changed context includes fresh absent-ion discovery.
                 "retained_context": paired_family_bootstrap(raw, fixed, retained, families, **boot),
                 "retained_competition": paired_family_bootstrap(fixed, live, retained, families, **boot),
             }
@@ -1140,11 +1104,6 @@ def _load_anchor_scores(
     return joined, f"anchor:{anchor_path.stem}:{s_col}"
 
 
-# ---------------------------------------------------------------------------
-# 4. Main Evaluation Orchestrator & CLI
-# ---------------------------------------------------------------------------
-
-
 def _panel_store(
     mol_store: Path | None, cache_root: str | None, persistent: bool | None
 ) -> tuple[Heavy3CutMolStore, bool]:
@@ -1231,7 +1190,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     if not bags:
         raise ValueError(f"No bags loaded from {bags_root}")
 
-    # Auto-detect converter meta.json, spectra store, and panel_meta.json if omitted.
     conv_meta_dir = bags_root if bags_root.is_dir() else bags_root.parent
     conv_meta_path = next(
         (d / "meta.json" for d in (conv_meta_dir, conv_meta_dir.parent) if (d / "meta.json").is_file()),
@@ -1303,7 +1261,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     key_rows = None if key_map is None else pl.read_parquet(key_map, columns=["uid", "metric_key", "smiles", "mk"])
     truth_keys = panel_meta.get("truth_key_by_uid", {})
 
-    # Resolve output paths.
     if args.out_dir is not None:
         args.out_dir.mkdir(parents=True, exist_ok=True)
     out_parquet = args.out_parquet if args.out_parquet is not None else (
@@ -1360,7 +1317,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     df_full = bind_issued_keys(df_full, key_rows, truth_keys)
     bindings["declared_training_exposure"] = declared_training_exposure(df_full, panel_meta, bags, metas, train_ik14s)
 
-    # Build panel cells & family map.
     for name in ("panel_v1", "queries_parquet", "v13_replay"):
         source = Path(getattr(args, name))
         bindings[name] = inputs.bind(source if source.is_file() else None)
@@ -1371,7 +1327,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         queries_path=Path(args.queries_parquet),
         v13_path=Path(args.v13_replay),
     )
-    # Single- vs multi-precursor split (max(scan_pmz) - min(scan_pmz) > 0.05 Da) from bag scans.
     df_uid_set = set(cells["all_1012"])
     single_pmz_uids: list[str] = []
     multi_pmz_uids: list[str] = []
@@ -1389,8 +1344,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     cells["single_pmz"] = single_pmz_uids
     cells["multi_pmz"] = multi_pmz_uids
 
-    # Named v13-shared-candidate masked-C3 order cell (both v32 & v13 support truth)
-    # and colleague's 66q "c3_lost_to_db_top1" arbitration cell.
     v13_shared_c3_uids: list[str] = []
     c3_lost_to_db_uids: list[str] = []
     if DEFAULT_REACH_ORDER.is_file():
@@ -1524,8 +1477,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
             "cells": cell_stats,
         }
 
-    # Explicit headline section highlighting BoardClassMix_v13cond, BoardClassMix_exact, v13_C2(zp) (from ll_phys alone!),
-    # and all 7 Rule-1 cells + cho_only + overall_915q.
     if model.pairformer.cfg.context_mode == "context_in_trunk":
         cleared_rr = outcomes["cleared_ll_phys"]
         zp = {
@@ -1554,7 +1505,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
 
     per_route_c3 = compute_per_route_c3_truth_mrr(df_eval, metrics_by_arm, c3_uids=cells.get("v13_C3") or cells.get("c3"))
 
-    # C1-only template ablation: re-score v13_C1 bags with templates zeroed so template-driven C1 lift is isolated.
     c1_uid_set = set(cells.get("v13_C1", []))
     c1_template_ablation: dict[str, Any] = {"n_c1": len(c1_uid_set)}
     if c1_uid_set:
@@ -1588,9 +1538,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
                     seed=int(args.seed) + 77,
                 )
 
-    # Stream-B DB-prior swap diagnostic on colleague's 66 c3_lost_to_db_top1 queries:
-    # swap DB-prior ctx_feat columns (non-route/non-c1 DB priors) between the top-ll_total DB rival
-    # and the generated truth, verifying whether the score gap tracks spectral fit vs DB prior.
     c3_db_uid_set = set(cells.get("c3_lost_to_db_top1", []))
     c3_db_prior_swap: dict[str, Any] = {"n_cell": len(c3_db_uid_set), "n_tested": 0}
     if c3_db_uid_set:
@@ -1687,7 +1634,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
 
-    # Built-in joint validation gates (ALWAYS executed — never skipped; fails closed on failure or vacuity!).
     gate_bags = bags[: int(args.gate_max_bags)] if int(args.gate_max_bags) > 0 else bags
     offsets = np.cumsum([len(b.cand_mc_rows) for b in gate_bags])
     score_ov = np.split(df_full["cleared_ll_phys"].to_numpy()[: offsets[-1]], offsets[:-1])
@@ -1716,7 +1662,6 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         score_override=score_ov,
     )
 
-    # Strict non-vacuous + pass verification across ALL 3 gates (including both ll_phys & ll_total swap)!
     cleared_ok = all(
         (int(cleared_res[k]["n_scored"]) > 0 and math.isfinite(float(cleared_res[k]["mrr25"])))
         for k in ("full_total", "cleared_prior_total", "stream_a_phys", "forward_live")

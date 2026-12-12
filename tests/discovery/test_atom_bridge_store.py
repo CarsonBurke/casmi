@@ -10,8 +10,6 @@ from scripts.discovery import atom_bridge_store as store
 
 
 def branch():
-    # A three-membered cycle with an unflagged closing edge and one external bond.
-    # The oxygen has one H and the three carbons have 1,2,2 H respectively.
     atom = np.array([1 << 7, 2 << 7, 2 << 7, (1 << 7) | 3], np.int32)
 
     def edge(u, v, k):

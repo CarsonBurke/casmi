@@ -77,8 +77,6 @@ def eligible(table, role):
         table.group_by("pair").agg(pl.struct(*identity).n_unique().alias("k"))["k"].max() == 1,
         "changes within pair",
     )
-    # Preserve the original evaluation denominator. The exception cannot
-    # admit a quarantined training anchor or a new held measurement.
     out = table.filter(pl.col("eligible") | (pl.col("selected") & (role == "held")))
     ids = out.select("s", "t").to_numpy().ravel()
     require(

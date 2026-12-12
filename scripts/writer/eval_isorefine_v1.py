@@ -167,7 +167,6 @@ def run_prep(out_dir: Path) -> dict[str, Any]:
     prep_dir.mkdir(parents=True, exist_ok=True)
     pack = WriterPack(DATA_ROOT / DEFAULT_WPACK)
 
-    # --- 1. z_np (204q clean DB-absent + exact 28 one-edit subset) ---
     q204, _q131, db, _offers, w1_qids = load_znp_panel()
     novel_z = check_unsealed(DATA_ROOT / "data/aligned/holdouts/novel_z.parquet")
     hq_z = holdout_queries(pack, novel_z).filter(pl.col("pool") == "z_np").sort("qid")
@@ -187,12 +186,11 @@ def run_prep(out_dir: Path) -> dict[str, Any]:
         t_mol = Chem.MolFromSmiles(tsmi)
         tik14 = _fast_ik14(t_mol) or tkey
         mono = float(Descriptors.ExactMolWt(t_mol)) if t_mol is not None else 0.0
-        # Blind formula = formula of Top-1 DB candidate (zero oracle formula!)
         cands_q = db_by_q.get(qid, [])
         blind_f = str(cands_q[0]["formula"]) if cands_q else tf
         seed_smis: list[str] = []
         seed_mks: list[str] = []
-        seen_mk: set[str] = {tkey, tik14}  # z_np is DB-absent, assert never contains truth!
+        seen_mk: set[str] = {tkey, tik14}
         for c in cands_q:
             if str(c["formula"]) != blind_f:
                 continue
@@ -225,7 +223,6 @@ def run_prep(out_dir: Path) -> dict[str, Any]:
             }
         )
 
-    # --- 2. enveda-np-examples (250q = W1 EnvNP, masked-truth) + W1 C3/np (97q + 83 1-edit) ---
     w1_in = check_unsealed(DATA_ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input")
     w1_ev = check_unsealed(DATA_ROOT / "data/tmp/iso_unified_20261124/eval/w1")
     w1_pk = check_unsealed(DATA_ROOT / "data/tmp/iso_unified_20261124/w1-packed")
@@ -244,7 +241,6 @@ def run_prep(out_dir: Path) -> dict[str, Any]:
     for r in lists_in.sort("bag_id", "rank").iter_rows(named=True):
         cand_by_bag[int(r["bag_id"])].append(r)
 
-    # Map truth_key -> WriterPack spectra for eval/np (250/250 exact match; w1/bags qid != wpack mol_id!)
     pq_np = pack.queries.filter((pl.col("set") == "eval") & (pl.col("pool") == "np"))
     mol_keys = pack.molecules["key"].to_list()
     np_wpack_spec = {
@@ -266,7 +262,6 @@ def run_prep(out_dir: Path) -> dict[str, Any]:
         mono = float(Descriptors.ExactMolWt(t_mol)) if t_mol is not None else 0.0
         w1_scans = [int(s) for s in br["spectra"] if 0 <= int(s) < len(spectra_w1.kept) and spectra_w1.kept[int(s)]][:12]
 
-        # Strictly MASK OUT truth_key / truth_ik14 from DB candidates!
         rem = [c for c in cand_by_bag.get(bid, []) if str(c["ik14"]) not in (tk, tik14)]
         blind_f = str(rem[0]["formula"]) if rem else tf
         seed_smis = []
@@ -282,7 +277,6 @@ def run_prep(out_dir: Path) -> dict[str, Any]:
             mk = _fast_ik14(Chem.MolFromSmiles(csmi))
             if not mk or mk in seen_mk:
                 continue
-            # Also verify metric_key != tk for strict truth masking!
             if metric_key(csmi) == tk:
                 continue
             seen_mk.add(mk)
@@ -311,7 +305,6 @@ def run_prep(out_dir: Path) -> dict[str, Any]:
             }
         )
 
-    # Pre-pack ALL unique seed SMILES via mol_cache() so GPU stage does ZERO RDKit/mol_cache work!
     _pack_smiles_to_store(list(dict.fromkeys(all_znp_smis)), prep_dir / "packed_znp_seeds")
     _pack_smiles_to_store(list(dict.fromkeys(all_npex_smis)), prep_dir / "packed_npex_seeds")
 
@@ -462,7 +455,6 @@ def _decode_isorefine_panel(
     ctx_mask = torch.cat(cmk_all, 0) if cmk_all else None
     enc_s = time.monotonic() - t_enc
 
-    # Size-sorted batching for fast decode
     row_order = np.argsort(formulas.sum(axis=1) - formulas[:, ELEMENT_INDEX["H"]], kind="mergesort")
     gather = torch.as_tensor(row_order, device=device)
     restore = np.argsort(row_order)
@@ -530,7 +522,6 @@ def _decode_isorefine_panel(
     cat_sc = np.concatenate(all_sc, axis=1)
     cat_dn = np.concatenate(all_done, axis=1)
 
-    # Pre-resolve input seed metric keys in one batch to guarantee 0 seed repeats!
     all_seed_smis = sorted({s for sl in seed_smiles for s in sl if s not in _MKEY_CACHE})
     if all_seed_smis:
         for csmi, mk in resolve_metric_keys(all_seed_smis).items():
@@ -546,7 +537,6 @@ def _decode_isorefine_panel(
     proposals = _dedup_and_rank_panel_draws(cat_ids, cat_sc, cat_dn, vocab, excl_per_q, max_k=32)
 
     ms_per_q = 1000.0 * (enc_s + dec_s) / max(n, 1)
-    # Conservative 2.5x 5090->T4 single-GPU factor divided by 2 GPUs on Kaggle 2xT4 = 1.25x wall time!
     proj_2xt4_400q_min = (ms_per_q * 1.25 * 400.0) / 60_000.0
     timing = {
         "n_queries": n,
@@ -585,7 +575,6 @@ def _decode_specgen_v4_panel_matched(
     spectra = [np.asarray(r["wpack_spectra"], dtype=np.int64) for r in records]
     qids = np.asarray([int(r["qid"]) for r in records], dtype=np.int64)
 
-    # Load precomputed SpecEmbed-ANN v2 donors if eval panel exists, else zero-analog fallback
     try:
         ev_panel = donor_store.load_eval_panel(panel_name, qids)
     except FileNotFoundError:
@@ -596,7 +585,6 @@ def _decode_specgen_v4_panel_matched(
             "sim": np.zeros((n, model_v4.config.context), dtype=np.float32),
         }
 
-    # Verify zero donor leakage against truth_key!
     d_keys = donor_store.donor_keys
     for i, r in enumerate(records):
         tk, tik = r["truth_key"], r["truth_ik14"]
@@ -766,8 +754,6 @@ def run_gpu(
     znp_records = json.loads((prep_dir / "znp_records.json").read_text())
     npex_records = json.loads((prep_dir / "npex_records.json").read_text())
 
-    # Identify any plain-ik14 tautomer overlap against DistillStore (13/250 on npex, 1/97 on W1 C3/np, 0/204 on z_np)
-    # so we report BOTH full panels AND strictly zero-tautomer-overlap clean subsets!
     distill_meta_p = DATA_ROOT / "data/cache/distill_coconut_lotus_fwd5_v4clean/meta.parquet"
     d_ik14_set = (
         set(pl.read_parquet(distill_meta_p, columns=["ik14"])["ik14"].to_list())
@@ -782,7 +768,6 @@ def run_gpu(
     _enable_cuda_fast_math(device)
     torch.cuda.reset_peak_memory_stats(device)
 
-    # 1. Score all blind DB seeds ONCE using frozen SpecUni v29 + Atom-pLDDT (cached to disk!)
     seed_cache_p = prep_dir / "seed_scores_cache.pt"
     if seed_cache_p.is_file():
         sc_cache = torch.load(seed_cache_p, map_location="cpu", weights_only=False)
@@ -844,7 +829,6 @@ def run_gpu(
                 [s for s in r["seed_smiles"] if s in sc_q],
                 key=lambda s: -(float(sc_q[s]["ll_fwd"]) + 0.15 * float(sc_q[s].get("plddt_score", 0.0))),
             )[:4]
-            # Fallback if any seed failed mol_cache
             if not ranked:
                 ranked = r["seed_smiles"][:4]
             smis_out.append(ranked)
@@ -860,14 +844,12 @@ def run_gpu(
     z_smis, z_pws, z_comps = _select_top4_seeds(znp_records, z_seed_scores)
     np_smis, np_pws, np_comps = _select_top4_seeds(npex_records, np_seed_scores)
 
-    # 2. Load shared WriterPack & frozen SpecUni data10x trunk
     pack = WriterPack(DATA_ROOT / DEFAULT_WPACK)
     trunk = SpecUniTrunkWrapper(DATA_ROOT / DEFAULT_SPECGEN_V4_SPECUNI_TRUNK).to(device).eval()
 
     report_p = out_dir / "stage3_report.json"
     results: dict[str, Any] = json.loads(report_p.read_text()) if (resume and report_p.is_file()) else {}
 
-    # 3. Baseline: SpecGen v4 (matched 64 draws, strict zero-leak donors)
     if "specgen_v4_matched64" not in results:
         donor_store = SpecEmbedDonorStore(DATA_ROOT / DEFAULT_SPECGEN_V4_DONOR_STORE)
         model_v4, _ = SpecGenWriterV4.from_checkpoint(DATA_ROOT / DEFAULT_SPECGEN_V4_CKPT, device=device)
@@ -898,7 +880,6 @@ def run_gpu(
     v4_znp_hit32 = set(results["specgen_v4_matched64"]["z_np_204"]["hit_qids_32"])
     v4_znp_hit16 = set(results["specgen_v4_matched64"]["z_np_204"]["hit_qids_16"])
 
-    # 4. Evaluate IsoRefine v1 arms (skipping any already present when --resume is set!)
     pfx = tag_prefix
     arm_specs: list[tuple[str, Path, bool, bool, tuple[float, ...]]] = [
         (f"{pfx}isorefine_distill_real", ckpt_distill_real, True, False, (1.0, 1.15)),
@@ -996,7 +977,6 @@ def run_gpu(
             flush=True,
         )
 
-    # 5. T4 FP16 Safety Check on 16 queries of primary model
     m_main, _ = IsoRefineWriter.from_checkpoint(ckpt_distill_real, device=device)
     m_main.eval()
     _, fp16_t = _decode_isorefine_panel(

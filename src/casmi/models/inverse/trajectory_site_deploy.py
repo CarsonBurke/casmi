@@ -23,8 +23,6 @@ def _expand(TABLE, START, CODES, LABELS, OUT, BAD, N, S, VOCAB, B: tl.constexpr)
         dest = tl.load(START + row) + tl.load(START + row + S) + tl.load(START + row + 2 * S)
         if dest + n > N:
             tl.atomic_or(BAD, 1, sem="relaxed")
-            # Subsequent kernels must never read an overrun before the
-            # enclosing graph's overflow flag can be observed on the host.
             tl.store(TABLE + row * 6 + 1, 0)
         else:
             for j in tl.range(0, 2 * n, B):

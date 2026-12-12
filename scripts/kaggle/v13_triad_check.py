@@ -163,8 +163,6 @@ def telemetry(entries, spec, stage, packages):
     )
     audit = record("Ion result ")
     info = record("v13 contrasts ")
-    # Isomer fingerprints may instead be computed on demand under disk pressure.
-    # Record that fallback independently of receipt validity and provider abstention.
     catalogue = "unconfirmed"
     for marker, state in (
         ("isomers catalogue LOADED:", "loaded"),
@@ -259,7 +257,6 @@ def kernel_identity():
 
 
 def status():
-    # CLI 2.2.4 parses /1 but discards the version on status and output requests.
     launcher = Path(shutil.which("kaggle"))
     python = launcher.read_text().splitlines()[0].removeprefix("#!").split()[0]
     result = subprocess.run(

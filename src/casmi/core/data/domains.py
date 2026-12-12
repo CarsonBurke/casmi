@@ -6,7 +6,6 @@ import re
 
 DOMAINS = ("timstof", "qtof", "orbitrap", "itft", "iontrap", "qqq", "unknown", "other")
 DOMAIN_INDEX = {d: i for i, d in enumerate(DOMAINS)}
-# Domains whose m/z values are precise enough for fragment-formula matching.
 HIGH_RES = frozenset({"timstof", "qtof", "orbitrap", "itft"})
 
 _RULES: tuple[tuple[str, str], ...] = (

@@ -13,8 +13,6 @@ POLICIES = ("tilt", "size", "paper", "natural", "formula", "replace")
 
 @njit(cache=True, nogil=True)
 def _census(off, reps, flags, denied, prices, use):
-    # Iterate in physical order. A disabled row cannot even contribute to
-    # batch totals. No raw drawing, alias or formula lookup is needed here.
     totals = np.zeros(3, np.int64)
     active = np.empty((use.sum(), 4), np.float64)
     i = block = 0

@@ -33,7 +33,7 @@ from casmi.cache import CACHE, CSRCache
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
 from casmi.molstore import _HYB, N_ATOM_FEAT, N_BOND_FEAT, _without_docstrings
 
-MAX_ATOMS = 128  # `casmi.fragments.MAX_ATOMS`: atom bitmasks are two words
+MAX_ATOMS = 128
 HS, CHARGE = 2, 3
 _BOND = {Chem.BondType.SINGLE: 1, Chem.BondType.DOUBLE: 2, Chem.BondType.TRIPLE: 3, Chem.BondType.AROMATIC: 4}
 EMPTY = (np.zeros((0, N_ATOM_FEAT), np.int8), np.zeros((0, 2), np.uint8), np.zeros((0, N_BOND_FEAT), np.int8))
@@ -71,9 +71,7 @@ def clipped(atoms: np.ndarray) -> np.ndarray:
     return out
 
 
-# --- the store -------------------------------------------------------------------------------------------------
-
-OK, NONE = 0, 1  # status: a graph; none (unparsable, an element outside the table, no atoms or > MAX_ATOMS)
+OK, NONE = 0, 1
 GROUPS = {None: {"status": (np.uint8, ())}, "atom_off": {"atom": (np.int8, (N_ATOM_FEAT,))},
           "bond_off": {"bond": (np.uint8, (2,)), "bond_feat": (np.int8, (N_BOND_FEAT,))}}
 
@@ -87,17 +85,8 @@ def _columns(graphs: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> tuple[d
              "bond_off": np.array([len(b) for _, b, _ in graphs], np.int64)})
 
 
-# Featuriser digests whose code changed but whose records did not, each to the digest of the store it reads (as
-# `casmi.molstore.SAME_RECORDS`): a refactor shown byte-identical on real structures keeps the store (36 GB, and the
-# digest stores under it) rather than renaming it. A digest absent here names its own store.
 SAME_RECORDS = {
-    # (fastfeat) `_graph_chunk` gone: every record is made by `casmi.structure.featurise`, whose drawn graphs are
-    # `drawn_graph`'s: equal to the store's rows on 3,253 sampled real structures, 0 wrong
-    # (data/tmp/gen_20261122/fastfeat/gate, job 23911)
     "93b392b73dce": "387346d8e26b",
-    # (fastfeat) a parse's drawn graphs read from RDKit's pickles in numba (`casmi.structure.pickled`, now in the
-    # digest): equal to the store's rows on 32,395 sampled real structures, and to `drawn_graph` on 32,866, 0
-    # wrong (data/tmp/gen_20261122/fastfeat/gate, job 24089)
     "8ab37bf2f1e1": "387346d8e26b",
 }
 
@@ -135,8 +124,6 @@ def graph_cache(cache: Path | None = None) -> DrawnCache:
     root = CACHE if cache is None else cache / CACHE.name
     return DrawnCache(root / f"graph_drawn_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_{store_digest()}")
 
-
-# --- the database rows -----------------------------------------------------------------------------------------
 
 class HeapStrings:
     """The SMILES of a heap (bytes) and its offsets as a read-only sequence, decoded when read."""
@@ -209,7 +196,7 @@ def _molgraph_rows(smiles: HeapStrings, molgraph: CSRCache) -> np.ndarray:
         hit = mine.join(index, on="h", how="inner")
         out[hit["i"].to_numpy()] = hit["row"].to_numpy()
     found = np.flatnonzero(out >= 0)
-    theirs = molgraph.index().select("smiles", "row").collect().sort("row")["smiles"]  # rows are 0..n-1 in order
+    theirs = molgraph.index().select("smiles", "row").collect().sort("row")["smiles"]
     for lo in range(0, len(found), step):
         f = found[lo:lo + step]
         mine = pl.Series([smiles[int(i)] for i in f])
@@ -234,7 +221,6 @@ def build(workers: int, chunk: int = 1 << 13, verify: int = 100_000) -> dict:
              for lo in range(0, len(smiles), chunk)]
     cache.extend(smiles, _database_chunk, tasks, chunk, workers)
     built = time.time() - start
-    # every record must be `drawn_graph`'s: a sample of rows, copied and parsed, against RDKit
     cols = cache.columns()
     rng = np.random.default_rng(0)
     sample = np.sort(np.r_[rng.choice(np.flatnonzero(mg >= 0), verify // 2, replace=False),

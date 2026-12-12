@@ -15,12 +15,12 @@ def private_caches(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("smiles", [
-    "O=C(C1CCCN1C(=O)Cc1ccccc1)N1CCN(c2ncc(Cl)cc2Cl)CC1",  # two amides, one with a symmetric piperazine
+    "O=C(C1CCCN1C(=O)Cc1ccccc1)N1CCN(c2ncc(Cl)cc2Cl)CC1",
     "Cc1nc(CCCC(=O)N2CCCC2C(=O)O)cs1",
-    "OCC1OC(Oc2ccccc2)C(O)C(O)C1O",  # phenyl glycoside
+    "OCC1OC(Oc2ccccc2)C(O)C(O)C1O",
     "CCOC(C)=O",
-    "O=C(O)c1ccccc1C(=O)n1ccc2ccccc21",  # N-acyl indole: the aromatic [nH] takes the H back
-    "CC[C@H](C)C(=O)O[C@@H]1CCCC1",  # stereo is dropped
+    "O=C(O)c1ccccc1C(=O)n1ccc2ccccc21",
+    "CC[C@H](C)C(=O)O[C@@H]1CCCC1",
 ])
 def test_every_cut_recouples_to_its_molecule(smiles):
     cuts = cp.hydrolyse(smiles)
@@ -31,18 +31,17 @@ def test_every_cut_recouples_to_its_molecule(smiles):
 
 
 def test_ring_bonds_are_not_cut():
-    assert cp.hydrolyse("O=C1CCCCN1") == []  # lactam
-    assert cp.hydrolyse("O=C1CCCCO1") == []  # lactone
-    # a glycoside's ring oxygen bond is not an acetal cut; only the glycosidic bond is
+    assert cp.hydrolyse("O=C1CCCCN1") == []
+    assert cp.hydrolyse("O=C1CCCCO1") == []
     assert [c[0] for c in cp.hydrolyse("COC1OC(CO)C(O)C(O)C1O")] == ["acetal"]
 
 
 def test_role_sites_are_symmetry_classes():
-    assert len(cp.role_sites("NC1CCNCC1", "amine")) == 2  # ring NH and the primary amine
-    assert len(cp.role_sites("C1CNCCN1", "amine")) == 1  # piperazine's two NH are one class
-    assert cp.role_sites("CC(=O)NC1CCNCC1", "amine") == cp.role_sites("CC(=O)NC1CCNCC1", "amine")[:1]  # amide N is no site
+    assert len(cp.role_sites("NC1CCNCC1", "amine")) == 2
+    assert len(cp.role_sites("C1CNCCN1", "amine")) == 1
+    assert cp.role_sites("CC(=O)NC1CCNCC1", "amine") == cp.role_sites("CC(=O)NC1CCNCC1", "amine")[:1]
     assert len(cp.role_sites("OC(=O)CC(=O)O", "acid")) == 1
-    assert cp.role_sites("CC(=O)O", "alcohol") == []  # an acid OH is no alcohol
+    assert cp.role_sites("CC(=O)O", "alcohol") == []
 
 
 def test_couple_refuses_sites_that_cannot_react():
@@ -61,8 +60,8 @@ def test_packing_round_trips_and_flags_out_of_range():
     p = cp.Packing.fit(vecs)
     keys = p.pack(vecs)
     assert len(set(keys.tolist())) == 3 and (keys >= 0).all()
-    assert p.pack(vecs - 20)[0] == -1  # negative counts
-    assert p.pack(vecs * 3)[0] == -1  # beyond every part
+    assert p.pack(vecs - 20)[0] == -1
+    assert p.pack(vecs * 3)[0] == -1
 
 
 def spectra(mz, precursor, sign=1.0):
@@ -73,10 +72,9 @@ def spectra(mz, precursor, sign=1.0):
 
 def test_peak_evidence_counts_ions_and_complementary_losses():
     acetic = 60.021129
-    acylium = acetic - cp.M_H2O + cp.PROTON  # 43.018
+    acylium = acetic - cp.M_H2O + cp.PROTON
     n, rel = cp.peak_evidence(np.array([acetic, 100.0]), spectra([acylium, 150.0], 200.0))
     assert n.tolist() == [1, 0] and rel[0] == 1.0
-    # the precursor minus the part is a fragment too; values above precursor - 1.5 are not
     n, _ = cp.peak_evidence(np.array([acetic]), spectra([200.0 - acetic], 200.0))
     assert n[0] == 1
     n, _ = cp.peak_evidence(np.array([1.0]), spectra([199.0], 200.0))
@@ -94,24 +92,19 @@ def test_index_join_and_products(private_caches):
     index = cp.PartsIndex.build(SOURCES, 2)
     parts = set(index.parts["smiles"].to_list())
     assert {"CC(=O)O", "CCC(=O)O", "Nc1ccccc1", "NC1CCNCC1", "CO", "Oc1ccccc1"} <= parts
-    # 4-aminopiperidine is attested at its primary amine; the ring NH is an enumerated, unattested site
     amine = index.units.join(index.parts, on="part").filter((pl.col("smiles") == "NC1CCNCC1") & (pl.col("role") == cp.ROLE["amine"]))
     assert sorted(amine["attested"].to_list()) == [False, True]
     joiner = cp.Joiner(index)
-    # propanoyl-4-aminopiperidine (C8H16N2O): propanoic acid (from two sources) + the amine, at either N
     target = cp.formula_vectors(["C8H16N2O"])
     pairs = joiner.query_pairs(target, spectra([], 200.0), require_peak=False)
     prods = cp.products(index, pairs.with_columns(qid=pl.lit(0, pl.UInt32)), 2)
     keys = {metric_key(s) for s in prods["smiles"].to_list()}
     assert keys == {metric_key("CCC(=O)NC1CCNCC1"), metric_key("CCC(=O)N1CCC(N)CC1")}
     assert set(prods["kind"].to_list()) == {"amide"}
-    # every product has the target formula
     assert set(prods["formula"].to_list()) == {"C8H16N2O"}
-    # the peak filter needs a diagnostic of one part; with none observed nothing is left
     assert joiner.query_pairs(target, spectra([300.0], 400.0)).height == 0
     acylium = 74.036779 - cp.M_H2O + cp.PROTON
     assert joiner.query_pairs(target, spectra([acylium], 200.0)).height == pairs.height
-    # per-structure rows: one per ik14, with the attested route first
     s = cp.per_structure(prods)
     assert s.height == 2 and s["routes"].sum() == prods.height
 
@@ -123,7 +116,6 @@ def test_withholding_removes_parts_only_the_truth_contributes(private_caches):
     src = index.sources.with_row_index("i")
     only_amine = src.filter(pl.col("smiles") == "CC(=O)NC1CCNCC1")["src"].to_numpy()
     assert joiner.query_pairs(target, spectra([], 200.0), only_amine, require_peak=False).height == 0
-    # propanoic acid has a second source: withholding one leaves the pair, with its support corrected
     one_acid = src.filter(pl.col("smiles") == "CCC(=O)Nc1ccccc1")["src"].to_numpy()
     p = joiner.query_pairs(target, spectra([], 200.0), one_acid, require_peak=False)
     assert p.height == 2 and set(p["e_support"].to_list()) == {1}
@@ -140,8 +132,6 @@ def test_withheld_sources_follow_the_class_rule(private_caches):
 
 
 def test_c3_withholds_database_derivatives_that_carry_the_truths_parts(private_caches):
-    # 4-acetoxyphenol (C3) and a database glucoside of it: the glucoside's ester cut contributes acetic acid, one
-    # of the truth's own parts, so it is withheld; an unrelated database acid is not.
     truth = "CC(=O)Oc1ccc(O)cc1"
     sources = pl.DataFrame({"smiles": ["CC(=O)Oc1ccc(OC2OC(CO)C(O)C(O)C2O)cc1", "CC(=O)OCCc1ccccc1"],
                             "key": [None] * 2, "formula": ["C14H18O8", "C10H12O2"], "origin": ["np", "np"]})
@@ -152,8 +142,6 @@ def test_c3_withholds_database_derivatives_that_carry_the_truths_parts(private_c
 
 
 def test_a_site_only_the_withheld_truth_attests_is_not_joined(private_caches):
-    # The urea N of the truth's amide cut is no enumerated amine site; another source carries the same part
-    # (1-ethylurea) as an amine at its other N. Withholding the truth must not leave its own site joinable.
     sources = pl.DataFrame({"smiles": ["CC(=O)NC(=O)NCC", "CCN(C(C)=O)C(N)=O"], "key": [None] * 2,
                             "formula": ["C5H10N2O2"] * 2, "origin": ["e180"] * 2})
     index = cp.PartsIndex.build(sources, 2)

@@ -99,7 +99,7 @@ def case(request, packed):  # noqa: F811
     lat = Lattice(store, ps, OmniShape.lattice_sample) if request.param else None
     n_lat = int(lat.counts(*CASE).sum()) if lat is not None else 0
     assert n_lat > 0 or lat is None
-    base = dataclasses.asdict(rs) | {"lattice": n_lat + 5 if lat is not None else 0}  # padding rows too
+    base = dataclasses.asdict(rs) | {"lattice": n_lat + 5 if lat is not None else 0}
     big = OmniShape(**(base | {"edges": rs.edges * 8}))
     v = collate(store, ps, big, lat)
     n, widest, trimmed = count_edges(v, big, rows=em.edge_rows(v, big))
@@ -194,7 +194,6 @@ def test_edge_table_rebuilds_the_likelihood_and_its_gradient(case):
     out = run(em, shape, v, batch, terms)
     t = out.table
     assert t is not None and int(t.n) == counted <= t.peak.shape[0]
-    # Peaks no edge reaches carry the noise term alone: the rebuild reads every peak's gate (Q's layout).
     gate = em.peak_gate(batch).detach()[batch["peak_u"]]
     rebuilt = table_likelihood(em, batch, t, gate)
     check = torch.arange(shape.spectra) < int(v["n"][1])
@@ -318,7 +317,7 @@ def test_a_sampled_row_weighs_in_the_normaliser_what_it_does_as_an_item_row(pack
     U = shape.formulas
     terms = terms_of(shape)
     out = {}
-    for name, (k, unseen) in {"matched": (0, 0), "sampled": (1, 1), "heavier": (1, 4)}.items():  # one split of the rows
+    for name, (k, unseen) in {"matched": (0, 0), "sampled": (1, 1), "heavier": (1, 4)}.items():
         vv = collate(store, ps, shape, lat, k, unseen)
         b, x = expand(vv, shape)
         bb = {kk: t.long() if kk in INDEX_FIELDS else t for kk, t in (b | x).items()}
@@ -383,16 +382,15 @@ def test_omni_model_runs_the_kinetics_emission(packed, case):  # noqa: F811
     cfg = OmniConfig(model_cfg(names), emission="kinetics", lattice=bool(shape.lattice), adducts=names, prior="none")
     torch.manual_seed(0)
     omni = OmniModel(cfg)
-    for p in omni.parameters():  # zero-initialised outputs would leave every row uniform
+    for p in omni.parameters():
         p.data.add_(0.02 * torch.randn_like(p))
     assert isinstance(omni.emission, Emission) and omni.emission.peak_noise is not None
     with pytest.raises(ValueError, match="raw_peaks"):
         OmniLoss(omni, shape, 16)
-    # The kinetics shape ships each slot's raw peak count (its cut flag); here every slot as kept, none cut.
     shape, v = dataclasses.replace(shape, raw_peaks=True), v | {"s_raw_peaks": v["s_peaks"].clone()}
     loss = OmniLoss(omni, shape, 16)._forward_tensor(v)
     assert torch.isfinite(loss["nll"]) and int(loss["edge_overflow"]) == 0 and int(loss["hit_overflow"]) == 0
-    assert loss["logit_cap"][0] > 0 and loss["gate_cap"][0] == int(batch["up_valid"].sum())  # the caps' monitors
+    assert loss["logit_cap"][0] > 0 and loss["gate_cap"][0] == int(batch["up_valid"].sum())
     loss["nll"].backward()
     grads = {n: p.grad for n, p in omni.named_parameters()}
     assert grads["emission.acquisition.t0"] is not None and grads["emission.peak_noise.out.bias"] is not None
@@ -405,7 +403,7 @@ def test_omni_model_runs_the_kinetics_emission(packed, case):  # noqa: F811
         other = OmniRead(omni, shape, 16)._forward_tensor(v | {"s_lib": (v["s_lib"] + 1) % len(LIBS)})
     assert torch.isfinite(read["spec_ll"][: int(v["n"][1])]).all()
     assert not any("lib" in n for n in grads), "no library parameter (`ForwardConfig.library`)"
-    for k in read:  # the library is read nowhere
+    for k in read:
         torch.testing.assert_close(other[k], read[k], rtol=0, atol=0, msg=k)
 
 
@@ -475,12 +473,11 @@ def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(cas
         assert s["min"] <= s["max"] and max(-s["min"], s["max"]) <= float(out.logit_absmax)
         assert (max(-s["min"], s["max"]) > LOGIT_CAP) == (s["over"] > 0)
         stats.append(s)
-        g = dict(zip(CAP_STATS, out.gate_cap.tolist(), strict=True))  # the emission's own gate (Q off)
+        g = dict(zip(CAP_STATS, out.gate_cap.tolist(), strict=True))
         assert g["n"] == int(batch["up_valid"].sum()) and g["near_abs"] >= CAP_NEAR * NOISE_GATE_BOUND * g["near"]
         assert -math.inf < g["min"] <= g["max"] < math.inf
     assert len({s["n"] for s in stats}) == 1
     assert stats[0]["over"] < stats[1]["over"] < stats[2]["over"]
-    # With Q, the gate's depth is Q's (here none reported: echo's QueryOut carries no gate_cap).
     assert run(em, shape, v, batch, terms_of(shape), echo(em, batch, shape)).gate_cap is None
 
 
@@ -534,7 +531,6 @@ def test_the_fused_row_path_is_the_dense_one(case, price_width, price_shift):
     with torch.no_grad():
         spec = gem.spectrum_terms(gb, gv, None)
         if price_width == N_ENERGIES:
-            # Explicitly exercise stepped spectra and the unused node of a three-energy spectrum.
             spec = spec._replace(u1=spec.u1.new_tensor([1.0, 0.7, 0.4, 0.2]).expand_as(spec.u1),
                                  u2=spec.u2.new_tensor([0., 0.3, 0.6, 0.9]).expand_as(spec.u2))
             log_pi = spec.log_pi.new_full(spec.log_pi.shape, -math.log(N_ENERGIES))
@@ -570,17 +566,13 @@ def test_the_fused_row_path_is_the_dense_one(case, price_width, price_shift):
             assert eager["price"][active, :-1].abs().sum(0).min() > 0
             assert eager["price"][active & ~inactive_last, -1].count_nonzero() > 0
         assert got[True, False]["cap"].dtype == torch.float64
-        if scale > 1:  # the caps' counts see logits on both sides of the cap
+        if scale > 1:
             stats = dict(zip(CAP_STATS, eager["cap"].tolist(), strict=True))
             assert 0 < stats["over"] < stats["n"]
-        # float32's spacing grows with the logits' magnitude: a uniform shift cancels in the softmax, but each term
-        # carries about (1 + shift / cap) times the rounding it has at the cap (job 22474: 2.3e-4 on 1 of 528k
-        # gradient elements at +120)
         tol = 1e-4 * (1 + price_shift / 30.0)
         for k, ref in eager.items():
             if k not in ("absmax", "cap"):
                 assert torch.isfinite(ref).all(), k
-            # A shared price accumulates the rounding across the row's item gradients.
             atol = tol * math.sqrt(ITEMS) if price_width in (1, N_ENERGIES) and k == "price" else tol
             for mode in modes[1:]:
                 torch.testing.assert_close(got[mode][k], ref, rtol=tol, atol=atol,
@@ -637,10 +629,9 @@ def test_the_energy_normaliser_is_the_float64_log_sum_exp_past_float32_s_range()
     assert (z[2:] == math.log(FLOOR)).all()
     z[:2].sum().backward()
     assert torch.isfinite(x.grad).all() and (x.grad[~valid] == 0).all() and (x.grad[5:] == 0).all()
-    for s in (0, 1):  # per energy the softmax over the instance's valid items: sums to 1
+    for s in (0, 1):
         torch.testing.assert_close(x.grad[rs == s].sum((0, 1)), torch.ones(K))
 
-    # Reconstitute the node-price row layout from the independent dense logits.
     masked = capped.masked_fill(~valid[..., None], -torch.inf)
     row_max = masked.amax(1)
     safe_row_max = torch.where(torch.isfinite(row_max), row_max, 0.)
@@ -648,11 +639,10 @@ def test_the_energy_normaliser_is_the_float64_log_sum_exp_past_float32_s_range()
     node_z, has, top, scaled_total = _partition(torch.cat([row_max, row_sum], 1), rs, 4)
     assert has[:2].all() and not has[2:].any()
     torch.testing.assert_close(node_z, z, rtol=0, atol=1e-4)
-    # The saved factors retain softmax accuracy even when adding log(total) rounds the final log Z.
     probs = torch.exp(masked - top[rs, None, :]) / scaled_total[rs, None, :]
     torch.testing.assert_close(probs, x.grad, rtol=2e-6, atol=1e-7)
     nan = capped.clone()
-    nan[0, valid[0].nonzero()[0, 0], 1] = torch.nan  # a NaN logit poisons its instance's z at its energy alone
+    nan[0, valid[0].nonzero()[0, 0], 1] = torch.nan
     z = energy_normaliser(nan, valid, rs, 4)
     assert z[0, 1].isnan() and not z[0, [0, 2, 3]].isnan().any() and not z[1:].isnan().any()
 
@@ -715,7 +705,7 @@ def test_a_price_on_every_item_alike_cancels_however_large(case, width):
         got.append((out.spec_ll.detach(), terms.grad))
     for off, on in zip(*got, strict=True):
         assert torch.isfinite(on).all()
-        torch.testing.assert_close(on, off, rtol=1e-5, atol=1e-4)  # measured: ~1e-5 at most, gradients included
+        torch.testing.assert_close(on, off, rtol=1e-5, atol=1e-4)
 
 
 def test_a_price_on_one_table_row_moves_its_instances_alone(case):
@@ -745,7 +735,7 @@ def test_a_price_on_one_table_row_moves_its_instances_alone(case):
         held = torch.zeros(table_rows(shape), dtype=torch.bool)
         for sp, f in rows:
             held[f[sp < S]] = True
-        assert g[r] > 0 and not g[~held].any()  # the instances' own table rows alone, padding rows none
+        assert g[r] > 0 and not g[~held].any()
         tried += 1
     assert tried
 
@@ -772,7 +762,7 @@ def test_a_priced_lattice_row_weighs_in_the_normaliser_what_it_does_as_an_item_r
     matched, sampled = (edge_shares(out[k].table, U) for k in ("matched", "sampled"))
     assert matched.keys() == sampled.keys()
     unpriced = edge_shares(run(em, shape, *collate_expand(store, ps, shape, lat), terms).table, U)
-    assert max(abs(unpriced[k] - matched[k]) for k in matched) > 1e-3  # the prices move the shares
+    assert max(abs(unpriced[k] - matched[k]) for k in matched) > 1e-3
     for key, share in matched.items():
         assert abs(sampled[key] - share) < 1e-5, key
 
@@ -787,7 +777,7 @@ def test_priced_item_rows_over_unpriced_normaliser_rows_are_refused(packed, case
     em, shape, v, batch, _ = lattice_case(case)
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
-    vv = collate(store, ps, shape, Lattice(store, ps, shape.lattice_sample), 1, 1)  # sampled rows: normaliser rows
+    vv = collate(store, ps, shape, Lattice(store, ps, shape.lattice_sample), 1, 1)
     b, x = expand(vv, shape)
     bb = {kk: t.long() if kk in INDEX_FIELDS else t for kk, t in (b | x).items()}
     with pytest.raises(ValueError, match="norm_price"):

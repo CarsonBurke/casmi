@@ -66,7 +66,6 @@ def _paired(bags, store, curated):
         obs = measure_bag_precursor_isotopes(iso) if iso else None
         control = store.retrieve(bag, curated=curated, iso_obs=obs)
         arm = store.retrieve(bag, curated=curated, iso_obs=obs, precursor_hyp_cfg=corrected)
-        # A zero additive term isolates the applied physical correction. No model predictions.
         for cfg, rows in ((None, control), (corrected, arm)):
             slots = [{"cands": rows, "iso_obs": obs}]
             (scores,) = pass1_seed_scores(

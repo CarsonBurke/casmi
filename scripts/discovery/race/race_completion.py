@@ -61,8 +61,6 @@ def prepare(role):
         doc["contract"] == gate.contract(race.FIT, race.ISSUE, role) and not doc["promotion"], "wrong orders"
     )
     bank, layout, prices, _ = race.raw.load_full(role, race.FIT, race.ISSUE)
-    # The public gate loader substitutes selection priorities for late.scores.
-    # Recover the joint leaders on that same late prefix for the edit grammar.
     data = gate.io.load(gate.ROOT / role / "three.npz", doc["results"]["three"]["payload"])
     j = gate.ORDERS.index("late")
     menu = gate.gate.menu({k: getattr(data, k)[j] for k in gate.gate.FIELDS})
@@ -119,7 +117,6 @@ def caps():
         raw = first.query @ first.embed(bits).T
         for member in others:
             raw.add_(member.query @ member.embed(bits).T)
-        # Match the native FP32 division on CPU, only for collected addresses.
         tile = raw.cpu().numpy()
         io.plan.search.collect(values, cursors, p.ptr, p.addresses, tile, start)
         if start == 0:

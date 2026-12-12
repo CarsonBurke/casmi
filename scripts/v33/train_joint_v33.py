@@ -137,8 +137,6 @@ def _load_joint_start(model: JointForwardPairformerV33, checkpoint: Mapping[str,
         and cfg.get("cleavage_mode", "off") == "off"
         and not any(k.startswith(prefix) for k in sd)
     ):
-        # Train a new residual from zero. Missing inherited parameters and
-        # incomplete trained branches must still fail the strict load.
         torch.nn.init.zeros_(branch.update[-1].weight)
         sd.update({prefix + k: v for k, v in branch.state_dict().items()})
     model.load_state_dict(sd, strict=True)
@@ -539,8 +537,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
                 raise RuntimeError(f"FAIL-CLOSED: train bag #{idx} (owner={oid!r}) has empty truth cand_ik14!")
             train_ik14_list.append(ik_b)
         if reach_truths is not None:
-            # A missed answer still supervises the model. Audit raw and
-            # competition identities without putting the truth in its inputs.
             canonical = norm_ik14_bytes(reach_truths[oid])
             train_ik14_list.append(canonical)
             ik_b = ik_b or canonical
@@ -568,14 +564,12 @@ def verify_joint_split_and_forward_ckpt_disjointness(
             val_ik14_list.append(ik_b)
         val_bag_meta.append((int(b.fold_id), ik_b))
 
-    # 1. Owner disjointness
     owner_overlap = sorted(train_owners & val_owners)
     if owner_overlap:
         raise RuntimeError(
             f"FAIL-CLOSED: train and val share {len(owner_overlap)} owner_id(s): {owner_overlap[:8]}!"
         )
 
-    # 2. Truth ik14 disjointness
     train_ik_set = set(train_ik14_list)
     val_ik_set = set(val_ik14_list)
     ik_overlap = sorted(train_ik_set & val_ik_set)
@@ -585,7 +579,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
             f"FAIL-CLOSED: train and val share {len(ik_overlap)} truth ik14(s): {sample}!"
         )
 
-    # 3. Skeleton disjointness via casmi.oof_folds (fail-closed if isomers_dir missing unless allow_unverified!)
     iso_dir = _resolve_isomers_dir(isomers_dir, allow_unverified=allow_unverified_forward_ckpt)
     skeleton_checked = False
     train_skel_map: dict[bytes, int] = {}
@@ -607,7 +600,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
             )
             skeleton_checked = True
 
-    # 4. Forward checkpoint oof_exclusion metadata audit
     meta = _read_forward_ckpt_metadata(forward_ckpt_path)
     cfg_sources: list[tuple[Mapping[str, Any], str]] = []
     if isinstance(meta.get("raw_cfg"), Mapping) and meta["raw_cfg"]:
@@ -637,7 +629,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
         if init_ckpt_path is None and isinstance(det["init_ckpt"], str) and det["init_ckpt"].strip():
             init_ckpt_path = det["init_ckpt"].strip()
 
-    # Infer folds per bag (explicit bag.fold_id when >= 0, else canonical skeleton/ik14 hash).
     def _resolve_folds(bag_meta: Sequence[tuple[int, bytes]], sk_map: dict[bytes, int]) -> tuple[set[int], int]:
         folds: set[int] = set()
         n_unresolved = 0
@@ -654,7 +645,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
     train_folds, _ = _resolve_folds(train_bag_meta, train_skel_map)
     val_folds, n_val_unresolved_folds = _resolve_folds(val_bag_meta, val_skel_map)
 
-    # 4a. Verify VAL exclusion from Forward's training set (ALWAYS fail-closed on overlap!).
     val_exclusion_status = "no_val_bags"
     if val_bags:
         existing_panels = _resolve_existing_panel_paths(exclude_eval_panels)
@@ -673,7 +663,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
                     miss_sk = len(val_sk_nz - p_sk)
                     panel_check_reason = f"uncovered val truths in exclude_eval_panels: miss_ik14={miss_ik}, miss_skel={miss_sk}"
             elif allow_unverified_forward_ckpt:
-                # Synthetic fallback only when isomers_dir was skipped under allow_unverified_forward_ckpt
                 p_ik_direct: set[bytes] = set()
                 for ep in existing_panels:
                     if ep.suffix == ".json":
@@ -719,7 +708,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
                 )
             else:
                 val_exclusion_status = "verified_oof_fold_excluded"
-                # Also verify Stage-1 init_ckpt parent if its config.json is available.
                 if init_ckpt_path is not None:
                     init_sib = Path(init_ckpt_path).parent / "config.json"
                     if init_sib.is_file():
@@ -739,8 +727,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
                 f"Use an OOF/panel-excluded Forward checkpoint, or pass --allow-unverified-forward-ckpt ONLY for synthetic smoke tests."
             )
 
-    # 4b. Verify TRAIN-vs-Forward fold relationship (fail-closed if train overlaps Forward training folds
-    #     unless --allow-in-sample-forward-train is explicitly set!).
     train_in_sample_folds = sorted(train_folds - fwd_excluded_folds)
     if train_in_sample_folds and not allow_in_sample_forward_train and not allow_unverified_forward_ckpt:
         raise RuntimeError(
@@ -984,8 +970,6 @@ def _replay_numerics(model, val_bags, ms, spectra, checkpoint, args):
                         max_auroc=float(args.k_grad_max_auroc), seed=seed, amp_bf16=not args.no_bf16,
                     )
                 except RuntimeError as error:
-                    # A rejected replacement is a failed diagnostic. No substitution
-                    # is made, and the other case can still be measured independently.
                     if not args.audit_k_grad_replay_pair or not str(error).startswith("FAIL-CLOSED: pre-substitution"):
                         raise
                     probe = dict(passed=False, status="failed", error=str(error))
@@ -1132,7 +1116,6 @@ def profile_serve_latency(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Train JointForwardPairformerV33 end-to-end (Live Forward-v10 + Pairformer)")
-    # Data & checkpoint paths
     p.add_argument("--forward-ckpt", type=str, required=True, help="Pretrained ForwardPhysicsV5 (Forward-v10) checkpoint")
     source = p.add_mutually_exclusive_group()
     source.add_argument("--mol-store", type=str, default=None, help="Path to MolStore directory (defaults to mol_cache())")
@@ -1161,7 +1144,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Strict joint warm start. A new opt-in cleavage branch starts as an identity on plain checkpoints.",
     )
 
-    # Hybrid K_grad / K_nograd & joint interface ablation axes
     p.add_argument("--k-total", type=int, default=128)
     p.add_argument("--k-grad", type=int, default=32)
     p.add_argument(
@@ -1201,7 +1183,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--freeze-gnn-embed", action="store_true", help="Freeze Forward atom/bond GNN embeddings")
     p.add_argument("--no-identical-numerics", action="store_true", help="Disable identical_numerics mode (NOT recommended)")
 
-    # Joint loss weights (all CLI ablation axes)
     p.add_argument("--w-phys", type=float, default=1.0)
     p.add_argument("--w-exchange", type=float, default=0.0, help="Matched-isomer assignment CE on ll_phys")
     p.add_argument("--w-exchange-single", type=float, default=0.0, help="Mean CE on both individual isomer decisions")
@@ -1222,7 +1203,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--residual-l2", type=float, default=1e-3)
     p.add_argument("--temperature", type=float, default=1.0)
 
-    # BilateralPairformerV33 architecture & context mode
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--n-layers", type=int, default=4)
     p.add_argument("--n-heads", type=int, default=4)
@@ -1275,7 +1255,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "Zero keeps the checkpoint policy. Matched K_grad replay checkpoints whole chunks and ignores this allowance.",
     )
 
-    # Optimizers, schedule, EMA, batching
     p.add_argument("--optim", type=str, default="normuon", choices=("normuon", "adamw"))
     p.add_argument("--fwd-gnn-lr", type=float, default=1e-5)
     p.add_argument("--fwd-head-lr", type=float, default=3e-5)
@@ -1302,7 +1281,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-cand-scans", type=int, default=0, help="Optional dynamic cand*scan budget per microbatch (0 = fixed --batch-size)")
     p.add_argument("--grad-clip", type=float, default=1.0)
 
-    # Runtime, gates & serve latency profiler
     p.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--no-bf16", action="store_true")
     p.add_argument("--swap-max-auroc", type=float, default=0.52)
@@ -1381,8 +1359,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         jck = torch.load(args.init_joint_ckpt, map_location="cpu", weights_only=False, mmap=args.audit_k_grad_numerics_only)
     if args.audit_k_grad_numerics_only:
         pf_cfg = BilateralPairformerConfig(**jck["pairformer_cfg"])
-        # Default to the saved numerical path. A paired diagnostic explicitly
-        # exercises both paths and must validate the stricter one up front.
         saved_cfg = dict(jck["joint_cfg"])
         if args.matched_k_grad_replay or args.audit_k_grad_replay_pair:
             saved_cfg["matched_k_grad_replay"] = True
@@ -1393,7 +1369,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         pf_cfg, j_cfg = build_configs_from_args(args)
     model = JointForwardPairformerV33(forward_model, pf_cfg, j_cfg).to(device)
 
-    # Capture frozen pretrain anchor BEFORE any fine-tuning or joint checkpoint overwrite.
     l2sp_anchor = (
         ForwardL2SPAnchor(model.forward_model, gnn_mult=j_cfg.l2sp_gnn_mult, device=device)
         if (not args.audit_k_grad_numerics_only and not j_cfg.freeze_forward and j_cfg.w_l2sp > 0.0)
@@ -1419,8 +1394,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     if val_bags and not args.audit_k_grad_numerics_only:
         prewarm_mol_group_sizes(ms, np.concatenate([b.cand_mc_rows for b in val_bags], axis=0))
 
-    # Keep only the training identities and work counts already seen by the
-    # disjointness audit. Avoid a second full read of all bag shards.
     audited_truths: set[str] = set()
     shard_work: dict[Path, list[int]] = {}
     exchange_pool = ExchangePool(spectra) if any(weights) else None
@@ -1593,7 +1566,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     history: list[dict[str, Any]] = []
     t_start = time.monotonic()
     stop_early = False
-    # Performance-only switch. No cache can cross into validation or a later fit.
     reuse_dir = os.environ.get("CASMI_FROZEN_GRID_DIR")
     frozen_reader = None
     if reuse_dir:
@@ -1603,8 +1575,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             raise ValueError("Frozen grid reuse requires a frozen Forward and final-only validation")
         model.frozen_grid = FrozenGrid(model, ms, spectra, Path(reuse_dir))
         if args.async_pack_workers > 0:
-            # The worker's ambient CPU autocast context does not describe
-            # the trainer's device, precision or disabled-autocast dtype.
             with torch.amp.autocast(device.type, dtype=torch.bfloat16, enabled=use_bf16):
                 frozen_reader = model.frozen_grid.reader(model._device(), max(1, int(args.prefetch_depth)))
 
@@ -1637,9 +1607,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             use_async_pack = int(args.async_pack_workers) > 0 or int(args.max_cand_scans) > 0
             if len(bags) != len(shard_work[shard_path]):
                 raise ValueError(f"Training shard changed after split audit: {shard_path}")
-            # Async workers populate only the rows they actually need in
-            # parallel. Prewarming an entire shard here can evict its own LRU
-            # and stalls the GPU even for a short, capped run.
             if not use_async_pack:
                 prewarm_mol_group_sizes(ms, np.concatenate([b.cand_mc_rows for b in bags], axis=0))
             rng.shuffle(bags)
@@ -1695,8 +1662,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                             w_occ_bce=j_cfg.w_occ_bce,
                             w_outside=j_cfg.w_outside,
                             w_l2sp=j_cfg.w_l2sp,
-                            # Decoupled L2-SP is a diagnostic here. One pre-update
-                            # value serves every bag sharing the same parameters.
                             l2sp_anchor=l2sp_anchor if j_cfg.l2sp_mode == "additive" else None,
                             l2sp_mode=j_cfg.l2sp_mode,
                             residual_l2=j_cfg.residual_l2,

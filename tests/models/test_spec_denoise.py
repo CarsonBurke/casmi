@@ -29,22 +29,22 @@ def test_filter_c_drops_known_ft_noise_peaks() -> None:
 
 def test_filter_c_keeps_real_organic_halogenated_sodiated_fragments() -> None:
     real_ions = [
-        ("C6H13", 1),        # saturated alkane fragment
-        ("C6H4Br", 1),       # brominated aryl
-        ("C6H4I", 1),        # iodinated aryl
-        ("C5H11O4P", 1),     # phosphorylated organic
-        ("C15H24O2Na", 1),   # [M+Na]+ sodiated terpenoid
-        ("C15H24O2K", 1),    # [M+K]+ potassiated
-        ("C12H22O11Na", 1),  # [M+Na]+ sucrose
-        ("Br", -1),          # Br-
-        ("I", -1),           # I-
-        ("H2PO4", -1),       # phosphate
-        ("HSO4", -1),        # bisulfate
-        ("C6Br5", 1),        # heavily brominated
-        ("C6H5Cl2", 1),      # dichloroaryl
-        ("C2H6N", 1),        # small amine (high positive defect)
-        ("NH4", 1),          # ammonium
-        ("C30H61", 1),       # long-chain alkane (~421 Da)
+        ("C6H13", 1),
+        ("C6H4Br", 1),
+        ("C6H4I", 1),
+        ("C5H11O4P", 1),
+        ("C15H24O2Na", 1),
+        ("C15H24O2K", 1),
+        ("C12H22O11Na", 1),
+        ("Br", -1),
+        ("I", -1),
+        ("H2PO4", -1),
+        ("HSO4", -1),
+        ("C6Br5", 1),
+        ("C6H5Cl2", 1),
+        ("C2H6N", 1),
+        ("NH4", 1),
+        ("C30H61", 1),
     ]
     mzs = np.array([_ion_mz(f, z) for f, z in real_ions], dtype=np.float64)
     keep = mass_defect_valid_mask(mzs, charge=1)
@@ -53,7 +53,6 @@ def test_filter_c_keeps_real_organic_halogenated_sodiated_fragments() -> None:
 
 
 def test_filter_c_exempts_multiply_charged_ions() -> None:
-    # Doubly charged ion can legitimately have half-integer m/z (e.g., 180.50)
     mzs = np.array([80.3223, 180.5012, 321.5543])
     assert mass_defect_valid_mask(mzs, charge=2).all()
     assert mass_defect_valid_mask(mzs, charge=-2).all()
@@ -62,15 +61,15 @@ def test_filter_c_exempts_multiply_charged_ions() -> None:
 def test_filter_a_drops_ringing_sidelobes_keeps_precursor_and_m_minus_h() -> None:
     pmz = 350.2000
     mzs = np.array([
-        pmz - 1.0078,  # [M-H] real neutral loss -> KEEP
-        pmz - 0.60,    # outside ringing band -> KEEP
-        pmz - 0.25,    # ringing sidelobe -> DROP
-        pmz - 0.10,    # ringing sidelobe -> DROP
-        pmz - 0.01,    # precursor -> KEEP
-        pmz + 0.01,    # precursor -> KEEP
-        pmz + 0.25,    # ringing sidelobe -> DROP
-        pmz + 0.50,    # ringing sidelobe -> DROP
-        pmz + 1.00335, # C13 isotope (outside Filter A band; Filter B handles it) -> KEEP by A
+        pmz - 1.0078,
+        pmz - 0.60,
+        pmz - 0.25,
+        pmz - 0.10,
+        pmz - 0.01,
+        pmz + 0.01,
+        pmz + 0.25,
+        pmz + 0.50,
+        pmz + 1.00335,
     ])
     keep = ringing_valid_mask(mzs, pmz)
     expected = np.array([True, True, False, False, True, True, False, False, True])
@@ -88,7 +87,6 @@ def test_filter_b_drops_above_precursor_only() -> None:
 def test_denoise_scan_renormalizes_and_enforces_safety_guard() -> None:
     cfg = DenoiseConfig.from_mode("ABC")
     pmz = 300.1500
-    # 2 real peaks + 2 noise peaks -> keeps the 2 real peaks, renormalizes to sum=1.0
     mzs = np.array([80.3223, 150.0910, pmz - 0.25, pmz], dtype=np.float64)
     w = np.array([0.4, 0.2, 0.3, 0.1], dtype=np.float32)
     mz_out, w_out, idx = denoise_scan(mzs, w, pmz, cfg, charge=1)
@@ -97,7 +95,6 @@ def test_denoise_scan_renormalizes_and_enforces_safety_guard() -> None:
     np.testing.assert_allclose(w_out, np.array([2.0 / 3.0, 1.0 / 3.0], dtype=np.float32), atol=1e-6)
     assert np.isclose(w_out.sum(), 1.0, atol=1e-6)
 
-    # Only 1 real peak + 3 noise peaks -> safety guard (<2 peaks) falls back to unfiltered scan!
     mzs_fb = np.array([80.3223, 58.7475, pmz - 0.25, pmz], dtype=np.float64)
     w_fb = np.array([0.4, 0.2, 0.3, 0.1], dtype=np.float32)
     mz_out2, w_out2, idx2 = denoise_scan(mzs_fb, w_fb, pmz, cfg, charge=1)
@@ -107,7 +104,6 @@ def test_denoise_scan_renormalizes_and_enforces_safety_guard() -> None:
 
 
 def test_denoise_packed_spectra_preserves_orig_local_idx_and_renorm() -> None:
-    # 2 scans: scan 0 has 4 peaks (2 noise, 2 real); scan 1 has 3 peaks (all real)
     sp = PackedSpectra(
         mz=np.array([80.3223, 120.0810, 299.90, 300.15, 91.0542, 105.0699, 200.10], dtype=np.float64),
         w=np.array([0.4, 0.2, 0.3, 0.1, 0.5, 0.3, 0.2], dtype=np.float32),

@@ -23,13 +23,11 @@ def test_missing_formula_can_make_answer_a_spurious_perfect_singleton():
     old = formula_groups(["", "C2H6", "C2H4", "C2H6", "", "C2H6"])
     counts, rr = audit.census(start, truth, old, inventory([6, 6, 4, 6, 6, 6]), scores)
     np.testing.assert_array_equal(counts, [[1, 0, 1, 0], [2, 0, 1, 0]])
-    # First case adds a strictly higher rival. Second adds an exact tie.
     np.testing.assert_allclose(rr, [[1, 0.5], [1, 0.75]])
     menu = SimpleNamespace(start=start, owner=np.repeat([0, 1], 3))
     judge = canonical_grade.density
     legacy = judge.credit(menu, truth, judge.formula_mask(menu, truth, old), scores)
     np.testing.assert_array_equal(legacy.same, rr[:, 0])
-    # All-rival ranks are independent of the diagnostic.
     np.testing.assert_array_equal(
         legacy.rr, judge.credit(menu, truth, np.zeros(len(scores), bool), scores).rr
     )
@@ -71,9 +69,6 @@ def test_count_vectors_distinguish_opaque_owner_and_h_and_survive_bucketing():
 
 
 def test_judge_metadata_alone_cannot_prove_raw_token_equality():
-    # Both first rows carry a different O and U. A stale change partition
-    # passing every downstream duplicate and length check still changes
-    # which key is counted as an unchanged answer. The token check catches it.
     original = np.array([[1, 3, 4, 2], [1, 4, 3, 2], [0, 0, 0, 0]])
     second = original[[1, 0, 2]]
     target = original.copy()
@@ -102,8 +97,6 @@ def test_judge_metadata_alone_cannot_prove_raw_token_equality():
 
 
 def test_lift_joint_query_features_cannot_recover_native_transform_linearly():
-    # Set the best row and vary P and N-P separately. On an additive linear
-    # design the lower-right entry must be bottom-left+top-right−top-left.
     owner = np.zeros(4, int)
     start = np.array([0])
     tape = dict(

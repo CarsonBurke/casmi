@@ -38,7 +38,6 @@ def allocate(score, reference, treatment, widths):
     y = score(mixed).double()
     if y.shape != mixed.shape[:2] or not torch.isfinite(y).all():
         raise ValueError("Expected one finite score per coalition")
-    # A predecessor set of size r occurs r!(n−1−r)! times in the n! permutations.
     w = torch.tensor([1 / (n * math.comb(n - 1, r)) for r in range(n)], dtype=torch.float64)
     sizes = include.sum(1)
     result = []
@@ -86,7 +85,6 @@ def inputs(k, case, absence_weight, floor, *, template=False, adduct=6, llr_gain
     attr[..., 4] = 1 / 3
     posterior = torch.zeros(b, k, p, 32)
     ctx = torch.zeros(b, k, 24)
-    # Matched mass includes observable ions outside this small, selected peak grid.
     mass = torch.full((b, k), 0.55)
     if case == "prior_only":
         ctx[:, 0, 2] = 1.0
@@ -111,12 +109,9 @@ def inputs(k, case, absence_weight, floor, *, template=False, adduct=6, llr_gain
         attr[:, 0, 0, col] = math.log(2) if col == 5 else 1.0
     elif case.startswith("posterior_"):
         slot = 0 if case == "posterior_obs" else 4
-        # Equal-norm, mutually orthogonal directions from a discrete cosine basis.
         posterior[:, 0, slot] = (
             0.25 * math.sqrt(2) * torch.cos((ix[:, None] + 1) * (torch.arange(32) + 0.5) * math.pi / 32)
         )
-    # Observed log likelihood, explained fraction, and attribution follow the
-    # joint scorer's transformations, with a common noise log likelihood −8.
     gain = F.softplus(llr) * match
     ll = gain - 8
     ll[..., 4:] = torch.log1p(-pp[..., 4:])
@@ -134,7 +129,6 @@ def inputs(k, case, absence_weight, floor, *, template=False, adduct=6, llr_gain
     phys = torch.zeros(b, k, 16)
     phys[..., :4] = torch.stack((ll_fwd / 10, ll_obs / 10, 1 - mass, smooth / 5), dim=-1)
     if case == "plus_one":
-        # Interface intervention, fixing all duplicate scalar summary paths.
         ll_fwd[:, 0] += 1
     result = dict(
         peak_mz=mz,
@@ -160,7 +154,6 @@ def inputs(k, case, absence_weight, floor, *, template=False, adduct=6, llr_gain
         ctx_feat=ctx,
     )
     if template:
-        # One aligned four-ion template. It is shared by all candidates.
         features = torch.zeros(b, 1, 4, 8)
         features[..., 0:4] = static[:, None, :4, :4]
         features[..., 4] = 0.8
@@ -229,8 +222,6 @@ def describe(x):
 @torch.no_grad()
 def contrast(model, data, intervention):
     """Test candidate-axis dependence and specific input channels at fixed scores."""
-    # Layout in bilateral_pairformer.py: static 15, comparative 15, detector
-    # 3, posterior attribution 6, projected state 32. Other inputs are untouched.
     groups = {
         "detector": slice(30, 33),
         "intensity": slice(34, 35),
@@ -281,7 +272,6 @@ def gaussian_edge(data, params, p, sigma_distance):
     )
     pred = data["p_pred"][:, 0, :4].clone()
     pred[:, 0] = p
-    # log sigmoid(t) − log_range = −8 exactly by construction.
     log_signal_gate = torch.log1p(-math.exp(-8) * (pmz + 2))
     return pred.log() + y + log_signal_gate[:, None] + 8, valid
 
@@ -298,7 +288,6 @@ def gaussian_sweep(model, report, adduct):
                 raw = inputs(*args, adduct=adduct, edge=(p, llr))
                 data = {key: x[keep] for key, x in raw.items()}
                 margin = contrast(model, data, "full")
-                # Only cases with a reversal require a second pass to count rescues.
                 losing = margin < 0
                 rescued = 0
                 if losing.any():

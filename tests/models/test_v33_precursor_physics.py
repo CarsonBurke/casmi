@@ -72,7 +72,6 @@ def test_charge_adjustment_tracks_the_selected_alternative_instead_of_primary():
 
 
 def test_measured_swap_in_ion_space_retains_the_second_carrier():
-    # Literal signed DB row from 36577. The second carrier confirms the primary.
     observed = 164.0342
     primary_mass = parse_adduct("[M+H]+").neutral_mass(observed)
     second = parse_adduct("[M+CH2O2-H]-")
@@ -119,7 +118,6 @@ def test_multimer_shift_applies_once_per_ion():
 
 
 def test_overlapping_alt_windows_preserve_non_halogenated_db_candidate():
-    # Signed training input and literal isomer-store witness from 36600. No truth labels.
     bag = _bag(727.218, "[M-H]-")
     smiles = b"CC(C)CC(=O)OC1C(C(C(OC1OC2CC(C3CCC45CC(CCC4C3(C2)C)C(=C)C5O)C(=O)O)CO)OS(=O)(=O)O)OS(=O)(=O)O"
     elem = np.zeros((1, 16), dtype=np.int16)

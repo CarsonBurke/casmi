@@ -54,7 +54,6 @@ def _incoming(out, atom, order):
 
 @njit(cache=True, inline="always")
 def _continuation(out, neighbor, origin, order, planar):
-    # Sum of all outgoing edges at this neighbor excluding its return to us.
     ps = 0
     polar = 0
     for j in range(16):
@@ -105,7 +104,6 @@ def _fill(rows, slots, offsets, roots, counts, status, ao, atom, bo, bond, feat)
             root = roots[start + i]
             root[0], root[1] = elem + 1, h + 8 * (charge + 8)
             root[2], root[3] = degree + 8 * arom + 16 * rings, ring_size + 16 * hyb
-            # No truncation bits. Degree still follows the original atom table.
             node = counts[start + i, 0]
             node[0] = 1
             node[1], node[2], node[3], node[4] = elem == 2, elem == 3, elem == 4, elem == 5
@@ -227,8 +225,6 @@ def _excluding(COUNTS, here, other, extra, live, j):
 @triton.jit
 def _emit(COUNTS, root, across, near, reverse, live, OUT, lane, j):
     distant = tl.load(COUNTS + root[:, None] * 48 + 32 + j[None, :], live[:, None], 0).to(tl.int32)
-    # P and S are distinct at radius 1. Radius 2 keeps their sum plus
-    # the number of polar atoms reached via aromatic/sp/sp2 neighbors.
     ps = tl.sum(tl.where((j[None, :] == 3) | (j[None, :] == 4), reverse, 0), 1)
     polar = tl.sum(tl.where((j[None, :] >= 1) & (j[None, :] <= 4), reverse, 0), 1)
     hyb = (across >> 28) & 15

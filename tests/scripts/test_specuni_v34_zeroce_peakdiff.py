@@ -69,14 +69,12 @@ def test_intensity_warp_gpu_preserves_l1_norm_and_syncs_spec_batch() -> None:
     peak_scan_local = torch.tensor([[[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [-1, -1]]], dtype=torch.int64)
     spec_batch = {"w": torch.tensor([[0.6, 0.3, 0.1, 0.8, 0.2, 0.0]], dtype=torch.float32)}
 
-    # Identity when prob=0.0
     raw0, sb0 = _apply_intensity_warp_gpu(
         raw, shape, spec_batch, bag_scans, bag_s_valid, peak_scan_local, prob=0.0
     )
     assert torch.equal(raw0["p_w"], p_w)
     assert sb0 is not None and torch.equal(sb0["w"], spec_batch["w"])
 
-    # Active warp (gamma != 1.0): preserves per-scan sum == 1.0, zero padding, and syncs spec_batch['w']
     raw1, sb1 = _apply_intensity_warp_gpu(
         raw, shape, spec_batch, bag_scans, bag_s_valid, peak_scan_local, prob=1.0, gamma_lo=1.5, gamma_hi=1.6
     )
@@ -85,7 +83,6 @@ def test_intensity_warp_gpu_preserves_l1_norm_and_syncs_spec_batch() -> None:
     assert abs(float(raw1["p_w"][3:5].sum()) - 1.0) < 1e-5
     assert float(raw1["p_w"][5]) == 0.0
     assert not torch.allclose(raw1["p_w"][:3], p_w[:3])
-    # Higher gamma sharpens dominant peak
     assert float(raw1["p_w"][0]) > float(p_w[0])
     assert torch.allclose(sb1["w"][0, :5], raw1["p_w"][:5], atol=1e-6)
     assert float(sb1["w"][0, 5]) == 0.0
@@ -157,7 +154,6 @@ def test_verify_v34_alias_clean_inputs_fail_closed(tmp_path: Path) -> None:
     assert rec["epoch_v2_owners"] == 306710
     assert rec["init_provenance"]["forward_v5_tensors_matched"] == 1
 
-    # Fail closed if epoch_v2 has alias leak
     (ep_dir / "build_report.json").write_text(
         json.dumps({"h2_alias_closure_leak_check": 1, "h2_mask_leak_check": 0, "v4_leak_check": 0, "totals": {"owners": 306710}})
     )
@@ -209,7 +205,6 @@ def test_mutually_exclusive_ce_drop_mask_rate_within_bounds() -> None:
     bag_scans = torch.arange(Su_n, dtype=torch.long).view(B_r, S_max)
     bag_s_valid = torch.ones((B_r, S_max), dtype=torch.bool)
 
-    # 35% full-bag 0%-CE, 15% partial-scan (50% per scan), 50% native CE preserved -> exact 42.5% expected
     drop_u = _sample_ce_drop_mask(
         Su_n,
         bag_scans,
@@ -263,7 +258,6 @@ def test_score_no_duel_subtracts_exact_beta_duel() -> None:
     expected = sc_no_duel[0].detach().numpy()
     assert np.allclose(recovered, expected, atol=1e-6), f"mismatch: {recovered} vs {expected}"
 
-    # Verify legacy beta_duel=1.0 would have left a ~0.008422 * s_duel error
     wrong = _compute_score_no_duel(df, beta_duel=1.0).to_numpy()
     assert float(np.max(np.abs(wrong - expected))) > 0.015
 
@@ -332,7 +326,5 @@ def test_v15_clean_serve_intact_top32_duel_uses_beta_duel(tmp_path: Path) -> Non
     ).sort("ik14")
     assert np.allclose(out["specuni_score"].to_numpy(), sc_no_duel, atol=1e-6)
     assert out["specuni_s_duel"].is_nan().all()
-
-
 
 

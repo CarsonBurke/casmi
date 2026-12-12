@@ -56,8 +56,6 @@ def _hill(formula: str | None) -> str | None:
     return "".join(f"{e}{counts[e] if counts[e] != 1 else ''}" for e in order if counts[e])
 
 
-# ---------------------------------------------------------------------------------------------- extract
-
 def extract(args: argparse.Namespace) -> None:
     """Per np/pub query: truth rank (or absent) and the top-20 non-true candidates with SMILES/formula."""
     q = read_queries(args.queries).filter(pl.col("pool").is_in(["np", "pub"])).select(
@@ -76,7 +74,6 @@ def extract(args: argparse.Namespace) -> None:
     pool = (pl.scan_parquet(args.pool).filter(pl.col("qid").is_in(qids))
             .select("qid", "ik14", "smiles", "formula", "generated", "guided", "edit_name"))
     top = top.join(pool.collect().join(top.select("qid", "ik14"), on=["qid", "ik14"]), on=["qid", "ik14"], how="left")
-    # Is the truth's formula anywhere in the pool?
     forms = q.select("qid", true_hill=pl.col("formula").map_elements(_hill, return_dtype=pl.String))
     pf = (pool.select("qid", "formula").unique().collect())
     pf = pf.with_columns(hill=pl.col("formula").map_elements(_hill, return_dtype=pl.String))
@@ -90,10 +87,8 @@ def extract(args: argparse.Namespace) -> None:
           .sort("pool", "cls"), flush=True)
 
 
-# ---------------------------------------------------------------------------------------------- edits
-
 def _skel(mol: Chem.Mol) -> int:
-    return skeleton_of(Chem.Mol(mol))  # `casmi.structure.skeleton`: the repository's one skeleton
+    return skeleton_of(Chem.Mol(mol))
 
 
 def _formula_of(mol: Chem.Mol) -> str:
@@ -211,7 +206,6 @@ def edit_distance(truths: list[str], cands: list[str], budget: float, deep_k: in
     d1, ok = expand(deep, None, budget, set())
     complete &= ok
     t1f = t1.formulas()
-    # Second layer from the candidates: formulas of N1(truth) (distance 3) or one edit from them (4).
     allowed = t1f | (plus(t1f) & plus(d1.formulas()))
     c2, ok = expand(d1, allowed, budget, set())
     complete &= ok
@@ -223,8 +217,6 @@ def edit_distance(truths: list[str], cands: list[str], budget: float, deep_k: in
         return 4, complete
     return None, complete
 
-
-# ---------------------------------------------------------------------------------------------- MCS
 
 def canonical(smiles: str) -> Chem.Mol | None:
     """Stereo-free RDKit canonical tautomer (as the metric key sees the structure); the parsed molecule if
@@ -280,7 +272,6 @@ def _mcs_ops(a: Chem.Mol, b: Chem.Mol, timeout: int, typer) -> dict | None:
         return out
     a2b = dict(zip(ma, mb, strict=True))
     b2a = {v: k for k, v in a2b.items()}
-    # Bonds between mapped atoms: present in both (order may differ), or only in one (a rewiring).
     order_changes = rewired = shared = 0
     for bond in a.GetBonds():
         i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
@@ -295,7 +286,6 @@ def _mcs_ops(a: Chem.Mol, b: Chem.Mol, timeout: int, typer) -> dict | None:
         i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         if i in b2a and j in b2a and a.GetBondBetweenAtoms(b2a[i], b2a[j]) is None:
             rewired += 1
-    # Charge/H changes on mapped atoms are not counted (bond orders absorb most).
 
     def components(mol: Chem.Mol, mapped: dict[int, int], to_t: dict[int, int] | None) -> list[tuple[frozenset, tuple]]:
         """Unmapped connected components: (the truth-indexed mapped atoms they attach to, element multiset)."""
@@ -320,8 +310,6 @@ def _mcs_ops(a: Chem.Mol, b: Chem.Mol, timeout: int, typer) -> dict | None:
         return comps
 
     ca, cb = components(a, a2b, None), components(b, b2a, b2a)
-    # A substituent removed and another attached at the same anchor is one replacement; the same
-    # substituent removed at one anchor and attached at another is one move; any other is one op each.
     subst = moves = 0
     left_a, left_b = [], list(cb)
     for anc, comp in ca:
@@ -340,15 +328,12 @@ def _mcs_ops(a: Chem.Mol, b: Chem.Mol, timeout: int, typer) -> dict | None:
             subst += 1
     subst += len(left_b)
     subst += moves
-    # Bonds present in both under the atom mapping (whether or not the MCS kept them) are shared.
     unmatched = (out["atoms_t"] - res.numAtoms + out["atoms_c"] - res.numAtoms
                  + out["bonds_t"] - shared + out["bonds_c"] - shared)
     out.update(ged=unmatched + order_changes, ops=subst + (rewired + 1) // 2 + order_changes,
                subst=subst, moves=moves, rewired=rewired, order_changes=order_changes)
     return out
 
-
-# ---------------------------------------------------------------------------------------------- driver
 
 def _work(task: tuple) -> dict:
     RDLogger.DisableLog("rdApp.*")
@@ -358,7 +343,6 @@ def _work(task: tuple) -> dict:
     if a is None:
         return {"qid": qid}
     cmols = [canonical(c) if c else None for c in cands]
-    # Morgan Tanimoto on canonical tautomers.
     gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     fa = gen.GetFingerprint(a)
     sims = [DataStructs.TanimotoSimilarity(fa, gen.GetFingerprint(m)) if m is not None else 0.0 for m in cmols]
@@ -404,7 +388,6 @@ def distances(args: argparse.Namespace) -> None:
             if i % 50 == 0:
                 print(f"{i}/{len(work)} {time.monotonic() - t0:.0f}s", flush=True)
     res = pl.DataFrame(rows, infer_schema_length=None)
-    # Formula of the truth against the top candidates' (each in the query's precursor mass window).
     sub = top.filter(pl.col("qid").is_in(tasks["qid"].implode())).sort("qid", "r")
     hill_t = dict(zip(qq["qid"].to_list(), [_hill(f) for f in qq["formula"].to_list()], strict=True))
     near = dict(zip(res["qid"].to_list(), res["nearest_r"].to_list(), strict=True))
@@ -423,8 +406,6 @@ def distances(args: argparse.Namespace) -> None:
     res.write_parquet(args.out)
     print(f"wrote {args.out}", flush=True)
 
-
-# ---------------------------------------------------------------------------------------------- report
 
 def bucket(col: str) -> pl.Expr:
     c = pl.col(col)

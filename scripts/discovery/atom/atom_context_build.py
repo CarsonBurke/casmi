@@ -185,7 +185,6 @@ class Output:
 def catalogue():
     from scripts.discovery import fit_routes_menu
 
-    # Only the raw released menu, never the answer tape.
     fit = fit_routes_menu.load(menus.MENU)
     fit = menus.Menu(
         "fit", fit.owners, fit.sid, fit.groups, fit.valid, fit.scores.astype(np.float32), fit.native

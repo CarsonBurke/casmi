@@ -36,8 +36,6 @@ class Isomer(refit.Inverse):
         self.channels = channels
         self.heads = heads
         if self.policy == "contrast":
-            # Start both channel budgets uniform. Preserve the previous
-            # temperatures so the control and treatment have comparable scale.
             self.precision = nn.Linear(hidden, len(channels) + heads)
             nn.init.zeros_(self.precision.weight)
             nn.init.zeros_(self.precision.bias)
@@ -49,8 +47,6 @@ class Isomer(refit.Inverse):
         hidden = self.encoder(signal)
         odds = self.log_odds(hidden).float()
         channel, head = self.precision(hidden).float().split((len(self.channels), self.heads), dim=1)
-        # Normalize by a fixed fit-population bit count, never by the drawing
-        # whose score is being computed. The training prior is copied at load.
         scale = 40 * channel.softmax(dim=1)
         expected = self.prior.sigmoid().split(self.channels)
         blocks = [
@@ -76,7 +72,6 @@ class Isomer(refit.Inverse):
             return query @ self.candidate(bits).T
         fixed, learned = self._structure_parts(bits)
         device = query.device.type
-        # Keep the same single contraction and matmul precision as candidate().
         dtype = torch.get_autocast_dtype(device) if torch.is_autocast_enabled(device) else query.dtype
         return _FrozenBitsScore.apply(query.to(dtype), fixed.to(dtype), learned.to(dtype))
 
@@ -109,8 +104,6 @@ def _expanded(scores, other, composition, live, negative_group, log_weight):
     Never differentiate a logsumexp of an all-masked row.
     """
     member = (composition[:, None] == composition[None, :]) & live[None, :]
-    # Padding repeats a real positive in the standard loader. Also keep a
-    # finite diagonal for arbitrary inactive rows with unseen composition.
     member.fill_diagonal_(True)
     support = (composition[:, None] == negative_group[None, :]) & (negative_group[None, :] >= 0)
     within = scores.masked_fill(~member, -torch.inf)
@@ -139,8 +132,6 @@ def objective(
     scores = (query @ model.candidate(bits).T).float()
     other = model.negative_scores(query, negative).float()
     retrieval, conditional = refit.ranking_loss(scores, composition, live)
-    # The original diagnostics assume pads repeat a fitting composition.
-    # Also support padding with a distinct sentinel and no in-group rivals.
     conditional = conditional.masked_fill(~live, 0.0)
     expanded = _expanded(scores, other, composition, live, negative_group, log_weight)
     loss = 64 * bce + retrieval.sum() + expanded.sum()

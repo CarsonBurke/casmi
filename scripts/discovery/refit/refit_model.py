@@ -43,7 +43,6 @@ def schedule(groups, *, profile=False):
 
 
 def _start(arm, prior):
-    # Same starting spectral and bit parameters in both arms.
     torch.manual_seed(37883)
     model = refit.Inverse(arm).cuda()
     model.prior.copy_(prior)
@@ -110,8 +109,6 @@ def optimize(arm, table, prior, batches, *, profile=False):
         optimizer.step()
         totals.add_(losses.detach())
 
-    # Warm and capture on a side stream. Warmup consumes real scheduled
-    # batches exactly once. The captured step is executed by replay().
     graph = torch.cuda.CUDAGraph()
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -191,8 +188,6 @@ def declaration(root):
         receipt=root / "producer.json",
         roles=dict(fit=root / "fit.u32"),
         parents={},
-        # One materialization from the physical role. The GPU then revisits
-        # only these rows for EPOCHS optimization passes.
         schedule=("fit",),
     )
 

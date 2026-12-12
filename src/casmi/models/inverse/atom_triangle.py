@@ -23,8 +23,6 @@ class Routes(nn.Module):
         other = a.roll(-1, 2)
         weights = influence.transpose(1, 2)[:, None]
         co = joint_mass(a, other, weights, control == "marginal")
-        # Hand the response of a shared third site to each pair, including
-        # sites whose own posterior receives weight from a different ion.
         u, v = self.roles(sites).view(b, k, n, 2, h, 16).permute(3, 0, 1, 4, 2, 5).unbind()
         bond, observed, direct, two, gain = self.scales.to(a.dtype).T[:, :, None, None].unbind()
         affinity = (u @ v.transpose(-1, -2)) * 0.25
@@ -37,6 +35,5 @@ class Routes(nn.Module):
         via = move @ move
         transition = direct * move + two * via
         back = other @ transition.transpose(-1, -2)
-        # Preserve the average site energy of the provisional assignment.
         back = back - (back * a).sum(-1, keepdim=True)
         return (gain * back).permute(0, 2, 3, 1, 4)

@@ -82,7 +82,6 @@ def expand(old, lex, prices, k, index, options):
     take, rev = bits.unique(fresh)
     exact = fresh[take]
     seen, where = merge(old["exact"][a:b], exact)
-    # Negative ids are placeholders, replaced after each threaded task returns.
     rel = np.where(seen, a + where, -np.cumsum(~seen))
     mapped[need] = rel[rev]
     slots = {

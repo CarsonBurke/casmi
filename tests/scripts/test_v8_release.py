@@ -85,7 +85,6 @@ def _synthetic_fixture(tmp_path: Path):
     pl.DataFrame(rows_ranked).write_parquet(ranked_p)
     pl.DataFrame({"qid": [101, 102], "formula": ["C3H8O", "C3H8O"]}).write_parquet(flags_p)
 
-    # Plugin scores parquet
     plug_p = tmp_path / "phys_plugin.parquet"
     pl.DataFrame({
         "qid": [r["qid"] for r in rows_ranked],
@@ -168,7 +167,6 @@ def test_serve_v8_on_v7fix_synthetic_bit_exact_and_zero_nan(tmp_path: Path):
     assert summary["nan_scores"] == 0
     assert summary["queries"] == 2
 
-    # Direct reference score_bundle
     ref_slots = prepare_v7fix_slots(slots_p, ranked_p, flags_path=flags_p)
     ref_slots, _ = apply_plugins(ref_slots, [plug])
     bundle = load_bundle(bundle_p)
@@ -244,22 +242,18 @@ def test_centered_tta_upgrade_zero_partial_bias_and_full_coverage_equivalence():
     """Centered TTA delta induces exact 0.0 mean offset under partial coverage and exact TTA ranking at 100% coverage."""
     from casmi.v8_unify.decision import add_bilat_forward_column
 
-    # Partial coverage: rows 0..2 get TTA with huge +5.0 calibration offset vs base; rows 3..5 stay base-only
     df_part = pl.DataFrame({
         "qid": [1] * 6,
         "formula": ["C10H10"] * 6,
         "tc_rag": [1.0, 2.0, 3.0, 1.0, 2.0, 3.0],
-        "tc_tta_stock": [6.0, 7.0, 8.0, None, None, None],  # +5.0 offset vs tc_rag!
-        "tc_tta_rag": [6.2, 7.0, 8.8, None, None, None],    # real TTA delta = [+0.2, 0.0, +0.8], mean=+0.333
+        "tc_tta_stock": [6.0, 7.0, 8.0, None, None, None],
+        "tc_tta_rag": [6.2, 7.0, 8.8, None, None, None],
     })
     out_p = add_bilat_forward_column(df_part, group=("qid", "formula"))
     vals = out_p["tc_rag"].to_numpy()
-    # Mean of TTA-covered subset [0..2] MUST equal mean of original base [0..2] == 2.0 (exact 0.000 bias!)
     assert abs(float(vals[:3].mean()) - 2.0) < 1e-12
-    # Uncovered rows [3..5] MUST remain untouched!
     np.testing.assert_allclose(vals[3:], [1.0, 2.0, 3.0], atol=1e-12)
 
-    # Full coverage: centered delta reproduces raw TTA up to a constant shift
     df_full = pl.DataFrame({
         "qid": [1] * 4,
         "formula": ["C10H10"] * 4,
@@ -353,7 +347,6 @@ def test_chunk_e2e_slate_and_merge_parity():
     """Verify <=64 E2E chunking enforces max_chunk strictly and matches unchunked scores (<1e-4) under gauge shift."""
     rng = np.random.default_rng(20261130)
     rows = []
-    # qid 1: K=40 (fits in 1 chunk), qid 2: K=95 (2 chunks), qid 3: K=140 (3 chunks)
     for qid, k_q in ((1, 40), (2, 95), (3, 140)):
         for i in range(k_q):
             rows.append({
@@ -368,12 +361,10 @@ def test_chunk_e2e_slate_and_merge_parity():
     assert len(chunks) == 3
     for c in chunks:
         assert int(c.group_by("qid").len()["len"].max()) <= 64
-    # qid 1 only in chunk 0; qid 2 in chunks 0..1; qid 3 in chunks 0..2
     assert set(chunks[0]["qid"].unique().to_list()) == {1, 2, 3}
     assert set(chunks[1]["qid"].unique().to_list()) == {2, 3}
     assert set(chunks[2]["qid"].unique().to_list()) == {3}
 
-    # Simulate per-chunk gauge shifts (different constant logit offset + noisy p_absent in overflow chunks)
     truth_map = {(int(q), ik): float(s) for q, ik, s in df.select("qid", "ik14", "true_score").iter_rows()}
     q_pa0 = {1: 0.12, 2: 0.34, 3: 0.78}
     chunk_scored = []
@@ -389,12 +380,10 @@ def test_chunk_e2e_slate_and_merge_parity():
     joined = df.join(merged, on=["qid", "ik14"], how="inner", validate="1:1")
     max_abs = float(np.abs(joined["score"].to_numpy() - joined["true_score"].to_numpy()).max())
     assert max_abs < 1e-4
-    # Chunk-0 p_absent preserved for every row of each query
     for qid, pa_exp in q_pa0.items():
         pa_got = joined.filter(pl.col("qid") == qid)["p_absent"].to_numpy()
         np.testing.assert_allclose(pa_got, pa_exp, atol=1e-12)
 
-    # K <= 64 produces 1 chunk with exact 0.0 diff
     small = df.filter(pl.col("qid") == 1)
     c_small = chunk_e2e_slate(small.select("qid", "ik14", "release", "s2"), max_chunk=64, anchor=16)
     assert len(c_small) == 1
@@ -422,7 +411,6 @@ def test_cap_query_spectra_for_pack():
     assert len(capped) == 32
     assert len(set(capped)) == 32
     assert all(8 <= s < 100 for s in capped)
-    # Deterministic on repeat
     assert cap_query_spectra_for_pack(qdf, fake_store, max_scans=32)["spectra"][1].to_list() == capped
 
 

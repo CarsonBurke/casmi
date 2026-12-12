@@ -46,7 +46,6 @@ def mock(base):
     link(owner, FP.name, FP)
     idx = owner / "casmi-isomers-index"
     idx.mkdir()
-    # A basename-only marker. Every used data file is verified by SHA.
     (idx / "casmi-isomers-index.json").write_text("{}")
     for k in ("group_mass", "group_off", "group_formula", "group_rep", "smiles_heap", "smiles_off"):
         link(idx, k + ".npy", IDX / (k + ".npy"))
@@ -78,7 +77,6 @@ def verify(role, scope):
     ):
         raise ValueError("unsafe mount metadata")
     code = small(anchor / "prepare.py", proof["script"])
-    # Prevent any fallback to a local scripts.* module inside the private notebook.
     sys.modules["scripts"] = None
     exec(compile(code, "prepare.py", "exec"), {"__name__": "local_preflight"})
     run = sys.modules["mount_catalogue_run"]

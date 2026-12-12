@@ -33,9 +33,6 @@ from casmi.queries import read_queries
 ROOT = Path(__file__).resolve().parents[4]
 DB = ROOT / "data/db/structures.parquet"
 IDENTITY_CACHE = CACHE / "identities"
-# An edit product is a function of the seed, `edits.py` (the edit operations and the order of `EDITS`, which a
-# task's edit index refers to) and RDKit (`CACHE` is per RDKit version). `chem` gives edits only the formula and
-# mass of a delta, which locate seeds and never reach a product, so a change there keeps the cache.
 EDIT_CACHE = CACHE / f"edit_products_{hashlib.sha1(Path(edits.__file__).read_bytes()).hexdigest()[:12]}"
 
 
@@ -148,7 +145,6 @@ def generate(masses: pl.DataFrame, ppm: float, workers: int, c3_truth: pl.DataFr
     products = products.select("seed_smiles", "edit", pl.col("products").alias("smiles")).explode("smiles").drop_nulls("smiles")
     names = pl.DataFrame({"edit": np.arange(len(EDITS)), "edit_name": [e.name for e in EDITS]})
     gen = seeds.join(products, on=["seed_smiles", "edit"]).join(names, on="edit")
-    # One row per (query, product); keep the most natural-product-like provenance (ties by seed, then edit).
     gen = gen.sort(["seed_organisms", "seed_literature", "seed_ik14", "edit_name"],
                    descending=[True, True, False, False]).group_by("qid", "smiles", maintain_order=True).agg(
         pl.col("edit_name").first(), pl.col("seed_ik14").first(), pl.col("seed_np_likeness").first(),

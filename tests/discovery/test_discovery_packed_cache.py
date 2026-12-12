@@ -27,7 +27,6 @@ def _workspace(context, width):
                 layer.out.weight.normal_(0, 0.1)
         else:
             model = Generator(GeneratorConfig(**config)).eval()
-        # Activate the normally zero-initialized attention and feed-forward outputs.
         for layer in model.decoder:
             for out in (layer.out, layer.cross_out, layer.ffn[-1]):
                 out.weight.normal_(0, 0.1)
@@ -121,8 +120,6 @@ def test_real_decoder_steps_after_two_shrinks_with_partial_eos_and_fillers(conte
     active = master
     lanes = torch.arange(ws.total)
     keep = lanes
-    # Owner 0 has reached EOS before 23, but is retained to fill a bin.
-    # Other retained owners include both EOS and live trajectories.
     stop = torch.where(lanes < 4, 6, torch.where(lanes % 4 == 1, 11, 68))
     for t in range(2 * CHUNK + 1):
         if t in (CHUNK, 2 * CHUNK):

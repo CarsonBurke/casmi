@@ -20,9 +20,9 @@ K = 32
 PROTOCOL = b"casmi.isomer-support.uniform.v1/"
 SOURCES = {
     "refit_catalogue_build.py": "c4258eb170d25ac2b26818de387e8c98a8cce500dd5c5e88576f5779ff0d61bd",
-    "panel_targets_issue.py": "0a07e60d799d739e2e1ab303947ab0c137df051006b1455713d93b859e907c2f",
+    "panel_targets_issue.py": "c0da201472a2ffde1537751db3079de61f7f68a82f59e86d78279cfd33f492cb",
     "refit_structure.py": "7f57789f39f04aeda61a9e82bd333f8465770506596cc78a30aa13a1d90b602b",
-    "refit_model_data.py": "bfd424e4c5b1343b0ed92547ed9a9268807c011ad9838f50c91507f6bab4469a",
+    "refit_model_data.py": "c48309a9ab80fc0720044e125c92ea7cb1157b242192f606a8764bad361956eb",
 }
 
 
@@ -39,12 +39,10 @@ def _inputs():
     structure = refit_structure.load().for_fit(pairs, teacher=(0,))
     owners = structure.owners
     require(len(owners) == 70902 and len(pairs) == 424020, "wrong fit complement")
-    # Restrict at the physical source before materializing keys. No receiver label pack.
     names, keys = panel_targets_issue._source(SimpleNamespace(owners=owners, pairs=pairs))
     rows = panel_targets_issue._cached(names, keys)
     labels = keys.to_numpy().astype("S14")
     require(len(np.unique(labels)) == len(owners), "duplicate fitting target")
-    # This is refit_model_data.formula_ids, without importing its GPU runtime.
     formula, group = np.unique(structure.formula, axis=0, return_inverse=True)
     group = group.reshape(-1).astype("<i4")
     require(

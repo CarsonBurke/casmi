@@ -28,7 +28,6 @@ def test_unpack_and_tied_physics():
 
 
 def test_covariance_matches_tree_derivative():
-    # Three paths meet at the final directed edge. No returning walk.
     edges = [(0, 3), (1, 3), (2, 3), (3, 4), (4, 5)]
     mask = graph_oracle(edges, range(5), 10)
     index = torch.full((3, len(mask)), -1, dtype=torch.int32)

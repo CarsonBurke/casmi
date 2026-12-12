@@ -21,13 +21,8 @@ class IsotopeLikelihood(nn.Module):
             row_formula = batch["row_formula"].long()
             log_transmission = logits.new_zeros(row_spec.shape, dtype=torch.float32)
             log_share = self.emission.isotope_shares(batch, row_spec, row_formula, log_transmission, log_transmission)
-            # Native geometry keeps the actual carrier's centroid when it splits
-            # from the proton column. Condition each ion on the orders represented
-            # for it so the chemical support change preserves its learned mass.
             carrier_only = rows["row_cols"][rows["iso_inv"]].reshape(-1, len(row_spec)).T == COL_CARRIER
             proton = columns(logits.device)[2] == 0
-            # INVALID has exactly zero mass in float32 and keeps the matcher's
-            # synthetic padding item finite when it selects a suppressed column.
             log_share = log_share.masked_fill(carrier_only[:, None, :] & proton[None, :, None], INVALID)
             log_share = log_share - log_share.logsumexp(-1, keepdim=True)
         values = (logits.float()[..., None] + log_share).permute(2, 0, 1).reshape(-1, logits.shape[1])

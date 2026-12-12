@@ -43,7 +43,6 @@ def measure(start, truth, partner, values):
     reciprocal = np.r_[0.0, np.cumsum(1.0 / np.arange(1, n.max() + 1))]
     rr = (reciprocal[ahead + tied] - reciprocal[ahead]) / tied
     maximum = np.maximum.reduceat(relative, lo)
-    # Subtracting the truth can round distinct rival logits into a tie.
     winners = values == np.maximum.reduceat(values, lo)[query]
     count = np.add.reduceat(winners.astype(np.int64), lo)
     nll = maximum + np.log(np.add.reduceat(np.exp(relative - maximum[query]), lo))

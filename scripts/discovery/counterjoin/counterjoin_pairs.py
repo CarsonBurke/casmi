@@ -197,7 +197,6 @@ def choose(v):
     i, slot = np.nonzero(other >= 0)
     j = other[i, slot]
     grades = score[i, slot]
-    # Ties are independent of source ordering and monotone physical graph addresses.
     tie = (i * 214013 + j * 2531011) & 0xFFFF
     order = np.argsort(grades.astype(np.int64) * 65536 + tie)[::-1]
     first, last = i[order], j[order]

@@ -57,7 +57,6 @@ def record(row, slot, columns, table, full, first, ring, out, n):
             if held > 2 or (held and not 0 < atom <= 16):
                 raise ValueError("invalid heavy isotope")
             u, v, w, _, ticks = physical._key(kind == 0, h, held, 0, table[carrier], full, first, ring)
-            # Label element follows retained count in the upper bits of the final limb.
             w |= atom << 20
             tight = int(bool(tolerance.passband(h, np.float64(point[0]), np.float64(point[2])) & 4))
             out[n, 0] = 2 * np.int64(mark) + kind
@@ -101,7 +100,6 @@ def inputs(v, two, inc, t, b):
         and np.array_equal(inc.base_occurrences, t.retained[v.owner]),
         "unaligned increment",
     )
-    # Isotope identity is indexed by the original declared adduct, before modal reassignment.
     carriers = enc._adducts(b._vocab)[b.adduct_id, 0].astype(np.int32)
     assigned = np.repeat(carriers, np.diff(b.peak_off))
     origin = bundle(v, two, v.isotope, inc.base_occurrences, v.channel, assigned[inc.base_occurrences])

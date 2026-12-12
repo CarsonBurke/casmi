@@ -175,7 +175,6 @@ class Plan:
         return self._pin(teacher, training.plan_sha256(**declaration))
 
     def _check(self, teacher, doc, audit):
-        # A clean direct fit does not clear a warm start or a selected teacher.
         self._key(teacher)
         selected, inherited = audit.scopes(doc)
         _require(not selected.any(), "expected a fixed teacher without direct selection")

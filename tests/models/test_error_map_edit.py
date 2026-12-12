@@ -72,18 +72,14 @@ def test_per_atom_error_map_finiteness_and_absent_ion_sensitivity():
     for t in (e_lo, ea_lo, es_lo, ll_lo, e_hi, ea_hi, es_hi, ll_hi):
         assert torch.isfinite(t).all()
 
-    # Absent ion probability strictly increases e_abs on atoms {0,1,2} and leaves {3,4,5} at 0
     assert torch.allclose(ea_lo[0, 0, :3], torch.full((3,), 0.20), atol=1e-5)
     assert torch.allclose(ea_hi[0, 0, :3], torch.full((3,), 0.90), atol=1e-5)
     assert torch.allclose(ea_hi[0, 0, 3:6], torch.zeros(3), atol=1e-5)
 
-    # Supported peak protects atoms {3,4,5}
     assert torch.allclose(es_hi[0, 0, :3], torch.zeros(3), atol=1e-5)
     assert torch.allclose(es_hi[0, 0, 3:6], torch.full((3,), 0.75), atol=1e-5)
 
-    # Combined error e(a) = e_abs(a) - lam * e_supp(a) strictly separates wrong vs verified core
     assert float(e_hi[0, 0, :3].min()) > float(e_hi[0, 0, 3:6].max())
-    # Padded atoms >= 6 are zeroed out
     assert torch.allclose(e_hi[0, 0, 6:], torch.zeros(4))
     assert torch.allclose(ll_hi, torch.tensor([[-2.5]]))
 
@@ -107,7 +103,6 @@ def test_exact_formula_conservation_and_guided_site_restriction(smiles: str):
     n_atoms = len(g)
     atom_error = np.linspace(1.0, -1.0, n_atoms, dtype=np.float32)
 
-    # Verify site restriction: every guided switch touches at least one of top-4 atoms
     us = units(g.bonds, g.hs)
     sw = switches(g.bonds, g.hs, us)
     order, scores = eme.score_switch_sites(sw, atom_error, top_k_atoms=4, mode="guided")
@@ -118,7 +113,6 @@ def test_exact_formula_conservation_and_guided_site_restriction(smiles: str):
         ends = {int(x) for x in sw[idx, 3:7] if x >= 0}
         assert ends & hot, f"switch {ends} did not touch top-4 atoms {hot}"
 
-    # Verify exact formula conservation, dedup, seed exclusion, and budget cap for BOTH modes
     for mode in ("guided", "uniform"):
         props = eme.propose_edits_for_query(
             [(smiles, atom_error)], budget=32, top_k_atoms=4, mode=mode, seed_rng=42
@@ -139,7 +133,6 @@ def test_zero_pc_sids_and_compliance():
 
     src = inspect.getsource(eme)
     tree = ast.parse(src)
-    # Strip module/function/class docstrings so only executable code and string literals are checked
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant):

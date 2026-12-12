@@ -178,7 +178,6 @@ def report(args):
         raise ValueError('report must use the frozen archived rank/weight implementation')
     out = Path(manifest['out'])
     inputs = manifest['inputs']
-    # Frozen source/dependency verification is shared with the coordinator.
     import importlib.util
     coordinator_path = Path(__file__).with_name('coordinator.py')
     if not coordinator_path.exists():

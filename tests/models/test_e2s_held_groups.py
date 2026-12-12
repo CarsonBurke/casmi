@@ -38,7 +38,6 @@ def test_s2_is_ksels_for_any_list_source(sources):
     sel, kg, kg_all, held = sources
     np.testing.assert_array_equal(held_groups(sel, kg), held)
     np.testing.assert_array_equal(held_groups(sel, kg_all), held)
-    # The replay the guard replaces would have drawn another S2 from the larger source.
     assert not np.array_equal(draw_held(np.random.default_rng(SelConfig().seed), np.unique(
         pl.read_parquet(kg_all / "cands.parquet")["group"].to_numpy()), 4), held)
 
@@ -46,7 +45,7 @@ def test_s2_is_ksels_for_any_list_source(sources):
 def test_s2_pinned_beside_the_lists_stands_alone_and_must_agree(sources):
     sel, _, kg_all, held = sources
     _s2(kg_all, held)
-    np.testing.assert_array_equal(held_groups(sel.parent / "no_ksel", kg_all), held)  # the copy alone suffices
+    np.testing.assert_array_equal(held_groups(sel.parent / "no_ksel", kg_all), held)
     np.testing.assert_array_equal(held_groups(sel, kg_all), held)
     _s2(kg_all, held[:-1])
     with pytest.raises(ValueError, match="differ"):

@@ -32,7 +32,6 @@ class Plan:
 
 
 def _masses(values):
-    # Preserve decimal ties even when the same mass is split across many ranks.
     masses = tuple(Fraction(str(value)) for value in values)
     if len(masses) > MAX_RANK or any(p < 0 for p in masses):
         raise ValueError("expected at most 25 nonnegative probabilities")
@@ -55,7 +54,6 @@ def insertion_curve(direct: Mapping[str, float], p: float = 0) -> tuple[Insertio
     cost = Fraction(0)
     for r in range(min(len(q) + 1, MAX_RANK), 0, -1):
         if r <= len(q):
-            # Moving from 25 to 26 loses the entire reward.
             cost += q[r - 1] / (r if r == MAX_RANK else r * (r + 1))
         rows.append(Insertion(r, float(cost), float(r * cost), float(outside), float(offer / r - cost)))
     return tuple(reversed(rows))
@@ -78,13 +76,11 @@ def optimal_merge(direct: Mapping[str, float], menu: Mapping[str, float]) -> Pla
     if sum(masses) > 1:
         raise ValueError("total probability exceeds one")
 
-    # Integer rewards keep comparisons exact without rational arithmetic per state.
     unit = lcm(*(p.denominator for p in masses)) * lcm(*range(1, MAX_RANK + 1))
     weights = tuple(int(p * unit) for p in masses)
 
     @cache
     def solve(i, j, rank):
-        # Next Direct index, next menu index, next output slot. Skips consume no slot.
         if rank > MAX_RANK or (i == n and j == len(keys)):
             return 0, 0, ()
 

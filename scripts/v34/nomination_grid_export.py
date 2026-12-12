@@ -35,7 +35,6 @@ def verify_owners(p, d):
         and split["kept_vs_excluded_ik14_overlap"] == split["kept_vs_excluded_skel_overlap"] == 0,
         "wrong FoldA exclusions",
     )
-    # The signed pair census attests exclusive aliases, including the external fit.
     manifest = nomination.PAIR_PATH.with_name("pairs.json")
     require(digest(manifest) == nomination.judge.MANIFEST, "changed owner certificate")
     cert = json.loads(manifest.read_bytes())
@@ -123,7 +122,7 @@ def verify_context(sp, d):
 def contract(d, sp):
     bound, ms = engine.bind()
     sources = dict(bound["sources"])
-    sources.pop("projection")  # Direct annotation files are not part of training.
+    sources.pop("projection")
     sources.update(
         nomination=digest(Path(nomination.__file__)),
         assembler=digest(Path(grid.__file__)),

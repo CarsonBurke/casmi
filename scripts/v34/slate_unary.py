@@ -50,8 +50,6 @@ def features(a, g, off):
     norm = total(w * w)
     uniform = valid / np.sqrt(total(usable)[scan].clip(min=1))
     weighted = valid * w / np.sqrt(norm[scan].clip(min=1e-16))
-    # This shift is intrinsic to one graph. Neither its evidence mask nor its
-    # posterior depends on what a different candidate predicts for this peak.
     shrink = valid * post * np.sqrt(w)
     shift = total(shrink * res.clip(-5, 5)) / (0.25 + total(shrink))
     centered = res - shift[scan]

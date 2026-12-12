@@ -84,7 +84,6 @@ def drawings(root, sid, pin, *, workers=None):
         for target, source in ((cut_off, first.cut_off), (ring_off, second.ring_off)):
             require(int(target[lo]) + int(source[-1]) < 2**31, "graph incidence overflow")
             target[lo + 1 : hi + 1] = target[lo] + source[1:]
-        # The native kernels reserve all atoms or bonds. Keep realized rows.
         cuts.append(first.cuts.copy())
         masks.append(first.mask.copy())
         rings.append(second.ring.copy())

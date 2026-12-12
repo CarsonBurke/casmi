@@ -141,8 +141,6 @@ def projection(role, batch, raw, x):
         counts = np.sum(list(pool.map(compute, spans)), axis=0)
     elapsed = perf_counter() - t
     archive.features.Scores(values, context).validate(len(owner), n)
-    # Every physical formula is evaluated at exposure one, including exact
-    # catalogue intersections. The product head excludes size information.
     routes = SimpleNamespace(
         owner=owner, group=np.arange(len(atoms)), visible=np.ones(len(atoms)), unknown=np.zeros(n, bool)
     )

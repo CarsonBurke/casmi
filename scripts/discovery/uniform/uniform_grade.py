@@ -25,8 +25,8 @@ from scripts.discovery import system_grade as grade
 
 ROOT = Path("data/tmp/discovery_uniform_20261211")
 REFERENCE = "26ac702d98adb0474d953ea8f2e906ec199273a9e0742df03211f688d0014d5c"
-JUDGE = "3af2df41343a857e794f056f828f5c0d714bc61962d818b06828e86daf5a24bd"
-ROUTE = "4e55e4fc8afe87b471bc569355f27599a0687b1908d2bf089e5e51213c75adc8"
+JUDGE = "d73d2711d5e6cf3ac6c1e2cfb4459371e27ec006dc237baf4dcd77a17abc4cbf"
+ROUTE = "b80e9e6e19b6969019bbcceebde46b8d191aeed0cb0f533dee56beece1996e17"
 SOURCES = ("prior", "free", "native")
 METHODS = (*SOURCES, "lift", "joint")
 SPELLINGS = ("original", "uniform")
@@ -382,7 +382,6 @@ def run(sha):
         and np.array_equal(menu.x["direct"][:, :6], prior["origin"]),
         "candidate or formula order changed",
     )
-    # All evidence is frozen before the first outcome or role ledger read.
     historical, _ = anchor.controls()
     _, source_uid, order = grade.read_release(system_reach.POLICY)
     require(np.array_equal(ids, source_uid), "incumbent order changed")
@@ -465,7 +464,6 @@ def main():
     with usage.Scope() as scope, threadpool_limits(limits=1, user_api="blas"):
         report = run(sha)
     report.update(usage=usage.process(), scope=scope.report())
-    # Serialize before opening the one-shot publication path.
     payload = json.dumps(report, allow_nan=False, indent=2) + "\n"
     with path.open("x") as f:
         f.write(payload)

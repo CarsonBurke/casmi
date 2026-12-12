@@ -48,7 +48,6 @@ def files(index: Path) -> list[Path]:
 def analog_seeds(index: Path, queries: pl.DataFrame, spectra: SpectrumStore, workers: int) -> pl.DataFrame:
     """(qid, smiles, sim): each query's analog structures, best first. `queries`: qid, spectra (rows of `spectra`)."""
     found = search_analogs(queries.select("qid", "spectra"), spectra, _published(index)[1], max(1, workers))
-    # Inner: an analog whose structure the table lacks is no seed.
     return (found.join(pl.read_parquet(index / STRUCTURES), on="mol_id", how="inner", maintain_order="left", validate="m:1")
             .select("qid", "smiles", "sim"))
 

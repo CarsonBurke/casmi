@@ -28,7 +28,6 @@ Graph = tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
 def _found(store, names):
-    # Never extend a store for this audit. The key index is mapped sparsely.
     frame = store.found(pl.Series("smiles", sorted(names), dtype=pl.String))
     require(frame["smiles"].n_unique() == frame.height, "duplicate drawing in shared store")
     return dict(frame.select("smiles", "row").iter_rows())
@@ -182,8 +181,6 @@ def load_fragments(names):
             col["frag_cut_bonds"][f],
             col["frag_formula"][f],
         )
-        # Formula numbers are local to each candidate. Sort by mass with
-        # composition as tiebreak so both support and counts can be compared.
         mass = col["formula_mass"][sl]
         order = np.lexsort((formulas.view(f"V{formulas.strides[0]}").ravel(), mass))
         out[name] = Fragments(formulas[order], mass[order], paths[order], 3 - int(col["status"][r]))
@@ -250,8 +247,6 @@ def observed(a: Fragments, b: Fragments, scans):
             if not prefix:
                 both = left & right & strong
                 totals["shared"] += int(both.sum())
-                # Exclude the candidate-wide opportunity count. Differences
-                # in graph path evidence matter even on a common peak.
                 totals["different_paths"] += int((both & np.any(x[:, 5:] != y[:, 5:], axis=1)).sum())
     for side, (weight, mz) in best.items():
         totals[f"{side}_intensity"], totals[f"{side}_mz"] = weight, mz

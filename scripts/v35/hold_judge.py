@@ -28,8 +28,6 @@ def transition(start, truth, partner, winners):
 def summarize(start, components, truth, partner, scores, groups):
     scored = {key: comparison.measure(start, truth, partner, v) for key, v in scores.items()}
     state = {key: transition(start, truth, partner, row[1]) for key, row in scored.items()}
-    # The earlier contrast implementation fixes a key for the treatment. No earlier
-    # selection scores are present here. Every displayed comparison is full minus control.
     controls = {k: v for k, v in scored.items() if k != "full"}
     require("selection" not in controls, "reserved internal label")
     selected = dict(selection=scored["full"], **controls)

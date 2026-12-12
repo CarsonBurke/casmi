@@ -26,12 +26,10 @@ from casmi.structure import featurise
 from casmi.structure.graph import DrawnCache, drawn_graph
 from casmi.structure.graph import _columns as drawn_columns
 
-# edge cases each store treats specially: charges and 4 H (clipped), unusable (unknown element, > 128 atoms, no
-# atoms, unparsable), a salt, stereo (dropped by the graph, kept by the key), a fragment-heavy ring system
 EDGE = ["[NH4+]", "[O-][S+2]([O-])C", "[P+3]", "[CH3-]", "C[Xe]C", "C" * 129, "C" * 128, "", "not a smiles",
         "[NH4+].[Cl-]", "C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O", "c1ccc2c(c1)c1ccccc1c1ccccc21", "[SiH4]", "[2H]C"]
 CASES = [*SMILES, *EDGE]
-SEED = "OCCCCCCCCCCO"  # the record a full-layout molstore is made with (`_stores`), in no case
+SEED = "OCCCCCCCCCCO"
 
 
 def _molgraph_reference(smiles: str) -> np.ndarray:
@@ -130,8 +128,8 @@ def test_ensure_rows_hold_each_stores_own_records(tmp_path, monkeypatch, databas
     monkeypatch.setattr(featurise, "PER_WORKER", 1)
     monkeypatch.setattr(featurise, "grant", lambda: 2)
     mine = _stores(tmp_path, database, full)
-    asked = pl.Series([*CASES[::-1], *CASES[:5]])  # repeats
-    pool = featurise.pool(1) if held else None  # one worker: a held pool, within the test memory budget
+    asked = pl.Series([*CASES[::-1], *CASES[:5]])
+    pool = featurise.pool(1) if held else None
     try:
         rows = featurise.ensure(asked, mine, workers=2, held=pool, chunk=7, commit_rows=16)
         again = featurise.ensure(asked[:10], mine, workers=2, held=pool)
@@ -176,12 +174,12 @@ def test_make_mixes_stored_graphs_catalogue_records_and_parses(tmp_path, monkeyp
     assert (drawn_rows[:10] >= 0).all() and (drawn_rows[10:] < 0).all()
     copied = featurise.BIT["fp"] | featurise.BIT["molgraph"]
     cat = np.full(len(smiles), -1, np.int64)
-    cat[[3, 12]] = (0, 1)  # one with a stored graph, one without
+    cat[[3, 12]] = (0, 1)
     need = np.full(len(smiles), featurise.DERIVED | featurise.BIT["fp"], np.uint8)
     need[10:] |= featurise.BIT["drawn"]
     interleaved = {}
 
-    def interleave(name, rows, values, lengths):  # the made records alone, and the catalogue rows asked
+    def interleave(name, rows, values, lengths):
         interleaved[name] = rows
         return values, lengths
 
@@ -223,10 +221,10 @@ def test_records_are_full_molstore_records_and_write_only_the_drawn_store(tmp_pa
 
 def test_plan_sizes_the_pool_from_the_work_and_the_grant(monkeypatch):
     monkeypatch.setattr(featurise, "grant", lambda: 4)
-    assert featurise.plan(3000, 8, 1024) == (1, 750)  # under 2 x PER_WORKER: in process
-    assert featurise.plan(20000, 8, 1024) == (4, 1024)  # the grant
-    assert featurise.plan(5000, 8, 1024) == (2, 625)  # 4 tasks a worker
-    assert featurise.plan(5000, 8, 7) == (2, 7)  # a caller's smaller chunk stands
+    assert featurise.plan(3000, 8, 1024) == (1, 750)
+    assert featurise.plan(20000, 8, 1024) == (4, 1024)
+    assert featurise.plan(5000, 8, 1024) == (2, 625)
+    assert featurise.plan(5000, 8, 7) == (2, 7)
     assert featurise.plan(100, 8, 1024) == (1, 128)
 
 
@@ -239,7 +237,7 @@ def test_commit_keeps_held_rows_and_the_first_of_a_repeat(tmp_path):
     rows = featurise.ensure(smiles, stores, workers=1)
     for name in featurise.STORES:
         assert rows[name].tolist() == [first[name][1], 2, 2, first[name][0]]
-    assert all(len(c) == 3 for c in stores.values())  # nothing appended twice
+    assert all(len(c) == 3 for c in stores.values())
 
 
 def test_a_drawn_store_not_written_does_not_make_the_others_recompute(tmp_path, monkeypatch):
@@ -257,7 +255,7 @@ def test_a_mounted_drawn_store_is_read_not_written(tmp_path):
     featurise.ensure(["CCO"], source, workers=1)
     mount = tmp_path / "mount"
     mount.mkdir()
-    for f in source["drawn"].root.iterdir():  # Kaggle's layout: every shipped file a symlink to read-only input
+    for f in source["drawn"].root.iterdir():
         (mount / f.name).symlink_to(f)
     stores = _stores(tmp_path / "run", False)
     stores["drawn"] = DrawnCache(mount)
@@ -267,7 +265,7 @@ def test_a_mounted_drawn_store_is_read_not_written(tmp_path):
     assert rows["drawn"].tolist() == [0, -1] and len(stores["drawn"]) == 1 and len(stores["fp"]) == 2
     _holds_references(stores, rows, ["CCO", "CC#N"])
     assert stores["drawn"].rows(pl.Series(["CCO"]), workers=1).tolist() == [0]
-    with pytest.raises(AssertionError, match="rows missing"):  # its own rows: a mount lacking one fails, never -1
+    with pytest.raises(AssertionError, match="rows missing"):
         stores["drawn"].rows(pl.Series(["CCO", "CCCl"]), workers=1)
     assert len(stores["drawn"]) == 1
 

@@ -93,7 +93,6 @@ def code(pins):
     )
     name = D + "observed_early_rank.py"
     modules[name] = replace_once(modules[name], b"observed_issue_rank as rank", b"runtime as rank")
-    # The lookup table has a module-level initialization loop. Include it verbatim.
     frag = base.source_file("casmi/fragments").read_text()
     start = frag.index("ONE = np.uint64(1)")
     stop = frag.index("@njit(cache=True)\ndef _cut_components", start)

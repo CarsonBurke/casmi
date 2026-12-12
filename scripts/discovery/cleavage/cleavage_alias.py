@@ -14,7 +14,6 @@ from scripts.discovery import cleavage_grade as grade
 from scripts.discovery import rel_site_inputs
 from scripts.discovery.refit_model_data import require
 
-# Each subsequent filter preserves an explicit bijection on the preceding observations.
 DIFFERENT, OBSERVED, FULL = 0, 1, 2
 
 
@@ -32,7 +31,6 @@ def _side(whole, cut, root, direction, dest):
     dest[3] = ring
     dest[4] = cut[4]
     for i in range(5, 24):
-        # Signed arithmetic is essential for the complementary charge.
         bias = 128 if i == 6 else 0
         part = np.int32(cut[i]) - bias
         dest[i] = np.int32(whole[i]) - bias - part if direction else part
@@ -148,8 +146,6 @@ def _compare(index, sites, whole, off, cuts, at, hits, left, right):
                     break
             if not valid:
                 break
-            # At OBSERVED, equality of event totals rules out unmatched
-            # nonempty cuts on the right. FULL also requires equal lengths.
             answer[i] = stage
     return answer
 
@@ -207,7 +203,6 @@ def witnesses(bridge, sites, target):
 
 def profile():
     bridge, sites = physical("receiver")
-    # Slot zero or first live slot throughout, without labels or score tapes.
     target = (bridge.index > 0).argmax(1)
     return witnesses(bridge, sites, target)[-1]
 

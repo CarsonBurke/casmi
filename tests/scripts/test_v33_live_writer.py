@@ -65,7 +65,6 @@ def _resign(root, name):
 
 @pytest.fixture
 def bundle(tmp_path):
-    # One compact anonymous donor. The oxygenated query can generate isomers.
     vocab = w.Vocab.build({"C", "O"})
     names = ["[M+H]+"]
     cfg = w.WriterConfig(
@@ -142,7 +141,6 @@ def bundle(tmp_path):
 
 
 def test_real_cpu_issue_without_repository_scripts(bundle, monkeypatch):
-    # Re-import the entry point to cover both top-level and deferred imports.
     import casmi.v33
 
     monkeypatch.delattr(casmi.v33, "live_writer")

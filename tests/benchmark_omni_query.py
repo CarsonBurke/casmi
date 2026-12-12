@@ -99,7 +99,7 @@ def main():
     torch.manual_seed(0)
     net = Query(args.d, args.layers, 16, 64, n_adducts, args.heads).to(dev)
     info["params"] = sum(p.numel() for p in net.parameters())
-    with torch.no_grad():  # off the zero initialisation, so every branch computes
+    with torch.no_grad():
         for p in net.parameters():
             p.add_(0.02 * torch.randn_like(p))
     iv, iw = spectrum_index(v, shape), spectrum_index(w, shape_w)
@@ -122,7 +122,6 @@ def main():
         compile_s = time.time() - t
         train_ms = timed(step, args.reps)
         train_mem = torch.cuda.max_memory_allocated() / 2**30
-        # The step as the trainer runs it: forward and backward replayed from one CUDA graph (launch overhead gone).
         try:
             gt = torch.cuda.CUDAGraph()
             s = torch.cuda.Stream()
@@ -160,7 +159,6 @@ def main():
             graph_ms = timed(g.replay, args.reps)
             a = fwd()
             b = fwd(w, iw, sh=shape_w)
-        # Jitter: every slot's and peak's outputs in the two packings, matched through the query order.
         slot_a, peak_a, slot_b, peak_b = [], [], [], []
         s0, p0 = np.cumsum([0] + [len(q) for q in queries]), np.cumsum([0] + [sum(len(x["mz"]) for x in q) for q in queries])
         ob = [queries[i] for i in order]

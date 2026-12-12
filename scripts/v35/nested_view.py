@@ -44,8 +44,6 @@ def half(data: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], np.ndarray
     ):
         raise ValueError("misaligned physical channels")
 
-    # Every prefix starts at slot zero locally, so dividing the cumulative
-    # full widths by two also gives the exact compacted boundaries.
     smaller = {"start": start // 2}
     if "target" in data:
         target = data["target"]

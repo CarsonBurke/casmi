@@ -177,7 +177,6 @@ def score_formula_head_blind(
         m0_t = model.neutral_mass_from_pmz(ev_t["s_adduct"], ev_t["s_pmz"])
         m0_np = m0_t.detach().cpu().numpy()
 
-        # Filter to finite positive M_0 with >= 1 exact-mass candidate in ±tol_ppm
         active_idx: list[int] = []
         active_qids: list[int] = []
         active_m0: list[float] = []
@@ -389,7 +388,6 @@ def select_shelf_with_quotas(
     def _safe_sort_expr(col_name: str) -> pl.Expr:
         return pl.when(pl.col(col_name).cast(pl.Float64).is_finite()).then(pl.col(col_name).cast(pl.Float64)).otherwise(None)
 
-    # 1. Primary top base_k by score_col (NaN/inf sorted strictly last via _safe_sort_expr)
     if base_k > 0:
         base = (
             df.with_columns(_safe_sort_expr(score_col).alias("__s_ord"))
@@ -403,7 +401,6 @@ def select_shelf_with_quotas(
     selected_ids = base.select("_row_id")
     parts = [base]
 
-    # 2. Pure-spectral quota (excluding already selected)
     if spectral_col is not None and spectral_quota > 0:
         rem = df.join(selected_ids, on="_row_id", how="anti")
         spec_picks = (
@@ -416,7 +413,6 @@ def select_shelf_with_quotas(
         parts.append(spec_picks)
         selected_ids = pl.concat([selected_ids, spec_picks.select("_row_id")])
 
-    # 3. FormulaHead guaranteed formula quota (only for FH formulas with 0 rows so far; capped to fh_top_k per qid)
     if fh_df is not None and fh_quota_per_formula > 0:
         cur = pl.concat(parts)
         present_f = cur.select(pl.col("qid").cast(pl.Int64), pl.col("formula").cast(pl.String)).unique()
@@ -445,7 +441,6 @@ def select_shelf_with_quotas(
             parts.append(fh_picks)
             selected_ids = pl.concat([selected_ids, fh_picks.select("_row_id")])
 
-    # 4. Backfill any remaining slots up to top_k by score_col
     chosen = pl.concat(parts)
     counts = chosen.group_by("qid").agg(pl.len().alias("_n_chosen"))
     rem = (

@@ -106,7 +106,6 @@ def fit():
     names, x, _, _ = base.extract(obs, g, off, idx)
     keep = pc.arm_indices(names, "conditional")
     require(tuple(np.asarray(names)[keep]) == issuer.names and names[0] == "raw", "feature order changed")
-    # Match the original fit's row-major scaling, before selecting columns.
     scales = np.sqrt((x * x).mean(0))[keep]
     require(np.array_equal(np.where(scales > 1e-8, scales, 1.0), issuer.scale), "RMS mismatch")
     folds = p["fold"].to_numpy()

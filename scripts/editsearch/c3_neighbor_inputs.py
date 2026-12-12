@@ -49,8 +49,6 @@ def _spec2fp(data: Path, queries: pl.DataFrame, blocked: pl.Series) -> tuple[pl.
     binding = read(pack)["inputs"]
     bucket = require_digest(data / HOLDOUT, binding["clean_z_buckets"])
     require_digest(data / ISOMERS / "meta.json", binding["clean_z_isomer_store"])
-    # Negative physical row IDs are injected benchmark drawings, including the
-    # truth. Membership in the real catalogue is enough to veto them.
     observed = queries.filter(~pl.col("qid").is_in(list(TRAINING_COPIES))).select(
         pl.col("qid").cast(pl.UInt32), "formula")
     real = (pl.scan_parquet(bucket).filter(pl.col("row") >= 0).select("qid", "ik14", "row")

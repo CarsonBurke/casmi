@@ -33,8 +33,8 @@ def test_bpi_scale_invariance():
     ]
     obs0 = extract_bag_observation(base_scans)
     assert obs0.pol_obs is not None
-    assert len(obs0.adduct_obs) == 2  # Na/H and Form/M-H
-    assert len(obs0.ce_bpi_obs) == 3  # 20->40, 40->60, 20->60
+    assert len(obs0.adduct_obs) == 2
+    assert len(obs0.ce_bpi_obs) == 3
     assert len(obs0.step_bpi_obs) == 1
     assert len(obs0.prec_bpi_obs) == 3
 
@@ -82,16 +82,16 @@ def test_gnps_sentinel_filter():
 def test_physchem_acid_base_and_lability_motifs():
     """Zero-RDKit Numba extractor detects canonical acidic, basic, chelating, and labile motifs from packed graphs."""
     mols = [
-        "O=C(O)c1ccccc1",                           # 0: benzoic acid
-        "Oc1ccccc1",                                # 1: phenol
-        "CCN(CC)CC",                                # 2: triethylamine
-        "c1ccncc1",                                 # 3: pyridine
-        "c1ccc2[nH]ccc2c1",                         # 4: indole
-        "OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O",   # 5: glucose
-        "NS(=O)(=O)c1ccccc1",                       # 6: benzenesulfonamide
-        "CC(=O)OC",                                 # 7: methyl acetate
-        "Nc1ccccc1",                                # 8: aniline
-        "",                                         # 9: empty graph safety
+        "O=C(O)c1ccccc1",
+        "Oc1ccccc1",
+        "CCN(CC)CC",
+        "c1ccncc1",
+        "c1ccc2[nH]ccc2c1",
+        "OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O",
+        "NS(=O)(=O)c1ccccc1",
+        "CC(=O)OC",
+        "Nc1ccccc1",
+        "",
     ]
     g = graph_from_smiles(mols)
     rows = np.arange(len(mols), dtype=np.int64)
@@ -129,7 +129,6 @@ def test_model_forward_and_anchor_pinning():
 
     cfg = IonizeBayesConfig(d_gnn=32, n_gnn_layers=2, d_wl=32, d_phys=32, d_trunk=64)
     model = IonizeBayesNet(cfg)
-    # Perturb raw offsets and verify row 0 (enveda-180) and col 0 ([M+H]+) remain pinned to 0
     with torch.no_grad():
         model.lib_alpha_off.fill_(1.23)
         model.lib_prec_off.fill_(0.77)
@@ -152,14 +151,11 @@ def test_model_forward_and_anchor_pinning():
     )
     assert out.shape == (len(mols), PARAM_DIM)
     assert torch.isfinite(out).all()
-    # Heteroscedastic delta_log_sigma is strictly bounded by hetero_clamp
     assert float(out[:, 27:33].abs().max().item()) <= cfg.hetero_clamp + 1e-6
-    # Backward pass check
     out.pow(2).mean().backward()
     grad_ok = any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
     assert grad_ok
 
-    # Coupled physical ionization latent (v3) forward + backward + reg check
     cfg_c = IonizeBayesConfig(d_gnn=32, n_gnn_layers=2, d_wl=32, d_phys=32, d_trunk=64, coupled_latent=True)
     model_c = IonizeBayesNet(cfg_c)
     out_c = model_c(

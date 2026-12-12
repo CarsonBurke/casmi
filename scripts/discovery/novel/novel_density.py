@@ -45,7 +45,6 @@ def prepare():
     _, placement, _ = base.model.load(base.PIN)
     doc, rows, raw, ptr = base.graph.load(base.model.encoding.PIN)
     choices = base.graph.selection.load(base.graph.PIN)[1]
-    # Verify every private position before sharing a physical graph.
     private = local.probe(placement["ptr"], arrays["score"][1], DEPTH)
     query = np.searchsorted(placement["ptr"][1:], private, side="right")
     physical, inverse = np.unique(placement["slots"][private], return_inverse=True)
@@ -83,8 +82,6 @@ def prepare():
     h = h[order]
     admitted = admitted[order]
     require((h[1:] != h[:-1]).all(), "ambiguous physical drawing digest")
-    # Remove a measured parent under an alternative spelling too. Use exact
-    # graph ids where available and compute covered spectral drawing ids only.
     seed = choices["sid"]
     known = seed < len(identities)
     digest = np.zeros(len(seed), np.uint64)

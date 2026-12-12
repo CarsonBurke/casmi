@@ -111,7 +111,6 @@ def training_table(stats):
     args = parent.parent.features(table, rows, physical)
     net = make("direct").cuda()
     control = previous.make("six").cuda()
-    # Compare with learned-scale, nonzero site and shift projections.
     for layer in (net.directed, net.arc, net.segment, net.delay):
         torch.nn.init.normal_(layer.weight, std=0.03)
     state = net.state_dict()
@@ -121,8 +120,6 @@ def training_table(stats):
         candidate = net(*args)
     p, d = rows.restore(candidate)
     b = net.price(table.prior[ids], table.native[ids], p, table.groups[ids])
-    # The training accumulation uses concurrent FP32 additions. The signed
-    # matched scalar and six comparisons use deterministic issue kernels.
     error = float((base - candidate[0]).abs().max())
     require(
         error < 1.0e-4

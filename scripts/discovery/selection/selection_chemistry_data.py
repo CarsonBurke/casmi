@@ -167,7 +167,6 @@ def project():
     g = np.searchsorted(bank.off, sid, side="right") - 1
     source = np.vstack([m["group"][:, :128] for m in menus.values()])
     require(np.array_equal(source[allow], g[take[:, :128][allow]]), "wrong composition")
-    # Time the first occupied block, then retain its features for the full pass.
     k = 16384
     x = np.empty((len(g), chem.WIDTH), np.uint16)
     x[:k] = chem.counts(bank.formula[g[:k]], graphs[:k])

@@ -59,26 +59,22 @@ DIR = "docs/ideas"
 INDEX = f"{DIR}/README.md"
 NAME = re.compile(r"^([a-z0-9][a-z0-9-]*)\.md$")
 REPORT_NAME = re.compile(r"\d{4}-\d{2}-\d{2}_ideation_[a-z0-9][a-z0-9_-]*\.md")
-FIELDS = ("idea", "title", "status", "since", "pitch")  # required, in this order
+FIELDS = ("idea", "title", "status", "since", "pitch")
 OPTIONAL = ("topics", "parked", "supersedes", "records", "code")
 STATUSES = ("open", "building", "parked")
-FROZEN = ("idea", "title", "since", "pitch")  # header fields that keep their first committed value
-# what an attempt's result is about: the part of the attempt it constrains
+FROZEN = ("idea", "title", "since", "pitch")
 LOCI = ("implementation", "objective", "inputs", "training-signal", "negatives", "comparison", "budget",
         "data", "review", "unexplained", "pending", "none")
-# `review`: an argument, not a measurement; `pending`: no result yet; `none`: it worked
-EXPLAINED = tuple(x for x in LOCI if x not in ("review", "unexplained", "pending", "none"))  # loci that can park
+EXPLAINED = tuple(x for x in LOCI if x not in ("review", "unexplained", "pending", "none"))
 CLAIM = "## Claim"
 ATTEMPTS = "## Attempts"
 LOCUS = re.compile(r"^Failure locus: *([a-z-]+)", re.M)
 ATTEMPT = re.compile(r"^### (20\d\d-\d\d-\d\d): \S", re.M)
 REVISION = re.compile(r"^## Revision 20\d\d-\d\d-\d\d\b")
 HEADING = re.compile(r"^#{2,3} .*", re.M)
-# the skeleton `new` writes: check rejects it, and it is the one text that may be replaced
 PITCH = "(one line: the idea at full strength)"
 SKELETON = ("The idea at full strength: the mechanism, what it would buy at the ceiling, and why it should work on "
             "this problem. No hedging and no kill criteria here; those belong to an attempt.")
-# a commit may edit an idea's committed text only by saying so: a trailer `Idea-edit: <slug>: <why>` per file
 TRAILER = "Idea-edit"
 
 
@@ -160,7 +156,7 @@ def _blobs(root: Path, specs: list[str]) -> dict[str, str]:
     """The text of each `<rev>:<path>` or blob id that exists, by spec."""
     out = _git(root, "cat-file", "--batch", stdin="".join(s + "\n" for s in specs).encode())
     texts, pos = {}, 0
-    for spec in specs:  # "<sha> blob <size>\n<bytes>\n", or "<spec> missing\n"
+    for spec in specs:
         nl = out.index(b"\n", pos)
         head = out[pos:nl].split()
         if head[-1] == b"missing":
@@ -187,8 +183,8 @@ def revisions(root: Path) -> list[tuple[str, str, list[str | None], str | None, 
     log = _git(root, "log", "--topo-order", "--diff-merges=separate", "--full-history", "--no-renames",
                "--no-ext-diff", "--name-only",
                f"--format=%x00%H %P%x01%(trailers:key={TRAILER},valueonly,separator=%x02)%x01", "--", DIR).decode()
-    touched: dict[tuple[str, str], None] = {}  # (commit, path), newest first (a merge lists once per parent)
-    parents, own, later = {}, {}, []  # later: (slug, commit prefix, excusing commit)
+    touched: dict[tuple[str, str], None] = {}
+    parents, own, later = {}, {}, []
     for block in log.split("\0")[1:]:
         shas, trailers, names = block.split("\x01", 2)
         sha, *ps = shas.split()
@@ -204,7 +200,7 @@ def revisions(root: Path) -> list[tuple[str, str, list[str | None], str | None, 
         for path in names.split():
             if _is_idea(path):
                 touched.setdefault((sha, path), None)
-    order = {sha: i for i, sha in enumerate(parents)}  # topo order: a descendant comes before its ancestors
+    order = {sha: i for i, sha in enumerate(parents)}
     specs = sorted({f"{r}:{path}" for sha, path in touched for r in [sha, *parents[sha]]})
     texts = _blobs(root, specs)
     out = []
@@ -244,7 +240,7 @@ def removed(old: str, new: str) -> list[str]:
         while k < len(b) and b[k] != key:
             k += 1
         if k == len(b):
-            out.append(ln)  # not consumed: the lines after it may still match where it would have been
+            out.append(ln)
         else:
             j = k + 1
     return out
@@ -327,14 +323,12 @@ def problems(root: Path | None = None) -> list[str]:
     hint = (f" (if it must, its commit says so with a trailer `{TRAILER}: <slug>: <why>`, or a later commit with "
             f"`{TRAILER}: <slug>@<commit>: <why>`)")
     for sha, n, olds, new, excused in revisions(root):
-        # A merge answers only for what every parent held: a line or field a branch already changed was checked
-        # (or excused) in that branch's own commit.
         had = [o for o in olds if o is not None]
         if excused or not had:
             continue
         where = f"{DIR}/{n} in {sha[:10]}"
         if new is None:
-            if len(had) == len(olds):  # a merge keeping one side's deletion was checked in that side's commit
+            if len(had) == len(olds):
                 out.append(f"{where}: deleted: ideas are never removed (park it, or supersede it with a new idea)")
             continue
         olds = had

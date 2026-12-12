@@ -36,8 +36,6 @@ COMPARISONS = (
 )
 
 
-# These supplied supports use the original evaluation geometry. Only the
-# training path is replaced by the new out-of-fold raw competitor release.
 class Table(TRAIN.path_device.Table):
     def __init__(self, role):
         super().__init__(role)
@@ -77,8 +75,6 @@ def corrections(nets, table, ids, cap):
     with torch.autocast("cuda", dtype=torch.bfloat16):
         nominal, contrast = nets["separated"].response(*args).unbind(0)
         effects = tuple(nominal if a == "separated" else nets[a](*args) for a in TRAIN.ARMS)
-        # Unshifted absolute chemical energies on every virtual row. Never
-        # integrate the relative formula odds before restoring other carriers.
         effects += (nominal + contrast, baseline(*args))
     return torch.stack((*effects, *effects)), physical[0][0].overflow | physical[3].batch.overflow
 

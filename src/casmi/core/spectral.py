@@ -63,7 +63,6 @@ def entropy_similarity(mz_a, in_a, mz_b, in_b, tol_da=0.01, tol_ppm=0.0, max_mz=
     mb, ib = _centroid(mb, ib, tol_da * 0.5)
     pa = _weighted(ia)
     pb = _weighted(ib)
-    # Greedy matching by intensity product over candidate pairs within tolerance.
     na, nb = len(ma), len(mb)
     pairs_a = np.empty(na * 4 + 16, np.int64)
     pairs_b = np.empty(na * 4 + 16, np.int64)
@@ -85,8 +84,6 @@ def entropy_similarity(mz_a, in_a, mz_b, in_b, tol_da=0.01, tol_ppm=0.0, max_mz=
             score[n] = pa[i] * pb[j]
             n += 1
             j += 1
-    # Similarity = sum over matched pairs of [(x+y) ln(x+y) - x ln x - y ln y] / ln 4, which equals
-    # 1 - (2 S(merged) - S(a) - S(b)) / ln 4 for the merged spectrum (a + b) / 2.
     order = np.argsort(-score[:n])
     used_a = np.zeros(na, np.bool_)
     used_b = np.zeros(nb, np.bool_)

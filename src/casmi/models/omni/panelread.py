@@ -43,13 +43,13 @@ from casmi.omni.evaluate import panel_answers
 
 KEYS = ["qid", "ik14"]
 FOLDS = 5
-INCUMBENTS = {  # name: (file in bench's work directory, its score column)
+INCUMBENTS = {
     "stage1": ("shortlist/stage1.parquet", "score"),
     "stage2": ("rank-stage2/stage2.parquet", "score"),
     "F": ("readout/forward-readout.parquet", "fwd_readout"),
     "q": ("writer/rows.parquet", "writer"),
 }
-LEAKY = frozenset(INCUMBENTS)  # trained on the panels' spectra: no incumbent is guard-clean yet
+LEAKY = frozenset(INCUMBENTS)
 
 
 def leaky(name: str) -> bool:
@@ -77,7 +77,6 @@ def rows(out: Path, panel: Path, work: Path | None, names: list[str]) -> tuple[p
             s = pl.read_parquet(work / file, columns=[*KEYS, column]).rename({column: name})
             t = t.join(s, on=KEYS, how="left", validate="1:1", maintain_order="left")
             found.append(name)
-    # Rows without a metric key are no slot of the list as issued (bench's conditional read drops them alike).
     t = t.filter(pl.col("key").is_not_null()).with_columns(pl.col(*names, *found).cast(pl.Float64))
     return t.sort("qid", maintain_order=True), found
 
@@ -146,7 +145,7 @@ def fit_weight(za: np.ndarray, zb: np.ndarray, g: np.ndarray, y: np.ndarray) -> 
     finite = np.isfinite(za) & np.isfinite(zb)
     if not finite.any():
         return 0.0
-    has = np.bincount(g[finite], weights=y[finite], minlength=g.max() + 1) > 0  # a scored truth
+    has = np.bincount(g[finite], weights=y[finite], minlength=g.max() + 1) > 0
     keep = has[g] & finite
     if not keep.any():
         return 0.0

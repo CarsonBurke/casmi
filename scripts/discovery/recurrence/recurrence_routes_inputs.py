@@ -111,8 +111,6 @@ def local(source, selected, b):
         channel=rows.channel[take],
         whole=rows.whole,
     )
-    # The 39839 projection supplies all retained addresses. Only missing
-    # pair incidence and the original fractional-intensity denominator remain.
     pmz = b.precursor_mz.astype(np.float64, copy=False)
     mz = b.mz.astype(np.float64, copy=False)
     total = np.add.reduceat(b.intensity.astype(np.float64, copy=False), peaks[:-1])

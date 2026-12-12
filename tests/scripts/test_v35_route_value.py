@@ -12,8 +12,6 @@ from scripts.v35.route_value import Action, Candidate, Event, Query, Slate, allo
 
 
 def _literal(slate):
-    # Enumerate each possible answer and all its equally likely ranked positions.
-    # Use production comparisons independently of the policy's sorted searches.
     total = Fraction(0)
     scores = np.array([c.score for c in slate.candidates if c.score is not None])
     for candidate in slate.candidates:
@@ -32,7 +30,6 @@ def _expand(cost, *candidates, missing=0):
 
 
 def _rerank():
-    # Strong evidence for the newly added key also revises the visible odds.
     current = Slate((Candidate("a", 1, 0.6), Candidate("b", 0, 0.2)), 0.2)
     promote = Slate((Candidate("b", 2, 0.3), Candidate("c", 0, 0.2), Candidate("a", 1, 0.4)), 0.1)
     drop = Slate((Candidate("c", 3, 0.1), Candidate("a", 1, 0.8), Candidate("b", None, 0.1)), 0)
@@ -86,7 +83,7 @@ def test_highest_missing_risk_can_waste_the_only_purchase():
         assert values(hard)[1][1].delta == gain
         (plan,) = allocate((hard, easy), (1,))
         assert plan.actions == (0, 1)
-        assert plan.gain == Fraction(3, 20)  # .30 over two equally weighted owners.
+        assert plan.gain == Fraction(3, 20)
 
 
 def _empty(*options):
@@ -117,8 +114,6 @@ def test_all_combinations_of_exclusive_actions_and_outcomes():
         many,
         Query(old, ()),
     )
-    # Expectations sum across questions. Compute every event's expectation
-    # directly from its conditional posterior, without incremental accounting.
     menu = []
     for q in queries:
         options = [(0, _literal(q.visible))]
@@ -164,6 +159,5 @@ def test_bad_probabilities_and_future_reports_are_rejected(bad):
         Query(q.visible, (Action(1, ({"chance": 1, "truth_key": "a"},)),)),
     ]
     for item in wrong:
-        # Invalid hypotheses fail before policy selection even when unaffordable.
         with pytest.raises(ValueError):
             allocate((item,), (0,))

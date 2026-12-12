@@ -21,20 +21,11 @@ ROOT = Path(__file__).resolve().parents[2]
 REFIT_PRIORITY = 2
 LIVE = {"queued", "held", "running"}
 GPUSCOPE = ROOT / "scripts/host/gpuscope"
-# Inverse reads on the clean W1 stack (2026-11-21, 52 parts): anon peak 2.23 GB, reserved VRAM 9.44 GiB.
 INVERSE_READ = {"memory_max": "2800M", "vram": 10}
-# Forward peaks, readout and stage-2 shortlist scoring have no GPU measurement yet: the old 4 GiB scope cap and a VRAM
-# bound above the forward model's batch working set. Their manifests record gpu_peak_bytes; tighten after the first.
 FORWARD_SCORE = {"memory_max": "4G", "vram": 12}
-# What each lease declares to mlq, which admits on measured and declared memory, VRAM and CPU (controlled admission,
-# 2026-11-22). `memory` is the attempt's hard cap over gpuscope's scope, the wrapper and page cache: about 1.3x the
-# peak with page cache. An inverse read peaked at 4.5 GB with page cache (job 23035, at the lead's 7G); forward and
-# training are unmeasured. VRAM is gpuscope's bound, charged in full until a run confirms it.
 INVERSE_READ_JOB = {"memory": "7G", "vram": INVERSE_READ["vram"], "cpus": 2}
 FORWARD_JOB = {"memory": "8G", "vram": FORWARD_SCORE["vram"], "cpus": 2}
 INVERSE_TRAIN_JOB = {"memory": "8G", "vram": 28, "cpus": 4}
-# No compile directory of its own: Inductor's is the host's one shared cache (`casmi.compile_cache`), keyed by
-# content, and Numba's is its default (beside the source, or the user's cache for a read-only snapshot).
 
 
 JOB_SCOPES = ("/agents-casmi.slice/cpujob-", "/mlqueue.slice/mlq-")
@@ -60,7 +51,7 @@ def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None,
             raise ValueError(f"GPU stage {module} must declare its measured host memory and VRAM")
         scope = [str(GPUSCOPE), "--mem", memory_max, "--vram", str(vram), "--"]
     elif job_scope or job_scope is None and in_job_scope():
-        scope = []  # the job's own scope caps and measures the stage; its declaration covers the largest stage
+        scope = []
     else:
         scope = ["systemd-run", "--user", "--scope", "--slice=agents.slice", "--property=CPUWeight=idle",
                  "--property=IOWeight=1", f"--property=MemoryMax={memory_max or '6G'}", "--property=MemorySwapMax=0"]
@@ -110,7 +101,6 @@ def submission(key: str, name: str, limit_s: int, command: list, *, memory: str,
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *map(str, command)]
 
 
-# How long `job_state` waits out an unreachable mlqd (a restart takes seconds) before it gives up.
 REACH_TRIES, REACH_EVERY_S = 60, 10
 
 
@@ -256,7 +246,7 @@ def main() -> None:
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--checkpoint", type=Path)
     p.add_argument("--prepared-fit", type=Path, help="score with the fit’s sealed source")
-    p.add_argument("--workers", type=int, default=2, choices=range(1, 5))  # the host's worker limit
+    p.add_argument("--workers", type=int, default=2, choices=range(1, 5))
     p.add_argument("--without-library", action="store_true")
     p.add_argument("--prepare-only", type=int, default=0, metavar="PARTS", help="stage bounded CPU inputs without a lease")
     a = p.parse_args()

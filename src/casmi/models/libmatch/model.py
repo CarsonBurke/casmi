@@ -77,9 +77,9 @@ def align(peaks: Peaks, q_row: torch.Tensor, r_row: torch.Tensor):
     pair features [U, C, k, F_pair] (float), pair categoricals (q domain, r domain, q adduct, r adduct, r unit)."""
     pad = r_row < 0
     r = r_row.clamp(min=0)
-    qm = peaks.mz[q_row]                        # [U, P]
+    qm = peaks.mz[q_row]
     qi = peaks.inten[q_row].float()
-    rm = peaks.mz[r]                            # [U, C, k, P]
+    rm = peaks.mz[r]
     ri = peaks.inten[r].float()
     q_mode = peaks.mode[q_row][:, None, None]
     same_mode = peaks.mode[r] == q_mode
@@ -91,18 +91,17 @@ def align(peaks: Peaks, q_row: torch.Tensor, r_row: torch.Tensor):
     r_frag = (rm_d < r_prec[..., None] - 1.6) & (ri > 0)
     q_frag = (qm < peaks.precursor[q_row][:, None] - 1.6) & (qi > 0)
 
-    tol = torch.clamp(qm * 1e-5, min=0.01)[:, None, None, :, None]          # [U,1,1,P,1]
-    ri_ = ri[..., None, :]                                                     # [U,C,k,1,P]
+    tol = torch.clamp(qm * 1e-5, min=0.01)[:, None, None, :, None]
+    ri_ = ri[..., None, :]
 
     def channel(ref_mz, valid):
-        d = (qm[:, None, None, :, None] - ref_mz[..., None, :]).abs()           # [U,C,k,P,P]
+        d = (qm[:, None, None, :, None] - ref_mz[..., None, :]).abs()
         v = valid[..., None, :]
         fine = (d <= tol) & v
         coarse = (d <= 0.3) & v
         m_fine = torch.where(fine, ri_, 0).amax(-1)
         m_coarse = torch.where(coarse, ri_, 0).amax(-1)
         err = torch.where(fine, d, 1.0).amin(-1) / tol[..., 0]
-        # reference peaks explained by any query peak (fine / coarse)
         qv = (qi > 0)[:, None, None, :, None]
         ex_fine = ((d <= tol) & qv).any(-2)
         ex_coarse = ((d <= 0.3) & qv).any(-2)
@@ -157,7 +156,6 @@ class Block(nn.Module):
         self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
 
     def _attn(self, x, qkv, o, mask):
-        # x [N, L, d]; mask [N, L] True = valid
         n, l, d = x.shape
         q, k, v = qkv(x).view(n, l, 3, self.h, d // self.h).permute(2, 0, 3, 1, 4)
         y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask[:, None, None, :])
@@ -195,12 +193,12 @@ class Reader(nn.Module):
         unit_list/unit_pos [U] (list index in batch, scan slot). Returns logits [n_lists, 1 + C]."""
         u, c, k, p, _ = cell.shape
         acq = (self.pair(pair) + self.q_dom(cats[0]) + self.r_dom(cats[1]) + self.q_add(cats[2]) + self.r_add(cats[3])
-               + self.r_unit(cats[4]))                                         # [U,C,k,d]
-        qp = self.qpeak(qfeat)                                                  # [U,P,d]
-        e = self.cell_mlp(self.cell(cell) + acq[:, :, :, None] + qp[:, None, None])   # [U,C,k,P,d]
+               + self.r_unit(cats[4]))
+        qp = self.qpeak(qfeat)
+        e = self.cell_mlp(self.cell(cell) + acq[:, :, :, None] + qp[:, None, None])
         w = self.pool(e).softmax(dim=2)
-        h = (w * e).sum(2)                                                      # [U,C,P,d]
-        null = (self.null + qp)[:, None]                                        # [U,1,P,d]
+        h = (w * e).sum(2)
+        null = (self.null + qp)[:, None]
         x = torch.cat([null, h], 1)
         row_mask = torch.cat([torch.ones_like(cand_mask[:, :1]), cand_mask], 1)
         peak_mask = qfeat[..., 4] > 0
@@ -209,7 +207,7 @@ class Reader(nn.Module):
             x = b(x, row_mask, peak_mask)
         x = self.norm(x)
         a = self.peak_pool(x).squeeze(-1).masked_fill(~peak_mask[:, None], float("-inf")).softmax(-1)
-        z = self.head((a[..., None] * x).sum(2)).float()                       # [U, 1+C, 2], fp32 logits
+        z = self.head((a[..., None] * x).sum(2)).float()
         logit, gate = z[..., 0], z[..., 1]
         logit = logit.masked_fill(~row_mask, float("-inf"))
         L = logit.new_full((n_lists, s_max, 1 + c), 0.0)

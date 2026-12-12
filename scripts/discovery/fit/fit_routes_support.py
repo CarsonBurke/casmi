@@ -14,8 +14,6 @@ def _union(a, b):
 
 @triton.jit
 def _add(pointer, peak, size):
-    # Keep double precision between tiles. Only the within-tile positive sum
-    # is rounded to float, as in ordinary mixed-precision softmax.
     local = peak + tl.log(size).to(tl.float64)
     old = tl.load(pointer)
     center = tl.maximum(local, old)
@@ -42,8 +40,6 @@ def _observe(STATE, OWNER, FLAG, X, S0, S1, FS, N, BLOCK: tl.constexpr):
                 member = (bits & (1 << k)) != 0
                 mass = tl.sum(tl.where(member, weight, 0.0), 0)
                 offset = peak
-                # A rare library can be >80 nats below the tile leader.
-                # Preserve its finite log mass even at zero float probability.
                 if mass < 1.0e-30:
                     masked = tl.where(member, value, -float("inf"))
                     offset = tl.max(masked, 0)

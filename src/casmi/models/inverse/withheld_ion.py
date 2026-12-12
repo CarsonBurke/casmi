@@ -156,8 +156,6 @@ class Reader(yield_reader.Reader):
             sums = route(m1, m2, site, link, count)
             fresh1, fresh2 = interactions(sums, site, p1), interactions(sums, link, p2)
 
-        # asinh keeps the nearly linear response of weak support while
-        # compressing the tail of repeated products at a common site.
         shift1 = (fresh1.asinh() * g1.float()).sum(1)
         shift2 = (fresh2.asinh() * g2.float()).sum(1)
         revised = pool(f.key, f.mass(shift1), rows * n) + pool(s.key, s.mass(shift2), rows * n)

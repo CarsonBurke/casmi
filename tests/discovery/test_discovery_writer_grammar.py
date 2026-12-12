@@ -27,9 +27,9 @@ def test_ordered_precedence_and_hydrogen(law):
     assert classify(path, actual, []) == "no_menu"
     menu = []
     for candidate, expected in [
-        ("C3H8", "overdraw"),  # enough total atoms, no oxygen
-        ("C3H8O", "eos"),  # an unused carbon
-        ("C2H4O", "hydrogen"),  # legal sampling, wrong physical outcome
+        ("C3H8", "overdraw"),
+        ("C3H8O", "eos"),
+        ("C2H4O", "hydrogen"),
         ("C2H6O", "legal"),
     ]:
         menu.append(counts(candidate))
@@ -53,8 +53,6 @@ def test_charge_and_special_characters(law):
     assert charge("H4N+") == 1
     assert charge("O4S-2") == -2
     assert classify(law.literal("[NH4+]"), counts("H4N+"), np.stack([counts("H4N")])) == "legal"
-    # An unmatched ring marker survives V5's heavy mask even after all atoms.
-    # Real issuance still requires a valid molecule from the chemical resolver.
     traces = [
         (law.vocab.encode("C1"), counts("CH4")[COLUMNS]),
         (law.vocab.encode("[NH4+]"), counts("H4N")[COLUMNS]),

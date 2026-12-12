@@ -51,8 +51,6 @@ def _inputs(store, model, encodings):
         assert scorer is window
         for i, drawing in enumerate(PRIMARY):
             yield SearchHit(store.key_of(drawing), str(i), drawing, FINGERPRINT, 24 - i, -1, 0, -1, 0)
-        # OCC and CCO are the same chemical key. The primary raw tiebreak
-        # must preserve OCC on the wide owner and CCO on the ordinary one.
         for drawing in TIE if len(bag.scans) == 2 else ():
             yield SearchHit(store.key_of(drawing), drawing, drawing, FINGERPRINT, 0, -1, 0, -1, 0)
         yield SearchHit(store.key_of("CCO"), "Z", "CCO", FINGERPRINT, 0, -1, 0, -1, 0)
@@ -61,7 +59,6 @@ def _inputs(store, model, encodings):
     def stream(rows):
         assert all(row["molecule_id"] == "query" for row in rows)
         candidates = WRITER if len(rows) == 2 else ()
-        # Only the generated drawing, key and packed fingerprint enter Direct.
         yield "query", [Proposal(store.key_of(s), s, "", 0.0, FINGERPRINT) for s in candidates]
 
     return dict(
@@ -84,8 +81,6 @@ def test_live_inverse_through_private_store_to_exact_top25_with_rank25_tie(tmp_p
         assert roster.acquisition_ids == roster.owner_ids == ("tie,owner", "ordinary")
         slots = roster.slots
         assert slots.height == 68
-        # Writer-only keys occupy slots in canonical order. Writer rank
-        # remains a separate feature of the trained Direct issuer.
         ordered = [*PRIMARY, *sorted(TIE, key=store.key_of), *sorted(WRITER, key=store.key_of), *ORDINARY]
         assert slots["smiles"].to_list() == ordered
         assert slots["key"].to_list() == list(map(store.key_of, ordered))
@@ -103,8 +98,6 @@ def test_live_inverse_through_private_store_to_exact_top25_with_rank25_tie(tmp_p
         for spelling in ("OCC", "CCO"):
             assert view.atoms(exact.index(spelling))[0, 0] == ELEMENT_INDEX[spelling[0]]
         assert store.key_of("OCC") == store.key_of("CCO")
-        # The Forward double gives the smallest committed row the highest
-        # score. Methane is a cutoff tie member with no paid Direct rank.
         assert sorted(WIDE)[0] == "C"
         direct_order = sorted(range(43), key=lambda i: (-slots[i, "direct"], slots[i, "key"]))
         assert ordered.index("C") not in direct_order[:25]

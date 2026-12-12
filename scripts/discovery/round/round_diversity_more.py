@@ -66,9 +66,6 @@ def profile(x, off, local):
             continue
         start, end = off[owner], off[owner + 1]
         truth = start + local[owner]
-        # For a unanimous margin outside this band, every positive average
-        # lies outside the tie band even after rounding both means to fp32.
-        # At the band edge, both are within 1+2*RTOL of the max target scale.
         scale = 1.0
         for k in range(N):
             scale = max(scale, abs(np.float64(x[k, truth])))

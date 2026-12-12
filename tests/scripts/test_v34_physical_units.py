@@ -19,19 +19,17 @@ from scripts.v34.fit_response import fit_scale, standardize
 
 @pytest.fixture
 def evidence():
-    # A strong precursor outside the selected fragment window still sets the weight scale.
     weight, _ = grass_safe_weights(
         torch.tensor([1.0, 0.00046]) / 1.00046, torch.tensor([0, 0]), torch.tensor([True]), tau=0.01
     )
     w = weight[1].repeat(2)
     p = torch.tensor([1e-7, 1e-6])
     rows = torch.arange(2)
-    edges = rows * 2  # one matched item per graph, one unmatched
+    edges = rows * 2
     fragments = torch.arange(3)
     cuts = torch.tensor([1, 3, 2])
     noise = torch.full((2,), -6.0)
     ll = noise + math.log(2)
-    # The older scorer shares the log-residual formula but uses the minimum cuts per row.
     attrib = compute_peak_posterior_attribution(
         log_p_det=torch.stack((p, 1 - p), 1).log(),
         iv=torch.tensor([3, 3]),
@@ -56,7 +54,6 @@ def evidence():
         log_sigma_abs=torch.zeros(1),
     )
     minimum = attrib[:, 4].clone()
-    # Live Forward conditions the cut expectation on the matched item. X has 1:3 odds.
     _, depth, inverse = _compute_channel_conditioned_row_col_states(
         edges,
         torch.tensor([[1.0, 1.0], [3.0, 1.0], [1.0, 1.0]]).log(),
@@ -119,7 +116,6 @@ def test_weight_floor_reverses_absolute_error_before_calibration(evidence, monke
     assert cols["conditional.shared.imbalance"][0] == pytest.approx(
         float(imbalance[0] - imbalance[1]), abs=1e-7
     )
-    # Isolate the effect with a synthetic negative error coefficient and nonunit RMS.
     key = "conditional.shared.absolute"
     payload = json.dumps(
         dict(
@@ -152,7 +148,6 @@ def test_neural_scaling_preserves_channel_order_and_candidate_differences(eviden
         amp_dtype=None,
     )
     torch.testing.assert_close(reader.features, standardize(x, mean, scale)[0])
-    # For two values the population SD before regularization is half the gap.
     gap = x[0, 0, 9].asinh() / 2
     expected = torch.asinh(gap / torch.sqrt(gap.square() + 1e-6))
     torch.testing.assert_close(reader.features[:, 9], torch.stack((expected, -expected)))

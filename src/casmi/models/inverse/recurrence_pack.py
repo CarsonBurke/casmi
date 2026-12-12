@@ -43,17 +43,17 @@ ROUTE = (
 
 
 class Batch(NamedTuple):
-    candidate: Tensor  # [E], packed virtual slot
-    link: Tensor  # [E,2], directed path addresses
-    second: Tensor  # [E]
-    phase: Tensor  # [E], 0 observed, 1 positive, 2 negative
-    component: Tensor  # [E], global address, never a feature
-    features: Tensor  # [E,32] bfloat16
-    family: Tensor  # [E]
-    family_candidate: Tensor  # [families]
-    bucket: Tensor  # [E]
-    live: Tensor  # [E]
-    overflow: Tensor  # [] bool
+    candidate: Tensor
+    link: Tensor
+    second: Tensor
+    phase: Tensor
+    component: Tensor
+    features: Tensor
+    family: Tensor
+    family_candidate: Tensor
+    bucket: Tensor
+    live: Tensor
+    overflow: Tensor
     families: int
     groups: int
 
@@ -63,7 +63,6 @@ def _prefix(IDS, CUT, RING, OFF, SPAN, PLAN, SIZE, ERROR, N, MAX_ID, C, R, E, F,
     q = tl.arange(0, BLOCK)
     ids = tl.load(IDS + q, q < B, 0)
     invalid = (ids < 0) | (ids > MAX_ID)
-    # Training may use id N as a terminal dummy. It consumes no capacity.
     live = (q < B) & (ids < N) & (ids >= 0)
     pos = tl.where(live, ids * 128, 0)
     end = pos + 128
@@ -94,7 +93,6 @@ def _prefix(IDS, CUT, RING, OFF, SPAN, PLAN, SIZE, ERROR, N, MAX_ID, C, R, E, F,
 
 @triton.jit
 def _write(OUT, row, live, x):
-    # Interleave groups of four adjacent fields for aligned row stores.
     a = _four(x[0], x[4], x[8], x[12])
     b = _four(x[1], x[5], x[9], x[13])
     c = _four(x[2], x[6], x[10], x[14])

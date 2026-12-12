@@ -101,8 +101,6 @@ class Panel:
         return dict(rr=rr, first=first, paid=paid, within=within, match=self.target < depth)
 
     def stress(self, weights, choices):
-        # Moving an affected truth down and all its rivals up gives the
-        # pointwise lower bound. Every other truth remains at its fixed price.
         sign = self.fresh * np.where(self.correct, 1.0, -1.0)
         out = {}
         for eps in issued.BOXES:
@@ -222,8 +220,6 @@ def assess(role, m, d, keys, cost):
         and all(abs(v - weights @ rr[k]) < 1e-12 for k, v in points.items()),
         "original decision changed",
     )
-    # A scored candidate cannot gain by adding competitors. The shortest
-    # admissible prefix reaching the answer is therefore an upper bound.
     minimum = np.minimum(PAID, p.size)
     best = np.maximum(minimum, np.where(p.valid, target + 1, 0))
     oracle = p.row(best)

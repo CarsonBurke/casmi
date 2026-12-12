@@ -50,7 +50,6 @@ def _block(start, off, obs, raw):
     _require(np.array_equal(n, n[start[:-1]][which]), "unequal peak counts")
     slot = np.repeat(np.arange(len(n)), n)
     scan = which[slot]
-    # Replicas of a measured peak across all alternatives share this index.
     n_ions = n[start[:-1]]
     pos = (np.cumsum(n_ions) - n_ions)[scan] + (np.arange(len(obs)) - off[slot])
     n_shared = n_ions.sum()
@@ -77,12 +76,8 @@ def _block(start, off, obs, raw):
     mass = weight0 / np.sqrt(per_slot(weight0**2)[slot].clip(min=1e-16))
     count = usable / np.sqrt(per_slot(usable)[slot].clip(min=1))
     coverage = per_ion(valid)[pos]
-    # For two candidates these split exclusive and common support exactly.
-    # For larger sets one supporting graph is distinctive, full coverage is shared.
     shared = np.maximum(coverage - 1, 0) / np.maximum(1, width[scan] - 1)
     distinctive = (coverage > 0) - shared
-    # A common intensity offset is estimated across supported explanations
-    # of the observed ions. It is shared by the whole slate.
     base = valid * post * np.sqrt(weight0)
 
     def pool(a):

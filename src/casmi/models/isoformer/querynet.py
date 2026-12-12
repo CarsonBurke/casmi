@@ -52,7 +52,6 @@ from casmi.isoformer.c1_matcher import (
 from casmi.spectra import SpectrumStore
 from casmi.spectral import entropy_similarity
 
-# 12 canonical biochemical / MS/MS transforms (mutually non-overlapping at ±0.015 Da)
 CHEMICAL_TRANSFORMS: tuple[tuple[str, str], ...] = (
     ("H2", "H2"),
     ("CH2", "CH2"),
@@ -91,12 +90,10 @@ TRANSFORM_NAMES, TRANSFORM_MASSES, TRANSFORM_VECS = build_transform_tables()
 class QueryNetConfig:
     """Physics-verified edge construction and zero-parameter BP hyperparameters."""
 
-    # Type A (same-precursor / replicate) gates
     type_a_pmz_tol_da: float = 0.02
     type_a_prob_min: float = 0.85
     type_a_min_matched: int = 6
 
-    # Type B (shifted chemical-transform) gates
     type_b_pmz_tol_da: float = 0.015
     type_b_mod_cos_min: float = 0.70
     type_b_min_matched: int = 6
@@ -109,12 +106,10 @@ class QueryNetConfig:
     type_b_c1_floor: float = 0.60
     type_b_c1_scale: float = 0.40
 
-    # Peak cleaning & C1 scoring
     k_peaks: int = 64
     min_rel_int: float = 0.002
     m_max: int = DEFAULT_M_MAX
 
-    # Belief propagation (zero-parameter pure physics)
     temperature: float = 1.5
     top_k_msg: int = 16
     tanimoto_floor: float = 0.50
@@ -128,9 +123,9 @@ class QueryNetConfig:
 class QueryNetwork:
     """Directed physics-verified query-to-query molecular network."""
 
-    bag_ids: np.ndarray  # (Q,) int64
-    edges_a: pl.DataFrame  # src_idx, dst_idx, src_bag, dst_bag, weight, p_c1, max_n_matched
-    edges_b: pl.DataFrame  # src_idx, dst_idx, src_bag, dst_bag, transform_id, transform, sign, weight, p_c1_shift, mod_cos, max_n_matched, max_n_high_mz, max_n_shifted
+    bag_ids: np.ndarray
+    edges_a: pl.DataFrame
+    edges_b: pl.DataFrame
     stats: dict = field(default_factory=dict)
 
 
@@ -285,7 +280,6 @@ def _eval_type_b_scan_pairs_kernel(
         if na == 0 or nb == 0 or a_sum <= 0.0 or b_sum <= 0.0:
             continue
 
-        # Collect candidate peak pairs (direct + shifted)
         max_cand = na * 4 + 16
         c_pa = np.empty(max_cand, dtype=np.int32)
         c_pb = np.empty(max_cand, dtype=np.int32)
@@ -293,7 +287,6 @@ def _eval_type_b_scan_pairs_kernel(
         c_sh = np.empty(max_cand, dtype=np.uint8)
         nc = 0
 
-        # Direct matches: |bm[q] - am[p]| <= tol
         left_d = 0
         for p in range(na):
             tol_d = max(direct_tol_da, direct_tol_ppm * 1e-6 * max(am[p], 100.0))
@@ -309,7 +302,6 @@ def _eval_type_b_scan_pairs_kernel(
                     nc += 1
                 q += 1
 
-        # Shifted matches: |(bm[q] - am[p]) - dpmz| <= shift_tol_da
         left_s = 0
         for p in range(na):
             target = am[p] + dpmz
@@ -394,7 +386,7 @@ def _extract_shifted_pair_features_kernel(
         b = rb[t]
         pq = float(prec_all[a])
         pr_orig = float(prec_all[b])
-        shift = pr_orig - pq  # shift b down by `shift` so pr_shifted == pq
+        shift = pr_orig - pq
 
         aq = int(ad_all[a])
         ar = int(ad_all[b])
@@ -417,7 +409,7 @@ def _extract_shifted_pair_features_kernel(
         pair_ctx[t, 20] = ce_known
         pair_ctx[t, 21] = same_adduct
         pair_ctx[t, 22] = same_pol
-        pair_ctx[t, 23] = 0.0  # Δpmz factored out by chemical transform
+        pair_ctx[t, 23] = 0.0
         pair_ctx[t, 24] = 1.0
         pair_ctx[t, 25] = 1.0
         pair_ctx[t, 26] = 0.0
@@ -444,11 +436,9 @@ def _extract_shifted_pair_features_kernel(
         if nq == 0 or nr == 0 or q_sum <= 0.0 or r_sum <= 0.0:
             continue
 
-        # Construct shifted reference spectrum S_b^{shifted}: shift peaks that match at -shift and not directly
         rm_sh = rm_raw.copy()
         for j in range(nr):
             mz_b = rm_raw[j]
-            # Check if mz_b matches any peak in qm directly
             has_dir = False
             for i in range(nq):
                 if abs(qm[i] - mz_b) <= shift_align_da:
@@ -472,11 +462,9 @@ def _extract_shifted_pair_features_kernel(
             ri[u] = ri_raw[idx]
             rrk[u] = rrk_raw[idx]
 
-        # Entropy similarities on (S_a, S_b^{shifted})
         pair_ctx[t, 0] = entropy_similarity(qm, qi, rm, ri, 0.01, 10.0, 1e9)
         pair_ctx[t, 1] = entropy_similarity(qm, qi, rm, ri, 0.03, 25.0, 1e9)
 
-        # Direct alignment on shifted spectrum (pr_shifted == pq, so nl_shift == 0)
         j_dir, da_dir = _match_shifted_two_pointer(qm, rm, ri, 0.0, tol_da, tol_ppm)
         denom = math.sqrt(q_sum * r_sum)
         used_q_any = np.zeros(nq, dtype=np.uint8)
@@ -631,7 +619,7 @@ def _extract_shifted_pair_features_kernel(
 
 @torch.no_grad()
 def _score_bag_scan_pairs_c1(
-    bag_pair_keys: np.ndarray,  # (P, 2) int64 (bag_a, bag_b)
+    bag_pair_keys: np.ndarray,
     sa: np.ndarray,
     sb: np.ndarray,
     peak_feats: np.ndarray,
@@ -780,7 +768,6 @@ def build_query_network(
     in_all = np.asarray(store.intensity, dtype=np.float32)
     off_all = np.asarray(store.peak_off, dtype=np.int64)
 
-    # Flatten query scans by adduct_id for O(Q^2) precursor-sorted two-pointer pre-filtering
     scan_rows_l: list[int] = []
     bag_idx_l: list[int] = []
     for qi, sp in enumerate(bag_spectra):
@@ -797,7 +784,6 @@ def build_query_network(
     scan_pmz = prec_all[scan_rows] if len(scan_rows) else np.empty(0, dtype=np.float64)
     scan_ad = ad_all[scan_rows] if len(scan_rows) else np.empty(0, dtype=np.int16)
 
-    # Pre-filter Type A (same adduct, |Δpmz| <= type_a_pmz_tol_da) and Type B (same adduct, |Δpmz - dM| <= tol)
     type_a_sa: list[np.ndarray] = []
     type_a_sb: list[np.ndarray] = []
     type_a_ba: list[np.ndarray] = []
@@ -822,7 +808,6 @@ def build_query_network(
         bi_s = bag_idxs[idx_ad[ord_p]]
         m = len(pmz_s)
 
-        # Type A two-pointer: pmz_s[j] - pmz_s[i] <= tol
         right = np.searchsorted(pmz_s, pmz_s + cfg.type_a_pmz_tol_da, side="right")
         aa_s, ab_s, aa_b, ab_b = [], [], [], []
         for i in range(m):
@@ -848,7 +833,6 @@ def build_query_network(
             type_a_ba.append(np.asarray(aa_b, dtype=np.int64))
             type_a_bb.append(np.asarray(ab_b, dtype=np.int64))
 
-        # Type B two-pointer per transform: pmz_s[j] - pmz_s[i] in [dM - tol, dM + tol]
         for tid, dm in enumerate(TRANSFORM_MASSES):
             lo = np.searchsorted(pmz_s, pmz_s + (dm - cfg.type_b_pmz_tol_da), side="left")
             hi = np.searchsorted(pmz_s, pmz_s + (dm + cfg.type_b_pmz_tol_da), side="right")
@@ -879,7 +863,6 @@ def build_query_network(
 
     t_prefilter = time.monotonic() - t0
 
-    # --- Score Type A candidates with frozen C1NeuralMatcher v3 ---
     t_a0 = time.monotonic()
     edges_a_schema = {
         "src_idx": pl.Int64,
@@ -896,7 +879,6 @@ def build_query_network(
         ta_sb = np.concatenate(type_a_sb)
         ta_ba = np.concatenate(type_a_ba)
         ta_bb = np.concatenate(type_a_bb)
-        # Deduplicate scan pairs
         ta_df = pl.DataFrame({"ba": ta_ba, "bb": ta_bb, "sa": ta_sa, "sb": ta_sb}).unique()
         n_type_a_cand_pairs = ta_df.height
         ta_sa = ta_df["sa"].to_numpy().astype(np.int64)
@@ -913,7 +895,6 @@ def build_query_network(
             ka_j = u_bb[keep_a]
             ka_p = p_c1_a[keep_a]
             ka_nm = max_nm_a[keep_a]
-            # Symmetric directed edges (i -> j) and (j -> i)
             src = np.concatenate([ka_i, ka_j])
             dst = np.concatenate([ka_j, ka_i])
             w = np.concatenate([ka_p, ka_p]).astype(np.float32)
@@ -936,7 +917,6 @@ def build_query_network(
         edges_a = pl.DataFrame(schema=edges_a_schema)
     t_type_a = time.monotonic() - t_a0
 
-    # --- Physics-gate & score Type B candidates ---
     t_b0 = time.monotonic()
     edges_b_schema = {
         "src_idx": pl.Int64,
@@ -994,7 +974,6 @@ def build_query_network(
                 pl.Series("_nhigh", nhigh_b[gate_ok]),
                 pl.Series("_nshift", nshift_b[gate_ok]),
             )
-            # Group key encodes (ba, bb, tid) via unique integer id for _score_bag_scan_pairs_c1
             edge_ids = (
                 pass_df.select("ba", "bb", "tid")
                 .unique(maintain_order=True)
@@ -1006,7 +985,6 @@ def build_query_network(
             p_eid = pass_df["_eid"].to_numpy().astype(np.int64)
             eid_keys = np.column_stack([p_eid, np.zeros_like(p_eid)])
 
-            # Score both directions (a, b_shifted) and (b, a_shifted) for exact symmetry
             pf_f, pm_f, pc_f, nm_f = _extract_shifted_pair_features_kernel(
                 p_sa, p_sb, mz_all, in_all, off_all, prec_all, ce_all, ad_all, car_all, pol_all,
                 t_max=model.cfg.t_max, k_peaks=cfg.k_peaks,
@@ -1022,7 +1000,6 @@ def build_query_network(
                 eid_keys, p_sb, p_sa, pf_r, pm_r, pc_r, nm_r, model, device, m_max=cfg.m_max
             )
 
-            # Align forward and reverse probabilities by _eid
             p_map_f = {int(e): float(p) for e, p in zip(u_eid_f, p_fwd, strict=True)}
             p_map_r = {int(e): float(p) for e, p in zip(u_eid_r, p_rev, strict=True)}
             edge_agg = (
@@ -1051,7 +1028,6 @@ def build_query_network(
                     pl.Series("p_c1_shift", p_sym[keep_b]),
                     pl.Series("weight", w_sym[keep_b]),
                 )
-                # Keep at most one best transform per unordered (ba, bb) pair
                 kb_df = (
                     kb_df.sort("weight", descending=True)
                     .unique(subset=["ba", "bb"], keep="first", maintain_order=True)
@@ -1066,7 +1042,6 @@ def build_query_network(
                 nh_k = kb_df["max_n_high_mz"].to_numpy().astype(np.int32)
                 ns_k = kb_df["max_n_shifted"].to_numpy().astype(np.int32)
 
-                # Directed edges: ba -> bb (+ΔF, F(c_bb) - F(c_ba) == +ΔF) and bb -> ba (-ΔF)
                 src = np.concatenate([ba_k, bb_k])
                 dst = np.concatenate([bb_k, ba_k])
                 tid_d = np.concatenate([tid_k, tid_k])
@@ -1116,20 +1091,17 @@ def build_query_network(
 
 @njit(parallel=True, cache=True)
 def _bp_type_b_kernel(
-    # Per-query candidate slices (CSR over candidates)
-    cand_off: np.ndarray,  # (Q + 1,) int64
-    cand_fvec: np.ndarray,  # (N, 16) int16
-    cand_fvalid: np.ndarray,  # (N,) bool
-    cand_fp: np.ndarray,  # (N, 32) uint64
-    cand_pop: np.ndarray,  # (N,) int32
-    # Precomputed top-K messages per query (CSR or fixed (Q, K))
-    top_idx: np.ndarray,  # (Q, K) int64 (-1 if pad)
-    top_prob: np.ndarray,  # (Q, K) float64
-    # Incoming Type B edges grouped by src_idx (query i receiving from neighbor dst_idx j)
-    edge_off: np.ndarray,  # (Q + 1,) int64
-    edge_dst: np.ndarray,  # (E,) int64
-    edge_w: np.ndarray,  # (E,) float64
-    edge_dvec: np.ndarray,  # (E, 16) int16 (F(c_j) - F(c_i) == edge_dvec)
+    cand_off: np.ndarray,
+    cand_fvec: np.ndarray,
+    cand_fvalid: np.ndarray,
+    cand_fp: np.ndarray,
+    cand_pop: np.ndarray,
+    top_idx: np.ndarray,
+    top_prob: np.ndarray,
+    edge_off: np.ndarray,
+    edge_dst: np.ndarray,
+    edge_w: np.ndarray,
+    edge_dvec: np.ndarray,
     gamma: float,
     eps_0: float,
     tan_floor: float,
@@ -1151,7 +1123,6 @@ def _bp_type_b_kernel(
         if nc <= 0:
             continue
 
-        # Accumulate delta_i(c_i) across all incoming Type B edges
         d_sum = 0.0
         for ci in range(c0, c1):
             acc = 0.0
@@ -1185,7 +1156,6 @@ def _bp_type_b_kernel(
             out_delta[ci] = acc
             d_sum += acc
 
-        # Strictly zero-sum per query (guarantees K == 0 collapses identically to 0.0)
         mean_d = d_sum / float(nc)
         for ci in range(c0, c1):
             v = out_delta[ci] - mean_d
@@ -1244,7 +1214,6 @@ def propagate_querynet_scores(
             "max_abs_delta": 0.0,
         }
 
-    # Map bag_id -> network index [0, Q)
     bag_to_q = {int(b): i for i, b in enumerate(network.bag_ids)}
     n_q = len(network.bag_ids)
     row_bags = cands_df[bag_col].to_numpy().astype(np.int64)
@@ -1262,7 +1231,6 @@ def propagate_querynet_scores(
     if formula_vecs is None or formula_valid is None:
         formula_vecs, formula_valid = parse_formula_vectors(cands_df[formula_col].to_list())
 
-    # Sort in-network rows by query index for contiguous CSR slices
     in_idx = np.nonzero(in_net)[0]
     ord_q = np.argsort(row_q[in_idx], kind="mergesort")
     sorted_orig = in_idx[ord_q]
@@ -1281,14 +1249,12 @@ def propagate_querynet_scores(
     delta_b_sorted = np.zeros(len(sorted_orig), dtype=np.float64)
     delta_a_sorted = np.zeros(len(sorted_orig), dtype=np.float64)
 
-    # --- Type B: zero-parameter transform-consistent belief propagation ---
     if not network.edges_b.is_empty() and cfg.beta != 0.0:
         k_msg = int(cfg.top_k_msg)
         top_idx = np.full((n_q, k_msg), -1, dtype=np.int64)
         top_prob = np.zeros((n_q, k_msg), dtype=np.float64)
         temp = max(float(cfg.temperature), 1e-4)
 
-        # Only compute softmax/top-K for queries that are destinations (senders) in edges_b
         senders = np.unique(network.edges_b["dst_idx"].to_numpy().astype(np.int64))
         for j in senders:
             c0 = int(cand_off[j])
@@ -1296,7 +1262,6 @@ def propagate_querynet_scores(
             if c1 <= c0:
                 continue
             sj = s_sorted[c0:c1]
-            # Numerically stable softmax
             z = (sj - float(np.max(sj))) / temp
             ez = np.exp(np.clip(z, -60.0, 0.0))
             pj = ez / max(float(np.sum(ez)), 1e-15)
@@ -1305,7 +1270,6 @@ def propagate_querynet_scores(
             top_idx[j, :kk] = c0 + ord_k
             top_prob[j, :kk] = pj[ord_k]
 
-        # Build CSR of Type B edges grouped by src_idx (query i receiving message from dst_idx j)
         eb_src = network.edges_b["src_idx"].to_numpy().astype(np.int64)
         eb_dst = network.edges_b["dst_idx"].to_numpy().astype(np.int64)
         eb_w = network.edges_b["weight"].to_numpy().astype(np.float64)
@@ -1340,7 +1304,6 @@ def propagate_querynet_scores(
         )
         delta_b_sorted = float(cfg.beta) * raw_b
 
-    # --- Type A: replicate score pooling for shared metric_key candidates (zero-sum) ---
     if not network.edges_a.is_empty() and cfg.alpha != 0.0:
         keys_all = cands_df[key_col].to_list()
         keys_sorted = [keys_all[idx] for idx in sorted_orig]
@@ -1349,7 +1312,6 @@ def propagate_querynet_scores(
         ea_dst = network.edges_a["dst_idx"].to_numpy().astype(np.int64)
         ea_w = network.edges_a["weight"].to_numpy().astype(np.float64)
 
-        # Precompute centered neighbor score maps only for queries in edges_a
         neighbor_maps: dict[int, dict[str, float]] = {}
         for j in np.unique(ea_dst):
             ji = int(j)
@@ -1370,7 +1332,6 @@ def propagate_querynet_scores(
                     kmap[k] = val
             neighbor_maps[ji] = kmap
 
-        # Group Type A edges by receiver src_idx
         by_src: dict[int, list[tuple[int, float]]] = {}
         for s_i, d_j, w_ij in zip(ea_src, ea_dst, ea_w, strict=True):
             by_src.setdefault(int(s_i), []).append((int(d_j), float(w_ij)))
@@ -1400,7 +1361,6 @@ def propagate_querynet_scores(
     new_scores = base_scores.copy()
     new_scores[sorted_orig] = s_sorted + total_delta_sorted
 
-    # Per-query modification diagnostics
     mod_a = 0
     mod_b = 0
     mod_any = 0

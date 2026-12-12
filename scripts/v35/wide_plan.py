@@ -52,8 +52,6 @@ def plan(start, ion_off, budget=DEFAULT_BUDGET):
     for group in np.unique(groups):
         ids = np.flatnonzero(groups == group).astype(np.int64, copy=False)
         w, p = width[ids], peaks[ids]
-        # Same three stable orders as the signed planner. _pack charges the
-        # actual padded width and never splits an acquisition.
         best, chosen = choice_plan._pack(ids[np.lexsort((-p, -w))], width, peaks, budget)
         if best[0] > 1 and best[1] > w @ p:
             for keys in ((-w, -p), (-w, p)):

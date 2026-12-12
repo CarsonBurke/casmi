@@ -29,7 +29,6 @@ BASE = "6ea2fd4b5"
 
 
 def _baseline(store, curated):
-    # Run both revisions on the very same mapped columns and mask.
     for path, name in [
         ("retrieval/precursor_hypotheses.py", "_db_base_hyp"),
         ("v32/retrieval.py", "_db_base"),

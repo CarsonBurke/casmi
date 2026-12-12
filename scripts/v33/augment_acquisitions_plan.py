@@ -193,7 +193,6 @@ def _alternatives(base, candidates, read, counts):
     if len(base) >= 4 and (current or _multi(base)):
         cand = []
     if not current and _multi(base):
-        # These are already observed and globally hidden, only the packing order changes.
         j = next(i for i in range(4, len(base)) if _multi([*base[:3], base[i]]))
         return base, [*base[:3], base[j], *base[3:j], *base[j + 1 :]]
     if len(base) >= 4:

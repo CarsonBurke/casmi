@@ -172,7 +172,6 @@ def eligibility(inputs, panel, blocked):
         and len(donor) == 1530315,
         "donor membership",
     )
-    # Link raw and metric aliases including conflicts over the full library.
     denied = alias_keys(panel)
     a, b = mapped["mol_ik14"], mapped["mol_metric_key"]
     while True:
@@ -184,8 +183,6 @@ def eligibility(inputs, panel, blocked):
         denied.update(adjacent)
     by_alias = np.isin(keys, targets)
     by_scan = np.isin(ids[donor], blocked_scans)
-    # Also reject references to any of the 845 identities even on unblocked
-    # C1 acquisitions. The old V4 checkpoint's embargo covers all W1 queries.
     by_reference = np.isin(ids[donor], orig[matches[mapped["spec_mol"]]])
     clean = np.array(allowed) & ~by_alias
     clean[owners[donor[by_scan | by_reference]]] = False

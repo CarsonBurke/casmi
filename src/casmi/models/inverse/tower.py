@@ -28,8 +28,6 @@ class Tower(isomer.Isomer):
     ):
         if min(width, spectral, hidden) < 1:
             raise ValueError("expected positive input, spectral and candidate widths")
-        # Initialize the original model first so the molecular tower starts
-        # with exactly the paired control's weights under the matched recipe.
         super().__init__("catalogue", width=width, hidden=hidden, channels=channels)
         if spectral != hidden:
             self.mass = nn.Parameter(torch.empty(width, spectral).normal_(std=0.04))

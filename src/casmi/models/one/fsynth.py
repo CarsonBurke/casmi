@@ -51,7 +51,7 @@ from casmi.one import fdata
 ROOT = Path(__file__).resolve().parents[4]
 PACK = ROOT / "data/aligned/wpack2"
 AS_LIB, AS_DOMAIN = "enveda-180", "timstof"
-CHUNK = 256  # units a worker makes records for at a time
+CHUNK = 256
 COSINE_DA = 0.01
 OK, NO_GRAPH, UNSUPPORTED, FORMULA, UNUSABLE, NO_CONDITION, NO_IONS = 1, 17, 18, 19, 20, 21, 22
 STATES = {OK: "ok", NO_GRAPH: "no_drawn_graph", UNSUPPORTED: "graph_outside_trunk", FORMULA: "graph_formula_differs",

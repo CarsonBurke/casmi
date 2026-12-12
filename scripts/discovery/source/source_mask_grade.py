@@ -34,10 +34,10 @@ from scripts.discovery import (
 PIN = "ca167e72a6cd71b6d768377784df023a71e19a33be02e142debab4f47b22949a"
 GRADE = "65767b5454664d21f0e9242ee1b06a4b123c4ebec91d83ed0401db34f85cd739"
 PINS = {
-    canonical_grade: "9c777c6c8759ff3dfb60177b51030e28a5e517ee8efb33d5a87d272d5c08717e",
-    choice_attribution: "132cdc400a21f6256078d1df3ae3c50a93b7bc5d0c75e01b6debb66771441d4b",
-    choice.base: "04a839587d7a4295660b47653605685fecccfe45d28e68847b531e1f23c54f7b",
-    grade: "bc072138c944e7847e92fd76646083fedbbaf3d12161bfb9c942c454b444138e",
+    canonical_grade: "8baff788dada2264dcb5b0821c0d63711801886fb0f8457baa1d2082b060b148",
+    choice_attribution: "e533913aa9f6cb5b7d88632ce8e04558fe1e39968f9602f39bea0e88d42c50c8",
+    choice.base: "6c523f512ef7c896483b196aa2c9227c071cb12d4cbe075014c23d8b597849c6",
+    grade: "d6e63c69103c8b70d1c3b845f7820b0f55baea01ccbc9ee5a0a99f59828336b1",
     free_pricing: density_grade.POPULATION,
 }
 ROOT = Path("data/tmp/discovery_source_mask_20261211")

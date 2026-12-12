@@ -114,7 +114,6 @@ def grid(widths, counts):
     obs[:, 6] = 0
     for i, count in enumerate(counts):
         a, b = start[i : i + 2]
-        # Two different keys with identical physical measurements.
         g[a + 25] = g[a + 24]
         if count:
             block = obs[off[a] : off[b]].reshape(b - a, count, 16)
@@ -150,7 +149,6 @@ def test_direct_cutoff_ties_match_independent_complete_scan_scores(monkeypatch):
     signed = live_model.score(models, narrow, "cpu")
     with pytest.raises(ValueError, match="42"):
         live_model.score(models, data, "cpu")
-    # The opt-in is local to this test. No shared source file changes.
     monkeypatch.setattr(live_model, "prepare", wide_plan.prepare)
     result = live_model.score(models, data, "cpu")
     replay = live_model.score(models, narrow, "cpu")
@@ -167,7 +165,6 @@ def test_direct_cutoff_ties_match_independent_complete_scan_scores(monkeypatch):
             )
     a = data["start"][1]
     clipped = unpadded(data, a, a + 42, models)
-    # The last rival really participates in earlier candidates' competition.
     assert np.max(np.abs(result["full"][a : a + 42] - clipped["full"])) > 1e-8
 
 

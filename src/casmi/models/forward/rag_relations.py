@@ -30,7 +30,7 @@ from casmi.molstore import MolStore
 from casmi.spectra import SpectrumStore
 
 H = ELEMENTS.index("H")
-MAX_SUBSET_SITES = 4  # reference site components whose unions are enumerated exhaustively
+MAX_SUBSET_SITES = 4
 RELATIONS = ("no reference", "same formula, fully mapped", "same formula", "one-site delta", "multi-site delta")
 
 
@@ -123,8 +123,8 @@ class Sites:
     atom's formula minus its reference atom's (its whole formula when unmapped), the changed-atom site groups
     on both sides, and the reference's unmapped-atom groups a target fragment's counterpart may hold."""
 
-    delta: np.ndarray             # target formula - reference formula
-    atom_delta: np.ndarray        # (n_target, n_elements)
+    delta: np.ndarray
+    atom_delta: np.ndarray
     target_sites: list[np.ndarray]
     reference_sites: list[np.ndarray]
     reference_unmapped: list[np.ndarray]
@@ -224,7 +224,6 @@ class Coverage:
                                                         np.asarray(fv)[:, I_O].astype(np.int64), order)
             w = it.astype(np.float64) ** self.power
             w = w / w.sum()
-            # Per peak, the first channel any of its matched formulas reaches (3: matched, no channel).
             row = flat // ITEMS
             first = np.where(hit[row].any(1), hit[row].argmax(1), 3)
             best = np.full(len(w), 4)

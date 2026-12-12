@@ -13,7 +13,6 @@ from math import prod
 import numpy as np
 from numba import njit
 
-# A multiset of at most four (element, order) pairs has a unique prime product.
 _PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23)
 _PRODUCTS = [prod(x) for k in range(5) for x in combinations_with_replacement(_PRIMES, k)]
 _STAR = np.zeros(max(_PRODUCTS) + 1, np.int16)
@@ -86,12 +85,10 @@ def _codes(z, g, out):
         types[i] = 4 * z[i] + degree - 1
         out[i] = _STARS * z[i] + _STAR[code]
 
-    # Grow the component of vertex 0 once. Never use a disconnected draw.
     reached, active = 1, 1
     while active:
         bit = active & -active
         active ^= bit
-        # For <=22 vertices the logarithm is exact on these powers of two.
         new = mask[int(np.log2(bit))] & ~reached
         reached |= new
         active |= new
@@ -148,7 +145,6 @@ def _tree(z, bonds):
             while cap[v] == 0:
                 v = order[np.random.randint(k + 1)]
         else:
-            # Sample an admissible additional unit without rejection loops.
             u, v = -1, -1
             options = 0
             for i in range(n):

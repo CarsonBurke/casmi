@@ -50,7 +50,6 @@ def _receipt() -> bytes:
 
 
 def _read(root: Path) -> np.ndarray:
-    # Verify the same bytes we return. Do not accept a digest supplied by the directory.
     _require(not root.is_symlink() and {p.name for p in root.iterdir()} == {PAIRS, RECEIPT}, "wrong package")
     for name in (PAIRS, RECEIPT):
         _require(not (root / name).is_symlink() and (root / name).is_file(), "unexpected file")

@@ -196,7 +196,6 @@ def estimands(view, labels, coeff):
         g = pg.geometry(m.groups)
         truth = pg.answers(g, slot)
         if name == "conditional":
-            # Native logits also appear inside its full untruncated normalizer.
             term = None
         else:
             scale = coeff["joint"] if name in fixed else 1.0

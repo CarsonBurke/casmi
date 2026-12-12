@@ -25,8 +25,6 @@ def clone_tmpfs(monkeypatch):
 def bridge(tmp_path, inputs):
     parent = tmp_path / "bridge"
     pin = inputs.api.stage(inputs.raw, inputs.fit, parent, source=ROOT)["manifest_sha256"]
-    # The test-only launcher trusts the just-generated parent. Production
-    # has no mechanism to override the trust anchor.
     source = Path(live_bundle.__file__).read_text()
     assert source.count(live_bundle.PARENT_SHA) == 1
     loader = tmp_path / "loader.py"

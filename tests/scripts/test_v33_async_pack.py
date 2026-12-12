@@ -74,7 +74,6 @@ def async_pack_world(tmp_path_factory):
     store_dir = root / "molstore"
     build_store(TOY_SMILES, store_dir, workers=1, chunk=16)
 
-    # Also build a copy with status==1 marked on two rows to exercise Heavy3CutMolStore overlay path!
     h3_dir = root / "molstore_h3"
     build_store(TOY_SMILES, h3_dir, workers=1, chunk=16)
     status_path = h3_dir / "status.npy"
@@ -184,7 +183,6 @@ def test_pack_host_and_subset_bitwise_identical_to_pack_mol_scan_instances(async
     scans_per_mol = async_pack_world["scans_per_mol"]
     dev = torch.device("cpu")
 
-    # Build parent instance list containing repeated mols, multi-scans, and status==1 mols (1 and 6).
     mc_rows = np.array([0, 0, 1, 1, 6, 6, 3, 3, 7, 7, 2, 2], dtype=np.int64)
     scan_ids = np.array(
         [
@@ -218,7 +216,6 @@ def test_pack_host_and_subset_bitwise_identical_to_pack_mol_scan_instances(async
     _assert_dicts_bitwise_equal(got_b, ref_b)
     _assert_dicts_bitwise_equal(got_m, ref_m)
 
-    # Subset 1: K_grad-style out-of-order subset including status==1 rows (6 and 1) and duplicates!
     sub_mc = np.array([6, 6, 1, 1, 2, 2, 6], dtype=np.int64)
     sub_sid = np.array(
         [
@@ -239,7 +236,6 @@ def test_pack_host_and_subset_bitwise_identical_to_pack_mol_scan_instances(async
     _assert_dicts_bitwise_equal(sub_got_b, sub_ref_b)
     _assert_dicts_bitwise_equal(sub_got_m, sub_ref_m)
 
-    # Subset 2: aux_nll-style single-molecule subset (status==1 mol 1).
     one_mc = np.array([1, 1], dtype=np.int64)
     one_sid = np.array([scans_per_mol[1][0], scans_per_mol[1][1]], dtype=np.int64)
     one_ref_b, one_ref_m, _ = pack_mol_scan_instances(ms, packed, one_mc, one_sid, dev, edge_mult=24)
@@ -247,7 +243,6 @@ def test_pack_host_and_subset_bitwise_identical_to_pack_mol_scan_instances(async
     _assert_dicts_bitwise_equal(one_got_b, one_ref_b)
     _assert_dicts_bitwise_equal(one_got_m, one_ref_m)
 
-    # Fail-closed on molecule absent from parent host batch.
     with pytest.raises(KeyError, match="not present in parent"):
         pack_subset_from_host_batch(
             host,
@@ -260,7 +255,6 @@ def test_pack_host_and_subset_bitwise_identical_to_pack_mol_scan_instances(async
 
 def test_thread_safe_size_cache_concurrent_heavy3cut(async_pack_world):
     ms_h3 = async_pack_world["ms_h3"]
-    # Fresh cache with tiny compact threshold to stress concurrent compaction under 4 threads.
     cache = MolGroupSizeCache(ms_h3, compact_thresh=2)
     errors: list[BaseException] = []
     barrier = threading.Barrier(4)
@@ -286,7 +280,6 @@ def test_thread_safe_size_cache_concurrent_heavy3cut(async_pack_world):
         t.join()
     assert not errors, f"Concurrent cache errors: {errors}"
 
-    # Verify parallel prewarm helper populates every row cleanly.
     cache2 = MolGroupSizeCache(ms_h3)
     added = prewarm_mol_group_sizes_parallel(ms_h3, np.arange(len(TOY_SMILES), dtype=np.int64), threads=2, size_cache=cache2)
     assert added == len(TOY_SMILES)
@@ -297,7 +290,7 @@ def test_async_prefetcher_order_determinism_and_shutdown(async_pack_world):
     ms = async_pack_world["ms_h3"]
     packed = async_pack_world["packed"]
     bags = async_pack_world["bags"]
-    j_cfg, pf_cfg = _make_cfgs(k_total=4, k_grad=2)  # force truncation (6 -> 4) to test per-batch RNG determinism!
+    j_cfg, pf_cfg = _make_cfgs(k_total=4, k_grad=2)
     batches = build_budgeted_batches(bags, max_bags=2)
     assert len(batches) == 3
 
@@ -332,7 +325,6 @@ def test_async_prefetcher_order_determinism_and_shutdown(async_pack_world):
                 assert np.array_equal(cg, cr), f"Truncation mismatch for num_workers={nw}"
             assert torch.equal(t_g, t_r), f"tok_feat mismatch for num_workers={nw}"
 
-    # Verify early break cleanly shuts down pool without leaking or hanging.
     with AsyncJointBatchPrefetcher(
         batches,
         ms,
@@ -354,20 +346,16 @@ def test_async_prefetcher_order_determinism_and_shutdown(async_pack_world):
 
 def test_build_budgeted_batches_invariants(async_pack_world):
     bags = async_pack_world["bags"]
-    # Fixed mode
     fixed = build_budgeted_batches(bags, max_bags=2, max_cand_scans=None)
     assert [len(b) for b in fixed] == [2, 2, 2]
     assert [x.owner_id for g in fixed for x in g] == [x.owner_id for x in bags]
 
-    # Budgeted mode: each bag has 6 cands * 2 scans = 12 cand-scans -> budget 15 yields size-1 batches!
     tight = build_budgeted_batches(bags, max_bags=4, max_cand_scans=15, k_total=6, max_scans_per_bag=2)
     assert [len(b) for b in tight] == [1, 1, 1, 1, 1, 1]
 
-    # Budget 25 allows 2 bags (24 <= 25) per batch.
     med = build_budgeted_batches(bags, max_bags=4, max_cand_scans=25, k_total=6, max_scans_per_bag=2)
     assert [len(b) for b in med] == [2, 2, 2]
 
-    # Huge single bag exceeding budget is emitted alone (never dropped).
     tiny = build_budgeted_batches(bags, max_bags=4, max_cand_scans=4, k_total=6, max_scans_per_bag=2)
     assert [len(b) for b in tiny] == [1, 1, 1, 1, 1, 1]
     assert [x.owner_id for g in tiny for x in g] == [x.owner_id for x in bags]
@@ -377,7 +365,6 @@ def test_async_prefetcher_propagates_worker_exception(async_pack_world):
     ms = async_pack_world["ms"]
     packed = async_pack_world["packed"]
     j_cfg, pf_cfg = _make_cfgs(k_total=6, k_grad=2)
-    # Create a bag with an out-of-range mol index to trigger a deterministic worker failure.
     bad_bag = JointBagSpec(
         cand_mc_rows=np.array([999999], dtype=np.int64),
         formula_ids=np.array([0], dtype=np.int64),
@@ -442,18 +429,14 @@ def test_joint_model_prepacked_all_bitwise_forward_and_grad_parity(async_pack_wo
         j_cfg = replace(j_cfg, freeze_forward=True, eval_max_pairs=pair_cap, absent_min_p_pred=0.0)
     model = JointForwardPairformerV33(ForwardPhysicsV5(fwd_cfg), pf_cfg, j_cfg)
 
-    # A fresh zero residual head makes every feature gradient zero, hiding
-    # projection or template differences. Exercise a learned readout instead.
     torch.nn.init.normal_(model.pairformer.head_out.weight, std=0.1)
     torch.nn.init.normal_(model.pairformer.stream_b.ctx_fc2.weight, std=0.1)
     is_train = mode != "eval"
     model.train(is_train)
 
-    # For hybrid_with_aux_miss, use bags where at least one truth misses K_grad=1 (exercises Call #3 t_batch).
     if mode == "hybrid_with_aux_miss":
         bags = [async_pack_world["bags"][4], async_pack_world["bags"][5]]
 
-    # Reference path (prepacked_all=None)
     gen_ref = torch.Generator().manual_seed(999)
     model.zero_grad(set_to_none=True)
     with torch.set_grad_enabled(is_train):
@@ -466,7 +449,6 @@ def test_joint_model_prepacked_all_bitwise_forward_and_grad_parity(async_pack_wo
         for name, p in model.named_parameters()
     }
 
-    # Async-pack path (prepacked_all=prepacked, using pack_subset_from_host_batch for K_grad + aux_nll!)
     prepacked = prepack_joint_batch_host(bags, ms, packed, j_cfg, pf_cfg, training=is_train, batch_seed=1234)
     from casmi.v33 import async_pack, joint_forward_pairformer as joint
 
@@ -602,7 +584,7 @@ def test_optimizer_schedule_tracks_budgeted_shuffled_epochs(async_pack_world):
             rng.shuffle(batch)
             micro += len(build_budgeted_batches(batch, max_bags=3, max_cand_scans=18))
         count += (micro + 1) // 2
-    assert count > 8  # the fixed-size estimate misses extra optimizer updates
+    assert count > 8
     assert _count_optimizer_steps(
         work, seed=56, epochs=4, batch_size=3, accum=2, max_cand_scans=18,
     ) == count

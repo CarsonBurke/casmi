@@ -26,15 +26,15 @@ from rdkit import Chem
 
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
 
-H = -1  # the partner index of a hydrogen unit
+H = -1
 MAX_ORDER = 3
 
 
 @dataclass(frozen=True)
 class Graph:
-    element: np.ndarray  # (n,) int8 index into casmi.chem.ELEMENTS
-    hs: np.ndarray  # (n,) int8
-    bonds: np.ndarray  # (n, n) int8, symmetric, Kekulé orders 0-3
+    element: np.ndarray
+    hs: np.ndarray
+    bonds: np.ndarray
 
     def __len__(self) -> int:
         return len(self.element)
@@ -137,7 +137,6 @@ def _apply(bonds, hs, a, b, c, d, out_bonds, out_hs) -> bool:
     """Write the switch (a-b, c-d) -> (a-c, b-d) into the outputs; b or d may be H. False if invalid."""
     out_bonds[:] = bonds
     out_hs[:] = hs
-    # take the old units
     if b == H:
         out_hs[a] -= 1
     else:
@@ -148,7 +147,6 @@ def _apply(bonds, hs, a, b, c, d, out_bonds, out_hs) -> bool:
     else:
         out_bonds[c, d] -= 1
         out_bonds[d, c] -= 1
-    # form the new ones: a-c always heavy-heavy; b-d unless one is H (then the H goes to the other)
     if a == c:
         return False
     out_bonds[a, c] += 1
@@ -269,7 +267,7 @@ def _wl_hash(element, hs, nbr, deg, lab, new, rounds: int) -> np.uint64:
         _refine(lab, nbr, deg, new)
         lab[:n] = new[:n]
     h = np.uint64(n) * np.uint64(0x9E3779B97F4A7C15)
-    for i in range(n):  # an order-free combination of the final colours (no sort, no allocation)
+    for i in range(n):
         x = lab[i] * np.uint64(0xBF58476D1CE4E5B9)
         x ^= x >> np.uint64(27)
         h += x * np.uint64(0x94D049BB133111EB)
@@ -302,7 +300,7 @@ def wl_hash(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray, rounds: int 
     return _wl_hash(element, hs, nbr, deg, np.empty(n, np.uint64), np.empty(n, np.uint64), rounds)
 
 
-FP_WORDS = 32  # 2048 bits
+FP_WORDS = 32
 
 
 @njit(cache=True)
@@ -411,7 +409,7 @@ def expand(element, hs, bonds, targets):
     fp = np.empty(FP_WORDS, np.uint64)
     seen = np.empty(n, np.bool_)
     stack = np.empty(n, np.int32)
-    bare = np.zeros_like(hs)  # `skeleton_hash`'s zeroed hydrogens
+    bare = np.zeros_like(hs)
     skel0 = _wl_hash(element, bare, nbr0, deg0, lab, new, 8)
     k = 0
     for p in range(m):
@@ -427,8 +425,6 @@ def expand(element, hs, bonds, targets):
                     A, B, C, D = b, a, c, d
                 else:
                     A, B, C, D = a, b, d, c
-                # apply in place
-                # the four endpoints are distinct atoms (the pair filter above), so A-C and B-D are new pairs
                 if B == H:
                     th[A] -= 1
                 else:
@@ -449,7 +445,7 @@ def expand(element, hs, bonds, targets):
                     tb[B, D] += 1
                     tb[D, B] += 1
                 ok = tb[A, C] <= MAX_ORDER and (B == H or D == H or tb[B, D] <= MAX_ORDER)
-                if ok:  # the base neighbour lists, patched at the (at most four) pairs the switch touched
+                if ok:
                     nbr[:] = nbr0
                     deg[:] = deg0
                     lost = False
@@ -466,7 +462,7 @@ def expand(element, hs, bonds, targets):
                     if B != H and D != H and tb[B, D] == 1:
                         _link(nbr, deg, B, D)
                         linked = True
-                    if lost:  # only a lost bond can disconnect
+                    if lost:
                         ok = _connected_adj(nbr, deg, seen, stack)
                 if ok:
                     out[k, 0] = p
@@ -485,7 +481,6 @@ def expand(element, hs, bonds, targets):
                             best = max(best, fp_tanimoto(fp, targets[t]))
                         sims[k] = best
                     k += 1
-                # undo
                 if B == H:
                     th[D] -= 1
                 elif D == H:

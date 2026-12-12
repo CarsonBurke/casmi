@@ -27,13 +27,11 @@ from scripts.discovery import round_grade as lab
 from scripts.discovery.refit_model_data import require
 
 REFERENCE = "7c281b00b9a57b41fc7ced5066d4c9c1d3e2a8038f509707439d4dd49a660755"
-GRADER = "85fe68c60e52295da782570aad47754042d32888bd5dd89e1211b6f48d18b5e0"
+GRADER = "34ac28abfc32e862cb8f366adf0fa3b87112b3b5182f488f7b5878d12c0c76d4"
 VERIFIER = "74b9ddbdfc02638a7eff01d75616f19e85c836eb6fba56f56ecb8ab4f9267582"
 CONTROL = "structure"
 NEW = ("decoy", "transfer", "both")
 ARMS = (CONTROL, *NEW)
-# These frozen numerical helpers require a fixed name for column zero. They
-# consume only arrays. Keep that internal argument separate from the tape roster.
 SLOTS = (challenge_grade.CONTROL, *NEW)
 
 

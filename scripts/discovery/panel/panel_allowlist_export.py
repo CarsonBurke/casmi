@@ -14,8 +14,6 @@ from casmi.eval.replay import require
 from scripts.discovery import panel_allowlist as public
 from scripts.discovery import panel_feasibility as plan
 
-# Derived from the SHA-verified 37422 aggregate (37602). Include the complete
-# code and census ancestry, four full roles and the independent stratum hash.
 LOCK = "c4e4461e2967f5fac5afda3fe67c7ca5ccffc7c67949d226a3b807f51c4c433b"
 LINEAGE = "80a99b078c893c001b5621973eda9b7c8f395c67e718ed463c9efad001466482"
 PROJECTION = "446681bd37053bbfec5222cd57537e03a953e613b8706a189e1c26e7db99afa9"
@@ -69,7 +67,6 @@ def rebuild() -> bytes:
     header = contract()
     panel = plan.panel
     owners, scans, _ = panel.source.cohort()
-    # The primary draw uses no response history, instrument support or scores.
     frame = panel.observations(owners, scans).sort("scan")
     eligible = panel.scopes(frame)["np_like"]
     slots = panel.Slots.collect(frame, eligible)
@@ -96,7 +93,6 @@ def publish(raw: bytes) -> None:
             (stage / public.RECEIPT).write_bytes(public._receipt())
             public._read(stage)
             stage.rename(root)
-    # Never overwrite a conflicting release, even after successful reconstruction.
     public.Allowlist()
 
 

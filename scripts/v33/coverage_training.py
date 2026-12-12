@@ -19,8 +19,6 @@ from casmi.v33.serve_pipeline import ServeSpectraPacker
 from scripts.v33 import training_slates as train
 
 POLICY = "coverage-v1"
-# CPU 36292, immutable fold-1 input and strongest-128 rows. A different
-# choice of scans must have a separate policy, including for equal precursors.
 ORDINALS = "3bc70251b8c1e099d802a44905f541cb97268656bd060e9508b1436920feba18"
 
 

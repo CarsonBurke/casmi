@@ -64,7 +64,7 @@ EVAL = ROOT / "data/tmp/ragfwd_20261108/eval"
 REF = ROOT / "data/tmp/ragfwd_20261108/ref"
 FCP = ROOT / "data/tmp/fcp"
 SHORTLIST = ROOT / "data/eval_v2g/shortlist_v3_frag_nosid_f.parquet"
-CACHE = "cache"  # the shared candidate molecule cache (`casmi.molstore.mol_cache`); rows in `store_row`
+CACHE = "cache"
 SETS = {
     "dev": (FCP / "dev_queries.parquet", FCP / "dev_candidates.parquet", ROOT / "data/molstore/fcp_dev",
             REF / "neighbours_dev.npz"),
@@ -73,7 +73,7 @@ SETS = {
 }
 SIM_BINS = (0.0, 0.4, 0.6, 0.8, 1.0001)
 HEADLINE_CELLS = ("npC2", "npC3", "pubC2", "pubC3")
-E180_CELLS = ("e180C2", "e180C3")  # first-class: the hidden test is largely e180-like synthetic truths
+E180_CELLS = ("e180C2", "e180C3")
 
 
 def open_store(spec: Path | str) -> MolStore:
@@ -144,12 +144,10 @@ def exclude_listed(neighbours: Neighbours, candidates: pl.DataFrame, pool_keys: 
     """`neighbours` without, for each candidate store row, the pool molecules whose structure (metric key) is a
     candidate of any query listing that row; the remaining neighbours keep their order. Needs only the candidate
     lists, so it applies to unlabelled queries alike."""
-    if pool_keys is None:  # (mol_id, metric_key) of the corpus structures
+    if pool_keys is None:
         pool_keys = pl.read_parquet(REF / "structure_keys.parquet")
     n, k = neighbours.mol.shape
     listed = candidates.select("qid", "store_row", "metric_key").drop_nulls("metric_key")
-    # Dense codes for the listed structures and the listing queries; a pool molecule's code is -1 when no list
-    # holds its structure.
     keys = listed.select("metric_key").unique(maintain_order=True).with_row_index("code")
     queries = listed.select("qid").unique(maintain_order=True).with_row_index("q")
     coded = pool_keys.join(keys, on="metric_key").select("mol_id", "code")
@@ -158,9 +156,8 @@ def exclude_listed(neighbours: Neighbours, candidates: pl.DataFrame, pool_keys: 
     pool_code[coded["mol_id"].to_numpy()] = coded["code"].to_numpy()
     lists = listed.join(keys, on="metric_key").join(queries, on="qid").select("q", "store_row", "code")
     width = np.int64(len(keys))
-    pairs = lists.select("q", "code").unique()  # (query, listed structure) as sorted int64 keys
+    pairs = lists.select("q", "code").unique()
     pair_keys = np.sort(pairs["q"].to_numpy().astype(np.int64) * width + pairs["code"].to_numpy())
-    # The queries listing each store row (CSR over the distinct listed store rows).
     by_row = lists.select("store_row", "q").unique().sort("store_row", "q")
     listed_rows, q_start = np.unique(by_row["store_row"].to_numpy(), return_index=True)
     q_end = np.r_[q_start[1:], len(by_row)]
@@ -173,7 +170,7 @@ def exclude_listed(neighbours: Neighbours, candidates: pl.DataFrame, pool_keys: 
 
     mol, sim = np.array(neighbours.mol), np.array(neighbours.sim)
     drop = np.zeros((n, k), bool)
-    for a in range(0, n, chunk):  # bounded temporaries: chunk x k entries at a time
+    for a in range(0, n, chunk):
         m = mol[a : a + chunk]
         code = np.where(m >= 0, pool_code[np.maximum(m, 0)], -1)
         t, j = np.nonzero((code >= 0) & (row_count[a : a + chunk, None] > 0))
@@ -181,13 +178,13 @@ def exclude_listed(neighbours: Neighbours, candidates: pl.DataFrame, pool_keys: 
             continue
         c = code[t, j].astype(np.int64)
         t += a
-        reps = row_count[t]  # one (query, structure) probe per query listing the entry's row
+        reps = row_count[t]
         within = np.arange(int(reps.sum())) - np.repeat(np.cumsum(reps) - reps, reps)
         key = q_of[np.repeat(row_start[t], reps) + within] * width + np.repeat(c, reps)
         hit = pair_keys[np.minimum(np.searchsorted(pair_keys, key), len(pair_keys) - 1)] == key
         drop[np.repeat(t, reps)[hit], np.repeat(j, reps)[hit]] = True
     rows = np.flatnonzero(drop.any(1))
-    for a in range(0, len(rows), chunk):  # kept entries first, in order; dropped ones become padding
+    for a in range(0, len(rows), chunk):
         r = rows[a : a + chunk]
         d = drop[r]
         order = np.argsort(d, axis=1, kind="stable")
@@ -213,7 +210,7 @@ def shuffle_references(neighbours: Neighbours, seed: int = 0, bins: int = 20) ->
 
 def serving_neighbours(set_name: str, candidates: pl.DataFrame, control: str = "") -> Neighbours:
     neighbours = Neighbours.load(SETS[set_name][3])
-    if control != "leave-self-out":  # sensitivity: the training rule alone, decoys may take a listed structure
+    if control != "leave-self-out":
         neighbours = exclude_listed(neighbours, candidates)
     return shuffle_references(neighbours) if control == "shuffled" else neighbours
 
@@ -241,10 +238,8 @@ def score(ckpt: Path, set_name: str, out: Path, *, no_reference: bool, lib_alias
     queries, candidates, store_spec, _ = eval_set(set_name)
     model, cfg = load_model(ckpt, torch.device("cuda"))
     rag = cfg.architecture == "rag"
-    # A retrieval model's collator applies its own alias; --lib-alias applies the same map to fwd-v2.
     spectra = aliased_spectra(cfg.rag.lib_alias) if lib_alias and not rag else SpectrumStore()
     store = open_store(store_spec)
-    # References are assigned over every list (`exclude_listed` unions a row's lists), then sharded.
     neighbours = serving_neighbours(set_name, candidates, control) if rag and not no_reference else None
     i, n = shard
     mine = np.flatnonzero(candidates["qid"].to_numpy() % n == i)
@@ -287,7 +282,7 @@ def collate_arms(config: Path, set_name: str, root: Path, *, control: str, worke
     queries, candidates, store_spec, _ = eval_set(set_name)
     spectra = SpectrumStore()
     store = open_store(store_spec)
-    neighbours = serving_neighbours(set_name, candidates, control)  # over every list, then sharded
+    neighbours = serving_neighbours(set_name, candidates, control)
     i, n = shard
     mine = np.flatnonzero(candidates["qid"].to_numpy() % n == i)
     supported, items = _items(queries, candidates[mine], store)
@@ -299,7 +294,7 @@ def collate_arms(config: Path, set_name: str, root: Path, *, control: str, worke
                                  intensity_power=cfg.intensity_power)
     out = collate_dir(root, set_name, control, shard)
     out.mkdir(parents=True, exist_ok=True)
-    cursor = np.zeros(len(items), np.int64)  # next spectrum of each item: batches keep unit order
+    cursor = np.zeros(len(items), np.int64)
     n_batches = 0
     for b, batch in enumerate(DataLoader(PackedItems(store, collator, units, costs), batch_size=None,
                                          num_workers=workers, prefetch_factor=2)):
@@ -459,7 +454,7 @@ def relations(config: Path, set_name: str, out: Path, workers: int, rivals: int 
         first = rows.unique("metric_key", keep="first", maintain_order=True).filter(pl.col("metric_key").is_not_null())
         is_truth = first["metric_key"] == truth[qid]
         measure[first.filter(is_truth)["row"].to_numpy()] = True
-        other = first.filter(~is_truth)["row"].to_numpy().copy()  # W1 order: the strongest retrieval rivals first
+        other = first.filter(~is_truth)["row"].to_numpy().copy()
         measure[other[: rivals // 2]] = True
         measure[rng.permutation(other[rivals // 2 :])[: rivals - rivals // 2]] = True
     work = [(int(r), int(sr), list(spectra[q]))
@@ -541,7 +536,6 @@ def report(score_paths: list[Path], set_name: str, out: Path, draws: int = 10000
     if exclude is not None:
         queries = queries.filter(~pl.col("qid").is_in(pl.read_parquet(exclude)["qid"].to_list()))
     names = [p.stem for p in score_paths]
-    # Only the queries every file scored (a control may cover a query subsample: `merge`'s covered_qids).
     covered = set(queries["qid"].to_list())
     for path in score_paths:
         meta = path.with_suffix(".json")
@@ -707,7 +701,7 @@ def main() -> None:
     ap.add_argument("--no-reference", action="store_true")
     ap.add_argument("--lib-alias", action="store_true", help="fwd-v2: condition on the aliased library rows")
     ap.add_argument("--control", default="", choices=["", "shuffled", "leave-self-out"])
-    ap.add_argument("--pair-budget", type=int, default=400_000)  # the FCP protocol's
+    ap.add_argument("--pair-budget", type=int, default=400_000)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--batches", type=Path, help="arms: a `collate` output directory")

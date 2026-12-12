@@ -88,8 +88,6 @@ def stage(scope):
         saved = 0
         with archive.open("xb", buffering=0) as f:
             for name, src in sorted(paths.items()):
-                # These two small virtualenv files are NOCOW, so Linux
-                # rejects FICLONERANGE into the ordinary archive inode.
                 if name in {"PREP/ZSTD-LICENSE", "PREP/zstd.bin"}:
                     raw = verified(src, pins[name])
                     require(len(raw) <= 2 << 20, "oversize encoder")

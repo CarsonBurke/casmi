@@ -16,17 +16,16 @@ import torch.nn.functional as F
 from casmi.ionize.features import N_PHYSCHEM, WL_DIM
 
 ADDUCT_NAMES = (
-    "[M+H]+",        # 0 (gauge reference: alpha_0 = 0.0)
-    "[M-H]-",        # 1
-    "[M+Na]+",       # 2
-    "[M+NH4]+",      # 3
-    "[M+CH2O2-H]-",  # 4
-    "[M+Cl]-",       # 5
+    "[M+H]+",
+    "[M-H]-",
+    "[M+Na]+",
+    "[M+NH4]+",
+    "[M+CH2O2-H]-",
+    "[M+Cl]-",
 )
 ADDUCT_TO_IDX = {a: i for i, a in enumerate(ADDUCT_NAMES)}
 ADDUCT_POLARITY = (1, -1, 1, 1, -1, -1)
 
-# Canonical libraries for training-only offset table (index 0 = enveda-180 pinned to 0.0!)
 TRAIN_LIBS = (
     "enveda-180",
     "gnps",
@@ -40,21 +39,18 @@ TRAIN_LIBS = (
 )
 TRAIN_LIB_TO_IDX = {lib: i for i, lib in enumerate(TRAIN_LIBS)}
 
-# 6 continuous likelihood channels for calibrated Student-t (log_sigma, df)
 CONT_CHANNELS = ("pol", "adduct", "ce_bpi", "step_bpi", "prec_logit", "prec_bpi")
 N_CONT = len(CONT_CHANNELS)
 
-# 6 systematic presence targets
 PRESENCE_NAMES = ("has_pos", "has_neg", "has_Na", "has_NH4", "has_Form", "has_Cl")
 N_PRESENCE = len(PRESENCE_NAMES)
 
-# Layout of the 33-float per-molecule prediction vector
-SLICE_ALPHA = slice(0, 5)        # alpha_[1..5] relative to [M+H]+ = 0
-SLICE_CE_BPI = slice(5, 11)      # c1_pos, c2_pos, dstep_pos, c1_neg, c2_neg, dstep_neg
-SLICE_PREC_LOGIT = slice(11, 17) # p0_pos, p1_pos, p2_pos, p0_neg, p1_neg, p2_neg
-SLICE_PREC_BPI = slice(17, 21)   # q1_pos, q2_pos, q1_neg, q2_neg
-SLICE_PRESENCE = slice(21, 27)   # 6 Bernoulli logits (Enveda timsTOF reference frame)
-SLICE_DLOGSIG = slice(27, 33)    # 6 bounded heteroscedastic log-sigma deltas in [-0.30, +0.30]
+SLICE_ALPHA = slice(0, 5)
+SLICE_CE_BPI = slice(5, 11)
+SLICE_PREC_LOGIT = slice(11, 17)
+SLICE_PREC_BPI = slice(17, 21)
+SLICE_PRESENCE = slice(21, 27)
+SLICE_DLOGSIG = slice(27, 33)
 PARAM_DIM = 33
 
 
@@ -95,7 +91,6 @@ class SwiGLUBlock(nn.Module):
 class AtomBondEncoder(nn.Module):
     """Embeds the 9 discrete atom features and 3 discrete bond features from PackedGraphs."""
 
-    # Safe upper bounds per atom feature column (molstore.atom_features)
     ATOM_VOCABS = (32, 8, 8, 8, 2, 4, 12, 8, 8)
     BOND_VOCABS = (8, 2, 2)
 
@@ -184,29 +179,25 @@ class MultiSiteGraphPool(nn.Module):
         if h.shape[0] == 0:
             return torch.zeros((n_mols, d), device=device, dtype=dtype)
 
-        # Counts per molecule
         ones = torch.ones((h.shape[0], 1), device=device, dtype=torch.float32)
         cnt = torch.zeros((n_mols, 1), device=device, dtype=torch.float32)
         cnt.index_add_(0, batch, ones)
         cnt_safe = cnt.clamp(min=1.0)
 
         h_f = h.float()
-        # Mean & scaled sum
         h_sum = torch.zeros((n_mols, d), device=device, dtype=torch.float32)
         h_sum.index_add_(0, batch, h_f)
         h_mean = h_sum / cnt_safe
         h_lsum = h_sum / torch.sqrt(cnt_safe)
 
-        # Max pool via scatter_reduce (amax)
         h_max = torch.full((n_mols, d), -1e4, device=device, dtype=torch.float32)
         h_max.scatter_reduce_(0, batch.unsqueeze(-1).expand(-1, d), h_f, reduce="amax", include_self=True)
         empty = (cnt.squeeze(-1) == 0)
         if empty.any():
             h_max = torch.where(empty.unsqueeze(-1), torch.zeros_like(h_max), h_max)
 
-        # Multi-head attention pool (stabilized per-molecule softmax)
-        logits = self.attn_logits(h).float()  # (A, H)
-        vals = self.attn_vals(h).float()      # (A, D)
+        logits = self.attn_logits(h).float()
+        vals = self.attn_vals(h).float()
         l_max = torch.full((n_mols, self.n_heads), -1e4, device=device, dtype=torch.float32)
         l_max.scatter_reduce_(
             0, batch.unsqueeze(-1).expand(-1, self.n_heads), logits, reduce="amax", include_self=True
@@ -214,7 +205,7 @@ class MultiSiteGraphPool(nn.Module):
         exp_l = torch.exp((logits - l_max[batch]).clamp(-20.0, 0.0))
         denom = torch.zeros((n_mols, self.n_heads), device=device, dtype=torch.float32)
         denom.index_add_(0, batch, exp_l)
-        w = exp_l / denom[batch].clamp(min=1e-6)  # (A, H)
+        w = exp_l / denom[batch].clamp(min=1e-6)
 
         head_outs = []
         for k in range(self.n_heads):
@@ -232,12 +223,10 @@ class IonizeBayesNet(nn.Module):
         self.cfg = cfg or IonizeBayesConfig()
         c = self.cfg
 
-        # Branch 1: Edge-Aware GINE + Multi-Site Attention/Max Pool
         self.ab_enc = AtomBondEncoder(c.d_gnn)
         self.gnn_layers = nn.ModuleList([GINELayer(c.d_gnn, c.dropout) for _ in range(c.n_gnn_layers)])
         self.gnn_pool = MultiSiteGraphPool(c.d_gnn, c.n_attn_heads)
 
-        # Branch 2: Sparse WL r0-r3 Count-FP Encoder
         self.wl_bag = nn.EmbeddingBag(c.wl_dim, c.d_wl, mode="sum")
         nn.init.normal_(self.wl_bag.weight, mean=0.0, std=0.02)
         self.wl_mlp = nn.Sequential(
@@ -245,7 +234,6 @@ class IonizeBayesNet(nn.Module):
             SwiGLUBlock(c.d_wl, mult=2, dropout=c.dropout),
         )
 
-        # Branch 3: Explicit Acid-Base / Chelation / Lability PhysChem Descriptors
         self.phys_in = nn.Sequential(
             nn.Linear(c.n_physchem, c.d_phys),
             nn.LayerNorm(c.d_phys),
@@ -253,7 +241,6 @@ class IonizeBayesNet(nn.Module):
             SwiGLUBlock(c.d_phys, mult=2, dropout=c.dropout),
         )
 
-        # Fusion Trunk
         in_fuse = c.d_gnn + c.d_wl + c.d_phys
         self.trunk_in = nn.Sequential(
             nn.LayerNorm(in_fuse),
@@ -265,16 +252,12 @@ class IonizeBayesNet(nn.Module):
         )
         self.trunk_norm = nn.LayerNorm(c.d_trunk)
 
-        # Physics parameter heads (total = PARAM_DIM = 33)
         if c.coupled_latent:
-            # Shared physical ionization-efficiency latent phi(M) in R^6 for ([M+H]+, [M-H]-, Na+, NH4+, Form-, Cl-)
-            # Couples continuous BPI ratios `alpha_a = phi_a - phi_0 + res` with binary presence `z_k = s_k * phi_k + res`
-            # so 22k+ CHO-only NP presence observations directly supervise continuous BPI affinities!
             self.head_phi = nn.Linear(c.d_trunk, 6)
             self.pres_scale = nn.Parameter(torch.ones(6, dtype=torch.float32))
             self.pres_bias = nn.Parameter(torch.zeros(6, dtype=torch.float32))
-            self.head_alpha = nn.Linear(c.d_trunk, 5)  # residual on top of phi_a - phi_0
-            self.head_presence = nn.Linear(c.d_trunk, N_PRESENCE)  # residual on top of s_k * phi_k
+            self.head_alpha = nn.Linear(c.d_trunk, 5)
+            self.head_presence = nn.Linear(c.d_trunk, N_PRESENCE)
             nn.init.zeros_(self.head_alpha.weight)
             nn.init.zeros_(self.head_alpha.bias)
             nn.init.zeros_(self.head_presence.weight)
@@ -289,14 +272,10 @@ class IonizeBayesNet(nn.Module):
         nn.init.zeros_(self.head_dlogsig.weight)
         nn.init.zeros_(self.head_dlogsig.bias)
 
-        # Global calibrated Student-t parameters per continuous channel
-        # Initial scales match empirical within-formula SDs: (pol=2.0, add=2.0, ce=0.7, step=0.6, prec=2.0, pbpi=1.5)
         init_sig = torch.tensor([2.0, 2.0, 0.7, 0.6, 2.0, 1.5], dtype=torch.float32)
         self.log_sigma_base = nn.Parameter(torch.log(init_sig))
-        # df = 3.0 + softplus(raw_nu) -> starts around ~6.0 (robust to BPI outliers)
         self.raw_nu = nn.Parameter(torch.full((N_CONT,), 3.0, dtype=torch.float32))
 
-        # Training-only library offsets (row 0 = enveda-180 is ALWAYS zeroed in getter!)
         self.lib_alpha_off = nn.Parameter(torch.zeros((c.n_train_libs, 6), dtype=torch.float32))
         self.lib_prec_off = nn.Parameter(torch.zeros((c.n_train_libs, 2), dtype=torch.float32))
         self.lib_pres_off = nn.Parameter(torch.zeros((c.n_train_libs, N_PRESENCE), dtype=torch.float32))
@@ -337,7 +316,6 @@ class IonizeBayesNet(nn.Module):
     ) -> torch.Tensor:
         """Return `(B, 33)` physical parameter tensor in fp32."""
         n_mols = physchem.shape[0]
-        # 1. GNN branch
         if atom_feat.shape[0] > 0:
             h = self.ab_enc.encode_atoms(atom_feat)
             e = self.ab_enc.encode_bonds(edge_feat) if edge_src.numel() > 0 else torch.zeros(
@@ -349,7 +327,6 @@ class IonizeBayesNet(nn.Module):
         else:
             g_emb = torch.zeros((n_mols, self.cfg.d_gnn), device=physchem.device, dtype=physchem.dtype)
 
-        # 2. WL count-FP branch (with sparse feature dropout during training to prevent rare-hash memorization)
         w_eff = wl_val.to(self.wl_bag.weight.dtype)
         if self.training and self.cfg.wl_drop > 0.0:
             keep = (torch.rand_like(w_eff) >= self.cfg.wl_drop).to(w_eff.dtype)
@@ -357,16 +334,13 @@ class IonizeBayesNet(nn.Module):
         wl_emb = self.wl_bag(wl_idx, wl_off, per_sample_weights=w_eff)
         wl_emb = self.wl_mlp(wl_emb)
 
-        # 3. PhysChem branch
         p_emb = self.phys_in(physchem)
 
-        # Fusion trunk
         z = self.trunk_in(torch.cat([g_emb, wl_emb, p_emb], dim=-1))
         z = self.trunk_norm(self.trunk_blocks(z))
 
-        # Assemble 33-dim float32 physical predictions
         if self.cfg.coupled_latent:
-            phi = self.head_phi(z).float()  # (B, 6)
+            phi = self.head_phi(z).float()
             res_a = self.head_alpha(z).float()
             res_p = self.head_presence(z).float()
             alpha = (phi[:, 1:] - phi[:, :1]) + 0.5 * res_a

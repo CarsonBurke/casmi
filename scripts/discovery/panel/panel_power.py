@@ -121,8 +121,6 @@ def allocate(scales, critical, weights=WEIGHTS, *, required_endpoints=1):
     x_candidates = [(1 - w) * a / ((1 - w) * a + w * b) for w in weights]
     x_candidates.append((2 - low - high) * a**2 / ((2 - low - high) * a**2 + (low + high) * b**2))
     x = min(x_candidates, key=worst)
-    # If every endpoint must pass, bound their combined failure probability
-    # without assuming independence between prior views or class mixtures.
     per_endpoint = 1 - 0.2 / required_endpoints
     size = worst(x) * ((critical + ndtri(per_endpoint)) / EFFECT) ** 2
     return dict(
@@ -186,8 +184,6 @@ def _posterior(board, history, design, future):
             if name != CONTROL
         ]
 
-    # These use the 8,192 draws that set the journal cutoff. The separate
-    # joint diagnostic above used 16,384 draws and a different random stream.
     registered_pairs = [
         [history["prefix"][f"{name} vs {ref}"]["paired_se"] for ref in ("source", "source cleared")]
         for name in trials
@@ -199,7 +195,6 @@ def _posterior(board, history, design, future):
         counts=board["n_by_cell"],
         joint_critical=critical,
         simultaneous_tests=board["joint_tests"],
-        # Class comparisons use the wider, archived all-slice cutoff.
         by_cell={key: plan(s, critical, families) for key, s in errors.items()},
         absent_mix=mixed,
         matched_full_and_cleared={k: joint_bounds(paired(k), critical) for k in ("exact", "v13_C2", "c3")},
@@ -227,8 +222,6 @@ def _historical(archive):
     )
     crit = ndtri(1 - 0.025 / len(pairs))
     within = np.array([p["block"][0] == p["block"][1] for p in pairs])
-    # Only the reported offline interval widths are used. These are percentile
-    # bands on a different closure, so width / 3.92 is a proxy for SE.
     widths = np.array([p["cells"]["exact"][2] - p["cells"]["exact"][1] for p in pairs])
     se = widths / (2 * Z95)
     return dict(
@@ -268,8 +261,6 @@ def journal(history, families):
         enlarged=plan(se, future, families),
         by_reference={k: plan(s, c, families) for k, s in groups.items()},
         adverse_residual={str(r): plan(se, c, families, r) for r in (0.0025, 0.005, 0.01, 0.03)},
-        # If d > 2 c s, the entire central 95% max-t event leaves
-        # d + noise - c s positive under a fixed additive translation.
         n_inside_empirical_95_event=((EFFECT[:, None] > 2 * c * se) & (se > 0)).sum(axis=1).tolist(),
         intervals=grades,
     )

@@ -8,7 +8,7 @@ import polars as pl
 from casmi.data import switch_decoys as sd
 from casmi.generate.switch import expand, fingerprint, from_smiles, wl_hash
 
-SMILES = "CC(=O)OCC1=CC=CC=C1"  # benzyl acetate: hundreds of switch products
+SMILES = "CC(=O)OCC1=CC=CC=C1"
 
 
 def products_of(smiles: str) -> np.ndarray:
@@ -29,11 +29,10 @@ def test_owner_products_draw_distinct_neighbours_outside_the_excluded_and_never_
     got = np.array([h for _, h in products], np.uint64)
     assert len(products) == 20 and len(np.unique(got)) == 20
     assert not np.isin(got, excluded).any() and (got != own).all() and np.isin(got, allp).all()
-    for p, h in products:  # each SMILES is the product its hash names
+    for p, h in products:
         q = from_smiles(p)
         assert np.uint64(wl_hash(q.element, q.hs, q.bonds)) == h
     assert np.array_equal(bits, fingerprint(g.element, g.hs, g.bonds).view(np.uint8))
-    # Deterministic per (seed, mol_id), another draw under another seed; an excluded owner has no bits.
     assert sd.owner_products(7, SMILES, 20, 0, excluded)[0] == products
     assert sd.owner_products(7, SMILES, 20, 1, excluded)[0] != products
     assert sd.owner_products(7, SMILES, 20, 0, np.sort(np.r_[excluded, own]))[2] is None
@@ -57,7 +56,7 @@ def test_select_drops_the_owner_key_and_duplicates_and_caps_each_owner():
     duplicate = np.array([False, False, False, True, False, False, False])
     out = sd.select(products, own, keys, duplicate, per_mol=2)
     assert out.columns == list(sd.COLUMNS)
-    assert out["smiles"].to_list() == ["b", "c", "f", "g"]  # a: the owner's key; d: a duplicate; e: past the cap
+    assert out["smiles"].to_list() == ["b", "c", "f", "g"]
     assert out["key"].to_list() == [None, "X", None, None] and out["formula"].to_list() == ["F1", "F1", "F2", "F2"]
     assert out["same_formula"].all() and (out["edit_name"] == "switch").all()
 
@@ -66,10 +65,10 @@ def test_owner_bits_one_row_per_key_ascending():
     from casmi.inverse.data import key_hash
 
     own = pl.DataFrame({"mol_id": [3, 5, 9], "key": ["A", "B", "A"]})
-    packed = np.array([[9], [5], [3]], np.uint8)  # rows of mol_ids 9, 5, 3
+    packed = np.array([[9], [5], [3]], np.uint8)
     h, rows = sd.owner_bits(np.array([9, 5, 3]), packed, own)
     assert (np.diff(h) > 0).all()
-    want = dict(zip([key_hash("A"), key_hash("B")], [3, 5], strict=True))  # key A: mol 3's row, the lower mol_id
+    want = dict(zip([key_hash("A"), key_hash("B")], [3, 5], strict=True))
     assert {int(k): int(r[0]) for k, r in zip(h, rows, strict=True)} == want
 
 
@@ -81,9 +80,9 @@ def test_run_excludes_the_truths_neighbourhoods_and_candidates_end_to_end(tmp_pa
     import casmi.molgraph
     from casmi.chem import metric_keys
 
-    owner, truth = SMILES, "CCOC(=O)CC1=CC=CC=C1"  # the truth an isomer of the owner
+    owner, truth = SMILES, "CCOC(=O)CC1=CC=CC=C1"
     neighbours = sd.neighbour_smiles([truth])
-    cand = sd.neighbour_smiles([owner])[0]  # one of the owner's own products is a round candidate
+    cand = sd.neighbour_smiles([owner])[0]
     smiles = [owner, truth]
     keys = [k.decode() for k in metric_keys(smiles)]
     pl.DataFrame({"mol_id": [1, 2], "key": keys, "smiles": smiles, "formula": ["C9H10O2"] * 2}).cast(
@@ -104,7 +103,7 @@ def test_run_excludes_the_truths_neighbourhoods_and_candidates_end_to_end(tmp_pa
     assert not set(out["wl_hash"].to_list()) & bad
     got = {k.decode() for k in metric_keys(out["smiles"].to_list())} - {""}
     banned = {k.decode() for k in metric_keys([owner, truth, cand, *neighbours])} - {""}
-    assert not got & banned  # no product is the owner, the truth, a candidate or a truth's neighbour, under the key
+    assert not got & banned
     assert out["key"].drop_nulls().is_in(list(got)).all()
     bits = np.load(tmp_path / "bits.npz")
     from casmi.inverse.data import key_hash

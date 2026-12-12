@@ -39,9 +39,7 @@ Z_ALPHA_TWO = norm.ppf(0.975)
 Z_ALPHA_ONE = norm.ppf(0.95)
 Z_POWER = norm.ppf(0.80)
 
-# Public scores of the incumbent chain that are not in Astra's 23-arm target file.
 PUBLIC_EXTRA = {"rel510": 0.510}
-# Arms within ~.1 public of W1 that share its candidate pools: the family a new variant would belong to.
 NEAR = ["W1", "c2", "rel510", "known_first", "A3", "P6", "pconly_last", "v3_frag_s2", "v3_jepa_s2", "s2_readout",
         "npv_s2"]
 CANDIDATES = {
@@ -80,11 +78,9 @@ def load() -> tuple[pl.DataFrame, dict[str, float]]:
     df = inc.select("qid", "pool", "cls", "judge_weight", rel510="rr510").join(gate, on="qid", validate="1:1")
     assert (df["pool"] == df["panel"]).all()
     assert np.allclose(df["rel510"], df["gate_release"])
-    # Astra replaced the old W1 and weight-2 proxies with the issued, competition-key-deduplicated top 25.
     resp = resp.drop("pool", "cls", "W1", "c2").rename({"issued_w1": "W1", "issued_two": "c2"})
     df = (df.join(resp.with_columns(pl.col("qid").cast(pl.UInt32)), on="qid", how="left", validate="1:1")
           .join(head_flags(), on="qid", how="left", validate="1:1"))
-    # A query without a fused head (no W1 candidate) issues nothing: it has no head property and scores zero.
     headless = df.filter(pl.col("np_head").is_null())
     assert (headless["rel510"] == 0).all(), headless
     df = df.with_columns(pl.col(*PROBE_FLAGS).fill_null(False))
@@ -99,7 +95,6 @@ def mixes(df: pl.DataFrame) -> dict[str, np.ndarray]:
         out[pool] = w / w.sum()
     out["eval_uniform"] = np.full(df.height, 1 / df.height)
     out["equal_sources"] = sum(out[p] for p in ("pub", "np", "e180")) / 3
-    # The native judge reweights pub and np queries to their native acquisitions; e180 carries no judge weight.
     jw = df["judge_weight"].fill_null(0.0).to_numpy()
     out["native_judge"] = jw / jw.sum()
     return out
@@ -175,7 +170,7 @@ def fit_transfer(df: pl.DataFrame, public: dict[str, float], w: np.ndarray, arms
     centred = d - x
     cov = (centred * wk[:, None]).T @ centred / N_BOARD
     cond = float(np.linalg.cond(cov))
-    if cond > 1e10:  # arms whose per-query changes are (near) collinear on this mix: no usable fit
+    if cond > 1e10:
         return {"n_arms": len(arms), "cond": cond}
     inv = np.linalg.inv(cov)
     info = float(x @ inv @ x)
@@ -230,13 +225,11 @@ def main() -> None:
         for family, arms in (("all", list(public)), ("near", NEAR))
         for mix, w in w_all.items()
     ])
-    # The working transfer for a variant near the incumbent: the near family on the whole evaluation set.
     near = fits.filter((pl.col("family") == "near") & (pl.col("mix") == "eval_uniform") & (pl.col("ref") == "W1")).row(0, named=True)
     cand = pl.DataFrame([
         {"candidate": arm, "description": desc, "mix": mix, **paired((df[arm] - df["rel510"]).to_numpy(), w)}
         for arm, desc in CANDIDATES.items() for mix, w in w_all.items()
     ]).with_columns(
-        # The board sees the offline delta scaled by the transfer; its SD stays that of the offline per-query changes.
         public_pred=pl.col("delta") * near["transfer_k"],
         z_pred=pl.col("delta") * near["transfer_k"] / pl.col("sd_public"),
     )

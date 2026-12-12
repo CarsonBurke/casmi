@@ -10,15 +10,11 @@ from __future__ import annotations
 from pathlib import Path
 
 BENCH_COMMIT = "092700a"
-ROOT = Path(__file__).resolve().parents[3]  # this worktree
+ROOT = Path(__file__).resolve().parents[3]
 REPO = ROOT.parents[1]
 DATA = REPO / "data"
 BENCH_WORK = DATA / "tmp/bench_20261120/refit/whole-source-v2"
-# Bench's guarded preparation; its runtime/src is bench's src at 143efe1, sealed when the masks were built.
 BENCH_PREPARED = BENCH_WORK / "inverse-prepared"
 RECIPE = REPO / "runs/inverse/v3_frag/config.json"
 SCRATCH = DATA / "tmp/inverse2_20261121/refit"
-# The library the CPU tools here import: a copy of the exact source bench's preparation ran with
-# (BENCH_PREPARED/runtime/src, every file checked against bench's manifest by tool_src.py), so that nothing here
-# writes bytecode or anything else under bench's directories.
 TOOL_SRC = SCRATCH / "tool-src/src"

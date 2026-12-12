@@ -45,8 +45,6 @@ def test_interventions_match_forward_with_independent_or_self_only_messages(arm,
             if name == "no_project":
                 return torch.zeros_like(v)
             if name == "diagonal":
-                # Isolate the outgoing message of each sender j and restore
-                # the joint term solely for its own receiving cell i=j.
                 total = run(v, False)
                 for j in range(v.shape[2]):
                     single = torch.zeros_like(v)
@@ -81,7 +79,7 @@ def test_centered_power_and_margin_are_invariant_to_common_offsets_and_ignore_pa
     assert result["gap"].tolist() == [1, 0]
     assert result["changed"].tolist() == [True, True]
     assert result["strict"].tolist() == [True, False]
-    assert result["shift"][0] == 0  # The third option displaced the leader.
+    assert result["shift"][0] == 0
 
 
 def test_sample_retains_whole_rows_and_excludes_short_lists_and_metadata():

@@ -26,7 +26,6 @@ def direct(code, off, routes, width):
         labels, edges, order = bits.stitch(code[off[a] : off[a + 1]], code[off[b] : off[b + 1]])
         key = certify.certificate(labels & (completion.RING - 1), *certify.csr_of(len(labels), edges, order))
         if not len(key):
-            # LEAVES refusal consumes the action but supplies no comparable identity.
             continue
         if len(key) >= width:
             raise ValueError("unsupported product certificate")
@@ -133,8 +132,6 @@ def combine(lex, seed, parents, choices, ids):
         blocks.append(codes)
         position = span.stop
     union = np.concatenate(blocks)
-    # Filter failed certificates before deduplication. Never let empty keys
-    # collapse into a proposal, acquire a price, or borrow a different route.
     supported = union[:, -1] > 0
     if supported.all():
         take, back = bits.unique(union)

@@ -20,8 +20,6 @@ from scripts.discovery import system_policy
 
 ROOT = Path("data/tmp/discovery_density_inputs_20261211")
 PREP = "f32c8ef004988237938c3f1ad2a04d02defe3768c66f0e81d4bd4891620fa5b4"
-# C-order array bytes from jobs 37707 and 37334. A new archive must reproduce
-# every binding below. No score or private eligibility array is loaded here.
 PINS = {
     "slot_owner": "aaf333de8a7e468e9189a6551124a330510cdf846685f8d168da760385a34192",
     "tokens": "12602d6f1241203ea5f0e5c04ff5e6df6ca0ca7f31f2722492cd837be8f56d76",

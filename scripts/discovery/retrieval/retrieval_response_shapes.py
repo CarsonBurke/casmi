@@ -43,7 +43,6 @@ def curves(pin):
                 gain=log_gain.exp().tolist(),
                 secant_powers=powers.tolist(),
             )
-            # Width covers [1/1024,1/4], between negligible and dominant tokens.
             print(arm, condition, "relative 1/1024 vs 1/4 gain", (log_gain[..., 3] - log_gain[..., 7]).exp())
     return dict(fit=pin, code=digest(__file__), curves=result, allow_promotion=False)
 

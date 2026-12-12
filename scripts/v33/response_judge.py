@@ -97,7 +97,6 @@ def reference_means(off, prior, held):
         and (lengths[selected] > 0).all(),
         "changed observation offsets",
     )
-    # Cumulative sums would mix precision across scans. Use separate double reductions.
     values = prior[np.repeat(selected, lengths)].astype(float)
     n = lengths[selected]
     start = np.r_[0, np.cumsum(n[:-1])]
@@ -180,7 +179,6 @@ def overlap_cells(pairs, table):
 
 
 def inputs(tape):
-    # Keep heavyweight study imports out of the arithmetic and tape checks.
     from casmi.cache import release_random
     from casmi.molstore import MolStore, mol_cache
     from scripts.v33 import ion_direction_read, ion_direction_score, ion_teacher
@@ -297,7 +295,6 @@ def evaluate(tape, groups, masks, draws=DRAWS):
         rec["means"] = {
             arm: dict(zip(keys, v.tolist(), strict=True)) for arm, v in zip(ARMS, observed, strict=True)
         }
-        # Reweight by component multiplicity, not by pair count twice.
         weights = multiplicity[:, ids]
         size = weights @ np.bincount(pick).astype(float)
         rec["empty_draws"] = int((size == 0).sum())

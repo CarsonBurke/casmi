@@ -33,7 +33,6 @@ def test_equalized_scale_with_nonzero_offsets_and_nonlinearity():
     for i, (a, b) in enumerate(zip(left, right, strict=True)):
         scale = (gain[a] + gain[b]) * 0.5
         base = (final[a] + final[b]) * 0.5
-        # Apply the averaged coefficients to each molecule before subtracting.
         pre = stem.centered(d.linear) * ln.weight * scale + ln.bias * base
         hidden = stem.centered(pre) * last.weight + d.bias + d.residual
         u = q.latent[[a, b]] @ (hidden[a] - hidden[b])

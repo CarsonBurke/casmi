@@ -20,7 +20,7 @@ from scripts.discovery.far_proposer_grammar import require, sha
 
 GRAPH = "09f932abd9a46c455133f776c4297fa7dd7e63cd71abe8ee48012ce19bfce267"
 DEPTH = 128
-DENOMINATOR = math.lcm(*range(1, DEPTH + 1))  # arbitrary precision Python integer
+DENOMINATOR = math.lcm(*range(1, DEPTH + 1))
 DEST = source.ROOT / "issued"
 
 

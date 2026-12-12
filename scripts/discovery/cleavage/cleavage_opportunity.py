@@ -80,7 +80,6 @@ def contract(role):
 
 @njit(inline="always")
 def linear(signal, exposure, own, n):
-    # All three aggregate inputs refer only to other valid drawings here.
     return (own - exposure / n) * (signal / exposure) if exposure > 0 and n > 0 else 0.0
 
 
@@ -228,7 +227,6 @@ def compute(idx, atom, cuts, values, off, hits, formula, z):
                     continue
                 info = math.log((m + 1.0) / (h + 1.0))
                 sharp = quality[a] - hit
-                # Other candidate frequencies, exactly excluding this candidate.
                 change = saturated(h, others, c, m)
                 all_delta += change
                 power_delta += power[a] * change

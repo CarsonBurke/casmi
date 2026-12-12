@@ -25,8 +25,6 @@ VALENCE = {6: 4, 7: 3, 8: 2, 9: 1, 15: 3, 16: 2, 17: 1, 35: 1, 53: 1}
 
 
 def _rules():
-    # Each adjacent pair of rows is an inverse pair. Names are a physical
-    # operation, atom removed, atom added, local bond order, global H change.
     rules = []
     for z, v in VALENCE.items():
         for b in range(1, min(v, 2) + 1):
@@ -148,7 +146,6 @@ def _sites(labels, ends, order, rules):
                     if neutral[v] and neutral[w] and not adj[v, w] and order[idx[i]] == order[idx[i + 1]] == 1:
                         moves.append((k, u, v, w))
             elif op == REPLACE and h[u] + dh >= 0:
-                # Neutral C-H <-> pyridine N is the only aromatic exchange here.
                 if aromatic[u]:
                     if off[u + 1] - off[u] != 2 or old + new != 13 or h[u] != 7 - old:
                         continue

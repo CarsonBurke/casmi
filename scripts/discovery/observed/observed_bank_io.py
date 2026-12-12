@@ -70,9 +70,6 @@ def transfer(bits, window, dest, lo, hi):
     if int(row[-1]) - int(row[0]) == len(row) - 1:
         np.copyto(dest, x[start : start + len(row)])
     else:
-        # Construction guarantees strictly increasing row IDs and both ends
-        # were checked above. This mode lets NumPy write straight to pinned
-        # memory without buffering the gather for a deferred IndexError.
         np.take(x, row - block * TILE, axis=0, out=dest, mode="clip")
 
 

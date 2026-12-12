@@ -64,7 +64,6 @@ def _make_synthetic_inputs(cfg: SpecUniConfig, B_q: int = 2, C: int = 5, P: int 
     g = torch.Generator().manual_seed(seed)
     N_mol = B_q * C
     A = cfg.a_max
-    # Synthetic molecule outputs directly (plus synthetic fwd_ev) for Head 2/3/4 tests
     from casmi.specuni.model import MolTrunkOut
 
     atom_states = torch.randn((N_mol, A, cfg.d_mol), generator=g)
@@ -75,7 +74,6 @@ def _make_synthetic_inputs(cfg: SpecUniConfig, B_q: int = 2, C: int = 5, P: int 
     theta_ion = torch.randn((N_mol, 33), generator=g) * 0.2
     mol_out = MolTrunkOut(atom_states=atom_states, atom_valid=atom_valid, glob=glob, projected=projected, theta_ion=theta_ion)
 
-    # Spectrum bag tensors
     mz = torch.linspace(80.0, 320.0, P, dtype=torch.float64)[None, :].expand(B_q, P).clone()
     pmz = torch.full((B_q, P), 350.0, dtype=torch.float32)
     w = torch.rand((B_q, P), generator=g) + 0.1
@@ -131,7 +129,6 @@ def _make_synthetic_inputs(cfg: SpecUniConfig, B_q: int = 2, C: int = 5, P: int 
     frag_atoms[:, :, :, :4] = True
     u_atom_cand = torch.rand((B_q, C, A, 4), generator=g)
 
-    # Ragged instance/group layout: G = B_q * S_scans groups, S = G * C + 1 instances, Q = G * C * (P//S_scans) + 1 peaks
     G = B_q * S_scans
     S = G * C + 1
     pk_per_scan = P // S_scans
@@ -169,7 +166,6 @@ def _make_synthetic_inputs(cfg: SpecUniConfig, B_q: int = 2, C: int = 5, P: int 
                 for ci in range(C):
                     grid_peak_idx[b, ci, p_pos] = gp_idx[gp, ci]
 
-    # Create fwd_ev with requires_grad=True on Head-1 physical outputs to test detach firewall!
     bilat = torch.randn(S, generator=g, requires_grad=True)
     spec_ll = torch.randn(S, generator=g, requires_grad=True)
     explained = torch.rand(S, generator=g).requires_grad_(True)
@@ -262,7 +258,6 @@ def test_duel_antisymmetry_and_permutation_equivariance():
     torch.manual_seed(0)
     cfg = _tiny_cfg()
     model = SpecUni(cfg).eval()
-    # Non-zero init on duel_mlp & cross_score_head so residuals are non-trivial!
     nn.init.normal_(model.duel_head.duel_mlp[-1].weight, std=0.2)
     nn.init.normal_(model.cross_score_head.weight, std=0.2)
 
@@ -270,7 +265,6 @@ def test_duel_antisymmetry_and_permutation_equivariance():
     with torch.no_grad():
         out1 = model.forward_unified(**inp)
 
-    # 1. Exact antisymmetry & zero-sum
     A = out1.A_neural
     assert torch.allclose(A, -A.transpose(1, 2), atol=1e-6)
     assert torch.allclose(torch.diagonal(A, dim1=1, dim2=2), torch.zeros_like(torch.diagonal(A, dim1=1, dim2=2)), atol=1e-6)
@@ -278,7 +272,6 @@ def test_duel_antisymmetry_and_permutation_equivariance():
     assert (A.abs().max() > 1e-4), "A_neural should be non-trivial with non-zero weights"
     assert (A.abs().max() <= cfg.duel_bound + 1e-5), "A_neural must be bounded by duel_bound"
 
-    # 2. Exact candidate-permutation equivariance
     perm = torch.tensor([3, 0, 4, 1, 2], dtype=torch.long)
     inp_p = dict(inp)
     inp_p["cand_mol"] = inp["cand_mol"][:, perm]
@@ -292,7 +285,6 @@ def test_duel_antisymmetry_and_permutation_equivariance():
     inp_p["group_inst"] = inp["group_inst"][:, perm]
     inp_p["group_valid"] = inp["group_valid"][:, perm]
     inp_p["gp_idx"] = inp["gp_idx"][:, perm]
-    # Update inst_to_cand to match permuted candidate slots
     inv_perm = torch.argsort(perm)
     itc = inp["inst_to_cand"].clone()
     itc[inp["inst_valid"]] = inv_perm[itc[inp["inst_valid"]]]
@@ -321,7 +313,6 @@ def test_detach_firewall_blocks_head2_head3_grad_into_head1():
     loss = out.r_cross.square().sum() + out.s_duel.square().sum()
     loss.backward()
 
-    # Head-1 physical tensors MUST have ZERO gradient from Head 2 & Head 3!
     for key in ("bilateral_ll", "spec_ll", "explained", "unmatched_mass", "gain", "resp", "supported", "dmz_ppm", "log_p_det_peak", "noise", "top_p"):
         t = inp["fwd_ev"][key]
         assert t.grad is None or float(t.grad.abs().max().item()) == 0.0, f"Detach firewall leaked grad into {key}!"
@@ -336,10 +327,8 @@ def test_dead_scan_veto():
     sv = torch.tensor([[True, True, False, False], [True, False, False, False]])
     se = torch.ones((B, S, 4))
     ann = torch.zeros((B, P, N_ANN), dtype=torch.int16)
-    # Bag 0: scan 0 has 100% explained, scan 1 has 0% explained -> scan 1 must be vetoed!
     ann[0, :4, A_MATCHED] = 1
     ann[0, 4:, A_MATCHED] = 0
-    # Bag 1: only 1 scan with 0% explained -> must NOT be vetoed!
     ann[1, :, A_MATCHED] = 0
 
     keep_p, keep_s, _ = _apply_dead_scan_veto(w, pv, scan_idx, sv, se, ann, min_expl=0.10, good_thresh=0.25)
@@ -412,9 +401,6 @@ def test_water_fill_peak_budgets_zero_wasted_padding():
     """Water-filling uses 100% of p_max whenever sum(lens) >= p_max and preserves exact lens when <= p_max."""
     from casmi.specuni.data import water_fill_peak_budgets
 
-    # Bag 0: skewed scans [5, 5, 10, 120, 100] (sum=240 >= 160). Naive 160//5=32 wastes 76 slots!
-    # Bag 1: sum=40 <= 160 -> exact preservation
-    # Bag 2: invalid scan with 200 peaks must be masked out; valid [10, 100, 100] -> sum=160
     n_pk = torch.tensor(
         [
             [5, 5, 10, 120, 100],
@@ -433,13 +419,10 @@ def test_water_fill_peak_budgets_zero_wasted_padding():
     )
     take = water_fill_peak_budgets(n_pk, valid, p_max=160)
     assert take.shape == n_pk.shape
-    # Bag 0: 5 + 5 + 10 = 20, remaining 140 split across 120 and 100 -> 70 and 70 -> sum == 160!
     assert int(take[0].sum()) == 160
     assert take[0].tolist() == [5, 5, 10, 70, 70]
     assert bool((take[0] <= n_pk[0]).all())
-    # Bag 1: sum <= p_max -> exact preservation
     assert take[1].tolist() == [10, 15, 15, 0, 0]
-    # Bag 2: invalid scan 3 masked to 0; 10 + 75 + 75 = 160
     assert int(take[2].sum()) == 160
     assert take[2].tolist() == [10, 75, 75, 0, 0]
 
@@ -452,10 +435,6 @@ def test_select_diverse_scans_covers_adducts_and_ces():
 
     from casmi.specuni.eval import select_diverse_scans
 
-    # 8 scans:
-    #   scans 0..4: adduct 0, CE 20 (peaks: 10, 50, 30, 5, 20)
-    #   scans 5..6: adduct 0, CE 40 (peaks: 15, 40)
-    #   scan 7:     adduct 1, CE 20 (peaks: 35)
     lens = [10, 50, 30, 5, 20, 15, 40, 35]
     off = np.cumsum([0] + lens, dtype=np.int64)
     spectra = SimpleNamespace(
@@ -464,13 +443,10 @@ def test_select_diverse_scans_covers_adducts_and_ces():
         ce=np.array([20.0, 20.0, 20.0, 20.0, 20.0, 40.0, 40.0, 20.0], dtype=np.float32),
         off=off,
     )
-    # s_max=4: must pick scan 1 (add 0, CE 20, 50pk), scan 7 (add 1, CE 20, 35pk),
-    # scan 6 (add 0, CE 40, 40pk), then 2nd best from add 0 CE 20 -> scan 2 (30pk)
     sel = select_diverse_scans(list(range(8)), spectra, s_max=4)
     assert len(sel) == 4
-    assert set(sel[:3]) == {1, 6, 7}  # All 3 unique (adduct, CE) buckets covered first!
-    assert sel[3] == 2  # Next highest peak count in first bucket
-    # When len(valid) <= s_max, preserve exact order
+    assert set(sel[:3]) == {1, 6, 7}
+    assert sel[3] == 2
     assert select_diverse_scans([3, 1, 7], spectra, s_max=5) == [3, 1, 7]
 
 
@@ -531,7 +507,7 @@ def test_score_specuni_panel_uses_rag_p_absent(monkeypatch, tmp_path: Path):
                 A_neural=torch.zeros((1, 2, 2)),
                 bag_spec_gate=kwargs["bag_spec_gate"],
                 z_absent=torch.tensor([-2.0]),
-                p_absent=torch.tensor([0.12]),  # RAG/C1-calibrated low absence!
+                p_absent=torch.tensor([0.12]),
                 h_cand=kwargs["h_base"],
                 explained_bag=kwargs["explained_bag"],
                 unmatched_bag=kwargs["unmatched_bag"],
@@ -547,7 +523,7 @@ def test_score_specuni_panel_uses_rag_p_absent(monkeypatch, tmp_path: Path):
             A_neural=torch.zeros((1, 2, 2)),
             bag_spec_gate=torch.tensor([0.8]),
             z_absent=torch.tensor([1.5]),
-            p_absent=torch.tensor([0.83]),  # Blind NoRAG high absence!
+            p_absent=torch.tensor([0.83]),
             h_cand=torch.zeros((1, 2, 4)),
             explained_bag=torch.zeros((1, 2)),
             unmatched_bag=torch.zeros((1, 2)),

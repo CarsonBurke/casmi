@@ -11,7 +11,7 @@ def observations(shifts=(0.0, 0.00005, 0.00008), different=False):
     m = 76
     mz = np.linspace(10, 300, m)[None, :] + np.array(shifts)[:, None]
     mz[:, -1] = 500.0
-    mz[:, 0] = mz[:, 1]  # exactly duplicated peak, distinct occurrence identities
+    mz[:, 0] = mz[:, 1]
     power = np.arange(m, 0, -1, dtype=np.float32)[None, :].repeat(n, 0)
     power[:, 1] = power[:, 0]
     return panel_spectra.TrainingBatch(

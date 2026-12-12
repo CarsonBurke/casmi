@@ -156,8 +156,6 @@ def load_fit():
     )
     global_scores = tape._arrays(root, meta, ("global",))["global"]
     require(global_scores.shape == (139808, 4) and global_scores.dtype == np.float32, "bad global axis")
-    # Original strings are pinned by the input manifest from ion_pairs.py.
-    # Owner and graph rows occur in that file in the very same X, Y order.
     manifest = json.loads(
         checked(nomination.PAIR_PATH.with_suffix(".json"), nomination.judge.MANIFEST).read_bytes()
     )
@@ -209,7 +207,6 @@ class Projection:
 
 
 def _ties(start, raw, complete):
-    # Measure only complete, competitive rows. Partial rows have no observed leader.
     width = np.diff(start)
     use = np.flatnonzero(complete & (width >= 2))
     offsets = np.r_[0, width[use].cumsum()]
@@ -264,7 +261,6 @@ def project(grid, start, scan_ids, drawing, *, fold, epoch_sha, acquisitions, ce
     _require_same(_take(grid.packed, index[present]), _take(acquisitions, np.flatnonzero(present)))
     width = np.diff(start)
     known_scan = np.repeat(present, width)
-    # One integer search per proposal, without expanding a scan × database product.
     code = np.fromiter((grid.drawing.get(s, -1) for s in drawing), dtype=np.int64, count=len(drawing))
     known = known_scan & (code >= 0)
     proposal = np.flatnonzero(known)

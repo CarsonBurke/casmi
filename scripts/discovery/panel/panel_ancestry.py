@@ -217,7 +217,6 @@ class Prefit:
         try:
             self._check_pairs(role, scans, mol_ids)
         except Exception:
-            # A caught draw error must never turn into quiet filtering of a training batch.
             self._failed = True
             raise
         self._observed.add(role)

@@ -100,14 +100,14 @@ from casmi.training import EMA, GraphedUpdate, anchored_l2, device_lrs, ema_deca
 class Stage3TrainConfig:
     run_dir: str = "runs/isoformer/stage3-strict-comp"
     s3_dir: str = "data/tmp/iso_unified_20261124/lists-s3-final"
-    init_stage2: str = ""  # empty => strict fresh fit from sealed omni-np backbone (certified zero legacy exposure!)
+    init_stage2: str = ""
     backbone_ckpt: str = "runs/omni/omni-np/sealed-v1/ema_3209.pt"
     backbone_sha256: str = ""
     unfreeze_backbone_mode: str = "none"
     backbone_lr_scale: float = 0.15
-    backbone_emission_lr_scale: float = 0.0  # >0: separate gentler LR scale for non-mol_gnn backbone (emission/kinetic/query)
+    backbone_emission_lr_scale: float = 0.0
     backbone_l2_sp_weight: float = 0.001
-    detach_ll_in_ce: bool = False  # detach bb.spec_ll inside ll_weighted during training (blocks CE corruption of V4 ll)
+    detach_ll_in_ce: bool = False
     backbone_grad_checkpoint: bool = False
     fast_counted_fit: bool = False
     groups: str = "data/tmp/omni_np_20261124/input-v1/groups"
@@ -116,8 +116,8 @@ class Stage3TrainConfig:
     edges_s2_path: str = "data/tmp/omni_np_20261124/input-v1/edges.npz"
     plan_s2_cache: str = ""
     donor_plan_receipt: str = ""
-    rebalance_s2: bool = False  # omni-np input-v1 is already balanced (14.1% e180, 19.3% pub NP)
-    comparative: bool = True  # True = comparative arm; False = exact matched independent control
+    rebalance_s2: bool = False
+    comparative: bool = True
     d_model: int = 256
     n_heads: int = 8
     cross_heads: int = 8
@@ -217,9 +217,8 @@ class Stage3TrainConfig:
     gen_lin_weight: float = 0.5
     gen_miss_weight: float = 0.5
     strict_split: bool = False
-    fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
+    fixed_steps: int = 0
     fit_exclusions: str = ""
-    # Stage 4 / E2E v6 upgrades (all default to exact legacy values for v1-v5 parity)
     d_q: int = 0
     q_heads: int = 0
     q_ffn_mult: int = 0
@@ -499,7 +498,6 @@ def evaluate_s3_val(
             p_abs_all.append(pa)
             y_abs_all.append(ya)
 
-            # Wrong-formula Top-1 mistake rate on present bags
             pres = act & meta.bag_has_truth
             if pres.any():
                 s_m = out.score.masked_fill(~bag.cand_valid, -1e9)
@@ -507,7 +505,6 @@ def evaluate_s3_val(
                 is_wf_top = meta.cand_is_wrong_formula.gather(1, top_idx[:, None]).squeeze(1)
                 wf_top1 += float((is_wf_top & pres).sum().item())
 
-            # Anti-edit prior audit: compare mean r_iso on non-truth certified_edit vs same_formula rivals
             is_truth_cell = torch.zeros_like(bag.cand_valid)
             if pres.any():
                 is_truth_cell.scatter_(1, meta.truth_idx.clamp(0, bag.cand_valid.shape[1] - 1)[:, None], pres[:, None])
@@ -616,7 +613,7 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
     if not cfg.fast_counted_fit:
         optimizer_config.pop("fast_counted_fit", None)
     if not cfg.library_flash_analog:
-        del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
+        del optimizer_config["library_flash_analog"]
     if not cfg.library_direct_logit:
         optimizer_config.pop("library_direct_logit", None)
     if cfg.library_direct_gate_scale == 1.0:
@@ -788,8 +785,6 @@ def _tight_expansion(shape, pre):
         return shape
     limits = {}
     for name, live in zip(("item_rows", "pairs", "peaks", "edges"), counts, strict=True):
-        # Native rows, pairs and peaks need a final dummy. The edge tape
-        # needs only a nonempty capacity. Size classes avoid per-draw kernels.
         required = max(1, live + int(name != "edges"))
         limits[name] = _counted_capacity(shape, name, required)
     return replace(shape, **limits)
@@ -946,7 +941,6 @@ def _stage3_objective(model, out3, bag3, meta3, parts, cfg, mcfg, *, fast_anchor
             out3.s_con, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
             tau_int=tau_c,
         )
-        # Keep donor-centred S2 strictly dominant over un-centred S3 when CountFP is active (protects table_perm)
         s3_con_mult = 0.25 if mcfg.mol_contrastive_fp else 1.0
         l3_tot = l3_tot + 0.5 * s3_con_mult * cfg.s3_loss_weight * cfg.con_aux_weight * l_con_aux
         if cfg.s3_con_perm_gauge_weight > 0.0 and out3.s_con_perm is not None:
@@ -1089,7 +1083,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
     checkpoint_metadata = row_context_metadata(mcfg.row_context)
     model_config = asdict(mcfg)
     if not mcfg.library_flash_analog:
-        del model_config["library_flash_analog"]  # Older serving archives accept the unchanged architecture.
+        del model_config["library_flash_analog"]
     if not mcfg.library_direct_logit:
         model_config.pop("library_direct_logit", None)
     if mcfg.library_direct_gate_scale == 1.0:
@@ -1135,7 +1129,6 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         expected = json.loads(witness.read_text())["inputs"]["s3_plan"]
         if receipt.file_digest(s3_plan) != expected:
             raise ValueError("the shared Stage 3 CPU plan does not match its exact packing receipt")
-    # Open Stage 3 receipt stores independently (uses switch-pack/packed with appended switch rows, never legacy prefix!)
     s3_tr_pack, s3_val_pack, s3_store, s3_spectra, s3_raw_peaks = load_stage3_splits(
         Path(cfg.s3_dir), splits.val_groups,
         cands=64, max_units=cfg.s3_max_units, n_ev_channels=cfg.n_ev_channels, seed=cfg.seed,
@@ -1320,7 +1313,6 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         torch.cuda.reset_peak_memory_stats(device)
 
     if profile_steps == 0 and opt_step == 0 and not cfg.fixed_steps:
-        # Step-0 baseline val read (verifies exact Stage 2 parity + initial z_absent baseline!)
         with ema.applied():
             v2 = evaluate_val(backbone, model, s2_val_loader, val_shapes, s2_cfg, device, cfg.gauge_weight)
             v3 = evaluate_s3_val(backbone, model, s3_val_loader, s3_val_pack.shapes, cfg, device)
@@ -1371,7 +1363,6 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         s2_it = iter(_BatchPrefetcher(s2_loader, device))
         s3_layouts = [sh.layout()[0] for sh in s3_tr_pack.shapes]
 
-        # Match the original Python float sums, in update order, without reading back every step.
         acc = torch.zeros(5, dtype=torch.float64, device=device)
         acc_count = 0
         last_s2_ce = torch.zeros((), dtype=torch.float32, device=device)
@@ -1381,7 +1372,6 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             if profile_steps:
                 t_s0 = time.perf_counter()
 
-            # 1. Stage 2 donor-centred micro-batch(es) (pins b(c)=0 via offdiag_gauge/truth_gauge + sharpens isomers)
             run_s2 = (cfg.s2_every <= 1) or (opt_step % cfg.s2_every == 0)
             check_initial = verify_initial and opt_step == 0
             if run_s2:
@@ -1411,7 +1401,6 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                     del bag2, out2, u2
                 last_s2_ce = s2_ce_sum if n_s2_sub == 1 else (s2_ce_sum / n_s2_sub)
 
-            # 2. Stage 3 unified multi-formula + certified_edit + ABSENT micro-batch
             sh3 = s3_tr_pack.shapes[bk3]
             v3 = views(buf3, s3_layouts[bk3])
             call3 = (model, backbone, v3, sh3, pre3, cfg, mcfg, device)

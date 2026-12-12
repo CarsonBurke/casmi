@@ -28,11 +28,11 @@ from casmi.specworld.gc_v5_search import (
 def test_local_moves_preserve_formula_valence_and_connectivity() -> None:
     """Every generated local move across diverse scaffolds preserves exact formula, valence, and connectivity."""
     seeds = [
-        ("Cc1ccccc1O", "C7H8O"),  # o-cresol
-        ("CCCC(=O)C", "C5H10O"),  # 2-pentanone
-        ("COc1ccc(O)cc1C(=O)C", "C9H10O3"),  # substituted acetophenone
-        ("CCOC(=O)c1ccc(Cl)cc1", "C9H9ClO2"),  # ethyl 4-chlorobenzoate
-        ("O=C1CC(c2ccccc2)Oc2cc(O)cc(O)c21", "C15H12O4"),  # pinocembrin flavanone
+        ("Cc1ccccc1O", "C7H8O"),
+        ("CCCC(=O)C", "C5H10O"),
+        ("COc1ccc(O)cc1C(=O)C", "C9H10O3"),
+        ("CCOC(=O)c1ccc(Cl)cc1", "C9H9ClO2"),
+        ("O=C1CC(c2ccccc2)Oc2cc(O)cc(O)c21", "C15H12O4"),
     ]
     seen_families: set[str] = set()
     for smi, formula in seeds:
@@ -61,14 +61,13 @@ def test_local_moves_reach_exact_regioisomers_1step_and_2step() -> None:
     """1-step moves directly reach ortho->meta/para cresol and 2-pentanone->3-pentanone."""
     cresol_props = generate_local_moves_from_seed("Cc1ccccc1O", target_formula="C7H8O")
     cresol_mks = {p.metric_key for p in cresol_props}
-    assert metric_key("Cc1cccc(O)c1") in cresol_mks  # m-cresol
-    assert metric_key("Cc1ccc(O)cc1") in cresol_mks  # p-cresol
+    assert metric_key("Cc1cccc(O)c1") in cresol_mks
+    assert metric_key("Cc1ccc(O)cc1") in cresol_mks
 
     ketone_props = generate_local_moves_from_seed("CCCC(=O)C", target_formula="C5H10O")
     ketone_mks = {p.metric_key for p in ketone_props}
-    assert metric_key("CCC(=O)CC") in ketone_mks  # 3-pentanone
+    assert metric_key("CCC(=O)CC") in ketone_mks
 
-    # 2-step expansion produces strictly novel exact-formula proposals excluding step-1 keys
     step1_parents = [(p.smiles, float(-i)) for i, p in enumerate(cresol_props[:4])]
     step2_props = expand_step2_local_moves_for_query(
         step1_parents,
@@ -85,10 +84,9 @@ def test_canonical_embargo_rejects_acetone_enol_despite_raw_key_hint() -> None:
     """Embargoing acetone (`CC(=O)C`) MUST reject enol (`C=C(O)C`) even with a stale raw_key_map hint."""
     acetone_mk = metric_key("CC(=O)C")
     enol_smi = "C=C(O)C"
-    # Confirm tautomer canonicalization maps enol -> acetone's canonical metric_key
     assert metric_key(enol_smi) == acetone_mk
 
-    stale_raw_hint = {enol_smi: "ZAMOUSCENKQFHK"}  # non-tautomerized raw InChIKey14
+    stale_raw_hint = {enol_smi: "ZAMOUSCENKQFHK"}
     merged = merge_and_cap_gc_v5_candidates(
         gc_v4_rows=[{"smiles": enol_smi, "fwd6_lce_bilat": 10.0}],
         local_move_rows=[{"smiles": "CCC=O", "fwd6_lce_bilat": 5.0}],
@@ -101,7 +99,6 @@ def test_canonical_embargo_rejects_acetone_enol_despite_raw_key_hint() -> None:
     assert acetone_mk not in out_mks
     assert metric_key("CCC=O") in out_mks
 
-    # Also verify seed filtering in generate_local_moves_for_query rejects embargoed enol seed
     props = generate_local_moves_for_query(
         [enol_smi],
         exclude_keys={acetone_mk},
@@ -116,7 +113,6 @@ def test_candidate_local_physics_slate_invariance_zero_ulp() -> None:
     rng = np.random.default_rng(42)
     s_q = 4
     g_plus_1 = 9
-    # Frozen/deterministic q_se (reported CE on scans 0,1; uniform prior on zero-CE scans 2,3)
     q_se = np.zeros((s_q, g_plus_1), dtype=np.float64)
     q_se[0, 0] = 1.0
     q_se[1, 0] = 1.0
@@ -129,12 +125,10 @@ def test_candidate_local_physics_slate_invariance_zero_ulp() -> None:
 
     sc_alone = np.sum(l_cand_a * q_se[None, :, :], axis=(1, 2))[0]
     sc_with_slate = np.sum(l_full * q_se[None, :, :], axis=(1, 2))[0]
-    assert sc_alone == sc_with_slate  # Exact 0.0 ULP!
+    assert sc_alone == sc_with_slate
 
-    # Verify merge_and_cap_gc_v5_candidates respects 24 (DB-present) / 32 (empty-DB) caps & dedupes before cap
     smiles_pool = [f"{'C' * (i + 3)}O" for i in range(40)]
     rows = [{"smiles": s, "fwd6_lce_bilat": float(40 - i)} for i, s in enumerate(smiles_pool)]
-    # Duplicate top candidate with lower score to ensure dedupe before cap
     rows.append({"smiles": smiles_pool[0], "fwd6_lce_bilat": -99.0})
     capped_db = merge_and_cap_gc_v5_candidates(rows, [], has_db_incumbents=True)
     capped_emp = merge_and_cap_gc_v5_candidates(rows, [], has_db_incumbents=False)
@@ -169,7 +163,6 @@ def test_verifier_oof_isolation_c1_lock_and_swapguard_null() -> None:
         truth_mk = f"MK_TRUE_{q:04d}"
         truth_key_by_qid[q] = truth_mk
 
-        # 3 DB incumbents per query
         for j in range(3):
             mk = truth_mk if (is_db and j == 0) else f"MK_DB_{q:04d}_{j}"
             f6_base = (8.0 if (is_db and j == 0) else 2.0) + float(rng.normal(0.0, 0.5))
@@ -188,7 +181,6 @@ def test_verifier_oof_isolation_c1_lock_and_swapguard_null() -> None:
                 }
             )
 
-        # 4 novel challengers per query
         for j in range(4):
             is_pos = (not is_db) and (j == 0)
             mk = truth_mk if is_pos else f"MK_CAND_{q:04d}_{j}"
@@ -212,7 +204,6 @@ def test_verifier_oof_isolation_c1_lock_and_swapguard_null() -> None:
         cand_df, ctx, qid_to_fold, truth_key_by_qid=truth_key_by_qid, db_present_qids=db_present_qids
     )
 
-    # Flip EVERY truth label in fold 0 -> fold 0's model & OOF predictions MUST be bit-identical!
     truth_flipped = dict(truth_key_by_qid)
     for q in range(100):
         if q % 5 == 0:
@@ -225,14 +216,12 @@ def test_verifier_oof_isolation_c1_lock_and_swapguard_null() -> None:
     m_f0 = (cand_df["qid"].to_numpy() % 5) == 0
     assert np.array_equal(oof_a[m_f0], oof_b[m_f0])
 
-    # C1-locked queries (q < 10) NEVER allow challenger in Ranks 1..3
     issued, _tel = issue_top25_with_challenger_verifier(
         db_df, cand_df, oof_a, ctx, cfg=models_a[0].cfg
     )
     c1_top3 = issued.filter((pl.col("qid") < 10) & (pl.col("rank") <= 3))
     assert int(c1_top3["is_challenger"].sum()) == 0
 
-    # SwapGuard null check: zero explained fraction on wrong spectra -> 0 challenger entries!
     cand_wrong = cand_df.with_columns(pl.lit(0.02).alias("fwd6_explained"))
     x_wrong = build_challenger_feature_matrix(cand_wrong, ctx)
     probs_wrong = models_a[0].predict_proba(x_wrong)
@@ -304,7 +293,6 @@ def test_p1_2_outer_fold_oof_issuance_isolation() -> None:
     iss_a, _ = issue_top25_oof_by_fold(db_df, cand_df, probs, ctx, [_mk_model(0.85), _mk_model(0.95)], qid_to_fold)
     iss_b, _ = issue_top25_oof_by_fold(db_df, cand_df, probs, ctx, [_mk_model(0.85), _mk_model(0.50)], qid_to_fold)
 
-    # Fold 0 output is identical; Fold 1 changed from DB_A1 at rank 1 to CAND_1 at rank 1!
     assert iss_a.filter(pl.col("qid") == 0).equals(iss_b.filter(pl.col("qid") == 0))
     assert iss_a.filter((pl.col("qid") == 1) & (pl.col("rank") == 1))["metric_key"].to_list() == ["DB_A1"]
     assert iss_b.filter((pl.col("qid") == 1) & (pl.col("rank") == 1))["metric_key"].to_list() == ["CAND_1"]
@@ -324,8 +312,6 @@ def test_p1_5_eligible_calibration_empty_db_swapguard_and_nan_guard() -> None:
     spec.loader.exec_module(mod)
     _standalone_reach_and_mrr = mod._standalone_reach_and_mrr
 
-    # 1. Eligible-challenger calibration: row 0 has higher prob (0.99) but FAILS d_fwd6_z (-1.0);
-    #    row 1 has lower prob (0.90) but PASSES eligibility and IS a DB theft -> must reject r1_t <= 0.90!
     cal = calibrate_thresholds_nested(
         val_probs=np.array([0.99, 0.90]),
         val_d_fwd6_z=np.array([-1.0, 2.0]),
@@ -339,7 +325,6 @@ def test_p1_5_eligible_calibration_empty_db_swapguard_and_nan_guard() -> None:
     )
     assert cal.r1_prob_thresh > 0.90
 
-    # 2. Empty-DB SwapGuard floor: low explained fraction (< 0.10) emits 0 rows!
     emp_db = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "base_score": pl.Float64})
     cand_bad = pl.DataFrame(
         {"qid": [1, 1], "metric_key": ["C1", "C2"], "fwd6_lce_bilat": [5.0, 4.0], "fwd6_explained": [0.03, 0.05]}
@@ -350,7 +335,6 @@ def test_p1_5_eligible_calibration_empty_db_swapguard_and_nan_guard() -> None:
     assert iss_emp.height == 0
     assert tel_emp["n_r1_promotions"] == 0
 
-    # 3. NaN truth score NEVER sorts to Rank 1 in _standalone_reach_and_mrr!
     nan_df = pl.DataFrame(
         {"qid": [7, 7], "metric_key": ["TRUTH_MK", "OTHER_MK"], "fwd6_lce_bilat": [float("nan"), -5.0]}
     )
@@ -374,7 +358,6 @@ def test_p2_6_incumbent_tie_breaking_matches_issuance() -> None:
     df_b = df_a.reverse()
     ctx_a = compute_incumbent_context(df_a)
     ctx_b = compute_incumbent_context(df_b)
-    # Both must pick MK_AAA (canonical ascending) as top1 -> f6_m1 == 2.0!
     assert ctx_a[1]["f6_m1"] == 2.0
     assert ctx_b[1]["f6_m1"] == 2.0
 
@@ -391,7 +374,6 @@ def test_r2_p1_1_nan_empty_db_guard_and_fail_closed_101_calibration() -> None:
     """Round-2 P1 #1 regression: NaN/inf Forward scores rejected in Empty-DB; fail-closed 1.01 when all thresholds steal."""
     from casmi.specworld.challenger_verifier import calibrate_thresholds_nested
 
-    # 1. NaN/inf Forward candidate can NEVER be issued in Empty-DB even with high prob & explained!
     emp_db = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "base_score": pl.Float64})
     cands = pl.DataFrame(
         {
@@ -406,7 +388,6 @@ def test_r2_p1_1_nan_empty_db_guard_and_fail_closed_101_calibration() -> None:
     )
     assert iss["metric_key"].to_list() == ["GOOD_MK"]
 
-    # 2. If EVERY threshold in grid violates max_db_r1_theft_rate, calibrate returns 1.01 (disabling promotion!)
     cal = calibrate_thresholds_nested(
         val_probs=np.array([0.999]),
         val_d_fwd6_z=np.array([3.0]),
@@ -435,8 +416,6 @@ def test_r2_p1_2_strict_1to1_derangement_no_reuse_no_wraparound() -> None:
 
     class _FakeStore:
         def __init__(self, _p: Path) -> None:
-            # 5 queries in same (pol=1, aid=0, has_ce=1, multi=0) at masses 200, 210, 220, 230, 500 (outlier!)
-            # plus 1 singleton in aid=1 at mass 205
             self.adduct_id = np.array([0, 0, 0, 0, 0, 1], dtype=np.int32)
             self.precursor_mz = np.array([200.0, 210.0, 220.0, 230.0, 500.0, 205.0], dtype=np.float64)
             self.ce = np.full((6, 1), 30.0, dtype=np.float32)
@@ -451,12 +430,9 @@ def test_r2_p1_2_strict_1to1_derangement_no_reuse_no_wraparound() -> None:
     ):
         wmap, n_excl = mod._acquisition_matched_derangement(records, q2sp, Path("fake"), max_mass_jump_da=100.0)
 
-    # Query 5 (singleton aid=1) and trailing 3-group (2,3,4 where 4 is 500 Da -> jump 280 > 100) excluded!
-    # Queries 0 and 1 swap cleanly 1-to-1 (no self-map, no donor reuse, no wraparound 200<->500!).
     assert set(wmap.keys()) == {0, 1}
     assert wmap[0] == [1] and wmap[1] == [0]
     assert n_excl == 4
-    # Verify bijection (no donor reused)
     assigned = [tuple(v) for v in wmap.values()]
     assert len(assigned) == len(set(assigned))
 
@@ -475,7 +451,6 @@ def test_r2_p2_4_incumbent_context_blank_and_duplicate_key_invariance() -> None:
     df_b = df_a.reverse()
     ctx_a = compute_incumbent_context(df_a)
     ctx_b = compute_incumbent_context(df_b)
-    # Blank key (score 99.0) MUST be ignored; duplicate MK_A must pick higher (f6=8.0, expl=0.7) regardless of order!
     assert ctx_a[1]["m_cnt"] == 2.0
     assert ctx_a[1]["f6_m1"] == 8.0
     assert ctx_b[1]["f6_m1"] == 8.0
@@ -496,7 +471,6 @@ def test_r3_p1_disjoint_scans_nan_rho_and_p2_c1_blank_e2e_tiebreak() -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    # 1. Disjoint scan-ID check: QIDs 0 and 1 share scan ID 99 -> MUST be excluded!
     class _FakeStore:
         def __init__(self, _p: Path) -> None:
             self.adduct_id = np.zeros(105, dtype=np.int32)
@@ -514,12 +488,9 @@ def test_r3_p1_disjoint_scans_nan_rho_and_p2_c1_blank_e2e_tiebreak() -> None:
     assert wmap == {}
     assert n_excl == 2
 
-    # 2. SwapGuard _terminal_med_rho returns NaN (never 0.0!) when 0 queries are comparable
     empty_iss = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "rank": pl.Int32})
     assert math.isnan(mod._terminal_med_rho(empty_iss, empty_iss))
 
-    # 3. P2: blank-key row with c1_prob=0.99 MUST NOT trigger C1 lock; exact (score, fwd6, expl) ties
-    #    break deterministically by (e2e_score, e2e_v2_score) regardless of row order!
     df_a = pl.DataFrame(
         {
             "qid": [1, 1, 1],

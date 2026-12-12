@@ -49,7 +49,6 @@ def _ring_decoder(cfg, bond=None):
         generator.atom_out.bias[2] = 5
         generator.bond_bias.fill_(-3)
         slots = generator.last(generator.slot.weight[:n])
-        # The presence head scores each ring edge positively. Type ties choose single bonds.
         generator.bond_out.weight[:n] = torch.linalg.pinv(slots).T
         generator.bond_out.weight[80:80 + n] = (torch.linalg.pinv(slots) @ (20 * bonds.float())).T
     return generator

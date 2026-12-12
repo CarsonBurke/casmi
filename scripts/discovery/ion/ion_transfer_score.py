@@ -163,7 +163,6 @@ def evaluate(current, state):
         [("ion", "direct")],
         draws=4096,
     )
-    # The historical v13-conditional mixture has a different masked roster and is out of scope.
     for group in [test["scores"], test["counts"], *test["contrasts"].values()]:
         group.pop("v13cond", None)
         group.pop("v13_C3")

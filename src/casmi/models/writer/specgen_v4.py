@@ -63,8 +63,6 @@ DEFAULT_SPECEMBED_V2_CACHE = Path("data/cache/specembed_ann_v2_library_open_v2")
 DEFAULT_LIBRARY_OPEN_V2 = Path("data/library_open_v2")
 DEFAULT_DONOR_STORE = Path("data/tmp/specgen_v4_analog_20261203/donor_store")
 
-# Canonical inference-only SpecEmbedDonorStore file manifest (single source of truth
-# shared by `build_kaggle_v10.py` staging and `release_gate.py` verification).
 SPECGEN_DONOR_STORE_INFER_FILES: tuple[str, ...] = (
     "meta.json",
     "adduct_carrier.npy",
@@ -80,8 +78,6 @@ SPECGEN_DONOR_STORE_INFER_FILES: tuple[str, ...] = (
     "donor_tok_off.npy",
 )
 
-# Capped Bucket-2 real query count (24 vs v2's 48) prevents post-step-500 heavy-owner memorization
-# while keeping peak VRAM <= 11.5 GiB (fitting cleanly in a 12G VRAM slot for high-concurrency scheduling).
 SPECGEN_V4_BUCKETS = (
     Bucket(56, 128, 64, 64),
     Bucket(88, 80, 40, 40),
@@ -116,7 +112,6 @@ class SpecEmbedDonorStore:
         self.train_nb = np.load(p, mmap_mode="r") if (p := self.path / "train_nb.npy").is_file() else None
         self.train_sim = np.load(p, mmap_mode="r") if (p := self.path / "train_sim.npy").is_file() else None
 
-        # Mass-sorted donor index for O(log N) near-mass hard-negative distractor sampling during training
         masses = np.asarray(self.donor_mass, dtype=np.float64)
         ord_m = np.argsort(masses, kind="mergesort")
         self.donors_by_mass = ord_m.astype(np.int32)
@@ -269,7 +264,6 @@ def fill_se_donor_slots(
             store.cc_w,
             v["c_feat"][:, :, 4],
         )
-    # Populate slot 1 of c_feat with exact carrier cosine alongside SpecEmbed-ANN v2 cosine in slot 0
     for slot_r in range(K):
         d_id = int(chosen[slot_r])
         if d_id >= 0:
@@ -398,7 +392,6 @@ class SpecEmbedDonorAdapter(nn.Module):
         self.q_norm = nn.LayerNorm(self.d_writer)
         self.gate_q = nn.Parameter(torch.zeros(self.d_writer))
 
-        # Per-donor features: z_d (d_se) + z_q*z_d (d_se) + z_q-z_d (d_se) + [sim, margin, log|dm|, sign(dm)] + dm_fourier
         d_in = 3 * self.d_se + 4 + 2 * dm_bands
         self.d_mlp = nn.Sequential(
             nn.Linear(d_in, self.d_writer),
@@ -427,11 +420,9 @@ class SpecEmbedDonorAdapter(nn.Module):
         q_ok = se_q_valid.bool()
         d_ok = se_d_valid.bool()
 
-        # Query global SpecEmbed token
         q_h = self.q_norm(self.q_proj(se_q))
         q_tok = (q_h * self.gate_q.to(q_h.dtype)) * q_ok[:, None].to(q_h.dtype)
 
-        # Per-donor interaction & edit-direction tokens
         q_exp = se_q[:, None, :].expand(B, K, self.d_se)
         q_prod = q_exp * se_d
         q_diff = q_exp - se_d
@@ -465,8 +456,8 @@ class SpecEmbedDonorAdapter(nn.Module):
         ctx_h = self.ctx_norm(self.ctx_proj(d_raw))
         ctx_hdr_delta = (ctx_h * self.gate_ctx.to(ctx_h.dtype)) * d_mask_f
 
-        extra_mem = torch.cat([q_tok[:, None, :], d_tok], dim=1)  # (B, 1 + K, d_writer)
-        extra_mask = torch.cat([q_ok[:, None], d_ok], dim=1)  # (B, 1 + K)
+        extra_mem = torch.cat([q_tok[:, None, :], d_tok], dim=1)
+        extra_mask = torch.cat([q_ok[:, None], d_ok], dim=1)
         return extra_mem, extra_mask, ctx_hdr_delta
 
 
@@ -672,7 +663,7 @@ class V4AnalogShape:
         if self.config.lossless:
             out["p_sw"] = (np.float32, (b, t, s))
         if self.config.context > 0:
-            bc = self.bucket.queries  # 100% of measured queries get SpecEmbed-ANN v2 donors!
+            bc = self.bucket.queries
             la = context_len(self.bucket.length)
             out |= {
                 "c_idx": (np.int64, (bc,)),
@@ -726,7 +717,6 @@ class V4AnalogBatches(V4CleanBatches):
         distractor_prob: float = 0.15,
         **kwargs,
     ):
-        # Disable legacy analog_store inside parent Batches (we populate SpecEmbed-v2 donors directly!)
         kwargs["analog_store"] = None
         kwargs["synth_analog"] = None
         kwargs["external_context"] = True
@@ -749,12 +739,10 @@ class V4AnalogBatches(V4CleanBatches):
         self._donor_store = SpecEmbedDonorStore(self.donor_store_path)
         d_se = self._donor_store.d_emb
         self.v4_shapes = tuple(V4AnalogShape(b, self.config, d_se=d_se) for b in self.buckets)
-        # Override parent's `shapes` so `super().batch(n)` allocates our exact flat V4 buffer!
         self.shapes = self.v4_shapes  # type: ignore[assignment]
         self._wpack_el_mass = np.asarray(ELEMENT_MASSES, dtype=np.float64)
 
     def batch(self, n: int) -> tuple[int, torch.Tensor]:
-        # Let parent fill spectra, annotations, synth rows, and Open-NP alone rows into our V4AnalogShape buffer.
         b, raw = super().batch(n)
         assert self._donor_store is not None
         store = self._donor_store
@@ -763,9 +751,6 @@ class V4AnalogBatches(V4CleanBatches):
         if c.context <= 0 or bucket.queries <= 0:
             return b, raw
 
-        # Recover the exact molecule indices `self.mols[js]` drawn by parent Batches for batch `n`!
-        # Wait: rather than re-deriving `js`, we match directly via the deterministic RNG stream `(seed, 0, n, "queries")`
-        # OR even cleaner: we look up directly from a lightweight subclass hook! Let's check how `Batches.batch` draws `js`.
         v = self.v4_shapes[b].views(raw.numpy())
         mols_q = self._last_query_mols
         ctx_rng = np.random.default_rng([self.seed, 404, n])
@@ -803,7 +788,6 @@ class V4AnalogBatches(V4CleanBatches):
                     sel_d[r_i] = cand_d[r_i]
                     sel_s[r_i] = cand_s[r_i]
                 else:
-                    # Near-mass (+-30 Da) or uniform hard-negative distractor from clean 380k bank
                     if ctx_rng.random() < 0.50:
                         lo = int(np.searchsorted(store.donor_mass_sorted, q_mass - 30.0))
                         hi = int(np.searchsorted(store.donor_mass_sorted, q_mass + 30.0))

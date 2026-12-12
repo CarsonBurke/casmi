@@ -50,7 +50,6 @@ def test_dpo_uses_strict_same_query_reference_differences():
 
     shifted = scores.detach() + torch.tensor([5.0, 4.0, 7.0, 8.0, 8.0, 1.0, 2.0, 0.0])
     expected = (torch.nn.functional.softplus(torch.tensor(-0.5)) + math.log(2)) / 2
-    # Group one has deltas of 1 and 0, group zero has delta 1.
     wanted = (torch.nn.functional.softplus(torch.tensor(-0.5)) + expected) / 2
     torch.testing.assert_close(
         dpo_loss(shifted, reference, reward, owner, valid, groups=3, beta=0.5, min_margin=0.0), wanted,
@@ -202,8 +201,6 @@ def test_native_analog_reader_matches_cached_prompt_and_trains_cross_attention(f
 
     from casmi.aligned.preference import QueryEncoder
 
-    # The last slot carries no measured spectrum, including the learned
-    # peak-slot bias. It still reaches the context-attention path.
     with torch.no_grad():
         model.peak_analog_out.weight.fill_(0.1)
         model.peak_analog_slot.weight.fill_(0.2)
@@ -213,7 +210,6 @@ def test_native_analog_reader_matches_cached_prompt_and_trains_cross_attention(f
         feedback = encode(formula, evidence)
     torch.testing.assert_close(plain[0], feedback[0], atol=0, rtol=0)
     assert not plain[3].any() and feedback[3].any()
-
 
 
 def test_fit_packer_never_mixes_development_groups(fit, tmp_path):

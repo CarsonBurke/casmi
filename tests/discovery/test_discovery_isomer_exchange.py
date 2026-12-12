@@ -9,8 +9,6 @@ from scripts.discovery import isomer_exchange as lab
 
 
 def fixture():
-    # Families connect owners in different formula groups. A fifth spectrum
-    # has no retained structure but still scores every retained structure.
     group = np.array([0, 1, 0, 1, 0, 0])
     layout = lab.prior.stream.Layout(group, np.array([0, 3, 5]))
     c = SimpleNamespace(
@@ -61,7 +59,6 @@ def test_two_way_preference_and_other_rows_are_exact():
     p, _ = lab.roster(c, obs)
     result = lab.margins(c, p, obs.instrument, score)
     pair = (p.a == 0) & (p.b == 2)
-    # Both observations prefer A. The two other spectra favor A by 2 and 4.
     assert result.u[pair] == 5 and result.v[pair] == -2 and result.preference[pair] == 3
     assert lab.credit(result.u, result.v)[pair] == 1
     value = lab.leave_out(result.u[pair], result.v[pair], result.preference[pair])

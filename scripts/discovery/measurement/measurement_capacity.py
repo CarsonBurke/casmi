@@ -69,8 +69,6 @@ class Cells:
     free: np.ndarray
 
     def score(self, row, col):
-        # Callers price only exact neutral-composition peers. The offset is local,
-        # including removal of any duplicate physical representatives.
         k = self.positions[col]
         require(np.all((k >= 0) & (self.starts[row] == self.starts[col])), "foreign or unavailable peer")
         return self.prices[self.offsets[row] + k].astype(np.float64)

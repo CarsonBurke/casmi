@@ -131,7 +131,6 @@ def component_orders(base, historical):
             selected.sort(key=ranks.__getitem__)
         else:
             j = 0 if name == "f0_all" else COMPONENTS.index(name)
-            # Stable sort so tied evidence preserves the recipient order.
             selected.sort(key=lambda key: -evidence[key][j])
         for i, key in zip(ix, selected, strict=True):
             order[i] = key
@@ -152,7 +151,6 @@ def price_orders(base, scores, db, historical):
         (historical.odds, 0.0, historical.odds - historical.f0_term, historical.f0_term),
         strict=True,
     ):
-        # Stable across channels on ties. In-channel order is invariant.
         result[name] = [base[i] for i in np.argsort(-(scores + h * (target - offset)), kind="stable")]
     return result, True
 
@@ -221,7 +219,6 @@ def archive(qids):
             require(qid in verify, "missing issued receipt")
             donors[qid] = donor(rows.slice(offset, size).iter_rows(), verify[qid], weight)
             offset += size
-        # Empty post-window slates have no scored rows and cannot donate any rank.
         for qid in set(qids) - donors.keys():
             donors[qid] = donor((), verify.get(qid, []), weight)
         yield label, [donors[q] for q in qids]
@@ -235,7 +232,6 @@ def modern(ids, folds, primary):
         .collect()
     )
     require(set(search["is_c3"].unique()) == {0, 1}, "invalid modern provenance")
-    # A retrieved catalogue alias takes precedence over later generated aliases.
     by_uid = search.filter(pl.col("is_c3") == 0).group_by("uid").agg("mk")
     retrieved = {uid: set(keys) for uid, keys in by_uid.iter_rows()}
     keys, d = arb.design(ids, search.drop("is_c3"), arb.read_writer(ids))

@@ -37,8 +37,6 @@ def evidence(values):
     weight = get("opportunity")[valid]
     if not (np.all((e >= 1) & (e <= k + 1e-6)) and np.all(weight > 0)):
         raise ValueError("invalid independent support")
-    # The harmonic sibling exposure prevents a single high-volume donor
-    # from making the half-event regularizer arbitrarily small.
     mu = get("other_multiplicity")[valid] + 0.5 * weight / (k * k)
     remote = 0.5 * (np.sqrt(1 + 8 * get("remote_pair")[valid]) - 1)
     out = np.zeros((len(LAWS), *n.shape))
@@ -63,7 +61,6 @@ def centered(rates, db, active, groups):
     indexed = np.column_stack((keep, active))
     if np.any(groups[indexed] < 0):
         raise ValueError("unknown formula")
-    # Compact only the owner×formula keys seen by an eligible branch.
     row, column = np.nonzero(indexed)
     stride = np.max(groups, initial=0) + 1
     identity = row * stride + groups[row, column]

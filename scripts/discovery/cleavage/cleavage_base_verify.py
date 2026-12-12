@@ -15,9 +15,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def verify_fit():
-    # Check Python-level data access during FIT loading. The two shared
-    # structure files are mapped during catalogue validation. Neither is an
-    # acquisition table, positive structure ledger or answer witness.
     permitted = {
         base.ROOT: ("scores.json", "logits", "miss"),
         base.rel_issue.ROOT / "fit": ("owners", "sid", "scores", "menu.json"),
@@ -70,7 +67,6 @@ def check(role, x):
             "nonimmutable or incomplete energies",
         )
         if role != "fit":
-            # Independent direct address into the authenticated source. No derivative files.
             i = base.transfer_issue.ARMS.index(name)
             root = base.transfer_issue.ROOT / role
             for file, values in (("logits", z), ("miss", miss)):

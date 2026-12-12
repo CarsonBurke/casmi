@@ -153,7 +153,6 @@ def evaluate(panel):
         comparisons[f"without_family_{key}"] = grades.grade(~touched_families(groups, masks[key]))
     for key in ("aprime_selected", "aprime_both", "c2_added_unsampled_aprime", "writer_only"):
         comparisons[key] = grades.grade(masks[key])
-    # Exposed and unexposed contributions always use the original denominators.
     contributions = {k: grades.contribution(v) for k, v in masks.items()}
     return {
         "ledger": SHA,

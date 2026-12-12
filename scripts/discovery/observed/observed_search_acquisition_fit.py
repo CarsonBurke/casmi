@@ -47,8 +47,6 @@ def partition(target, folds, exclude):
         "wrong FIT assignments",
     )
     train = folds != exclude
-    # The product receipt signs train owners in stable family-fold order.
-    # Keep loss rows on their own original interleaved FIT axis.
     order = np.argsort(folds, kind="stable")
     return np.where(train, target, -1), order[train[order]], np.flatnonzero(~train)
 

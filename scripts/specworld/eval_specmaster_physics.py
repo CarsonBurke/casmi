@@ -56,7 +56,6 @@ def expected_rr25_canonical(
         t_sc = float(sc[tr].max())
         gt = int((sc > t_sc).sum())
         eq = int((sc == t_sc).sum())
-        # Expected RR across tied positions [gt+1 .. gt+eq], capped at Top-25
         ranks = np.arange(gt + 1, gt + eq + 1, dtype=np.float64)
         rr = float(np.where(ranks <= 25.0, 1.0 / ranks, 0.0).mean())
         tot_rr += rr
@@ -93,7 +92,6 @@ def same_formula_oracle_gap_closure(
         same_f = forms == t_form
         b_sc = grp["_b"].to_numpy().astype(np.float64)
         c_sc = grp["_c"].to_numpy().astype(np.float64)
-        # Base & Cand expected RR@25
         for sc, acc_name in ((b_sc, "b"), (c_sc, "c")):
             t_sc = float(sc[tr].max())
             gt = int((sc > t_sc).sum())
@@ -104,7 +102,6 @@ def same_formula_oracle_gap_closure(
                 b_tot += rr
             else:
                 c_tot += rr
-        # Same-formula oracle: truth beats all same-formula rivals, while other-formula rivals keep their base rank!
         t_base = float(b_sc[tr].max())
         gt_other = int(((~same_f) & (b_sc > t_base)).sum())
         o_rank = gt_other + 1
@@ -164,7 +161,6 @@ def _score_panel(
     spectra = PackedSpectra.load(check_unsealed(spectra_dir))
     cfg = model.cfg
 
-    # Group candidates by id_col
     row_col = "mol_row" if "mol_row" in cands_df.columns else "row"
     cand_groups: dict[int, tuple[list[int], list[str], list[bool], list[int], list[str]]] = {}
     has_is_true = "is_true" in cands_df.columns
@@ -222,7 +218,6 @@ def _score_panel(
         for i0 in range(0, len(bag_items), batch_queries):
             chunk = bag_items[i0 : i0 + batch_queries]
             c_max = max(len(b["mol_rows"]) for b in chunk)
-            # Chunk K candidates through Head-1 + SpecAtomFragTower, then full-K SlatePeakDuel
             packed = pack_specmaster_bags(
                 chunk,
                 mol_store,
@@ -361,7 +356,6 @@ def main(argv: list[str] | None = None) -> None:
 
     results: dict = {"ckpt": str(args.ckpt), "step": int(ck.get("step", -1)), "param_count": model.param_count()}
 
-    # 1. H1-k128 + ZeroCE bit-exact parity + B=1 FP16 VRAM
     h1_in = check_unsealed(DATA_ROOT / "tmp/iso_rag_20261125/wide-donors/h1-k128-input")
     h1_ev = check_unsealed(DATA_ROOT / "tmp/iso_unified_20261124/eval/h1-k128")
     h1_b = pl.read_parquet(h1_in / "bags.parquet")
@@ -377,7 +371,6 @@ def main(argv: list[str] | None = None) -> None:
     )
     h1_df.write_parquet(args.out_dir / "h1_k128.parquet")
 
-    # ZeroCE parity check on H1 (CE=0.0 vs CE=NaN)
     h1_z0, _ = _score_panel(
         model, h1_b.head(32), h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed",
         device, batch_queries=1, chunk_k=args.chunk_k, force_zero_ce=True, zero_ce_value=0.0,
@@ -401,7 +394,6 @@ def main(argv: list[str] | None = None) -> None:
         "stats": h1_stats,
     }
 
-    # 2. NP500-k128 + SwapGuard k128 + SwapGuard k64 + ZeroCE
     np_in = check_unsealed(DATA_ROOT / "tmp/iso_rag_20261125/wide-donors/np500-k128-input")
     np_ev = check_unsealed(DATA_ROOT / "tmp/iso_unified_20261124/eval/np500-k128")
     np_b = pl.read_parquet(np_in / "bags.parquet")
@@ -417,7 +409,6 @@ def main(argv: list[str] | None = None) -> None:
     )
     np_df.write_parquet(args.out_dir / "np500_k128.parquet")
 
-    # NP500-ZeroCE
     np_zce, _ = _score_panel(
         model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed",
         device, batch_queries=args.batch_queries, chunk_k=args.chunk_k, force_zero_ce=True, zero_ce_value=float("nan"),
@@ -434,7 +425,6 @@ def main(argv: list[str] | None = None) -> None:
         "proj_2xt4_400q_min": round((np_stats["ms_per_q"] / 1000.0) * 400.0 * 3.0 / 60.0, 2),
     }
 
-    # SwapGuard k128 (strictly different-formula/mass matched permutation across official NP500 bags)
     perm_map_128 = _build_matched_swapguard_perm(np_lbl_b if "truth_formula" in np_lbl_b.columns else np_b)
     np_perm_df, _ = _score_panel(
         model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed",
@@ -443,7 +433,6 @@ def main(argv: list[str] | None = None) -> None:
     np_perm_df.write_parquet(args.out_dir / "sg_k128_perm.parquet")
     results["swapguard_k128"] = _swapguard_metrics(np_df, np_perm_df, "specmaster_phys_score")
 
-    # SwapGuard k64 (first 64 candidates per bag)
     np_c64 = np_c.group_by("bag_id", maintain_order=True).head(64)
     sg64_r, _ = _score_panel(
         model, np_b, np_c64, np_in / "read-table/spectra", np_in / "read-table/packed",
@@ -455,7 +444,6 @@ def main(argv: list[str] | None = None) -> None:
     )
     results["swapguard_k64"] = _swapguard_metrics(sg64_r, sg64_p, "specmaster_phys_score")
 
-    # 3. W1 (2,736q strict)
     w1_df = None
     if not args.skip_w1:
         w1_in = check_unsealed(DATA_ROOT / "tmp/iso_rag_20261125/wide-donors/w1-input")
@@ -496,7 +484,6 @@ def main(argv: list[str] | None = None) -> None:
             }
         results["w1"] = w1_res
 
-    # 4. Export clean scores for SpecMaster-ZeroLGBM-Issuer
     if args.export_dir is not None:
         exp = Path(args.export_dir)
         exp.mkdir(parents=True, exist_ok=True)

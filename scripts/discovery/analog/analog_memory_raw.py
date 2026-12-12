@@ -197,7 +197,6 @@ def neighbors(role, search, library, ids):
     require(allowed[candidates[candidates >= 0]].all(), "disallowed coarse neighbor")
     del index
     found = perf_counter()
-    # Reference tables keep the authorized physical scan axis after selection.
     active = np.zeros(len(library), bool)
     active[candidates[candidates >= 0]] = True
     selection = np.repeat(active, np.diff(d_raw.starts))

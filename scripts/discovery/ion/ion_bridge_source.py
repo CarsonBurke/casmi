@@ -83,16 +83,12 @@ def _fetch(source, dest, first, off, indices, *, gap):
 
 def _staged(path, first, off, wide, frag):
     lo = np.memmap(path / "frag_lo", np.uint64, "w+", shape=(off[-1],))
-    # The high word exists only for rows above 64. Unwritten pages remain
-    # sparse and are never read for ordinary molecules.
     hi = np.memmap(path / "frag_hi", np.uint64, "w+", shape=(off[-1],))
     for name in ("frag_lo", "frag_hi"):
         cache.random_access(frag[name])
 
     def run(begin):
         r = np.arange(begin, min(begin + WINDOW, len(first)))
-        # Coalesce close pages only. Higher gaps make the fetch approach
-        # a full read of 267GB even for sparse target rows.
         low = _fetch(frag["frag_lo"], lo, first, off, r, gap=8192)
         high = _fetch(frag["frag_hi"], hi, first, off, r[wide[r]], gap=0)
         return low + high
@@ -183,7 +179,6 @@ def open_staged(role, pin, sid):
         ("frag_hi", np.uint64),
     ):
         require(data.digest(path / name) == doc["files"][name], "changed temporary prefix")
-        # This is a compact random-access table, no sparse read-ahead needed.
         cols[name] = np.asarray(np.memmap(path / name, dtype, "r"))
     require(
         len(cols["rows"]) == len(sid)

@@ -50,8 +50,6 @@ def test_projection_can_close_any_atom_pair_to_recover_exact_hydrogen():
 def test_projection_requires_global_connectivity_even_with_enough_edges():
     atoms, counts = _formula_slots("C6H12")
     bonds = [(i, j, 8.0, 1) for i, j in ((0, 1), (1, 2), (0, 2), (3, 4), (4, 5), (3, 5))]
-    # The two scored triangles meet the formula and local valences but no
-    # molecule may contain them as separate components.
     logits = _logits(6, bonds)
     with rdBase.BlockLogs():
         assert project_graph_result(atoms, counts, *logits, budget_s=0).status == "disabled"

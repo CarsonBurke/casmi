@@ -248,8 +248,6 @@ def assess(c, fid, edges, gates, cells, physical, historical):
             slots = slate_judge.Slots.build(c.score, c.owner, c.key, use, label)
             for name, challenger in vectors.items():
                 scores[key + "/" + name] = c.grade(slots.apply(challenger))["rr"]
-            # Bound only. The answer can inherit at best the highest occupied
-            # score in this observed clique, including any original Direct ties.
             upper = scores[key + "/bound"] = c.grade(slots.apply(c.truth.astype(float)))["rr"]
             require(np.all(upper >= scores["direct"]), "invalid upper bound")
             for cell, mask in {"all": cells["all"], **strata}.items():

@@ -18,7 +18,6 @@ from numba import njit
 CLASSES = ("primary_primary", "primary_chain", "chain_primary", "chain_chain")
 PEAKS = 96
 WORDS = PEAKS * PEAKS // 64
-# Integer columns of the transient slot-local event table.
 PEAK, GROUP, ARM_A, ARM_B, H, SHIFT, ORDER_A, ORDER_B = range(8)
 
 
@@ -59,7 +58,6 @@ def _event(row, primary, heavy, scans, full, offset, cuts, mask, events, atoms, 
         u, v, q, ob = _place(b, offset, cuts, mask, full)
         x &= u
         y &= v
-        # The omitted outer pieces are disjoint by construction.
         h += q - np.int32(full[9])
     events[id, PEAK] = p
     events[id, GROUP] = scans[p] * 6 + 3 * carrier + heavy
@@ -137,8 +135,6 @@ def edges(values, scans, full, co, cuts, mask, one, two, memory, occupancy, coun
         g = events[j, GROUP]
         if g >= len(groups) or g < 0:
             raise ValueError("invalid scan or isotope key")
-        # Reset only the active keys. A dense 96-scan arm table is much
-        # larger than most assignments and several scans have few hits.
         groups[g] = -1
         arms[256 * g + events[j, ARM_A]] = -1
         if j >= n1:

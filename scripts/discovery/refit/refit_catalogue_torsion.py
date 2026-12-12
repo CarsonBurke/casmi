@@ -80,7 +80,6 @@ def verify():
         "different original population",
     )
     log = {}
-    # No model fits use this complete roster. Compare the two chemistry paths on it once.
     fast = _run("train_fast", train.bits, targets.rows, False, log)
     a, evidence = tt.for_fit(fast)
     check(np.array_equal(a[:, :1024], train.bits[:, :1024]), "unrelated channel changed")

@@ -288,10 +288,6 @@ def load_verified_fwd6v2(
     return model, prov
 
 
-# ---------------------------------------------------------------------------
-# Leave-One-Out (j != i) Candidate-Permutation-Equivariant Reductions
-# ---------------------------------------------------------------------------
-
 def _loo_mean(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
     """Mean over all valid `j != i` along `dim`. Exact 0 where <=1 valid candidate."""
     m = mask.unsqueeze(-1) if x.ndim == mask.ndim + 1 else mask
@@ -328,10 +324,6 @@ def _loo_min(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
     """Min over all valid `j != i` along `dim`."""
     return -_loo_max(-x, mask, dim=dim)
 
-
-# ---------------------------------------------------------------------------
-# Frozen Forward-v6b-v2 Single-Backbone Anchored Latent-CE Extractor
-# ---------------------------------------------------------------------------
 
 class Fwd6v2LatentCEExtractor(nn.Module):
     """Frozen Forward-v6b-v2-AliasClean (+ Trunk-Once Anchored Latent-CE) evidence extractor.
@@ -467,15 +459,14 @@ class Fwd6v2LatentCEExtractor(nn.Module):
             with torch.autocast(dev.type, enabled=False):
                 cond_base = model.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
                 gamma_base, beta_base = model.film(cond_base).chunk(2, dim=-1)
-                scale_base = 1.0 + torch.tanh(gamma_base)  # precomputed per scan (S, d_pair)
+                scale_base = 1.0 + torch.tanh(gamma_base)
                 gamma_e, beta_e = model.energy_cond(ce_eff, has_ce)
-                scale_e = 1.0 + torch.tanh(gamma_e)  # (S, K_e, d_pair)
+                scale_e = 1.0 + torch.tanh(gamma_e)
 
-                # Precompute 4-grid Anchored Latent-CE FiLM scales once (G_len, d_pair)
                 G_len = len(self.ce_grid)
                 ce_grid_vec = torch.tensor(self.ce_grid, dtype=torch.float32, device=dev).view(G_len, 1)
                 has_g = torch.ones((G_len,), dtype=torch.float32, device=dev)
-                ge_all, be_all = model.energy_cond(ce_grid_vec, has_g)  # (G_len, 1, d_pair)
+                ge_all, be_all = model.energy_cond(ce_grid_vec, has_g)
                 scale_g_all = (1.0 + torch.tanh(ge_all[:, 0, :])).to(projected_dtype := frag.dtype)
                 beta_g_all = be_all[:, 0, :].to(projected_dtype)
 
@@ -493,11 +484,8 @@ class Fwd6v2LatentCEExtractor(nn.Module):
             scale_g_d = scale_g_all.to(proj_dtype)
             beta_g_d = beta_g_all.to(proj_dtype)
 
-            # Chunked L2-hot energy + 4-grid LCE scoring + row fragment embedding pooling!
-            # Keeps peak pair-tensor memory at ~130 MB instead of 10+ GiB and avoids 5x HBM reads of pair_x!
             N_pairs = pair_row.shape[0]
             K_e = ce_eff.shape[1]
-            # Exact divisor of tier=0 (917,504 = 2*458,752) & tier=1 (1,376,256 = 3*458,752) => ZERO tail recompiles!
             CHUNK_P = 458_752
             neg_inf_r = torch.full((R, K_e * ITEMS), -torch.inf, dtype=torch.float32, device=dev)
             row_logits_flat = neg_inf_r
@@ -510,11 +498,10 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                 pr_c = pair_row[p0:p1]
                 pf_c = pair_frag[p0:p1]
                 ps_c = row_spec[pr_c]
-                px_c = projected[pf_c]  # (C, d_pair)
+                px_c = projected[pf_c]
                 h_pair_c = px_c * scale_base_d[ps_c] + beta_base_d[ps_c]
                 h_in_c = h_pair_c if model.cfg.energy_before_hidden else model.item_hidden_pre(h_pair_c)
 
-                # Native K_e energy heads
                 per_k_c = []
                 for k in range(K_e):
                     hk = h_in_c * scale_e_d[ps_c, k] + beta_e_d[ps_c, k]
@@ -529,12 +516,10 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                     lse_c = segment_lse_2d(capped_c.float(), pr_c, R, presorted=True, all_finite=False)
                     row_logits_flat = torch.logaddexp(row_logits_flat, lse_c)
 
-                    # Emission-weighted fragment embedding pooling on the hot chunk (zero extra HBM pass!)
                     pw_c = torch.exp(per_k_c[0].float().amax(dim=-1).clamp(-20.0, 20.0))
                     row_frag_den.scatter_add_(0, pr_c, pw_c)
                     row_frag_num.index_add_(0, pr_c, px_c.float() * pw_c[:, None])
 
-                # 4-grid Anchored Latent-CE heads on the same L2-hot h_in_c!
                 for g_i in range(G_len):
                     hg = h_in_c * scale_g_d[g_i : g_i + 1] + beta_g_d[g_i : g_i + 1]
                     if model.cfg.energy_before_hidden:
@@ -688,11 +673,9 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                     sm_g, _ = _fast_absence(lp_g)
                     bilat_hyps.append(m_g["spec_ll"] + model.cfg.absence_weight * sm_g)
 
-            bilat_5 = torch.stack(bilat_hyps, dim=-1)  # (S, 5)
+            bilat_5 = torch.stack(bilat_hyps, dim=-1)
 
             with torch.autocast(dev.type, enabled=False):
-                # CRITICAL FIX: Derive peak_gain, peak_resp, peak_supported from `measured["peak_signal"]`
-                # (matching SpecUni `model.py:3389-3393` & IsoDiff-v3 `extractor.py:611-617`)!
                 P = batch["peak_w"].shape[0]
                 ps = batch["peak_spec"].long().clamp(0, max(0, S - 1))
                 signal = measured["peak_signal"]
@@ -703,7 +686,6 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                 pk_resp = torch.where(supported_b, torch.sigmoid(log_ratio - noise), torch.zeros_like(signal))
                 pk_supp = supported_b.float()
 
-                # Chunked edge-level attribution (ZERO 4.3 GiB [edge_capacity, 256] FP32 allocation!)
                 e_peak_all = measured["e_peak"].long().clamp(0, max(0, P - 1))
                 e_item_all = measured["e_item"].long().clamp(0, max(0, R * ITEMS - 1))
                 e_dm_all = measured["e_dmz"].float() if "e_dmz" in measured else torch.zeros_like(e_peak_all, dtype=torch.float32)
@@ -732,21 +714,18 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                 pk_dmz = torch.where(supported_b, pk_dmz_num / pk_w_den, torch.zeros_like(pk_dmz_num))
                 pk_emb = pk_emb_num / pk_w_den[:, None]
 
-                # Top-T predicted-but-ABSENT ions per spectrum S: fast FP32 sort + exact FP64 m/z ONLY for selected (S, T)!
                 p_flat = torch.exp(log_p_det.clamp(max=0.0)) * item_valid.float()
                 unmatched_p = torch.where(item_valid & (~matched_mask), p_flat, torch.zeros_like(p_flat))
-                row_unm_p, row_unm_j = unmatched_p.max(dim=-1)  # (R,)
+                row_unm_p, row_unm_j = unmatched_p.max(dim=-1)
 
                 T = self.top_ions
                 spec_counts = _seg_sum(torch.ones(R, dtype=torch.long, device=dev), row_spec, S, presorted=True)
                 spec_starts = torch.cumsum(spec_counts, dim=0) - spec_counts
-                # FP32 sort key (exact for S <= 200k since row_unm_p in [0, 1])
                 sort_key = row_spec.float() * 4.0 - row_unm_p.clamp(0.0, 1.0)
                 order = torch.argsort(sort_key, stable=False)
                 rank_in_s = torch.arange(R, device=dev) - spec_starts[row_spec[order]]
                 keep_t = (rank_in_s < T) & (row_unm_p[order] > 1e-6) & spec_v[row_spec[order]]
 
-                # Use +1 dummy sink slot so invalid rows NEVER overwrite real slot 0!
                 sink_st = S * T
                 top_p_buf = torch.zeros((sink_st + 1,), dtype=torch.float32, device=dev)
                 top_v_buf = torch.zeros((sink_st + 1,), dtype=torch.bool, device=dev)
@@ -765,7 +744,6 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                 top_row_idx = top_r_buf[:sink_st].view(S, T)
                 top_col_idx = top_c_buf[:sink_st].view(S, T)
 
-                # Compute exact FP64 m/z ONLY for the selected (S, T) absent rows (25x less work!)
                 shift_c, loss_c, carrier_c = columns(dev, torch.float64)
                 tr_flat = top_row_idx.view(-1)
                 tc_flat = top_col_idx.view(-1)
@@ -779,9 +757,8 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                     carrier_c[tc_flat],
                 ).view(S, T)
                 top_mz = torch.where(top_valid, top_mz, torch.zeros_like(top_mz))
-                top_emb = row_frag_emb[top_row_idx]  # (S, T, d_pair)
+                top_emb = row_frag_emb[top_row_idx]
 
-                # Per-scan min_w & concentration
                 pw_ok = torch.where(peak_keep & (w_safe > 0.0), w_safe, torch.full_like(w_safe, 1e9))
                 scan_min_w = torch.full((S,), 1e9, dtype=torch.float32, device=dev)
                 scan_min_w.scatter_reduce_(0, ps, pw_ok, reduce="amin", include_self=True)
@@ -790,7 +767,6 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                 scan_w1 = _seg_sum(w_safe, ps, S, presorted=True).clamp_min(1e-8)
                 scan_conc = (scan_w2 / (scan_w1 * scan_w1)).clamp(0.0, 1.0)
 
-        # Trainable projections (gradients flow here!)
         pk_e = self.frag_proj(pk_emb.to(self.frag_proj[0].weight.dtype)).float()
         top_e = self.frag_proj(top_emb.to(self.frag_proj[0].weight.dtype)).float()
         atom_e = (
@@ -837,10 +813,6 @@ class Fwd6v2LatentCEExtractor(nn.Module):
         }
 
 
-# ---------------------------------------------------------------------------
-# Direct Peak-Level Pairwise/Setwise Isomer Differentiator (Zero-Sync!)
-# ---------------------------------------------------------------------------
-
 @dataclass(frozen=True)
 class IsoDiffV3Fwd6v2Config:
     d_model: int = 64
@@ -882,7 +854,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         dp = float(cfg.dropout)
         scan_dim = N_SCAN_FEAT_V3
 
-        # 1. Zero-CE-safe scan encoder
         self.scan_enc = nn.Sequential(
             nn.Linear(scan_dim, d),
             nn.SiLU(),
@@ -891,13 +862,7 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
             nn.LayerNorm(d),
         )
 
-        # 2. Observed-peak competitive LOO encoder:
-        #    12 peak differentials (gain, gain_loo_m, gain_loo_mx, resp, resp_loo_m, resp_loo_mx,
-        #    supp, supp_loo_m, dmz, abs_dmz, abs_dmz_loo_min, disagree_p) + (N_PEAK_FEATURES + 4) + 2*de
         obs_in = 12 + (N_PEAK_FEATURES + 4) + 2 * de
-        # Absent-peak competitive LOO encoder:
-        #    10 absent differentials (P_k, P_loo_m, P_loo_min, P_above, P_above_loo_m,
-        #    logP, logP_loo_m, mz_500, mz_rel, floor) + 2*de
         abs_in = 10 + 2 * de
         self.obs_in = nn.Sequential(nn.Linear(obs_in, d), nn.LayerNorm(d), nn.SiLU(), nn.Dropout(dp))
         self.abs_in = nn.Sequential(nn.Linear(abs_in, d), nn.LayerNorm(d), nn.SiLU(), nn.Dropout(dp))
@@ -905,8 +870,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         self.obs_axial = nn.ModuleList(CandidateAxisBlock(d, cfg.n_heads) for _ in range(cfg.n_axial_layers))
         self.abs_axial = nn.ModuleList(CandidateAxisBlock(d, cfg.n_heads) for _ in range(cfg.n_axial_layers))
 
-        # 3. Pairwise peak-differential cross-attention (NO static molecule identity!)
-        #    Queries come from candidate's own peak-conditioned axial summary (zero when spectrum empty!)
         self.obs_q = nn.Linear(d, d, bias=False)
         self.obs_k = nn.Linear(d, d, bias=False)
         self.obs_v = nn.Linear(d, d, bias=False)
@@ -914,11 +877,9 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         self.abs_k = nn.Linear(d, d, bias=False)
         self.abs_v = nn.Linear(d, d, bias=False)
 
-        # Attention bias on pairwise peak-level differentials (gain, resp, supp, mass-defect advantage)
         self.obs_att_bias = nn.Linear(5, 1, bias=False)
         self.abs_att_bias = nn.Linear(3, 1, bias=False)
 
-        # 4. Candidate-symmetric Spectrum-Support & Uncertainty Gate
         self.spec_gate = nn.Sequential(
             nn.Linear(9, 32),
             nn.SiLU(),
@@ -928,7 +889,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         nn.init.zeros_(self.spec_gate[-1].weight)
         nn.init.constant_(self.spec_gate[-1].bias, 1.0)
 
-        # 5. Per-scan pairwise state fusion (14 directional physical scalars + 2*d peak/absent vectors)
         self.n_scan_pair_scalars = 14
         self.pair_scan_fuse = nn.Sequential(
             nn.Linear(2 * d + self.n_scan_pair_scalars, d, bias=False),
@@ -938,7 +898,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
             nn.Linear(d, d, bias=False),
         )
 
-        # 6. Candidate-symmetric scan-reliability gate (zero-init -> uniform 1/M_b at step 0)
         self.rel_gate = nn.Sequential(
             nn.Linear(scan_dim + 6, d),
             nn.SiLU(),
@@ -948,12 +907,10 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         nn.init.zeros_(self.rel_gate[-1].weight)
         nn.init.zeros_(self.rel_gate[-1].bias)
 
-        # 7. Multi-CE breakdown regime parameters (Low=15, Mid=35, High=60 eV)
         self.register_buffer("ce_centers", torch.tensor([15.0, 35.0, 60.0], dtype=torch.float32), persistent=False)
         self.register_buffer("ce_grid_buf", torch.tensor(ANCHORED_CE_GRID, dtype=torch.float32), persistent=False)
         self.ce_log_width = nn.Parameter(torch.tensor(math.log(14.0)))
 
-        # 8. Dual-Polarity & Multi-CE Antisymmetric Readout (zero bias -> exact antisymmetry!)
         self.n_bag_pair_scalars = 14
         readout_in = 5 * d + self.n_bag_pair_scalars
         self.readout = nn.Sequential(
@@ -968,7 +925,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         )
         nn.init.normal_(self.readout[-1].weight, mean=0.0, std=1e-3)
 
-        # Strictly positive standalone Forward-v6b-v2 LCE anchor slope
         self.beta_v6_raw = nn.Parameter(torch.tensor(0.0))
 
     @property
@@ -978,40 +934,40 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
     def forward(
         self,
         *,
-        group_bag: torch.Tensor,          # (G,) int64 in [0, B)
-        group_valid: torch.Tensor,        # (G, K) bool
-        group_real: torch.Tensor,         # (G,) bool
+        group_bag: torch.Tensor,
+        group_valid: torch.Tensor,
+        group_real: torch.Tensor,
         n_bags: int,
-        bag_cand_valid: torch.Tensor,     # (B, K) bool
-        spec_ll: torch.Tensor,            # (G, K) float32
-        bilateral_ll: torch.Tensor,       # (G, K) float32
-        lce_bilat: torch.Tensor,          # (G, K) float32
-        lce_resid: torch.Tensor,          # (G, K) float32
-        explained: torch.Tensor,          # (G, K) float32
-        spec_charge: torch.Tensor,        # (G,) float32 (+1 / -1)
-        scan_feat: torch.Tensor,          # (G, N_SCAN_FEAT_V3) float32
-        ce_vals: torch.Tensor,            # (G, MAX_CE) float32
-        ce_known: torch.Tensor,           # (G, MAX_CE) bool
-        has_ce_raw: torch.Tensor,         # (G,) bool
-        ce_nat_mean: torch.Tensor,        # (G,) float32
-        q_ge: torch.Tensor,               # (G, 5) float32
-        q_ent: torch.Tensor,              # (G,) float32
-        scan_min_w: torch.Tensor,         # (G,) float32
-        prec_mz: torch.Tensor,            # (G,) float32
-        gpeak_valid: torch.Tensor,        # (G, P_max) bool
-        gain: torch.Tensor,               # (G, P_max, K) float32
-        resp: torch.Tensor,               # (G, P_max, K) float32
-        supported: torch.Tensor,          # (G, P_max, K) float32
-        dmz_ppm: torch.Tensor,            # (G, P_max, K) float32
-        e_obs: torch.Tensor,              # (G, P_max, K, de) float32
-        peak_w: torch.Tensor,             # (G, P_max) float32
-        peak_mz: torch.Tensor,            # (G, P_max) float32
-        peak_noise: torch.Tensor,         # (G, P_max) float32
-        peak_feat: torch.Tensor,          # (G, P_max, 14) float32
-        top_mz: torch.Tensor,             # (G, K, T) float64
-        top_p: torch.Tensor,              # (G, K, T) float32
-        top_valid: torch.Tensor,          # (G, K, T) bool
-        top_e: torch.Tensor,              # (G, K, T, de) float32
+        bag_cand_valid: torch.Tensor,
+        spec_ll: torch.Tensor,
+        bilateral_ll: torch.Tensor,
+        lce_bilat: torch.Tensor,
+        lce_resid: torch.Tensor,
+        explained: torch.Tensor,
+        spec_charge: torch.Tensor,
+        scan_feat: torch.Tensor,
+        ce_vals: torch.Tensor,
+        ce_known: torch.Tensor,
+        has_ce_raw: torch.Tensor,
+        ce_nat_mean: torch.Tensor,
+        q_ge: torch.Tensor,
+        q_ent: torch.Tensor,
+        scan_min_w: torch.Tensor,
+        prec_mz: torch.Tensor,
+        gpeak_valid: torch.Tensor,
+        gain: torch.Tensor,
+        resp: torch.Tensor,
+        supported: torch.Tensor,
+        dmz_ppm: torch.Tensor,
+        e_obs: torch.Tensor,
+        peak_w: torch.Tensor,
+        peak_mz: torch.Tensor,
+        peak_noise: torch.Tensor,
+        peak_feat: torch.Tensor,
+        top_mz: torch.Tensor,
+        top_p: torch.Tensor,
+        top_valid: torch.Tensor,
+        top_e: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
         G, K = group_valid.shape
         B = n_bags
@@ -1029,9 +985,8 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         pair_off = pair_ok & ~eye_k
         g_pair_off = (gv[:, :, None] & gv[:, None, :]) & ~eye_k
 
-        # ---- 0. Hard Zero-Signal Mask & Candidate-Symmetric Spectrum-Support Gate ----
-        pw_clean = torch.where(gpeak_valid, peak_w.clamp_min(0.0), torch.zeros_like(peak_w))  # (G, P_max)
-        scan_pw_sum = pw_clean.sum(dim=1)  # (G,)
+        pw_clean = torch.where(gpeak_valid, peak_w.clamp_min(0.0), torch.zeros_like(peak_w))
+        scan_pw_sum = pw_clean.sum(dim=1)
         expl_max_g = _masked_max_k(explained, gv, dim=1).squeeze(1)
         expl_mean_g = _masked_mean_k(explained, gv, dim=1).squeeze(1)
         has_obs_signal_g = group_real & (scan_pw_sum > 1e-8) & (expl_max_g > 1e-6)
@@ -1040,8 +995,8 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         ll_max_g = _masked_max_k(bl_ref, gv, dim=1).squeeze(1)
         ll_mean_g = _masked_mean_k(bl_ref, gv, dim=1).squeeze(1)
 
-        pk_cand_ok = gv[:, None, :] & gpeak_valid[:, :, None] & (pw_clean[:, :, None] > 0.0)  # (G, P_max, K)
-        obs_gain_g = (pw_clean[:, :, None] * gain).masked_fill(~pk_cand_ok, 0.0).sum(dim=1)  # (G, K)
+        pk_cand_ok = gv[:, None, :] & gpeak_valid[:, :, None] & (pw_clean[:, :, None] > 0.0)
+        obs_gain_g = (pw_clean[:, :, None] * gain).masked_fill(~pk_cand_ok, 0.0).sum(dim=1)
         gain_max_g = _masked_max_k(obs_gain_g, gv, dim=1).squeeze(1)
 
         gate_in = torch.stack(
@@ -1061,9 +1016,8 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         spec_gate_g = torch.sigmoid(self.spec_gate(gate_in.to(dtype)).squeeze(-1).float())
         spec_gate_g = torch.where(has_obs_signal_g, spec_gate_g, torch.zeros_like(spec_gate_g))
 
-        scan_emb = self.scan_enc(scan_feat.to(dtype))  # (G, d)
+        scan_emb = self.scan_enc(scan_feat.to(dtype))
 
-        # ---- 1. Dense (G, P_max) Observed-Peak Competitive LOO Differentials + Tensor-Core GEMM ----
         abs_dmz = dmz_ppm.abs().clamp(0.0, 50.0)
 
         gain_loo_m = gain - _loo_mean(gain, pk_cand_ok, dim=2)
@@ -1072,17 +1026,17 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         resp_loo_mx = resp - _loo_max(resp, pk_cand_ok, dim=2)
         supp_loo_m = supported - _loo_mean(supported, pk_cand_ok, dim=2)
         abs_dmz_adv = abs_dmz - _loo_min(abs_dmz, pk_cand_ok, dim=2)
-        disagree_p = _masked_max_k(gain, pk_cand_ok, dim=2) - _masked_min_k(gain, pk_cand_ok, dim=2)  # (G, P_max, 1)
+        disagree_p = _masked_max_k(gain, pk_cand_ok, dim=2) - _masked_min_k(gain, pk_cand_ok, dim=2)
         e_obs_loo_m = e_obs - _loo_mean(e_obs, pk_cand_ok, dim=2)
 
-        pmz_g = prec_mz.clamp_min(1.0)[:, None]  # (G, 1)
+        pmz_g = prec_mz.clamp_min(1.0)[:, None]
         p_meta = torch.cat(
             (
                 peak_feat.float(),
                 torch.stack((pw_clean, peak_mz / 500.0, peak_mz / pmz_g, peak_noise / 6.0), dim=-1),
             ),
             dim=-1,
-        )  # (G, P_max, 18)
+        )
         p_meta_k = p_meta[:, :, None, :].expand(-1, -1, K, -1)
         obs_scalars = torch.stack(
             (
@@ -1110,12 +1064,10 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
             H_obs = layer(H_obs, pk_cand_safe)
         H_obs = H_obs.masked_fill(~pk_cand_ok[:, :, :, None], 0.0)
 
-        # Pairwise differential peak cross-attention via PURE BATCHED BF16 TENSOR-CORE GEMM!
-        # Zero (G, P_max, K, K, d) materialization -> 10x lower VRAM & higher Wattage!
-        q_obs = self.obs_q(H_obs)  # (G, P_max, K, d)
+        q_obs = self.obs_q(H_obs)
         k_obs = self.obs_k(H_obs)
         v_obs = self.obs_v(H_obs)
-        pk_pair_ok = (pk_cand_ok[:, :, :, None] & pk_cand_ok[:, :, None, :]) & (~eye_k[:, None, :, :])  # (G, P_max, K, K)
+        pk_pair_ok = (pk_cand_ok[:, :, :, None] & pk_cand_ok[:, :, None, :]) & (~eye_k[:, None, :, :])
 
         dg_ij = gain[:, :, :, None] - gain[:, :, None, :]
         dr_ij = resp[:, :, :, None] - resp[:, :, None, :]
@@ -1142,14 +1094,14 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         any_p = pk_pair_ok.any(dim=1, keepdim=True)
         att_obs = torch.softmax(att_logits_obs.masked_fill(~(pk_pair_ok | ~any_p), -1e9), dim=1)
         att_obs = torch.where(pk_pair_ok, att_obs, torch.zeros_like(att_obs))
-        w_att_obs = (att_obs * diff_act_obs).to(dtype)  # (G, P_max, K, K)
+        w_att_obs = (att_obs * diff_act_obs).to(dtype)
 
         obs_pair_vec = (
             torch.einsum("gpij,gpid->gijd", w_att_obs, v_obs)
             - torch.einsum("gpij,gpjd->gijd", w_att_obs, v_obs)
         ).float()
 
-        dis_s = disagree_p.squeeze(-1)  # (G, P_max)
+        dis_s = disagree_p.squeeze(-1)
         w_dg = pw_clean[:, :, None, None] * F.relu(dg_ij) * pk_pair_ok.float()
         w_dis = (pw_clean * (dis_s / (dis_s + 1.0)))[:, :, None, None] * F.relu(dg_ij) * pk_pair_ok.float()
         sc_obs_win = w_dg.sum(dim=1)
@@ -1160,7 +1112,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
             pw_clean[:, :, None, None] * F.relu(dm_adv_ij / 10.0).clamp(0.0, 2.0) * pk_pair_ok.float()
         ).sum(dim=1)
 
-        # ---- 2. Comparative Predicted-but-ABSENT Disproof (LOO Min & Mean) ----
         dummy_u = torch.zeros((G, K, self.cfg.top_ions, 16), dtype=torch.float32, device=dev)
         absent = build_comparative_absent_tensor(
             top_mz,
@@ -1176,11 +1127,11 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
             tol_abs=self.cfg.absent_tol_abs,
             max_channels=self.cfg.max_absent_channels,
         )
-        P_k = absent["P_k"]          # (G, J, K)
-        chan_w = absent["chan_w"]     # (G, J)
-        chan_valid = absent["chan_valid"]  # (G, J)
-        chan_mz = absent["chan_mz"]  # (G, J)
-        e_abs = absent["e_abs"]      # (G, J, K, de)
+        P_k = absent["P_k"]
+        chan_w = absent["chan_w"]
+        chan_valid = absent["chan_valid"]
+        chan_mz = absent["chan_mz"]
+        e_abs = absent["e_abs"]
         J = P_k.shape[1]
 
         abs_cand_ok = gv[:, None, :] & chan_valid[:, :, None]
@@ -1232,7 +1183,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         sc_abs_pen = (cw * F.relu(dp_ij)).sum(dim=1)
         sc_abs_ab = (cw * F.relu(dp_ab_ij)).sum(dim=1)
 
-        # ---- 3. Per-Scan Pairwise State Fusion ----
         spec_ll_ij = (spec_ll[:, :, None] - spec_ll[:, None, :]) * g_pair_off.float()
         bilat_ll_ij = (bilateral_ll[:, :, None] - bilateral_ll[:, None, :]) * g_pair_off.float()
         lce_bilat_ij = (lce_bilat[:, :, None] - lce_bilat[:, None, :]) * g_pair_off.float()
@@ -1257,7 +1207,7 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
                 sc_abs_ab,
             ),
             dim=-1,
-        )  # (G, K, K, 14)
+        )
 
         sg_b = spec_gate_g[:, None, None, None]
         obs_pair_vec = obs_pair_vec * sg_b
@@ -1267,7 +1217,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         pair_in = torch.cat((obs_pair_vec, abs_pair_vec, scan_pair_scalars), dim=-1)
         H_scan = self.pair_scan_fuse(pair_in.to(dtype)).float() * g_pair_off[:, :, :, None].float() * sg_b
 
-        # ---- 4. Candidate-Symmetric Scan Reliability Weighting ----
         rel_in = torch.cat(
             (
                 scan_feat.float(),
@@ -1288,7 +1237,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         rel_logit = self.rel_gate(rel_in.to(dtype)).squeeze(-1).float()
         rel_w = _seg_softmax(rel_logit, group_bag, B, has_obs_signal_g)
 
-        # ---- 5. Dual-Polarity & Multi-CE Breakdown Aggregation ----
         is_pos = has_obs_signal_g & (spec_charge > 0.0)
         is_neg = has_obs_signal_g & (spec_charge < 0.0)
         w_pos = _seg_softmax(rel_logit, group_bag, B, is_pos)
@@ -1302,12 +1250,11 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         has_neg_b = (_seg_sum(is_neg.float(), group_bag, B, presorted=False) > 0.5)
         is_dp_b = has_pos_b & has_neg_b
 
-        # Multi-CE regime weights (Low=15, Mid=35, High=60 eV) from Anchored Latent-CE posterior q_ge!
         ce_w_sigma = torch.exp(self.ce_log_width).clamp(4.0, 40.0)
         nodes_g = torch.cat((ce_nat_mean.clamp(2.0, 180.0)[:, None], self.ce_grid_buf[None, :].expand(G, -1)), dim=-1)
-        ce_eff_g = (q_ge * nodes_g).sum(dim=-1)  # (G,)
+        ce_eff_g = (q_ge * nodes_g).sum(dim=-1)
         dist_ce = (ce_eff_g[:, None] - self.ce_centers[None, :]) / ce_w_sigma
-        ce_reg_w = torch.exp(-0.5 * dist_ce * dist_ce) * has_obs_signal_g[:, None].float()  # (G, 3)
+        ce_reg_w = torch.exp(-0.5 * dist_ce * dist_ce) * has_obs_signal_g[:, None].float()
 
         H_ce_list = []
         m_ce_list = []
@@ -1320,11 +1267,10 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
             )
             m_ce_list.append(_seg_sum(wr[:, None, None] * lce_bilat_ij, group_bag, B, presorted=False))
 
-        H_ce_stack = torch.stack(H_ce_list, dim=1)  # (B, 3, K, K, d)
+        H_ce_stack = torch.stack(H_ce_list, dim=1)
         H_ce_min = H_ce_stack.amin(dim=1)
         H_ce_spread = H_ce_stack.amax(dim=1) - H_ce_min
 
-        # Bag-level physical pairwise scalars (dual-polarity + multi-CE + observed/absent)
         def _bag_wsum(mat: torch.Tensor, w_g: torch.Tensor) -> torch.Tensor:
             return _seg_sum(w_g[:, None, None] * mat, group_bag, B, presorted=False)
 
@@ -1383,7 +1329,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
             dim=-1,
         ) * bag_spec_gate[:, None, None, None]
 
-        # ---- 6. Exact Algebraic Antisymmetry & Cycle-Free Hodge Projection ----
         feat_ij = torch.cat((H_all, H_pos, H_neg, H_ce_min, H_ce_spread, bag_scalars), dim=-1)
         raw_ij = self.readout(feat_ij.to(dtype)).squeeze(-1).float()
         anti_raw = 0.5 * (raw_ij - raw_ij.transpose(1, 2))
@@ -1395,7 +1340,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
         delta_score = A_neural.sum(dim=-1) / n_other
         delta_score = torch.where(bag_cand_valid, delta_score, torch.zeros_like(delta_score))
 
-        # Standalone Forward-v6b-v2 LCE anchor (summed over scans per bag)
         LL_v6 = _seg_sum(
             torch.where(gv, bl_ref, torch.zeros_like(bl_ref)),
             group_bag,
@@ -1448,15 +1392,15 @@ class IsoDiffV3Fwd6v2(nn.Module):
         shape,
         hits: int,
         *,
-        bag_mols: torch.Tensor,         # (B_o, K) int64 (unused by zero-prior arbitrator, kept for API compat)
-        bag_valid: torch.Tensor,        # (B_o, K) bool
-        inst_owner: torch.Tensor,       # (S,) int64
-        inst_cand: torch.Tensor,        # (S,) int64
-        inst_group: torch.Tensor,       # (S,) int64 in [0, G]
-        group_bag: torch.Tensor,        # (G,) int64 in [0, B)
-        group_spec: torch.Tensor,       # (G,) int64 in [0, S)
-        group_real: torch.Tensor,       # (G,) bool
-        bag_cand_valid: torch.Tensor,   # (B, K) bool
+        bag_mols: torch.Tensor,
+        bag_valid: torch.Tensor,
+        inst_owner: torch.Tensor,
+        inst_cand: torch.Tensor,
+        inst_group: torch.Tensor,
+        group_bag: torch.Tensor,
+        group_spec: torch.Tensor,
+        group_real: torch.Tensor,
+        bag_cand_valid: torch.Tensor,
         n_bags: int,
         gpeaks_cap: int,
         ce_drop_bag: torch.Tensor | None = None,
@@ -1477,8 +1421,6 @@ class IsoDiffV3Fwd6v2(nn.Module):
             raw, shape, hits, ce_drop_inst=ce_drop_inst, exact_match=exact_match, capture_atoms=False
         )
 
-        # Scatter instance-level (S,) tensors into group x candidate (G, K) tensors using +1 dummy sink
-        # so invalid/padded entries NEVER clobber real index 0!
         inst_valid = ext["spec_valid"].bool() & (inst_group >= 0) & (inst_group < G) & (inst_cand >= 0) & (inst_cand < K)
         g_idx = inst_group.clamp(0, G - 1)
         k_idx = inst_cand.clamp(0, K - 1)
@@ -1503,7 +1445,6 @@ class IsoDiffV3Fwd6v2(nn.Module):
         b5_buf.scatter_(0, idx_v[:, None].expand(-1, N_LCE_HYPS), ext["bilat_5"])
         bilat_5_gk = b5_buf[:sink_gk].view(G, K, N_LCE_HYPS)
 
-        # Group-level representative valid instance index `rep_inst` in [0, S) using +1 dummy sink!
         inst_ids = torch.arange(S, dtype=torch.long, device=dev)
         g_dst = torch.where(inst_valid, g_idx, torch.full_like(g_idx, G))
         rep_buf = torch.zeros(G + 1, dtype=torch.long, device=dev)
@@ -1544,7 +1485,6 @@ class IsoDiffV3Fwd6v2(nn.Module):
             breakdown_6=ext["breakdown_6"][gs],
         )
 
-        # Scatter top-T absent ions into (G, K, T) using +1 dummy sink
         T = self.cfg.top_ions
         de = self.cfg.d_frag_emb
         top_mz_buf = torch.zeros((sink_gk + 1, T), dtype=torch.float64, device=dev)
@@ -1562,7 +1502,6 @@ class IsoDiffV3Fwd6v2(nn.Module):
         top_v_gk = top_v_buf[:sink_gk]
         top_e_gk = top_e_buf[:sink_gk]
 
-        # Pack observed peaks into dense (G, P_max, K) tensors using +1 dummy sinks!
         P = ext["peak_w"].shape[0]
         ps = ext["peak_spec"]
         P_max = int(self.cfg.max_peaks_per_scan)
@@ -1596,7 +1535,6 @@ class IsoDiffV3Fwd6v2(nn.Module):
         e_obs_buf.scatter_(0, df_v[:, None].expand(-1, de), ext["peak_e"])
         e_obs_gk = e_obs_buf[:sink_gpk].view(G, P_max, K, de)
 
-        # Group-level peak metadata from representative instances (where ps == rep_inst[g_c]) using +1 dummy sink!
         is_rep_pk = pk_ok & (ps == rep_inst[g_c])
         rep_dst = torch.where(is_rep_pk, dst_gp, torch.full_like(dst_gp, sink_gp))
         gpv_buf = torch.zeros(sink_gp + 1, dtype=torch.bool, device=dev)
@@ -1665,11 +1603,11 @@ def isodiff_v3_fwd6v2_loss(
     out_r: dict[str, torch.Tensor],
     out_w: dict[str, torch.Tensor],
     *,
-    valid: torch.Tensor,          # (B_o, K) bool
-    wrong_valid: torch.Tensor,    # (B_o, K) bool
-    positive: torch.Tensor,       # (B_o, K) bool
-    donor_truth: torch.Tensor,    # (B_o, K) bool
-    use_recip: torch.Tensor,      # (B_o,) bool
+    valid: torch.Tensor,
+    wrong_valid: torch.Tensor,
+    positive: torch.Tensor,
+    donor_truth: torch.Tensor,
+    use_recip: torch.Tensor,
     label_smoothing: float = 0.03,
 ) -> dict[str, torch.Tensor]:
     """Pure-physics differential listwise + pairwise + reciprocal + foreign-null loss."""
@@ -1681,7 +1619,6 @@ def isodiff_v3_fwd6v2_loss(
     comp_f = comp.float()
     n_comp = comp_f.sum().clamp_min(1.0)
 
-    # 1. Listwise CE on pure differential `delta_score` and combined `scores`
     def _list_ce(sc: torch.Tensor, pos: torch.Tensor, m: torch.Tensor, active: torch.Tensor) -> torch.Tensor:
         sc_m = sc.masked_fill(~m, -1e9)
         log_p = F.log_softmax(sc_m, dim=-1)
@@ -1698,22 +1635,18 @@ def isodiff_v3_fwd6v2_loss(
     list_delta = _list_ce(out_r["delta_score"], positive, valid, comp)
     list_total = _list_ce(out_r["scores"], positive, valid, comp)
 
-    # 2. Direct Pairwise BCE on antisymmetric matrix A_neural(true, rival) > 0
-    A_r = out_r["A_neural"]  # (B_o, K, K)
+    A_r = out_r["A_neural"]
     pos_r = positive & valid
     neg_r = (~positive) & valid
     pair_m = (pos_r[:, :, None] & neg_r[:, None, :]) & comp[:, None, None]
     pair_loss_mat = F.softplus(-A_r)
     pair_neural = (pair_loss_mat * pair_m.float()).sum() / pair_m.float().sum().clamp_min(1.0)
 
-    # 3. Reciprocal measured-partner flip loss on `out_w` (when donor is in slate!)
     has_recip = use_recip & (donor_truth & wrong_valid).any(dim=1) & (wrong_valid.sum(dim=1) >= 2)
     recip_loss = _list_ce(out_w["delta_score"], donor_truth, wrong_valid, has_recip)
     recip_active = has_recip.any().float()
     recip_loss = recip_loss * recip_active
 
-    # 4. Foreign-spectrum SwapGuard null control: when spectrum is foreign (not reciprocal!),
-    #    both `A_neural` and `bag_spec_gate` must vanish!
     is_foreign = (~use_recip) & wrong_valid.any(dim=1)
     for_f = is_foreign.float()
     n_for = for_f.sum().clamp_min(1.0)
@@ -1721,7 +1654,6 @@ def isodiff_v3_fwd6v2_loss(
     for_a_sq = (A_w * A_w).mean(dim=(1, 2))
     foreign_null = (for_a_sq * for_f).sum() / n_for
 
-    # Margin-calibrated gate supervision: matched bags -> ~0.85, foreign bags -> 0.0 (FP32 outside autocast)
     with torch.autocast(dev.type, enabled=False):
         gate_r = out_r["bag_spec_gate"].float().clamp(1e-5, 1.0 - 1e-5)
         gate_w = out_w["bag_spec_gate"].float().clamp(1e-5, 1.0 - 1e-5)

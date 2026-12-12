@@ -191,7 +191,6 @@ class Acquisition:
         powers = self.peak_sum(valid * self.power)
         root = np.sqrt(self.power) * valid
         z = self.peak_sum(root)
-        # Maximum sqrt(m) times gain in log score if the power vector were known.
         kl = self.peak_sum(root * np.log(root.clip(min=1e-35))) / z.clip(min=1e-35)
         kl += np.log((m / z.clip(min=1e-35)).clip(min=1e-35))
         kl = np.where(m >= 2, np.sqrt(m) * kl, 0)

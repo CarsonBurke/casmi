@@ -5,8 +5,6 @@ from casmi.inverse import convergent_support as support
 
 
 def test_votes_and_overlapping_equivalence():
-    # X and Y have the same skeleton; Y and Z have tied Structure logits.
-    # All three therefore count as one independent source.
     skel = np.array([1, 1, 2, 5], np.uint64)
     score = np.array([0, 1, 1.000001, 2.0], np.float32)
     width = np.array([2, 4, 6, 3], np.int32)

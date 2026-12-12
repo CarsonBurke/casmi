@@ -124,8 +124,6 @@ def residuals(lex, query, root, partner, donors):
     keys[0, : len(partner)] = partner
     keys[1:, : lex["key"].shape[1]] = lex["key"][donors]
     sizes = np.r_[np.int32(len(partner)), lex["length"][donors]]
-    # The first row is the actual opposite side of the best supporting drawing.
-    # Repeating that half as a donor adds no new physical trial.
     valid = np.r_[True, (keys[1:] != keys[:1]).any(1)]
     keys, sizes = keys[valid], sizes[valid]
     names, lengths, values = c.rank_residuals(root, keys, sizes, min(len(keys), REWRITE), query)
@@ -179,8 +177,6 @@ def complete(baseline, order, tables):
     probes = 0
     depth = max((x[2].shape[1] for x in tables), default=0)
     if depth:
-        # Round-robin over terminals, separately in each arm's residual order.
-        # Certify only the needed prefix, extending it when routes collapse.
         sides, sizes = [], []
         choices = np.full((count, depth, len(tables)), -1, dtype=np.int64)
         for j, (keys, lengths, ranks) in enumerate(tables):
@@ -241,7 +237,6 @@ def complete(baseline, order, tables):
 def search_owner(lex, index, postings, pairs, original, formula, cap_scores, read_prefix, query):
     order, paths = initial(lex, pairs, cap_scores, index, original)
     paid = len(order) - len(order) // 4
-    # The callable only returns checkpoint scores for the paid prefix.
     starts = roots(lex, paths[:paid], read_prefix(order[:paid]))
     tables = []
     for key, partner in starts:

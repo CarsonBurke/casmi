@@ -173,7 +173,6 @@ def _check_head1_orthogonality(
         j = da.select("bag_id", "row", "is_true", pl.col("specuni_ll_fwd").alias("_a")).join(
             db.select("bag_id", "row", pl.col("specuni_ll_fwd").alias("_b")), on=["bag_id", "row"], how="inner"
         )
-        # Raw 0.5/0.5 and z-scored 0.5/0.5 Head-1 blends
         jb = j.with_columns(
             (0.5 * pl.col("_a") + 0.5 * pl.col("_b")).alias("_blend_raw"),
             (
@@ -571,7 +570,6 @@ def main(argv: list[str] | None = None) -> None:
             prev_pp = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = f"{_HERE}:{prev_pp}" if prev_pp else str(_HERE)
             env["CASMI_SRC"] = str(_HERE / "src")
-            # Current boot natively matches the sealed st_dev=33 raw identities; prevent stale Nov-27 rebind file override.
             env.setdefault("CASMI_FILE_IDENTITY_REBIND", "")
             subprocess.run(cmd, check=True, cwd=str(ROOT), env=env)
             print(f"[v28] Scratch ForwardPhysicsV5 done in {time.monotonic() - t0:.1f}s -> {fwd_ckpt}", flush=True)
@@ -776,7 +774,6 @@ def main(argv: list[str] | None = None) -> None:
             )
             print(f"[v28] Full 5-panel eval done in {time.monotonic() - t0:.1f}s", flush=True)
 
-        # RAG+C1 SwapGuard (NP500-k128 on SEv2-406k)
         sg_rag_path = args.out_work / "rag_swapguard.json"
         if not sg_rag_path.is_file():
             ck = torch.load(s2b_ckpt, map_location="cpu", weights_only=False)
@@ -797,7 +794,6 @@ def main(argv: list[str] | None = None) -> None:
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-        # Score SEv2-406k reference panels for exact offline apples-to-apples comparisons & blends
         ref_root = args.out_work / "ref_sev2_panels"
         ref_ckpts = {
             "v26_sev2": RUNS / "specuni/v26_physics_sev2_pf3/ema_stage2b.pt",
@@ -834,7 +830,6 @@ def main(argv: list[str] | None = None) -> None:
         (args.out_work / "comparison_report.json").write_text(json.dumps(summary, indent=2) + "\n")
         print("[v28] saved comparison_report.json", flush=True)
 
-        # Zero-CE Diagnostic vs v26_physics_sev2_pf3
         z_refs = []
         if "v26_sev2" in refs:
             z_refs.append(("v26_sev2", ref_ckpts["v26_sev2"], refs["v26_sev2"]))

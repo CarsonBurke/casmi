@@ -42,8 +42,6 @@ def trailing(typingctx, x):
 def encode(raw_size, fp, physical, db, start, off1, idx1, off2, idx2):
     """Emit sorted little-endian bit gaps directly. No 104 GB intermediate bitsets."""
     work = np.empty(144, np.uint64)
-    # One maximum-density row of slack ensures a corrupted source cannot
-    # exhaust the signed bound before the following row-boundary check.
     out = np.empty(raw_size + 9217, np.uint8)
     cursor = 0
     for i in range(len(db)):
@@ -74,8 +72,6 @@ def encode(raw_size, fp, physical, db, start, off1, idx1, off2, idx2):
             t = int(idx[j])
             if t <= prev or t >= 7168:
                 raise ValueError("invalid fingerprint index")
-            # Legacy count coordinates were packed MSB-first within each
-            # byte, whereas the gap encoder visits LSB-first bit positions.
             work[32 + (t >> 6)] |= np.uint64(1) << np.uint64((t & 63) ^ 7)
             prev = t
         last = -1
@@ -157,8 +153,6 @@ def frames(bank, idx, root, shards, manifest, workers, *, sample=None):
             db = inverse[rows]
             left, right = int(db.min()) // io.SHARD, int(db.max()) // io.SHARD
             io.require(0 <= left <= right <= left + 1, "nonlocal shard")
-            # A mass boundary occasionally retreats after first crossing it.
-            # Both neighboring shards must stay readable through the crossing.
             for prior in list(active):
                 if last[prior] < rows[0]:
                     del active[prior]

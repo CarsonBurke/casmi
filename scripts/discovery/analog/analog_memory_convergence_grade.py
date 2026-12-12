@@ -122,8 +122,6 @@ def credit(rows, family):
     mean = rows.mean(0)
     result = dict(mean=dict(zip(SIGNALS, mean.tolist(), strict=True)))
     if len(np.unique(family)) >= 2:
-        # Absolute pair skill, reciprocal rank, mean direction of best-wrong
-        # margin and held slope. Include the key adjusted-vs-raw contrasts.
         extra = np.stack(
             [rows[:, SIGNALS.index(k)] - rows[:, 0] for k in ("effective", "excess", "density_adjusted")],
             axis=1,
@@ -202,7 +200,6 @@ def read(role, s, scores, archive, before):
         "changed answer coverage",
     )
     summary = comparisons(values[:, 128:], price, right, d["groups"][:, 128:])
-    # The catalogue formula rows are already signed on the previous 39334 release.
     from scripts.discovery import analog_memory_exchange as old
 
     opening = old.control.load(role, old.PREVIOUS[role])

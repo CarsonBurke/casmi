@@ -26,7 +26,6 @@ def _model():
 
 
 def _case():
-    # A graph with two carbons and one bond. The count lattice is much bigger than this graph's cut menu.
     n_elem = len(ELEMENTS)
     formula = torch.zeros(1, n_elem, dtype=torch.long)
     formula[0, [C, H]] = torch.tensor([2, 3])
@@ -132,7 +131,7 @@ def test_exact_normalization_includes_nodes_not_observed():
     after = model.node_log_prob(b, graph, cond)
     torch.testing.assert_close(after.exp().sum(), torch.tensor(1.))
     assert (after[b["lattice_carrier"] == 0].exp() == 0).all()
-    assert all_lp[4].exp() < 1  # One observed edge leaves the other nodes in the denominator.
+    assert all_lp[4].exp() < 1
 
 
 def test_graph_bonds_receive_gradient_and_scan_inference_is_candidate_blind():

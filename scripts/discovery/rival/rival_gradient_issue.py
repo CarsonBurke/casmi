@@ -81,8 +81,6 @@ def binding(fit, bank, layout):
 
 
 def matched_schedule(doc, prior):
-    # New occupancy statistics may extend the schedule. All prior physical
-    # bindings, including every sparse address and bucket, must remain identical.
     require(
         all(doc["schedule"][k] == v for k, v in prior["schedule"].items() if k not in ("read_s", "cache_s"))
         and doc["binding"] == prior["binding"]

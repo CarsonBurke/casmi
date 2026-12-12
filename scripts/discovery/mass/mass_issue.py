@@ -129,8 +129,6 @@ def receiver(plain):
         and not np.array_equal(x.indices, plain.indices),
         "wrong mass receiver or unchanged mass grid",
     )
-    # Only the first 32,768 indices encode the fine m/z channel. A global
-    # re-normalization or a shift across an owner boundary changes the treatment.
     a = plain.indices >= 32768
     b = x.indices >= 32768
     old_count, old_power = _channel_power(plain, a)

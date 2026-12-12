@@ -106,8 +106,6 @@ def source(net, x, pooled, exposure, *, split=False):
     mass = x.scale * (5 * (net.event(hidden).squeeze(1).float() * 0.2).tanh()).exp()
     total = cleavage.pool(x.key, mass, x.integral.numel() * 96).index_add(0, x.extra, x.mass2)
     if split:
-        # The two pages had independent K1 competitions and K2 mark rates.
-        # Reassemble original peak order for a single conditional reduction.
         total = total.view(2, -1, 48).transpose(0, 1).contiguous()
     return ion_hazard.conditional(total, x.integral, exposure, x.scan)
 

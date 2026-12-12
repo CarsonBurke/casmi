@@ -72,8 +72,6 @@ class Head(nn.Module):
         if self.location is None or mode in ("stationary", "zeroed"):
             u = v = torch.zeros_like(y[..., 0])
         else:
-            # Only the regression head reads detached inputs and only
-            # detached shifts reach the conditional structure likelihood.
             u, v = precision_path.affine(peaks, self.location(x.detach()))
         scale = 1.4 * y[..., 6].tanh()
         if mode in ("zeroed", "unit_width"):

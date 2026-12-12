@@ -53,7 +53,7 @@ GROUPS, SEL = ROOT / "data/e2s/kgroups", ROOT / "data/e2s/ksel"
 SPLITS, STRUCTURES = ROOT / "data/splits", ROOT / "data/corpus/structures.parquet"
 FWD_V2 = ROOT / "runs/forward/v2/best.pt"
 SOURCES = ("fwd-v2", "kgroups", "S2", "S1")
-TRAINED = ("fwd-v2", "kgroups")  # what kin's and omni-full2's weights were fitted on (fwd-v2 through their init)
+TRAINED = ("fwd-v2", "kgroups")
 COLUMNS = (("atom_feat", "atom_off"), ("bonds", "bond_off"), ("bond_feat", "bond_off"))
 CHUNK = 200_000
 
@@ -123,7 +123,7 @@ def recover_drawn(rows: np.ndarray, log) -> tuple[dict[int, list[str]], dict]:
     cache_store = MolStore(mol_cache())
     want = sizes(packed, rows)
     keep = np.flatnonzero(np.isin(sizes(cache_store), np.unique(want)))
-    tables = hash_tables((packed, rows))  # the cache records hashed are of the same sizes
+    tables = hash_tables((packed, rows))
     target = record_hash(packed, rows, tables)
     log(f"{len(rows)} drawn rows; {len(keep)} cache records of their sizes to hash")
     found: dict[int, list[int]] = {}
@@ -173,7 +173,6 @@ def main() -> None:
     log = lambda m: print(f"[{time.monotonic() - t0:6.0f}s] {m}", flush=True)  # noqa: E731
     checks = {"hash": validate_hash(log)}
 
-    # Evaluation truths and spectra.
     queries = read_queries(e2s_eval.SPLIT_QUERIES).with_columns(pl.col("qid").cast(pl.UInt32))
     table = pl.read_parquet(W1 / "table.parquet")
     scored = table["qid"].unique()
@@ -187,7 +186,7 @@ def main() -> None:
 
     truths = table.filter("is_true").join(pl.read_parquet(e2s_eval.W1_SHORT, columns=["qid", "ik14", "smiles"]),
                                           on=["qid", "ik14"], how="left")
-    distinct = truths["smiles"].drop_nulls().unique(maintain_order=True).to_list()  # one order for both sides
+    distinct = truths["smiles"].drop_nulls().unique(maintain_order=True).to_list()
     smiles_forms = dict(zip(distinct, all_forms(distinct), strict=True))
     own = [ik in smiles_forms.get(smi, ()) for ik, smi in truths.select("ik14", "smiles").iter_rows()]
     checks["truth_forms"] = {"truths": len(own), "w1_ik14_among_own_smiles_forms": int(sum(own))}
@@ -201,7 +200,6 @@ def main() -> None:
     log(f"{q.height} scored evaluation queries, {truths.height} truths, "
         f"{sum(len(v) for v in eval_spec.values())} spectra")
 
-    # Sources: truth mol ids and forms, rival forms, spectra.
     src = {s: {"mols": set(), "forms": set(), "rivals": set(), "spectra": set()} for s in SOURCES}
 
     spectra = SpectrumStore()
@@ -233,7 +231,7 @@ def main() -> None:
         src[name]["rivals"] |= set(rivals.filter(pl.col("key") != "")["key"].to_list())
         src[name]["rivals"] |= {f for r in rivals.filter((pl.col("key") == "") & pl.col("formula").is_in(
             list(eval_formulas)))["row"].to_list() for f in recovered[int(r)]}
-        truth_rows = part.filter(pl.col("kind") == 0)  # members' list forms (drawn ones keyed)
+        truth_rows = part.filter(pl.col("kind") == 0)
         src[name]["forms"] |= set(truth_rows.filter(pl.col("key") != "")["key"].to_list())
 
     sq = pl.read_parquet(SEL / "queries.parquet")
@@ -263,7 +261,6 @@ def main() -> None:
         for s in SOURCES:
             r[f"{s}_truth"] = m in src[s]["mols"] or bool(f & src[s]["forms"])
             r[f"{s}_rival"] = bool(f & src[s]["rivals"])
-            # What matched: "mol" (the truth's own corpus molecule), else the shared keys.
             r[f"{s}_match"] = ["mol"] * (m in src[s]["mols"]) + sorted(f & (src[s]["forms"] | src[s]["rivals"]))
             r[f"{s}_spectra"] = len(sp & src[s]["spectra"])
         rows.append(r)
@@ -275,8 +272,6 @@ def main() -> None:
                                .otherwise(pl.lit("never")).alias(name),
                                pl.sum_horizontal(f"{s}_spectra" for s in srcs).alias(f"{name}_spectra"))
     per.write_parquet(args.out / "per_query.parquet")
-    # The clean subsets (`casmi.omni.evaluate report --queries`): no network trained on the query's truth, as a truth
-    # or a rival; and, stricter, none of the sources holds it, the selection reads included.
     per.filter(pl.col("trained") == "never").select("qid").write_parquet(args.out / "untrained.parquet")
     per.filter(pl.col("any") == "never").select("qid").write_parquet(args.out / "unseen.parquet")
 

@@ -138,7 +138,6 @@ def visible():
         {"score": "release"}
     )
     require(kept.height == 200000 and kept.group_by("qid").len()["len"].min() == 500, "changed retained rows")
-    # Rows below rank 500 may come from the full ranking outside the retained shortlist.
     slots = kept.filter(pl.col("release") >= -500).join(
         pl.concat([listed, admitted]), on=KEYS, how="left", validate="1:1"
     )
@@ -195,7 +194,6 @@ def live():
 
 
 def offline():
-    # Select only the roster. No labels, eligibility groups or recorded grades.
     ids = (
         pl.read_parquet(checked(replay.ROOT / "ledger.parquet", replay.SHA), columns=["qid"])["qid"]
         .sort()

@@ -104,8 +104,6 @@ class JointScore:
 
     @cached_property
     def _projected(self):
-        # The evidence is the same for every candidate. Project once per
-        # layer before broadcasting over candidates, including later blocks.
         memory, mask = self.memory
         mem = self.head.mem_proj(memory[:, mask[0]])
         pairs = []
@@ -163,8 +161,6 @@ class JointScore:
 
 
 def _in_bank(bank, counts):
-    # The loader validates mass agreement to 1e-7 Da. The mass index
-    # narrows the lookup only. Equality always uses every count.
     mass = counts @ ELEMENT_MASSES
     lo = bank.formula_mass.searchsorted(mass - 1e-6)
     hi = bank.formula_mass.searchsorted(mass + 1e-6, side="right")

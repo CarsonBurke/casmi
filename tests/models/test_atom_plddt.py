@@ -15,8 +15,6 @@ from casmi.plddt.train import compute_plddt_loss, top_k_wrong_hit_rate, within_m
 
 
 def test_compute_mcs_atom_mask_regioisomer() -> None:
-    # Ortho-cresol vs para-cresol: methyl shifts position -> 1 atom outside MCS on 8 heavy atoms (fw = 0.125)
-    # Use a 2-group regioisomer: 2-ethylphenol vs 4-ethylphenol (2/9 = 0.222 wrong)
     m_cand = Chem.MolFromSmiles("CCc1ccccc1O")
     m_true = Chem.MolFromSmiles("CCc1ccc(O)cc1")
     out = compute_mcs_atom_mask(m_cand, m_true, timeout=1)
@@ -26,7 +24,6 @@ def test_compute_mcs_atom_mask_regioisomer() -> None:
     assert 0.10 <= fw <= 0.40
     assert n_m >= 1
     assert np.all((y_atom >= 0.0) & (y_atom <= 1.0))
-    # At least one atom in MCS and at least one outside
     assert (y_atom >= 0.5).any() and (y_atom < 0.5).any()
 
 
@@ -39,7 +36,6 @@ def test_assign_mass_matched_shuffles_respects_owner_and_split() -> None:
         j = int(shuf[i])
         assert split[j] == split[i]
         assert mids[j] != mids[i]
-    # Pairs 0, 1 (pmz ~300) should match pair 2 (pmz 300.15), not 500 Da!
     assert shuf[0] == 2 and shuf[1] == 2
     assert shuf[5] == 6 and shuf[6] == 5
 
@@ -53,13 +49,12 @@ def test_atom_plddt_head_forward_backward_and_padding_safety() -> None:
     atom_states = torch.randn(2 * B, C, A, 32)
     atom_valid = torch.zeros(2 * B, C, A, dtype=torch.bool)
     atom_valid[:, :, :8] = True
-    # Also test a completely empty molecule slot (0 valid atoms) to guarantee zero NaNs
     atom_valid[0, 1, :] = False
     atom_ev = torch.randn(2 * B, C, A, 20)
     qp = torch.randn(2 * B, P, 48)
     peak_valid = torch.zeros(2 * B, P, dtype=torch.bool)
     peak_valid[:, :10] = True
-    peak_valid[1, :] = False  # empty spectrum edge case
+    peak_valid[1, :] = False
     peak_cand_feat = torch.randn(2 * B, C, P, 4)
     atom_peak_bias = torch.rand(2 * B, C, A, P)
     bond_adj = torch.zeros(2 * B, C, A, A, dtype=torch.long)
@@ -72,11 +67,9 @@ def test_atom_plddt_head_forward_backward_and_padding_safety() -> None:
         assert torch.isfinite(v).all(), f"Non-finite values in {k}"
     assert out["atom_logit"].shape == (2 * B, C, A)
     assert out["mol_score"].shape == (2 * B, C)
-    # Padded atoms must be strictly zeroed
     assert (out["atom_logit"][~atom_valid] == 0.0).all()
     assert (out["p_atom"][~atom_valid] == 0.0).all()
 
-    # Restore valid atoms on slot (0,1) for loss backward test
     atom_valid[0, 1, :8] = True
     out2 = head(atom_states, atom_valid, atom_ev, qp, peak_valid, peak_cand_feat, atom_peak_bias, bond_adj)
     y_mcs = torch.zeros(B, A)
@@ -98,7 +91,6 @@ def test_within_molecule_metrics_and_refined_switch_scoring() -> None:
     any3, p3 = top_k_wrong_hit_rate(perfect, y, k=3)
     assert any3 == 1.0 and p3 == pytest.approx(2.0 / 3.0)
 
-    # Refined switch scoring prioritizes switches touching high p_wrong atoms
     g = from_smiles("CC(=O)Oc1ccccc1C(=O)O")
     assert g is not None
     sw = switches(g.bonds, g.hs, units(g.bonds, g.hs))

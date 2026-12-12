@@ -50,37 +50,36 @@ from casmi.v33.bilateral_packer import (
 from casmi.v33.cleavage import CleavageExchange, CleavageInput
 from casmi.v33.source_odds import CalibratedSource, SourceOdds
 
-# Exact monoisotopic neutral-loss & isotope spacings (Da), including 0.0 for cross-scan alignment.
 EXACT_DELTA_M_SPACINGS: tuple[float, ...] = (
-    0.000000,    # Same fragment across scans / CEs / adducts
-    1.003355,    # 13C isotope spacing
-    2.015650,    # H2 (unsaturation / ring)
-    14.015650,   # CH2 homologation
-    15.023475,   # CH3 radical
-    17.026549,   # NH3
-    18.010565,   # H2O
-    26.015650,   # C2H2
-    27.994915,   # CO
-    28.031300,   # C2H4
-    30.010565,   # CH2O
-    32.026215,   # CH3OH
-    42.010565,   # C2H2O (ketene / acetyl)
-    43.989829,   # CO2
-    46.005479,   # CH2O2 (formic acid)
-    60.021129,   # C2H4O2 (acetic acid)
-    79.956815,   # SO3
-    97.976895,   # H3PO4
-    132.042259,  # Pentose
-    146.057909,  # Deoxyhexose (rhamnose)
-    162.052824,  # Hexose (glucose)
-    176.032088,  # Glucuronic acid
+    0.000000,
+    1.003355,
+    2.015650,
+    14.015650,
+    15.023475,
+    17.026549,
+    18.010565,
+    26.015650,
+    27.994915,
+    28.031300,
+    30.010565,
+    32.026215,
+    42.010565,
+    43.989829,
+    46.005479,
+    60.021129,
+    79.956815,
+    97.976895,
+    132.042259,
+    146.057909,
+    162.052824,
+    176.032088,
 )
 
 CP_COMP_DIM: int = 15
-DETECTION_FEAT_DIM: int = 3    # [p_det, p_det * p_pred, log1p(-p_det * p_pred)]
-CAND_SUMMARY_DIM: int = 8      # 4 observed-peak summaries + 4 absent-peak summaries
-BAG_UNEXP_DIM: int = 4         # 4 unexplained-observed-peak bag summary channels
-STREAM_A_STAT_DIM: int = 10    # [gap_top1, gap_2nd, sf_gap_top1, sf_gap_2nd, margin_all, margin_sf, bag_ent, sf_ent, sf_rank, log_n_sf]
+DETECTION_FEAT_DIM: int = 3
+CAND_SUMMARY_DIM: int = 8
+BAG_UNEXP_DIM: int = 4
+STREAM_A_STAT_DIM: int = 10
 CONTEXT_MODES: tuple[str, ...] = ("dual_stream", "context_in_trunk", "posthoc_pi_only")
 
 _CUDA_FLEX_CAP_CACHE: dict[int, bool] = {}
@@ -193,11 +192,6 @@ class BilateralPairformerConfig:
         return self.max_obs_peaks + (self.max_absent_peaks if self.use_absent_peaks else 0)
 
 
-# ---------------------------------------------------------------------------
-# Exact O(C) & Memory-Bounded Rival-Relative Comparative Primitives (FP32)
-# ---------------------------------------------------------------------------
-
-
 def _loo_max_and_mean(
     x: torch.Tensor, valid: torch.Tensor, n_valid: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -254,29 +248,22 @@ def _loo_same_formula_max(
     neg_inf = torch.full_like(x, -1e9)
     x_v = torch.where(cv[:, :, None], x, neg_inf)
 
-    # Pass 1: per-group top-1 maximum.
     top1_g = torch.full_like(x, -1e9)
     top1_g.scatter_reduce_(1, gid_exp, x_v, reduce="amax", include_self=True)
     top1_c = top1_g.gather(1, gid_exp)
 
-    # Count how many valid members tie at top-1 in each group.
     is_top1 = cv[:, :, None] & (x_v == top1_c)
     cnt_g = torch.zeros((B, C, D), device=x.device, dtype=torch.int32)
     cnt_g.scatter_add_(1, gid_exp, is_top1.to(torch.int32))
     cnt_c = cnt_g.gather(1, gid_exp)
 
-    # Pass 2: per-group strict second-best (values strictly below top-1).
     x_no_top1 = torch.where(cv[:, :, None] & (~is_top1), x, neg_inf)
     top2_g = torch.full_like(x, -1e9)
     top2_g.scatter_reduce_(1, gid_exp, x_no_top1, reduce="amax", include_self=True)
     top2_c = top2_g.gather(1, gid_exp)
 
-    # Unique argmax member gets top2; all other members (and tied argmaxes) get top1.
     is_unique_top1 = is_top1 & (cnt_c == 1)
     if torch.is_grad_enabled() and x.requires_grad:
-        # With m equal maxima, scatter_reduce splits the gradient 1/m,
-        # including the candidate being excluded. The correction is zero in
-        # value and leaves 1/(m-1) on each tied rival and zero on self.
         tied = is_top1 & (cnt_c > 1)
         correction = (top1_c - x) / (cnt_c - 1).clamp_min(1)
         top1_c = torch.where(tied, top1_c + correction, top1_c)
@@ -313,8 +300,6 @@ def compute_bilateral_cp_features(
         pv = peak_valid.bool()
         cp_mask = cv[:, :, None] & pv[:, None, :]
 
-        # Share the membership table across channels. Keep the differentiable
-        # comparisons separate to retain the exact summation order at ties.
         groups = _formula_groups(cv, same_formula) if cv.shape[1] > 1 else None
         n_valid = cv.sum(dim=1, keepdim=True).unsqueeze(-1)
         loo_max_L, mean_L = _loo_max_and_mean(L, cv, n_valid)
@@ -360,7 +345,6 @@ def compute_bilateral_cp_features(
         )
         cp_feat = torch.where(cp_mask.unsqueeze(-1), cp_feat, torch.zeros_like(cp_feat))
 
-        # Observed-peak candidate summary (4 dims).
         obs_mask = cp_mask & (~is_abs[:, None, :])
         w_obs = torch.where(obs_mask, w[:, None, :].expand_as(L), torch.zeros_like(L))
         w_den = w_obs.sum(dim=-1, keepdim=True).clamp(min=1e-6)
@@ -369,8 +353,6 @@ def compute_bilateral_cp_features(
         s_obs_unexp = (w_obs * unexplained).sum(dim=-1, keepdim=True) / w_den
         s_obs_match = (w_obs * M).sum(dim=-1, keepdim=True) / w_den
 
-        # Absent-peak candidate summary (4 dims): total predicted absent mass, max predicted absent peak,
-        # mean rival excess predicted absent mass, mean sf-rival excess predicted absent mass.
         abs_mask = cp_mask & is_abs[:, None, :]
         abs_cnt = abs_mask.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
         pp_abs = torch.where(abs_mask, Pp, torch.zeros_like(Pp))
@@ -409,11 +391,11 @@ def compute_bag_unexplained_summary(
         cv = cand_valid.bool()
         obs_pv = peak_valid.bool() & (~peak_is_absent.bool())
 
-        any_c = cv.any(dim=1, keepdim=True)  # (B, 1)
+        any_c = cv.any(dim=1, keepdim=True)
         E_m = torch.where(cv[:, :, None], E, torch.zeros_like(E))
         M_m = torch.where(cv[:, :, None], M, torch.zeros_like(M))
-        max_E = E_m.amax(dim=1)  # (B, P)
-        max_M = M_m.amax(dim=1)  # (B, P)
+        max_E = E_m.amax(dim=1)
+        max_M = M_m.amax(dim=1)
 
         w_obs = torch.where(obs_pv, w, torch.zeros_like(w))
         w_den = w_obs.sum(dim=-1, keepdim=True).clamp(min=1e-6)
@@ -469,11 +451,6 @@ def compute_comparative_cand_features(
         m_sf = torch.where(has_sf, (x - loo_sf).clamp(-float(clip_val), float(clip_val)), torch.zeros_like(x))
         out = torch.cat((x, m_all, m_sf), dim=-1)
         return torch.where(cv.unsqueeze(-1), out, torch.zeros_like(out))
-
-
-# ---------------------------------------------------------------------------
-# Architectural Building Blocks
-# ---------------------------------------------------------------------------
 
 
 class SwiGLU(nn.Module):
@@ -560,7 +537,6 @@ class PeakDetectionHead(nn.Module):
         super().__init__()
         self.n_instruments = int(n_instruments)
         self.inst_emb = nn.Embedding(self.n_instruments, int(d_instrument))
-        # 10 static detection cols + d_instrument + 3 candidate intensity inputs (p_pred, log(p_pred+1e-6), log1p(20*p_pred))
         in_dim = 10 + int(d_instrument) + 3
         self.fc1 = nn.Linear(in_dim, hidden)
         self.norm = nn.RMSNorm(hidden)
@@ -568,16 +544,15 @@ class PeakDetectionHead(nn.Module):
 
     def forward_with_logits(
         self,
-        peak_feat: torch.Tensor,        # (B, P, PEAK_STATIC_DIM)
-        peak_instrument: torch.Tensor,  # (B, P)
-        p_pred: torch.Tensor,           # (B, C, P)
-        cp_mask: torch.Tensor,          # (B, C, P)
+        peak_feat: torch.Tensor,
+        peak_instrument: torch.Tensor,
+        p_pred: torch.Tensor,
+        cp_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return ``(det_feat (B,C,P,3), occ_logits (B,C,P), p_occ (B,C,P), absent_log_1m_p (B,C,P))`` in FP32."""
         B, C, P = p_pred.shape
         with torch.autocast(p_pred.device.type, enabled=False):
             pf = torch.nan_to_num(peak_feat.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(-20.0, 20.0)
-            # Extract physical detection context columns (pad gracefully if a legacy 10-col tensor is passed).
             if pf.shape[-1] < PEAK_STATIC_DIM:
                 pf = torch.cat(
                     (pf, torch.zeros((B, P, PEAK_STATIC_DIM - pf.shape[-1]), device=pf.device, dtype=torch.float32)),
@@ -585,29 +560,29 @@ class PeakDetectionHead(nn.Module):
                 )
             det_cols = torch.stack(
                 (
-                    pf[..., 0],   # mz_rel
-                    pf[..., 1],   # nl_rel
-                    pf[..., 4],   # ce_norm
-                    pf[..., 5],   # has_ce
-                    pf[..., 8],   # pmz / 1000
-                    pf[..., 9],   # log(pmz / 300)
-                    pf[..., 11],  # ppm-scale precursor proximity
-                    pf[..., 12],  # (mz - scan_min_obs_mz) / pmz
-                    pf[..., 13],  # log1p(scan_noise_floor * 1e3) / 7
-                    pf[..., 14],  # was_denoised_suppressed
+                    pf[..., 0],
+                    pf[..., 1],
+                    pf[..., 4],
+                    pf[..., 5],
+                    pf[..., 8],
+                    pf[..., 9],
+                    pf[..., 11],
+                    pf[..., 12],
+                    pf[..., 13],
+                    pf[..., 14],
                 ),
                 dim=-1,
-            )  # (B, P, 10)
-            inst = self.inst_emb(peak_instrument.long().clamp(0, self.n_instruments - 1)).float()  # (B, P, d_inst)
+            )
+            inst = self.inst_emb(peak_instrument.long().clamp(0, self.n_instruments - 1)).float()
             p_ctx = torch.cat((det_cols, inst), dim=-1)[:, None, :, :].expand(B, C, P, -1)
 
             pp = torch.nan_to_num(p_pred.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0 - 1e-6)
             log_pp = torch.log(pp + 1e-6) / 10.0
             log1p_pp = torch.log1p(pp * 20.0) / 3.0
-            cand_int = torch.stack((pp, log_pp, log1p_pp), dim=-1)  # (B, C, P, 3)
+            cand_int = torch.stack((pp, log_pp, log1p_pp), dim=-1)
 
             x = torch.cat((p_ctx, cand_int), dim=-1)
-            occ_logits = self.fc2(F.gelu(self.norm(self.fc1(x)))).squeeze(-1)  # (B, C, P)
+            occ_logits = self.fc2(F.gelu(self.norm(self.fc1(x)))).squeeze(-1)
             p_occ = torch.sigmoid(occ_logits)
             absent_log_1m_p = torch.log1p(-p_occ.clamp(max=1.0 - 1e-5))
             log_p_occ = torch.log(p_occ.clamp(min=1e-5))
@@ -621,10 +596,10 @@ class PeakDetectionHead(nn.Module):
 
     def forward(
         self,
-        peak_feat: torch.Tensor,        # (B, P, PEAK_STATIC_DIM)
-        peak_instrument: torch.Tensor,  # (B, P)
-        p_pred: torch.Tensor,           # (B, C, P)
-        cp_mask: torch.Tensor,          # (B, C, P)
+        peak_feat: torch.Tensor,
+        peak_instrument: torch.Tensor,
+        p_pred: torch.Tensor,
+        cp_mask: torch.Tensor,
     ) -> torch.Tensor:
         """Return ``(B, C, P, 3)`` FP32 learned occupancy features ``[p_occ, log(1-p_occ)/5, log(p_occ)/5]``."""
         det_feat, _, _, _ = self.forward_with_logits(peak_feat, peak_instrument, p_pred, cp_mask)
@@ -646,7 +621,6 @@ class BilateralDeltaMPairBias(nn.Module):
         self.register_buffer("rbf_inv_2var", torch.tensor(0.5 / (step * step), dtype=torch.float32), persistent=False)
         self.register_buffer("nl_masses", torch.tensor(EXACT_DELTA_M_SPACINGS, dtype=torch.float32), persistent=False)
 
-        # rbf_bins + 22 NL detectors + sign_dm + 4 bilateral pair types + same_scan = +6
         in_dim = self.rbf_bins + len(EXACT_DELTA_M_SPACINGS) + 6
         hidden = max(32, self.n_heads * 8)
         self.fc1 = nn.Linear(in_dim, hidden)
@@ -702,7 +676,6 @@ class TemplateMatchBias(nn.Module):
         self.n_heads = int(n_heads)
         self.tol_da = float(tol_da)
         self.ppm_tol = float(ppm_tol)
-        # Features: [unshifted_gauss, shifted_gauss, log_abs_dmz, log_abs_shift_dmz, is_absent_q, sign_dmz]
         self.fc1 = nn.Linear(6, max(24, self.n_heads * 6))
         self.fc2 = nn.Linear(max(24, self.n_heads * 6), self.n_heads)
         nn.init.zeros_(self.fc2.weight)
@@ -710,33 +683,31 @@ class TemplateMatchBias(nn.Module):
 
     def forward(
         self,
-        peak_mz: torch.Tensor,                      # (B, P)
-        peak_is_absent: torch.Tensor,               # (B, P)
-        peak_valid: torch.Tensor,                   # (B, P)
-        tmpl_mz: torch.Tensor,                      # (B, M, Pt)
-        tmpl_dpmz: torch.Tensor | None,             # (B, M) legacy scalar shift fallback
-        tmpl_valid: torch.Tensor,                   # (B, M, Pt)
+        peak_mz: torch.Tensor,
+        peak_is_absent: torch.Tensor,
+        peak_valid: torch.Tensor,
+        tmpl_mz: torch.Tensor,
+        tmpl_dpmz: torch.Tensor | None,
+        tmpl_valid: torch.Tensor,
         *,
-        peak_scan_pmz: torch.Tensor | None = None,  # (B, P) per-peak scan precursor m/z
-        tmpl_pmz: torch.Tensor | None = None,       # (B, M) per-template precursor m/z
+        peak_scan_pmz: torch.Tensor | None = None,
+        tmpl_pmz: torch.Tensor | None = None,
     ) -> torch.Tensor:
         B, M, Pt = tmpl_mz.shape
         P = int(peak_mz.shape[1])
         T = M * Pt
         with torch.autocast(peak_mz.device.type, enabled=False):
-            qmz = torch.nan_to_num(peak_mz.float(), nan=0.0)[:, :, None]  # (B, P, 1)
-            tmz = torch.nan_to_num(tmpl_mz.float(), nan=0.0).reshape(B, 1, T)  # (B, 1, T)
+            qmz = torch.nan_to_num(peak_mz.float(), nan=0.0)[:, :, None]
+            tmz = torch.nan_to_num(tmpl_mz.float(), nan=0.0).reshape(B, 1, T)
             if (
                 peak_scan_pmz is not None
                 and tmpl_pmz is not None
                 and int(peak_scan_pmz.shape[1]) == P
                 and int(tmpl_pmz.shape[1]) == M
             ):
-                # Per-scan shift dpmz(b, p, m) = peak_scan_pmz(b, p) - tmpl_pmz(b, m).
-                # Simultaneously aligns shifted product peaks qmz - (tmz + dpmz) AND neutral losses (nl_t - nl_q)!
                 q_pmz = torch.nan_to_num(peak_scan_pmz.float(), nan=0.0)
                 t_pmz = torch.nan_to_num(tmpl_pmz.float(), nan=0.0)
-                dpmz_pm = q_pmz.unsqueeze(-1) - t_pmz.unsqueeze(1)  # (B, P, M)
+                dpmz_pm = q_pmz.unsqueeze(-1) - t_pmz.unsqueeze(1)
                 tdpmz = dpmz_pm.unsqueeze(-1).expand(B, P, M, Pt).reshape(B, P, T)
             elif tmpl_dpmz is not None:
                 tdpmz = torch.nan_to_num(tmpl_dpmz.float(), nan=0.0).unsqueeze(-1).expand(B, M, Pt).reshape(B, 1, T)
@@ -830,7 +801,7 @@ class _GroupedAxialAttention(nn.Module):
         else:
             qkv = self.qkv(h).reshape(B, G, L, 3, H, Dh).permute(3, 0, 1, 4, 2, 5)
             q, k, v = qkv[0], qkv[1], qkv[2]
-            bias_d = total_bias.to(q.dtype).unsqueeze(1)  # (B, 1, H, L, L)
+            bias_d = total_bias.to(q.dtype).unsqueeze(1)
             out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias_d, dropout_p=dp)
             out = out.transpose(2, 3).reshape(B, G, L, D)
 
@@ -861,16 +832,15 @@ class TemplateCrossAttention(nn.Module):
         self.kv_proj = nn.Linear(self.d_model, 2 * self.d_model, bias=False)
         self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
         self.drop = nn.Dropout(self.dropout) if self.dropout > 0.0 else nn.Identity()
-        # Strict zero-init residual gate: tanh(0) == 0 -> exact identity at init!
         self.res_gate = nn.Parameter(torch.zeros(self.d_model, dtype=torch.float32))
 
     def forward(
         self,
-        h: torch.Tensor,                        # (B, C, P, D)
-        tmpl_h: torch.Tensor,                   # (B, T, D)
-        tmpl_total_bias: torch.Tensor,          # (B, H, P, T)
-        has_any_tmpl: torch.Tensor,             # (B,) bool
-        cand_sketch: torch.Tensor | None = None,  # (B, C, P, D_sketch)
+        h: torch.Tensor,
+        tmpl_h: torch.Tensor,
+        tmpl_total_bias: torch.Tensor,
+        has_any_tmpl: torch.Tensor,
+        cand_sketch: torch.Tensor | None = None,
     ) -> torch.Tensor:
         B, C, P, D = h.shape
         T = tmpl_h.shape[1]
@@ -884,11 +854,11 @@ class TemplateCrossAttention(nn.Module):
         if cand_sketch is not None:
             sk = torch.nan_to_num(cand_sketch.to(q_in.dtype), nan=0.0, posinf=0.0, neginf=0.0)
             q_in = q_in + self.sketch_q_proj(sk)
-        q = q_in.reshape(B, C, P, H, Dh).permute(0, 1, 3, 2, 4)  # (B, C, H, P, Dh)
+        q = q_in.reshape(B, C, P, H, Dh).permute(0, 1, 3, 2, 4)
 
         kv = self.kv_proj(self.kv_norm(tmpl_h)).reshape(B, T, 2, H, Dh).permute(2, 0, 3, 1, 4)
-        k, v = kv[0], kv[1]  # (B, H, T, Dh)
-        bias_d = tmpl_total_bias.to(q.dtype)  # (B, H, P, T)
+        k, v = kv[0], kv[1]
+        bias_d = tmpl_total_bias.to(q.dtype)
 
         if (
             torch.compiler.is_compiling()
@@ -995,17 +965,14 @@ class BilateralPairformerBlock(nn.Module):
         has_any_tmpl: torch.Tensor | None = None,
         cand_sketch: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        # 1. Row Attention along P = P_obs ∪ P_pred_absent for each candidate c.
         h = self.peak_attn(h, dm_total)
 
-        # 2. Column Attention along C across full candidate union for each peak p.
         if self.cand_attn is not None and self.same_formula_bias is not None:
             dt = _effective_attn_dtype(h)
             sf_total = sf_float * self.same_formula_bias.to(dt).view(1, self.n_heads, 1, 1) + cand_pad_bias
             hc = self.cand_attn(h.permute(0, 2, 1, 3), sf_total)
             h = hc.permute(0, 2, 1, 3)
 
-        # 3. Interleaved AF3 Template Cross-Attention (C, P) <-> (M, P_tmpl).
         if (
             self.tmpl_attn is not None
             and tmpl_h is not None
@@ -1014,14 +981,8 @@ class BilateralPairformerBlock(nn.Module):
         ):
             h = self.tmpl_attn(h, tmpl_h, tmpl_total_bias, has_any_tmpl, cand_sketch=cand_sketch)
 
-        # 4. SwiGLU FFN + strict invalid-cell zeroing.
         h = h + self.ffn(h)
         return torch.where(cp_mask.unsqueeze(-1), h, torch.zeros_like(h))
-
-
-# ---------------------------------------------------------------------------
-# Stream B: Context-Gated Arbitration Head (Detached / Cross-Fitted OOF)
-# ---------------------------------------------------------------------------
 
 
 def _make_prior_clear_mask(ctx_dim: int, prior_clear_col_indices: Sequence[int]) -> torch.Tensor:
@@ -1067,13 +1028,11 @@ def sanitize_context_features(
             x = x[..., :D]
         x = x.clamp(-20.0, 20.0)
 
-        # Strict Rule-5: np_likeness MUST be identically 0.0 on is_c3 == 1 (out-of-place, compile-safe!).
         if 0 <= is_c3_col_idx < D and 0 <= np_likeness_col_idx < D:
             is_c3 = x[..., is_c3_col_idx] > 0.5
             np_col = torch.arange(D, device=dev) == int(np_likeness_col_idx)
             x = torch.where(is_c3.unsqueeze(-1) & np_col.view(1, 1, D), torch.zeros_like(x), x)
 
-        # Graph-break-free prior clearing using pre-registered mask buffer (NO .any() GPU->CPU sync!).
         col_mask = (
             prior_clear_mask.to(device=dev, dtype=torch.bool)
             if prior_clear_mask is not None
@@ -1107,7 +1066,6 @@ def compute_stream_a_summary_stats(
         loo_max = loo_max.squeeze(-1)
         margin_all = (ll - loo_max).clamp(-20.0, 20.0) / 5.0
 
-        # Bag-level top1, second-best, and normalized softmax entropy.
         logits = ll.masked_fill(~cv, -1e9)
         any_v = cv.any(dim=-1, keepdim=True)
         safe_logits = torch.where(any_v, logits, torch.zeros_like(logits))
@@ -1127,13 +1085,12 @@ def compute_stream_a_summary_stats(
         gap_top1 = (ll - top1_ll).clamp(-20.0, 20.0) / 5.0
         gap_second = (ll - sec_ll).clamp(-20.0, 20.0) / 5.0
 
-        # Same-formula top1, second-best, LOO margin, and group entropy strictly in O(B * C)!
         eye = torch.eye(C, device=ll.device, dtype=torch.bool).unsqueeze(0)
         sf_valid = (same_formula.bool() | eye) & cv[:, :, None] & cv[:, None, :]
-        n_sf = sf_valid.float().sum(dim=-1)  # (B, C)
+        n_sf = sf_valid.float().sum(dim=-1)
         has_sf = (n_sf >= 2.0) & cv
 
-        gid = sf_valid.to(torch.int8).argmax(dim=-1)  # (B, C)
+        gid = sf_valid.to(torch.int8).argmax(dim=-1)
         neg_inf = torch.full_like(ll, -1e9)
         ll_v = torch.where(cv, ll, neg_inf)
 
@@ -1150,7 +1107,6 @@ def compute_stream_a_summary_stats(
         sf_sec_g = torch.full_like(ll, -1e9)
         sf_sec_g.scatter_reduce_(1, gid, ll_no_top1, reduce="amax", include_self=True)
         sf_sec_strict = sf_sec_g.gather(1, gid)
-        # If >=2 members tie at top1, second-best == top1; else second-best == strict runner-up!
         sf_sec = torch.where(sf_cnt_top1 >= 2, sf_top1, torch.where(has_sf, sf_sec_strict, sf_top1))
         sf_max_other = torch.where(is_sf_top1 & (sf_cnt_top1 == 1), sf_sec, sf_top1)
 
@@ -1158,7 +1114,6 @@ def compute_stream_a_summary_stats(
         sf_gap_top1 = torch.where(has_sf, (ll - sf_top1).clamp(-20.0, 20.0) / 5.0, torch.zeros_like(ll))
         sf_gap_second = torch.where(has_sf, (ll - sf_sec).clamp(-20.0, 20.0) / 5.0, torch.zeros_like(ll))
 
-        # Exact O(B * C) per-formula-group softmax entropy via scatter_add_!
         exp_sh = torch.where(cv, torch.exp((ll_v - sf_top1).clamp(-40.0, 0.0)), torch.zeros_like(ll))
         z_g = torch.zeros_like(ll)
         z_g.scatter_add_(1, gid, exp_sh)
@@ -1174,7 +1129,6 @@ def compute_stream_a_summary_stats(
             torch.zeros_like(sf_ent_raw),
         )
 
-        # Exact tie-averaged same-formula rank (boolean compare only; 1 byte/elem).
         sf_other = sf_valid & (~eye)
         ll_i = ll.unsqueeze(2)
         ll_j = ll.unsqueeze(1)
@@ -1256,7 +1210,7 @@ class StreamBContextHead(nn.Module):
         self.prior_clear_prob = float(prior_clear_prob)
         self.register_buffer("prior_clear_mask", _make_prior_clear_mask(self.ctx_dim, self.prior_clear_col_indices), persistent=False)
 
-        gate_in = STREAM_A_STAT_DIM + BAG_UNEXP_DIM + 1  # +1 for bag precursor_survival
+        gate_in = STREAM_A_STAT_DIM + BAG_UNEXP_DIM + 1
         self.gate_norm = nn.RMSNorm(gate_in)
         self.gate_fc1 = nn.Linear(gate_in, hidden)
         self.gate_fc2 = nn.Linear(hidden, 1)
@@ -1266,8 +1220,6 @@ class StreamBContextHead(nn.Module):
         self.ctx_fc1 = nn.Linear(ctx_in, hidden)
         self.ctx_drop = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
         self.ctx_fc2 = nn.Linear(hidden, 1)
-        # The local residual starts at zero. Optional source normalization
-        # changes the initial odds between routes while preserving their order within.
         nn.init.zeros_(self.ctx_fc2.weight)
         nn.init.zeros_(self.ctx_fc2.bias)
         if source_odds and source_conditioned:
@@ -1284,12 +1236,12 @@ class StreamBContextHead(nn.Module):
 
     def forward(
         self,
-        ll_phys_detached: torch.Tensor,     # (B, C) detached or OOF
-        ctx_feat: torch.Tensor | None,      # (B, C, ctx_dim)
-        cand_valid: torch.Tensor,           # (B, C)
-        same_formula: torch.Tensor,         # (B, C, C)
-        bag_unexp_summary: torch.Tensor,    # (B, 4)
-        precursor_survival: torch.Tensor | None = None,  # (B,)
+        ll_phys_detached: torch.Tensor,
+        ctx_feat: torch.Tensor | None,
+        cand_valid: torch.Tensor,
+        same_formula: torch.Tensor,
+        bag_unexp_summary: torch.Tensor,
+        precursor_survival: torch.Tensor | None = None,
         *,
         clear_priors: bool = False,
     ) -> torch.Tensor:
@@ -1303,8 +1255,6 @@ class StreamBContextHead(nn.Module):
                 if precursor_survival is not None:
                     precursor_survival = precursor_survival.detach()
             sa_stats = compute_stream_a_summary_stats(ll_phys_detached, cv, same_formula)
-            # max_E in the unexplained fraction depends on live Forward logits.
-            # Stream B may inspect that statistic but must not optimize it.
             unexp_exp = bag_unexp_summary.detach().float()[:, None, :].expand(B, C, BAG_UNEXP_DIM)
             if precursor_survival is None:
                 surv_exp = torch.zeros((B, C, 1), device=cv.device, dtype=torch.float32)
@@ -1329,7 +1279,6 @@ class StreamBContextHead(nn.Module):
             else:
                 ctx_comp = compute_comparative_cand_features(ctx_clean, cv, same_formula, self.ctx_dim, clip_val=10.0)
             if self.source is not None:
-                # Hide even relative catalogue prior channels on generated keys.
                 generated = ctx_clean[..., :1] > 0.5
                 ctx_comp = ctx_comp.masked_fill(generated & self.prior_clear_mask.repeat(3), 0.0)
 
@@ -1346,19 +1295,12 @@ class StreamBContextHead(nn.Module):
                     ll_phys_detached, delta, ctx_clean, phys_state[..., STREAM_A_STAT_DIM:], cv, cell
                 )
             if self.source is not None:
-                # The two log partitions set the score gauge. Further centering
-                # would shift the generated logits when only DB priors changed.
                 return self.source(ll_phys_detached, delta, ctx_clean, phys_state[..., STREAM_A_STAT_DIM:], cv)
             if self.center_output:
                 n_v = cv.float().sum(dim=1, keepdim=True).clamp(min=1.0)
                 mean_d = delta.sum(dim=1, keepdim=True) / n_v
                 delta = torch.where(cv, delta - mean_d, torch.zeros_like(delta))
             return delta
-
-
-# ---------------------------------------------------------------------------
-# Unified Model: BilateralPairformerV33
-# ---------------------------------------------------------------------------
 
 
 class BilateralPairformerV33(nn.Module):
@@ -1370,14 +1312,11 @@ class BilateralPairformerV33(nn.Module):
         self.cleavage: CleavageExchange | None = None
         c = self.cfg
 
-        # Learned soft peak-detection head (purely physical, replaces hardcoded acquisition/noise cutoffs).
         self.peak_det_head = PeakDetectionHead(
             n_instruments=c.n_instruments,
             d_instrument=c.d_instrument,
             hidden=max(32, c.d_model // 4),
         )
-        # Per-cell (c, p) input projection: peak_static + cp_comp + learned detection (3)
-        # + Forward-v10 6-ch attribution + optional differentiable posterior fragment state h_post(c, p).
         in_dim = PEAK_STATIC_DIM + CP_COMP_DIM + DETECTION_FEAT_DIM + c.attrib_dim + c.frag_post_dim
         self.in_proj = nn.Sequential(
             nn.Linear(in_dim, c.d_model),
@@ -1393,7 +1332,6 @@ class BilateralPairformerV33(nn.Module):
         )
         self.dm_bias = BilateralDeltaMPairBias(c.n_heads, rbf_bins=c.dm_rbf_bins, nl_tol_da=c.dm_nl_tol_da)
 
-        # Optional template encoder + physical peak-shift bias (computed ONCE per bag before L layers).
         if c.use_template_track:
             self.tmpl_encoder: nn.Module | None = nn.Sequential(
                 nn.Linear(TMPL_PEAK_FEAT_DIM + c.sketch_dim, c.d_model),
@@ -1408,7 +1346,6 @@ class BilateralPairformerV33(nn.Module):
             self.tmpl_encoder = None
             self.tmpl_match_bias = None
 
-        # Ablation Arm B ("context_in_trunk"): projects sanitized ctx_comp directly into trunk state.
         if c.context_mode == "context_in_trunk":
             self.ctx_trunk_proj: nn.Module | None = nn.Sequential(
                 nn.RMSNorm(3 * c.ctx_dim),
@@ -1438,8 +1375,6 @@ class BilateralPairformerV33(nn.Module):
             ]
         )
 
-        # Stream A readout: 3 physical pools (obs-weighted, absent-weighted, learned bilateral attn)
-        # + bilateral candidate summary (8) + optional candidate physics (3 * cand_phys_dim).
         self.pool_gate = nn.Linear(c.d_model, 1)
         head_in_dim = 3 * c.d_model + CAND_SUMMARY_DIM + (3 * c.cand_phys_dim if c.use_cand_phys else 0)
         self.head_norm = nn.RMSNorm(head_in_dim)
@@ -1450,13 +1385,11 @@ class BilateralPairformerV33(nn.Module):
         nn.init.zeros_(self.head_out.bias)
         self.outside_head: nn.Module | None = None
 
-        # Anchor weight w_0 on ll_fwd (exact 1.0 at init).
         if c.learn_fwd_scale:
             self.raw_w0 = nn.Parameter(torch.tensor(math.log(math.e - 1.0), dtype=torch.float32))
         else:
             self.register_buffer("raw_w0", torch.tensor(math.log(math.e - 1.0), dtype=torch.float32), persistent=False)
 
-        # Stream B context-gated arbitration head (ONLY active in "dual_stream" mode).
         if c.context_mode == "dual_stream":
             self.stream_b: StreamBContextHead | None = StreamBContextHead(
                 ctx_dim=c.ctx_dim,
@@ -1570,7 +1503,6 @@ class BilateralPairformerV33(nn.Module):
             pv = pv & (~is_abs)
         cp_mask = cv[:, :, None] & pv[:, None, :]
 
-        # Compute bag-level unexplained observed-peak summary (strictly physical & permutation invariant).
         bag_unexp = compute_bag_unexplained_summary(
             peak_explained=peak_explained,
             peak_matched=peak_matched,
@@ -1581,7 +1513,6 @@ class BilateralPairformerV33(nn.Module):
             peak_valid=pv,
         )
 
-        # Optional fast path when cross-fitted OOF Stream-A scores are supplied directly.
         if oof_ll_phys is not None and self.stream_b is not None:
             return self.forward_stream_b_from_oof(
                 oof_ll_phys=oof_ll_phys,
@@ -1593,7 +1524,6 @@ class BilateralPairformerV33(nn.Module):
                 clear_priors=clear_priors,
             )
 
-        # 1. Bilateral rival-relative per-(c, p) physics features (FP32).
         cp_feat, cand_summary = compute_bilateral_cp_features(
             peak_ll=peak_ll,
             peak_explained=peak_explained,
@@ -1650,7 +1580,6 @@ class BilateralPairformerV33(nn.Module):
             x_in = torch.cat((p_static_exp, cp_feat, det_feat, attr_t), dim=-1)
         h = self.in_proj(x_in)
 
-        # 2. Strictly physical CE + Instrument + Adduct FiLM conditioning.
         gamma, beta = self.ce_inst_film(peak_ce_norm, peak_has_ce, peak_instrument, peak_adduct)
         h = h * (1.0 + gamma.to(h.dtype)) + beta.to(h.dtype)
 
@@ -1659,7 +1588,6 @@ class BilateralPairformerV33(nn.Module):
         if self.cleavage is not None:
             h = self.cleavage(h, cleavage, cp_mask, is_abs, peak_explained, p_occ)
 
-        # Ablation Arm B ONLY ("context_in_trunk"): inject sanitized ctx_feat into trunk.
         if self.ctx_trunk_proj is not None:
             ctx_clean = sanitize_context_features(
                 ctx_feat,
@@ -1678,12 +1606,11 @@ class BilateralPairformerV33(nn.Module):
 
         h = torch.where(cp_mask.unsqueeze(-1), h, torch.zeros_like(h))
 
-        # 3. Precompute compact bag-level attention biases ONCE before L Pairformer blocks.
         attn_dt = _effective_attn_dtype(h)
         dm_b = self.dm_bias(peak_mz, is_abs, pv, peak_scan_id=peak_scan_id)
-        dm_total = dm_b.to(attn_dt) + _build_key_pad_bias(pv, attn_dt)       # (B, H, P, P)
-        cand_pad_bias = _build_key_pad_bias(cv, attn_dt)                     # (B, 1, 1, C)
-        sf_float = same_formula.to(attn_dt)[:, None, :, :]                   # (B, 1, C, C)
+        dm_total = dm_b.to(attn_dt) + _build_key_pad_bias(pv, attn_dt)
+        cand_pad_bias = _build_key_pad_bias(cv, attn_dt)
+        sf_float = same_formula.to(attn_dt)[:, None, :, :]
 
         tmpl_h: torch.Tensor | None = None
         tmpl_total_bias: torch.Tensor | None = None
@@ -1699,7 +1626,7 @@ class BilateralPairformerV33(nn.Module):
             M_t, Pt_t = tmpl_peak_feat.shape[1], tmpl_peak_feat.shape[2]
             T_tot = M_t * Pt_t
             tv_flat = tmpl_valid.bool().reshape(B, T_tot)
-            has_any_tmpl = tv_flat.any(dim=-1)  # (B,)
+            has_any_tmpl = tv_flat.any(dim=-1)
             tf_flat = torch.nan_to_num(tmpl_peak_feat.float(), nan=0.0).reshape(B, T_tot, TMPL_PEAK_FEAT_DIM)
             if tmpl_sketch is not None:
                 tsk_flat = torch.nan_to_num(tmpl_sketch.float(), nan=0.0).reshape(B, T_tot, -1)
@@ -1716,7 +1643,7 @@ class BilateralPairformerV33(nn.Module):
             tmpl_h = self.tmpl_encoder(torch.cat((tf_flat, tsk_flat), dim=-1).to(h.dtype))
             tmpl_h = torch.where(tv_flat.unsqueeze(-1), tmpl_h, torch.zeros_like(tmpl_h))
 
-            tmpl_pad = _build_key_pad_bias(tv_flat, attn_dt)  # (B, 1, 1, T)
+            tmpl_pad = _build_key_pad_bias(tv_flat, attn_dt)
             if tmpl_mz is not None and (tmpl_dpmz is not None or (peak_scan_pmz is not None and tmpl_pmz is not None)):
                 tm_b = self.tmpl_match_bias(
                     peak_mz,
@@ -1732,7 +1659,6 @@ class BilateralPairformerV33(nn.Module):
             else:
                 tmpl_total_bias = tmpl_pad.expand(B, c.n_heads, P, T_tot)
 
-        # 4. Run L Axial Pairformer blocks (optional gradient checkpointing for C=608 VRAM safety).
         for layer in self.layers:
             if self.training and c.grad_checkpoint and torch.is_grad_enabled():
                 def _run_layer(h_in, lyr=layer):
@@ -1761,13 +1687,11 @@ class BilateralPairformerV33(nn.Module):
                     cand_sketch=cand_sketch,
                 )
 
-        # 5. Stream A readout in FP32.
         with torch.autocast(h.device.type, enabled=False):
             h32 = h.float()
             obs_mask = cp_mask & (~is_abs[:, None, :])
             abs_mask = cp_mask & is_abs[:, None, :]
 
-            # Pool 1: Observed-peak intensity-weighted pool.
             w_obs = torch.where(
                 obs_mask,
                 peak_w_safe.float().clamp(0.0, 1.0)[:, None, :].expand(B, C, P),
@@ -1776,7 +1700,6 @@ class BilateralPairformerV33(nn.Module):
             w_obs_norm = w_obs / w_obs.sum(dim=-1, keepdim=True).clamp(min=1e-6)
             h_obs_w = (h32 * w_obs_norm.unsqueeze(-1)).sum(dim=2)
 
-            # Pool 2: Absent-peak p_pred-weighted pool.
             w_abs = torch.where(
                 abs_mask,
                 torch.nan_to_num(p_pred.float(), nan=0.0).clamp(0.0, 1.0),
@@ -1785,7 +1708,6 @@ class BilateralPairformerV33(nn.Module):
             w_abs_norm = w_abs / w_abs.sum(dim=-1, keepdim=True).clamp(min=1e-6)
             h_abs_w = (h32 * w_abs_norm.unsqueeze(-1)).sum(dim=2)
 
-            # Pool 3: Learned attention-gated pool over ALL valid bilateral peaks.
             gate_logits = self.pool_gate(h32).squeeze(-1).masked_fill(~cp_mask, -1e9)
             any_pk = cp_mask.any(dim=-1, keepdim=True)
             attn_w = torch.softmax(torch.where(any_pk, gate_logits, torch.zeros_like(gate_logits)), dim=-1)
@@ -1813,7 +1735,6 @@ class BilateralPairformerV33(nn.Module):
             ll_fwd_clean = torch.where(cv, torch.nan_to_num(ll_fwd.float(), nan=0.0), torch.zeros_like(delta_phys))
             ll_phys = self.fwd_scale * ll_fwd_clean + delta_phys
 
-            # 6. Stream B context-gated arbitration (detached Stream A -> ZERO ctx leakage into Stream A!).
             if self.stream_b is not None:
                 delta_ctx = self.stream_b(
                     ll_phys_detached=ll_phys.detach(),
@@ -1846,21 +1767,16 @@ class BilateralPairformerV33(nn.Module):
             return result
 
 
-# ---------------------------------------------------------------------------
-# Losses, Optimizers (NorMuon + AdamW), LR Schedule (WSD / Cosine), EMA
-# ---------------------------------------------------------------------------
-
-
 def compute_truth_occupancy_bce(
-    occ_logits: torch.Tensor,          # (B, C, P)
-    p_pred: torch.Tensor,              # (B, C, P)
-    peak_matched: torch.Tensor,        # (B, C, P)
-    peak_mz: torch.Tensor,             # (B, P)
-    peak_feat: torch.Tensor,           # (B, P, PEAK_STATIC_DIM)
-    peak_is_absent: torch.Tensor,      # (B, P)
-    peak_valid: torch.Tensor,          # (B, P)
-    cand_valid: torch.Tensor,          # (B, C)
-    target: torch.Tensor,              # (B,)
+    occ_logits: torch.Tensor,
+    p_pred: torch.Tensor,
+    peak_matched: torch.Tensor,
+    peak_mz: torch.Tensor,
+    peak_feat: torch.Tensor,
+    peak_is_absent: torch.Tensor,
+    peak_valid: torch.Tensor,
+    cand_valid: torch.Tensor,
+    target: torch.Tensor,
     *,
     peak_scan_pmz: torch.Tensor | None = None,
 ) -> torch.Tensor:
@@ -1879,7 +1795,7 @@ def compute_truth_occupancy_bce(
         t_safe = target.long().clamp(0, C - 1)
         has_t = (target >= 0) & (target < C) & cand_valid.bool().gather(1, t_safe.unsqueeze(1)).squeeze(1)
         idx_t = t_safe.view(B, 1, 1).expand(B, 1, P)
-        occ_t = occ_logits.float().gather(1, idx_t).squeeze(1)  # (B, P)
+        occ_t = occ_logits.float().gather(1, idx_t).squeeze(1)
         pp_t = p_pred.detach().float().gather(1, idx_t).squeeze(1)
         mat_t = peak_matched.detach().float().gather(1, idx_t).squeeze(1)
 
@@ -1895,9 +1811,6 @@ def compute_truth_occupancy_bce(
         pos_m = has_t[:, None] & pv & (~is_abs) & (pp_t > 0.0) & (mat_t > 0.5)
         neg_m = has_t[:, None] & pv & is_abs & (~was_sup) & in_acq_window
         sup_m = pos_m | neg_m
-        # A single compact index avoids two implicit nonzero calls in
-        # boolean indexing and the separate host any() decision. Preserve
-        # the reduction order and the unconnected empty-label case.
         active = torch.nonzero(sup_m.flatten(), as_tuple=True)[0]
         if not active.numel():
             return torch.zeros((), device=dev, dtype=torch.float32)
@@ -1965,8 +1878,6 @@ def _bilateral_loss_parts(
     delta_ctx = outputs["delta_ctx"]
     has_stream_b_grad = bool(delta_ctx.requires_grad)
 
-    # All four objectives use the same labels and supports. Compute those
-    # once. Keep the individual divisions for identical temperature gradients.
     C = cv.shape[1]
     t = target.long().clamp(0, max(0, C - 1))[:, None]
     present = (target >= 0) & (target < C) & cv.gather(1, t).squeeze(1)
@@ -1982,11 +1893,9 @@ def _bilateral_loss_parts(
         return (nll * weights).sum() / denominator
 
     if has_stream_b_grad:
-        # Strict gradient isolation: Stream B uses detached ll_phys!
         ll_sb = outputs["ll_total_stream_b"] if "ll_total_stream_b" in outputs else ll_phys.detach() + delta_ctx
         l_union = ce(ll_sb, invalid, union, union_den)
         if union_all_bags:
-            # In the joint likelihood a miss has no conditional identity term.
             l_union = l_union * (target >= 0).float().mean()
         l_sf = ce(ll_sb, other_formula, sf_only, sf_den)
         loss = l_union + float(sf_ce_weight) * l_sf
@@ -1999,7 +1908,6 @@ def _bilateral_loss_parts(
             loss = loss + float(phys_aux_weight) * l_phys
             l_phys_val = l_phys.detach()
     else:
-        # Single-stream modes (context_in_trunk / posthoc_pi_only): compute loss ONCE (no double counting!).
         ll_total = outputs["ll_total"]
         l_union = ce(ll_total, invalid, union, union_den)
         if union_all_bags:
@@ -2051,7 +1959,6 @@ def compute_lr_scale(
         if progress <= sf:
             return 1.0
         decay_p = (progress - sf) / max(1e-6, 1.0 - sf)
-        # Smooth linear-sqrt / cosine cooldown in the final (1 - stable_frac) tail.
         return float(min_lr_ratio + (1.0 - min_lr_ratio) * 0.5 * (1.0 + math.cos(math.pi * decay_p)))
     if schedule == "cosine":
         return float(min_lr_ratio + (1.0 - min_lr_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress)))
@@ -2110,11 +2017,11 @@ def partition_v33_parameters(model: nn.Module, *, use_normuon: bool = True) -> d
                 full = f"{mod_name}.{p_name}" if mod_name else p_name
                 no_decay_names.add(full)
 
-    muon_qkv: list[nn.Parameter] = []       # blocks=3
-    muon_swiglu: list[nn.Parameter] = []    # blocks=2
-    muon_kv: list[nn.Parameter] = []        # blocks=2 (fused K+V in TemplateCrossAttention)
-    muon_trunk: list[nn.Parameter] = []     # blocks=1
-    muon_tmpl: list[nn.Parameter] = []      # blocks=1 (separate group in case templates are absent)
+    muon_qkv: list[nn.Parameter] = []
+    muon_swiglu: list[nn.Parameter] = []
+    muon_kv: list[nn.Parameter] = []
+    muon_trunk: list[nn.Parameter] = []
+    muon_tmpl: list[nn.Parameter] = []
     adam_decay: list[nn.Parameter] = []
     adam_no_decay: list[nn.Parameter] = []
 
@@ -2133,7 +2040,6 @@ def partition_v33_parameters(model: nn.Module, *, use_normuon: bool = True) -> d
             elif name.endswith(".tmpl_attn.kv_proj.weight") and p.shape[0] % 2 == 0:
                 muon_kv.append(p)
             elif name.endswith(".tmpl_attn.sketch_q_proj.weight"):
-                # Optional sketch projection goes to AdamW so toggling cand_sketch=None never breaks Muon stacks!
                 adam_decay.append(p)
             elif ".tmpl_attn." in name:
                 muon_tmpl.append(p)
@@ -2199,7 +2105,6 @@ def build_v33_optimizers(
             beta2=muon_beta2,
         )
         if not use_compiled:
-            # Avoid slow CPU Inductor compilation in CPU unit tests while keeping exact NorMuon Polar Express math.
             opt_muon._normuon_step = _normuon_update
             opt_muon._muon_step = _muon_update
         optimizers.append(opt_muon)
@@ -2270,7 +2175,6 @@ class ModelEMA:
                     sd[k].copy_(v)
 
     def state_dict(self) -> dict[str, Any]:
-        # Save on CPU so checkpointing never doubles GPU VRAM!
         return {
             "decay": self.decay,
             "num_updates": self.num_updates,
@@ -2293,11 +2197,6 @@ class ModelEMA:
         self.shadow = new_shadow
 
 
-# ---------------------------------------------------------------------------
-# Rule-5 Validation Gates (Swap, Permuted Template, Absent-Bin Perm, Cleared Prior)
-# ---------------------------------------------------------------------------
-
-
 def _binary_auroc_exact(y_true: np.ndarray, scores: np.ndarray) -> float:
     y = np.asarray(y_true, dtype=np.bool_).reshape(-1)
     s = np.asarray(scores, dtype=np.float64).reshape(-1)
@@ -2307,8 +2206,6 @@ def _binary_auroc_exact(y_true: np.ndarray, scores: np.ndarray) -> float:
         return 0.5
     if np.isnan(s).any():
         return float("nan")
-    # Every positive wins against lower-scored negatives and splits each tie.
-    # Per-slate audits have one positive; no sorting is necessary.
     pos, neg = s[y], s[~y]
     if n_pos == 1:
         return (np.count_nonzero(neg < pos[0]) + 0.5 * np.count_nonzero(neg == pos[0])) / n_neg
@@ -2585,7 +2482,6 @@ def compute_v33_same_precursor_swap_gate(
     overall_auc = _binary_auroc_exact(np.concatenate(all_y), np.concatenate(all_sc)) if all_sc else 0.5
     per_bag_auc = float(np.mean(bag_aucs)) if bag_aucs else 0.5
     sf_auc = float(np.mean(sf_bag_aucs)) if sf_bag_aucs else 0.5
-    # Fail closed if zero bags were matched/evaluated!
     passed = (
         (n_matched > 0)
         and (len(bag_aucs) > 0)
@@ -2738,7 +2634,7 @@ def compute_v33_absent_bin_permutation_gate(
         perm = torch.randperm(int(v_idx.numel()), generator=gen, device="cpu").to(dev)
         src = v_idx[perm]
         for key in abs_keys:
-            orig_slice = batch[key][bi]  # (C, P, ...)
+            orig_slice = batch[key][bi]
             b_abs_perm[key][bi][v_idx[:, None], abs_cols[None, :]] = orig_slice[src[:, None], abs_cols[None, :]]
 
     try:

@@ -57,7 +57,6 @@ def test_missing_invalid_and_unregenerated_routes_remain_null():
 
 def test_all_metric_equivalent_truths_removed_from_corpus(tmp_path):
     from casmi.chem import metric_key
-    # Distinct standard keys, one metric tautomer identity.
     keto, enol, unrelated = "CC(=O)CC", "CC(O)=CC", "CCCO"
     assert metric_key(keto) == metric_key(enol)
     nat = pl.DataFrame({"ik14": [Chem.MolToInchiKey(Chem.MolFromSmiles(s))[:14] for s in (keto, enol, unrelated)],

@@ -146,7 +146,6 @@ def issue(role):
     absolute = np.zeros_like(native)
     absolute[overlap] = db.absolute[x.owner[overlap], cols[overlap]]
     require(np.array_equal(base[overlap], db.base[x.owner[overlap], cols[overlap]]), "changed shared prior")
-    # Distinct metric identities cannot share the same physical row within one owner.
     require(len(np.unique(code(x.owner[live], sid[live]))) == live.sum(), "duplicate representative")
     fields = dict(
         sid=sid,

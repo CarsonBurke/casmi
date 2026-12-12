@@ -26,8 +26,6 @@ if DEFAULT_REBIND.is_file() and "CASMI_FILE_IDENTITY_REBIND" not in os.environ:
         if _rebind_boot == _boot_p.read_text().strip():
             os.environ["CASMI_FILE_IDENTITY_REBIND"] = str(DEFAULT_REBIND)
 
-# Pin `casmi.forward.data` to the exact signed native14 peak law used by the fit & holdout sidecars
-# (identical to `data/tmp/forward_data_scaling_20261128/stock75.py`).
 _SIGNED_DATA = Path("/home/marvin/Documents/repositories/casmi/data/tmp/forward_data_scaling_20261128/forward_data_46d61740.py")
 _SIGNED_DATA_DIGEST = {"bytes": 31020, "sha256": "bf6ef382a044f0cdab425aef267301ac7348ee15b1d6f6471b1982104e18d91a"}
 if _SIGNED_DATA.is_file() and "casmi.forward.data" not in sys.modules:
@@ -139,7 +137,6 @@ class PhysicsV5Update(GraphedStep):
         self.inputs = batch.views | {"p_feat": self.peak, "ce_drop": ce_drop}
         if weighted:
             self.inputs = self.inputs | {"fit_weight": fit_weight}
-        # [obs_nll, bilat_loss, valid_n, explained, smooth_log_m, unmatched, edge_ov, hit_ov, bad_norm, gate_sum, peaks, ce_aux]
         self.totals = torch.zeros(12, device=batch.buf.device, dtype=torch.float64)
 
     def _prepare(self):
@@ -469,7 +466,6 @@ def run(
             raise ValueError(f"resume checkpoint already at epoch {start_epoch} >= stop_epoch {end_epoch}")
         if step != start_epoch * per_epoch or draws != [scans] * start_epoch:
             raise ValueError("resume checkpoint step/draw counts inconsistent with start_epoch")
-        # Prime both shapes at the start of the resuming epoch so CUDA graph capture sees both buckets cleanly.
         schedule[start_epoch] = order_for(epoch, start_epoch, offset=int(init_seed) - int(SEED), prime_shapes=True)
 
     first = torch.cuda.graph_pool_handle()

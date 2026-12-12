@@ -112,10 +112,10 @@ def test_transfer_rejects_evidence_change(inputs):
 @pytest.mark.parametrize(
     ("ids", "rows", "off"),
     [
-        ([0, 2], [4, 5], [0, 0, 0]),  # missing acquisition
-        ([0, 0], [4, 4], [0, 2, 4]),  # repeated drawing
-        ([0, 0], [4, 5], [0, 2, 3]),  # candidate-specific observed peak count
-        ([0, 1], [4, 4], [0, 49, 50]),  # over cap
+        ([0, 2], [4, 5], [0, 0, 0]),
+        ([0, 0], [4, 4], [0, 2, 4]),
+        ([0, 0], [4, 5], [0, 2, 3]),
+        ([0, 1], [4, 4], [0, 49, 50]),
     ],
 )
 def test_boundaries_rejects_corrupt_geometry(ids, rows, off):

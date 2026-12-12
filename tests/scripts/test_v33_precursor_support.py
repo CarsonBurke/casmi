@@ -91,7 +91,6 @@ def test_residual_checks_the_whole_visible_index_and_counts_wider_cost_on_all_in
 
     from scripts.v33.precursor_support import residual
 
-    # Same skeleton for all three, with one answer masked and two different exact identities.
     identities = np.array([b"A" * 14, b"B" * 14, b"C" * 14], dtype="S14")
     db = SimpleNamespace(
         skel=np.array([1, 1, 1], dtype=np.uint64), metric_keys=lambda rows, **kw: identities[rows]

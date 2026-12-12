@@ -77,7 +77,6 @@ class _Mounted(path_multiplicity.Store):
         def allocate(column):
             return path_device._Bytes(column.size, self.device)
 
-        # No byte is interpreted before SHA-256 and file-identity checks.
         code, offset, values = columns
         _, staged, _ = code.read(stage=allocate)
         offsets, _, _ = offset.read()

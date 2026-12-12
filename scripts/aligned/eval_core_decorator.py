@@ -122,7 +122,6 @@ def _load_w1_pa(pack: WriterPack, max_spectra: int = 9):
     cohort_df, _ = _select_w1_cohort(DEFAULT_EB_W1, DEFAULT_FR_W1, n_ctrl=0, seed=0)
     pa = cohort_df.filter(pl.col("cohort") == "parent_absent").sort("qid")
     qids = pa["qid"].to_numpy().astype(np.int64)
-    # Strictly BLIND top-1 formula from K128 full_analog_mixed (fallback CH4 if empty)
     f_strs = [str(f) if f else "CH4" for f in pa["blind_f1"].to_list()]
     formulas = formula_counts(f_strs).astype(np.int16)
 
@@ -522,7 +521,6 @@ def _worker_canon_queries(
             cmol = Chem.MolFromSmiles(csmi)
             if cmol is None:
                 continue
-            # Count identical completed token sequences FIRST!
             prog_counts: dict[bytes, int] = {}
             for d_i in range(len(done_p)):
                 n_tot += 1

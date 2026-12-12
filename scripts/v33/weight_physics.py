@@ -22,8 +22,6 @@ from casmi import usage
 EMA_FILE = Path("runs/v33_joint_e2e/arm_a_20261211_live/last.pt")
 INIT_FILE = Path("runs/forward_v10_oof2fold/full/foldA/stage1/ema_best.pt")
 
-# Indices refer to the actual joint scatter in 15e36b13b, whose attribution
-# order differs from the historical ATTRIB_CHANNEL_NAMES in bilateral_packer.
 CELL = {
     "query": "mz nl intensity log_intensity ce has_ce absent scan pmz log_pmz survival proximity scan_min noise_floor suppressed",
     "joint": "ll unexplained llr matched pp log_pp ll_all ll_mean ll_sf pp_all pp_mean pp_sf matched_all matched_sf absent_pp",
@@ -233,7 +231,7 @@ def read():
         (Path(train.__file__), "c4a22f908e47572a6fff12b8646bee2375b7b0725d189e3ecd384c4f5dd56c31"),
         (Path(joint.__file__), "b2fa504511ecdb0b7b457c413f582502d8629de014ed3b79bbb1fcb5c0a71991"),
         (Path(pair.__file__), "9f27863324c0868995b16f2e6b88cc100aa99b430a2099bed61742fd856f2023"),
-        (Path(physics_v5.__file__), "5084292e9bc330cdc3433d5620a8108d8d176de78670fb47d7e1ecad1dd8a610"),
+        (Path(physics_v5.__file__), "c80c9314c6f80b362a3d8f66b51d099627926ef5c517a3daa67ead9136ff1829"),
         (INIT_FILE, "be0e1c8a9b0a58de0ed3f034be82b719be4074365afb7b87b069c2c030103bee"),
         (EMA_FILE, "4d352760016f012ca9f4843b40c2d65389e59e08b5c2bfce4fe24c0ce4699c0c"),
     ):
@@ -242,7 +240,6 @@ def read():
     args = argparse.Namespace(**ck["training_args"])
     if ck["step"] != 3350 or ck["epoch"] != 5 or args.init_joint_ckpt or args.seed != 2026:
         raise ValueError("Expected step 3350 with seeded cold residual")
-    # Both constructors initialize on CPU before the original .to(cuda).
     torch.manual_seed(args.seed)
     forward = train.load_forward_checkpoint(INIT_FILE, torch.device("cpu"))
     model = joint.JointForwardPairformerV33(forward, *train.build_configs_from_args(args)).eval()

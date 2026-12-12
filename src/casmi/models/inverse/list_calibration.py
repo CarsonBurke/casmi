@@ -21,7 +21,6 @@ def relative(groups, logits, channels, counts, environment):
     n = same.sum(-1, keepdim=True).float()
     uniform = same.float() / n
     posterior = logits[:, None, :].masked_fill(~same, -torch.inf).softmax(-1)
-    # Subtract common shifts before constructing moments under the observed candidate set.
     mean = torch.bmm(uniform, channels)
     centered = channels - mean
     variance = torch.bmm(uniform, centered.square())
@@ -57,7 +56,6 @@ class Reader(conditional_innovation.Reader):
         nn.init.zeros_(self.head[-1].weight)
 
     def forward(self, primary, peaks, environment, second, neighbors, context, marks, exposure, count, graph):
-        # Preserve the separate direct and transition terms from the cooperative reader.
         primary, second = self.transform(primary, second, graph, "aligned")
         gain, _ = self.infer(primary, environment, marks, exposure, count)
         intensity = self.joint_rates(primary, peaks, environment, second)

@@ -41,7 +41,7 @@ TEXT = "text_summary"
 READ_SECTIONS = {"nll": "nll", "gate": "gates", "probe": "probe", "e180_rule": "read_vs_ref", "fp32": "read_diag",
                  "memo": "read_diag", "poisson": "read_diag", "overflow": "read_diag", "train_overflow": "read_diag",
                  "read_seconds": "read_diag", "alpha": "read_diag"}
-OWN_NAME = {"nll", "gates", "probe"}  # sections named for the read's family: its name leaves the family out
+OWN_NAME = {"nll", "gates", "probe"}
 READ_DROPPED = {"n", "n0", "n1", "clusters", "spectra", "members", "tol", "z"}
 REFERENCES = ("ref", "base")
 
@@ -107,7 +107,6 @@ class SummaryWriter(_TorchWriter):
             super().add_histogram(flat, *args, **kwargs)
 
     def add_text(self, tag, *args, **kwargs) -> None:
-        # torch appends /text_summary itself: the tag it gets is the section
         if (flat := self._flat(f"{tag}/{TEXT}")) is not None:
             super().add_text(flat.removesuffix(f"/{TEXT}"), *args, **kwargs)
 
@@ -128,7 +127,7 @@ def rewrite(src: Path, dst: Path) -> None:
     sources: dict[str, str] = {}
     for path in sorted(src.iterdir()):
         assert path.is_file(), f"{path}: a tb dir holds no subdirectories here"
-        if not is_events(path):  # another tool's state beside its events (retired `scripts/v13/export_metrics.py`)
+        if not is_events(path):
             shutil.copy2(path, dst / path.name)
             continue
         with open(dst / path.name, "wb") as f:

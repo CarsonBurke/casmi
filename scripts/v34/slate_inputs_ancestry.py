@@ -51,7 +51,6 @@ def certificates(names, keys):
     drawn = audit.graph_ids(names)[1].copy()
     registered = forward.resolve_ik14_to_skel([keys.to_numpy().astype("S14")])[0]
     absent = drawn == 0
-    # Unified admissions require a real drawn certificate even when the offered key has an alias.
     if absent.any():
         unique, inverse = np.unique(names.filter(absent).to_numpy(), return_inverse=True)
         drawn[absent] = closure.cached_skeletons(pl.Series("smiles", unique))[inverse]
@@ -92,8 +91,6 @@ def run():
     require(np.array_equal(score, fixed["score"]), "Direct changed")
     query, raw, md, index, family = audit.query_data(panel)
     require(np.array_equal(family, fixed["family"]), "families changed")
-    # Existing chemistry checks reduce the two endpoints with OR. Self-pairs expose their
-    # exact per-slot flags without changing those checks or selecting any candidate.
     slot = np.arange(len(rows))
     diag = np.column_stack((menu.owner, slot, slot))
     a = audit.measure(panel, rows, issued, diag)

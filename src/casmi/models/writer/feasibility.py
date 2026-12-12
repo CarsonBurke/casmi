@@ -41,19 +41,15 @@ def _syntax(kinds, cost):
     """Extra outstanding slots after the choice. Impossible states use infinity."""
     debit = np.full((5, len(kinds)), np.inf, np.float32)
     state = np.zeros_like(debit, dtype=np.int64)
-    # An atom supplies one unit already reserved by the heavy inventory,
-    # unless it is a zero-cost token such as explicit [H].
     atom = kinds == _ATOM
     debit[:, atom] = -cost[atom]
     state[:, atom] = _READY
     for k, used, after in ((_LEFT, 1, _OPEN), (_RIGHT, -1, _READY), (_EDGE, 0, _BOND), (_DOT, 0, _NEED)):
         debit[_READY, kinds == k] = used
         state[_READY, kinds == k] = after
-    # Branches may begin with a bond. A disconnected component still needs an atom.
     for k in (_DOT, _EDGE):
         debit[_OPEN, kinds == k] = 0
         state[_OPEN, kinds == k] = _NEED
-    # Ring labels are resolved separately according to whether they are open.
     state[:, kinds == _LABEL] = _READY
     return debit, state
 
@@ -107,7 +103,6 @@ class CompletionMask:
         self.transition = tensor(transitions)
         self.kind = tensor(kinds)
         self.left, self.right, self.dot = (vocab.index.get(t) for t in ("(", ")", "."))
-        # Normalise numeric label aliases. Zero is reserved as a scratch column.
         labels = {}
         by_id = np.zeros(len(kinds), np.int64)
         ring = np.flatnonzero(kinds == _LABEL)
@@ -129,11 +124,9 @@ class CompletionMask:
         self.rings = zeros(1 + len(labels))
 
     def reset(self, hydrogens=None):
-        # Hydrogen counts are intentionally not used by this predicate.
         if self.syntax:
             for buf in (self.state, self.depth, self.seen, self.head, self.opened, self.rings):
                 buf.zero_()
-            # Unreachable stack entries are overwritten on push.
 
     def _room(self, depth, left):
         """Upper bound on distinct future ring partners of the current atom.
@@ -149,8 +142,6 @@ class CompletionMask:
         return room
 
     def allowed(self):
-        # Equivalent to (atoms[None] <= remaining[:, None]).all(-1) for
-        # nonnegative V5 inventories. No batch × vocab × elements array.
         inventory = self.remaining.index_select(1, self.column) >= self.cost
         left = self.remaining.sum(-1)
         slack = (self.length - 1 - self.position) - left - 1
@@ -166,8 +157,6 @@ class CompletionMask:
         ok = inventory & (self.debit.index_select(0, self.state) <= slack[:, None])
         available = left > 0
         if self.zero_atom:
-            # Without any remaining heavy atom, reserve an additional atom
-            # token for an empty branch or a new component.
             available = available | (slack >= 1)
         if self.left is not None:
             branch = available if not self.zero_atom else ((left > 0) | (slack >= 2))
@@ -183,8 +172,6 @@ class CompletionMask:
 
         ready = self.state == _READY
         if self.has_edges and not self.zero_atom:
-            # With no more atoms and no return to another endpoint a bond
-            # can only prefix an existing ring closure.
             possible = (left > 0) | (ready & ((self.depth > 0) | (opened > 0)))
             ok.index_copy_(1, self.edge_ids, ok.index_select(1, self.edge_ids) & possible[:, None])
         if self.has_rings:
@@ -192,8 +179,6 @@ class CompletionMask:
             if not self.zero_atom:
                 count = (origins == self.head[:, None]).sum(1)
                 opening = opening & (count < self._room(self.depth, left))
-                # Every label pair consumes one edge of a simple graph. A
-                # connected spelling already spends n-1 edges on its tree.
                 n = self.seen + left
                 max_rings = n * (n - 1) / 2
                 if not self.disconnected:
@@ -222,7 +207,6 @@ class CompletionMask:
             self.rings.scatter_(1, slot, torch.where(new, self.head, 0)[:, None])
         before = self.parents.gather(1, self.depth[:, None])[:, 0]
         self.depth.add_(push.long() - pop.long())
-        # Writing a non-push into column zero cannot change an active parent.
         self.parents.scatter_(
             1, torch.where(push, self.depth, 0)[:, None], torch.where(push, self.head, 0)[:, None]
         )

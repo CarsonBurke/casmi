@@ -149,8 +149,6 @@ def _match(index, values, whole, cut_off, cuts, mask, ring_off, ring, group, tab
             for x in range(len(local)):
                 mass[x] = single._mass(local[x], 8)
                 for y in range(x):
-                    # K1 masks exclude atom zero so are either disjoint
-                    # or nested. Indices name *directed* K1 hypotheses.
                     if graph._inside(mask[u + x, 0], mask[u + x, 1], local[y, 2]):
                         i, j, mode = x, y, 0
                     elif graph._inside(mask[u + y, 0], mask[u + y, 1], local[x, 2]):

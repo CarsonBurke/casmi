@@ -138,8 +138,6 @@ def index_masks(panel, dataset, db, lib):
     missing = curated(dataset / "curated_missing_structures_v2.parquet")
     refs = (as_keys(lib.mol_ik14), as_keys(lib.mol_metric_key))
     sparse = (store.ik14[store.key_rows], store.key)
-    # key_rows is sparse. Compare even singleton skeletons under *any*
-    # formula to catch tautomer and charge differences with the query.
     wanted = skeletons(masked["smiles"].to_list(), workers=grant())
     near = skeleton_candidates(store.skel, wanted)
     near_keys = store.metric_keys(near, workers=grant())
@@ -155,8 +153,6 @@ def index_masks(panel, dataset, db, lib):
             [direct, store.key_rows[hits(store.key, excluded)], near[hits(near_keys, excluded)]]
         ).astype(np.int64)
     )
-    # The store guarantees every duplicated identity has keys recorded on
-    # all drawings. Check its representative relation as an independent test.
     verify_representatives(store.ident, store.key_rows, banned)
     row_mask = {
         "isomer_rows": banned.tolist(),
@@ -181,7 +177,6 @@ def index_masks(panel, dataset, db, lib):
 def raw_inputs(panel, data_root: Path, dest: Path):
     from scripts.kaggle.run_v33_gate2_replay import _write_raw_test_parquet
 
-    # Assign opaque identifiers before materialising anything for the runner.
     mapping = dict(panel.select("uid", "id").iter_rows())
     _write_raw_test_parquet([(u, "exact") for u in mapping], data_root, dest, aliases=mapping)
     df = pl.read_parquet(dest, columns=["molecule_id", "spectrum_id"])
@@ -204,7 +199,6 @@ def reference_rows(panel, data, path, lib, blocked_mols):
         rows = own[int(uid.split(":")[1])]
         scans = bag_to_reflib_scans(q)
         require(rows and scans, "missing acquisition")
-        # No truth key is needed for provenance and spectral copy exclusion.
         ids = lib.eval_exclusions(scans, (), own_rows=rows)
         masked[ids] = True
     remaining = set(lib.mol_metric_key[np.unique(lib.spec_mol[~masked])].tolist())

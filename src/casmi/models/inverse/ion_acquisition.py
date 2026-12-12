@@ -28,14 +28,10 @@ class Peaks(NamedTuple):
 
 
 def _runs(address):
-    # Strict cyclic selection traverses each included scan once. Identical
-    # physical addresses form runs even when the interval wraps at the end.
     return torch.nn.functional.pad((address[:, 1:] != address[:, :-1]).long().cumsum(1), (1, 0))
 
 
 def _addresses(sizes, start, span, view, strata):
-    # Invert atom_quadrature's phase then clamp to the finite survey's
-    # midpoint interval before wrapping. Matches atom_strict.addresses.
     size = q.VIEWS * q.POINTS
     r = strata * q.VIEWS + (view[:, None] - 3 * strata) % q.VIEWS
     first = 2 * size * start
@@ -100,7 +96,6 @@ def _features(p, scan, peak, keep):
 def _reference(p, scan, peak, keep):
     if keep is None:
         keep = torch.ones_like(scan, dtype=torch.bool)
-    # Independent oracle: select first active occurrence per physical address.
     n = scan.size(1)
     index = torch.arange(n, device=scan.device).expand_as(scan)
 
@@ -196,8 +191,6 @@ def _kernel(
     NORM: tl.constexpr,
     MASK: tl.constexpr,
 ):
-    # One program handles a small tile of focal ions against a full row.
-    # Pairwise relations remain in registers, including in the masked arm.
     row = tl.program_id(0) * P
     i = row + tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     j = tl.arange(0, P)
@@ -212,7 +205,6 @@ def _kernel(
         active = tl.load(KEEP + r).to(tl.int1)
         live = tl.load(KEEP + i).to(tl.int1)
         was = tl.load(KEEP + prev).to(tl.int1) & (j > 0)
-        # Last active predecessor. Both identifiers increase monotonically.
         last = tl.associative_scan(tl.where(was, packed, 0), 0, _max)
     else:
         active = tl.full((P,), 1, tl.int1)

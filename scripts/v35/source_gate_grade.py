@@ -139,7 +139,6 @@ def evaluate(prior, slots, packets):
 def main():
     with Scope() as scope:
         prior, slots, packets = gate.issue()
-        # Commit to every surface in memory before importing the external judge.
         digest = {
             k: {n: hashlib.sha256(x.tobytes()).hexdigest() for n, x in issue.values.items()}
             for k, issue in packets.items()

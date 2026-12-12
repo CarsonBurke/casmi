@@ -33,12 +33,12 @@ def test_items_land_in_their_rows_and_commits_follow_writes(tmp_path):
         committed.append((at, np.load(path)[:at].copy()))
 
     with RowWriter(path, header, d * 2) as w:
-        for a in (6, 0, 3, 8):  # out of order on purpose: rows come from `row`, not submission order
+        for a in (6, 0, 3, 8):
             b = {6: 8, 0: 3, 3: 6, 8: 10}[a]
             w.put(a, Pending(torch.from_numpy(want[a:b].copy()), None), (lambda b=b: commit(b)) if a == 3 else None)
     assert np.array_equal(np.load(path), want)
     (at, seen), = committed
-    assert at == 6 and np.array_equal(seen[:6], want[:6])  # rows 0..5 were on disk when the commit ran
+    assert at == 6 and np.array_equal(seen[:6], want[:6])
 
 
 def test_a_failed_write_stops_later_commits(tmp_path):
@@ -50,4 +50,4 @@ def test_a_failed_write_stops_later_commits(tmp_path):
         w.put(2, Failing(torch.ones(2, d, dtype=torch.float16), None))
         w.put(4, Pending(torch.ones(2, d, dtype=torch.float16), None), lambda: committed.append(6))
     assert committed == []
-    assert not np.load(path)[4:].any()  # nothing written after the failure
+    assert not np.load(path)[4:].any()

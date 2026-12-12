@@ -70,7 +70,6 @@ def best(pairs, off, order, source, freq, scores, prior, limit):
 
 @njit(cache=True, nogil=True)
 def certify(keys, length, first, last):
-    # Adding one edge cancels one of the two atom-count headers.
     out = np.zeros((len(first), 2 * keys.shape[1] + 1), np.int32)
     for i in range(len(first)):
         a, b = first[i], last[i]

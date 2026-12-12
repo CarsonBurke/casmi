@@ -33,8 +33,6 @@ def _trailing_zeroes(typingctx, x):
 
 @njit(cache=True, nogil=True)
 def _encode(values):
-    # An extended gap consumes two bytes but covers at least 128 bit positions.
-    # One byte per bit plus the row marker is a strict bound for any bit pattern.
     out = np.empty(values.size * 64 + len(values), np.uint8)
     cursor = 0
     for i in range(len(values)):

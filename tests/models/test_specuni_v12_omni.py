@@ -132,7 +132,6 @@ def test_v12_omni_finite_gradients_all_4_groups() -> None:
             ly.w3.weight.normal_(std=0.05)
 
     batch = _with_obs_feats(_make_synthetic_batch(cfg, B_q=2, C=4, P=12, S_scans=3, seed=29), cfg.s_max)
-    # Run mol_graphormer on synthetic molecule atom_states so its gradients are exercised in the unified graph
     mol_atoms_g = m.mol_graphormer(
         batch["mol_out"].atom_states,
         batch["mol_out"].atom_valid,
@@ -141,7 +140,6 @@ def test_v12_omni_finite_gradients_all_4_groups() -> None:
     )
     batch["mol_out"] = batch["mol_out"]._replace(atom_states=mol_atoms_g)
 
-    # Run latent_ce_est and attach to fwd_ev so ce_aux_weight supervises it in compute_specuni_loss
     base_ce = torch.tensor([[15.0, 35.0, 65.0], [15.0, 35.0, 65.0]])
     base_lp = torch.log_softmax(torch.zeros(2, 3), dim=-1)
     bf = torch.randn(2, 9)
@@ -248,7 +246,6 @@ def test_v12_omni_fp16_bf16_finiteness() -> None:
                 assert t is not None, f"{name} is None"
                 assert torch.isfinite(t).all(), f"Non-finite {name} under {dt}"
 
-            # Also check LatentCEEstimator (always FP32 weights under autocast) and MolGraphormer directly in dt
             with torch.autocast("cpu", dtype=dt, enabled=(dt == torch.bfloat16)):
                 ce_lat, lp_lat, ce_hat = m.latent_ce_est(
                     torch.randn(2, 9, dtype=dt),
@@ -292,7 +289,6 @@ def test_v13_gf_unexplained_only_masking_and_param_groups() -> None:
     cand_mol = torch.tensor([[0, 1, 2, 3], [2, 3, 4, 5]], dtype=torch.long)
     cand_valid = torch.ones(B_q, C, dtype=torch.bool)
 
-    # Case 1: All peaks 2-cut supported -> gf_ll_bag must be strictly zero
     supp_all = torch.ones(B_q, C, P)
     _, gf_ll_all = m.grammar_free_nl(
         qp=qp, mz=mz, pmz=pmz, w=w, peak_valid=peak_valid, adduct=adduct, polarity=polarity, ce=ce,
@@ -301,7 +297,6 @@ def test_v13_gf_unexplained_only_masking_and_param_groups() -> None:
     )
     assert float(gf_ll_all.detach().abs().max()) == 0.0
 
-    # Case 2: Half supported, half unsupported -> non-zero gf_ll_bag and finite non-zero gradients on ll_head
     supp_half = torch.zeros(B_q, C, P)
     supp_half[:, :, : P // 2] = 1.0
     m.zero_grad(set_to_none=True)
@@ -315,7 +310,6 @@ def test_v13_gf_unexplained_only_masking_and_param_groups() -> None:
     assert m.grammar_free_nl.ll_head[-1].weight.grad is not None
     assert float(m.grammar_free_nl.ll_head[-1].weight.grad.abs().sum()) > 0.0
 
-    # Case 3: Verify build_specuni_param_groups routes mol_graphormer & grammar_free_nl to 0.4x LR & wd=0.05
     groups = build_specuni_param_groups(
         m,
         base_lr=3e-4,
@@ -359,18 +353,15 @@ def test_v15_clean_ce_head1_only_dropout_and_no_prec_iso() -> None:
     bag_scans = torch.tensor([[0, 1, 2, 0], [3, 4, 5, 0]], dtype=torch.long)
     bag_s_valid = sb["s_valid"]
 
-    # head1_only=True leaves spec_batch s_ce & ce untouched (no NaNs injected into MultiScanBagEncoder)
     sb_h1_only = _apply_spec_bag_ce_dropout(sb, drop_u, bag_scans, bag_s_valid, 8, head1_only=True)
     assert torch.equal(sb_h1_only["s_ce"].nan_to_num(-999.0), sb["s_ce"].nan_to_num(-999.0))
     assert torch.equal(sb_h1_only["ce"].nan_to_num(-999.0), sb["ce"].nan_to_num(-999.0))
     assert torch.isfinite(sb_h1_only["s_ce"][bag_s_valid][:, 0]).all()
 
-    # head1_only=False (default compat) drops valid scans & peaks to NaN
     sb_both = _apply_spec_bag_ce_dropout(sb, drop_u, bag_scans, bag_s_valid, 8, head1_only=False)
     assert torch.isnan(sb_both["s_ce"][bag_s_valid]).all()
     assert torch.isnan(sb_both["ce"][sb["peak_valid"]]).all()
 
-    # Forward + backward with Head-1 CE aux loss produces finite gradients
     base_ce = torch.tensor([[15.0, 35.0, 65.0], [15.0, 35.0, 65.0]])
     base_lp = torch.log_softmax(torch.zeros(2, 3), dim=-1)
     _, _, ce_hat = m.latent_ce_est(torch.randn(2, 9), base_ce, base_lp)

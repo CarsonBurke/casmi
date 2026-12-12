@@ -72,7 +72,6 @@ MAX_VAL_SCANS = 12
 G_CAP_BASE = 224
 GPEAKS_CAP_BASE = 14336
 
-# Base ragged tile capacities tuned for OWNERS=16, WIDTH=8, MAX_TRAIN_SCANS=6 (~5-7 GiB VRAM!)
 BASE_CAPS = np.array(
     [160, 4096, 65536, 4096, 32768, 98304, 192, 24576, 768, 229376, 458752, 163840, 1048576],
     dtype=np.int64,
@@ -256,7 +255,6 @@ class IsoDiffFoldFeed:
         self.formulas = owners["formula"].to_list()
         self.charges = acqs.spectra.charge
 
-        # Detect dual-polarity owners for prioritization
         r_off = acqs.right_offsets
         r_sc = acqs.right_scans
         chg_r = self.charges[r_sc]
@@ -264,7 +262,6 @@ class IsoDiffFoldFeed:
         has_n = np.array([(chg_r[a:b] < 0).any() for a, b in zip(r_off[:-1], r_off[1:])], dtype=bool)
         self.is_dual_pol = has_p & has_n
 
-        # Build same-origin catalogue rival table (up to WIDTH-1 per owner, mined hard rivals first)
         n_o = len(owners)
         qids = owners["qid"].to_numpy()
         is_cat = (draws.flags & 1) != 0
@@ -317,10 +314,6 @@ class IsoDiffFoldFeed:
             for slot_i, br in enumerate(chosen):
                 self.cat_proposals[i, slot_i] = br
 
-        # Build same-formula owner index (grouped by (formula, held)) for:
-        #   (1) Backfilling same-origin measured isomers up to WIDTH=8,
-        #   (2) Reciprocal measured-partner flips,
-        #   (3) Adversarial SAME-FORMULA foreign spectra!
         self.formula_groups: dict[tuple[str, bool], np.ndarray] = {}
         fg_tmp: dict[tuple[str, bool], list[int]] = defaultdict(list)
         for i in range(n_o):
@@ -379,11 +372,9 @@ class IsoDiffFoldFeed:
             used_keys = {tkey}
             slot = 1
 
-            # Same-formula component-disjoint peers in this fold
             fg = self.formula_groups.get((self.formulas[o], bool(self.held[o])))
             peers: list[int] = []
             if fg is not None and len(fg) >= 2:
-                # Sample up to 12 candidate peers deterministically
                 pick_n = min(len(fg), 12)
                 start_i = int(rng.integers(0, len(fg)))
                 for step_k in range(pick_n):
@@ -391,7 +382,6 @@ class IsoDiffFoldFeed:
                     if cand_o != o and self.comps[cand_o] != comp_o and self.truth_keys[cand_o] != tkey:
                         peers.append(cand_o)
 
-            # 1) Reciprocal measured-partner flip on ~35% of peer-eligible training owners
             recip_partner = -1
             if (not validate) and peers and ((o + visit) % 3 == 0):
                 recip_partner = peers[0]
@@ -401,7 +391,6 @@ class IsoDiffFoldFeed:
                 used_keys.add(self.truth_keys[recip_partner])
                 slot += 1
 
-            # 2) Fill same-origin catalogue rivals
             for br in self.cat_proposals[o].tolist():
                 if br < 0 or slot >= WIDTH:
                     break
@@ -412,12 +401,10 @@ class IsoDiffFoldFeed:
                 used_keys.add(pk)
                 slot += 1
 
-            # 3) Backfill remaining slots up to WIDTH=8 with same-formula component-disjoint measured isomers!
-            # Leave at least 1 peer outside the slate when possible for same-formula foreign spectrum control!
             foreign_same_f_peer = -1
             rem_peers = [p for p in peers if p != recip_partner and self.truth_keys[p] not in used_keys]
             if (not use_recip[pos]) and rem_peers:
-                foreign_same_f_peer = rem_peers.pop()  # reserve strictly outside slate!
+                foreign_same_f_peer = rem_peers.pop()
             for p_o in rem_peers:
                 if slot >= WIDTH:
                     break
@@ -428,17 +415,14 @@ class IsoDiffFoldFeed:
                 used_keys.add(pk)
                 slot += 1
 
-            # Right scans (polarity-stratified!)
             r_sc = a.right_scans[a.right_offsets[o] : a.right_offsets[o + 1]]
             r_sc = _subsample_polarity_stratified(r_sc, self.charges, max_sc, o + 31 * visit)
             right_list.append(r_sc)
 
-            # Wrong scans: reciprocal partner OR adversarial same-formula foreign spectrum OR bank foreign spectrum!
             if use_recip[pos] and recip_partner >= 0:
                 w_sc = a.right_scans[a.right_offsets[recip_partner] : a.right_offsets[recip_partner + 1]]
                 w_sc = _subsample_polarity_stratified(w_sc, self.charges, max_sc, recip_partner + 53 * visit)
             elif (not validate) and foreign_same_f_peer >= 0 and ((o + visit) % 2 == 0):
-                # EXACT SAME-FORMULA FOREIGN SPECTRUM (hardest possible SwapGuard negative control!)
                 w_sc = a.right_scans[a.right_offsets[foreign_same_f_peer] : a.right_offsets[foreign_same_f_peer + 1]]
                 w_sc = _subsample_polarity_stratified(w_sc, self.charges, max(2, max_sc // 2), foreign_same_f_peer + 71 * visit)
             else:
@@ -446,7 +430,6 @@ class IsoDiffFoldFeed:
                 w_sc = _subsample_polarity_stratified(w_sc, self.charges, max(2, max_sc // 2), o + 97 * visit)
             wrong_list.append(w_sc)
 
-        # Vectorized per-owner resource cost [13 RaggedShape costs, groups, gpeaks]
         st = self.draws.store
         valid = mol_rows >= 0
         safe_m = np.maximum(mol_rows, 0)
@@ -841,7 +824,6 @@ def main() -> None:
 
         pool = ThreadPoolExecutor(max_workers=max(1, workers))
         try:
-            # Estimate total steps for cosine schedule from epoch 0 tile count
             ep0_tiles = feed.epoch(args.start_epoch, validate=False)
             steps_per_epoch = len(ep0_tiles)
             total_steps = args.profile_steps if args.profile_steps > 0 else steps_per_epoch * args.total_epochs
@@ -979,7 +961,6 @@ def main() -> None:
                     print(f"[PROFILE] {json.dumps(prof)}", flush=True)
                     return
 
-                # End-of-epoch held V4 validation & checkpoint export
                 val_res = _validate_v4_held(model, ema, specs, feed, device, pool)
                 ep_s = round(time.monotonic() - ep_t0, 1)
                 rec = {

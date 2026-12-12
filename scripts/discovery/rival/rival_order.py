@@ -67,7 +67,6 @@ def design(start, generated, direct, tape):
     require(length.shape == (n,) and length.dtype.kind in "iu" and (length >= 0).all(), "invalid lengths")
     live = length > 0
 
-    # For each generated slot, enumerate only later rivals of this owner.
     idx = np.flatnonzero(generated)
     count = np.bincount(owner[idx], minlength=len(start))
     degree = count.cumsum()[owner[idx]] - np.arange(1, len(idx) + 1)
@@ -178,7 +177,6 @@ def crossfit(edges, truth, family, axis, active, fallback):
         train = active & ~np.isin(family, family[held])
         require(not (held & train).any(), "held intersection")
         observed = np.flatnonzero(train[queries] & (truth[left] | truth[right]))
-        # A pair with truth on its right contributes the reverse comparison.
         x = edges.x[observed]
         x[truth[right[observed]]] *= -1
         first = np.flatnonzero(np.r_[True, np.diff(queries[observed]) != 0]) if len(x) else np.empty(0, int)

@@ -69,8 +69,6 @@ def test_formula_mass_limitation_includes_immutable_competitor():
 
 
 def test_offset_uses_strongest_in_channel_and_only_active_heads():
-    # First writer needs >2 to become first. The second writer cannot beat
-    # the other writer, despite being only 0.5 behind the outside competitor.
     score = np.array([1.0, 3.0, 0.0, 2.0, 2.5, 4.0, 4.0, 3.0, 2.0, 7.0, 3.0, 1.0, 3.1, 3.0, 1.0])
     truth = np.tile([True, False, False], 5)
     writer = np.array([1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0], bool)

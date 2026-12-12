@@ -54,7 +54,6 @@ def test_detach_fwd_from_list_grad_flow() -> None:
     bag_has_truth = torch.ones(B, dtype=torch.bool)
     active = torch.ones(B, dtype=torch.bool)
 
-    # detach_fwd_from_list=True blocks L_list grad into ll_fwd (absent_weight=0 isolates L_list)
     out_det = _make_dummy_out(B, C)
     loss_det = compute_specuni_loss(
         out_det,
@@ -72,7 +71,6 @@ def test_detach_fwd_from_list_grad_flow() -> None:
     assert out_det.ll_fwd.grad is None or float(out_det.ll_fwd.grad.abs().max()) == 0.0
     assert out_det.r_cross.grad is not None and float(out_det.r_cross.grad.abs().max()) > 1e-4
 
-    # detach_fwd_from_list=False flows L_list grad directly into ll_fwd
     out_live = _make_dummy_out(B, C)
     loss_live = compute_specuni_loss(
         out_live,
@@ -119,7 +117,6 @@ def test_ll_fwd_perm_shift_invariance_and_grad() -> None:
     g1 = ll_p1.grad.clone()
     assert float(g1.abs().max()) > 1e-4
 
-    # Shifting ll_fwd_perm by an arbitrary per-bag constant (-50.0) must leave loss & grad IDENTICAL!
     out2 = _make_dummy_out(B, C)
     ll_p2 = (ll_p1.detach() - 50.0).requires_grad_(True)
     loss2 = r_cross_swapguard_loss(
@@ -151,7 +148,6 @@ def test_bag_ce_dropout_consistency_and_eval_invariance() -> None:
         "peak_valid": peak_valid,
     }
 
-    # Drop entire bag 1 (scans 2 and 3), keep bags 0 and 2 intact
     drop_bag = torch.tensor([False, True, False])
     sv_r_m = (bag_s_valid & drop_bag[:, None]).to(torch.int32)
     bag_drop_cnt = torch.zeros(n_u, dtype=torch.int32)
@@ -164,7 +160,6 @@ def test_bag_ce_dropout_consistency_and_eval_invariance() -> None:
     assert torch.isfinite(dropped["s_ce"][0]).all() and torch.isfinite(dropped["s_ce"][2]).all()
     assert torch.isfinite(dropped["ce"][0]).all() and torch.isfinite(dropped["ce"][2]).all()
 
-    # Eval mode passes drop_u=None -> 0-ULP no-op
     untouched = _apply_spec_bag_ce_dropout(spec_batch, None, bag_scans, bag_s_valid, n_u)
     assert torch.equal(untouched["s_ce"], spec_batch["s_ce"])
     assert torch.equal(untouched["ce"], spec_batch["ce"])
@@ -186,19 +181,15 @@ def test_build_libopen2_epoch_h2_alias_closure(monkeypatch) -> None:
     monkeypatch.syspath_prepend(str(repo_root))
     from scripts.forward_v6.build_libopen2_epoch import filter_clean_libopen2_structures
 
-    # Row 0: H2-dropped (ketone tautomer of 2-pyridone) with train_ik14s alias "ALIASKEY000001"
-    # Row 1: Not masked by h2_drop, different key, but key matches Row 0's train_ik14s -> MUST BE DROPPED
-    # Row 2: Not masked by h2_drop, different key, but SMILES is enol tautomer (same canonical metric_key as Row 0) -> MUST BE DROPPED
-    # Row 3: Clean unrelated molecule (caffeine) -> MUST SURVIVE
     st = pl.DataFrame(
         {
             "mol_id": [0, 1, 2, 3],
             "key": ["H2DROPKEY00000", "ALIASKEY000001", "TAUTKEY0000002", "RYYVLZVUVIJVGH"],
             "smiles": [
-                "O=c1cccc[nH]1",  # 2-pyridone (ketone)
-                "CCO",  # ethanol, but key collides with H2 train_ik14s alias
-                "Oc1ccccn1",  # 2-hydroxypyridine (enol tautomer of 2-pyridone!)
-                "Cn1cnc2c1c(=O)n(C)c(=O)n2C",  # caffeine
+                "O=c1cccc[nH]1",
+                "CCO",
+                "Oc1ccccn1",
+                "Cn1cnc2c1c(=O)n(C)c(=O)n2C",
             ],
             "mass": [95.037, 46.042, 95.037, 194.080],
             "train_ik14s": [["ALIASKEY000001"], [], [], []],

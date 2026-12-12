@@ -92,7 +92,6 @@ def test_path_identity_and_promoted_rival_match_every_literal_head_call():
     from scripts.v33 import context_weights_paths as paths
 
     state = _fixture()
-    # One mixed group per owner with distinct formula sizes.
     state.ctx[1, 3] = state.ctx[0, 0]
     mask = state.same[:, 0]
     head = cw.pair.StreamBContextHead(24, prior_clear_col_indices=cw.PRIOR, residual_clip=8).eval()

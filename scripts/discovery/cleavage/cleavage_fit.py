@@ -154,7 +154,6 @@ def schedule(cost, epochs, batch):
     groups = (n + batch - 1) // batch
     rng = np.random.default_rng(37883)
     pad = groups * batch - n
-    # Repeat a cheap real row only in masked slots. The packer rejects negative IDs.
     cheap = int(np.argmin(cost.sum(1)))
     indices = np.r_[np.arange(n), np.full(pad, cheap, np.int64)]
     size = cost[indices].astype(np.float64)
@@ -166,7 +165,6 @@ def schedule(cost, epochs, batch):
         load = np.zeros((groups, 2))
         directions = np.array([[1, 0], [0, 1], [0.707, 0.707], [0.707, -0.707]])
         for slot, band in enumerate(bands):
-            # Compare sorting by each marginal, total work, or imbalance.
             order = np.argsort(size[band] @ directions.T, axis=0)
             places = np.argsort(-(load @ directions.T), axis=0)
             candidates = np.empty_like(order)

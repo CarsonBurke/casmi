@@ -22,7 +22,6 @@ def test_activation_policy_handles_real_shape_tail_and_charges_shared_budget():
     typical = GradBudget(1024 << 20)
     assert cascade(typical, 16384) == 3
     assert energy(typical, 32768) == 0
-    # Splitting the gradient pass never creates a fresh allowance.
     assert cascade(typical, 16384) == 0
     tail = GradBudget(1024 << 20)
     assert cascade(tail, 262144) == energy(tail, 524288) == 0
@@ -69,8 +68,6 @@ def test_dynamic_retention_preserves_every_joint_gradient_and_releases_between_c
     if mode == "hybrid_no_truth":
         bag = replace(bag, target=-1)
 
-    # Keep the real sampler and its weights. Give slot one a strictly higher
-    # selection score to exercise the missed-target pass on either precision.
     sample = joint._sample_k_grad_rows
 
     def select(scores, valid, **kwargs):
@@ -137,8 +134,6 @@ def test_partial_energy_retention_replays_only_unkept_heads(toy_world):
     fwd.cfg = replace(fwd.cfg, checkpoint_energies=True, checkpoint_cascade=True)
     bag = toy_world["bags"][0]
     spectra = toy_world["packed"]
-    # Missing energies activate the full quadrature, independently of lottery
-    # draws or the synthetic spectrum's original collision setting.
     spectra = replace(spectra, ce=spectra.ce.copy())
     spectra.ce[bag.scan_ids] = float("nan")
     calls = []

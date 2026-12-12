@@ -20,9 +20,6 @@ from casmi.inverse import conditional_innovation, trajectory_site
 ARMS = ("six", "twelve")
 HORIZON = dict(six=6, twelve=12)
 CHANNELS = 16
-# Element, N, O, donor, charge, hydrogen count, degree, aromaticity, ring
-# count, ring size, hybridization, valence, bond order, conjugation, ring,
-# nonterminal. The last channel also records mass reaching a leaf.
 FIELDS = (7, 1, 2, 9, 12, 8, 13, 16, 17, 18, 24, 25, 27, 30, 31, 13)
 
 
@@ -52,7 +49,6 @@ def reference(x: Tensor, links: Tensor, hops: int) -> Tensor:
 def _begin(X, STATE, N, LO: tl.constexpr, HI: tl.constexpr, B: tl.constexpr):
     row = tl.program_id(0) * B + tl.arange(0, B)
     k = tl.arange(0, 16)
-    # The two constants each hold eight 5-bit source column IDs.
     word = tl.where(k < 8, LO, HI)
     field = ((word >> ((k & 7) * 5)) & 31).to(tl.int32)
     valid = row < N
@@ -78,7 +74,6 @@ def _step(A, X, Y, DELTA, N, T, D: tl.constexpr, H: tl.constexpr, B: tl.constexp
         total += tl.load(X + source[:, None] * 16 + k[None, :], take[:, None], 0.0).to(tl.float32)
         count += take.to(tl.int32)
     divisor = tl.maximum(count, 1).to(tl.float32)
-    # Explicitly round the carried value before computing its displacement.
     nxt = tl.div_rn(total, divisor[:, None] + tl.full((B, 16), 0.0, tl.float32)).to(tl.bfloat16)
     prev = tl.load(X + idx, valid[:, None], 0)
     tl.store(Y + idx, nxt, valid[:, None])

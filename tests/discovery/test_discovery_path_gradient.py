@@ -46,7 +46,6 @@ def test_control_uses_formula_mass_and_survives_underflow():
     x[0] = [0, -1000, -1, -1000, 1e10]
     x[3] = [0, 0.1, 0.6, -1e3, 0]
     p = pg.probabilities(g, x)
-    # The largest individual score is group 0. The strongest group is 4.
     assert g.fkey[p.top[3]] == 4 and p.top[1] == -1
     d = pg.loss(p, pg.answers(g, j))
     assert d[0, 0] > 999

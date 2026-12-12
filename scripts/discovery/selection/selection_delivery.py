@@ -66,7 +66,6 @@ def issue(scope):
     start = perf_counter()
     table = tally.measure(inventory, source_flags, excluded)
     counted = perf_counter()
-    # The entire first component is physical visibility. Validate it from the independent serving axis.
     expected = inventory.reps.astype(np.int64)
     groups = np.searchsorted(inventory.off, excluded, side="right") - 1
     if np.any(excluded - inventory.off[groups] >= inventory.reps[groups]):

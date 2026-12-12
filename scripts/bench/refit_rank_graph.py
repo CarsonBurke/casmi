@@ -70,7 +70,6 @@ def core_hash(atoms, bonds):
                     queue[last] = other
                     last += 1
 
-    # Repeated neighbour aggregation improves selectivity without assuming bonds keep their aromatic encoding.
     labels = np.zeros(n, dtype=np.uint64)
     updated = np.zeros(n, dtype=np.uint64)
     for atom in range(n):
@@ -149,7 +148,6 @@ def held_topologies(graphs, held: pl.DataFrame) -> tuple[np.ndarray, pl.Series]:
                                cols["atom_off"], cols["bond_off"])
     indexed = found.select("smiles", topology=pl.Series(values)).filter(pl.col("topology") != 0)
     missing = held.join(indexed.select("smiles"), on="smiles", how="anti")
-    # A target missing both graph stores still has its signed drawing. Unsupported graphs stay unknown.
     fallback = []
     for s in missing["smiles"]:
         a, b, _ = drawn_graph(Chem.MolFromSmiles(s))

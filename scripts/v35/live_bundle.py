@@ -26,18 +26,17 @@ from pathlib import Path
 SCHEMA = "casmi.v35.live.bundle.v1"
 MANIFEST = "manifest.json"
 PARENT = "v35_manifest.json"
-# 37599 binds the complete V34 package, 37218 fit, frozen runtime and weights.
 PARENT_SHA = "a1a635c6500ca0fab78974f318c8f34a95efb78a977e084655e611f9d0a2cae0"
 WRITER = "casmi/v33/live_writer.py"
-WRITER_SHA = "9a996c79d7225d49487bc1258fdfc42dd7ff363be215503163a638fa9ab35ffe"
+WRITER_SHA = "6b91ce20bd3b141ddf559bf8f4dea3d7ebb7d54235ed51b74a908831bdcf6aad"
 SUPPLEMENT = {
-    "scripts/discovery/direct_issue.py": "bfa6092fa9d65de0b8fc7492c8e3417f9c3e270fd59175706ba3334a55c6c98c",
-    "scripts/discovery/live_inverse.py": "4dd4818590452c8da58eef147fd3d6058b4334e89ffc6e00c638003801dcc5b6",
-    "scripts/v35/live_roster.py": "0a2e11fc87cc932470812b81be242b03cf01079f9d38c3e0e4f65b4b76cfd57c",
-    "scripts/v35/live_store.py": "39d86f14c524e987d8d7ac7b9ea0acac73e73f43a5cbb569b781f12c296c9051",
-    "scripts/v35/live_wide.py": "adf9475b3450f1b365479ca74ab2a869c43b481d66940d7fbeabe9d8bcc39d6c",
-    "scripts/v35/live_wide_roster.py": "66706bfab43df074c50cb44c29458ddc9977704c39273b57ff522e57b4df8f20",
-    "scripts/v35/wide_plan.py": "2a6c685e4ffb2a4b96a731a894d45dcd3915243e3e7bbf2bb947a2ac03ce7da5",
+    "scripts/discovery/direct_issue.py": "232e41e19e87a0a415cba7ba26e4ef569e02e5e70ba0c9bcf3a7af1dda781e0e",
+    "scripts/discovery/live_inverse.py": "1ab7a900f7223dc2653a5eec0027c00f3c6c7a4abfef82142bcae37b18c0703d",
+    "scripts/v35/live_roster.py": "590c2f6265361c6de6b85c19e7992b134e6a4c34cfce41762ad4ef732b544ac3",
+    "scripts/v35/live_store.py": "a4d9b05c3c56aa107c3cc43474c9c7992f51210cb649a79e88c66c20c9959bee",
+    "scripts/v35/live_wide.py": "3c6bc66ac16497fcb4645c0ba4d882a0e31a46d20f55ffa21c261dc89375dc19",
+    "scripts/v35/live_wide_roster.py": "19ccab4eaf403b74448f1a716fbaa554cd1259a28170a006255dabf4735ba34b",
+    "scripts/v35/wide_plan.py": "e04e179f9b7cce8e8af9f3678c96ababe07e94850b705d3e0eab7229c8189e1f",
 }
 
 
@@ -135,8 +134,6 @@ def extend(bridge_directory, directory, *, source=None):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         root = Path(tmp) / "package"
         clone(bridge, root)
-        # Check before *any* writes inside the cloned tree, including new
-        # names. A stray file or linked directory must never be replaced.
         from scripts.v35 import live_stage
 
         expected = set(json.loads((root / MANIFEST).read_bytes())["files"])
@@ -147,7 +144,7 @@ def extend(bridge_directory, directory, *, source=None):
         (root / "scripts/discovery/__init__.py").touch()
         (root / WRITER).write_bytes(_writer_types(source_path(WRITER, source)))
         for name in SUPPLEMENT:
-            src = source_path(name, source)  # the bundle keeps each script's former name
+            src = source_path(name, source)
             _check(src.is_file() and not src.is_symlink(), f"missing or linked source {name}")
             shutil.copyfile(src, root / name)
         shutil.copyfile(Path(__file__), root / "live_bundle.py")

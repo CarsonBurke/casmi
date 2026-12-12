@@ -53,8 +53,6 @@ def trace_teacher(inputs, queries, teacher_keep):
         json.loads(checked(RAW / "references.json", REF_SHA).read_bytes())["global_rows"]
     )
     lib_ids = global_rows[np.isin(orig[global_rows], rows)]
-    # Original guard already restricted the 29,226 additional scans to exactly
-    # six matches globally. Verify no match is outside our exclusion map.
     extra_ids = outside_copies(np.setdiff1d(rows, orig), rows, owners)
     check(len(lib_ids) + len(extra_ids) == 6, "unaccounted simulator match")
     library = SimpleNamespace(

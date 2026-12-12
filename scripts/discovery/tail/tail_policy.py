@@ -103,7 +103,6 @@ def _bind(forecasts, costs, budgets, source_sha256):
         f, price = _snapshot(forecasts[owner]), costs[owner]
         if type(price) is not int or price < 0 or (not f.widths[dc.PRUNED] and price):
             raise ValueError("Expected nonnegative integer cost, zero for no tail")
-        # The header and key array determine the lengths of both binary vectors.
         digest.update(json.dumps((owner, price, f.keys, f.widths), separators=(",", ":")).encode())
         digest.update(f.log_event.astype("<f8", copy=False).tobytes())
         digest.update(f.log_given.astype("<f8", copy=False).tobytes())

@@ -99,7 +99,6 @@ def validate(owners, sid, scores, bank, depth=DEPTH):
         and np.isfinite(scores).all(),
         "unexpected menu shape or values",
     )
-    # Bound temporary arrays independently of the population.
     for first in range(0, len(owners), 4096):
         region = slice(first, first + 4096)
         ids, z, group = sid[region], scores[region], bank.group[region]

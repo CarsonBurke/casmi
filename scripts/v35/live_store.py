@@ -128,8 +128,6 @@ class LiveStore:
                 raise ValueError("Changed molecule store generation during append")
             self._verified.update(_committed(index, len(self._verified), new))
             self._generation = generation
-        # ensure_smiles uses the fast lookup index. Compare its answers to
-        # actual committed literals, including on a hit and across aliases.
         lookup = self._mols.smi_to_row
         if any(type(lookup.get(s)) is not int or lookup[s] != self._verified[s] for s in unique):
             raise ValueError("Drawing lookup disagrees with committed molecule rows")

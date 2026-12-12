@@ -78,7 +78,6 @@ def test_tailoring_1step_and_2step_disaccharide_exact_formula():
     assert all(CalcMolFormula(Chem.MolFromSmiles(s)) == "C21H20O12" for s, _, _ in prods)
     assert truth_mk in {mk for _, mk, _ in prods}
 
-    # 2-step disaccharide: Quercetin + hexose + deoxyhexose -> Rutin (6'-OH sugar linkage prioritized!)
     rutin_mk = metric_key(rutin)
     prods_rutin = enumerate_tailoring_products(
         quercetin,
@@ -92,7 +91,6 @@ def test_tailoring_1step_and_2step_disaccharide_exact_formula():
 
 
 def test_couple_donors_amide_imide_and_ester_exact_formula():
-    # Standard primary amine + carboxylic acid -> amide
     acid = "CCCCCCCC(=O)O"
     amine = "NCCc1c[nH]c2ccccc12"
     target = "CCCCCCCC(=O)NCCc1c[nH]c2ccccc12"
@@ -103,7 +101,6 @@ def test_couple_donors_amide_imide_and_ester_exact_formula():
     assert prods[0][1] == tmk
     assert CalcMolFormula(Chem.MolFromSmiles(prods[0][0])) == tf
 
-    # Imide fallback: secondary amide NH + carboxylic acid -> di-acylated imide
     sec_amide = "CC(=O)NCCc1ccccc1"
     imide_target = "CC(=O)N(CCc1ccccc1)C(=O)c1ccccc1"
     im_f = CalcMolFormula(Chem.MolFromSmiles(imide_target))
@@ -111,7 +108,6 @@ def test_couple_donors_amide_imide_and_ester_exact_formula():
     im_prods = couple_donors("O=C(O)c1ccccc1", sec_amide, "amide", im_f, max_products=4)
     assert any(mk == im_mk for _, mk, _ in im_prods)
 
-    # Ester: benzoic acid + benzyl alcohol -> benzyl benzoate
     ester_target = "O=C(OCc1ccccc1)c1ccccc1"
     ef = CalcMolFormula(Chem.MolFromSmiles(ester_target))
     emk = metric_key(ester_target)
@@ -155,7 +151,6 @@ def test_assemble_query_lane1_lane2_adduct_and_exclusion():
     )
     index = ModularNPIndex([r_q, r_iso, r_ac, r_am], spectral_index=spec_idx)
 
-    # 1. Lane 1 with [M+NH4]+ adduct (precursor shifted +18 Da, core ion still [C+H]+ = 303.050!)
     iso_m = float(ExactMolWt(Chem.MolFromSmiles(isoquercitrin_smi)))
     scan1 = QueryScan(
         precursor_mz=iso_m + 18.03382,
@@ -174,10 +169,8 @@ def test_assemble_query_lane1_lane2_adduct_and_exclusion():
     assert len(cands1) <= 32
     assert len({c.metric_key for c in cands1}) == len(cands1)
     assert metric_key(isoquercitrin_smi) in {c.metric_key for c in cands1}
-    # Verify thread-local score buffer resets cleanly to exact 0
     assert float(np.abs(spec_idx._get_thread_score_buf()).max()) == 0.0
 
-    # Excluding the required core blocks reconstruction
     cands1_blocked = assemble_query(
         [scan1],
         [("C21H20O12", 0.95)],
@@ -187,7 +180,6 @@ def test_assemble_query_lane1_lane2_adduct_and_exclusion():
     )
     assert metric_key(isoquercitrin_smi) not in {c.metric_key for c in cands1_blocked}
 
-    # 2. Lane 2 amide conjugate with strict exclusion of truth from donor lookup
     am_m = float(ExactMolWt(Chem.MolFromSmiles(amide_smi)))
     scan2 = QueryScan(
         precursor_mz=am_m + PROTON,
@@ -290,7 +282,6 @@ def _db_row(smiles: str, *, is_np: bool = True, lit: int = 5) -> dict:
 
 
 def test_p1_1_v4_embargo_required_and_blocks_db_and_hydrolysis(tmp_path: Path):
-    # Keto/enol tautomer pair: acetylacetone keto vs enol (different raw ik14, same metric_key)
     keto = "CC(=O)CC(=O)C"
     enol = "CC(O)=CC(=O)C"
     mk_keto = metric_key(keto)
@@ -299,10 +290,9 @@ def test_p1_1_v4_embargo_required_and_blocks_db_and_hydrolysis(tmp_path: Path):
         Chem.MolFromSmiles(enol)
     )[:14]
 
-    # Two NP parents; one is embargoed via its tautomer metric_key!
     parent_embargoed = enol
     parent_clean = "CC(=O)Oc1ccccc1"
-    part_only_via_embargo = "O=C(O)CCCc1ccccc1"  # needs >=2 surviving non-embargoed parents
+    part_only_via_embargo = "O=C(O)CCCc1ccccc1"
 
     _write_minimal_assets(
         tmp_path,
@@ -327,34 +317,26 @@ def test_p1_1_v4_embargo_required_and_blocks_db_and_hydrolysis(tmp_path: Path):
         ],
     )
 
-    # Without V4 embargo files or explicit v4_embargo_keys, v4_clean=True must fail closed!
     with pytest.raises(FileNotFoundError, match="V4 embargo"):
         ModularNPIndex.load_default(tmp_path, v4_clean=True)
 
-    # Empty embargo set must also be rejected!
     with pytest.raises(ValueError, match="non-empty"):
         ModularNPIndex.load_default(tmp_path, v4_clean=True, v4_embargo_keys=set())
 
-    # With verified V4 embargo containing mk_keto:
-    # 1. enol (tautomer of keto) is excluded BEFORE indexing.
-    # 2. part_only_via_embargo now has only 1 surviving parent (<2), so it is NOT derived!
     idx = ModularNPIndex.load_default(tmp_path, v4_clean=True, v4_embargo_keys={mk_keto})
     assert idx.lookup_formula("C5H8O2", exclude_ik14s=set()) == []
     part_fm = CalcMolFormula(Chem.MolFromSmiles(part_only_via_embargo))
     assert idx.lookup_formula(part_fm, exclude_ik14s=set()) == []
-    # Clean parent remains available
     assert len(idx.lookup_formula(CalcMolFormula(Chem.MolFromSmiles(parent_clean)), exclude_ik14s=set())) == 1
 
 
 def test_p1_2_tautomer_exclusion_and_hydrolysis_parent_exclusion():
-    # Part A: keto-enol tautomer exclusion by canonical metric_key (even when DonorRecord has raw ik14)
     enol_smi = "CC(O)=CC(=O)C"
     keto_smi = "CC(=O)CC(=O)C"
     keto_mk = metric_key(keto_smi)
     enol_rec = _rec(enol_smi, prior=3.0)
-    assert enol_rec.ik14 != keto_mk  # raw ik14 differs from canonical tautomer metric_key
+    assert enol_rec.ik14 != keto_mk
 
-    # Part B: hydrolysis parts retaining parent metric_keys
     p1, p2, p3 = "AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC"
     part_2p_smi = "O=C(O)CCCCc1ccccc1"
     part_3p_smi = "O=C(O)CCCCCc1ccccc1"
@@ -389,22 +371,17 @@ def test_p1_2_tautomer_exclusion_and_hydrolysis_parent_exclusion():
 
     idx = ModularNPIndex([enol_rec, rec_2p, rec_3p])
 
-    # Tautomer excluded from formula and mass lookups when excluding canonical metric_key
     assert len(idx.lookup_formula(enol_rec.formula, exclude_ik14s=set())) == 1
     assert idx.lookup_formula(enol_rec.formula, exclude_ik14s={keto_mk}) == []
     assert idx.lookup_mass_window(enol_rec.mass, exclude_ik14s={keto_mk}) == []
 
-    # Hydrolysis part with 2 parents {p1, p2} is dropped when p1 is excluded (remaining=1 < min 2)
     assert len(idx.lookup_formula(rec_2p.formula, exclude_ik14s=set())) == 1
     assert idx.lookup_formula(rec_2p.formula, exclude_ik14s={p1}) == []
     assert idx.lookup_mass_window(rec_2p.mass, exclude_ik14s={p1}) == []
 
-    # Hydrolysis part with 3 parents {p1, p2, p3}: excluding p1 keeps it (remaining=2 >= 2)
-    # AND lowers its effective prior from log1p(3) to log1p(2)!
     assert len(idx.lookup_formula(rec_3p.formula, exclude_ik14s={p1})) == 1
     assert idx.effective_prior(rec_3p, {p1}) == pytest.approx(0.65 + 0.22 * float(np.log1p(2.0)))
     assert idx.effective_prior(rec_3p, {p1}) < rec_3p.prior
-    # Excluding 2 of 3 parents drops it (remaining=1 < 2)
     assert idx.lookup_formula(rec_3p.formula, exclude_ik14s={p1, p2}) == []
 
 
@@ -412,8 +389,6 @@ def test_p2_1_pos_k_carrier_stays_positive():
     assert carrier_of_adduct("[M+K]+") == 2
     assert carrier_of_adduct("[M-H]-") == 3
 
-    # Donor 0: peaks ONLY in slot 2 (pos_K)
-    # Donor 1: peaks ONLY in slot 3 (neg_H)
     cc_off = [0, 0, 0, 2, 2, 2, 2, 2, 4]
     cc_mz = np.asarray([211.050, 315.100, 189.030, 275.080], dtype=np.float32)
     cc_w = np.asarray([1.0, 0.7, 1.0, 0.6], dtype=np.float32)
@@ -426,7 +401,6 @@ def test_p2_1_pos_k_carrier_stays_positive():
         cc_w=cc_w,
     )
 
-    # Positive query matching donor 0's pos_K peaks
     q_pos_mz = np.asarray([211.050, 315.100], dtype=np.float64)
     q_pos_w = np.asarray([1.0, 0.7], dtype=np.float32)
     q_pos_sw = np.sqrt(q_pos_w) / float(np.linalg.norm(np.sqrt(q_pos_w)))
@@ -440,7 +414,6 @@ def test_p2_1_pos_k_carrier_stays_positive():
     assert cos_pos_d0 > 0.99
     assert cos_pos_d1 == 0.0
 
-    # Negative query with donor 0's pos_K peaks must NOT retrieve donor 0 or score it!
     neg_hits_posk = spec_idx.retrieve_subspectrum_donors(
         q_pos_mz, q_pos_w, polarity=-1, max_donor_mass=400.0, exclude_ik14s=set()
     )
@@ -448,7 +421,6 @@ def test_p2_1_pos_k_carrier_stays_positive():
     cos_neg_d0, _ = spec_idx.score_donor_cosine("DONORPOSK00001", q_pos_mz, q_pos_sw, polarity=-1)
     assert cos_neg_d0 == 0.0
 
-    # Negative query matching donor 1's neg_H peaks retrieves ONLY donor 1
     q_neg_mz = np.asarray([189.030, 275.080], dtype=np.float64)
     q_neg_w = np.asarray([1.0, 0.6], dtype=np.float32)
     q_neg_sw = np.sqrt(q_neg_w) / float(np.linalg.norm(np.sqrt(q_neg_w)))
@@ -470,8 +442,6 @@ def test_p2_2_single_peak_no_two_piece_bonus():
     t_formula = CalcMolFormula(Chem.MolFromSmiles(amide_smi))
     cfg = ModularNPConfig()
 
-    # Only [amine + H]+ observed (even repeated in 2 scans at different CEs).
-    # Mathematically this equals ref_pmz - (M_acid - M_H2O), so it matches BOTH pieces!
     ion_am = r_am.mass + PROTON
     scans_single = [
         (np.asarray([ion_am], dtype=np.float64), np.asarray([1.0], dtype=np.float32), t_mass + PROTON, 1),
@@ -484,7 +454,6 @@ def test_p2_2_single_peak_no_two_piece_bonus():
     assert not distinct1
     assert cl_a1 > 0.0 and cl_b1 == 0.0
 
-    # Adding a genuinely distinct observed ion [acid - H2O + H]+ enables the two-piece bonus!
     ion_ac = r_ac.mass - M_H2O + PROTON
     scans_two = [
         (
@@ -500,7 +469,6 @@ def test_p2_2_single_peak_no_two_piece_bonus():
     assert distinct2
     assert cl_a2 > 0.0 and cl_b2 > 0.0
 
-    # End-to-end check: two distinct peaks score >= 1.35 higher than one repeated peak
     idx = ModularNPIndex([r_ac, r_am])
     q_single = [
         QueryScan(t_mass + PROTON, 1, np.asarray([ion_am]), np.asarray([1.0], dtype=np.float32)),
@@ -656,7 +624,6 @@ def test_donor_retriever_forward_loss_and_guided_assembly(tmp_path: Path):
     cfg_r = DonorRetrieverConfig(d_model=32, n_layers=1, n_heads=4, mol_hidden=64, mol_blocks=1, max_peaks=16)
     model = ConjugateDonorRetriever(cfg_r).eval()
 
-    # Forward + multi-positive InfoNCE (verifies duplicate targets in batch are NOT treated as negatives)
     p_mz = torch.tensor([[120.0, 200.0, 0.0], [150.0, 250.0, 300.0]], dtype=torch.float32)
     p_nl = torch.tensor([[180.0, 100.0, 0.0], [200.0, 100.0, 50.0]], dtype=torch.float32)
     p_int = torch.tensor([[1.0, 0.5, 0.0], [0.9, 0.4, 0.2]], dtype=torch.float32)
@@ -685,7 +652,6 @@ def test_donor_retriever_forward_loss_and_guided_assembly(tmp_path: Path):
     )
     assert torch.isfinite(loss) and float(loss.detach()) > 0.0
 
-    # End-to-end retriever-guided assembly: core has NO reference spectrum, found strictly via DonorEmbeddingBank!
     quercetin_smi = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
     isoquercitrin_smi = "O=c1c(OC2OC(CO)C(O)C(O)C2O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
     r_q = _rec(quercetin_smi, prior=1.0, in_lib=False)
@@ -693,7 +659,6 @@ def test_donor_retriever_forward_loss_and_guided_assembly(tmp_path: Path):
     mk_q = metric_key(quercetin_smi)
     mk_iso = metric_key(isoquercitrin_smi)
 
-    # Synthetic unit embeddings: z_nuc aligns perfectly with quercetin (mk_q)
     e_q = np.zeros(32, dtype=np.float32)
     e_q[0] = 1.0
     e_iso = np.zeros(32, dtype=np.float32)
@@ -706,7 +671,6 @@ def test_donor_retriever_forward_loss_and_guided_assembly(tmp_path: Path):
     bank.save(tmp_path / "bank")
     bank_loaded = DonorEmbeddingBank.load(tmp_path / "bank")
 
-    # Query has NO neutral loss peak at 303.050 and NO spectral index — only retriever can find quercetin!
     iso_m = float(ExactMolWt(Chem.MolFromSmiles(isoquercitrin_smi)))
     scan_no_nl = QueryScan(
         precursor_mz=iso_m + PROTON,
@@ -732,7 +696,6 @@ def test_donor_retriever_forward_loss_and_guided_assembly(tmp_path: Path):
     assert mk_iso in {c.metric_key for c in cands_ret}
     assert any(c.metric_key == mk_iso and c.lane == "lane1_retriever" for c in cands_ret)
 
-    # Deferred metric_key resolution + finalize_batch_candidates must match inline exactly
     raw_ret = assemble_query(
         [scan_no_nl],
         [("C21H20O12", 0.95)],
@@ -755,13 +718,11 @@ def test_modular_np_excluded_donors_filtered_before_topk_no_crowding() -> None:
     from casmi.v10_native.specgen_serve import _retrieve_modular_np_donors_batched_torch
 
     top_k = 5
-    n_global_excl = 45  # exceeds old `top_k + 32` buffer!
+    n_global_excl = 45
     n_per_q_excl = 20
     n_elig = 12
     n_tot = n_global_excl + n_per_q_excl + n_elig
 
-    # Construct unit query vector [1, 0, ...] and bank embeddings whose cosine similarity strictly decreases with rank:
-    # ranks 0..44 = globally excluded, ranks 45..64 = excluded for qid=101 only, ranks 65..76 = eligible for all.
     d = 8
     z = np.zeros(d, dtype=np.float32)
     z[0] = 1.0
@@ -791,7 +752,6 @@ def test_modular_np_excluded_donors_filtered_before_topk_no_crowding() -> None:
 
     bank = DonorEmbeddingBank(keys=keys, masses=np.asarray(masses, dtype=np.float64), embeddings_fp16=embs.astype(np.float16))
 
-    # 1. CPU path (`DonorEmbeddingBank.retrieve_top_k`) with small chunk_rows to exercise multi-chunk merging
     cpu_hits_101 = bank.retrieve_top_k(
         z,
         max_mass=500.0,
@@ -802,7 +762,6 @@ def test_modular_np_excluded_donors_filtered_before_topk_no_crowding() -> None:
     )
     assert [k for k, _ in cpu_hits_101] == elig_keys[:top_k]
 
-    # Query 102 does NOT exclude q101_excl -> gets top_k of q101_excl (still skipping all 45 global_excl!)
     cpu_hits_102 = bank.retrieve_top_k(
         z,
         max_mass=500.0,
@@ -814,7 +773,6 @@ def test_modular_np_excluded_donors_filtered_before_topk_no_crowding() -> None:
     expected_102 = [f"QEXCL{r:09d}" for r in range(n_global_excl, n_global_excl + top_k)]
     assert [k for k, _ in cpu_hits_102] == expected_102
 
-    # 2. Batched PyTorch path (`_retrieve_modular_np_donors_batched_torch`, chunked)
     z_batch = torch.from_numpy(np.stack([z, z], axis=0))
     max_masses = np.asarray([500.0, 500.0], dtype=np.float64)
     dev = torch.device("cpu")

@@ -50,7 +50,6 @@ def run(sink, profile):
     workers = min(4, grant())
     count = np.zeros(6, np.int64)
     lo = perf_counter()
-    # Compile once. All worker results are consumed in signed owner order.
     warm = group(b, ids[:BLOCK])
 
     def write(result):

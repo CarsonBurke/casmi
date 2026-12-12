@@ -73,14 +73,10 @@ def condition(index, weight, masks, choice):
 
 
 def augment(index, weight, masks):
-    # P(full, no fragment, no loss) = (0.6, 0.2, 0.2).
-    # Independently omit precursor/adduct/energy metadata for a quarter.
     r = torch.rand((2, len(index)), device=index.device)
     choice = (r[0] < 0.40).long() + (r[0] < 0.20).long() + 3 * (r[1] < 0.25).long()
     return condition(index, weight, masks, choice)
 
 
 def view_index(ids, draw, n):
-    # Draw per observation, not per batch. The caller supplies the static
-    # full/first/second bank in that order. The same molecule is always scored.
     return ids + n * ((draw >= 0.5).long() + (draw >= 0.75).long())

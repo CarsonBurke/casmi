@@ -10,8 +10,6 @@ from casmi.inverse.atom_segment import _boundary
 
 @triton.jit
 def _weight(dp, dl, tol, tight, SHIFT: tl.constexpr, HY: tl.constexpr):
-    # Each side votes for its closest feasible hydrogen shift. Agreement
-    # within tight tolerance receives a separate bonus, only once per path.
     h = tl.floor(dp / HY + 0.5)
     g = tl.floor(-dl / HY + 0.5)
     ep = tl.abs(dp - h * HY)

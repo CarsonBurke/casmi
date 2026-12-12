@@ -24,9 +24,6 @@ def oracle(p, y, tau, cutoff, valid, *, jacobian=False):
     loss = 1 + (0.5 * tau * (a * a).sum(-1) - pred) @ gaps
     if not jacobian:
         return loss
-    # On a fixed face da/dp is the centering map on active positions
-    # divided by tau. All saturated or unavailable coordinates have zero
-    # derivative. Compute it independently of the sorted implementation.
     indicator = np.arange(p.shape[-1])[None, None, :] == y[:, None, None]
     active = (a > 1e-9) & (a < 1 - 1e-9)
     residual = (a - indicator / tau) * active
@@ -71,7 +68,6 @@ def test_gradients_with_misses_and_constant_shift():
     def f(z, miss):
         return posterior_loss(z, y, miss_logit=miss, available=valid, tau=0.13)
 
-    # A directional finite difference with an independent projection oracle.
     dz = torch.tensor([[1.0, 0.4, 0.1, 1.0, -0.7], [-3.0, 1.0, -0.4, 0.2, 1.0]], dtype=z.dtype)
     dm = torch.tensor([-0.1, -0.5], dtype=z.dtype)
     g, h = torch.autograd.grad(f(z, miss).sum(), (z, miss))
@@ -124,16 +120,11 @@ def test_cutoff_and_empty_menu():
 
 
 def test_sampling_correction_is_not_a_posterior():
-    # One true score 0 and a unique dangerous rival at log 9, drawn with
-    # probability .01. Other rivals have vanishing mass. Multiplying the
-    # drawn mass by 100 is unbiased for the denominator but not its inverse.
     full = torch.tensor([[0.0, math.log(9.0), *([-100.0] * 99)]], dtype=torch.double)
     drawn = torch.tensor([[0.0, math.log(900.0)], [0.0, -100.0 + math.log(100.0)]], dtype=torch.double)
     target = torch.zeros(2, dtype=torch.long)
     exact = posterior_loss(full, target[:1])
     induced = posterior_loss(drawn, target) @ torch.tensor([0.01, 0.99], dtype=torch.double)
-    # The target is second. For k >= 2 allocate one unit each to the
-    # two leaders and spread the residual across the 99 equal tiny rivals.
     k = np.arange(1, 26)
     squared = np.where(k == 1, 1.0, 2.0 + (k - 2) ** 2 / 99)
     fee = 0.01 * squared @ (1 / k - np.r_[1 / k[1:], 0.0])
@@ -143,7 +134,6 @@ def test_sampling_correction_is_not_a_posterior():
 
 
 def test_already_separated_leader_has_zero_gradient_despite_ambiguous_tail():
-    # Saturated top-1 must be insensitive to a tie far below the boundary.
     x = torch.tensor([[v, (1 - v) / 2, (1 - v) / 2] for v in (0.8, 0.55, 0.41, 0.999)], requires_grad=True)
     y = torch.ones(len(x), dtype=torch.long)
     pred = award_loss(x, y, cutoff=1)
@@ -167,7 +157,6 @@ def test_numerical_alignment_wide_menu():
         y = np.array([n - 1, n // 2])
         p = np.stack((np.exp(x), np.ones_like(x)))
         p /= p.sum(1, keepdims=True)
-        # FP64 test intentionally uses the same count as the maximal FIT menu.
         a = award_loss(torch.tensor(p, dtype=torch.float32), torch.from_numpy(y))
         b = award_loss(torch.tensor(p), torch.from_numpy(y))
         torch.testing.assert_close(a.double(), b, rtol=0, atol=1e-5)
@@ -184,7 +173,6 @@ def test_scattered_padding_and_valid_zero_probability_jacobian():
     y = np.where(np.arange(len(valid)) % 2, 2, 17)
     y[0] = 35
     expected, g = oracle(p, y, 0.17, 25, valid, jacobian=True)
-    # The valid zero is deliberately inside a fractional allocation.
     assert abs(g[:, 2]).max() > 1e-4
     for dtype, atol in ((torch.double, 2e-10), (torch.float32, 1e-5)):
         x = torch.tensor(np.where(valid, p, np.nan), dtype=dtype, requires_grad=True)

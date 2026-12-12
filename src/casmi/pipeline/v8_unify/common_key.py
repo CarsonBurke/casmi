@@ -63,8 +63,6 @@ from casmi.v8_unify.decision import (
 )
 from casmi.v8_unify.replay import issue_top25_from_scores, resolve_metric_keys
 
-# Verified domain-invariant absolute spectral-fit novelty signals (Claude B2):
-# (column_name, novelty_sign) where higher sign * val means poorer DB fit (more novel).
 DEFAULT_CONFORMAL_SIGNALS: tuple[tuple[str, float], ...] = (
     ("best_su_norag", -1.0),
     ("best_tc_rag", -1.0),
@@ -84,9 +82,6 @@ DEFAULT_NOVELTY_FEATURES: tuple[str, ...] = (
     "c1_m1_prob",
 )
 
-# 100% RAG-free pure-physics conformal novelty signals & features (v12-Grand Smoking-Gun #1 fix):
-# Zero `specuni_rag`, zero `tc_v3_rag`, zero RAG-enabled `e2e_score`, zero `*_rag_lift` so live
-# `quarantine=False` library decoys can NEVER poison `P(C3 | S)` or `pi_slate(q)` (0.0 ULP immunity).
 RAG_FREE_CONFORMAL_SIGNALS: tuple[tuple[str, float], ...] = (
     ("best_su_norag", -1.0),
     ("best_tc_norag", -1.0),
@@ -157,10 +152,6 @@ DEFAULT_ABSENCE_FEATURES: tuple[str, ...] = (
     "c1_m1_prob",
 )
 
-# Strictly RAG-free, within-query scale-invariant & DB-anchored absence features for Stage-A-unscored
-# Pass-2 written hypotheses (`IsoRefine v2`, `Modular NP v2`, `SpecGen v4` where Stage-A `f0`/`s2` are NULL).
-# Excludes `novelty_logit` (sensitive to `_center_global_scale` cohort shift) and `h1_vs_mmax_tc`
-# (TreeCross DB-domain bias on novel Pass-2 structures).
 PASS2_ABSENCE_FEATURES: tuple[str, ...] = (
     "mem_ent",
     "pq_m1_margin_z",
@@ -173,8 +164,6 @@ PASS2_ABSENCE_FEATURES: tuple[str, ...] = (
     "h1_fh_gap_feat",
 )
 
-# Strictly RAG-free, within-query scale-invariant Pass-1 DB-only features for C3 gating (`P_db_abs(S)`).
-# Immune to both `_center_global_scale` cohort shift (DB-only vs full slates) and 0%-CE Orbitrap shift (`H1`).
 DEFAULT_C3_GATE_DB_FEATURES: tuple[str, ...] = (
     "mem_ent",
     "u_m1_margin_z",
@@ -249,8 +238,6 @@ def _prepare_common_key_slots(slots: pl.DataFrame) -> pl.DataFrame:
     if "ik14" not in work.columns:
         exprs.append(pl.lit("", dtype=pl.String).alias("ik14"))
     if "release" not in work.columns:
-        # Strictly prefer RAG-free columns when synthesizing fallback `release` so RAG spikes
-        # can never leak into `um_ord_nov` / `s2_m1_margin_z` / `p2_m_stats` when `rag_free_novelty=True`.
         rel_cands = [
             c
             for c in (
@@ -334,8 +321,6 @@ def dedupe_to_common_keys(
         pl.col("ik14").cast(pl.String) if "ik14" in slots.columns else pl.lit("", dtype=pl.String).alias("ik14"),
     )
 
-    # Always resolve canonical tautomer `metric_key` from `smiles` BEFORE route aggregation/dedup
-    # so raw `ik14` or stale `metric_key` values on different tautomer drawings always merge cleanly.
     if "smiles" in work.columns:
         all_sm = [s for s in work["smiles"].drop_nulls().unique().to_list() if s]
         if all_sm:
@@ -365,7 +350,6 @@ def dedupe_to_common_keys(
     elif "metric_key" not in work.columns:
         work = work.with_columns(pl.col("ik14").alias("metric_key"))
 
-    # Never allow null or empty metric_key to silently collapse distinct candidates
     work = work.with_row_index("__dedupe_rid").with_columns(
         pl.when(pl.col("metric_key").is_null() | (pl.col("metric_key").cast(pl.String) == ""))
         .then(
@@ -377,8 +361,6 @@ def dedupe_to_common_keys(
         .alias("metric_key")
     ).drop("__dedupe_rid")
 
-    # Normalize null route flags (`written`, `member`, `hyp`, `generated`, `in_library`) to False
-    # BEFORE branching on duplicates so BOTH duplicate and no-duplicate paths are strictly null-free.
     w_flag = pl.col("written").fill_null(False).cast(pl.Boolean) if "written" in work.columns else pl.lit(False)
     m_raw = pl.col("member").fill_null(False).cast(pl.Boolean) if "member" in work.columns else (~w_flag)
     flag_exprs: list[pl.Expr] = [
@@ -414,9 +396,6 @@ def dedupe_to_common_keys(
             km,
         )
 
-    # Deterministic, order-independent total tie-break for representative selection:
-    #   route_prio asc (member < edit < written), release desc nulls_last, score desc nulls_last,
-    #   s2 desc nulls_last, ik14 asc nulls_last, smiles asc nulls_last.
     rel_sort = (
         pl.when(pl.col("release").cast(pl.Float64).is_finite())
         .then(pl.col("release").cast(pl.Float64))
@@ -521,11 +500,6 @@ def dedupe_to_common_keys(
     return merged, km
 
 
-# ==============================================================================
-# Absolute Spectral-Fit Novelty Evidence (Claude B2) + Conformal Calibration
-# ==============================================================================
-
-
 def extract_query_meta_from_store(queries_df: pl.DataFrame, spectra_store) -> pl.DataFrame:
     """Extract per-query context (`query_mass`, `median_peaks`, `scans`) directly from a `SpectrumStore`.
 
@@ -626,7 +600,6 @@ def extract_query_novelty_inputs(
         __pq_sd=pl.col("__pq").head(25).std().fill_null(1.0).replace(0.0, 1.0),
     )
 
-    # Second-best C1 probability and top-1 matched peak count for margin-gated C1 acceptance
     has_c1_peaks = "c1_max_n_matched" in mem.columns
     if "c1_prob" in mem.columns:
         c1_sort_cols = ["qid", "__c1_p_clean"] + (["__c1_nm_clean"] if has_c1_peaks else [])
@@ -766,8 +739,6 @@ class ConformalCalibrator:
         z = np.where(np.isfinite(y), raw_resid / max(self.resid_sd, 1e-6), 0.0)
         z = np.clip(np.nan_to_num(z, nan=0.0), -4.0, 4.0)
         qs = np.asarray(self.calib_quantiles, dtype=np.float64)
-        # Finite-sample conformal upper-tail p-value counting ties (>=, with 1e-9 float tolerance):
-        #   p_val = (1 + #{q in qs : q >= z - 1e-9}) / (N + 1) = 1 - #{q < z - 1e-9} / (N + 1)
         cdf = np.searchsorted(qs, z - 1e-9, side="left") / (max(len(qs), 1) + 1.0)
         cdf = np.where(np.isfinite(y), np.clip(cdf, 0.0, 1.0 - 1e-6), 0.5)
         return z, cdf
@@ -866,8 +837,6 @@ class ConformalNoveltyModel:
             reg[0, 0] = 0.0
             beta = np.linalg.solve(Xt.T @ Xt + reg, Xt.T @ yt)
 
-            # Use held-out family-grouped residuals for calibration scale & quantiles so
-            # in-sample ridge shrinkage never makes out-of-sample exact matches look extreme.
             fams_m = fam_all[m]
             n_uniq_fams = len(np.unique(fams_m))
             if n_uniq_fams >= 2:
@@ -964,11 +933,6 @@ class ConformalNoveltyModel:
         )
 
 
-# ==============================================================================
-# Pass-2 Written-Channel Calibration & RAG-Free DB-Only C3 Gate Model
-# ==============================================================================
-
-
 @dataclass(frozen=True)
 class Pass2WrittenCalibration:
     """Strictly RAG-free, W1 5-fold OOF calibrated scoring for Stage-A-unscored Pass-2 written rows.
@@ -985,7 +949,7 @@ class Pass2WrittenCalibration:
     abs_weights: tuple[float, ...] = ()
     tau_h: float = 1.068
     gamma_h: float = 0.60
-    p_in_h: float = 0.65  # exact Bayes Pass-2 coverage at c3_slate_prior=0.184 (board C3=0.25)
+    p_in_h: float = 0.65
     w_fh_hyp: float = 0.25
     edit_align_slope: float = 3.0
     edit_align_offset: float = 4.0
@@ -1197,7 +1161,6 @@ def _align_pass2_hm(
         pl.when(pl.col("__fh").is_finite()).then(pl.col("__fh")).otherwise(None).alias("__fh"),
     )
 
-    # Top Stage-B-scored pure Stage-A hypothesis per query (never anchor on unscored edits or DB members)
     sa_scored = (
         aux.filter(pl.col("__is_sa") & pl.col("__hm").is_not_null() & pl.col("__pq").is_not_null())
         .sort(["qid", "__hm", "ik14"], descending=[False, True, False], nulls_last=True)
@@ -1236,11 +1199,6 @@ def _align_pass2_hm(
     p2_rids = p2_sub["__rid"].to_numpy()
     hm_out[p2_rids] = p2_sub["__hm_new"].to_numpy()
     return hm_out
-
-
-# ==============================================================================
-# Unified Common-Key Bayesian Posterior Issuer (Law of Total Probability)
-# ==============================================================================
 
 
 def _compute_member_ordering(
@@ -1307,7 +1265,6 @@ def _compute_route_tables(
     n_rows = common_slots.height
     is_m = common_slots["is_member"].to_numpy().astype(bool)
     is_h = (common_slots["is_edit"].fill_null(False) | common_slots["is_written"].fill_null(False)).to_numpy().astype(bool)
-    # Fallback: any non-member row is treated as hypothesis
     is_h = is_h | (~is_m)
     use_p2_cal = pass2_cal is not None and bool(pass2_cal.enabled)
     is_p2_row = _identify_pass2_written_mask(common_slots) if use_p2_cal else np.zeros(n_rows, dtype=bool)
@@ -1342,8 +1299,6 @@ def _compute_route_tables(
             )
 
         um_ord = _compute_member_ordering(common_slots, mod_wf, w_fh_member=w_fh_member)
-        # If a query's member `release` slots are degenerate/constant (e.g., native slate without Stage-A release),
-        # fall back on that query to Arm1's scored `um_gap` so ordering never collapses to alphabetical `ik14`!
         if is_m.any():
             mem_spread = (
                 common_slots.filter(pl.Series(is_m))
@@ -1361,7 +1316,6 @@ def _compute_route_tables(
             if bool(flat_m.any()):
                 um_ord = np.where(flat_m, um_gap, um_ord)
 
-        # Uncorrupted slotfill.score(feat) WITHOUT z_within_hyp self-inflation; align by unique __row_id!
         mod_with_rid = mod_wf.with_columns(pl.Series("__row_id", np.arange(n_rows, dtype=np.int64)))
         if "f0" in mod_with_rid.columns:
             mod_with_rid = mod_with_rid.with_columns(
@@ -1378,7 +1332,6 @@ def _compute_route_tables(
         )
         mb_aligned = al_mb["__mb"].to_numpy()
 
-        # Preserve hypothesis evidence for multi-route rows (`is_member & is_h`) where apply_to_slots returned NaN!
         hm_eff = np.asarray(hm_wf, dtype=np.float64).copy()
         multi_h = is_m & is_h & (~np.isfinite(hm_eff))
         if multi_h.any() and is_h.any():
@@ -1605,7 +1558,6 @@ def _compute_route_tables(
         .agg(h_aggs)
     )
 
-    # Member physics Shannon entropy (top-25 DB members)
     ent_rows: list[tuple[int, float]] = []
     for (q,), grp in work.filter(pl.col("__is_m")).select("qid", "__p_phys_q").group_by("qid"):
         pq = grp["__p_phys_q"].drop_nulls().to_numpy()
@@ -1624,7 +1576,6 @@ def _compute_route_tables(
         else pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "mem_ent": pl.Series([], dtype=pl.Float64)})
     )
 
-    # Optional calibrated IsoDiff-v2 cross-channel scalar: max_hyp(iso_gate * iso_delta) - max_mem(iso_gate * iso_delta)
     if "iso_delta" in common_slots.columns:
         if "iso_gate" in common_slots.columns:
             iso_gd_expr = (
@@ -1686,10 +1637,6 @@ def _compute_route_tables(
     )
 
     if has_p2_rows:
-        # Strictly RAG-free (when rag_free_novelty=True) DB-anchored Pass-2 cross-channel features.
-        # Member stats use `work` sorted by `["qid", "__ord", "ik14"]` (RAG-free `um_ord_nov`) so
-        # Pass-2 novelty & `pi_slate` are 0.0 ULP immune to `specuni_rag` / `tc_v3_rag` / `e2e_score`
-        # AND invariant to the number of injected Pass-2 decoys.
         def _fin(col_name: str) -> pl.Expr:
             e = pl.col(col_name).cast(pl.Float64)
             return pl.when(e.is_finite()).then(e).otherwise(None)
@@ -1777,7 +1724,6 @@ def _compute_route_tables(
     if skip_rag_pass:
         return q_df, {}, a1_diag
 
-    # Compute per-route normalized gaps & ranks (supports both disjoint and multi-route keys!)
     n = common_slots.height
     qid_arr = common_slots["qid"].to_numpy().astype(np.int64)
     ik_arr = common_slots["ik14"].to_numpy()
@@ -1996,7 +1942,7 @@ class CommonKeyPosteriorModel:
     abs_bias: float
     abs_weights: tuple[float, ...]
     p_in_m: float = 0.96
-    p_in_h: float = 0.3927272727272727  # exact Bayes coverage ratio => slate prior 0.12 at board C3=0.25
+    p_in_h: float = 0.3927272727272727
     w_fh_member: float = 0.15
     w_phys_gap: float = 0.25
     w_phys_q_gap: float = 0.36
@@ -2088,8 +2034,6 @@ class CommonKeyPosteriorModel:
                     if "has_stagea_h" in jf.columns
                     else np.zeros(jf.height, dtype=bool)
                 )
-                # On mixed queries that already have Stage-B-scored Stage-A hypotheses, never let
-                # Pass-2 calibration drop `p_absent` or `p_in_h` below Stage-A's detection floor.
                 z_p2_eff = np.where(has_sa_q, np.maximum(z_abs, z_p2), z_p2)
                 p_p2_eff = np.where(has_sa_q, np.maximum(p_abs, p_p2), p_p2)
                 p_in_h_p2 = float(np.clip(p2.p_in_h, 1e-6, 1.0))
@@ -2291,8 +2235,6 @@ class CommonKeyPosteriorModel:
 
         res = minimize(obj, np.zeros(1 + len(active_names), dtype=np.float64), method="L-BFGS-B", jac=True, bounds=bounds)
 
-        # Exact Bayes slate-coverage factor p_in_h matching c3_slate_prior at board C3=board_cfg.c3_weight:
-        #   (c3_board * p_in_h) / ((1 - c3_board) * p_in_m) = c3_slate_prior / (1 - c3_slate_prior)
         board_odds = board_cfg.c3_weight / max(1.0 - board_cfg.c3_weight, 1e-6)
         slate_odds = c3_slate_prior / max(1.0 - c3_slate_prior, 1e-6)
         p_in_h = float(np.clip(p_in_m * (slate_odds / max(board_odds, 1e-6)), 1e-3, 1.0))
@@ -2410,8 +2352,8 @@ class IsoDiffArbitrationConfig:
 
     enabled: bool = False
     alpha: float = 0.0
-    mode: str = "bayes_renorm"  # "bayes_renorm" or "slot_reorder"
-    score_col: str = "iso_gate_delta"  # "iso_gate_delta" (iso_gate * iso_delta) or "iso_delta"
+    mode: str = "bayes_renorm"
+    score_col: str = "iso_gate_delta"
     top_k: int = 8
     protect_c1: bool = True
     c1_min_prob: float = 0.80
@@ -2577,7 +2519,6 @@ def apply_isodiff_v2_arbitration(
                 if p_v is not None and np.isfinite(float(p_v)):
                     pi_by_qid[int(q_v)] = float(p_v)
         else:
-            # Infer empirical slate channel mass ratio sum_{H} P(k|S) / sum_{M+H} P(k|S) from base_log_post
             prob_df = pl.DataFrame(
                 {
                     "qid": qids_all.astype(np.int64),
@@ -2652,8 +2593,6 @@ def apply_isodiff_v2_arbitration(
                 use_within = False
                 allow_cross = True
 
-        # In hybrid mode (`cross_channel_min_pi is not None`), `ce0_scale` attenuates ONLY
-        # cross-channel queries on 0%-CE, preserving full within-channel 0%-CE arbitration (e.g. H1).
         apply_ce0 = (q in ce0_qids) and (allow_cross if cfg.cross_channel_min_pi is not None else True)
         alpha_q = alpha * ce0_scale if apply_ce0 else alpha
         if apply_ce0:
@@ -2681,7 +2620,6 @@ def apply_isodiff_v2_arbitration(
                 cross_channel_flips += 1
         applied_q += 1
 
-    # Sanity: keep all finite
     lp = np.nan_to_num(lp, nan=-1e6, posinf=0.0, neginf=-1e6)
     return lp, {
         "enabled": True,
@@ -3037,7 +2975,6 @@ def fit_pass2_written_calibration(
     only_hit_c3: bool = True,
 ) -> Pass2WrittenCalibration:
     """Fit `Pass2WrittenCalibration` strictly on W1 training folds by simulating `f0/s2`-absent scored hypotheses."""
-    # Keep all DB members + only Stage-B-scored hypotheses (exact live Pass-2 regime) with Stage-A f0/a/q/s/s2 masked.
     has_phys = (
         pl.col("specuni_norag").cast(pl.Float64).is_finite()
         if "specuni_norag" in common_slots.columns

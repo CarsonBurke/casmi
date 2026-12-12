@@ -43,20 +43,19 @@ def test_round_trip_and_formula_preserved(smiles):
     ps = products(smiles)
     assert ps
     assert all(CalcMolFormula(Chem.MolFromSmiles(p)) == formula for p in ps)
-    assert len(ps - {canon(smiles)}) > 0  # a symmetric re-pairing can return the seed itself; the search drops it
+    assert len(ps - {canon(smiles)}) > 0
 
 
 def test_one_switch_moves_a_hydroxyl_and_shifts_hydrogen():
     ps = products("CCCCO")
-    assert canon("CCC(C)O") in ps  # O re-attached: (C4-O, C3-H) -> (C3-O, C4-H)
-    assert canon("CCCOC") in ps  # ether: (C4-O... ) ring-free re-pairing
-    assert canon("C=CCC.O") not in ps  # disconnected products are refused
+    assert canon("CCC(C)O") in ps
+    assert canon("CCCOC") in ps
+    assert canon("C=CCC.O") not in ps
 
 
 def test_hydrogen_units_never_pair():
     g = from_smiles("CC")
     rows = switches(g.bonds, g.hs, units(g.bonds, g.hs))
-    # ethane: the only units are hydrogens and one C-C bond whose endpoints coincide with every H unit's atom
     assert len(rows) == 0
 
 
@@ -72,7 +71,6 @@ def test_wl_hash_is_permutation_invariant():
 
 def test_wl_hash_and_fingerprint_ignore_kekule_form():
     g = from_smiles("Cc1ccccc1O")
-    # the other Kekulé form: swap every ring bond order
     ring = [(i, j) for i in range(len(g)) for j in range(i + 1, len(g)) if g.bonds[i, j] and
             Chem.MolFromSmiles("Cc1ccccc1O").GetBondBetweenAtoms(i, j).GetIsAromatic()]
     b = g.bonds.copy()
@@ -85,7 +83,6 @@ def test_wl_hash_and_fingerprint_ignore_kekule_form():
 
 def test_expand_finds_a_one_switch_target():
     seed, target = from_smiles("CCCCO"), from_smiles("CCC(C)O")
-    # same atom order (C C C C O) in both, so the target is a graph on the seed's atoms
     rows, hashes, sims, _ = expand(seed.element, seed.hs, seed.bonds,
                                    fingerprint(target.element, target.hs, target.bonds)[None])
     hit = hashes == wl_hash(target.element, target.hs, target.bonds)

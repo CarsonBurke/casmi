@@ -104,8 +104,6 @@ def _pack(
     C: tl.constexpr,
     H: tl.constexpr,
 ):
-    # One warp per complete candidate. Prefix offsets for hits are
-    # computed on the smaller cut axis. No ordering-dependent atomics.
     q = tl.program_id(0)
     cp = tl.load(C_END + q - 1, q > 0, 0)
     hp = tl.load(H_END + q - 1, q > 0, 0)
@@ -187,7 +185,6 @@ class Store:
         raw = self.c_off[draw]
         c_end = ((self.c_off[draw + 1] - raw) * live).cumsum(0, dtype=torch.int32)
         h_end = ((self.count[slot].int() & 65535) * live).cumsum(0, dtype=torch.int32)
-        # base and owner are strided fields of the entry record.
         base = base.contiguous()
         sizes = torch.stack([c_end[-1], h_end[-1]])
         cut = torch.empty((c, 24), dtype=torch.uint8, device=ids.device)

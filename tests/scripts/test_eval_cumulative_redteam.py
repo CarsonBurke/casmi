@@ -13,8 +13,6 @@ import pytest
 
 from casmi.eval import cumulative as screen
 
-# Deliberately interleaved families with different class counts and multiple owners
-# within strata. The last resampling block has one draw.
 IDS = [f"u{i}" for i in range(13)]
 FAMILY = np.array(["z", "b", "a", "z", "c", "d", "b", "a", "z", "a", "c", "d", "b"])
 MEMBER = np.array([True, False, True, True, True, False, True, False, False, False, False, True, True])
@@ -28,7 +26,6 @@ def design():
 
 
 def test_joint_maximum_matches_explicit_whole_family_resampling(design):
-    # Expand each draw back to owners, bypassing group totals and matrix products.
     values = np.column_stack([FIRST, SECOND])
     owners = [np.flatnonzero(name == FAMILY) for name in sorted(set(FAMILY))]
 
@@ -54,7 +51,6 @@ def test_joint_maximum_matches_explicit_whole_family_resampling(design):
 
 
 def test_reject_draw_when_a_stratum_vanishes():
-    # An all-member family and an all-masked family can yield a one-class draw.
     design = screen.Design.build(["a", "b"], ["f1", "f2"], [True, False], draws=128)
     with pytest.raises(ValueError, match="lost a class"):
         design.measure({"a": np.array([0.25, 0.5])})
@@ -133,8 +129,6 @@ def test_lost_history_never_restarts_the_search(journal, truncate):
 
 def test_concurrent_graders_retain_the_union_of_extreme_draws(journal):
     path, initial = journal
-    # Each new grade has only four extreme draws. Taking the larger of two
-    # quantiles would give 0, whereas the quantile of the joint maximum is 3.
     ready = Barrier(2, timeout=5)
 
     def submit(i):
@@ -163,7 +157,7 @@ def test_regrading_identical_summary_but_changed_owners_fails(monkeypatch, tmp_p
 
     original = submit(FIRST)
     swapped = FIRST.copy()
-    swapped[[0, 3]] = swapped[[3, 0]]  # Same class and family, different owner.
+    swapped[[0, 3]] = swapped[[3, 0]]
     old, new = [design.measure({"change": v}) for v in (FIRST, swapped)]
     np.testing.assert_allclose(old[1], new[1])
     assert old[0]["change"]["delta"] == new[0]["change"]["delta"]
@@ -188,8 +182,6 @@ def test_raw_compare_restores_exact_owner_order_before_registering(monkeypatch, 
     screen.initialize(root / "history.sqlite", blank)
     monkeypatch.setattr(screen, "load_design", lambda _: (design, {}, blank))
 
-    # One extra historical view must be removed. Serving sorted the remaining
-    # queries by opaque ID, independently of the external judge's owner order.
     panel = pl.DataFrame({"uid": ["extra", *IDS], "family": ["extra", *FAMILY]})
     cells = {"v13_C1C2": np.r_[False, MEMBER], "c3": np.r_[False, ~MEMBER], "v13_C3": np.r_[True, ~MEMBER]}
     opaque = np.array([masked.opaque(uid) for uid in IDS])

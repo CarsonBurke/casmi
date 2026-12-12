@@ -30,9 +30,8 @@ CE_GRID_DEFAULT: tuple[float, ...] = (10.0, 20.0, 30.0, 40.0, 55.0, 75.0)
 CE_GRID_COMPACT: tuple[float, ...] = (15.0, 30.0, 45.0, 65.0)
 N_PHYS_FEATURES: int = 44
 N_DOMAINS: int = len(DOMAINS)
-N_ADDUCT_SLOTS: int = 23  # 22 known adducts + 1 unknown slot
+N_ADDUCT_SLOTS: int = 23
 
-# Exact SpecDenoise ABC constants (matches casmi.forward.physics_v5)
 _RING_MIN: float = 0.05
 _RING_MAX: float = 0.55
 _ABOVE_PMZ: float = 0.45
@@ -329,7 +328,6 @@ def extract_features_from_store(store, spec_indices: np.ndarray, *, grass_tau: f
     """Extract 44 physical features from either `SpectrumStore` or `PackedSpectra`."""
     idx = np.asarray(spec_indices, dtype=np.int64)
     if hasattr(store, "peak_off"):
-        # SpectrumStore: raw linear intensity, mode -> charge (+/-1)
         if hasattr(store, "charge"):
             chg = np.asarray(store.charge, dtype=np.int32)
         else:
@@ -389,7 +387,7 @@ class SpectrumCEPredictor(nn.Module):
         self.block1 = nn.Sequential(nn.Linear(h, h), nn.LayerNorm(h), nn.SiLU(), nn.Linear(h, h))
         self.block2 = nn.Sequential(nn.Linear(h, h), nn.LayerNorm(h), nn.SiLU(), nn.Linear(h, h))
         self.out_ln = nn.LayerNorm(h)
-        self.head_reg = nn.Linear(h, 4)  # mu_eff, log_sig_eff, mu_raw, log_sig_raw
+        self.head_reg = nn.Linear(h, 4)
         self.head_grid = nn.Linear(h, len(cfg.ce_grid))
 
     def forward(
@@ -473,30 +471,25 @@ def infer_query_shared_ce_bag(
         lp = lp - _logsumexp(lp, axis=-1, keepdims=True)
 
     b_arr = np.full((S,), float(beta), dtype=np.float64) if np.ndim(beta) == 0 else np.asarray(beta, dtype=np.float64)
-    # Candidate weights pi(c): start uniform 1/K (strictly invariant to candidate order)
     log_pi_c = np.full((K,), -math.log(max(K, 1)), dtype=np.float64)
     q_se = np.exp(lp)
 
     for _ in range(max(1, int(n_iters))):
-        # Exact scan-level marginal evidence:
-        # log q_s(e) = log p(e | S_s) + log sum_c pi(c) * exp(beta_s * L(c, s, e))
-        # Center per-scan across (K, E) for numerical stability (invariant constant per scan!)
-        scaled = b_arr[None, :, None] * L  # (K, S, E)
-        log_ev = _logsumexp(log_pi_c[:, None, None] + scaled, axis=0)  # (S, E)
+        scaled = b_arr[None, :, None] * L
+        log_ev = _logsumexp(log_pi_c[:, None, None] + scaled, axis=0)
         log_q = lp + log_ev
         log_q = log_q - _logsumexp(log_q, axis=-1, keepdims=True)
         q_se = np.exp(log_q)
 
         if cand_temp > 0.0 and n_iters > 1:
-            # Update candidate posterior pi(c) symmetrically across K candidates
-            cand_scores = np.sum(L_sc * q_se[None, :, :], axis=(1, 2))  # (K,)
+            cand_scores = np.sum(L_sc * q_se[None, :, :], axis=(1, 2))
             logits_c = float(cand_temp) * (cand_scores - np.max(cand_scores))
             log_pi_c = logits_c - _logsumexp(logits_c, axis=0)
 
     if score_mode == "expected":
         bag_scores = np.sum(L_sc * q_se[None, :, :], axis=(1, 2))
     elif score_mode == "map":
-        e_star = np.argmax(q_se, axis=-1)  # (S,)
+        e_star = np.argmax(q_se, axis=-1)
         bag_scores = np.sum(L_sc[:, np.arange(S), e_star], axis=1)
     else:
         raise ValueError(f"Unknown score_mode={score_mode!r}")
@@ -522,7 +515,7 @@ def marginalize_ce_bag_lse(
         lp = np.asarray(log_prior_se, dtype=np.float64)
         lp = lp - _logsumexp(lp, axis=-1, keepdims=True)
     b = float(beta)
-    per_scan = _logsumexp(lp[None, :, :] + b * L, axis=-1) / b  # (K, S)
+    per_scan = _logsumexp(lp[None, :, :] + b * L, axis=-1) / b
     return np.sum(per_scan, axis=1)
 
 

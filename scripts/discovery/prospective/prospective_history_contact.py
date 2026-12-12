@@ -113,7 +113,6 @@ def acquires(q, pairs):
 
 def public_aliases(q, table, canonical):
     require(len(canonical) == len(table) and (canonical != b"").all(), "unresolved canonical alias")
-    # Virtual historical IDs occur only inside this public ancestry pass.
     virtual = q.select(key="truth_key", train_ik14s=pl.concat_list("key", "truth_ik14")).with_row_index(
         "mol_id", offset=len(table)
     )
@@ -203,7 +202,6 @@ def chemistry(q, pairs, copies):
         flush=True,
     )
     groups, work = relation.cohort.connected(initial[resolved], cert[resolved], bits[resolved])
-    # Join unresolved nodes only via their proven alias, scaffold and copy links.
     combined = family.closure(
         size, [family.links(np.arange(size), initial), family.links(np.flatnonzero(resolved), groups)]
     )

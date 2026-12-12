@@ -34,7 +34,6 @@ def _bt(d):
     np.fill_diagonal(log_win, -np.inf)
 
     def total(x):
-        # The summation order must not break ties between identical multisets.
         return np.logaddexp.reduce(np.sort(x), axis=1)
 
     return total(log_win) - total(log_win.T)
@@ -103,7 +102,6 @@ def _compare(d, scores, prefix, a, b):
     beaten = (d[a] > 0) & (d[b] > 0)
     if np.any(tail & ~beaten):
         raise ValueError("invalid strict cut")
-    # Probability differences in [-1, 1]. Saturation error below TOL is excluded.
     for name, terms in (("ls", d[a] - d[b]), ("bt", expit(d[a]) - expit(d[b]))):
         for kind, available in (("tail", tail), ("beaten", beaten)):
             result[kind + "_eligible"] = int(available.any())
@@ -114,7 +112,6 @@ def _compare(d, scores, prefix, a, b):
             result[key + "_flip"] += 1
             result[key + "_single"] += int(len(remove) == 1)
             result[key + "_removed"] += len(remove)
-            # Verify every minimal witness against an independently recomputed slate.
             keep = np.ones(len(d), bool)
             keep[remove] = False
             smaller, _ = rank(d[np.ix_(keep, keep)])
@@ -124,7 +121,6 @@ def _compare(d, scores, prefix, a, b):
                 raise ValueError("deletion did not reverse the comparison")
             if kind == "tail":
                 core = ~tail
-                # Absolute rank changes with support, within-prefix order cannot.
                 after = smaller["strict_bt"][core[keep]]
                 if not np.array_equal(after + len(remove), scores["strict_bt"][core]):
                     raise ValueError("strict order depends on defeated outsiders")

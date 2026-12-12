@@ -19,7 +19,6 @@ def corroboration(base, gain, preserved, free):
     added = np.full(gain.shape, -np.inf)
     active = gain > 0
     x = gain[active].astype(float)
-    # log(exp(x)-1) without overflow for highly supported structures.
     added[active] = x + np.log(-np.expm1(-x))
     return base + np.logaddexp(preserved, free + added)
 

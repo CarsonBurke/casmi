@@ -75,7 +75,6 @@ def test_width_order_matches_atom_boundary_and_preserves_rows_in_ties():
 
 
 def test_shared_component_survives_worker_assignment_and_outer_packing():
-    # The first three owners are transitively connected, the fourth is independent.
     owners = np.array([64, 51, 51, 19, 19, 8, 8, 8])
     rows = np.array([15, 15, 9, 9, 1, 206, 207, 208])
     worker = plan.coalesce(owners, rows, np.full(8, 17), workers=2, limit=6)

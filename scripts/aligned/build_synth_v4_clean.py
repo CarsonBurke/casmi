@@ -151,7 +151,6 @@ class KineticForwardWrapper(nn.Module):
         self.neutral_domain = bool(net.cfg.neutral_domain)
         self.with_isotopes = bool(with_isotopes)
 
-        # Static per-adduct lookup tables for item_table geometry
         self.register_buffer("adduct_charge", torch.as_tensor(adducts.charge, dtype=torch.float32), persistent=False)
         self.register_buffer("adduct_cmass", torch.as_tensor(adducts.carrier_mass, dtype=torch.float64), persistent=False)
         from casmi.aligned.synth import carrier_hydrogens
@@ -165,7 +164,7 @@ class KineticForwardWrapper(nn.Module):
             "slot_formula": torch.where(batch["frag_base"] > 0, batch["frag_formula"], U),
             "formula_mol": batch["formula_mol"].long(),
         }
-        terms, _ = self.rows_head(frag, glob, batch, s_index)  # (U, ROW_TERMS) fp32
+        terms, _ = self.rows_head(frag, glob, batch, s_index)
 
         with torch.autocast(terms.device.type, enabled=False):
             terms = terms.float()
@@ -183,7 +182,6 @@ class KineticForwardWrapper(nn.Module):
                 "u_drop": torch.zeros(S, dtype=torch.int64, device=dev),
             }
             spec = self.acquisition(u_b)
-            # Build per-instance acquisition tensor `inst` (S, INST_WIDTH) with dummy floor (not applied!)
             zero_s = torch.zeros(S, 1, dtype=torch.float32, device=dev)
             inst = torch.cat([
                 spec.u1.float(), spec.u2.float(), spec.log_pi.float(), spec.r.float(),
@@ -214,7 +212,7 @@ class KineticForwardWrapper(nn.Module):
             }
             k = self.observe._kinetics(terms, inst, cls, kin_b, kin_b)
             z = energy_normaliser(k.capped, k.valid, k.rs, S)
-            log_p = torch.logsumexp(k.capped - gather(z, k.rs)[:, None, :] + k.lpi[:, None, :], -1)  # (R, ITEMS)
+            log_p = torch.logsumexp(k.capped - gather(z, k.rs)[:, None, :] + k.lpi[:, None, :], -1)
             rs = k.rs
 
             if not self.with_isotopes:
@@ -225,11 +223,9 @@ class KineticForwardWrapper(nn.Module):
                 log_p = torch.where(k.valid, log_p, -torch.inf)
                 return {"log_q": log_p, "mz_q": mz0, "rs_q": rs}
 
-            # Exact monoisotope + (+1, +2) isotopologue sub-items (gate-free, floor-free)
-            iso_log = self.observe.isotope_shares(kin_b, rs, k.fidx, k.lt1, k.lt2)  # (R, ITEMS, 3)
-            log_q = log_p[..., None] + iso_log  # (R, ITEMS, 3)
+            iso_log = self.observe.isotope_shares(kin_b, rs, k.fidx, k.lt1, k.lt2)
+            log_q = log_p[..., None] + iso_log
             shift, cols = sub_rows(kin_b, self.observe.adduct_carrier, self.observe.adduct_has_carrier, self.observe.isotopes64)
-            # shift: (3, R), cols: (3, R)
             mzs, valids = [], []
             for o in range(ISOTOPE_ORDERS):
                 mo, vo = item_table(
@@ -239,8 +235,8 @@ class KineticForwardWrapper(nn.Module):
                 )
                 mzs.append(mo)
                 valids.append(vo & k.valid)
-            mz_all = torch.cat(mzs, 0)  # (3R, ITEMS)
-            valid_all = torch.cat(valids, 0)  # (3R, ITEMS)
+            mz_all = torch.cat(mzs, 0)
+            valid_all = torch.cat(valids, 0)
             log_all = log_q.permute(2, 0, 1).reshape(ISOTOPE_ORDERS * rs.shape[0], ITEMS)
             log_all = torch.where(valid_all & torch.isfinite(log_all), log_all, -torch.inf)
             rs_all = rs.repeat(ISOTOPE_ORDERS)
@@ -268,7 +264,6 @@ class KineticPackedRecords(IterableDataset):
         owner = np.concatenate([np.asarray(specs, np.int64) for _, specs in items])
         assert batch["n_spectra"] == len(owner)
 
-        # Populate formula_mol (formulas,), inst_mol_formula (spectra,), row_formula (item_rows,), row_mass (item_rows,)
         s = self.sim_shape.base
         v["formula_mol"][:] = s.mols - 1
         v["inst_mol_formula"][:] = 0
@@ -622,7 +617,6 @@ def main() -> None:
         save_whole(out / "present.npy", present)
         compact(out, arrays, present)
 
-        # Write `eligible.npy` (bool length N_prior) required by `SynthRows` for guarded packs!
         eligible = np.zeros(N, dtype=bool)
         eligible[rows[present.any(1)]] = True
         assert not (eligible & np.asarray(pack.prior_held)).any(), "LEAK: prior_held in eligible!"

@@ -157,7 +157,6 @@ def test_zero_lgbm_bundle_serialization_and_legacy_compat(tmp_path: Path) -> Non
     assert loaded.arm2_cross_channel.anchor_col == "s1u_v5"
     assert loaded.pure_physics.engine_cols == ("specuni_score", "s1u_v5")
 
-    # Legacy compatibility: dicts without base_anchor_col / anchor_col default to "s2"
     d1 = m1.to_dict()
     d2 = m2.to_dict()
     d1.pop("base_anchor_col")
@@ -165,7 +164,6 @@ def test_zero_lgbm_bundle_serialization_and_legacy_compat(tmp_path: Path) -> Non
     assert Arm1WithinFormulaModel.from_dict(d1).base_anchor_col == "s2"
     assert Arm2CrossChannelInterleave.from_dict(d2).anchor_col == "s2"
 
-    # End-to-end score_bundle smoke on synthetic slots
     slots = _synthetic_slots(seed=7)
     sc, diag = score_bundle(slots, loaded, _sf_weights(), arm="arm2")
     assert sc.shape == (slots.height,)

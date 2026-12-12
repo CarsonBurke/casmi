@@ -139,7 +139,6 @@ def process_model(model, table, rows, lengths, left, right, tan, families):
             aux = paired if model.scan_arm == "paired" else diagonal
             full, _ = model.spectrum(index, weight.float(), *aux)
             native_check.append((readout(model, raw) - full).abs().max())
-        # The hidden branch is evaluated on every owner, the large output head only on endpoints.
         for kind, v in signal.items():
             q = readout(model, v[pick])
             queries.setdefault(kind, []).append(q)
@@ -151,7 +150,6 @@ def process_model(model, table, rows, lengths, left, right, tan, families):
     cosines = {}
     for key, q in encoded.items():
         cosines[key] = float(F.cosine_similarity(q, signal).median())
-        # Form the differences in FP64 to avoid a decision from subtracting two nearly equal totals.
         u = (q[positions[0]].double() * targets.double()).sum(1)
         v = -(q[positions[1]].double() * targets.double()).sum(1)
         margins[key] = torch.stack((u, v), dim=1).cpu().numpy()

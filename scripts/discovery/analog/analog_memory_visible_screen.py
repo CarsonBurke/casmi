@@ -39,7 +39,6 @@ def binding():
 def release():
     price = read_receipt(ROOT / "price.json", selected.PIN)
     receipt = read_receipt(ROOT / "packed.json", price["binding"]["packed"])
-    # No derived graph result depends on these scratch files.
     held = [ROOT / name for name in pack.TEMP]
     if not any(p.exists() for p in held):
         return 0

@@ -87,7 +87,6 @@ def pack(aoff, atoms, boff, edges, state, parents, actions, tables):
         pure = labels & (completion.RING - 1)
         cert = certify.certificate(pure, *certify.csr_of(len(labels), ends, orders))
         if not len(cert):
-            # Canonical search explicitly refuses very symmetric proposals.
             length[i] = 0
             continue
         if len(cert) != length[i]:
@@ -110,8 +109,6 @@ def build(root, profile):
         take = slice(None)
     action = chosen["action"][take]
     require(np.array_equal(ix["keys"][action], chosen["tags"][take]), "changed witness")
-    # Distinct actions can be repeated across receivers but never exchange
-    # representatives between receivers merely because a screen hash matches.
     unique, back = np.unique(action, return_inverse=True)
     j = np.searchsorted(ix["offset"], unique, side="right") - 1
     sid = ix["physical"][j]

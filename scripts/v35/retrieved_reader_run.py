@@ -87,7 +87,6 @@ def measure(bundle, components, folds, train_masks):
         "component split across folds",
     )
     arms, detail = reader.crossfit(start, target, x, names, folds, train_masks)
-    # Commit all prediction digests before using historical status or source slices.
     hashes = {k: dict(logits=_sha(score), outside=_sha(z)) for k, (score, z) in arms.items()}
     masks, source = diagnostics(start, target, x, names, bundle["full_present"])
     result = judge.grade(

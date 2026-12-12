@@ -31,7 +31,7 @@ class CoreGraphBlock(nn.Module):
         self.ln1 = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
         self.out = nn.Linear(d, d)
-        self.adj_bias = nn.Embedding(8, heads)  # 0=pad/far, 1=self, 2=single, 3=double, 4=triple, 5=arom, 6=2hop, 7=3hop
+        self.adj_bias = nn.Embedding(8, heads)
         self.ln2 = nn.LayerNorm(d)
         self.ffn = nn.Sequential(nn.Linear(d, d * ffn_mult), ReLU2(), nn.Linear(d * ffn_mult, d))
 
@@ -40,7 +40,7 @@ class CoreGraphBlock(nn.Module):
         q, k, v = self.qkv(self.ln1(x)).view(B, N, 3, self.heads, self.hd).permute(2, 0, 3, 1, 4)
         q = F.rms_norm(q, (self.hd,))
         k = F.rms_norm(k, (self.hd,))
-        bias = self.adj_bias(adj.long()).permute(0, 3, 1, 2).to(q.dtype)  # (B, H, N, N)
+        bias = self.adj_bias(adj.long()).permute(0, 3, 1, 2).to(q.dtype)
         safe_mask = mask | ~mask.any(1, keepdim=True)
         bias = bias.masked_fill(~safe_mask[:, None, None, :], -1e4)
         p = self.dropout if self.training else 0.0
@@ -75,7 +75,6 @@ class CoreDecorator(nn.Module):
         self.register_buffer("dec_token_atoms", torch.as_tensor(self.dvoc.atoms(), dtype=torch.float32), persistent=False)
         self.register_buffer("_feat_scale", torch.tensor([1.0, 1.0, 1.0 / 6.0, 1.0 / 4.0, 1.0 / 4.0], dtype=torch.float32), persistent=False)
 
-        # Graph-aware CoreEncoder (outputs 64 atom tokens aligned 1-to-1 with `<@0>..<@63>`)
         self.core_z = nn.Embedding(128, d, padding_idx=0)
         self.core_feat = nn.Linear(5, d)
         self.core_delta = nn.Linear(2 * N_ELEMENTS + 2 * c.mass_bands, d)
@@ -85,7 +84,6 @@ class CoreDecorator(nn.Module):
         )
         self.core_norm = nn.LayerNorm(d)
 
-        # Equivariant atom-pointer input/output bridge for `<@0>..<@63>`
         self.anchor_in = nn.Linear(d, d)
         self.anchor_type = nn.Parameter(torch.randn(d) * (d ** -0.5))
         self.ptr_q = nn.Linear(d, d, bias=False)
@@ -163,7 +161,7 @@ class CoreDecorator(nn.Module):
 
     def project_logits(self, h: torch.Tensor, core_mem: torch.Tensor, core_mask: torch.Tensor) -> torch.Tensor:
         """`(B, L, d)` decoder states -> `(B, L, base_vocab + max_core)` logits (base SMILES + equivariant atom pointer)."""
-        base_logits = self.writer.output(h)  # (B, L, 52)
+        base_logits = self.writer.output(h)
         q = self.ptr_q(h).float()
         k = self.ptr_k(core_mem).float()
         ptr_logits = torch.einsum("bld,bkd->blk", q, k) * (h.shape[-1] ** -0.5)
@@ -240,7 +238,7 @@ class CoreDecorator(nn.Module):
         ctx_kv = [attn.project_context(ctx_mem) for attn in w.ctx_attn] if ctx_mem is not None else None
         ctx_some = ctx_mask.any(1) if ctx_mask is not None else None
         ctx_safe = (ctx_mask | ~ctx_some[:, None]) if ctx_mask is not None else None
-        core_k = self.ptr_k(core_mem).float()  # (B, 64, d)
+        core_k = self.ptr_k(core_mem).float()
 
         n_layers = len(w.decoder)
         heads = w.config.heads
@@ -260,21 +258,18 @@ class CoreDecorator(nn.Module):
             grouped_cross=True,
         )
 
-        # Expand lightweight automaton state over `draws` per query-core pair
         owner = torch.arange(B, device=device).repeat_interleave(draws)
-        rem = w.heavy(formula_q - core_formula).long()[owner].clone()  # (N, H)
-        free_val = atom_feat[:, :, 3].long()[owner].clone()  # (N, 64)
-        c_mask_n = core_mask[owner]  # (N, 64)
+        rem = w.heavy(formula_q - core_formula).long()[owner].clone()
+        free_val = atom_feat[:, :, 3].long()[owner].clone()
+        c_mask_n = core_mask[owner]
         last_anc = torch.full((N,), -1, dtype=torch.long, device=device)
         cur_anc = torch.full((N,), -1, dtype=torch.long, device=device)
-        # state: 0=EXPECT_ANCHOR_OR_EOS, 1=EXPECT_FIRST_R_OR_BOND, 2=INSIDE_R
         state = torch.zeros(N, dtype=torch.int8, device=device)
         paren = torch.zeros(N, dtype=torch.int16, device=device)
         ring_open = torch.zeros(N, dtype=torch.int64, device=device)
         done = torch.zeros(N, dtype=torch.bool, device=device)
 
-        # Precompute token class masks on device
-        heavy_atoms = self.dec_token_atoms.long()  # (V, H)
+        heavy_atoms = self.dec_token_atoms.long()
         is_heavy = heavy_atoms.sum(-1) > 0
         lparen_id = dvoc.index["("]
         rparen_id = dvoc.index[")"]
@@ -284,7 +279,6 @@ class CoreDecorator(nn.Module):
         for bi in bond_ids:
             is_bond_tok[bi] = True
 
-        # Ring-closure token bit table (supports `1..9` and `%10..%59` in base vocab)
         ring_tok_ids: list[int] = []
         ring_tok_bits: list[int] = []
         tok_ring_bit = torch.zeros(self.total_vocab, dtype=torch.int64, device=device)
@@ -301,7 +295,7 @@ class CoreDecorator(nn.Module):
         ring_bits_t = torch.tensor(ring_tok_bits, dtype=torch.int64, device=device)
 
         first_r_allowed = is_heavy.clone()
-        anc_arange = torch.arange(self.max_core, device=device)[None, :]  # (1, 64)
+        anc_arange = torch.arange(self.max_core, device=device)[None, :]
         row_idx = torch.arange(N, device=device)
 
         ids = torch.full((N, L), dvoc.pad, dtype=torch.uint8, device=device)
@@ -332,15 +326,14 @@ class CoreDecorator(nn.Module):
                         x, cache.ctx[j], cache.ctx_mask, cache.ctx_some, draws=draws, grouped=True,
                     ).to(x.dtype)
 
-            h = w.decoder_norm(x)[:, 0]  # (N, d)
+            h = w.decoder_norm(x)[:, 0]
             b_logits = w.output(h).float()
             qh = self.ptr_q(h).float().view(B, draws, w.config.d)
             p_logits = torch.einsum("bwd,bkd->bwk", qh, core_k).reshape(N, self.max_core) * (w.config.d ** -0.5)
             logits = torch.cat([b_logits, p_logits], dim=-1)
 
-            # Build exact chemical + monotonic + formula + syntax validity mask `(N, V)`
-            rem_ok = (heavy_atoms[None] <= rem[:, None]).all(-1)  # (N, V)
-            rem_zero = (rem == 0).all(-1)  # (N,)
+            rem_ok = (heavy_atoms[None] <= rem[:, None]).all(-1)
+            rem_zero = (rem == 0).all(-1)
             anc_ok = c_mask_n & (anc_arange >= last_anc[:, None]) & (free_val >= 1) & (~rem_zero[:, None])
             balanced = (paren == 0) & (ring_open == 0) & (~is_bond_tok[cur_tok])
 
@@ -349,12 +342,9 @@ class CoreDecorator(nn.Module):
             s1 = state == 1
             s2 = state == 2
 
-            # State 0: expect <@a> (if rem > 0) or <eos> (if rem == 0)
             allowed[:, self.base_vocab_size :] |= s0[:, None] & anc_ok
             allowed[:, dvoc.eos] |= s0 & rem_zero
 
-            # State 1: right after `<@a>` (free_val was ALREADY decremented by 1 on `<@a>`!):
-            # allow heavy atom fitting rem, or `=` (needs >=1 MORE free_val), or `#` (needs >=2 MORE free_val)
             cur_fv = free_val[row_idx, cur_anc.clamp(min=0)]
             s1_base = s1[:, None] & first_r_allowed[None, : self.base_vocab_size] & rem_ok[:, : self.base_vocab_size]
             allowed[:, : self.base_vocab_size] |= s1_base
@@ -362,25 +352,21 @@ class CoreDecorator(nn.Module):
             allowed[:, eq_id] |= just_anc & (cur_fv >= 1)
             allowed[:, hash_id] |= just_anc & (cur_fv >= 2)
 
-            # State 2: inside R_j
             s2_base = s2[:, None] & rem_ok[:, : self.base_vocab_size]
             s2_base[:, dvoc.pad] = False
             s2_base[:, dvoc.bos] = False
             s2_base[:, dvoc.eos] = False
             s2_base[:, lparen_id] &= (~rem_zero) & (~is_bond_tok[cur_tok])
             s2_base[:, rparen_id] &= (paren > 0) & (cur_tok != lparen_id) & (~is_bond_tok[cur_tok])
-            # Forbid consecutive bonds; allow `(=O)` / `(#N)` after `(`; forbid starting a bond when rem_zero & no open ring
             for bi in bond_ids:
                 s2_base[:, bi] &= (~is_bond_tok[cur_tok]) & ((~rem_zero) | (ring_open != 0))
-            # When rem_zero, only allow closing an ALREADY-OPEN ring digit (never open a new ring with 0 atoms left)
             if ring_ids_t.numel() > 0:
-                bit_is_open = (ring_open[:, None] & ring_bits_t[None, :]) != 0  # (N, n_ring)
+                bit_is_open = (ring_open[:, None] & ring_bits_t[None, :]) != 0
                 s2_base[:, ring_ids_t] &= (~rem_zero[:, None]) | bit_is_open
             allowed[:, : self.base_vocab_size] |= s2_base
             allowed[:, self.base_vocab_size :] |= (s2 & balanced)[:, None] & anc_ok
             allowed[:, dvoc.eos] |= s2 & balanced & rem_zero
 
-            # Fallback for dead-ends or already-done sequences -> force EOS
             dead = (~allowed.any(-1)) | done
             logits = logits.masked_fill(~allowed | dead[:, None], -torch.inf)
             logits[:, dvoc.eos] = torch.where(dead, 0.0, logits[:, dvoc.eos])
@@ -391,7 +377,6 @@ class CoreDecorator(nn.Module):
             logp = logp + torch.where(done, 0.0, step_lp)
             ids[:, t + 1] = torch.where(done, dvoc.pad, nxt.to(torch.uint8))
 
-            # Branchless automaton update (zero GPU->CPU syncs per step!)
             active = ~done
             hit_eos = active & (nxt == dvoc.eos)
             hit_anc = active & (nxt >= self.base_vocab_size)
@@ -401,7 +386,6 @@ class CoreDecorator(nn.Module):
 
             ai = (nxt - self.base_vocab_size).clamp(0, self.max_core - 1)
             cur_a_safe = cur_anc.clamp(min=0)
-            # Decrement free_val via scatter_add (no .any() host sync!)
             dec_anc = torch.where(hit_anc, -1, 0)
             free_val.scatter_add_(1, ai[:, None], dec_anc[:, None])
             dec_bo = torch.where(hit_eq, -1, 0) + torch.where(hit_hash, -2, 0)

@@ -55,11 +55,10 @@ def _binding():
         aligned.parent / "denovo/tokens.py",
         aligned.parents[1] / "nn/transformer.py",
     )
-    # Keyed and digested as before the layout, so receipts issued then still bind (`casmi._moved.recorded`).
     hashes = dict(_moved.recorded(p, file_digest(p)["sha256"]) for p in source)
     require(
         hashes["scripts/discovery/density_inputs.py"]
-        == "b74ed9a2e41893f9bfe5c572af08990375e28efed8f1b2a231166708792048f7"
+        == "acbf076bee2328253ead11e485485dba3392fff16f13f95a4abcdf5c227b5b39"
         and hashes["scripts/discovery/density_evidence.py"]
         == "645ab038440d25657cd8a8653530602b63960fa264cc274a8204f0a06e581e94",
         "different V5 adapters",
@@ -140,7 +139,6 @@ def _annotate(evidence, inputs, dest):
             out[k][ids] = v
     for table in out.values():
         table.flush()
-    # The same response edit is repeated when a query has multiple hypothesized formulas.
     roster, first, inverse = np.unique(owner, return_index=True, return_inverse=True)
     edits = changes[first]
     require(

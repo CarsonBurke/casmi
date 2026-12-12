@@ -180,7 +180,6 @@ def encode_scans_packed(
         for bi, sid in enumerate(chunk):
             lo, hi = int(sp_off[sid]), int(sp_off[sid + 1])
             p_mz = np.asarray(sp_mz[lo:hi], dtype=np.float64)
-            # Packed spectra w.npy is linear I / sum(I); take sqrt to match SpectrumPart.inten (sqrt(I)) bit-for-bit!
             p_w = np.sqrt(np.maximum(np.asarray(sp_w[lo:hi], dtype=np.float32), 0.0))
             if len(p_w) > P:
                 sel = np.argpartition(p_w, -P)[-P:]
@@ -578,7 +577,6 @@ def eval_h1_k128_and_wide(model: Stage1UnifiedModel, graph_fn, device: torch.dev
     res: dict = {"agg": agg}
     tau = float(model.tau().item())
 
-    # 1. H1-K128 (0%-CE, 154 primary bags)
     h1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/h1-k128-input"
     h1_ev = ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128"
     h1_b = pl.read_parquet(h1_in / "bags.parquet")
@@ -605,7 +603,6 @@ def eval_h1_k128_and_wide(model: Stage1UnifiedModel, graph_fn, device: torch.dev
         5,
     )
 
-    # 2. H1 Full Wide Pool (2.69M rows, 0%-CE Orbitrap)
     h1_q = pl.read_parquet(H1_WIDE / "queries.parquet")
     h1_paired = pl.read_parquet(H1_WIDE / "paired/paired-rr.parquet")
     h1_ans = pl.read_parquet(H1_WIDE / "scores/base-answers.parquet")
@@ -630,7 +627,6 @@ def eval_h1_k128_and_wide(model: Stage1UnifiedModel, graph_fn, device: torch.dev
         .sort("qid")
     )
 
-    # Deduplicate (fp_row, g_row) pairs
     pair_key = h1_df["fp_row"].to_numpy().astype(np.int64) * 1_000_000_000 + h1_df["g_row"].to_numpy().astype(np.int64)
     _, first_idx, inv_g = np.unique(pair_key, return_index=True, return_inverse=True)
     uniq_fp = h1_df["fp_row"].to_numpy().astype(np.int64)[first_idx]
@@ -769,7 +765,6 @@ def eval_w1_full_db(
     )
     cands = cands.join(inv_df, on=["qid", "ik14"], how="left").join(rk_df, on=["qid", "ik14"], how="left")
 
-    # Map SMILES to fp_cache + graph_cache
     uniq_s = cands["smiles"].unique()
     fpc = fp_cache()
     gc_c = graph_cache()
@@ -779,7 +774,6 @@ def eval_w1_full_db(
     graphs = GraphStore.cached(gc_c)
     _madvise_random(fps.idx); _madvise_random(fps.val); _madvise_random(graphs.data)
 
-    # Encode all W1 query scans from W1_PACKED/spectra
     w1_qdf = pl.read_parquet(W1_PACKED / "queries.parquet")
     q_to_sids = {int(r[0]): [int(s) for s in r[1]] for r in w1_qdf.select("qid", "spectra").iter_rows()}
     z_q_map = encode_scans_packed(model, qids, q_to_sids, W1_PACKED / "spectra", device)
@@ -830,7 +824,6 @@ def eval_w1_full_db(
             jnt_s = jnt_arr[b:e]
             s1n_s = s1n_arr[b:e]
 
-            # Compute (N_c, M, S, Q) similarity ONCE per query for all 4 aggregations (+ formula consistency term)
             z_sc, z_scf = z_q_map[q]
             S_q, Q_s, D_s = z_sc.shape
             z_mc = z_m[m_idx]

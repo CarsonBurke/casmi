@@ -58,8 +58,8 @@ def _fake_batch(cfg: WriterConfig, vocab: Vocab, b_q: int = 2, b_s: int = 1, b_a
     tokens[:, 1:4] = vocab.index["C"]
     tokens[:, 4] = vocab.eos
     formula = torch.zeros((b_tot, N_ELEMENTS), dtype=torch.int16)
-    formula[:, 0] = 3  # C
-    formula[:, 1] = 8  # H
+    formula[:, 0] = 3
+    formula[:, 1] = 8
 
     ev = {
         "source": torch.zeros(b_ev, dtype=torch.uint8),
@@ -112,14 +112,11 @@ def test_se_donor_adapter_zero_init_and_gradients():
     assert em.shape == (3, 5, 32)
     assert emk.shape == (3, 5)
     assert chd.shape == (3, 4, 16)
-    # Exact zero output at initialization
     assert torch.all(em == 0.0)
     assert torch.all(chd == 0.0)
-    # Exact mask parity
     assert emk[2].sum().item() == 0
     assert emk[0].tolist() == [True, True, True, False, False]
 
-    # Non-zero first-step gradients on all three zero-init gates
     loss = (em.sum() + chd.sum())
     loss.backward()
     assert ad.gate_q.grad is not None and ad.gate_q.grad.abs().sum().item() > 0.0
@@ -139,7 +136,6 @@ def test_specgen_v4_exact_step0_parity_with_v2():
     qp = torch.randn(3, 6, 16)
     pv = torch.ones(3, 6, dtype=torch.bool)
 
-    # With zero-init se_adapter, ctx_hdr_delta == 0 and se extra tokens == 0 -> close/matching v2 when se_valid=0
     ev_nose = dict(ev)
     ev_nose["se_q_valid"] = torch.zeros_like(ev["se_q_valid"])
     ev_nose["se_d_valid"] = torch.zeros_like(ev["se_d_valid"])
@@ -154,7 +150,6 @@ def test_specgen_v4_encode_matches_forward():
     vocab = _tiny_vocab()
     cfg = _tiny_cfg(vocab)
     v4 = SpecGenWriterV4(cfg, vocab, d_specuni=16, d_se=16).eval()
-    # Open gates so se_adapter actively contributes
     with torch.no_grad():
         v4.se_adapter.gate_q.fill_(0.2)
         v4.se_adapter.gate_d.fill_(0.2)
@@ -184,7 +179,6 @@ def test_apply_se_donor_dropout_masks_both_channels():
     assert torch.all(dropped["se_sim"] == 0.0)
     assert torch.all(dropped["se_dm"] == 0.0)
     assert torch.all(dropped["se_d_valid"] == 0)
-    # Query z_se stays intact when q_drop_prob == 0.0
     assert torch.all(dropped["se_q_valid"] == 1)
     assert torch.equal(dropped["se_q"], ev["se_q"])
 
@@ -211,14 +205,12 @@ def test_batches_external_context_flag_allows_no_legacy_analog_store(tmp_path):
     vocab = _tiny_vocab()
     cfg = _tiny_cfg(vocab)
     b = (Bucket(16, 2, 0, 0),)
-    # Without external_context=True, context > 0 without analog_store must still raise
     try:
         Batches(tmp_path, cfg, buckets=b, analog_store=None)
         raised = False
     except ValueError:
         raised = True
     assert raised
-    # With external_context=True, init succeeds and preserves flag across __getstate__
     ds = Batches(tmp_path, cfg, buckets=b, analog_store=None, external_context=True)
     assert ds.external_context is True
     assert ds.__getstate__()["external_context"] is True

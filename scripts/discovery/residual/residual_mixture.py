@@ -194,7 +194,6 @@ def select(tims, n=N):
 @torch.no_grad()
 def block(net, x, where, a, b, pair, tims):
     peaks = torch.tensor(x)
-    # Disregard absolute logit or identity. Apply the production input transform.
     recurrent = yield_reader.coincidences(peaks).bfloat16()
     exposure = ion_hazard.exposure_features(peaks)
     index = torch.tensor(where)
@@ -206,7 +205,6 @@ def block(net, x, where, a, b, pair, tims):
     alternative = torch.tensor(b[where][:, 1], dtype=torch.float64)
     f = alternative + torch.tensor(b[where][:, 2], dtype=torch.float64)
     matched = shifted(rows, direct, e)
-    # Store rival differences only when both masses are unambiguous.
     keep = pair[where]
     competing = shifted(rows[keep], alternative[keep], f[keep])
     result.update(
@@ -318,7 +316,6 @@ def run(scope):
         & (v.values[virtual, :, 6] == v.source.values[q, :, 6])
     )
     common = np.broadcast_to((rival == virtual)[:, None], nominal.shape)
-    # The original adduct is used for eligibility only.
     x = v.values[virtual, :, :8]
     summary = census(x, source, nominal, a, b, common)
     times["census"] = perf_counter() - setup

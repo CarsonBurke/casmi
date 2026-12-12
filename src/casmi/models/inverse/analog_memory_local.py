@@ -18,15 +18,15 @@ from casmi.inverse.analog_memory import KEEP, PEAKS, ref
 from casmi.inverse.analog_memory_support import _count
 
 NAMES = (
-    "memory_inventory",  # unchanged side's entire atom inventory
-    "memory_rooted",  # unchanged attachment-rooted labelled graph
+    "memory_inventory",
+    "memory_rooted",
     "memory_root_direct",
     "memory_root_loss",
-    "memory_root_fraction",  # power weighted by fraction of both parents conserved
-    "memory_largest_root",  # largest unchanged fraction, even on a weak ion
-    "memory_distinct_root",  # fraction weighted by inverse multiplicity
-    "memory_two_sided",  # direct and shifted anchor on the same donor
-    "memory_localized",  # assigned power times root union when a change can lie outside every retained side
+    "memory_root_fraction",
+    "memory_largest_root",
+    "memory_distinct_root",
+    "memory_two_sided",
+    "memory_localized",
 )
 CONTROLS = ("memory_shared_peak", "memory_unique_five")
 CHANNELS = len(NAMES) + len(CONTROLS)
@@ -52,8 +52,6 @@ def _element(whole, cut, oriented, i):
 
 @njit(cache=True, inline="always")
 def _inventory(a, b, x, y, u, v):
-    # Side values use unsigned storage with a charge bias of 128. Never
-    # subtract as bytes, especially for negative side charge.
     for i in range(5, 24):  # noqa: SIM110 -- Numba needs explicit early exit
         if i != 7 and _element(a, x, u, i) != _element(b, y, v, i):
             return False
@@ -62,8 +60,6 @@ def _inventory(a, b, x, y, u, v):
 
 @njit(cache=True, inline="always")
 def _typed(a, b):
-    # Same formal charge, H count, element, degree, aromaticity, ring
-    # environment and hybridization. Reject lossy site contraction/overflow.
     return (
         a[0] == b[0]
         and a[1] == b[1]
@@ -142,8 +138,6 @@ def same_root(a, b, x, y, ax, by, temp):
         row += 1
     if used != ax:
         return False
-    # All atoms outside this side are unassigned. Clearing the whole mapping
-    # here prevents a previous graph's port neighbor from closing a false ring.
     map_a[:] = -1
     map_a[x] = y
     used = _bit(y)
@@ -262,7 +256,6 @@ def _resolve(graph, donor, slot, d, hit, q, library, p, link, support, cover, te
         support[2] = max(support[2], w * retained)
         support[3] = max(support[3], retained)
         support[4] += 1
-        # Only read the mask pair when this placement is unique.
         cover[0] = left
         cover[1] = right
 

@@ -391,7 +391,6 @@ def _validate_stage_a_fallback_events(events: list[dict], *, n_test: int) -> tup
     max_sa_fallbacks = max(5, int(0.05 * max(0, int(n_test))))
     total_affected = 0
     for ev in fb_events:
-        # Must carry an explicit per-query affected count or per-query ID; otherwise treat as stage-wide and fail closed!
         explicit_count: int | None = None
         for k in ("n_affected_queries", "affected_queries", "n_queries"):
             v = ev.get(k)

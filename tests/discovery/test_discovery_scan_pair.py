@@ -9,7 +9,6 @@ from scripts.discovery.scan_inputs import Rows
 
 
 def sample():
-    # Equal marginals, different pairings at four increasing energies.
     x = np.eye(4, dtype=np.float32)
     a = x[[0, 1]].sum(0)
     b = x[[0, 3]].sum(0)
@@ -74,7 +73,6 @@ def test_moment_and_derivative_match_dense_reference(arm):
         return torch.autograd.grad(y, m.pair.weight, g)[0]
 
     torch.testing.assert_close(grad(p), grad(q))
-    # Padding and row order must never influence a score.
     r.scans[:4] = r.scans[:4].flip(0)
     torch.testing.assert_close(p, m.moment(*r.batch(ids, arm=arm)))
 

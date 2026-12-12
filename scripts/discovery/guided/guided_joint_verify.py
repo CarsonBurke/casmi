@@ -30,7 +30,6 @@ def run(scope):
     rows = np.arange(n)
     active = 0
     for k in range(16):
-        # Each owner sees all 16 interventions, mixed across the batch.
         deleted = (rows + k) % 16
         v = b.view(deleted)
         require(

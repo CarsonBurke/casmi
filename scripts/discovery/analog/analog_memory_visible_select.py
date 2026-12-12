@@ -50,8 +50,6 @@ def issue():
     reused = source.kernel.reuse(keys, p(old["sid"], old["shift"], width))
     first = earlier["block"][:-1]
     narrow = source.kernel.reuse(keys, p(earlier["sid"][first], earlier["shift"][first], width))
-    # Select the old expansion exactly once, including equations that
-    # appeared only in the original singleton beam.
     require(
         np.array_equal(old["reused"][reused[reused >= 0]], narrow[reused >= 0]), "old action set mismatch"
     )

@@ -105,7 +105,6 @@ def conditions(owner, n, channel, energy, strength, empty, left, right):
     lo, hi = count[left], count[right]
     cross = np.any(channel[left] != channel[right], axis=1)
     gap = np.max(np.abs(ce[left] - ce[right]), axis=1)
-    # An owner's class is the highest priority pair across every two-scan subset.
     kind = np.select([cross, (lo == 0) | (hi == 0), (lo != hi) | (gap > 1), gap > 0], [5, 4, 3, 2], 1)
     category = np.zeros(n, dtype=int)
     np.maximum.at(category, owner[left], kind)
@@ -158,7 +157,6 @@ class View:
         return cls(start, group, slot)
 
     def instances(self, d):
-        # One entry per scan × Direct slot. The physical grid can alias drawings.
         ids = d["slot_instance"]
         slots = np.repeat(np.arange(len(d["owner"])), np.diff(d["slot_off"]))
         order = np.lexsort((slots, d["scan_ids"][ids]))
@@ -254,8 +252,6 @@ class FamilyBlocks:
         self.exact[name] = (c.weight @ values, dx)
 
     def mixed(self):
-        # Simultaneous band over G, H, the two pooling effects and pooled
-        # gain for each of four exposure scopes and two slot policies.
         first = len(SCORES)
         error = np.hstack([(draw - point)[:, first:] for point, draw in self.exact.values()])
         se = error.std(axis=0, ddof=1)
@@ -317,7 +313,6 @@ def run():
     groups, pair_masks, stats = conditions(owner, n, *spectra(model), empty, left, right)
     require(stats["empty"] == 18, "unexpected empty scan count")
 
-    # Open the answers only after all three score vectors and dose masks are fixed.
     masks = inputs.ancestry(inputs.ANCESTRY)
     c = slate_judge_reference.reference()
     inputs.check_projection(c, meta, d)

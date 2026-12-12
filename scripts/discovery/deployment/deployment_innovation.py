@@ -129,8 +129,6 @@ def run(profile_doc):
         )
         require(all(torch.isfinite(v).all().item() for v in states[arm].values()), "nonfinite state")
         if not profile:
-            # Reproduce the deployed probabilities exactly on the CPU. GPU sigmoid
-            # may round one ulp differently. Keep both sets of measurements.
             cpu = make(arm)
             cpu.load_state_dict(states[arm])
             r = reports[arm]

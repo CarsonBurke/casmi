@@ -17,9 +17,6 @@ def test_projection_conserves_ion_mass_and_coalesces_measured_centroids():
     def ints(*values):
         return torch.tensor(values, dtype=torch.int32)
 
-    # Three repeated measurements at the first centroid compete with the
-    # neighboring fourth peak for item zero. Calibration favors the first
-    # centroid; input peak order breaks the three-way exact tie.
     ep = ints(0, 1, 2, 3, 3, 5)
     ei = ints(0, 0, 0, 0, 1, 2 * ITEMS)
     dm = torch.tensor([.0005, .0005, .0005, -.0005, 0., 0.])

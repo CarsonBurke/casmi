@@ -25,7 +25,6 @@ def _reverse(data):
     """Reverse drawings inside this view, preserving each drawing's measured ion order."""
     start, off = data["start"], data["ion_off"]
     order = np.repeat(start[:-1] + start[1:] - 1, np.diff(start)) - np.arange(start[-1])
-    # The half-view builder verifies equal peak counts inside every acquisition.
     take = np.repeat(off[order] - off[:-1], np.diff(off))
     take += np.arange(len(take))
     return {**data, "obs": data["obs"][take], "global": data["global"][order]}, order
@@ -86,8 +85,6 @@ def _checked_view(data, teacher, heads, device):
     logits, odds = _score(data, teacher, heads, device)
     other, reverse = _reverse(data)
     repeat, other_odds = _score(other, teacher, heads, device)
-    # The reversal is its own inverse. The expansion policy orders whole
-    # acquisitions by outside odds, so preserve ties between acquisitions too.
     errors = {"choice": _verify(logits, repeat[reverse], data["start"])}
     for name, x in odds.items():
         errors[name] = _verify(x, other_odds[name], np.array([0, len(x)]))
@@ -105,11 +102,8 @@ def predict(data, teacher, heads, device):
     small, visible = nested_view.half(data)
     seen, odds, small_errors = _checked_view(small, teacher, heads, device)
     del small
-    # The complete competition is never passed to a head or its normalizer.
     full, _, full_errors = _checked_view(data, teacher, {}, device)
 
-    # Restore an index vector once. The signed reader accepts only finite
-    # float64, whereas the published hidden scores must be negative infinity.
     ids = np.arange(len(full), dtype=np.float64)
     index = hold.restore(ids, False)
     require(np.array_equal(np.sort(index), ids), "invalid canonical assignment")

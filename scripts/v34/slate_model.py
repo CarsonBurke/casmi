@@ -15,8 +15,6 @@ import math
 import numpy as np
 from numba import njit
 
-# Working order keeps adjacent peak features contiguous in the inner loop.
-# The public basis is always in the signed package order.
 _EVIDENCE = (
     "matched",
     "posterior",
@@ -154,7 +152,6 @@ def _edge(i, j, g, x, valid, p, w, cos, edge):
             edge[pos + t] += delta * uniform
             edge[pos + _WIDTH + t] += delta * wt
 
-        # These three features depend on the pair's common observed weight or shift.
         imbalance = absolute = shape = 0.0
         if left:
             imbalance = (weight - p[i, k]) / (weight + p[i, k] + 1e-8)

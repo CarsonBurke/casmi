@@ -130,7 +130,6 @@ def mixtures(block_mass: np.ndarray, visible_mass: np.ndarray) -> tuple[np.ndarr
         raise ValueError("visible mass-band shares must sum to one")
     class_share = np.array([C1_CENTRE, 1 - C1_CENTRE])
     placeholder = (class_share[:, None] * visible_mass).ravel()
-    # Rake the archived class-by-mass table to the host median and probe C1 centre.
     host = block_mass.reshape(2, len(BANDS)).copy()
     above_median = np.array([False, True, True])
     for _ in range(100):
@@ -171,7 +170,6 @@ def evaluate(panel: pl.DataFrame, ranks: pl.DataFrame, visible_mass: np.ndarray,
     weight = paired["weight"].to_numpy()
     np.add.at(denominator, (owner, block), weight)
     delta = paired["delta"].to_numpy()
-    # Serialized reciprocal ranks can differ by a rounding bit between tapes.
     np.add.at(numerator, (owner, block), weight * np.where(np.abs(delta) < 1e-12, 0, delta))
     support = (denominator > 0).sum(axis=0)
     if np.any(support == 0):

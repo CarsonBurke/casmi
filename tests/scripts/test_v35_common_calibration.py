@@ -136,8 +136,6 @@ def test_net_movement_is_conserved_and_tie_neutral():
     owner = np.array([0, 0, 1, 1, 2, 2])
     writer = np.array([True, False, True, False, True, False])
     x = np.array([-2.0, 0.0, 1.0, 0.0, 0.0, 0.0])
-    # Only the maximum contributes. The two tied top scores on owner 2
-    # have one writer-only key and no auxiliary difference.
     table = np.zeros((6, 4))
     table[:, 1] = [3.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     theta = np.ones((3, 6))

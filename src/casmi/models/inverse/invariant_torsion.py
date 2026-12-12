@@ -54,7 +54,6 @@ def contract():
 
 @njit(inline="always")
 def _bit(a, b, c, d):
-    # Minimize over forward and reverse paths, as for the unchanged RDKit path.
     if a > d or (a == d and b > c):
         a, b, c, d = d, c, b, a
     h = pickled._combine(np.uint64(0), a)
@@ -97,8 +96,6 @@ def _row(atom, ends, features, before, after):
         degree[j] += 1
         order_sum[i] += kind
         order_sum[j] += kind
-    # numPi = explicit_valence - explicit_H - degree
-    #       = total_valence - total_H - degree. Graph H is exact.
     code = np.empty(n, np.uint64)
     for i in range(n):
         e, d, h, ar, hyb, v = atom[i, 0], degree[i], atom[i, 2], atom[i, 4], atom[i, 7], atom[i, 8]
@@ -132,7 +129,6 @@ def _row(atom, ends, features, before, after):
                 if x != y:
                     new = old
                 elif x < u and x < v:
-                    # This is the unique opposite edge of the v1 root x.
                     triangles += 1
                     low, mid, high = a, b, c
                     if low > mid:
@@ -201,7 +197,6 @@ class Packet:
         _check(_issuer is _ISSUER, "use project() to issue v2 features")
 
     def __reduce__(self):
-        # Never attach the current contract to bytes unpickled from a prior law.
         raise TypeError("v2 packets are ephemeral, persist the signed fit evidence")
 
     def _view(self):

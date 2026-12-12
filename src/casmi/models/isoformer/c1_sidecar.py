@@ -92,7 +92,6 @@ class C1CandidateStore:
         pol = np.clip(agg["_pol"].to_numpy().astype(np.float32), 0.0, 1.0)
         p_thr = float(min_prob)
         if margin_gate:
-            # Compute per-bag leave-one-out maximum probability (handles ties & singleton bags cleanly)
             ids_arr = keys[:, 0]
             other_max = np.zeros(len(keys), dtype=np.float32)
             i = 0
@@ -106,7 +105,6 @@ class C1CandidateStore:
                     seg = prob[i:j]
                     top_pos = int(np.argmax(seg))
                     top_val = float(seg[top_pos])
-                    # Second highest across all other rows in this bag
                     second_val = float(np.max(np.delete(seg, top_pos)))
                     other_max[i:j] = top_val
                     other_max[i + top_pos] = second_val
@@ -358,7 +356,6 @@ def build_s3_fit_c1_pairs(
         )
         .select("bag_id", "row", "key", "query_row", "lib_row", "ref_lib")
     )
-    # Full-bag library exclusion + full-bag copy-component exclusion
     q_libs = q.select("bag_id", "query_lib").unique()
     q_comps = (
         queries.with_columns(comp=pl.Series(guard.components[queries["query_row"].to_numpy()]))

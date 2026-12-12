@@ -10,7 +10,6 @@ from scripts.v34 import slate_inputs_ancestry as ancestry
 
 
 def test_complete_sorted_grid_deduplicates_per_scan_and_keeps_unsupported_slots():
-    # Shared drawings within and across owners. The final owner has no acquisitions.
     g = grid.schedule([0, 0, 0, 0, 1, 2], [88, 5, 88, -1, 5, 5], [0, 1, 0], 3)
     assert g["scan_ids"].tolist() == [0, 0, 1, 2, 2]
     assert g["rows"].tolist() == [5, 88, 5, 5, 88]
@@ -46,7 +45,6 @@ def test_equal_scan_weight_empty_peak_scans_and_no_supported_scan():
     slots, counts = grid.aggregate(d, x, per_peak=True, supported_only=True)
     np.testing.assert_allclose(slots, [0.5, np.nan, np.nan])
     assert counts.tolist() == [2, 0, 0]
-    # Aggregate decisions based on global scans even when the fragment subset is empty.
     np.testing.assert_allclose(grid.aggregate(d, [4, 5, 6, 8])[0], [6, 5, np.nan])
     for invalid in ([4, 5, 6], [4, 5, 6, np.inf]):
         with pytest.raises(ValueError, match="invalid scalar"):
@@ -97,7 +95,7 @@ def test_oracle_matches_exhaustive_slot_assignments_with_ties_locked_and_missing
     score = np.array([5, 5, 4, 1, 0, 3, 1, 1, 2, 1], float)
     start = np.array([0, 5, 8])
     truth = np.arange(len(score)) == 3
-    truth[6] = True  # fixed while its two rivals exchange places
+    truth[6] = True
     move = np.array([1, 0, 1, 1, 1, 1, 0, 1, 1, 1], bool)
     prior = np.nan_to_num(grouped_rr(start, truth, score))
     values = power.rr_slots(start, score)
@@ -126,7 +124,6 @@ def test_oracle_cutoff_and_tie_credit():
 def test_acquisition_screen_requires_one_supported_scan_and_averages_order():
     from scripts.v34.slate_inputs_selection import accounting
 
-    # Owner zero satisfies the two tests on different scans. Either second test removes it.
     masks = dict(energy=[1, 0, 1, 0], instrument=[0, 1, 1, 1], coverage=[1, 1, 1, 1])
     accepted, debit = accounting(np.array([0, 0, 1, 2]), masks, 3)
     np.testing.assert_array_equal(accepted, [0, 1, 0])

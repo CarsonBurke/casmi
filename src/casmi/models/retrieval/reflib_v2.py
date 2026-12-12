@@ -33,19 +33,18 @@ from casmi.spectral import _centroid, _weighted
 
 MIRROR_SIM = 0.95
 COPY_SIM = 0.99
-COPY_MIN_PEAKS = 4  # below this a copy can't be told from an independent acquisition (casmi.data.mirrors N_MIN)
-COPY_PREC = 1.5  # Da: some libraries store a recomputed precursor for a copied record (casmi.data.mirrors)
-COPY_ADDUCT_TOL = 0.05  # Da: tolerance for cross-adduct duplicate detection (e.g., [M+H]+ vs [M+Na]+)
+COPY_MIN_PEAKS = 4
+COPY_PREC = 1.5
+COPY_ADDUCT_TOL = 0.05
 FRAG_MARGIN = 1.6
 TOL_DA = 0.01
 TOL_PPM = 10.0
 BIN = 100.0
 DENSITY_PPM = 5.0
-LIB_N_BUCKETS = (1, 2, 4, 9)  # lower edges: 1, 2-3, 4-8, 9+
+LIB_N_BUCKETS = (1, 2, 4, 9)
 SIM_KNOTS = (0.0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95)
 _MMAP_MIN_BYTES = 1 << 24
 
-# Canonical single-molecule carrier adducts (Rule 9: derived automatically from chem.TEST_ADDUCTS + acetate).
 _CANONICAL_COPY_ADDUCTS: tuple[str, ...] = (*TEST_ADDUCTS, "[M+C2H4O2-H]-")
 
 
@@ -87,8 +86,6 @@ def canonical_adduct_shift_deltas(adduct_names: tuple[str, ...] = _CANONICAL_COP
 
 COPY_ADDUCT_DELTAS_POS, COPY_ADDUCT_DELTAS_NEG = canonical_adduct_shift_deltas()
 
-
-# --- similarity kernels (v13 `entropy_similarity`, split so each spectrum is prepared once) -----------------------
 
 @njit(cache=True)
 def _prep(mz, intensity, cut):
@@ -246,8 +243,6 @@ def write_reflib(out: Path, **arrays: np.ndarray) -> None:
         np.save(out / f"{k}.npy", np.asarray(v))
 
 
-# --- calibration design (shared with the fit) ----------------------------------------------------------------------
-
 def lib_n_bucket(lib_n) -> np.ndarray:
     return np.searchsorted(LIB_N_BUCKETS, np.maximum(np.asarray(lib_n), 1), side="right") - 1
 
@@ -357,7 +352,6 @@ def _possible_copies(refs, off, mz, f_mz, f_p, g_mz, g_p, min_sim):
     full_order = np.argsort(-f_p)
     frag_order = np.argsort(-g_p)
     keep = np.empty(len(refs), dtype=np.bool_)
-    # Include the equality boundary under float64 summation roundoff.
     max_missing = 2.0 * (1.0 - min_sim) + 1e-10
     for j, r in enumerate(refs):
         raw = mz[off[r]:off[r + 1]]
@@ -464,21 +458,19 @@ class Reflib:
         self._orig_row_order = np.argsort(orig_rows_arr, kind="stable")
         self._orig_row_sorted = orig_rows_arr[self._orig_row_order]
         self.mk_n_spec = np.bincount(self.spec_mk, minlength=n_mk)
-        # key mass: a neutral structure's where the key has one (charged forms share the key, off by a proton)
         neutral_last = np.argsort(np.asarray(self.mol_charge) == 0, kind="stable")
         self.mk_mass = np.full(n_mk, np.nan)
         self.mk_mass[self.mol_mk[neutral_last]] = np.asarray(self.mol_neutral_mass)[neutral_last]
         self._mass_order = np.argsort(self.mk_mass)
         self._mass_sorted = self.mk_mass[self._mass_order]
         self.mk_mol = np.empty(n_mk, np.int64)
-        self.mk_mol[self.mol_mk[::-1]] = np.arange(len(self.mol_mk))[::-1]  # first structure of each key
-        self.mk_embargo = np.zeros(n_mk, bool)  # by key: an embargoed structure embargoes every spelling of it
+        self.mk_mol[self.mol_mk[::-1]] = np.arange(len(self.mol_mk))[::-1]
+        self.mk_embargo = np.zeros(n_mk, bool)
         self.mk_embargo[self.mol_mk[np.asarray(self.mol_h2_embargo)]] = True
         self.spec_neutral_mass = self.mk_mass[self.spec_mk]
         cal = Path(calibration) if calibration else root / "calibration.json"
         self.calib = json.loads(cal.read_text()) if cal.exists() else None
 
-    # --- lookups ---------------------------------------------------------------------------------------------------
 
     def key_id(self, mk) -> int | None:
         return self.mk_id.get(mk if isinstance(mk, bytes) else str(mk).encode())
@@ -550,7 +542,6 @@ class Reflib:
         inv[o] = np.arange(n)
         return full[inv], fr[inv], nm[inv]
 
-    # --- masks -----------------------------------------------------------------------------------------------------
 
     def fast_structure_exclusions(
         self,
@@ -618,7 +609,6 @@ class Reflib:
             if len(truth_libs) and len(t_all):
                 out.append(t_all[np.isin(self.spec_lib[t_all], [lib_ids[n] for n in truth_libs if n in lib_ids])])
         for s in range(len(q.pmz)):
-            # Same-precursor + canonical adduct-shift copy windows under ANY structure, plus optional mirror_sim on truth.
             pmz_s = float(q.pmz[s])
             neg_s = bool(q.neg[s])
             win_parts = [self.precursor_window(pmz_s, neg_s, da=COPY_PREC)]
@@ -652,7 +642,6 @@ class Reflib:
             out.append(np.flatnonzero(self.mk_embargo[self.spec_mk]))
         return np.unique(np.concatenate(out)).astype(np.int64) if out else np.zeros(0, np.int64)
 
-    # --- C1 features -----------------------------------------------------------------------------------------------
 
     def features(self, scans: list[Scan], cand_mks, cand_masses=None, exclude: np.ndarray | None = None,
                  q: Prepared | None = None) -> dict[str, np.ndarray]:
@@ -712,7 +701,6 @@ class Reflib:
                                                          + c["base_intercept"])
         return np.where(f["c1_has_lib"], z, 0.0)
 
-    # --- injection -------------------------------------------------------------------------------------------------
 
     def inject(self, scans: list[Scan], hypotheses, ppm: float = TOL_PPM, exclude: np.ndarray | None = None,
                min_sim: float = 0.0) -> list[dict]:
@@ -743,7 +731,6 @@ class Reflib:
                          **{k: v[j].item() for k, v in f.items()}})
         return rows
 
-    # --- reference spectra for E -----------------------------------------------------------------------------------
 
     def refs(self, scans: list[Scan], R: int = 8, n_prefilter: int = 256, exclude: np.ndarray | None = None,
              c1_share: float = 0.5, n_index: int = 16) -> list[dict]:
@@ -880,10 +867,7 @@ def _analog_prefilter(lib: Reflib, fragment: np.ndarray, intensity: np.ndarray, 
     if not quota:
         return _Prefilter(empty, pure)
     if tied:
-        # Membership may differ, so compute both sets before entropy scoring.
         return _Prefilter(np.argpartition(-acc, k - 1)[:k].copy(), pure)
-    # Defer order only. Capture the tiny peak bins and weights via accumulate,
-    # never a dense score vector or a reference-sized permutation per scan.
     return _Prefilter(sparse, pure, lambda: np.argpartition(-accumulate(), k - 1)[:k].copy())
 
 
@@ -893,7 +877,6 @@ def _analog_scores(lib: Reflib, q: Prepared, s: int, gm: np.ndarray, gy: np.ndar
     if type(lib) is Reflib:
         sl = slice(q.g_off[s], q.g_off[s + 1])
         return _loss_sims(*args, q.g_mz[sl], q.g_p[sl])
-    # Keep adapter-provided similarity implementations for external libraries.
     _, frag, _ = lib._sims(q, np.full(len(refs), s), refs, frag=True)
     return np.maximum(frag, _loss_sims(*args))
 
@@ -913,9 +896,6 @@ def search_references(lib: Reflib, scans: list[Scan], *, R: int | None = 8, temp
         return [], pool
     if exclude is not None and len(exclude):
         exclude = np.asarray(exclude)
-        # Reflib.refs historically accepted NumPy boolean masks and negative
-        # row indices. Preserve those semantics and reject invalid rows even
-        # when a scan has no fragment peaks.
         if quota and (exclude.dtype.kind not in "iu" or exclude.min() < 0 or exclude.max() >= lib.n_spec):
             exclude = np.flatnonzero(~lib.visible(exclude))
         else:

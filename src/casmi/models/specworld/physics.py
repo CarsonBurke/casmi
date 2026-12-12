@@ -137,7 +137,6 @@ def nearest_centroids(peak_mz, peak_scan, peak_valid, ion_mz):
     return indexes.view_as(ion_mz), (left_ok | right_ok).view_as(ion_mz)
 
 
-
 class PaddedPeakNoise(PeakNoise):
     """V4 noise head over padded physical scans, excluding masked centroids from pooling."""
 
@@ -293,7 +292,6 @@ class HybridFragPhysics(nn.Module):
             acq = acq + self.acq_domain(self.domain(chemistry)).to(acq.dtype)
         s = scan_pmz.shape[1]
         peak_scan = peak_scan.clamp(0, s - 1)
-        # Collators already apply a square root to the raw peak intensities.
         w = spec.peak_intensity.float().clamp_min(0).masked_fill(~spec.peak_valid, 0.)
         totals = w.new_zeros((len(w), s)).scatter_add(1, peak_scan, w)
         w = w / totals.gather(1, peak_scan).clamp_min(1e-12)
@@ -307,7 +305,6 @@ class HybridFragPhysics(nn.Module):
             logits = self.fragment_bias(state).float()
             return logits + self.variant(state).float() if exact_items else logits
 
-        # As in Forward-v4, keep the acquisition perturbation and output logits in FP32.
         with torch.autocast(frag_key.device.type, enabled=False):
             scale, shift = self.modulate(acquisition.float()).chunk(2, -1)
             state = frag_key[:, :, None].float() * (1 + scale[:, None, :, None].tanh()) + shift[:, None, :, None]
@@ -360,7 +357,6 @@ class HybridFragPhysics(nn.Module):
                 group = groups.clamp_min(0).long()[:, :, None, :, None].expand_as(logits)
                 valid = valid.gather(-2, group) & (groups[:, :, None, :, None] >= 0)
             valid = valid & frag_valid[:, :, None, :, None]
-            # H transfer and water loss preserve exactly the modeled C/S/Cl/Br counts.
             isotope = self.isotopes(carrier_counts.clamp_min(0))
             shifts = self.isotopes.shift.double() / z[..., None]
         logits = LOGIT_CAP * (logits / LOGIT_CAP).tanh()
@@ -407,8 +403,6 @@ class HybridFragPhysics(nn.Module):
         return torch.cat((left * cos - right * sin, right * cos + left * sin), -1)
 
     def continuous(self, mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, w, active):
-        # Fragment incidence provides a mass coordinate per atom without learned candidate metadata.
-        # Compute fragment->atom mass sum strictly outside FP16 autocast (sum of ~500 Da x 500 frags overflows FP16 max 65504!).
         with torch.amp.autocast(device_type=frag_mass.device.type, enabled=False):
             incidence = membership.float()
             atom_mass = (frag_mass.float().unsqueeze(-2) @ incidence).squeeze(-2)
@@ -427,11 +421,9 @@ class HybridFragPhysics(nn.Module):
         attended = F.scaled_dot_product_attention(
             query, key, self.atom_value(atom), attn_mask=safe_atom_mask[:, :, None],
         )
-        # A normalized cross-read prevents larger molecules getting credit merely for more atom slots.
         affinity = ((attended.float() * read[:, None].float()).sum(-1) / self.width**.5).tanh()
         peak_valid = spec.peak_valid[:, None]
         scan = peak_scan[:, None].expand_as(affinity)
-        # TIC weighting makes an entirely unexplained scan neutral for each candidate.
         mean = affinity.new_zeros((*affinity.shape[:2], scan_pmz.shape[1])).scatter_add(
             -1, scan, affinity * w[:, None],
         )
@@ -474,8 +466,6 @@ class HybridFragPhysics(nn.Module):
 
         peak_scan, scan_pmz, w, acquisition, active = self.spectrum_context(spec, chemistry)
         grouped = chemistry is not None and chemistry.formula_groups is not None
-        # A representative can be masked out by the molecular state while
-        # another fragment with the same formula remains live.
         ion_mass = raw_frag_mass if grouped else frag_mass
         ion_mz, ion_p, isotope, isotope_shift = self.ions(ion_mass, key, acquisition, valid, chemistry)
         ion_inputs = (ion_mz, ion_p, isotope, isotope_shift, spec.peak_mz, peak_scan, spec.peak_valid)

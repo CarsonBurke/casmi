@@ -74,7 +74,6 @@ def test_crop_all_addresses_and_wrap():
         expected = atom_strict.addresses(sizes, start, span, v, grid)
         a, b = acq._addresses(sizes, start, span, v, grid)
         assert torch.equal(a, expected[0]) and torch.equal(b, expected[1])
-        # Each visible interval visits every scan in one contiguous run.
         r = q.VIEWS * b + (a - 3 * b) % q.VIEWS
         scan = (2 * r + 1) * sizes[:, None] // (2 * q.VIEWS * q.POINTS)
         offset = (scan - start[:, None]) % sizes[:, None]

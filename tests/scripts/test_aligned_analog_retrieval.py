@@ -45,8 +45,6 @@ def _cases(pack, query):
 
 
 def test_compatibility_and_retrieval_before_extraction():
-    # Frozen channel and order expectations from main 6b86f17e9, independent
-    # of where the builder imports those functions after the move.
     assert builder._pack_eval_queries is retrieval.pack_queries
     assert builder._query_batch_clean is retrieval.query_batch
     assert builder._merge_cc_peaks is retrieval.merge_carrier_peaks
@@ -61,8 +59,6 @@ def test_compatibility_and_retrieval_before_extraction():
 
 
 def test_carrier_merge_precursor_shift_and_empty_channels():
-    # Unequal peaks within 5 mDa merge by intensity. Shifting an entire
-    # acquisition by 10 Da preserves all neutral losses.
     query = [
         [
             _scan(0, 151.007276, 50, 70, 89),

@@ -39,7 +39,6 @@ def test_switch_expansion_stays_formula_exact():
 def test_site_evidence_from_unambiguous_ion_shift():
     graph = parent_graph("CCO")
     adduct = parse_adduct("[M+H]+")
-    # The OH side of the C-O bridge shifts while the ethyl side remains invariant.
     oxygen = adduct.ion_mz(float(np.asarray(counts("HO")) @ ELEMENT_MASSES))
     ethyl = adduct.ion_mz(float(np.asarray(counts("C2H5")) @ ELEMENT_MASSES))
     delta = float(np.asarray(counts("O")) @ ELEMENT_MASSES)

@@ -14,7 +14,6 @@ from casmi.v35 import grid, ranking
 from casmi.v35.choice import ARMS, PeakCompetition
 from scripts.v35 import live_model, live_reader, wide_plan
 
-# A full ordinary block has at most this many unordered physical edges.
 DEFAULT_EXTRA_EDGES = serving.BLOCK_LIMIT * (wide_plan.SIGNED_WIDTH - 1) // 2
 
 
@@ -56,8 +55,6 @@ def _incumbent(start, slots, rows, keys, direct, limit):
     if keys.shape != slots.shape or direct.shape != slots.shape:
         raise ValueError("Expected one key and Direct score per slot")
     incumbent = ranking.validate(start, keys[slots], direct[slots], limit)
-    # ranking.validate guarantees distinct keys within an owner. Store rows
-    # reused by different owners must also agree on identity.
     _, first, inverse = np.unique(rows, return_index=True, return_inverse=True)
     if not np.array_equal(keys[first][inverse], keys):
         raise ValueError("Conflicting canonical keys for one drawing row")
@@ -84,7 +81,6 @@ def _predict(models, data, device):
     live = slots != -1
     if live.sum() != n or (slots < -1).any() or (slots >= n).any():
         raise ValueError("Invalid V35 prediction addresses")
-    # A duplicate assignment necessarily leaves a NaN in another position.
     values = torch.cat(predictions).cpu().numpy()
     ordered = np.full((n, len(ARMS)), np.nan)
     ordered[slots[live]] = values[live]
@@ -143,7 +139,6 @@ class WideLiveReader(live_reader.LiveReader):
         challenger="full",
         limit=25,
     ) -> live_reader.Result:
-        # Price the same validated scan IDs that the Forward scheduler sees.
         groups = tuple(serving.indices(g, len(spectra.kept)) for g in scan_groups)
         owner = serving.indices(slot_owner, len(groups))
         rows = serving.indices(slot_rows, len(store))

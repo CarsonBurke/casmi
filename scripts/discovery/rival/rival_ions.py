@@ -31,8 +31,8 @@ SCALE = np.array([0.04, 0.10, 0.08, 0.10, 0.08, 1.5, 2.0, 1.5, 0.3])
 
 @dataclass(frozen=True)
 class Bag:
-    obs: np.ndarray  # candidate × observed centroid × native channel
-    off: np.ndarray  # start of each scan plus terminal
+    obs: np.ndarray
+    off: np.ndarray
     mz: np.ndarray
     precursor: np.ndarray
     adduct: np.ndarray
@@ -123,7 +123,6 @@ def _contrast(value, w, degree):
     of exact repeats counts as one. The floor discounts tiny differences.
     """
     g = w * value
-    # Cancel common values before squaring, including fully shared peaks.
     g -= g.mean(axis=0)
     margin = g.sum(axis=1)
     gram = (g * degree) @ g.T
@@ -142,7 +141,6 @@ def raw(bag):
     """Five coverage/profile contrasts and four contests, all higher-is-better."""
     k = len(bag.energy)
     matched, p, llr, ll, safe = np.moveaxis(bag.obs.astype(np.float64, copy=False), -1, 0)
-    # The tiny rounding differences in measured weights must carry no candidate identity.
     w = safe.mean(axis=0)
     emitted = (bag.mz > 1) & (bag.mz < np.repeat(bag.precursor - 1.5, np.diff(bag.off)))
     w[~emitted] = 0.0
@@ -153,15 +151,9 @@ def raw(bag):
     w /= len(scans)
     left, right = links(bag, live)
     degree = 1.0 + np.bincount(np.r_[left, right], minlength=len(w))
-    # The capped mixed log-odds are a proxy for signal above the noise floor.
     value = 0.5 * (p + np.arcsinh(np.logaddexp(0.0, llr) / 4.0) * matched)
-    # Every row competes against the same probability measure. Each self
-    # vote is zero. Dropping self mass from the denominator would let E
-    # distinguish two identical explanations with different external scores.
     rival = np.broadcast_to(np.exp(-2 * np.arcsinh((bag.energy.max() - bag.energy) / 5.0)), (k, k))
     same = (bag.formula[:, None] == bag.formula[None, :]).all(axis=2) & bag.formula.any(axis=1)[:, None]
-    # Keep the rival index through the whole sum. A collection of unrelated
-    # single-ion winners does not constitute one alternative drawing.
     hard = ((1.0 - matched) * w) @ p.T
     intense = ((1.0 - p) * w**2) @ p.T / (w @ w)
     np.fill_diagonal(intense, 0.0)
@@ -170,8 +162,6 @@ def raw(bag):
     repeated = np.sqrt(p[:, left] * p[:, right]) @ (
         2 * np.sqrt(w[left] * w[right]) / np.maximum(degree[left], degree[right])
     )
-    # Compare normalized signal density at the measured fragments to their
-    # observed intensity profile. Absent signal gives zero affinity.
     affinity = np.zeros(k)
     votes = []
     for s in scans:
@@ -185,8 +175,6 @@ def raw(bag):
         affinity += np.divide(overlap, denom, out=np.zeros(k), where=denom > 0)
         if len(scans) > 1:
             votes.append(np.tanh(_contrast(value[:, s], w[s], degree[s])))
-    # For each challenger average positive co-wins minus negative co-losses
-    # over distinct scan pairs using the difference-of-squares identity.
     consensus = np.zeros(k)
     if votes:
         v = np.stack(votes)

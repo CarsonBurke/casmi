@@ -49,7 +49,7 @@ def _tree(root: Path) -> Path:
     os.utime(root / "a.bin", (1_000_000_000, 1_000_000_000))
     for f in (root / "a.bin", root / "sub" / "b.bin"):
         with open(f, "rb+") as fh:
-            os.fsync(fh.fileno())  # extents allocated (not delayed), so FIEMAP reports them
+            os.fsync(fh.fileno())
     return root
 
 
@@ -62,16 +62,16 @@ def test_a_clone_shares_its_sources_extents_and_keeps_the_tree(cow_dir):
         assert _shares(src / name) and _shares(dst / name), f"{name} was copied, not shared"
     assert (dst / "link").is_symlink() and os.readlink(dst / "link") == "a.bin"
     assert (dst / "sub/b.bin").stat().st_mode & 0o777 == 0o640
-    assert (dst / "a.bin").stat().st_mtime != 1_000_000_000  # its own times: a store's generation is its own
+    assert (dst / "a.bin").stat().st_mtime != 1_000_000_000
 
     disk.clone(src, cow_dir / "kept", keep_times=True)
-    assert (cow_dir / "kept/a.bin").stat().st_mtime == 1_000_000_000  # the source's generation, for a frozen copy
+    assert (cow_dir / "kept/a.bin").stat().st_mtime == 1_000_000_000
 
     with pytest.raises(FileExistsError):
         disk.clone(src, dst)
 
     (cow_dir / "alias").symlink_to(src)
-    disk.clone(cow_dir / "alias", cow_dir / "via")  # a tree given as a link: the tree it names
+    disk.clone(cow_dir / "alias", cow_dir / "via")
     assert not (cow_dir / "via").is_symlink() and (cow_dir / "via/sub/b.bin").read_bytes() == (src / "sub/b.bin").read_bytes()
     assert (cow_dir / "via/link").is_symlink()
 
@@ -96,10 +96,10 @@ def test_a_clone_fails_loudly_where_extents_cannot_be_shared_unless_asked_to_cop
     tmp_path = flat_dir
     src = _tree(tmp_path / "src")
     with pytest.raises(subprocess.CalledProcessError, match="reflink|clone|support"):
-        disk.clone(src, tmp_path / "dst")  # cp's own message shown
-    assert not (tmp_path / "dst").exists()  # nothing half-copied is left
+        disk.clone(src, tmp_path / "dst")
+    assert not (tmp_path / "dst").exists()
     disk.clone(src, tmp_path / "dst", fallback=True)
     assert (tmp_path / "dst/sub/b.bin").read_bytes() == (src / "sub/b.bin").read_bytes()
-    assert (tmp_path / "dst/link").is_symlink()  # a link inside a tree stays a link
-    disk.clone(src / "link", tmp_path / "file", fallback=True)  # a file given as a link: the file it names
+    assert (tmp_path / "dst/link").is_symlink()
+    disk.clone(src / "link", tmp_path / "file", fallback=True)
     assert not (tmp_path / "file").is_symlink() and (tmp_path / "file").read_bytes() == (src / "a.bin").read_bytes()

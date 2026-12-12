@@ -29,7 +29,7 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
         return FingerprintStore(np.arange(n, dtype=np.int16), np.ones(n, np.uint8), np.arange(n + 1))
     class Cache:
         def generation(self):
-            return None  # an unwritten cache: the tables' arrays are computed, not read from file_arrays
+            return None
 
         def rows(self, smiles):
             graph_reads.extend(smiles.to_list())
@@ -46,7 +46,7 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
     fp_reads.clear()
     graph_reads.clear()
     subset = train.MoleculeData(np.array([1]), graphs=True, enabled_sources=(train.OWNER, train.DECOY))
-    assert sorted(set(table_reads)) == [train.OWNER, train.DECOY]  # enabled sources only (each may be read twice: rows, then table_arrays)
+    assert sorted(set(table_reads)) == [train.OWNER, train.DECOY]
     assert fp_reads == ['fp', 'fp']
     assert not any(s.startswith(('foreign', 'hard')) for s in graph_reads)
     assert subset.foreign_rows(0).size == subset.hard_rows(0).size == 0
@@ -66,16 +66,13 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
         requested.append(set(sizes))
         training = {name: np.array([False, True, False]) if name == 'decoys' else np.zeros(size, bool)
                     for name, size in sizes.items()}
-        return training, {'decoys': np.array([True, False, False])}  # a selection mask for the decoys alone
+        return training, {'decoys': np.array([True, False, False])}
     monkeypatch.setattr(provenance, 'negative_masks_and_selection', masks)
     audited_full = train.MoleculeData(np.array([1]), True, 'audit.json')
     audited_subset = train.MoleculeData(np.array([1]), True, 'audit.json', (train.OWNER, train.DECOY))
     assert requested == [{'decoys', 'foreign', 'hard'}, {'decoys'}]
     np.testing.assert_array_equal(audited_full.decoy_ok, audited_subset.decoy_ok)
     assert not audited_subset.decoy_ok[1]
-    # Training never samples the masked row (1) nor the held-out structure (decoy 2 is owner 1's metric key);
-    # validation ranks against everything usable but the selection mask's rows (0), held-out isomers included,
-    # and, without a selection mask (foreign), against every usable row, as without a manifest.
     assert audited_full.decoy_rows(0).tolist() == [0]
     assert audited_full.decoy_rows(0, train=False).tolist() == [1, 2]
     assert full.decoy_rows(0, train=False).tolist() == [0, 1, 2]

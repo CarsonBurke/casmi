@@ -129,7 +129,6 @@ def reader(state, arm):
 def features(packed, x, width, bf16):
     if bf16:
         return cleavage_features.sides(packed), cleavage_features.marks(packed, x, width)
-    # Torch reference formulas avoid unsupported native BF16 instructions on Turing.
     return (
         cleavage_features.sides_reference(packed).bfloat16(),
         cleavage_features.marks_reference(packed, x, width).bfloat16(),
@@ -163,7 +162,6 @@ def neighborhood(sites, index, batch, bf16):
     cut, slot, live = batch.cut, batch.candidate, batch.cut_live
     if bf16:
         return cleavage_environment.environment(sites, index, cut, slot, live)
-    # Bound the materialized two-hop neighborhood on older cards.
     rows = []
     for i in range(0, len(cut), 8192):
         part = slice(i, i + 8192)

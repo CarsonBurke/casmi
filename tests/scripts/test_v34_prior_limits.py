@@ -28,7 +28,6 @@ def test_total_probability_adds_both_routes_before_taking_logs():
     np.testing.assert_allclose(x["within_catalogue"] + x["catalogue_mass"], d["catalogue"], atol=1e-14)
     np.testing.assert_allclose(x["route_prior"][4:], 0, atol=1e-14)
     np.testing.assert_allclose(x["conditional_ll"][4:], 0, atol=1e-14)
-    # A search-wide unknown offset cannot be taken as evidence against the writer.
     d["ll_E"][d["is_search"]] += 112
     y = factors(d)
     for key in ("conditional_ll", "search_joint_ll"):
@@ -58,7 +57,6 @@ def test_sweep_all_real_crossings_and_different_owner_oracles():
     np.testing.assert_allclose(s["owner"], [1.0, 1.0, 0.5])
     np.testing.assert_allclose(s["positive"], [0.75])
     np.testing.assert_allclose(s["negative"], [0.65])
-    # Both scores vary identically. Sufficiently large shifts widen relative tolerance.
     s = sweep(r, d, np.ones(6), w)
     np.testing.assert_allclose(s["best"], [0.75])
 

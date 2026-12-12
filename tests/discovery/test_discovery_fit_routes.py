@@ -53,7 +53,6 @@ def test_planning_matches_explicit_scatter():
 
 
 def test_invert_physical_ordinal_with_aliases():
-    # Every physical group also has at least one inaccessible tail drawing.
     source = np.array([[6, 0, 2, -1], [3, 7, 6, 5]], np.int32)
     args = (
         np.array([0, 2, 4]),

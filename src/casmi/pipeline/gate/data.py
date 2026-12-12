@@ -24,22 +24,17 @@ from casmi.bench import Bench
 MANIFEST = Path("eval_lists/v1/rows.parquet")
 FOLDS = 5
 
-# Query evidence, by family. Each name is a column of `query_evidence`.
 GROUPS: dict[str, tuple[str, ...]] = {
     "catalogue": ("c_s1", "c_gap12", "c_gap15", "c_mass25", "c_stage1_top", "c_log_n", "c_formulas25", "c_formula_gap"),
     "writer": ("w_gap_best", "w_cat_top_vs_best", "w_q_atom", "w_sampled1", "w_sampled12", "w_log_distinct",
                "w_top_listed", "w_listed10", "w_log_admitted", "w_pmi_best"),
     "spectrum": ("s_scans", "s_log_mz", "s_heavy"),
-    # Database membership, popularity and retrieval provenance (an edit product or a guided retrieval is a row the
-    # databases lack: `generated`/`guided` are near-proxies of PubChem membership).
     "membership": ("m_coconut_top", "m_lotus_top", "m_pubchem_top", "m_library_top", "m_literature_top",
                    "m_patents_top", "m_synonyms_top", "m_np5", "m_pubchem5", "c_generated_top", "c_guided_top",
                    "c_generated5"),
 }
-# Write item features. Admitted writes are unlisted and almost never W1 pool members (2 of 124,066), so a write
-# carries no catalogue-membership evidence of its own.
 WRITE_FEATURES = ("q_gap", "sampled_gap", "log_w_rank", "pmi", "q_missing")
-CAT_FEATURES = ("s_gap", "log_rank")  # bounded monotone: score gap up, depth down
+CAT_FEATURES = ("s_gap", "log_rank")
 
 
 def heavy_atoms(formula: str | None) -> float:
@@ -52,16 +47,16 @@ def heavy_atoms(formula: str | None) -> float:
 class Items:
     """Evidence in bench row order. `row` maps each item to its bench row; queries follow `queries`."""
 
-    queries: pl.DataFrame  # query_id, truth_formula, panel (pub/np/e180), cls, stratum, fold
+    queries: pl.DataFrame
     cat_row: np.ndarray
     cat_q: np.ndarray
     cat_x: np.ndarray
     cat_y: np.ndarray
     w_row: np.ndarray
     w_q: np.ndarray
-    w_x: np.ndarray  # WRITE_FEATURES
+    w_x: np.ndarray
     w_y: np.ndarray
-    h: pl.DataFrame  # every column of GROUPS
+    h: pl.DataFrame
 
 
 def load(bench: Bench, data: Path) -> Items:
@@ -110,7 +105,6 @@ def load(bench: Bench, data: Path) -> Items:
     )
 
     h = query_evidence(bench, cat, w, written, nq)
-    # Evaluation metadata, used only to split and to report: never evidence.
     meta = bench.queries.select("query_id", "truth_formula", panel="pool", cls="cls", stratum="stratum")
     folds = [zlib.crc32(f.encode()) % FOLDS for f in bench.queries["truth_formula"].fill_null("").to_list()]
     return Items(
@@ -156,7 +150,6 @@ def query_evidence(bench: Bench, cat: pl.DataFrame, w: pl.DataFrame, written: pl
         w_pmi_best=pl.col("pmi").sort_by("q", descending=True).first(),
         w_log_admitted=pl.len().cast(pl.Float64).log1p(),
     )
-    # The writer's whole sample, including structures that are shortlist rows (not admitted).
     sample = written.sort("qid", "w_rank").group_by("qid").agg(
         w_sampled1=pl.col("sampled").first(),
         w_sampled12=pl.col("sampled").first() - pl.col("sampled").get(1, null_on_oob=True),
@@ -177,5 +170,4 @@ def query_evidence(bench: Bench, cat: pl.DataFrame, w: pl.DataFrame, written: pl
     ).with_columns(w_q_atom=pl.col("w_q_best") / pl.col("s_heavy"))
     columns = [c for g in GROUPS.values() for c in g]
     h = h.select("qid", *columns).with_columns([pl.col(c).cast(pl.Float64).fill_nan(None) for c in columns])
-    # Neutral fill (unlabelled statistics only): a missing channel takes the population median.
     return h.with_columns([pl.col(c).fill_null(pl.col(c).median()) for c in columns]).drop("qid")

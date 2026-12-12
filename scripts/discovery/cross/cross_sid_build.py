@@ -89,7 +89,6 @@ def scan(values, raw):
     ptr = np.r_[np.int64(0), unique.str.len_bytes().to_numpy().cumsum(dtype=np.int64)]
     names = np.frombuffer(unique.str.join("").item().encode("ascii"), np.uint8)
     table = index(names, ptr)
-    # Each dictionary appears once in the scan, even for repeated input slots.
     key = "ik14" if raw else "smiles_heap"
     path = catalog.ISO / f"{key}.npy"
     src = np.load(path, allow_pickle=False, mmap_mode="r")
@@ -275,8 +274,6 @@ def resolve(values, raw, off, rep, banned, prev):
         return project(scan(values, raw), off, rep, banned, raw), 0
     rows, prior = prev
     key = values.name
-    # The exact and raw-key joins are independently keyed. An arbitrary
-    # spelling can have a different raw key, and conversely.
     unique = rows.select(key).with_row_index("row").unique(key, keep="first")
     index = values.to_frame().join(unique, on=key, how="left", maintain_order="left", validate="m:1")["row"]
     new = np.flatnonzero(index.is_null().to_numpy())

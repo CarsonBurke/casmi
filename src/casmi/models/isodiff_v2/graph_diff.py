@@ -17,7 +17,6 @@ import torch
 
 from casmi.specduel.wl import WL_RADII, compute_wl_hashes
 
-# (u_in, u_out, u_cut) x 4 radii = 12 pairwise structural difference features per peak/absent channel
 N_PAIR_WL_FEATURES = WL_RADII * 3
 
 
@@ -45,24 +44,20 @@ def compute_pairwise_wl_diff(
     """
     B, K, A_cap, R = atom_hashes.shape
     dev = atom_hashes.device
-    valid_a = atom_valid & cand_valid[:, :, None]  # (B, K, A_cap)
-    pair_ok = cand_valid[:, :, None] & cand_valid[:, None, :]  # (B, K, K)
-    eye = torch.eye(K, dtype=torch.bool, device=dev)[None, :, :]  # (1, K, K)
-    pair_off = pair_ok & ~eye  # (B, K, K)
+    valid_a = atom_valid & cand_valid[:, :, None]
+    pair_ok = cand_valid[:, :, None] & cand_valid[:, None, :]
+    eye = torch.eye(K, dtype=torch.bool, device=dev)[None, :, :]
+    pair_off = pair_ok & ~eye
 
     out = torch.zeros((B, K, K, A_cap, R), dtype=torch.float32, device=dev)
     for r in range(R):
-        hr = atom_hashes[..., r]  # (B, K, A_cap)
-        # Count occurrences of each atom's hash within its own molecule i: (B, K, A_cap)
+        hr = atom_hashes[..., r]
         eq_self = (hr[:, :, :, None] == hr[:, :, None, :]) & valid_a[:, :, None, :]
-        c_self = eq_self.sum(dim=-1).to(torch.float32).clamp_min(1.0)  # (B, K, A_cap)
+        c_self = eq_self.sum(dim=-1).to(torch.float32).clamp_min(1.0)
 
-        # Count occurrences of each atom's hash of molecule i inside molecule j:
-        # (B, K_i, 1, A_i, 1) == (B, 1, K_j, 1, A_j) -> sum over A_j -> (B, K_i, K_j, A_i)
-        # Chunk over K_j only if K > 16 to bound peak memory; for K <= 8 it is tiny (~few MB).
         if K <= 16:
             eq_ij = (hr[:, :, None, :, None] == hr[:, None, :, None, :]) & valid_a[:, None, :, None, :]
-            c_other = eq_ij.sum(dim=-1).to(torch.float32)  # (B, K, K, A_cap)
+            c_other = eq_ij.sum(dim=-1).to(torch.float32)
             excess = ((c_self[:, :, None, :] - c_other) / c_self[:, :, None, :]).clamp(0.0, 1.0)
             mask = pair_off[:, :, :, None] & valid_a[:, :, None, :]
             out[..., r] = torch.where(mask, excess, torch.zeros_like(excess))
@@ -151,18 +146,15 @@ def project_pair_diff_from_masks(
     Returns:
         feat: (..., K, K, 3 * R) float32 concatenating (u_in, u_out, u_cut) for candidate i relative to j.
     """
-    # Interior sum over atoms a: (..., K_i, A) x (..., K_i, K_j, A, R) -> (..., K_i, K_j, R)
     sum_in = torch.einsum("...ia,...ijar->...ijr", mask_in, pair_diff)
     has_in = (n_in > 0.5).unsqueeze(-1).unsqueeze(-1)
     u_in = torch.where(has_in, sum_in / n_in.clamp_min(1.0).unsqueeze(-1).unsqueeze(-1), torch.zeros_like(sum_in))
 
-    # Exterior (neutral loss) mean: (sum_all_i d_{i\\j} - sum_in) / (n_atoms_i - n_in)
-    tot_diff = pair_diff.sum(dim=-2)  # (..., K_i, K_j, R)
+    tot_diff = pair_diff.sum(dim=-2)
     n_out = (n_atoms - n_in).clamp_min(0.0)
     has_out = (n_out > 0.5).unsqueeze(-1).unsqueeze(-1) & has_in
     u_out = torch.where(has_out, (tot_diff - sum_in).clamp_min(0.0) / n_out.clamp_min(1.0).unsqueeze(-1).unsqueeze(-1), torch.zeros_like(sum_in))
 
-    # Cleaved-bond endpoint mean
     u_cut = torch.einsum("...ia,...ijar->...ijr", mask_cut, pair_diff)
     return torch.cat((u_in, u_out, u_cut), dim=-1)
 

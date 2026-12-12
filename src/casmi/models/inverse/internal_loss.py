@@ -63,7 +63,6 @@ class Reader(yield_reader.Reader):
         self.condition = None
         self.occurrence = None
         if arm != "detection":
-            # Preserve the unconditioned chemical features at initialization.
             self.condition = nn.Linear(32, 32, bias=False)
             nn.init.zeros_(self.condition.weight)
         if arm != "condition":
@@ -74,16 +73,12 @@ class Reader(yield_reader.Reader):
 
     def evidence(self, primary, environment, marks, exposure, count):
         b, sides, _, scans, width, _ = primary
-        # Rates depend on endpoint chemistry before witnessing any internal
-        # transition. Keep the rates of opposite directions distinct.
         state = self.states(sides, environment)
         activation = self.occurrence(state).float().flatten()
         log_rate = -3.5 + 2.5 * (activation / 2.5).tanh() - self.discount.sigmoid() * count
         encoded = self.ladder(marks.flatten(0, 1))
         strength = self.response(F.silu(state + encoded)).float().flatten()
         log_ratio = 3.5 + 5 * (strength / 5).tanh()
-        # One compact mark per allowed H transfer. All have the same
-        # direction convention as the retained side of a direct cleavage.
         witness = marks[:, :, 3:28:4].float().sum(-1).flatten()
         opportunity = exposure[b.candidate // width] * b.cut_live
         data = presence(log_rate, log_ratio, witness, opportunity.repeat_interleave(2))
@@ -103,8 +98,6 @@ class Reader(yield_reader.Reader):
         m = marks.flip(1) if mode == "reverse" else marks
         x = m.to(sides.dtype) * (1 / 255.0)
         if mode == "internal":
-            # Withhold counts, raw closeness and intensity before suppressing
-            # direct precursor transitions. Preserve all internal channels.
             x = x.clone()
             x[:, :, :28].unflatten(-1, (7, 4))[..., :3] = 0
         conditioned = primary

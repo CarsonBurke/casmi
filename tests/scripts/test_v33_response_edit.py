@@ -83,7 +83,6 @@ def test_isomer_geometry_survives_swaps_empty_scans_and_atom_renumbering(tmp_pat
     np.testing.assert_array_equal(same[:, 0], same[:, 1])
     assert not np.any(same[:, :, :20])
 
-    # A second pair with the same formula but a methoxy instead of hydroxyl group.
     sp.precursor_mz[:] = 2 * M_C + 7 * M_H + M_O - ELECTRON
     seq = np.sort(sp.precursor_mz[0] - edit.LOSSES[[0, 5]])
     polar = edit.descriptors(store, np.array([[ethanol, ether]]), sp, np.array([1]), observations(seq))

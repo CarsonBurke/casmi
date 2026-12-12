@@ -29,10 +29,9 @@ from pathlib import Path
 
 import numpy as np
 
-K_ZERO_THRESHOLD = float(np.float32(1e-35))  # LightGBM's kZeroThreshold (meta.h): `1e-35f`, a float widened to double
-# Objectives LightGBM's ConvertOutput leaves alone: their predict() is the raw score.
+K_ZERO_THRESHOLD = float(np.float32(1e-35))
 RAW_OUTPUT = {"lambdarank", "rank_xendcg", "regression", "regression_l1", "huber", "fair", "quantile", "mape"}
-CATEGORICAL, DEFAULT_LEFT = 1, 2  # decision_type bits; missing type in bits 2-3
+CATEGORICAL, DEFAULT_LEFT = 1, 2
 MISSING_NONE, MISSING_ZERO, MISSING_NAN = 0, 1, 2
 
 
@@ -85,7 +84,7 @@ def parse(text: str, path: str = "model") -> Forest:
     header = dict(line.split("=", 1) for line in head.splitlines() if "=" in line)
     if header.get("num_class", "1") != "1" or header.get("num_tree_per_iteration", "1") != "1":
         raise ValueError(f"{path}: only single-output models")
-    if "average_output" in head.splitlines():  # boosting=rf: LightGBM divides the sum by the iteration count
+    if "average_output" in head.splitlines():
         raise ValueError(f"{path}: an averaged (random forest) model")
     blocks = []
     for chunk in re.split(r"\nTree=", "Tree=" + body.split("\nend of trees")[0]):
@@ -108,7 +107,7 @@ def parse(text: str, path: str = "model") -> Forest:
         k = int(b["num_leaves"])
         leaf[t, :k] = [float(v) for v in b["leaf_value"].split()]
         if k == 1:
-            continue  # a single leaf: depth 0, the walk never moves
+            continue
         m = k - 1
         feature[t, :m] = _array(b, "split_feature", np.int32)
         threshold[t, :m] = [float(v) for v in b["threshold"].split()]
@@ -116,14 +115,13 @@ def parse(text: str, path: str = "model") -> Forest:
         left[t, :m] = _array(b, "left_child", np.int32)
         right[t, :m] = _array(b, "right_child", np.int32)
         if int(b.get("num_cat", "0")):
-            base = len(bounds) - 1  # this tree's categorical nodes index its own boundaries
+            base = len(bounds) - 1
             tb = _array(b, "cat_boundaries", np.int64)
             words = _array(b, "cat_threshold", np.uint32)
             cat = (decision[t, :m] & CATEGORICAL) != 0
-            threshold[t, :m][cat] += base  # a categorical node's threshold is its bitset's index
+            threshold[t, :m][cat] += base
             bounds.extend((len(bits) + tb[1:]).tolist())
             bits.extend(words.tolist())
-        # Depth by walking from the root.
         stack, deepest = [(0, 1)], 1
         while stack:
             node, d = stack.pop()
@@ -165,14 +163,12 @@ def predict_numpy(forest: Forest, x: np.ndarray, ladder=None) -> np.ndarray:
             missing = (dt >> 2) & 3
             isnan = np.isnan(v)
             cat = (dt & CATEGORICAL) != 0
-            # numerical
             vn = np.where(isnan & (missing != MISSING_NAN), 0.0, v)
             is_missing = ((missing == MISSING_ZERO) & (np.abs(vn) <= K_ZERO_THRESHOLD)) | ((missing == MISSING_NAN) & np.isnan(vn))
             with np.errstate(invalid="ignore"):
                 go_left = np.where(is_missing, (dt & DEFAULT_LEFT) != 0, vn <= forest.threshold[t, nd])
-            # categorical
             iv = np.where(isnan, -1, np.trunc(np.nan_to_num(v, nan=-1.0))).astype(np.int64)
-            ci = np.where(cat, forest.threshold[t, nd], 0).astype(np.int64)  # a numerical node's threshold is no index
+            ci = np.where(cat, forest.threshold[t, nd], 0).astype(np.int64)
             lo = forest.cat_bounds[np.minimum(ci, len(forest.cat_bounds) - 1)]
             hi = forest.cat_bounds[np.minimum(ci + 1, len(forest.cat_bounds) - 1)]
             w = np.where(iv >= 0, iv // 32, 0)
@@ -214,7 +210,7 @@ def _kernel():
         start = 0
         for j in range(n_rungs):
             end = tl.load(ends_ptr + j)
-            seg = tl.zeros([BLOCK], dtype=tl.float64)  # a rung's trees from 0.0, as one Booster.predict sums them
+            seg = tl.zeros([BLOCK], dtype=tl.float64)
             for t in range(start, end):
                 node = tl.zeros([BLOCK], dtype=tl.int32)
                 d = tl.load(depth_ptr + t)
@@ -228,12 +224,12 @@ def _kernel():
                     thr = tl.load(thr_ptr + at)
                     missing = (dt >> 2) & 3
                     isnan = v != v
-                    v = tl.where(tl.abs(v) <= ZERO, 0.0, v)  # the C API's zero entries (NaN compares false)
+                    v = tl.where(tl.abs(v) <= ZERO, 0.0, v)
                     vn = tl.where(isnan & (missing != 2), 0.0, v)
                     is_missing = ((missing == 1) & (tl.abs(vn) <= ZERO)) | ((missing == 2) & isnan)
                     go_left = tl.where(is_missing, (dt & 2) != 0, vn <= thr)
                     cat = (dt & 1) != 0
-                    iv = tl.where(isnan, -1.0, v).to(tl.int64)  # truncation toward zero, as static_cast<int>
+                    iv = tl.where(isnan, -1.0, v).to(tl.int64)
                     ci = thr.to(tl.int64)
                     lo = tl.load(cb_ptr + ci, mask=cat & live, other=0)
                     hi = tl.load(cb_ptr + ci + 1, mask=cat & live, other=0)
@@ -267,9 +263,9 @@ class DeviceForest:
         self.feature, self.threshold, self.decision = t(forest.feature), t(forest.threshold), t(forest.decision)
         self.left, self.right, self.leaf, self.depth = t(forest.left), t(forest.right), t(forest.leaf), t(forest.depth)
         self.cat_bounds = t(forest.cat_bounds)
-        self.cat_bits = t(forest.cat_bits.view(np.int32))  # bit tests read the word as raw bits
+        self.cat_bits = t(forest.cat_bits.view(np.int32))
         self.device = device
-        self._ends = {}  # ladder -> its tree counts on the device
+        self._ends = {}
 
     def predict(self, x, block: int = 128):
         """Raw scores (float64 tensor) of `x`, a (rows, features) float32 or float64 tensor on the device."""

@@ -56,8 +56,6 @@ def test_donor_projection_is_bound_to_physical_role_and_families():
 
 
 def table():
-    # All four owners see both drawings. The two halves share one ion and
-    # one complementary-loss cell and have one additional cell each.
     codes = torch.zeros(3, 48, 4, dtype=torch.int16)
     codes[1:, 0, 0] = torch.tensor([8, 9])
     ions = torch.zeros(4, 2, 16)

@@ -30,8 +30,6 @@ def test_challengers_union_four_per_member_and_selector_and_keep_all_truths():
     ordinary = torch.tensor([True])
 
     loss = challenger_readout(Scores(ll, w, r), u, ordinary)
-    # LL supplies 0–3 for member 0 and 4–7 for member 1. LL + R supplies 8–11.
-    # Both members get columns 0–13, including the two truths and no padding.
     centred = r[0] - r[0].flip(0)
     expected = cross_entropy(centred[:, :14], u.truth[0], reduction="sum")
     torch.testing.assert_close(loss, expected)

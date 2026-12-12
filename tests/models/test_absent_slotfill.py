@@ -26,7 +26,6 @@ def test_features_gaps_and_flags():
     f = slotfill.features(raw())
     q0 = f.filter(pl.col("qid") == 0)
     assert q0["hyp"].to_list() == [True, False, True, True]
-    # s gap is to the best listed row, whatever the top row is (here a write with NaN s)
     assert q0["s_gap"].to_list() == [None, 0.0, -1.0, None]
     assert q0["log_rank_w1"].to_list()[1] == np.log(2)
     assert q0["f0_gap"].to_list() == [-10.0, 0.0, -5.0, None]
@@ -42,8 +41,7 @@ def test_refill_keeps_member_slots_and_breaks_ties_by_release():
     hyp = np.array([True, False, True, True, True, True])
     m = np.array([0.0, 9.0, 5.0, 5.0, 1.0, 1.0])
     out = slotfill.refill(qid, release, hyp, m)
-    assert out[1] == -2.0  # the member keeps its slot
-    # hypotheses: rows 2 and 3 tie at 5 above row 0; the tie keeps release order (2 before 3)
+    assert out[1] == -2.0
     assert out[2] == -1.0 and out[3] == -3.0 and out[0] == -4.0
     assert out[4] == -1.0 and out[5] == -2.0
 
@@ -51,12 +49,11 @@ def test_refill_keeps_member_slots_and_breaks_ties_by_release():
 def test_serve_matches_linear_coef(tmp_path):
     names = ("is_write", "f0_gap", "a_missing")
     w = slotfill.Weights.of("t", names, np.array([1.0, 2.0, -3.0]), np.zeros(3), np.array([1.0, 2.0, 0.0]), 0.1, {})
-    assert w.coef == (1.0, 1.0, -3.0)  # a zero sd leaves theta as is
+    assert w.coef == (1.0, 1.0, -3.0)
     w.save(tmp_path / "w.json")
     assert slotfill.Weights.load(tmp_path / "w.json") == w
     out = slotfill.serve(raw(), w)
     q0 = out.filter(pl.col("qid") == 0)
-    # m: write row0 1 - 10 = -9; row2 0 - 5 = -5; row3 (f0 missing: gap 0) 1  -> order row3, row2, row0
     assert q0["m"].to_list() == [-9.0, None, -5.0, 1.0]
     assert q0["slot_fill"].to_list() == [-4.0, -2.0, -3.0, -1.0]
 
@@ -106,8 +103,6 @@ def test_served_ties_keep_fitted_rank_features_and_release_order(monkeypatch):
     assert q0["slot_fill"].to_list() == [-1.0, -2.0, -3.0, -4.0]
     assert looked_up == []
 
-    # Equal refill and release scores use the exact key. The lower slot
-    # makes the placement observable when the high scorer takes a tied slot.
     tied = frame.with_columns(release=pl.Series([-1., -2., -1., -4., -1., -2.]),
                               written=pl.Series([False, False, False, True, False, False]))
     w = slotfill.Weights.of("tie", ("is_write",), np.array([1.0]), np.zeros(1), np.ones(1), 0., {})

@@ -64,8 +64,6 @@ def summarize(owner, generated, raw, physical):
     head = rank < K
     slots.reshape(-1, K)[group[order[head]], rank[head]] = order[head]
     mixed = (slots[:, :, 0] >= 0).all(axis=1)
-    # Empty channels are never issued. Give them finite working values to
-    # avoid undefined arithmetic and zero their entire final descriptor.
     s = np.where(slots >= 0, raw[slots], -np.inf)
     s[~mixed] = 0
     scale = logsumexp(s, axis=2)
@@ -99,7 +97,6 @@ def rivals(slots, raw, truth, target):
     match = np.zeros_like(real)
     match[real] = truth[own[real]]
     require((match.sum(axis=1) <= 1).all(), "duplicate answer")
-    # i is one-based or K+1 if this channel cannot rank the answer in time.
     i = np.where(match.any(axis=1), 1 + match.argmax(axis=1), K + 1)
     before = i[:, None] + np.arange(K)
     u, j = np.nonzero((other >= 0) & (before <= K))
@@ -142,7 +139,6 @@ def fit(names, odds, x, target, pairs, prevalence=None):
         options={"ftol": 1e-11},
     )
     require(solved.success and np.isfinite(solved.x).all(), f"utility fit failed {solved.message}")
-    # Optimize the shift above. Serialize the absolute log odds like every other arm.
     coef = solved.x.copy()
     coef[1] += 1.0
     return policy.Allocator(names, tuple(coef.tolist()))

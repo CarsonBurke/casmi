@@ -44,7 +44,6 @@ PINS = {
     STUDY / "model_domains/receipt.json": "bd417cfa501dfcd3353aa358e6fdf2b4a97ac1e38e8683bf0f8049f54acadd35",
     FROZEN: "82065f5997e7d04b5d74f5dca0d0a2ab6b3efaaccbb64a328a7fe96e2bf727eb",
     PHYSICAL: "8472ea66bd84962fc88bfa16b485270fb37f37b0f62ad30c49810070eb83549f",
-    # Historical decision audit binds molecules. The two scanner files are local supplements.
     WPACK / "molecules.parquet": "ff3abf32e19c9df094c3c51a58edac7bf66cfd7eef995759cb1b633e8b916ee0",
     WPACK / "spectra.parquet": "a18bf04b0770e562317480c4f08c7bc56ebeb9ab37381b137589e64090f4715c",
     WPACK / "s_role.npy": "ab85b04f1878a584449d28253e396ebf80540acc781072da45489066434a28c1",
@@ -86,7 +85,6 @@ def response():
         checked(PAIRS / "pairs.parquet", meta["sha256"]),
         columns=["owner_x", "owner_y", "s", "t", "fold", "formula", "component"],
     )
-    # Internal response fold zero is within training skeleton fold one.
     rows = pl.concat(
         [
             pairs.select(

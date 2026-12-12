@@ -47,8 +47,6 @@ def _atom_states(z: int, n: int) -> tuple[tuple[int, int, int], ...]:
     states = []
     for label in range(5):
         isoelectronic = z - (label - 2)
-        # The period table can leave some states unrestricted. A finite
-        # constructive state must also have a specific supported valence.
         for valence in _PERIODIC.GetValenceList(isoelectronic):
             for hydrogen in range(valence + 1):
                 order = valence - hydrogen
@@ -79,7 +77,6 @@ def _edge_layout(n: int) -> _EdgeLayout:
     balance = 2 * e + n
     bond = np.arange(3 * e)
     flow = np.arange(3 * e, 5 * e)
-    # Flow 2*i travels left to right, flow 2*i+1 travels right to left.
     columns = np.concatenate((bond, bond, bond, bond, flow, flow, flow))
     rows = np.concatenate((
         np.repeat(occ, 3), val + np.repeat(left, 3), val + np.repeat(right, 3),
@@ -143,7 +140,6 @@ def _project(atoms, formula, charge, hydrogen, logits, charge_total, deadline):
     e = layout.left.size
     edge_logits = logits[layout.left, layout.right].astype(np.float64)
     order = edge_logits[:, 1:]
-    # The aromatic mass is split between its two Kekule order hypotheses.
     order_score = order[:, :3].copy()
     order_score[:, :2] = np.logaddexp(order_score[:, :2], order[:, 3, None] - log(2))
     edge_score = edge_logits[:, 0, None] + order_score - np.logaddexp.reduce(order, axis=1, keepdims=True)
@@ -171,7 +167,6 @@ def _project(atoms, formula, charge, hydrogen, logits, charge_total, deadline):
     if remaining <= 0:
         return GraphProjection(_INVALID, "timeout")
     with catch_warnings():
-        # SciPy forwards this option to the underlying HiGHS scheduler.
         filterwarnings("ignore", message=r"Unrecognized options detected:.*threads", category=RuntimeWarning)
         result = milp(cost, integrality=integrality, bounds=Bounds(0, bounds_upper),
                       constraints=LinearConstraint(coo, lower, upper),
@@ -218,7 +213,6 @@ def project_graph_result(
         return GraphProjection(_INVALID, "unrenderable")
 
     charge = charge_logits.argmax(axis=-1)
-    # Prefer a neutral atom when quantized logits give it the same score.
     neutral = charge_logits[:, 2] == charge_logits[np.arange(n), charge]
     charge[neutral] = 2
     bonds = (bond_logits[..., 1:].argmax(axis=-1) + 1) * (bond_logits[..., 0] > 0)

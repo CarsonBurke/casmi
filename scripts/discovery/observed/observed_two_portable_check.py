@@ -107,8 +107,6 @@ def _isotopes(v, x):
         )
         delta = channels[:, 2]
         part = delta * isotope / total_label
-        # Preserve the declared precision boundary. Composition and residual
-        # arithmetic are otherwise independent of the sparse matcher.
         observed = (point[:, 0] - part).astype(np.float32)
         complement = (point[:, 1] - (delta - part)).astype(np.float32)
         errors = np.stack(

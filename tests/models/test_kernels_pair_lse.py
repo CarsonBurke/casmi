@@ -30,7 +30,7 @@ def _case(device="cpu", dtype=torch.float32, items=30, width=128, dummy=131073):
     spec = torch.arange(len(counts)) // 23
     frag = torch.randint(0, 550, (len(rows),), generator=g)
     film = torch.randn(int(spec[-1]) + 1, 2 * width, generator=g) * 0.2
-    gamma, beta = film.chunk(2, -1)  # strided dim 0, as f.film(cond).chunk(2,-1)
+    gamma, beta = film.chunk(2, -1)
     floats = [torch.randn(550, width, generator=g).to(dtype), gamma, beta,
               torch.randn(width, width, generator=g) / width**0.5,
               torch.randn(width, generator=g) * 0.1,
@@ -100,10 +100,6 @@ def _assert_close(actual, ref, args, bf16):
     assert y.dtype == torch.float32
     assert torch.equal(y.isneginf(), target.isneginf())
     finite = target.isfinite()
-    # A sequential positive sum in scatter_lse has relative error <= gamma_(n-1).
-    # The first 32-pair scan has depth 5, then depth 7 per 128-record
-    # finish level; total depth 26 for this fixture (28 below is conservative).
-    # Their log difference is bounded by -log1p(-(gamma_n + gamma_depth + exp_error)).
     n = torch.bincount(args[10], minlength=len(args[11])).float()
     u = 2.0**-24
     gamma = n * u / (1 - n * u)
@@ -215,16 +211,12 @@ def test_cuda_single_row_padding_and_unshifted_exp_bound(pairs):
         assert out.isneginf().all() and maximum == 0
     else:
         exact = torch.tensor([-30.0, 0.0, 30.0], device="cuda", dtype=torch.float64) + math.log(pairs)
-        # For <=1.2M pairs exp(-30) stays normal and exp(30)*P <1.3e19.
-        # A depth-d positive fp32 tree has gamma_d relative error. exp/log
-        # add a few ulps; compare to exact real LSE, then to max-shifted torch.
         depth = 28
         u = 2.0**-24
         bound = depth * u / (1 - depth * u) + 8 * u * exact.abs().max()
         assert ((out[-1].double() - exact).abs() <= bound).all()
         reference_bound = pairs * u / (1 - pairs * u) + float(bound)
         assert ((out[-1] - ref[-1]).abs() <= reference_bound).all()
-
 
 
 @pytest.mark.gpu

@@ -59,8 +59,6 @@ def propose(bag: CleanQueryBag) -> Proposal | None:
             for j in range(lo, hi):
                 if scan.raw_ints[j] >= 0.02:
                     possible.append((float(scan.raw_mzs[j] + shift - pmz), loss, float(scan.raw_ints[j])))
-        # Require the entire set to agree to the stated tolerance, not a
-        # chain of single-linkage hits extending beyond that tolerance.
         possible.sort()
         for start, (x, _, _) in enumerate(possible):
             votes = {}
@@ -280,7 +278,6 @@ def issue():
 
 def audit():
     bags, issued, digest = issue()
-    # Only after all choices are frozen can evidence meet the external judge.
     cols = [
         "uid",
         "cell",

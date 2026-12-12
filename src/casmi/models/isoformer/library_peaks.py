@@ -104,8 +104,6 @@ def align_prepared_reference(query: PreparedReference, donor: PreparedReference)
     precursor_shift = query_ion.mz - donor_ion.mz
     carrier_shift = query_ion.carrier_mass - donor_ion.carrier_mass
     neutral_shift = precursor_shift - carrier_shift
-    # Disjoint windows give each hypothesis separate evidence. Prefer the
-    # measured loss window if the neutral hypothesis would duplicate it.
     separation = 2 * TOL_DA
     loss = _loss_shift(query_ion, donor_ion)
     neutral = (neutral_shift if comparable_losses and abs(carrier_shift) > separation

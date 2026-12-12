@@ -112,7 +112,6 @@ def compare(fp, slots, prices, target):
     higher = prices > prices[target]
     equal = (prices == prices[target]) & rival
     win = int(np.argmax(prices))
-    # Lower physical row first among tied Tanimoto values.
     closest = np.argsort(-sim, kind="stable")
     closest = closest[closest != target][:128]
     beaten = higher[closest].sum() + equal[closest].sum() * 0.5
@@ -158,7 +157,6 @@ def cohort(role, profile):
         and np.array_equal(fp[rows].view(np.uint8), bank.bits[slots][:, :256]),
         "different physical fingerprints",
     )
-    # Reuse identical inventories to avoid repeating page reads when only the owner changes.
     output = [None] * len(t)
     old = None
     h = hashlib.sha256()

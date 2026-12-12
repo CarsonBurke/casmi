@@ -77,15 +77,12 @@ def test_gradient_flow_on_unexplained_2cut_peaks() -> None:
     assert m.grammar_free_nl is not None
 
     batch = _make_synthetic_batch(cfg, B_q=2, C=4, P=12, S_scans=3, seed=23)
-    # Simulate 100% 2-cut enumerator blindness: EVERY peak has frag_atoms == False and flat phys_res!
     batch["frag_atoms"] = torch.zeros_like(batch["frag_atoms"])
     batch["frag_code"] = torch.zeros_like(batch["frag_code"])
     batch["frag_stat"] = torch.zeros_like(batch["frag_stat"])
-    # Make cross_score_head non-zero so gradients reach x cleanly on step 0 as well
     with torch.no_grad():
         m.cross_score_head.weight.normal_(std=0.05)
 
-    # Step 0: both zero-init injection gates (gf_to_x.weight, alpha_gf) must receive non-zero gradients
     out0 = m.forward_unified(**batch)
     loss0 = (out0.r_cross * torch.tensor([[1.0, -0.5, 0.25, -0.75], [-0.4, 0.8, -0.2, -0.2]])).sum()
     loss0.backward()
@@ -94,7 +91,6 @@ def test_gradient_flow_on_unexplained_2cut_peaks() -> None:
     assert m.grammar_free_nl.alpha_gf.grad is not None
     assert float(m.grammar_free_nl.alpha_gf.grad.abs().sum()) > 0.0
 
-    # Simulate 1 optimizer step -> EVERY parameter in GrammarFreeNLChannel must get finite non-zero grad!
     with torch.no_grad():
         for p in m.grammar_free_nl.parameters():
             if p.grad is not None:
@@ -108,7 +104,6 @@ def test_gradient_flow_on_unexplained_2cut_peaks() -> None:
     for name, p in m.grammar_free_nl.named_parameters():
         assert p.grad is not None, f"missing grad on grammar_free_nl.{name}"
         assert torch.isfinite(p.grad).all(), f"non-finite grad on grammar_free_nl.{name}"
-        # pol_emb/adduct_emb only receive grads on indices present in the batch, which is still > 0 overall
         assert float(p.grad.abs().sum()) > 0.0, f"zero grad on grammar_free_nl.{name}"
 
 
@@ -126,7 +121,6 @@ def test_candidate_permutation_equivariance() -> None:
     )
     m = SpecUni(cfg).eval()
     assert m.grammar_free_nl is not None
-    # Activate both injection paths with non-zero weights
     with torch.no_grad():
         m.cross_score_head.weight.normal_(std=0.05)
         m.grammar_free_nl.gf_to_x.weight.normal_(std=0.05)
@@ -135,7 +129,6 @@ def test_candidate_permutation_equivariance() -> None:
     batch = _make_synthetic_batch(cfg, B_q=2, C=4, P=12, S_scans=3, seed=31)
     perm = torch.tensor([2, 0, 3, 1], dtype=torch.long)
 
-    # Test run_head2_cross directly for clean candidate permutation equivariance
     with torch.no_grad():
         qp, _, w_in, pv_in, sv_in, _ = m.encode_spectrum_once(batch["spec_batch"])
         n_scans_cap = int(sv_in.shape[1])
@@ -189,7 +182,6 @@ def test_fp16_and_padded_atom_finiteness() -> None:
         m.grammar_free_nl.alpha_gf.fill_(0.5)
 
     batch = _make_synthetic_batch(cfg, B_q=2, C=4, P=12, S_scans=3, seed=41)
-    # All-NaN CE on bag 1 + 0 valid atoms on molecule 0 + invalid candidate slot 3
     batch["spec_batch"]["ce"][1] = float("nan")
     batch["mol_out"].atom_valid[0] = False
     batch["cand_valid"][:, 3] = False
@@ -215,7 +207,6 @@ def test_fp16_and_padded_atom_finiteness() -> None:
             )
             assert torch.isfinite(dx_gf).all(), f"non-finite dx_gf in {dt}"
             assert torch.isfinite(gf_ll).all(), f"non-finite gf_ll in {dt}"
-            # Invalid candidate slot must have exact 0.0 gf_ll
             assert float(gf_ll[:, 3].abs().max()) == 0.0
         m.grammar_free_nl.to(torch.float32)
 

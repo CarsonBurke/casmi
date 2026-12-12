@@ -30,16 +30,16 @@ class NativeRoutePlan(NamedTuple):
     those slots. Lattice rows and unsupported peaks carry no route evidence.
     """
 
-    selected: torch.Tensor   # flattened retained (bag, candidate, peak) positions
-    peak: torch.Tensor       # corresponding native instance peak IDs
-    candidate: torch.Tensor  # batch molecule IDs, for checking collated candidate order
-    start: torch.Tensor      # start and end of each selected peak's formula span
+    selected: torch.Tensor
+    peak: torch.Tensor
+    candidate: torch.Tensor
+    start: torch.Tensor
     end: torch.Tensor
-    formula: torch.Tensor    # sorted, global native formula indices within each span
-    frag_off: torch.Tensor   # row to drawn fragment span
-    frag_slot: torch.Tensor  # physical fragment slots in the expanded graph layout
-    fraction: torch.Tensor   # complete core and modified route-event fractions
-    invariant: torch.Tensor  # guarded fixed spectral weights per selected peak and signed site
+    formula: torch.Tensor
+    frag_off: torch.Tensor
+    frag_slot: torch.Tensor
+    fraction: torch.Tensor
+    invariant: torch.Tensor
     displaced: torch.Tensor
 
     @property
@@ -49,8 +49,6 @@ class NativeRoutePlan(NamedTuple):
     def to(self, device: torch.device) -> NativeRoutePlan:
         if not self.active_count:
             return self
-        # The learned-route extension can request the signed fragment CSR.
-        # Uniform-route contraction only needs the pre-averaged fractions.
         return NativeRoutePlan(*(
             t if name in ("frag_off", "frag_slot") else t.to(device, non_blocking=True)
             for name, t in zip(self._fields, self, strict=True)
@@ -86,7 +84,6 @@ def _pack_formula_routes(
         n_fragments += z - a
         max_formulas = max(max_formulas, u_start[m + 1] - u_start[m])
 
-    # Size the result by the supported formulas, including none for an empty draw.
     starts = np.zeros(len(molecules) + 1, np.int64)
     seen = np.full(max_formulas, -1, np.int64)
     for i, m in enumerate(molecules):
@@ -192,8 +189,6 @@ def stage_native_routes(
     if pre.cell_slot_inst is not None:
         instance = pre.cell_slot_inst.numpy()[cell, scan]
     else:
-        # This is the same cell/spectrum join as build_peak_bag, including its
-        # last-write rule. The index scales with live instances.
         i_cell = v["i_cell"][:pre.n_inst].numpy().astype(np.int64)
         i_scan = v["i_spec"][:pre.n_inst].numpy()
         packed = i_cell * shape.uspectra + i_scan
@@ -247,7 +242,6 @@ def stage_native_routes(
         aligned.invariant[q, k, pos],
         aligned.displaced[q, k, pos],
     )
-
 
 
 def assert_route_layout(

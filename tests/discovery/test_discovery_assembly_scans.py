@@ -21,7 +21,6 @@ def path(mass):
 
 
 def test_adduct_is_only_a_sign_and_unrecognized_names_default_positive():
-    # Even the unrecognized adduct contributes its own precursor's loss.
     sample = scans(
         ("a", 137.0, "[M+Na]+", [40.0], [1.0]),
         ("a", 145.0, "[M+2H]2+", [41.0], [1.0]),
@@ -38,8 +37,6 @@ def test_adduct_is_only_a_sign_and_unrecognized_names_default_positive():
 
 
 def test_witness_multiplicity_survives_per_scan_normalization():
-    # One repeated direct fragment, three different losses. The middle scan's
-    # cofragment lowers its normalized witness weight. Absolute scale cancels.
     x = 45 + PROTON
     sample = scans(
         ("a", 200.0, "[M+H]+", [x], [0.01]),
@@ -50,8 +47,6 @@ def test_witness_multiplicity_survives_per_scan_normalization():
     features = np.sinh(worker.features(path(45), observed))
     np.testing.assert_allclose(features[:4], [3, 2.5, 2.25, 1])
     assert not features[10:40].any()
-    # Additional identical measurements contribute again. Duplicate candidate
-    # cuts explaining the same observation still count just once.
     extra = worker.measurements(pl.concat([sample, sample.head(1)]))
     assert np.isclose(np.sinh(worker.features(path(45), extra)[0]), 4)
     np.testing.assert_array_equal(
@@ -91,9 +86,6 @@ def test_worker_keeps_interleaved_scans_local_and_empty_owners_on_axis(tmp_path)
 
 
 def test_equal_mass_stable_sort_can_break_a_numerical_tie_in_input_order():
-    # Both fragments have the same intensity multiset. Exact mass ties retain
-    # acquisition order, so summation is equivalent only to roundoff. This
-    # witness documents why the signed order matters to the frozen worker.
     small = float(np.float32(0.004))
     sample = scans(
         *[

@@ -32,7 +32,6 @@ def sha(x):
 
 def formulas(values):
     names, index = np.unique(np.asarray(values, dtype=str), return_inverse=True)
-    # Read the existing formula column. Never parse a candidate structure.
     mass = np.array([formula_mass(parse_formula(name)) if name else np.nan for name in names])
     return mass[index]
 
@@ -67,7 +66,6 @@ def fit_data(cfg, meta):
 def direct_data(cfg, meta):
     from scripts.v34 import slate_drawings
 
-    # Only acquisition metadata and offer chemistry are retained from this reconstruction.
     table, _, _, obs = slate_drawings.source()
     formula = table["physical_formula"].to_numpy()
     grid = physical.receipt(slate_inputs.ROOT, slates.PROJECTION)

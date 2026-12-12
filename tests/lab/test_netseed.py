@@ -32,26 +32,22 @@ def _reference(mz_a, w_a, mz_b, w_b, shift, tol):
 
 
 def test_shifted_match_is_scored():
-    # b is a with a CH2 (14.01565) on the part that the 150 and 200 fragments keep; 91 and 119 do not carry it.
     shift = 14.01565
     a = _spectrum([91.054, 119.049, 150.000, 200.000], [40.0, 60.0, 100.0, 80.0])
     b = _spectrum([91.054, 119.049, 150.000 - shift, 200.000 - shift], [40.0, 60.0, 100.0, 80.0])
     score, matched = modified_cosine(*a, *b, shift, TOL)
     assert matched == 4 and np.isclose(score, 1.0, atol=1e-6)
-    # Without the shift only the two unmoved fragments match: the cosine.
     score, matched = modified_cosine(*a, *b, 0.0, TOL)
     assert matched == 2 and np.isclose(score, (40 + 60) / (40 + 60 + 100 + 80), atol=1e-6)
-    # The shift has a sign: a is the heavier one.
     assert modified_cosine(*a, *b, -shift, TOL)[1] == 2
 
 
 def test_each_peak_is_used_once_and_the_larger_product_wins():
-    # a's 120 matches b's 120 directly and b's 100 shifted; b's 100 also matches a's 100 directly.
     a = _spectrum([100.0, 120.0], [1.0, 4.0])
     b = _spectrum([100.0, 120.0], [9.0, 1.0])
     score, matched = modified_cosine(*a, *b, 20.0, TOL)
     wa, wb = a[1], b[1]
-    assert matched == 1 and np.isclose(score, wa[1] * wb[0])  # 120 -> 100 shifted takes both peaks' partners
+    assert matched == 1 and np.isclose(score, wa[1] * wb[0])
     assert (score, matched) == _reference(*a, *b, 20.0, TOL)
 
 
@@ -81,7 +77,7 @@ def _random_library(rng, n):
     spectra, precursors = [], []
     base = np.sort(rng.choice(grid, 12, replace=False))
     for k in range(n):
-        if k % 3 == 0:  # a family: the base spectrum with some peaks moved by this member's mass difference
+        if k % 3 == 0:
             shift = float(rng.choice([0.0, 14.01565, 15.99491, 162.05282]))
             moved = rng.random(len(base)) < 0.5
             mz = np.sort(np.where(moved, base + shift, base))
@@ -111,14 +107,14 @@ def test_search_equals_scoring_every_pair():
     for q, score, at, cut in best.select("q", "best", "best_l", "cut").iter_rows():
         top = max((v[0] for (a, _), v in want.items() if a == q and v[1] >= 3), default=0.0)
         assert not cut and np.isclose(score, top, atol=1e-6) and (at >= 0) == (top > 0)
-    assert (best["best"] < FLOOR).any() and (best["best"] >= FLOOR).any()  # both paths of the search ran
+    assert (best["best"] < FLOOR).any() and (best["best"] >= FLOOR).any()
 
 
 def test_search_respects_polarity_and_exclusions():
     spec = ([91.054, 119.049, 150.0, 180.0, 200.0, 220.0, 250.0], [1.0] * 7)
     lib = _peaks([spec] * 4, [300.0] * 4, owners=np.array([0, 1, 2, 2]), positive=np.array([True, True, True, False]))
     links, best = search(lib.take(np.array([True, False, False, False])), lib, [np.array([0, 1])], threads=1)
-    assert links.select("l", "matched").rows() == [(2, 7)]  # 0 and 1 excluded by owner, 3 is the other polarity
+    assert links.select("l", "matched").rows() == [(2, 7)]
     assert best["best_l"].to_list() == [2] and np.isclose(best["best"][0], 1.0, atol=1e-6)
 
 

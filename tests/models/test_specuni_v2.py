@@ -51,7 +51,6 @@ def test_pure_physics_specuni_only_and_zero_bias_blend() -> None:
             "e2e_score": rng.normal(size=n),
             "tc_rag": rng.normal(size=n),
             "fwd40_ll": rng.normal(size=n),
-            # Partial coverage: only first 10 rows of each query have specuni_score!
             "specuni_score": [float(rng.normal()) if (i % 20) < 10 else None for i in range(n)],
         }
     )
@@ -59,7 +58,6 @@ def test_pure_physics_specuni_only_and_zero_bias_blend() -> None:
     is_true[0] = True
     is_true[20] = True
 
-    # 1. Standalone SpecUni
     pm_only = PurePhysicsModel.fit(df, is_true, engine_cols=("specuni_score",), group=("qid", "formula"))
     assert pm_only.engine_cols == ("specuni_score",)
     assert pm_only.weights == (1.0,)
@@ -67,12 +65,10 @@ def test_pure_physics_specuni_only_and_zero_bias_blend() -> None:
     assert np.isfinite(sc_only[:10]).all()
     assert np.isnan(sc_only[10:20]).all()
 
-    # 2. Zero-bias blend under partial coverage: mean of covered rows must NOT shift vs base!
     pm_base = PurePhysicsModel.fit(df, is_true, group=("qid", "formula"), specuni_blend_weight=0.0)
     pm_blend = PurePhysicsModel.fit(df, is_true, group=("qid", "formula"), specuni_blend_weight=0.35)
     s_base = pm_base.score(df, group=("qid", "formula"))
     s_blend = pm_blend.score(df, group=("qid", "formula"))
-    # Uncovered rows (10..19) must match z(s_base) with zero offset vs covered rows' mean!
     z_base_q1 = (s_base[:20] - s_base[:20].mean()) / s_base[:20].std(ddof=1)
     assert np.allclose(s_blend[10:20], z_base_q1[10:20], atol=1e-6)
     assert abs(float(s_blend[:10].mean()) - float(z_base_q1[:10].mean())) < 1e-6
@@ -155,11 +151,9 @@ def test_specuni_tta_transforms_and_invariance() -> None:
     si = torch.tensor([[0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1]], dtype=torch.long)
     sv = torch.tensor([[True, True], [True, False]])
     ce = torch.full((B_q, P, 3), math.nan, dtype=torch.float32)
-    # Bag 0 scan 0: stepped [10, 20, 40]; scan 1: NaN
     ce[0, :3, 0] = 10.0
     ce[0, :3, 1] = 20.0
     ce[0, :3, 2] = 40.0
-    # Bag 1 scan 0: single 25 eV
     ce[1, :3, 0] = 25.0
     s_ce = torch.full((B_q, S, 3), math.nan, dtype=torch.float32)
     s_ce[0, 0] = torch.tensor([10.0, 20.0, 40.0])
@@ -167,22 +161,16 @@ def test_specuni_tta_transforms_and_invariance() -> None:
 
     sb = {"w": w, "peak_valid": pv, "scan_idx": si, "s_valid": sv, "ce": ce, "s_ce": s_ce}
     sb_g = _soft_grass_spec_batch(sb, tau=0.01)
-    # Every live scan keeps exact unit mass; invalid peaks remain 0
     assert torch.allclose(sb_g["w"][0, :3].sum(), torch.tensor(1.0), atol=1e-6)
     assert torch.allclose(sb_g["w"][0, 4:6].sum(), torch.tensor(1.0), atol=1e-6)
     assert torch.allclose(sb_g["w"][1, :3].sum(), torch.tensor(1.0), atol=1e-6)
     assert (sb_g["w"][~pv] == 0.0).all()
-    # Small peaks suppressed more than large peaks
     assert (sb_g["w"][1, 0] / sb_g["w"][1, 1]) > (w[1, 0] / w[1, 1])
 
     sb_ce = _ce_grass_spec_batch(sb, tau=0.005, fill_nan=30.0, shift=10.0)
-    # Stepped -> NaN
     assert torch.isnan(sb_ce["s_ce"][0, 0]).all()
-    # NaN -> 30.0
     assert float(sb_ce["s_ce"][0, 1, 0]) == 30.0
-    # Single 25 -> 35.0
     assert float(sb_ce["s_ce"][1, 0, 0]) == 35.0
-    # _transform_ce_nuisance clamps high CE to 150.0
     hi = torch.tensor([[[145.0, math.nan, math.nan]]])
     out_hi = _transform_ce_nuisance(hi, torch.tensor([[True]]), fill_nan=30.0, shift=10.0)
     assert float(out_hi[0, 0, 0]) == 150.0

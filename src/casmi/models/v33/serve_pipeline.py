@@ -121,7 +121,6 @@ DEFAULT_STAGE_DEADLINE_S: float = 7.5 * 3600.0
 CAND_PHYS_EXTRA_DIM: int = 12
 CTX_DIM_V33: int = 24
 
-# Exact 22-adduct vocabulary shared by SpectrumStore, Forward-v10, and build_joint_bags_from_slates.py.
 CANONICAL_ADDUCT_VOCAB: tuple[str, ...] = (
     "[M+2Na-H]+",
     "[M+C2H4N]+",
@@ -146,11 +145,6 @@ CANONICAL_ADDUCT_VOCAB: tuple[str, ...] = (
     "[M]+",
     "[M]-",
 )
-
-
-# ---------------------------------------------------------------------------
-# Helpers: AMP Policy, Memory/VRAM Telemetry, Checkpoint Loading
-# ---------------------------------------------------------------------------
 
 
 def _peak_rss_mb() -> float:
@@ -246,8 +240,6 @@ def load_joint_v33_checkpoint(
     pf_cfg = BilateralPairformerConfig(**_clean_dataclass_dict(ck["pairformer_cfg"], BilateralPairformerConfig))
     j_dict = _clean_dataclass_dict(ck["joint_cfg"], JointForwardPairformerConfig)
     j_dict["k_total"] = max(int(j_dict.get("k_total", 128)), int(min_k_total))
-    # Preserve the validation backend for ordered compact and matched grids.
-    # Older checkpoints keep the requested serving backend.
     ordered = j_dict.get("matched_k_grad_replay", False) or j_dict.get("ordered_grid_reductions", False)
     j_dict["fast_eval_kernels"] = bool(fast_eval_kernels) and not ordered
     j_cfg = JointForwardPairformerConfig(**j_dict)
@@ -278,7 +270,6 @@ def load_joint_v33_checkpoint(
     if (not all(isinstance(a, str) and a for a in adducts) or len(set(adducts)) != len(adducts)
             or len(adducts) > min(fwd_cfg.n_adducts, pf_cfg.n_adducts)):
         raise ValueError("Adduct vocabulary is ambiguous or exceeds the checkpoint embeddings")
-    # Development can still inspect failed epochs. Staging enforces this verdict.
     failures = checkpoint_gate_failures(ck)
     meta = {
         "ckpt_path": str(p),
@@ -395,11 +386,6 @@ def build_joint_v33_from_forward_ckpt(
     return model, adducts, meta
 
 
-# ---------------------------------------------------------------------------
-# Exact Feature & Spectrum Packers (100% Parity with build_joint_bags_from_slates.py)
-# ---------------------------------------------------------------------------
-
-
 def _cand_col_f32(cands: Sequence[Mapping[str, Any]], key: str, default: float = 0.0) -> np.ndarray:
     out = np.empty(len(cands), dtype=np.float32)
     d = float(default)
@@ -427,7 +413,6 @@ def build_ctx_feat_24_from_cands(cands: Sequence[Mapping[str, Any]]) -> np.ndarr
     is_db = 1.0 - is_c3
 
     ctx[:, 0] = is_c3
-    # Rule-5 hard lock: np_likeness MUST be identically 0.0 on all generated (is_c3 == 1) rows!
     ctx[:, 1] = np.where(is_c3 > 0.5, 0.0, _cand_col_f32(cands, "np_likeness", 0.0))
 
     in_coco = _cand_col_f32(cands, "in_coconut", 0.0)
@@ -501,7 +486,6 @@ def build_ctx_feat_24_from_cands(cands: Sequence[Mapping[str, Any]]) -> np.ndarr
     else:
         ctx[:, 23] = -np.clip(is_alt, 0.0, 1.0)
 
-    # Defensive Rule-5 hard lock
     ctx[is_c3 > 0.5, 1] = 0.0
     return np.nan_to_num(ctx, nan=0.0, posinf=0.0, neginf=0.0)
 
@@ -831,13 +815,10 @@ class ServeMolCache:
         )
         for s, idx in zip(unseen, idxs.tolist(), strict=True):
             self.smi_to_row[s] = int(idx)
-        # Invalidate mmap view so newly committed rows are visible immediately.
         self._release_view()
         return time.perf_counter() - t0
 
     def _release_view(self) -> None:
-        # The group-size cache points back to its MolStore. Break that cycle
-        # before replacing a heavy view so its upgraded fragment LRU can die.
         if self._ms is not None and hasattr(self._ms, "_v33_group_size_cache"):
             del self._ms._v33_group_size_cache
         self._ms = None
@@ -857,11 +838,6 @@ class ServeMolCache:
         if self._tmp_dir is not None:
             self._tmp_dir.cleanup()
             self._tmp_dir = None
-
-
-# ---------------------------------------------------------------------------
-# Stage-1 Assembly (with Full 6-Channel C1 Features & Optional Eval Exclusions)
-# ---------------------------------------------------------------------------
 
 
 def _assemble_v33_stage1(
@@ -950,7 +926,6 @@ def _assemble_v33_stage1(
                     analog_seeds.append((smi, float(s)))
     reflib_c1_s = time.perf_counter() - t_c1_start
 
-    # Whole-DB Stage-1 retrieval
     cands: list[dict[str, Any]] = []
     seen_mk: set[str] = set()
     top_forms: list[str] = []
@@ -986,7 +961,6 @@ def _assemble_v33_stage1(
             seen_mk.add(mk_true)
             cands.append(row)
 
-    # Curated-missing injection
     if bag.neutral_mass is not None and curated.missing_masses.size > 0:
         miss_all: list[dict[str, Any]] = []
         for h in hyps:
@@ -1024,12 +998,10 @@ def _assemble_v33_stage1(
                 mr["metric_key"] = mk_true
                 seen_mk.add(mk_true)
                 if getattr(retriever, "a1_context", None):
-                    # Unknown membership supplies no positive evidence.
                     mr.setdefault("in_pubchem", 0.0)
                 cands.append(mr)
                 added_miss += 1
 
-    # Reflib-v2 C1 injection + ALL 6 C1 features (including c1_lib_n & c1_isomer_density!)
     t_c1_feat = time.perf_counter()
     c1_max_sim = 0.0
     if reflib is not None and reflib_scans and hyps:
@@ -1111,7 +1083,6 @@ def _assemble_v33_stage1(
 
     n_db = len(cands)
 
-    # Pass-1 ADM C3 generation
     adm_mk_to_idx: dict[str, int] = {}
     spec2fp_brics_seeds: list[tuple[str, float]] = []
     n_adm = 0
@@ -1190,11 +1161,6 @@ def _assemble_v33_stage1(
     }
 
 
-# ---------------------------------------------------------------------------
-# Stage-6: JointForwardPairformerV33 Full-Slate Inference (with OOM Bisection)
-# ---------------------------------------------------------------------------
-
-
 @contextmanager
 def full_slate_inference(
     model: JointForwardPairformerV33,
@@ -1240,8 +1206,6 @@ def score_joint_bags_v33(
     results: list[dict[str, np.ndarray] | None] = [None] * n
     k_cap = int(model.joint_cfg.k_total)
     if any(len(b.cand_mc_rows) > k_cap for b in bags):
-        # Model-side truncation changes order. Indexing these scores against the
-        # untruncated candidate list would silently assign scores to wrong keys.
         raise ValueError(f"Full-slate scoring requires k_total >= largest slate (got {k_cap})")
 
     def _score_sub(lo: int, hi: int) -> None:
@@ -1283,11 +1247,6 @@ def score_joint_bags_v33(
         run(i0, min(n, i0 + step))
 
     return results, run.stats()
-
-
-# ---------------------------------------------------------------------------
-# Pure-Similarity M=8 Template Retrieval (Serve & Eval Replay)
-# ---------------------------------------------------------------------------
 
 
 def retrieve_bag_templates_v33(
@@ -1335,11 +1294,6 @@ def _template_spectra(
         if ts is not None:
             out.append(ts)
     return out if out else None
-
-
-# ---------------------------------------------------------------------------
-# Fail-Safe Ranking & Canonical Tie-Free Top-25 Emission
-# ---------------------------------------------------------------------------
 
 
 def _failsafe_rank_v33(
@@ -1416,7 +1370,6 @@ def rank_joint_predictions_top_k(
         sp = _safe_score(float(ll_phys[i]))
         prev = best_by_mk.get(mk)
         if prev is None or (st, sp) > (prev[0], prev[1]):
-            # Only drawings consumed by guarantee_unique_top_k need stereo removal.
             best_by_mk[mk] = (st, sp, smi)
     ordered = sorted(best_by_mk.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))
     ranked_smis = [v[2] for _, v in ordered]
@@ -1447,11 +1400,6 @@ def write_submission_csv_atomic(
     return out
 
 
-# ---------------------------------------------------------------------------
-# Main End-to-End v33 Serving Orchestrator
-# ---------------------------------------------------------------------------
-
-
 def slate_file_sha256(path: Path) -> str:
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -1467,9 +1415,6 @@ def semantic_slate_digest(
     expected = [smi_to_row.get(smi, -1) for smi in meta["smiles"]]
     if not expected or min(expected) < 0 or not np.array_equal(bag.cand_mc_rows, expected):
         raise ValueError(f"{uid}: incorrect molecule row binding")
-    # The drawing in each slot fixes the molecule. The actual packed scan fixes the scan.
-    # The local seal checks store row numbers. Compare semantic values and
-    # producer provenance across stores, independent of those row numbers.
     inputs = {
         k: v for k, v in vars(bag).items() if k not in ("cand_mc_rows", "scan_ids", "observation_sha256")
     }
@@ -1579,8 +1524,6 @@ class ServeSlateCapture:
             if self.trace is not None:
                 self.trace.complete(bag, cands, m, spectra)
             if self.masked:
-                # The judge permits a withheld key only if it was generated.
-                # Reject a relabelled lookup even before the support file is written.
                 generated = np.flatnonzero(m["is_c3"])
                 routed = np.logical_or.reduce(tuple(m["c3_routes"].values()))
                 if (
@@ -1597,14 +1540,11 @@ class ServeSlateCapture:
                     "mk": m["issued_keys"],
                 }))
             elif self.masked:
-                # The external judge must distinguish scored proposals from
-                # output padding and check catalogue absence across all bags.
                 self._keys.append(pl.DataFrame({
                     "id": bag.owner_id, "source_key": m["metric_keys"],
                     "mk": m["issued_keys"], "is_c3": m["is_c3"],
                 }))
         if self.export_dir is not None:
-            # Never retain per-candidate tensors, templates or graph records between chunks.
             torch.save({
                 "bags": [replace(b, scan_ids=b.scan_ids + self._scan_offset) for b in bags],
                 "bag_meta": metas,
@@ -1640,7 +1580,6 @@ class ServeSlateCapture:
         if self.export_dir is not None:
             if self.masked:
                 receipt["empty_scan_ids"] = self.empty_scan_ids
-            # Only compact query spectra and columnar key bindings survive across chunks.
             dst = self.export_dir / "spectra"
             dst.mkdir()
             for field in fields(PackedSpectra):
@@ -1672,7 +1611,6 @@ class ServeSlateCapture:
                 keys.write_parquet(f)
             receipt["support_sha256"] = slate_file_sha256(support)
             self._keys.clear()
-        # Write the completion marker only after every shard, store file, key and spectrum is bound.
         with self.digest_path.open("x", encoding="utf-8") as f:
             json.dump(receipt, f, indent=2, allow_nan=False)
 
@@ -1750,8 +1688,6 @@ def run_v33_serving(
     if slate_capture is not None:
         slate_capture.a1_context = jc.a1_context
     pc = joint_model.pairformer.cfg
-    # The replay subprocess has an isolated CASMI_CACHE_ROOT. Only a masked
-    # training export may also read the shared, versioned spelling index.
     training_cache = slate_capture.training_cache if slate_capture is not None else None
     mk_fn = cached_metric_key_fn(cache_root=training_cache)
     n_writer_added = 0
@@ -1826,8 +1762,6 @@ def run_v33_serving(
             if reflib_exclude_fn is None:
                 raise ValueError("Missing signed global copy mask")
         else:
-            # Real queries have no owner identities. Remove all acquisition
-            # copies before any references, analog seeds or C1 measurements.
             original_exclude = reflib_exclude_fn
 
             def exclude_copies(query, scans):
@@ -1852,7 +1786,6 @@ def run_v33_serving(
     if spec2fp_scorer is not None and analog_store is not None:
         analog_store.prepare_spec2fp_index(spec2fp_scorer)
 
-    # 0. Matched-sigma_ppm batch precursor calibration
     t_cal0 = time.perf_counter()
     ppm_offset, ppm_n_matches, sigma_ppm = estimate_batch_ppm_offset(
         bags,
@@ -1915,7 +1848,6 @@ def run_v33_serving(
             if past_deadline:
                 n_deadline_skips += len(chunk_bags)
 
-            # 1. Spec2FP-v4 batch encoding
             s2_encs: list[QuerySpec2FPEncoding | None] = [None] * len(chunk_bags)
             if spec2fp_scorer is not None and not past_deadline:
                 t_s2 = time.perf_counter()
@@ -1928,7 +1860,6 @@ def run_v33_serving(
                     errors.append(f"chunk[{start}:{start + len(chunk_bags)}][spec2fp_enc]: {type(exc).__name__}: {exc}")
                 timings["spec2fp_wall_s"] += time.perf_counter() - t_s2
 
-            # 2. Stage-1 assembly (DB + Curated-Missing + Reflib-v2 C1 + Pass-1 ADM)
             assembled_list: list[dict[str, Any] | None] = [None] * len(chunk_bags)
             for i, bag in enumerate(chunk_bags):
                 try:
@@ -1966,7 +1897,6 @@ def run_v33_serving(
                     n_fallbacks += 1
                     errors.append(f"{bag.molecule_id}[stage1]: {type(exc).__name__}: {exc}")
 
-            # 3. Pack query scans for this chunk & featurize Stage-1 SMILES into MolStore
             scans_chunk = [bag_to_serve_scans(bag) for bag in chunk_bags]
             packed_spec, bag_sids, bag_raw_mzs, bag_inst_ids = spec_packer.pack_chunk(
                 scans_chunk, max_scans_per_bag=jc.max_scans_per_bag
@@ -1980,7 +1910,6 @@ def run_v33_serving(
             timings["mol_featurise_wall_s"] += mol_cache_mgr.ensure_smiles(drawings.nonempty())
             ms_view = mol_cache_mgr.view()
 
-            # 4. Score the original slots before any generator extends the slate.
             use_pass2_c3 = (not past_deadline) and (
                 (enable_move_regioisomers and move_top_k > 0)
                 or (enable_beam2step and beam2step_max_candidates > 0 and spec2fp_scorer is not None)
@@ -2024,7 +1953,6 @@ def run_v33_serving(
                 for bag, asm, scores in zip(chunk_bags, assembled_list, pass1, strict=True):
                     trace.start(bag, asm, scores.forward_ll, scores.seed_scores)
 
-            # 5. Pass-2 C3 generators + IsoRefine (outside max_candidates cap)
             if use_pass2_c3 or use_isorefine:
                 p2_new_cands: dict[int, list[dict[str, Any]]] = {}
                 if use_pass2_c3:
@@ -2175,7 +2103,6 @@ def run_v33_serving(
                             errors.append(f"[pass2_isorefine]: {type(exc).__name__}: {exc}")
                         timings["pass2_isorefine_wall_s"] += time.perf_counter() - t_iso
 
-                # Attach missing s_ret to Pass-2 C3 rows, append to asm["cands"], and featurize unseen Pass-2 SMILES
                 p2_smis_new: list[str] = []
                 for idx_local, new_b in p2_new_cands.items():
                     asm = assembled_list[idx_local]
@@ -2206,8 +2133,6 @@ def run_v33_serving(
                     timings["mol_featurise_wall_s"] += mol_cache_mgr.ensure_smiles(p2_smis_new)
                     ms_view = mol_cache_mgr.view()
 
-            # Append only after every native source (including Pass 2) has finished.
-            # This also covers a genuinely empty base slate and leaves Pass-1 seeds unchanged.
             if writer_offers is not None:
                 writer_smiles = []
                 for bag, asm in zip(chunk_bags, assembled_list, strict=True):
@@ -2219,7 +2144,6 @@ def run_v33_serving(
                     timings["mol_featurise_wall_s"] += mol_cache_mgr.ensure_smiles(writer_smiles)
                     ms_view = mol_cache_mgr.view()
 
-            # 6. Pure-similarity M=8 template retrieval + Context Tokens + JointBagSpec assembly
             joint_bags: list[JointBagSpec] = []
             joint_bag_local_idxs: list[int] = []
             joint_bag_valid_cands: list[list[dict[str, Any]]] = []
@@ -2233,7 +2157,6 @@ def run_v33_serving(
                         empty_scans[i] = (bag.molecule_id, bag_sids[i])
                     continue
 
-                # Pure-similarity M=8 templates from reflib_v2 + reflib_v2_v10_sketches
                 t_tpl = time.perf_counter()
                 tmpls: list[TemplateSpectrum] | None = None
                 if reflib is not None and sketch_store is not None and pc.use_template_track and not past_deadline:
@@ -2262,7 +2185,6 @@ def run_v33_serving(
                         errors.append(f"{bag.molecule_id}[templates]: {type(exc).__name__}: {exc}")
                 timings["templates_wall_s"] += time.perf_counter() - t_tpl
 
-                # Build JointBagSpec (cand_phys_extra 12-dim + ctx_feat 24-dim + Rule-5 lock)
                 t_ctx = time.perf_counter()
                 cands_all = asm["cands"]
                 valid_cands: list[dict[str, Any]] = []
@@ -2308,7 +2230,6 @@ def run_v33_serving(
                 is_gen = np.fromiter(
                     (float(c.get("is_c3") or 0.0) > 0.5 for c in valid_cands), dtype=np.bool_, count=len(valid_cands)
                 )
-                # Defensive Rule-5 lock
                 if np.any(is_gen):
                     ctx_feat[is_gen, 1] = 0.0
                 cand_ik14 = tuple(str(c.get("ik14") or c.get("metric_key") or "")[:14].upper() for c in valid_cands)
@@ -2354,7 +2275,6 @@ def run_v33_serving(
                     if assembly_only:
                         continue
 
-                # 7. JointForwardPairformerV33 eval() no_grad() full-slate scoring
                 scored_by_local: dict[int, tuple[list[dict[str, Any]], dict[str, np.ndarray]]] = {}
                 if joint_bags and not past_deadline:
                     t_js = time.perf_counter()
@@ -2378,10 +2298,8 @@ def run_v33_serving(
                         if res_i is not None:
                             scored_by_local[loc_i] = (v_cands, res_i)
 
-            # 8. Finalize top-25 unique canonical metric_keys per query (or fail-safe if needed)
             for i, (bag, asm) in enumerate(zip(chunk_bags, assembled_list, strict=True)):
                 if i in empty_scans:
-                    # The CSV still needs 25 guesses. None is a scored proposal.
                     padding = guarantee_unique_top_k([], top_k=top_k, mk_fn=mk_fn, strip_stereo=True)
                     rows_out.append((bag.molecule_id, padding))
                 elif i in scored_by_local:
@@ -2432,7 +2350,6 @@ def run_v33_serving(
                     )
                     rows_out.append((bag.molecule_id, fb_smis))
 
-        # 9. Atomic competition submission.csv write
         written_path = None
         if not assembly_only:
             t_csv = time.perf_counter()

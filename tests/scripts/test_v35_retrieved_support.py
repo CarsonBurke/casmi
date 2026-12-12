@@ -7,7 +7,6 @@ from scripts.v35.retrieved_support import bounds
 
 
 def test_certified_and_literal_labels_and_possible_aliases_are_distinct():
-    # Complete hit, filtered hit, lost literal, possible alias, confirmed miss.
     report = bounds(
         [0, 2, 4, 5, 5, 5],
         [0, 0, -1, -1, -1],
@@ -28,7 +27,6 @@ def test_certified_and_literal_labels_and_possible_aliases_are_distinct():
     assert pair["certified"] == pytest.approx(0.1)
     assert pair["frozen_rivals_only"] == pytest.approx([0, (1 - 1 / 3) / 5])
     assert pair["frozen_literal"] == pytest.approx([-0.5 / 5, (1.5 - 1 / 3) / 5])
-    # A singleton can change marginal scores but cannot separate readers.
     assert pair["frozen_canonical"] == pair["frozen_literal"]
     assert pair["rerank_canonical"] == pytest.approx([-(0.5 + 2 / 3) / 5, (0.5 + 2 / 3) / 5])
     json.dumps(report, allow_nan=False)

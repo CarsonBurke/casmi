@@ -101,8 +101,6 @@ def profile(slots, peaks, *, repeats=7):
     _, instance, _, take = remap(grid, slot_order, peak_order, peak_off)
     np.testing.assert_array_equal(grid["rows"][instance], rows[slot_order])
     np.testing.assert_array_equal(grid["scan_ids"][instance], owner[slot_order])
-    # Forward returns graph-major keys. Verify the independent scan-major schedule
-    # restores the same memberships, including duplicate offers and shared graphs.
     order = np.lexsort((grid["scan_ids"], grid["rows"]))
     forward = SimpleNamespace(scan_ids=grid["scan_ids"][order], rows=grid["rows"][order])
     ids, requested = owner[slot_order], rows[slot_order]

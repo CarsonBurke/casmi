@@ -18,10 +18,6 @@ loader = importlib.machinery.SourceFileLoader("cpujob_under_test", str(CPUJOB))
 cpujob = importlib.util.module_from_spec(importlib.util.spec_from_loader("cpujob_under_test", loader))
 loader.exec_module(cpujob)
 
-# A fake mlq: `follow` runs the submitted job itself (as mlqd would, with its environment and pool sizes: a given
-# one kept at or below the grant), `logs` prints its captured output once it has ended, `cancel` SIGTERMs it.
-# Switches are files in $FAKE_MLQ: `nostart` keeps `follow` from announcing the start, as it does for a job that
-# started before it subscribed.
 POOLS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
 FAKE = r'''#!/usr/bin/env python3
 import json, os, signal, subprocess, sys, time
@@ -115,10 +111,10 @@ def test_the_job_runs_in_mlq_with_the_callers_environment_and_its_output_and_exi
               " os.environ['MKL_NUM_THREADS'], os.environ.get('FOO'), os.environ.get('SOME_API_TOKEN'));"
               " print('to stderr', file=sys.stderr); sys.exit(3)")
     assert out.returncode == 3, out.stderr
-    assert out.stdout == "3 1 3 bar None\n"  # the caller's smaller pool kept, its larger one capped at the grant
+    assert out.stdout == "3 1 3 bar None\n"
     assert "to stderr" in out.stderr and "[mlq] attempt" not in out.stderr
     assert "failed, exit 3" in out.stderr and "ran 2 s" in out.stderr and "peak anon 0.50 GB" in out.stderr
-    assert "of 3 declared" in out.stderr  # the job's cap, not mlq's forecast
+    assert "of 3 declared" in out.stderr
     (submit,) = calls(state, "submit")
     opts = submit[1:submit.index("--")]
     for flag, value in (("--name", "cpujob-t-x"), ("--memory", "1024M"), ("--cpus", "3"), ("--vram", "0"),
@@ -127,7 +123,7 @@ def test_the_job_runs_in_mlq_with_the_callers_environment_and_its_output_and_exi
     assert "--max-parallel-runs" not in opts and "--time-limit" not in opts
     assert f"--env=PATH={env['PATH']}" in opts and "--env=FOO=bar" in opts
     assert not any("TOKEN" in o or o.startswith("--env=MLQ_") for o in opts)
-    job = submit[submit.index("--") + 1:]  # mlq's history key: a rerun under another cap or name keeps its history
+    job = submit[submit.index("--") + 1:]
     assert "--mem" not in job[:job.index("--")] and "--name" not in job[:job.index("--")]
 
 
@@ -197,9 +193,9 @@ def test_a_signal_cancels_the_mlq_job_and_cpujob_exits_with_its_outcome(mlq, sig
     deadline = time.monotonic() + 30
     while not (state / "pid").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    os.killpg(p.pid, signum)  # the whole group, as a terminal's Ctrl-C: mlq's clients are out of it
+    os.killpg(p.pid, signum)
     _, err = p.communicate(timeout=30)
-    assert p.returncode == 128 + signal.SIGTERM, err  # the job's own exit: mlq's cancel SIGTERMs it
+    assert p.returncode == 128 + signal.SIGTERM, err
     assert (state / "cancels").read_text() == "cancel 7\n" and "cancelled mlq job 7" in err
 
 
@@ -211,7 +207,7 @@ def test_inside_an_mlq_job_the_command_runs_sized_to_the_grant(monkeypatch):
     (_, cmd, env), = got
     assert cmd == ["cmd", "x"] and env["CASMI_THREADS"] == "2"
     assert env["OMP_NUM_THREADS"] == "1"
-    assert nices == [0, 3]  # from the job's nice 2 up to the caller's 5
+    assert nices == [0, 3]
     assert not {cpujob.NICE, cpujob.LOCAL} & env.keys()
 
 

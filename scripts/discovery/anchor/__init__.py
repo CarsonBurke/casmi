@@ -116,8 +116,6 @@ def new_scores(menu, p, truth, active, groups, axis, history_fits):
 
 
 def old_scores(menu, d, truth, axis, fits, gate, active):
-    # Existing controls can be evaluated only on the owners assigned to
-    # the corresponding held fit. No ensemble or in-sample calibration.
     scores = {}
     for name in choice.choice_model.ARMS:
         y = history.reconstruct(menu, axis, fits, name)

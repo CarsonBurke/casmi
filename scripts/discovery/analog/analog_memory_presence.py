@@ -112,7 +112,6 @@ def formula(role, owners, group):
     z = table.lookup(owner, formula)
     inc = z.compact + np.log1p(z.count.astype(float))
     require(np.isfinite(inc).all() and not inc[~z.covered].any(), "invalid formula score")
-    # Zero is a dedicated, noncompetitive sink for padding.
     code = np.zeros(group.shape, np.int32)
     code[i, j] = 1 + inverse.ravel()
     return dict(index=code, increment=np.r_[0.0, inc]), dict(

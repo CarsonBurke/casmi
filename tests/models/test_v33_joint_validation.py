@@ -21,10 +21,10 @@ from casmi.v33.joint_forward_pairformer import (
 
 def test_expected_rr_misses_and_cutoff():
     scores = np.zeros((5, 26))
-    scores[0, :2] = [3.0, 3.00001]  # top tie by relative tolerance
-    scores[1, 2:] = 1.0  # 24 better, tie at 25
+    scores[0, :2] = [3.0, 3.00001]
+    scores[1, 2:] = 1.0
     scores[2, 0] = np.nan
-    scores[3, 0] = 1.0  # target was pruned
+    scores[3, 0] = 1.0
     scores[4, 0] = 1.0
     scores[4, 1:] = np.nan
     cv = np.ones_like(scores, dtype=bool)
@@ -102,8 +102,6 @@ def test_duplicate_swaps_are_not_independent():
 def test_swap_requires_a_same_formula_rival(toy_world):
     model = _make_joint_model(len(toy_world["adducts"]))
     bags = [take_bag_candidates(b, np.array([0, 4])) for b in toy_world["bags"][:2]]
-    # Swapping is possible and both targets survive, but the only rival in
-    # each slate has a different formula. No AUROC threshold can fix that.
     rep = audit_joint_same_formula_swap(
         model, bags, toy_world["ms"], toy_world["packed"], n_perms=1, max_auroc=1.0,
     )

@@ -21,7 +21,6 @@ def test_complete_screen_matches_exhaustive_across_bitmap_tile_boundary():
     for k, v in ((0, fast.WIDTH + 1), (1, fast.WIDTH + 2), (2, 3), (4, n - 1)):
         spectra[v] = spectra[k].copy()
         intensity[v] = intensity[k].copy()
-    # Donor can be a subset without explaining most of the query intensity.
     spectra[4] = np.r_[spectra[4], 799.5]
     intensity[4] = np.r_[intensity[4], 1000.0]
     spectra[6] = np.array([800.01])

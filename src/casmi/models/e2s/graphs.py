@@ -57,8 +57,6 @@ N_BOND_TYPES = len(BOND_TYPES)
 NONE, SINGLE, DOUBLE, TRIPLE, AROMATIC = range(N_BOND_TYPES)
 _RDKIT_BOND = {SINGLE: Chem.BondType.SINGLE, DOUBLE: Chem.BondType.DOUBLE, TRIPLE: Chem.BondType.TRIPLE,
                AROMATIC: Chem.BondType.AROMATIC}
-# Why a structure has tensors or not (`status` of a cache row; `round_trip` adds the last three). Codes are
-# stored: "tautomer" (refused by the tautomer canonicaliser) is no longer produced and keeps its code.
 STATUS = ("ok", "unparsable", "element", "too_large", "tautomer")
 OK, UNPARSABLE, ELEMENT, TOO_LARGE = STATUS[:4]
 NO_KEY, REBUILD, MISMATCH = "no_key", "rebuild", "mismatch"
@@ -78,7 +76,7 @@ class MolTensors:
         return len(self.element)
 
 
-READING = "drawn"  # how E2S reads a SMILES, as artefacts record it (`check_reading`)
+READING = "drawn"
 
 
 def check_reading(recorded: str | None, artefact: str) -> None:
@@ -177,7 +175,7 @@ def round_trip(smiles: str, t: MolTensors | None = None) -> str:
         return NO_KEY
     try:
         got = metric_key(Chem.MolToSmiles(to_mol(t)))
-    except Exception:  # whatever RDKit raises on tensors that are not a molecule
+    except Exception:
         return REBUILD
     return OK if got == want else MISMATCH
 
@@ -239,7 +237,6 @@ class Graphs:
 
     def __init__(self, cache: CSRCache | None = None):
         self.cache = cache if cache is not None else graph_cache()
-        # Plain views of the maps: `np.memmap` slicing costs microseconds a call (`casmi.molstore.MolStore`).
         self.cols = {name: np.asarray(a) for name, a in self.cache.columns().items()}
 
     def __len__(self) -> int:
@@ -255,7 +252,6 @@ class Graphs:
 
     def rows(self, smiles: pl.Series, workers: int = 20) -> np.ndarray:
         """Cache rows of SMILES, computing the graphs not cached yet (then the maps are reopened)."""
-        # Committed every 128 chunks: a killed build of millions of graphs resumes from its last commit.
         rows = self.cache.rows(smiles, max(1, workers), chunk=1024, commit_rows=1 << 17)
         if len(rows) and rows.max() >= len(self):
             self.cols = {name: np.asarray(a) for name, a in self.cache.columns().items()}

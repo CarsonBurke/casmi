@@ -48,7 +48,6 @@ def unit_batch(pairs: int, seed_units: int):
     ucfg = odata.UnitConfig(rank_pairs=pairs)
     us, _ = odata.unit_epoch(g, lists, ct, ucfg, 0)
     us = us.slice(seed_units, len(us))
-    # Units in stream order until the pair budget.
     total, e = 0, 0
     while e < len(us):
         i_mol, _, *_ = odata.unit_instances(us.slice(e, e + 1), lists)
@@ -60,8 +59,8 @@ def unit_batch(pairs: int, seed_units: int):
     nll = (np.zeros(0, np.int64), np.zeros(1, np.int64), np.zeros(0, np.int64))
     r_mol, r_spec, *_ = odata.unit_instances(us, lists)
     costs = Costs.of(store, ps, r_mol, r_spec)
-    rs = RaggedShape.fit(costs, int(costs.inst[:, INST_COSTS.index("pairs")].sum()), 1.0)  # the trainer's row_len
-    slack = 8  # token rows beyond the fit's one: first-fit placement of large molecules
+    rs = RaggedShape.fit(costs, int(costs.inst[:, INST_COSTS.index("pairs")].sum()), 1.0)
+    slack = 8
     rs = dataclasses.replace(rs, rows=rs.rows + slack, atoms=(rs.rows + slack) * rs.row_len, chunks=rs.chunks + slack)
     raw = odata.store_peak_counts(ps)
     up = lambda x: -(-int(max(x, 1)) // 64) * 64  # noqa: E731
@@ -72,7 +71,7 @@ def unit_batch(pairs: int, seed_units: int):
 
 def collate(store, ps, g, lists, us, nll, raw, shape):
     v = shape.views(odata.OmniCollator(store, ps, shape, g, lists, raw_peaks=raw)(nll, us)["buf"])
-    pad = v["s_peaks"] == 0  # `write_slots` leaves padding slots' condition ids unwritten (reported)
+    pad = v["s_peaks"] == 0
     for k in ("s_adduct", "s_lib", "s_domain", "s_charge"):
         v[k][pad] = 0
     return v
@@ -123,13 +122,13 @@ def main():
     dev = torch.device("cuda")
     store, ps, g, lists, us, nll, raw, base, pairs = unit_batch(args.pairs, 0)
     model_cfg = load_model(FWD_V2, torch.device("cpu"))[1].model
-    oc = OConfig(**LADDER["omni"])  # the whole model
+    oc = OConfig(**LADDER["omni"])
     adducts = kinetics_adducts(oc, model_cfg)
     cfg_on = oc.omni(model_cfg, adducts)
     cfg_off = dataclasses.replace(cfg_on, readout=False)
     torch.manual_seed(0)
     nets = {"on": OmniModel(cfg_on).to(dev), "off": OmniModel(cfg_off).to(dev)}
-    for net in nets.values():  # off the zero initialisations, so every branch computes
+    for net in nets.values():
         with torch.no_grad():
             for p in net.parameters():
                 p.add_(0.02 * torch.randn_like(p))
@@ -147,7 +146,6 @@ def main():
     res = {"info": info}
     amp = lambda: torch.autocast("cuda", dtype=torch.bfloat16)  # noqa: E731
 
-    # Whole step, R on against R off.
     for name, net in nets.items():
         fwd = compile_static(OmniLoss(net, shape, hits), "default")
 
@@ -164,7 +162,6 @@ def main():
         res[f"full_r_{name}"]["overflow"] = [int(o["edge_overflow"]), int(o["hit_overflow"])]
         print(name, json.dumps(res[f"full_r_{name}"]), flush=True)
 
-    # The parts alone, on the R-on network's own inputs (detached leaves).
     net = nets["on"]
     b, x = expand(v, shape)
     batch = {k: t.long() if k in INDEX_FIELDS else t for k, t in (b | x).items()}

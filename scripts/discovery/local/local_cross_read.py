@@ -87,7 +87,6 @@ def pick_rivals(first, target):
 
 
 def win(s, addresses):
-    # Deduplicate pair and view nominees. Preserve the judge's tie rule.
     better, tied = metric.place(s[:, 3:], s[:, :1])
     keep = np.column_stack((np.ones(len(s), bool), addresses[:, 3] != addresses[:, 4]))
     return (~(better & keep).any(1)) / (1 + (tied & keep).sum(1))
@@ -156,8 +155,6 @@ def roster(plan):
     original = inv.reshape(len(g), 5)
     print("distinct nominees including validation", len(addresses))
     indexed = bank.bits[addresses]
-    # Select at most one FIT example and a uniformly indexed, distinct sampled
-    # rival per receiver. Compare both target scores to exactly that rival.
     fitting = fit_projection.load()
     pool = isomer_support.load()
     require(
@@ -262,7 +259,6 @@ def summary(p, outputs, reference, check=None):
     m, s, r, c = outputs
     e, h = old.split(m)
     if check is not None:
-        # The original winners must dominate the restricted replay.
         drift = s.max(1) - s[:, check]
         require(drift.max() < 1e-4, "stored winner no longer wins")
     native = win(s, p.original)
@@ -362,7 +358,6 @@ def main():
     require(not any(layer.training for layer in local.modules()), "training mode active")
     ref, changes = assay(local, p)
     print("catalogue", summary(p, control, ref, check=1))
-    # Paired decomposition of the products. Keep direction by fitting status.
     joint = ref[2] - changes["joint", 0.0][2]
     qeff = (
         (ref[2] - changes["spectrum", 0.0][2]) + (changes["structure", 0.0][2] - changes["joint", 0.0][2])

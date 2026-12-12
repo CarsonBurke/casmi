@@ -21,7 +21,7 @@ def data(tmp_path, monkeypatch):
     monkeypatch.setattr(disk, "REPO", tmp_path)
     monkeypatch.setattr(disk, "TMP", root / "tmp")
     monkeypatch.setattr(disk, "LOG", root / "tmp" / "disk_gc" / "log.jsonl")
-    monkeypatch.setattr(disk, "RECENT_H", -1.0)  # a test's files are all new by their ctimes, which nothing sets back
+    monkeypatch.setattr(disk, "RECENT_H", -1.0)
     monkeypatch.setattr(disk, "live_jobs", lambda: [])
     monkeypatch.setattr(disk, "open_paths", lambda names=None: set())
     return root
@@ -52,13 +52,13 @@ def refs(jobs=None, opened=(), cited=(), links=(), code=None):
 def test_gc_deletes_each_named_target_nothing_keeps_whole_and_says_what_keeps_the_rest(data, tmp_path):
     t = data / "tmp"
     put(t / "done_20261101" / "a" / "w.npy", 2000)
-    put(t / "live_20261120" / "run" / "w.npy", 2000)  # a live job names a file elsewhere in this entry
-    put(t / "open_20261120" / "a" / "w.npy", 2000)  # a process holds a sibling open
-    put(t / "rec_20261110" / "w.npy", 2000)  # cited
-    put(t / "rec_20261110" / "kept" / "deep" / "x.npy", 2000)  # under a cited directory
-    put(t / "rec_20261110" / "x.npy", 2000)  # beside a cited file, not cited: goes
-    put(t / "fix_20261110" / "frozen" / "w.npy", 2000)  # code names the entry's directory
-    put(t / "pack_20261110" / "tok.npy", 2000)  # a link elsewhere points to it
+    put(t / "live_20261120" / "run" / "w.npy", 2000)
+    put(t / "open_20261120" / "a" / "w.npy", 2000)
+    put(t / "rec_20261110" / "w.npy", 2000)
+    put(t / "rec_20261110" / "kept" / "deep" / "x.npy", 2000)
+    put(t / "rec_20261110" / "x.npy", 2000)
+    put(t / "fix_20261110" / "frozen" / "w.npy", 2000)
+    put(t / "pack_20261110" / "tok.npy", 2000)
     put(t / "pin_20261110" / "deep" / "w.npy", 2000)
     (t / "pin_20261110" / disk.KEEP).touch()
     code = code_of(tmp_path, 'ROOT = Path("tmp/fix_20261110/frozen")\n')
@@ -171,7 +171,7 @@ def test_code_names_literals_paths_in_prose_segments_and_f_string_templates(data
     assert code.names("edit_products_35c3c894454e") and not code.names("edit_productz_1")
     assert code.names_path("data/e2s/kgroups_all")
     assert code.names_path("data/judge/pack_c2_v1") and code.names_path("data/judge")
-    assert not code.names("anything")  # a template of no literal text names nothing
+    assert not code.names("anything")
     judge = code_of(tmp_path, 'P = ROOT / f"data/judge/pack_{name}"\n')
     assert judge.names_path("data/judge/pack_np_dev_v1") and not judge.names_path("data/judge/other")
 
@@ -205,7 +205,7 @@ def test_a_job_keeps_what_its_words_name_however_spelled(data, tmp_path):
         (t / name / "a").mkdir(parents=True)
     checkout = tmp_path / "checkout"
     checkout.mkdir()
-    (checkout / "data").symlink_to(data)  # a checkout's data/ link
+    (checkout / "data").symlink_to(data)
     (checkout / "inner.sh").write_text(f"cat {t}/deep_20261120/a\n")
     (checkout / "outer.sh").write_text("bash inner.sh\n")
     job = {"id": 5, "cwd": str(checkout), "context": None,
@@ -263,8 +263,8 @@ def test_live_jobs_adds_each_jobs_environment_and_recent_failures_from_mlqs_data
     monkeypatch.delenv("MLQ_JOB_ID", raising=False)
     jobs = {j["id"]: j for j in disk.live_jobs()}
     assert set(jobs) == {1, 2} and jobs[1]["env"] == '{"A": "1"}' and jobs[1]["args"] == ["x"]
-    assert jobs[1]["started_at"] == 7 and jobs[2]["started_at"] is None  # 2 never started: its scripts read as now
-    monkeypatch.setenv("MLQ_JOB_ID", "2")  # gc run as job 2: what it names is what it was asked to check
+    assert jobs[1]["started_at"] == 7 and jobs[2]["started_at"] is None
+    monkeypatch.setenv("MLQ_JOB_ID", "2")
     assert {j["id"] for j in disk.live_jobs()} == {1}
 
 
@@ -285,9 +285,9 @@ def test_what_a_job_writes_is_not_read_as_its_script(data, tmp_path):
     t = data / "tmp"
     for name in ("named_20261120", "listed_20261120", "later_20261120"):
         (t / name).mkdir()
-    put(tmp_path / "out.txt", 0, OLD).write_text("listed_20261120\n")  # a report the job wrote, naming every entry
-    os.utime(tmp_path / "out.txt", (OLD, OLD))  # older than the attempt: only the redirect tells it is an output
-    (tmp_path / "late.json").write_text('{"x": "later_20261120"}')  # changed after the attempt started
+    put(tmp_path / "out.txt", 0, OLD).write_text("listed_20261120\n")
+    os.utime(tmp_path / "out.txt", (OLD, OLD))
+    (tmp_path / "late.json").write_text('{"x": "later_20261120"}')
     job = {"id": 1, "cwd": str(tmp_path), "context": None, "started_at": (time.time() - 60) * 1000,
            "args": ["bash", "-c", "python a.py named_20261120 > out.txt 2>&1; python b.py --json late.json"]}
     assert set(refs(jobs={p: {1} for p in disk._job_paths(job)}).held_entries) == {"named_20261120"}
@@ -303,7 +303,7 @@ def test_gc_keeps_a_store_a_current_alias_names(data, monkeypatch):
     r = refs(code=disk.Code(templates=[re.compile("edit_products_[^/]+?")]))
     out = disk.gc([here / "edit_products_aaaaaaaaaaaa"], refs=r, out=io.StringIO())
     assert out["kept"] == {rel(here / "edit_products_aaaaaaaaaaaa"): ["code", "store current"]}
-    assert rel(here / "edit_products_aaaaaaaaaaaa") in disk._cited_and_linked([])[1]  # and the alias links to it
+    assert rel(here / "edit_products_aaaaaaaaaaaa") in disk._cited_and_linked([])[1]
 
 
 def test_gc_deletes_exactly_the_path_it_checked(data):
@@ -312,7 +312,7 @@ def test_gc_deletes_exactly_the_path_it_checked(data):
     (t / "alias_20261101").symlink_to(t / "keep_20261101")
     put(t / "dot_20261101" / "b" / "c.npy", 10)
     disk.gc([t / "alias_20261101"], do=True, refs=refs(), out=io.StringIO())
-    assert not (t / "alias_20261101").is_symlink() and (t / "keep_20261101" / "a.npy").exists()  # the link, not its target
+    assert not (t / "alias_20261101").is_symlink() and (t / "keep_20261101" / "a.npy").exists()
     disk.gc([t / "dot_20261101" / "b" / ".."], do=True, refs=refs(), out=io.StringIO())
     assert not (t / "dot_20261101").exists()
     assert json.loads(disk.LOG.read_text().splitlines()[-1])["path"] == rel(t / "dot_20261101")
@@ -342,11 +342,11 @@ def test_a_compile_cache_is_kept_only_by_a_live_or_queued_job_an_open_file_or_a_
     for name in ("inductor", "triton", "numba"):
         put(t / "bench_20261120" / "refit" / "compiler" / name / "k.so", 2000)
     put(t / "bench_20261120" / "refit" / "manifest.json", 100)
-    put(t / "old_20261106" / "inductor" / "k.so", 2000)  # named as a cache: code and citations don't keep it
-    put(t / "run_20261106" / "compiler" / "triton" / "k.so", 2000)  # a queued job names it
-    put(t / "used_20261106" / "compiler" / "inductor" / "k.so", 2000)  # open
+    put(t / "old_20261106" / "inductor" / "k.so", 2000)
+    put(t / "run_20261106" / "compiler" / "triton" / "k.so", 2000)
+    put(t / "used_20261106" / "compiler" / "inductor" / "k.so", 2000)
     put(t / "pin_20261106" / "compiler" / "inductor" / disk.KEEP, 0)
-    put(t / "mixed_20261106" / "compiler" / "inductor" / "k.so", 2000)  # beside a model: not a cache
+    put(t / "mixed_20261106" / "compiler" / "inductor" / "k.so", 2000)
     put(t / "mixed_20261106" / "compiler" / "model.pt", 2000)
     compiler = t / "bench_20261120" / "refit" / "compiler"
     code = code_of(tmp_path, f'COMPILER = "{rel(compiler)}"\nOLD = "{rel(t / "old_20261106" / "inductor")}"\n')
@@ -354,7 +354,7 @@ def test_a_compile_cache_is_kept_only_by_a_live_or_queued_job_an_open_file_or_a_
                    rel(t / "mixed_20261106" / "compiler" / "model.pt"): {3}},
              opened={rel(t / "used_20261106" / "compiler" / "inductor" / "k.so")},
              cited={rel(compiler), rel(t / "old_20261106" / "inductor" / "k.so")}, code=code)
-    r.retryable = {3}  # failed: it may be retried, and would recompile
+    r.retryable = {3}
     targets = [compiler, t / "old_20261106" / "inductor", t / "run_20261106" / "compiler",
                t / "used_20261106" / "compiler", t / "pin_20261106" / "compiler", t / "mixed_20261106" / "compiler"]
     summary = disk.gc(targets, do=True, refs=r, out=io.StringIO())
@@ -363,5 +363,5 @@ def test_a_compile_cache_is_kept_only_by_a_live_or_queued_job_an_open_file_or_a_
     kept = summary["kept"]
     assert kept == {rel(t / "run_20261106" / "compiler"): ["job 4"], rel(t / "used_20261106" / "compiler"): ["open"],
                     rel(t / "pin_20261106" / "compiler"): [disk.KEEP], **{rel(t / "mixed_20261106" / "compiler"): ANY}}
-    assert "job 3" in kept[rel(t / "mixed_20261106" / "compiler")]  # not a cache: the usual rules, a retryable job
+    assert "job 3" in kept[rel(t / "mixed_20261106" / "compiler")]
     assert not disk.regenerable(t / "run_20261106") and not disk.regenerable(data / "cache")

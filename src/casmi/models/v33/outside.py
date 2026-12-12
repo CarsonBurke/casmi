@@ -49,7 +49,6 @@ class OutsideHead(nn.Module):
                 dim=-1,
             )
             logit = self.readout(stats).squeeze(-1)
-            # Empty supports are normally settled before model evaluation.
             return torch.where(n.squeeze(-1) > 0, logit, torch.full_like(logit, torch.inf))
 
 

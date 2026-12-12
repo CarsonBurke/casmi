@@ -20,7 +20,7 @@ from scripts.discovery import refit_model_grade as frozen
 from scripts.discovery.refit_model_data import require
 
 REFERENCE = "d2df5e3798642d4b6be823bfaa7a940ef6b832fddf7d7bb71ad09a372196cd14"
-JUDGE = "f68ef17abcddaef616dc80b14bab6f693455b8ba26d39f903758b350d8725003"
+JUDGE = "8e454133ac73bb990154e8cb61f8693e5a98cfc6e1f2c5d7c0284282d4a83523"
 PRIMARY = ("hard", "catalogue")
 PAIRS = (PRIMARY, ("stratified", "catalogue"), ("hard", "stratified"))
 

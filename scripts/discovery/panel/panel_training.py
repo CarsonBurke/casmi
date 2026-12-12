@@ -28,8 +28,8 @@ from scripts.discovery import panel_spectra as spectra
 @dataclass(frozen=True)
 class Step:
     role: str
-    epoch: int  # zero-based within this role
-    block: int  # original TrainingSpectra index
+    epoch: int
+    block: int
     batch: spectra.TrainingBatch
 
 
@@ -132,7 +132,7 @@ def _steps(data, guard, schedule, layout):
             keep = membership[role][sl]
             if not keep.any():
                 continue
-            batch = data[index]  # verifies this block's exact physical contents
+            batch = data[index]
             repeated = batch.mol_id[1:] == batch.mol_id[:-1]
             _require(
                 np.array_equal(batch.owner_offsets, _offsets(counts[sl]))
@@ -188,8 +188,6 @@ def fit(
     with ExitStack() as stack:
         _write(stack, recipe, lambda f: f.write(raw))
         data = spectra.TrainingSpectra()
-        # TrainingSpectra compared the header with observed_sources(). Reuse that
-        # authenticated namespace instead of rehashing both source tables here.
         header = spectra.RELEASE.read_bytes()
         _require(hashlib.sha256(header).hexdigest() == spectra.RECEIPT_SHA, "changed measurements")
         meta = json.loads(header)

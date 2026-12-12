@@ -53,7 +53,6 @@ def test_step0_exact_parity_warm_start() -> None:
     assert len(missing) > 0 and all("mass_cal" in k for k in missing)
 
     batch = _make_synthetic_batch(cfg_base, B_q=2, C=4, P=12, S_scans=3, seed=17)
-    # Populate synthetic masscal tensors inside fwd_ev to exercise full forward_unified path
     Q = batch["fwd_ev"]["dmz_ppm"].shape[0]
     S = batch["fwd_ev"]["spec_ll"].shape[0]
     batch_mc = dict(batch)
@@ -74,11 +73,6 @@ def test_step0_exact_parity_warm_start() -> None:
 
 def test_synthetic_8ppm_shift_calibration() -> None:
     """On a +8.0 ppm systematic shift, delta_s_hat recovers +8.0 ppm and ppm_mad collapses to ~0.0 ppm."""
-    # 3 instances:
-    #   s=0 (true cand): 4 supported peaks, all shifted by exact +8.0 ppm
-    #   s=1 (false rival): 4 supported peaks, alternating +8.0 / -8.0 ppm (equal weights -> delta=0, mad=8)
-    #   s=2 (<2 supported peaks): 1 supported peak shifted by +8.0 ppm -> zeroed out
-    #   s=3 (sentinel invalid)
     Q = 9
     peak_spec = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1, 2], dtype=torch.long)
     spec_valid = torch.tensor([True, True, True, False], dtype=torch.bool)
@@ -96,19 +90,16 @@ def test_synthetic_8ppm_shift_calibration() -> None:
         e_dmz, e_mz, e_peak, real_e, ew, peak_spec, w_safe, supported, spec_valid
     )
 
-    # Instance 0: coherent +8.0 ppm shift -> delta_s_hat == +8.0, ppm_mad == 0.0, gain == +8.0
     assert abs(float(delta_s_hat[0]) - 8.0) < 1e-4
     assert float(ppm_mad[0]) < 1e-4
     assert abs(float(ppm_cal_gain[0]) - 8.0) < 1e-4
     assert float(dmz_ppm_cal[:4].abs().max()) < 1e-4
 
-    # Instance 1: incoherent ±8.0 ppm scatter -> delta_s_hat == 0.0, ppm_mad == 8.0, gain == 0.0
     assert abs(float(delta_s_hat[1])) < 1e-4
     assert abs(float(ppm_mad[1]) - 8.0) < 1e-4
     assert abs(float(ppm_cal_gain[1])) < 1e-4
     assert abs(float(dmz_ppm_cal[4:8].mean()) - 8.0 / 15.0) < 1e-4
 
-    # Instance 2: only 1 supported peak -> calibration disabled (0.0)
     assert float(delta_s_hat[2]) == 0.0
     assert float(ppm_mad[2]) == 0.0
     assert float(ppm_cal_gain[2]) == 0.0
@@ -175,7 +166,6 @@ def test_candidate_permutation_equivariance_and_fp16_finiteness() -> None:
     assert float((r2 - r1[:, perm]).abs().max()) < 1e-4
     assert float((h2 - h1[:, perm]).abs().max()) < 1e-4
 
-    # Full forward_unified under BF16 autocast (CPU-safe) + FP16 if CUDA available
     Q = batch["fwd_ev"]["dmz_ppm"].shape[0]
     S = batch["fwd_ev"]["spec_ll"].shape[0]
     batch["fwd_ev"]["dmz_ppm_cal"] = torch.rand(Q) * 0.5
@@ -256,7 +246,6 @@ def test_v16_clean_phys_composition_gradients_and_perm_equivariance() -> None:
     assert m.spec.prec_iso_cond is None
     assert m.duel_head.scan_obs_enc is None
 
-    # Non-zero init on zero-init output layers so gradients & permutation equivariance are non-trivial
     with torch.no_grad():
         m.cross_score_head.weight.normal_(std=0.05)
         m.mass_cal_peak_in[-1].weight.normal_(std=0.05)
@@ -277,7 +266,6 @@ def test_v16_clean_phys_composition_gradients_and_perm_equivariance() -> None:
     batch["fwd_ev"]["ce_true_eff"] = torch.tensor([25.0, 50.0])
     batch["fwd_ev"]["ce_has_true"] = torch.tensor([1.0, 1.0])
 
-    # 1. Forward + backward finite gradients across LatentCE + mass_cal + unified heads
     out = m.forward_unified(**batch)
     assert out.r_gf is None
     assert torch.isfinite(out.score).all()
@@ -299,7 +287,6 @@ def test_v16_clean_phys_composition_gradients_and_perm_equivariance() -> None:
     assert any(p.grad is not None and torch.isfinite(p.grad).all() and float(p.grad.abs().sum()) > 0 for p in m.mass_cal_bag_in.parameters())
     assert m.duel_head.obs_mass_cal_in.weight.grad is not None and torch.isfinite(m.duel_head.obs_mass_cal_in.weight.grad).all()
 
-    # 2. Exact candidate permutation equivariance in eval mode
     m.eval()
     B_q, C = batch["cand_mol"].shape
     P = batch["spec_batch"]["mz"].shape[1]

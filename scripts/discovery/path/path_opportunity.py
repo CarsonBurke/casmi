@@ -236,8 +236,6 @@ def readout(net, primary, peaks, env, secondary, frequency, offered):
     secondary_precise = (secondary.marks[:, 25] >= 0.5) | (secondary.marks[:, 27] >= 0.5)
     accurate1 = cleavage.pool(slot, primary_precise & b.hit_live, size * n).view(-1, width, n)
     accurate2 = peak(secondary_precise & v.hit_live)
-    # The decomposition uses the exact released primary+index_add path for the
-    # grand coalition. Splitting K2 messages reorders positive FP32 additions.
     coalition = {7: signed}
     for i, j, k in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
         coalition[1 << i] = score(parts[i], areas[i])
@@ -311,7 +309,6 @@ def project(role, run, net, menu, owner, ref):
     extra = observed_two_channel.load(role, "products", bridge=v)
     table = run.TRAIN.Physical(v, extra, v.sites)
     flags = k1.incidence(v)
-    # Secondary CSR events already refer to these same virtual assignments.
     extra_rows = SimpleNamespace(
         hit_off=extra.off, position=v.position, source=v.source, values=v.values, hits=extra.hits
     )

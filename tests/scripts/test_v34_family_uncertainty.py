@@ -10,8 +10,6 @@ from scripts.v34 import slate_controls_auc, slate_judge
 
 
 def test_joint_exact_intervals_replay_whole_families_across_libraries():
-    # Each family spans both libraries and classes. Extra owners make the
-    # class denominators vary differently in each draw.
     family = np.r_[np.arange(20), np.arange(20), 0, 0, 8]
     row = np.arange(len(family))
     member = (row < 20) | (row == 40)
@@ -23,7 +21,6 @@ def test_joint_exact_intervals_replay_whole_families_across_libraries():
     draws = 256
     report = slate_judge.intervals(family, cells, scores, pairs, draws=draws)
 
-    # Replay the locked random stream, expanding owners instead of aggregating blocks.
     counts = np.random.default_rng(20261211).multinomial(20, np.full(20, 0.05), size=draws)
     effects = np.column_stack([scores[a] - scores[b] for a, b in pairs])
 
@@ -36,7 +33,6 @@ def test_joint_exact_intervals_replay_whole_families_across_libraries():
     center, _ = literal(row)
     exact, source = map(np.asarray, zip(*(literal(np.repeat(row, c[family])) for c in counts), strict=True))
     sd = exact.std(axis=0, ddof=1)
-    # The identical arm must contribute no standardized error to the maximum.
     maxima = [max(abs(x - m) / s for x, m, s in zip(draw, center, sd, strict=True) if s) for draw in exact]
     critical = np.quantile(maxima, 0.95)
     assert report["critical"] == pytest.approx(critical)
@@ -54,8 +50,6 @@ def test_joint_exact_intervals_replay_whole_families_across_libraries():
 
 @pytest.mark.parametrize(("transfer", "expected_valid"), [(False, 239), (True, 210)])
 def test_matched_auc_enumerates_draws_without_eligible_pairs(transfer, expected_valid):
-    # Family 0 has both classes in one library. Only the transfer protocol
-    # excludes same-family pairs. Family 1 spans both libraries.
     family = np.array([0, 0, 1, 1, 2, 3])
     library = np.array([0, 0, 0, 1, 1, 1])
     target = np.array([1, 0, 0, 1, 0, 1], bool)

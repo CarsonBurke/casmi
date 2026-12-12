@@ -157,8 +157,6 @@ def audit(m, physical, output, calibration):
         if a == b:
             require(np.array_equal(output, desired), "unexpected rounding on common scale")
     else:
-        # Equal physical prices imply identical kernels and therefore identical
-        # updates. Sorting within each owner and group catches non-adjacent ties.
         i, j = np.nonzero(m.valid)
         seq = np.lexsort((physical[i, j], m.groups[i, j], i))
         i, j = i[seq], j[seq]

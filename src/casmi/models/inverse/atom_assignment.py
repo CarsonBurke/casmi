@@ -8,7 +8,6 @@ import triton.language as tl
 def reference(dots, valid, scale):
     b, _, _, k, n = dots.shape
     live = valid.view(b, 1, 1, k, n)
-    # Give empty entries a finite partition before erasing them.
     x = (dots.float() * scale).masked_fill(~live, -torch.inf)
     return x.masked_fill(~live.any(-1, keepdim=True), 0.0).softmax(-1).masked_fill(~live, 0.0)
 

@@ -21,7 +21,6 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 ROOT = va.ROOT / "caps"
 BANK = "21b70ec19cfe0f1fc4dc18e5db519d15a0aa35f2564d5ceb6c6afac90efcf503"
 VOCAB = "75dd04dcb93b4d0e928299de1547f1c2eac56fc3802b1431dd3b817efac07a50"
-# Each count reserves one exclusive borrow bit for exact subset comparisons.
 WIDTHS = np.array([6, 7, 4, 5, 2, 3, 6, 3, 2, 2], np.int64)
 BASIS = 1 << np.r_[0, np.cumsum(WIDTHS + 1)[:-1]]
 MASK = int((BASIS << WIDTHS).sum())
@@ -93,7 +92,6 @@ def matrices(doc):
 
 
 def reference(keys, table):
-    # No reference frequencies, donor identities or measurements are consumed.
     cap = cache.source.read_receipt(cache.LEX / "receipt.json", VOCAB)
     require(cap["binding"] == cache.binding(), "foreign projection")
     path = checked(cache.LEX / "donors.npz", cap["donors"])
@@ -156,7 +154,6 @@ def run(root):
     new = graph.project_caps(table["data"], table["off"], keys[fresh])
     with (root / "new.u8").open("xb") as f:
         new.tofile(f)
-    # Distinguish the two archives and the new shard by explicit source and local address.
     plan["source"] = np.where(fresh, 2, references < 0).astype(np.uint8)
     references[fresh] = np.arange(fresh.sum(), dtype=np.int32)
     plan["reference"] = np.where(references >= 0, references, -1 - references)

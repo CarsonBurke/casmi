@@ -148,8 +148,6 @@ def _menu(role):
     else:
         menu = rel_issue.load_receiver()
         energies = cleavage_base.load(role)
-    # Most FIT ids occur once. The generic high-cardinality hash table is
-    # slower and larger than a single ordered int32 vector on this axis.
     ordered = np.sort(menu.sid, axis=None)
     sid = ordered[np.r_[True, ordered[1:] != ordered[:-1]]]
     sid.setflags(write=False)

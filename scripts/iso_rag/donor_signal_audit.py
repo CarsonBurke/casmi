@@ -16,7 +16,6 @@ from casmi.metric import grouped_rr
 WIDE = Path("tmp/iso_rag_20261125/wide-donors")
 UNIFIED = Path("tmp/iso_unified_20261124")
 PRIMARY = {"w1": 2750, "np500-k128": 500, "h1-k128": 154}
-# The signed sidecar fields are defined in casmi.isoformer.library.
 MODIFIED_COSINE = 1
 TANIMOTO = 0
 CHUNK = 8192

@@ -9,7 +9,6 @@ def tables():
     raw = pl.DataFrame({"ingest_lib": ["mona", "massbank", "NIST copy", "riken"],
                         "inchikey14": ["A", "B", "C", "D"]})
     structures = pl.DataFrame({"mol_id": [10, 11, 12, 13], "train_ik14s": [["A"], ["B"], ["C"], ["D"]]})
-    # Filtered, noncontiguous raw IDs in a deliberately different order.
     meta = pl.DataFrame({"spec_id": [3, 0, 2], "mol_id": [13, 10, 12], "lib": ["riken", "mona", "NIST copy"]})
     return meta, structures, raw
 

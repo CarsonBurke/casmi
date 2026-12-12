@@ -115,7 +115,6 @@ def test_labels_from_other_formulas_cannot_create_a_preference():
     m, f, t, y = example(15)
     field, _ = r.fields(m, f, t)[0]
     train = np.arange(15) < 7
-    # Every training label is outside the roster.
     y[train[m.owner]] = False
     base = np.cos(m.owner)
     pos, updates, _ = field.train_and_apply(base, y, train, ~train, ["field"])

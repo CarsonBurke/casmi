@@ -36,7 +36,7 @@ def test_empty_variant_reproduces_the_base_matrices():
             assert a.shape == b.shape and a.dtype == b.dtype, m
             for s in range(0, a.shape[0], 1 << 18):
                 x, y = np.asarray(a[s:s + (1 << 18)]), np.asarray(b[s:s + (1 << 18)])
-                assert np.array_equal(x.view(np.uint32), y.view(np.uint32)), m  # bit for bit, NaN payloads included
+                assert np.array_equal(x.view(np.uint32), y.view(np.uint32)), m
     finally:
         shutil.rmtree(out, ignore_errors=True)
 
@@ -53,9 +53,9 @@ def test_replaced_overwrites_only_the_named_native_scores(tmp_path):
         tmp_path / "c.parquet")
     got = lab.replaced(cands, tmp_path / "c.parquet", None, ["inv_mean", "fwd_ll"])
     assert got.columns == cands.columns and got["fwd_ll"].to_list() == [5.0, 6.0, 7.0]
-    assert got["inv_mean"].to_list() == [None, -2.0, -3.0]  # a row the component lacks is missing
+    assert got["inv_mean"].to_list() == [None, -2.0, -3.0]
     with pytest.raises(ValueError):
-        lab.replaced(cands, tmp_path / "c.parquet", None, ["fwd_ll"])  # not a stage-2 score
+        lab.replaced(cands, tmp_path / "c.parquet", None, ["fwd_ll"])
 
 
 @LAB_SCRATCH
@@ -93,8 +93,8 @@ def test_stacked_reads_parent_and_own_columns_as_one_matrix(tmp_path, monkeypatc
     (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b", "c"]}))
     (v / "prep.json").write_text(json.dumps({"names": ["a", "b", "c", "v.x", "v.x_gap"]}))
     before = (v / "prep.json").read_bytes()
-    lab.restack("v", chunk=3)  # chunks that do not divide the rows
-    assert (v / "prep.json").read_bytes() == before  # the binned sets' key is unchanged
+    lab.restack("v", chunk=3)
+    assert (v / "prep.json").read_bytes() == before
     for m in lab.MATRICES:
         assert np.load(v / f"{m}.npy").shape == (7, 2)
         x = lab.matrix(v, m)
@@ -103,7 +103,7 @@ def test_stacked_reads_parent_and_own_columns_as_one_matrix(tmp_path, monkeypatc
         idx = np.array([5, 0, 3])
         assert np.array_equal(x[idx], full[idx]) and np.array_equal(x[2:6], full[2:6])
     with pytest.raises(ValueError):
-        lab.restack("v")  # already stacked
+        lab.restack("v")
 
 
 def test_restack_refuses_a_variant_whose_leading_columns_are_not_the_parents(tmp_path, monkeypatch):
@@ -123,9 +123,6 @@ def test_restack_refuses_a_variant_whose_leading_columns_are_not_the_parents(tmp
     assert np.load(v / "X_full.npy").shape == (4, 3) and not list(v.glob("*.own.npy")) and not (v / lab.LAYOUT).exists()
 
 
-# Additive variants first written by the full-matrix path (`prep`), since restacked to their own columns after a bitwise
-# check against their parents: the column path must give those columns. Extra and extra_train; extra with an exact null;
-# a component on a neighbour variant (mk).
 FULL_ADDITIVE = ["qlib", "covnull", "mk-lr"]
 
 
@@ -176,12 +173,12 @@ def test_a_stacked_variant_refuses_a_reprepped_parent_and_a_stale_width(tmp_path
     w.mkdir()
     (w / lab.LAYOUT).write_text(lab.layout("v"))
     with pytest.raises(ValueError, match="parent"):
-        lab.restack("v")  # v is already stacked
-    (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b"], "re": 1}))  # the base re-prepped
+        lab.restack("v")
+    (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b"], "re": 1}))
     with pytest.raises(ValueError, match="re-prepped"):
         lab.matrix(v, "X_full")
     (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b"]}))
-    (v / "prep.json").write_text(json.dumps({"names": ["a", "b", "v.x", "v.y"]}))  # a record that is not the files'
+    (v / "prep.json").write_text(json.dumps({"names": ["a", "b", "v.x", "v.y"]}))
     with pytest.raises(AssertionError, match="columns for"):
         lab.matrix(v, "X_full")
 

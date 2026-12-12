@@ -214,7 +214,6 @@ def _bank(root, adducts, vocab):
             )
     b.adduct_carrier = adduct_carrier_table(adducts.names)
     b.m_sp = np.arange(n, dtype=np.int64)
-    # No population filter. query_batch requires the disabled argument.
     b.no_filter = np.zeros(n, dtype=np.bool_)
     return b
 
@@ -269,7 +268,6 @@ def _model(root, spec, device):
     model.to(device).eval().requires_grad_(False)
     if device.type == "cuda":
         _require(inference_autocast_dtype(device, fp32=False) == torch.bfloat16, "native BF16 required")
-        # Match _cast_decoder_bf16. Keep tied encoder embeddings in float32.
         for stack in (model.remaining, model.decoder, model.output, model.ctx_attn):
             for layer in stack.modules():
                 if isinstance(layer, torch.nn.Linear):
@@ -381,7 +379,6 @@ def _window(masses, measured):
 
 @lru_cache(maxsize=32768)
 def _describe(literal: str) -> Proposal | None:
-    # Isolated, bounded cache of emitted spellings only. No corpus cache reads.
     from rdkit import Chem
 
     mol = Chem.MolFromSmiles(literal) if literal else None
@@ -419,7 +416,6 @@ def _resolve(vocab, draws, formulas):
     unique = {}
     visited = set()
     for j in good[np.argsort(-scores[good], kind="stable")]:
-        # The same spelling can be wrong on one route and valid on another.
         pair = (route[j], tokens[j].tobytes())
         if pair in visited:
             continue
@@ -466,7 +462,6 @@ class LiveWriter:
         """Give exactly the raw acquisition columns, grouped contiguously by molecule."""
         try:
             for uid, scans in _groups(rows, self.adducts, self.cfg.spectra):
-                # Never yield from inside inference_mode: caller may also be training.
                 with torch.inference_mode():
                     src = _acquire(scans, self.adducts, self.vocab, self.cfg.peaks)
                     proposals = self._issue(src)
@@ -486,8 +481,6 @@ class LiveWriter:
         else:
             mass = None
             neutral = float(formula @ ELEMENT_MASSES)
-        # hypothesis_rows allocates a two-token bucket. Inference keeps the
-        # full reference spelling budget used by stage1_guided_decode.
         rows["c_tok"] = np.full((1, self.cfg.context, context_len(self.cfg.max_len)), self.cfg.pad, np.uint8)
         b = self.bank
         fill_analog_slots(rows, 0, 0, neutral, *donors, b.m_sp, b.sp_off, b.sp_tok, b.m_formula, b)

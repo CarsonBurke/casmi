@@ -128,8 +128,6 @@ def _basis(issuer, order, bounds, off, obs, g, nodes):
         raise ValueError("Wrong physical calibration")
     columns = np.array([issuer.names.index(name) for name in model._LAYOUT])
     scale = issuer.scale[columns]
-    # Keep the dense shape and column order for the final BLAS call. Only
-    # selected rows are read out. Omitting rows can alter BLAS tail rounding.
     z = np.zeros((len(g), len(scale)))
     if not len(order):
         return z
@@ -138,7 +136,6 @@ def _basis(issuer, order, bounds, off, obs, g, nodes):
     first = 0
     while first < len(bounds) - 1:
         lo = bounds[first]
-        # Bound peak and node scratch, always keeping a scan together.
         stop = min(lo + 4096, offsets.searchsorted(offsets[lo] + 16_384, side="right") - 1)
         last = max(first + 1, bounds.searchsorted(stop, side="right") - 1)
         hi = bounds[last]
@@ -197,7 +194,6 @@ def score(issuer, ids, rows, off, obs, global_scores, slot_off, slot_instance, n
     result = {"raw": full}
     if nodes.any():
         if ((n - m) < 2).all():
-            # No pair can be skipped when each scan omits at most one row.
             potential = model.potentials(issuer, ids, rows, off, obs, global_scores)
         else:
             z = _basis(issuer, order, bounds, off, obs, g, nodes)

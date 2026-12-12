@@ -43,7 +43,6 @@ import time
 from pathlib import Path
 from types import ModuleType
 
-# The kernel's `main`, the only body this splits. Its docstring and comments aside, any other body runs whole.
 MAIN = '''
 def main() -> None:
     sys.addaudithook(LANE.audit)
@@ -51,7 +50,7 @@ def main() -> None:
         setup = _setup()
     _serve(*setup)
 '''
-WORKERS = 4  # Kaggle's vCPUs
+WORKERS = 4
 
 
 def body(source: str) -> str:
@@ -110,12 +109,10 @@ def setup(module: ModuleType, state: Path) -> None:
 def serve(module: ModuleType, state: Path) -> None:
     saved = pickle.loads(state.read_bytes())
     sys.path[:] = saved["sys_path"]
-    module.START = time.monotonic() - saved["elapsed"]  # the kernel's clock, less the wait between the phases
-    module.LANE.spans[:0] = saved["spans"]  # only their durations are reported
+    module.START = time.monotonic() - saved["elapsed"]
+    module.LANE.spans[:0] = saved["spans"]
     module.LANE.strays[:0] = saved["strays"]
     sys.addaudithook(module.LANE.audit)
-    # The queue wait is off the kernel's clock but not off the host: what the setup wrote (9 GB of bundles, the torch
-    # runtime) may have left the page cache by now, which Kaggle's single process never sees.
     module.stamp(f"e2e: setup ran {saved['elapsed']:.0f} s in its own process, then waited "
                  f"{time.time() - saved['ended']:.0f} s for the GPU lease (off this clock)")
     module._serve(*saved["setup"])
@@ -125,7 +122,7 @@ def main(argv: list[str]) -> None:
     if len(argv) != {"check": 2, "whole": 2, "setup": 3, "serve": 3}.get(argv[0] if argv else "", -1):
         raise SystemExit(__doc__)
     mode, kernel = argv[0], Path(argv[1])
-    if mode == "whole":  # exactly `python KERNEL`, pinned
+    if mode == "whole":
         pin()
         os.execv(sys.executable, [sys.executable, str(kernel)])
     sys.argv = [str(kernel)]

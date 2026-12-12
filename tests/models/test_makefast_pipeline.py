@@ -87,7 +87,6 @@ def tiny_panel(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, pl
 
     spec_dir = tmp_path / "spectra"
     spec_dir.mkdir(parents=True, exist_ok=True)
-    # 4 tiny scans
     mz = np.array([29.039, 43.054, 45.034, 44.026, 27.023, 31.018, 41.039, 43.018], dtype=np.float64)
     w = np.array([0.4, 0.6, 0.5, 0.5, 0.3, 0.7, 0.4, 0.6], dtype=np.float32)
     off = np.array([0, 2, 4, 6, 8], dtype=np.int64)
@@ -116,7 +115,6 @@ def tiny_panel(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, pl
             "spectra": [[0, 1], [2], [3]],
         }
     )
-    # Varying candidate counts (4, 2, 3) to exercise sort_by_cands bucketing
     cdf = pl.DataFrame(
         {
             "qid": [10, 10, 10, 10, 20, 20, 30, 30, 30],
@@ -166,7 +164,7 @@ def test_numba_grammar_valid_masks_bit_exact_parity() -> None:
 def test_grammar_smoothed_nll_loss_zero_sync_all_pad() -> None:
     """All-pad batch returns exact 0.0 without `.item()` sync and supports backward."""
     logits = torch.randn((2, 4, 8), requires_grad=True)
-    targets = torch.zeros((2, 4), dtype=torch.long)  # all pad_id=0
+    targets = torch.zeros((2, 4), dtype=torch.long)
     valid_mask = torch.zeros((2, 4, 8), dtype=torch.bool)
     loss = grammar_smoothed_nll_loss(logits, targets, valid_mask, pad_id=0, eps=0.01)
     assert float(loss.item()) == 0.0

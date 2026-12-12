@@ -21,7 +21,6 @@ def test_contrasts_share_one_hidden_control():
 
 
 def test_family_pair_is_shared_across_menus_and_strata():
-    # Two distinct responses per family, with retained and expanded inverses.
     n = 80
     family = np.arange(n) // 2
     masked = np.arange(n) % 2 == 0

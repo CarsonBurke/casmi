@@ -42,7 +42,6 @@ def probes(link, nh):
 def adjoints(net, args, direction):
     net.zero_grad(set_to_none=True)
     primary, peaks, env, second = args
-    # Test the residual input path as well as the named parameter gradients.
     side = primary[1].detach().requires_grad_()
     ring = second.roots.detach().requires_grad_()
     env = env.detach().requires_grad_()

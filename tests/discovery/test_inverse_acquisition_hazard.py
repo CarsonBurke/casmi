@@ -74,8 +74,6 @@ def test_vector_integral_matches_directed_pair_enumeration_and_gradient():
 
 
 def test_conditional_normalizer_mixes_only_at_the_observing_scan():
-    # Each of the two scans sees a disjoint regime. Total activity in a
-    # completely unobserved regime cannot affect the conditional likelihood.
     mixture = torch.eye(model.CHANNELS)[None, :2]
     area = torch.tensor([[[0.1, 2.0, 1e4, 0, 0, 0, 0, 0]]], requires_grad=True)
     signals = torch.tensor([0.3, 0.1])

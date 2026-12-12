@@ -15,7 +15,6 @@ from scripts.discovery.refit_model_data import digest, require, sha
 
 ROOT = Path("data/tmp/discovery_observed_support_innovation_20261212")
 PIN = "77d3531cc7a1d6cbdaecb7842d09243997ea63e0d42c8e7deaaed1fe09eb8296"
-# Baseline, uncorrected score (original prior + physical response), coefficient family.
 FAMILIES = (
     ("scalar", "scalar_off", "scalar"),
     ("half", "half_off", "half"),

@@ -10,7 +10,6 @@ from scripts.discovery import deployment_drawings as geometry
 
 
 def structure(extra=0):
-    # Three ring bonds and two exterior bridges, with optional extra chain.
     n = 5 + extra
     atom = np.zeros((n, 9), np.int8)
     atom[:, 2] = 1
@@ -62,8 +61,6 @@ def path_inputs():
     from scripts.discovery import deployment_coordinates as physical
     from scripts.discovery import deployment_path as path
 
-    # Impose a legal pad row and 2 native IDs with repeated offer incidence
-    # and different owner-specific hit cardinalities.
     sid = np.array([-1, 3, 4], np.int32)
     owners = np.array([1401, 1427, 1982, 2266], np.uint32)
     index = np.array([[2, 1], [1, 0], [0, 0], [2, 0]], np.int32)

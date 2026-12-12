@@ -198,7 +198,6 @@ def _physical(initial, one, two, device):
 
 
 def _peaks(index, device):
-    # Measurements remain virtual, groups and targets are always physical.
     out = torch.empty((len(index.slots.index) + 1, 96, 16), device=device, dtype=torch.float32)
     k = 0
     for x, rows in zip(index.inputs, index.slots.picks, strict=True):

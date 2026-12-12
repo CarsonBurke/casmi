@@ -16,8 +16,6 @@ def test_malformed_instance_axes_rejected(rows, scans):
 
 
 def test_buffer_slot_order_and_padded_peaks_in_pinned_allocation(toy_world, monkeypatch):
-    # Intercept the pinned request with poisoned CPU memory. Padded peak
-    # features must see zeros even if the allocator recycled nonzero bytes.
     allocated = []
 
     def allocate(nbytes, *, dtype, pin_memory):
@@ -34,7 +32,6 @@ def test_buffer_slot_order_and_padded_peaks_in_pinned_allocation(toy_world, monk
     monkeypatch.setattr(torch, "empty", allocate)
     host, views = prepare_instance_buffer(spectra, mols, im, sids, isp, *sizes, edge_mult=24, pin_memory=True)
     assert allocated == [host.nbytes]
-    # The caller fills these views exactly once when gathering its molecules.
     assert np.shares_memory(views["formulas"], host.buf_t.numpy())
     raw = host.shape.views(host.buf_t)
     assert tuple(raw["n"].tolist()) == (2, 4)

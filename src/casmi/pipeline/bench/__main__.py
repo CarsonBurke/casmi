@@ -42,7 +42,6 @@ def query_rr(bench: Bench, scores: dict[str, np.ndarray], roster: str) -> pl.Dat
     for name, values in scores.items():
         if values.shape != mask.shape:
             raise ValueError(f"{name}: score array does not match the packed rows")
-    # Bound the transient key objects even when this is the full, pre-shortlist archive.
     for first in range(0, n, 64):
         last = min(first + 64, n)
         start, stop = bench.query_off[[first, last]]

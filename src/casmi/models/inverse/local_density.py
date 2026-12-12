@@ -52,7 +52,6 @@ def search(code, legal, ordered):
             pos[n] = i
             live[n] = k
             n += 1
-    # The stored rule identifies a parent-to-product action.
     return len(keys), pos[:n], move[live[:n], 0] ^ 1, rows[live[:n]]
 
 

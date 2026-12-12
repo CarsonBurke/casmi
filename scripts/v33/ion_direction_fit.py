@@ -54,7 +54,6 @@ def objective_loss(logits, label, owner_x, scan, lengths, objective):
         ambiguous = nn.functional.softplus(logits) - 0.5 * logits - np.log(2.0)
         return loss + mean(~exclusive, ambiguous)
     if objective == "query":
-        # Empty scans keep their position and contribute an even prior with no gradient.
         pooled = logits.new_zeros(n).index_add_(0, scan, logits) / lengths.clamp_min(1).float().sqrt()
         return loss + nn.functional.binary_cross_entropy_with_logits(pooled, owner_x.float())
     raise ValueError(objective)
@@ -117,12 +116,10 @@ def split_votes(logits, lengths, labels):
 
 
 def estimate(records, split, cluster, mask):
-    # Compute bootstrap contrasts using the same resamples for both starting models.
     result = {}
     for family in ("local", "paths"):
         selected = {arm: records[family + "_" + arm] for arm in OBJECTIVES}
         base = records[family]
-        # Reuse the exact paired ratio bootstrap, with the parent and continuation as references.
         comp = judge.group_result(
             {
                 "teacher": selected["continue"],

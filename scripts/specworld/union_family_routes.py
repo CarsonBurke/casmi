@@ -16,7 +16,6 @@ from casmi.data.mirrors import groups
 FORMAT = "casmi.specworld.union-v4-family-routes.v1"
 OUT = Path("tmp/ranker_union_20261128/family-routes")
 FOLDS = 4
-# This is a pinned artifact format. Reading it needs no Engine A fit or chemistry imports.
 COPY_FORMAT = "casmi.omni.engine-a.query-folds.v1"
 COPY_ROUTES = Path("tmp/omni_engine_a_20261125/folds")
 SCAFFOLDS = Path("tmp/aligned_20261116/agents/novel-eval/corpus_murcko.parquet")

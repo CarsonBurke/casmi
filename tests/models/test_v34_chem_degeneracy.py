@@ -15,8 +15,6 @@ def _cage(smiles, walks):
     adj = np.zeros((10, 10), dtype=int)
     adj[tuple(mol.bonds.T)] = 1
     adj = adj + adj.T
-    # Closed five-step walks per atom prove non-isomorphism and give a
-    # permutation-equivariant feature that separates these graphs.
     np.testing.assert_array_equal(np.linalg.matrix_power(adj, 5).diagonal(), walks)
 
     codes = np.empty(100, np.uint8)
@@ -27,8 +25,6 @@ def _cage(smiles, walks):
     pair[0, 1:, 0] = SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND
     pair[0, 1:, 1:] = torch.from_numpy(codes.reshape(10, 10))
 
-    # Align fragments by membership. Three cuts isolate only singletons
-    # and their complements, so every cut sees equivalent endpoints.
     order = np.argsort(mol.frag_lo)
     sizes = np.bitwise_count(mol.frag_lo)
     np.testing.assert_array_equal(np.sort(sizes), [1] * 10 + [9] * 10 + [10])
@@ -60,8 +56,6 @@ def _cage(smiles, walks):
 def test_prism_and_mobius_ladder_share_forward_states():
     prism = _cage("C12C3C4C5C1C1C5C4C3C12", walks=2)
     twisted = _cage("C12C3C4C5C6C2C3C4C5C16", walks=0)
-    # Uniform atom states stay uniform at every layer. Each atom sees the
-    # same multiset of attention biases and one shared global token.
     for batch in (prism, twisted):
         assert (batch["tok_feat"][1:] == prism["tok_feat"][1]).all()
         assert (batch["bond_feat"] == prism["bond_feat"][0]).all()

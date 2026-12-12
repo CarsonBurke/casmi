@@ -90,7 +90,6 @@ class RankerArtifact:
     def __init__(self, path: Path, made: Mapping[str, Any], folds: int, features: Sequence[str]):
         self.path = Path(path)
         self.contract = {"format": FORMAT, "folds": folds, "features": list(features), "receipt": dict(made)}
-        # Canonicalise exactly as receipt.require serialises its input (e.g. Paths become strings).
         self.contract = json.loads(json.dumps(self.contract, default=str, allow_nan=False))
         if (type(folds) is not int or folds < 1 or not features or len(set(features)) != len(features)
                 or not all(isinstance(n, str) for n in features)):
@@ -120,8 +119,6 @@ class RankerArtifact:
 
     @contextmanager
     def _publication(self):
-        # Multiple same-contract retries may overlap. Only publication is serialised; distinct fold
-        # training remains concurrent and long-running fitting never owns this short filesystem lock.
         with (self.path / ".publication.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:

@@ -20,11 +20,11 @@ from scripts.v33.masked_policy import population
 
 def release(pin, fit):
     require(
-        common_e.sha(baseline.__file__) == "441e5424530e61ecd4538b0c9249a1b74de051960ab71347e4de4f4130d0cd4d"
+        common_e.sha(baseline.__file__) == "89c624efdd88b9890e2f84eb7c1b41f32ef38cf869a17b47c442a734530d90ad"
         and common_e.sha(protocol.previous.__file__) == protocol.PRIOR
         and common_e.sha(judge.__file__) == "44719fe0b3bb1602cb92eebcdc2f4c9d8642856312c3b1d6cdad1346443dc9e3"
         and common_e.sha(judge.previous.__file__)
-        == "6764c3096979664d15e2fdac963dd82e9aa9d6ac5e79dbaa7d8164f0a7cf50aa"
+        == "d0286d5d94a768ba79a967db793745351feaa56a615d2682247b8abd8a768a79"
         and issue.AXES == judge.AXES
         and (judge.CONTROL, *issue.ARMS) == protocol.ARMS,
         "changed transfer comparison",

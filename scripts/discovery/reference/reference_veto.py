@@ -152,7 +152,7 @@ def grade(pin):
     valid = np.zeros_like(hit)
     valid[z.owner, z.col] = True
     covered = (valid & hit).any(1)
-    rejection = rr(hit & ((~valid | hit).cumsum(1) <= 25))  # check compacted position below
+    rejection = rr(hit & ((~valid | hit).cumsum(1) <= 25))
     rank = 1 + np.sum((~valid) & (hit.cumsum(1) == 0), axis=1)
     require(np.array_equal(rejection > 0, hit.any(1) & (rank <= 25)), "broken replacement")
     reject = np.where(hit.any(1) & (rank <= 25), 1 / rank, 0)

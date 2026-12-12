@@ -56,21 +56,19 @@ class _SyntheticHeavyStore:
         tot_c = int(self.code_off[-1])
 
         self.atom_feat = np.zeros((tot_a, N_ATOM_FEAT), dtype=np.int8)
-        self.atom_feat[:, 0] = 6  # carbon
+        self.atom_feat[:, 0] = 6
         b_u = np.tile(np.arange(n_atoms - 1, dtype=np.int16), n_mols)
         b_v = np.tile(np.arange(1, n_atoms, dtype=np.int16), n_mols)
         self.bonds = np.stack([b_u, b_v], axis=1)
         self.bond_feat = np.ones((tot_b, N_BOND_FEAT), dtype=np.int8)
         self.code = np.zeros(tot_c, dtype=np.uint8)
 
-        # Build dense subformula masses with clusters of 6 near-isobaric formulas inside +-10 ppm
-        # so a single peak-column window triggers BOTH `hit_overflow` (at hits=4) and high edges/peak!
         base_masses = np.zeros(n_formulas, dtype=np.float64)
         idx = 0
         for g in range(n_formulas // 6):
             center = 300.0 + 35.0 * g
             for j in range(6):
-                base_masses[idx] = center + j * 0.0004  # 6 formulas within 0.002 Da (< 7 ppm at 300 Da!)
+                base_masses[idx] = center + j * 0.0004
                 idx += 1
         while idx < n_formulas:
             base_masses[idx] = 700.0 + (idx - (n_formulas // 6) * 6) * 1.0
@@ -81,11 +79,10 @@ class _SyntheticHeavyStore:
         f_vec = np.zeros((tot_f, N_ELEMENTS), dtype=np.int16)
         for m in range(n_mols):
             s0, s1 = int(self.formula_off[m]), int(self.formula_off[m + 1])
-            # Slight per-molecule offset while keeping clusters tight
             f_mass[s0:s1] = base_masses + (m % 5) * 0.00005
-            f_vec[s0:s1, 0] = 20  # C
-            f_vec[s0:s1, 1] = 24  # H
-            f_vec[s0:s1, 3] = 4   # O
+            f_vec[s0:s1, 0] = 20
+            f_vec[s0:s1, 1] = 24
+            f_vec[s0:s1, 3] = 4
         self.formula_mass = f_mass
         self.formulas = f_vec
 
@@ -107,8 +104,8 @@ def _make_dense_spectra(n_peaks_per_scan: int = 20) -> PackedSpectra:
     mzs_list = []
     for g in range(min(10, n_peaks_per_scan // 2)):
         center = 300.0 + 35.0 * g
-        mzs_list.append(center + M_H)          # [F+H]+
-        mzs_list.append(center + 2 * M_H)      # [F+2H]+ (also hits H-shift columns!)
+        mzs_list.append(center + M_H)
+        mzs_list.append(center + 2 * M_H)
     mz = np.sort(np.asarray(mzs_list[:n_peaks_per_scan], dtype=np.float64))
     w = np.full(len(mz), 1.0 / len(mz), dtype=np.float32)
 
@@ -206,13 +203,11 @@ def test_fast_bag_packer_edge_capacity_scaling_and_zero_overflow():
     }
     raw, shape, _meta = packer.pack([bag], c_max=32, s_max=2)
 
-    # Verify power-of-2 edge capacity scales cleanly with real peaks/item_rows and fits with 0 drops
     assert shape.edges >= 16384
     assert (shape.edges & (shape.edges - 1)) == 0
 
     batch, physical = expand(raw, shape)
     full = batch | physical
-    # Default hits=8 and new shape.edges must produce ZERO edge_overflow AND ZERO hit_overflow!
     _, info = compact_match(full, edges=shape.edges, hits=8)
     assert int(info["edge_overflow"].item()) == 0
     assert int(info["hit_overflow"].item()) == 0
@@ -228,12 +223,10 @@ def test_compact_match_exact_retries_edge_and_hit_overflow_0ulp():
     batch, physical = expand(raw, shape)
     full = batch | physical
 
-    # Force BOTH edge_overflow (tiny edges=64) AND hit_overflow (hits=4 on 6-formula clusters)
     _, raw_info = compact_match(full, edges=64, hits=4)
     assert int(raw_info["edge_overflow"].item()) > 0, "Fixture must trigger edge_overflow at edges=64"
     assert int(raw_info["hit_overflow"].item()) > 0, "Fixture must trigger hit_overflow at hits=4"
 
-    # compact_match_exact must retry BOTH edges and hits and reach 0 remaining overflow!
     exact_tup, eff_edges, eff_hits, stats = compact_match_exact(
         full, edges=64, hits=4, min_edges_bucket=1024
     )
@@ -244,7 +237,6 @@ def test_compact_match_exact_retries_edge_and_hit_overflow_0ulp():
     assert eff_edges == precomputed_match_edges(exact_tup)
     assert eff_hits >= 8
 
-    # 0.0 ULP parity against unconstrained match_likelihood(edges=65536, hits=32)
     R = full["row_mass"].numel()
     Q = full["peak_mz"].numel()
     torch.manual_seed(0)
@@ -282,7 +274,6 @@ def test_specuni_head1_chunk_k12_vs_k32_parity_and_retry_telemetry():
     raw_12, sh_12, meta_12 = packer.pack([bag_12], c_max=12, s_max=2)
     raw_32, sh_32, meta_32 = packer.pack([bag_32], c_max=32, s_max=2)
 
-    # Artificially shrink shape.edges on k=12 to force the fail-safe retry inside prepare_shared_chunk_gpu
     sh_12_tiny = replace(sh_12, edges=64)
     ov_stats_12: dict[str, int] = {}
     ov_stats_32: dict[str, int] = {}
@@ -300,19 +291,16 @@ def test_specuni_head1_chunk_k12_vs_k32_parity_and_retry_telemetry():
         )
         out_32, _ = run_unified_step_from_raw(model, raw_32, sh_32, meta_32, chunk_k=32, shared_ctx=ctx_32)
 
-    # Forced tiny cap triggered retries and converged to ZERO remaining overflow
     assert ov_stats_12["edge_overflow_retries"] >= 1
     assert ov_stats_12["hit_overflow_retries"] >= 1
     assert ov_stats_12["edge_overflow_remaining"] == 0
     assert ov_stats_12["hit_overflow_remaining"] == 0
 
-    # Normal fixed FastBagPacker shape needed ZERO retries and had ZERO remaining overflow
     assert ov_stats_32["edge_overflow_retries"] == 0
     assert ov_stats_32["hit_overflow_retries"] == 0
     assert ov_stats_32["edge_overflow_remaining"] == 0
     assert ov_stats_32["hit_overflow_remaining"] == 0
 
-    # Exact Head-1 ll_fwd parity between k=12 and k=32 on all 12 shared candidates!
     ll_12 = out_12.ll_fwd[0, :12]
     ll_32 = out_32.ll_fwd[0, :12]
     assert torch.isfinite(ll_12).all() and torch.isfinite(ll_32).all()
@@ -340,7 +328,6 @@ def test_gpu_peak_features_ignores_uninitialized_padding_garbage():
     n_real = int(raw_clean["s_peaks"].long().sum().item())
     assert int(shape.upeaks) > n_real, "Fixture must have padding slots beyond real peaks"
 
-    # Zero-initialized padding vs NaN / huge-float / negative-float garbage in padding slots
     raw_zero = {k: v.clone() for k, v in raw_clean.items()}
     raw_zero["p_w"][n_real:] = 0.0
     raw_zero["p_mz"][n_real:] = 0.0
@@ -356,7 +343,6 @@ def test_gpu_peak_features_ignores_uninitialized_padding_garbage():
     s_peaks = raw_zero["s_peaks"].long()
     up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
 
-    # Even if a caller passes clamped `up_spec` directly (without masking to S), `peak_features` must be immune!
     f_zero = gpu_peak_features(raw_zero["p_mz"].double(), raw_zero["p_w"].float(), up_spec, raw_zero["s_pmz"].double(), s_peaks)
     f_nan = gpu_peak_features(raw_nan["p_mz"].double(), raw_nan["p_w"].float(), up_spec, raw_nan["s_pmz"].double(), s_peaks)
     f_huge = gpu_peak_features(raw_huge["p_mz"].double(), raw_huge["p_w"].float(), up_spec, raw_huge["s_pmz"].double(), s_peaks)
@@ -364,7 +350,6 @@ def test_gpu_peak_features_ignores_uninitialized_padding_garbage():
     assert torch.equal(f_zero, f_nan), "NaN padding leaked into gpu_peak_features!"
     assert torch.equal(f_zero, f_huge), "Huge-float padding leaked into gpu_peak_features!"
 
-    # Also verify end-to-end prepare_shared_chunk_gpu produces 0.0 ULP identical batch["peak_feat"]
     with torch.inference_mode():
         ctx_z = prepare_shared_chunk_gpu(raw_zero, shape, meta, a_max=16, p_max=24, s_max=2, hits=8)
         ctx_n = prepare_shared_chunk_gpu(raw_nan, shape, meta, a_max=16, p_max=24, s_max=2, hits=8)
@@ -380,10 +365,9 @@ def test_compact_match_exact_exceeds_32_hits_uses_packed_window_fallback():
     from casmi.forward.data import ITEMS, M_H
     from casmi.kernels.match_lik import compact_match, compact_match_exact, match_likelihood
 
-    # 36 distinct formula rows within 0.004 Da of 200.0 Da (all match peak at 200.0 + M_H - ELECTRON within 0.01 Da)
     n_real_rows = 36
-    R = n_real_rows + 1  # +1 dummy padding row
-    S = 2  # 1 real spectrum + 1 dummy spectrum
+    R = n_real_rows + 1
+    S = 2
 
     row_masses = np.linspace(199.998, 200.002, n_real_rows, dtype=np.float64)
     row_mass = torch.tensor([*row_masses.tolist(), 100.0], dtype=torch.float64)
@@ -419,11 +403,9 @@ def test_compact_match_exact_exceeds_32_hits_uses_packed_window_fallback():
         "log_range": torch.tensor([6.0, 6.0], dtype=torch.float32),
     }
 
-    # Even at hits=32 (Triton uint32 bitmask max), raw compact_match overflows hit_overflow!
     _, raw_info = compact_match(batch_cpu, edges=128, hits=32)
     assert int(raw_info["hit_overflow"].item()) > 0
 
-    # compact_match_exact MUST trigger packed-window fallback -> 0 remaining hit_overflow & 0 edge_overflow!
     row_logits = torch.linspace(-1.0, 1.0, R * ITEMS, dtype=torch.float32).reshape(R, ITEMS)
     t_gate = torch.zeros(S, dtype=torch.float32)
     off_ppm = torch.zeros((1, 2), dtype=torch.float32)
@@ -462,13 +444,6 @@ def test_gpu_peak_features_c13_exact_parity_with_10_peaks_in_window():
     from casmi.forward.data import peak_features as cpu_peak_features
     from casmi.forward.kinetics import peak_features as gpu_peak_features
 
-    # Spectrum 0:
-    # - 10 peaks inside [150.0 - 0.8*tol, 150.0 + 0.8*tol] (all strictly inside tolerance of 150.0!).
-    #   Peaks 0..8 are WEAK (intensity=0.05), Peak 9 (the 10th peak!) is STRONG (intensity=0.90).
-    # - Peak at 150.0 + C13_SHIFT has intensity=0.50 -> its lower C13 window has 10 peaks, and ONLY the 10th peak
-    #   is stronger than it! Old `candidates=8` missed the 9th & 10th peaks -> wrong `isotope_of_stronger=0`!
-    # - Upper window test: peak at 250.0, followed by 9 distractor peaks just BEFORE the upper window
-    #   and the 10th peak INSIDE at 250.0 + C13_SHIFT + 0.001!
     tol_150 = max(MATCH_PPM * 1e-6 * (150.0 + C13_SHIFT), MATCH_ABS)
     tol_180 = max(MATCH_PPM * 1e-6 * (180.0 + C13_SHIFT), MATCH_ABS)
     tol_250 = max(MATCH_PPM * 1e-6 * (250.0 + C13_SHIFT), MATCH_ABS)
@@ -499,7 +474,6 @@ def test_gpu_peak_features_c13_exact_parity_with_10_peaks_in_window():
     mz0, it0 = mz0[ord0], it0[ord0]
     pmz0 = 400.0
 
-    # Spectrum 1: 12 peaks in lower window (strongest at index 11 = 12th peak) + no upper match
     c1_mz = np.linspace(180.0 - 0.8 * tol_180, 180.0 + 0.8 * tol_180, 12, dtype=np.float64)
     c1_it = np.array([0.10] * 11 + [1.00], dtype=np.float64)
     mz1 = np.concatenate([c1_mz, np.array([180.0 + C13_SHIFT, 310.0], dtype=np.float64)])
@@ -508,14 +482,12 @@ def test_gpu_peak_features_c13_exact_parity_with_10_peaks_in_window():
 
     ref0 = cpu_peak_features(mz0, it0, pmz0, tol_ppm=MATCH_PPM, tol_abs=MATCH_ABS)
     ref1 = cpu_peak_features(mz1, it1, pmz1, tol_ppm=MATCH_PPM, tol_abs=MATCH_ABS)
-    # Sanity-check our fixture actually exercises both flags!
     iso0_idx = int(np.argmin(np.abs(mz0 - (150.0 + C13_SHIFT))))
     up0_idx = int(np.argmin(np.abs(mz0 - 250.0)))
     assert ref0[iso0_idx, 7] == 1.0, "Fixture must have isotope_of_stronger=1 from 10th peak"
     assert ref0[up0_idx, 8] == 1.0, "Fixture must have has_isotope=1"
     assert ref1[12, 7] == 1.0, "Spectrum 1 must have isotope_of_stronger=1 from 12th peak"
 
-    # Build batched tensors with 5 trailing padding slots containing garbage
     n0, n1, n_pad = len(mz0), len(mz1), 5
     w0 = np.sqrt(it0) / np.sqrt(it0).sum()
     w1 = np.sqrt(it1) / np.sqrt(it1).sum()
@@ -534,14 +506,12 @@ def test_gpu_peak_features_c13_exact_parity_with_10_peaks_in_window():
         torch.tensor(spec_all, dtype=torch.int64, device=dev),
         torch.tensor(pmz_all, dtype=torch.float64, device=dev),
         torch.tensor(npk_all, dtype=torch.int64, device=dev),
-        candidates=8,  # Must stay exact even when caller passes default candidates=8!
+        candidates=8,
         tol_ppm=MATCH_PPM,
         tol_abs=MATCH_ABS,
     ).cpu().numpy()
-    # Columns 7 (`below`) and 8 (`above`) must be 100% bit-exact (0.0 diff)!
     np.testing.assert_array_equal(got[:, 7], ref_cat[:, 7])
     np.testing.assert_array_equal(got[:, 8], ref_cat[:, 8])
-    # All 14 peak features must match within float32 precision!
     np.testing.assert_allclose(got, ref_cat, atol=1e-5, rtol=1e-5)
 
 

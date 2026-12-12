@@ -13,7 +13,6 @@ from scripts.v35 import nested_train
 
 
 def _grid():
-    # A singleton without peaks, a tie with internal padding, a strict winner.
     dtype = torch.float64
     valid = torch.tensor([[0, 1, 0, 0], [1, 0, 1, 1], [1, 1, 0, 0]], dtype=torch.bool)
     x = torch.arange(3 * 4 * 4 * 16, dtype=dtype).view(3, 4, 4, 16).sin()
@@ -85,8 +84,6 @@ def test_visible_evidence_and_gradients_against_single_scan_likelihood(arm):
     )
     torch.testing.assert_close(logit, literal, atol=1e-13, rtol=1e-13)
 
-    # Full pair picks the hidden slot, six-way picks the last visible slot,
-    # four-way picks the first hidden slot. Each contributes once.
     target = logit.new_tensor([1, 0, 1])
     if arm == "nested":
         target = (target + logit.new_tensor([0.1, 0.8, 0.5])) / 2
@@ -100,7 +97,6 @@ def test_visible_evidence_and_gradients_against_single_scan_likelihood(arm):
     actual = torch.autograd.grad(loss, variables)
     expected = torch.autograd.grad(reference, variables, allow_unused=True)
     for variable, a, b in zip(variables, actual, expected, strict=True):
-        # Peak padding is a discrete mask, not an intensity parameter.
         live = w > 0 if variable is w else Ellipsis
         torch.testing.assert_close(
             a[live], (torch.zeros_like(a) if b is None else b)[live], atol=1e-13, rtol=1e-12
@@ -145,7 +141,6 @@ def test_hidden_rival_changes_teacher_without_changing_student():
     assert weak.coarse.item() < 0.001 and strong.coarse.item() > 0.999
     assert weak.absent.item() == 1 and strong.absent.item() == 0
     torch.testing.assert_close(a, b, rtol=0, atol=0)
-    # The hard answer is decisive at the neutral logit, even against a confident teacher.
     for row, direction in ((weak, -1), (strong, 1)):
         odds = torch.zeros(1, requires_grad=True)
         loss = binary_cross_entropy_with_logits(odds, nested_train.labels(row, "nested"))

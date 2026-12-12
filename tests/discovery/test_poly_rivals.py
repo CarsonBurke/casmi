@@ -37,8 +37,6 @@ def test_competition_stable_ties_price_padding_and_insertion():
 
 
 def test_existing_native_offsets_and_exact_typed_bond_reuse():
-    # Three labels for the same ordered bond stream, plus one bond-code and
-    # one numbering change. Address 6 is graph 1 via another owner.
     graph = (
         np.array([0, 0, 3, 6, 9, 12, 15], np.int32),
         np.array([0, 0, 2, 4, 6, 8, 10], np.int32),

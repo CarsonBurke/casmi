@@ -19,8 +19,6 @@ ARMS = ("factor", "raw", "internal", "posterior", "rich")
 
 def activation(rate: Tensor, likelihood: Tensor) -> tuple[Tensor, Tensor]:
     """Log evidence and centered posterior with an exact no-information limit."""
-    # p(active) = 1 - exp(-rate). Marginal LR = 1 + p(active) (L - 1).
-    # In this reader rate <= exp(-1) and L is bounded. No clipping is needed.
     prob = -torch.expm1(-rate)
     update = prob * (likelihood - 1)
     gain = torch.log1p(update)
@@ -70,8 +68,6 @@ class Reader(scan_marks.Reader):
         signal = None
         if self.condition is not None:
             if self.posterior:
-                # The constant component also communicates non-observation,
-                # which carries information even when all marks are zero.
                 detail = torch.cat((change[:, None], change[:, None] * detail), dim=1)
             signal = self.condition(detail).view_as(sides).to(sides.dtype)
         return summed.view(-1, width), signal

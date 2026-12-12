@@ -9,7 +9,6 @@ def fixture():
     b = a.copy()
     b[1] = b[0] + 0.0005
     d = a + 0.0008
-    # Only b contained in a. Last alphabetic donor links through the owner axis.
     masses = [a, b, np.r_[a, 157.0], d, a[0:2], a[0:2], a[0:2], a[0:2], a[0:2]]
     pmz = np.array([202.0, 202.0, 202.0, 202.0, 258.0, 259.5, 261.5, 258.0, 258.0])
     mode = np.array([1] * 8 + [-1], np.int8)

@@ -39,8 +39,6 @@ def _scan(owner, *, empty=False):
 
 
 def _issuer():
-    # The mixed Direct score reduces to minus log search rank. A single-source
-    # observation still takes the issuer's actual fallback branch.
     weights = np.zeros((5, len(direct.DIRECT)))
     weights[:, 0] = 1
     return direct.DirectIssuer(direct.pack_weights(weights, weights[:, : len(direct.GLOBAL)]))
@@ -117,8 +115,6 @@ def _read(path):
 @pytest.mark.parametrize("tie", [False, True])
 def test_shared_rank_27_reaches_first_and_direct_tie_pays_exact_last_drawing(tmp_path, key_of, tie):
     primary = [(s, f"key{i}", 100 - i if i < 23 else 50) for i, s in enumerate(CHAINS)]
-    # Two equivalent search drawings and a writer proposal use one canonical key.
-    # The primary raw-key tiebreak prefers the literal noncanonical spelling.
     assert key_of("OCC") == key_of("CCO")
     primary.extend([("CCO", "B", 1), ("OCC", "A", 1)])
     proposal = Proposal(key_of("CCO"), "CCO", "C2H6O", 46.04, FINGERPRINT)
@@ -140,7 +136,6 @@ def test_shared_rank_27_reaches_first_and_direct_tie_pays_exact_last_drawing(tmp
     np.testing.assert_array_equal(joined.result.scores["n_scans"], np.ones(27, int))
     out = joined.write_submission(tmp_path / "issued.csv", [owner])
     assert not out.missing and not out.padded and not out.direct_ranks
-    # Emitting by reassigned scores and keys alone can change the final paid position.
     expected = ["OCC", *CHAINS[:23], cutoff[0 if tie else -1]]
     assert _read(out.path) == [(owner, expected)]
 

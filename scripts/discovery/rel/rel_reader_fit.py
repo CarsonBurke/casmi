@@ -78,7 +78,6 @@ def contract():
 
 
 def plan_inputs():
-    # Only the controller opens the label ledger. No labels in the issued candidate data.
     menu = rel_issue.load_fit()
     labels = rel_issue_grade.attach(menu)
     require(
@@ -131,7 +130,6 @@ def input_support(ions, valid):
     adduct = ions[..., 6].long()
 
     def seen(ids, width):
-        # Padding maps to a private discarded cell. All writes have the same value.
         present = torch.zeros(width + 1, dtype=torch.bool, device=ids.device)
         present.scatter_(0, ids.flatten(), True)
         return present[:-1]

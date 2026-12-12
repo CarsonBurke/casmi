@@ -108,7 +108,6 @@ def capture():
     old_formula = aliases["formula"].cast(pl.Categorical).to_physical().to_numpy()
     active = previous | touched | blocked
     active[a.owners] = True
-    # Values are local equality codes. They cannot be used as database indices.
     _, formula = np.unique(old_formula, return_inverse=True)
     observed = pl.read_parquet(frame.RAW, columns=["adduct"])[rows[first]]
     vocab = frame.VOCAB.read_text().splitlines()

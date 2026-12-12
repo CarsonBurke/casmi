@@ -36,7 +36,6 @@ def _synth_inputs(cfg: SpecUniConfig, B: int = 3, K: int = 5, P: int = 8, R_p: i
     w = torch.rand((B, P), generator=g).clamp(min=0.05)
     pv = torch.ones((B, P), dtype=torch.bool)
     cv = torch.ones((B, K), dtype=torch.bool)
-    # Formula 10 has 3 regioisomers (0,1,2), formula 20 has 1 singleton (3), slot 4 is another singleton (30)
     cfid = torch.tensor([[10, 10, 10, 20, 30]]).expand(B, -1).clone()
     ll_fwd = torch.randn((B, K), generator=g) * 2.0
     ll_ion = torch.randn((B, K), generator=g) * 0.5
@@ -94,7 +93,6 @@ def test_backward_compat_load_and_step0_identity() -> None:
     cfg = _tiny_v27_cfg()
     assert cfg.use_regio_donor_refiner is False
 
-    # Simulate legacy Stage-2b checkpoint dict lacking the new config fields
     legacy_model = SpecUni(cfg).eval()
     legacy_model.enable_library_rag()
     assert legacy_model.regio_refiner is None
@@ -116,7 +114,6 @@ def test_backward_compat_load_and_step0_identity() -> None:
         o_rel = reloaded.forward_rag_from_base(**inp)
     assert torch.equal(o_leg.score, o_rel.score)
 
-    # Attaching zero-init FormulaDonorDiffRefiner preserves bit-exact step-0 score
     reloaded.cfg.use_regio_donor_refiner = True
     reloaded.enable_library_rag()
     assert reloaded.regio_refiner is not None
@@ -188,7 +185,6 @@ def test_within_formula_zero_mean_singleton_selfmatch_and_permutation_invariance
         out_rg = model.forward_rag_from_base(**inp, score_0=out_nr.score)
         assert out_rg.lib_out is not None
 
-        # 1. Exact within-formula zero mean on multi-isomer group (0,1,2) + exact 0.0 on singletons (3,4)
         assert out_rg.r_regio is not None
         r_reg = model.regio_refiner(
             inp["h_base"].float(),
@@ -205,7 +201,6 @@ def test_within_formula_zero_mean_singleton_selfmatch_and_permutation_invariance
         assert torch.equal(r_reg[:, 3:], torch.zeros((3, 2)))
         assert r_reg[:, :3].abs().sum().item() > 0.0
 
-        # 2. Zero self-match leak when same_metric_key=True on all donors
         ev_self = ev._replace(same_metric_key=torch.ones_like(ev.same_metric_key))
         lib_self = model.lib_readout.forward_detailed(
             ev_self, inp["peak_valid"], inp["cand_valid"], inp["cand_valid"], inp["w"], cand_formula_id=inp["cand_formula_id"]
@@ -221,12 +216,10 @@ def test_within_formula_zero_mean_singleton_selfmatch_and_permutation_invariance
         )
         assert torch.equal(r_self, torch.zeros_like(r_self))
 
-        # 3. Formula-ID relabeling invariance (10->99, 20->7, 30->42)
         relabel = torch.tensor([[99, 99, 99, 7, 42]]).expand(3, -1).clone()
         out_rel = model.forward_rag_from_base(**{**inp, "cand_formula_id": relabel}, score_0=out_nr.score)
         torch.testing.assert_close(out_rel.score, out_rg.score, atol=1e-6, rtol=1e-6)
 
-        # 4. Exact candidate permutation equivariance
         perm = torch.tensor([3, 2, 0, 4, 1])
         ev_perm = ev._replace(
             pair=ev.pair[:, perm],
@@ -250,7 +243,6 @@ def test_within_formula_zero_mean_singleton_selfmatch_and_permutation_invariance
         out_perm = model.forward_rag_from_base(**inp_perm, score_0=out_nr.score[:, perm])
         torch.testing.assert_close(out_perm.score, out_rg.score[:, perm], atol=1e-5, rtol=1e-5)
 
-        # 5. score_0_c1 isolation: changing score_0_c1 does NOT alter FormulaDonorDiffRefiner when C1 is inactive
         ev_noc1 = ev._replace(c1_feat=torch.zeros_like(ev.c1_feat))
         out_c1a = model.forward_rag_from_base(**{**inp, "library": ev_noc1}, score_0=out_nr.score, score_0_c1=out_nr.score)
         out_c1b = model.forward_rag_from_base(
@@ -267,7 +259,6 @@ def test_zero_ce_invariance_and_stage2b_gradients() -> None:
     model.enable_library_rag()
     _randomize_stage2b(model, seed=41)
 
-    # 1. CE <= 0.0 == CE = NaN invariance in SpecUni spectrum trunk + FormulaDonorDiffRefiner
     B, P, S = 2, cfg.p_max, cfg.s_max
     mz = torch.rand(B, P) * 400.0 + 50.0
     pmz = torch.full((B, P), 350.0)
@@ -313,7 +304,6 @@ def test_zero_ce_invariance_and_stage2b_gradients() -> None:
     assert torch.equal(qp_nan, qp_zero)
     assert torch.equal(qp_nan, qp_neg)
 
-    # 2. All lib_readout & regio_refiner params receive finite nonzero gradients in Stage-2b
     for name, p in model.named_parameters():
         p.requires_grad_(name.startswith(("lib_readout.", "regio_refiner.", "absent_")))
     model.lib_readout.train()

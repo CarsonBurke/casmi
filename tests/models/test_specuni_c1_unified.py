@@ -39,7 +39,6 @@ def _make_dummy_evidence(B: int = 2, K: int = 5, P: int = 8, R_peak: int = 2, R:
     c1_feat = None
     if with_c1:
         c1_feat = torch.zeros((B, K, C1_FEATURES), dtype=torch.float32)
-        # Candidate 0: strong C1 hit; Candidate 1: weak C1 hit; others: no match
         c1_feat[:, 0, :] = torch.tensor([6.5, 0.96, np.log1p(8) / 3.0, 0.90, 1.0])
         c1_feat[:, 1, :] = torch.tensor([-2.0, 0.15, np.log1p(2) / 3.0, 0.25, 1.0])
     ev = LibraryEvidence(
@@ -79,7 +78,6 @@ def test_backward_compat_and_zero_init_step0_parity() -> None:
         d_model=32, d_lib=16, n_heads=4, dropout=0.0, flash_analog=True, direct_logit=True, direct_gate_scale=2.0,
         use_exact_flash_feat=True, use_c1_readout=True, c1_dropout=0.0, c1_gate_scale=5.0,
     )
-    # Shared legacy parameter keys must be bit-identical at init (thanks to fork_rng)
     leg_sd = legacy.state_dict()
     uni_sd = unified.state_dict()
     for k, v in leg_sd.items():
@@ -103,7 +101,6 @@ def test_exact_flash_feat_gradient_flow() -> None:
         d_model=32, d_lib=16, n_heads=4, dropout=0.0, flash_analog=True, direct_logit=True,
         use_exact_flash_feat=True, use_c1_readout=False,
     )
-    # Unfreeze exact_out / direct_gate from zero so gradient propagates back through vec_exact
     with torch.no_grad():
         ro.exact_out.weight.fill_(0.1)
     out = ro.forward_detailed(ev, pv, cv, cv, w, cand_formula_id=cfid)
@@ -120,26 +117,22 @@ def test_swapguard_zero_fp_and_k_equivariance() -> None:
         d_model=32, d_lib=16, n_heads=4, dropout=0.0, flash_analog=True, direct_logit=True,
         use_exact_flash_feat=True, use_c1_readout=True, c1_dropout=0.0, c1_gate_scale=5.0,
     ).eval()
-    # Give c1_readout_net large nonzero weights & bias to stress-test structural zero-FP guard
     with torch.no_grad():
         ro.c1_readout_net[-1].weight.fill_(1.5)
         ro.c1_readout_net[-1].bias.fill_(2.0)
 
-    # 1. SwapGuard: c1_has_match=False -> exact 0.0 even if c1_logit/c1_prob are large
     cf_sg = ev.c1_feat.clone()
     cf_sg[..., 4] = 0.0
     out_sg = ro.forward_detailed(attach_c1_features(ev, cf_sg), pv, cv, cv, w, cand_formula_id=cfid, specuni_ctx=ctx)
     assert out_sg.r_lib_c1 is not None
     assert torch.all(out_sg.r_lib_c1 == 0.0)
 
-    # 2. Zero-prob guard: c1_has_match=True but c1_prob=0.0 -> exact 0.0
     cf_zp = ev.c1_feat.clone()
     cf_zp[..., 1] = 0.0
     out_zp = ro.forward_detailed(attach_c1_features(ev, cf_zp), pv, cv, cv, w, cand_formula_id=cfid, specuni_ctx=ctx)
     assert out_zp.r_lib_c1 is not None
     assert torch.all(out_zp.r_lib_c1 == 0.0)
 
-    # 3. K-permutation equivariance
     perm = torch.tensor([3, 0, 4, 1, 2])
     out_orig = ro.forward_detailed(ev, pv, cv, cv, w, cand_formula_id=cfid, specuni_ctx=ctx)
     ev_perm = ev._replace(
@@ -152,7 +145,6 @@ def test_swapguard_zero_fp_and_k_equivariance() -> None:
     out_perm = ro.forward_detailed(ev_perm, pv, cv[:, perm], cv[:, perm], w, cand_formula_id=cfid[:, perm], specuni_ctx=ctx_perm)
     assert torch.allclose(out_orig.r_lib_c1[:, perm], out_perm.r_lib_c1, atol=1e-5)
 
-    # 4. R == 0 (no analog donors, still has C1 evidence)
     ev_r0 = ev._replace(
         peak=ev.peak[:, :, :0],
         peak_valid=ev.peak_valid[:, :, :0],
@@ -184,12 +176,9 @@ def test_c1_candidate_store_dedup_and_zero_floor() -> None:
     store = C1CandidateStore.from_dataframe(df)
     out = store.assemble(np.array([10, 20], dtype=np.int64), np.array([[100, 101, -1], [200, 999, -1]], dtype=np.int64))
     assert out.shape == (2, 3, C1_FEATURES)
-    # (10, 100) picked max prob 0.95
     assert np.isclose(out[0, 0, 1].item(), 0.95, atol=1e-5)
     assert out[0, 0, 4].item() == 1.0
-    # (10, 101) had 0 matched peaks -> exact 0.0 across all 5 dims
     assert torch.all(out[0, 1] == 0.0)
-    # Missing & padded -> exact 0.0
     assert torch.all(out[0, 2] == 0.0)
     assert torch.all(out[1, 1] == 0.0)
 
@@ -227,7 +216,6 @@ def test_specuni_forward_rag_from_base_unified() -> None:
         ll_fwd=ll_fwd, ll_ion=ll_ion, s_duel=s_duel, explained_bag=expl, unmatched_bag=unm,
         bag_spec_gate=gate, library=ev, score_0=out_nr.score,
     )
-    # Zero-init step-0 parity: score with RAG+C1 == norag score
     assert torch.allclose(out_nr.score, out_rg.score, atol=1e-5)
     assert out_rg.lib_out is not None and out_rg.lib_out.r_lib_c1 is not None
     assert torch.all(out_rg.lib_out.r_lib_c1 == 0.0)
@@ -235,13 +223,6 @@ def test_specuni_forward_rag_from_base_unified() -> None:
 
 def test_v4_zero_leakage_s3_fit_pairing(tmp_path) -> None:
     """`build_s3_fit_c1_pairs` strictly excludes blocked keys, held owners, same-lib, and copy-components."""
-    # 5 synthetic spectra in meta:
-    # row 0: query scan (libA, key K1, mol 1, comp 10)
-    # row 1: VALID independent ref (libB, key K1, mol 1, comp 20)
-    # row 2: SAME-LIB ref (libA, key K1, mol 1, comp 30) -> MUST BE EXCLUDED
-    # row 3: COPY-COMPONENT ref (libB, key K1, mol 1, comp 10) -> MUST BE EXCLUDED
-    # row 4: BLOCKED-KEY ref (libB, key K_BLK, mol 2, comp 40) -> MUST BE EXCLUDED
-    # row 5: HELD-OWNER ref (libB, key K2, mol 99, comp 50) -> MUST BE EXCLUDED
     k1 = "AAAAAAAAAAAAAA"
     k_blk = "BBBBBBBBBBBBBB"
     k2 = "CCCCCCCCCCCCCC"
@@ -281,7 +262,6 @@ def test_v4_zero_leakage_s3_fit_pairing(tmp_path) -> None:
     ).write_parquet(tmp_path / "lists_s3.parquet")
 
     pairs = build_s3_fit_c1_pairs(guard, tmp_path)
-    # ONLY (bag_id=1, row=10, key=k1, query_row=0, lib_row=1) should survive!
     assert pairs.height == 1
     assert pairs["lib_row"].to_list() == [1]
     assert pairs["key"].to_list() == [k1]

@@ -41,7 +41,6 @@ def plan(x, original, prior=None):
         more = (prior.owner[keep].astype(np.int64) << 32) + prior.sid[keep]
         loc = np.r_[loc, original.sid.size + keep]
         old = np.r_[old, more]
-    # The original tape takes precedence over a prior replay for exact shared options.
     order = old.argsort(kind="stable")
     j = order[np.searchsorted(old[order], key).clip(max=len(old) - 1)]
     shared = old[j] == key
@@ -203,7 +202,6 @@ def validate(graph, names):
             and np.allclose(mass.sum(1, dtype=float), graph["total"][ids], rtol=2e-7, atol=0),
             "mass mismatch",
         )
-        # Check every directed endpoint contact against its native undirected edge in original order.
         lo, hi = graph["bond_off"][start], graph["bond_off"][end]
         edge = graph["bond"][lo:hi] & 65535
         parents = np.repeat(np.arange(start, end), np.diff(graph["bond_off"][start : end + 1]))

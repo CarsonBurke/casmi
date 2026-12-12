@@ -44,8 +44,6 @@ def price(menu, take, landmarks, gradient, public):
     terms[use & direct] = public[menu["id"][use & direct]]
     z = np.zeros((*m.shape, 2), np.float64)
     z[use] = gradient[take[use]]
-    # Maintain exactly one formula-only price per composition, including the
-    # occasional tail batch whose tensor kernel rounds low bits differently.
     _, first, inv = np.unique(menu["group"][use], return_index=True, return_inverse=True)
     f = z[:, :, 0][use]
     shared = f[first][inv]

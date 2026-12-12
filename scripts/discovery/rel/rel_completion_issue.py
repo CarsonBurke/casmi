@@ -148,7 +148,6 @@ def build(root, profile):
             lo, hi = base["ptr"][i : i + 2]
             table = base["exact"][base["slots"][lo:hi]]
 
-            # Keep all inaccessible whole prices out of the policy's inputs.
             def prefix(order, lo=lo, hi=hi):
                 require(len(order) == hi - lo - (hi - lo) // 4, "unauthorized graph calls")
                 return costs[lo + order]

@@ -49,7 +49,7 @@ def test_local_padding_and_pair_codes_inert(setup):  # noqa: F811
     loose = _shape(store, spectra, items, slack=37, row_len=192, chunk_len=8)
     torch.manual_seed(0)
     model = LocalForwardModel(LocalConfig(n_adducts=3))
-    torch.nn.init.normal_(model.film.weight, std=0.1)  # exercise the conditioning path
+    torch.nn.init.normal_(model.film.weight, std=0.1)
     results = []
     for shape, codes in ((tight, False), (loose, False), (tight, True)):
         n, batch = _batch(store, spectra, items, shape, pair_codes=codes)

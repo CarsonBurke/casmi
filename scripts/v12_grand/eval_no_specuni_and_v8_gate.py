@@ -108,7 +108,6 @@ ENGINES_NOSU_3: tuple[str, ...] = ("e2e_score", "tc_v3_rag_eff", "fwd_v11_family
 WEIGHTS_NOSU_3: tuple[float, ...] = (0.35, 0.15, 0.50)
 WEIGHTS_LOWSU_4: tuple[float, ...] = (0.12, 0.30, 0.13, 0.45)
 
-# Regime features with ZERO SpecUni dependence (for NO-SpecUni arms)
 REGIME_NOSU_SEP: tuple[str, ...] = (
     "has_na",
     "has_neg",
@@ -223,7 +222,6 @@ def main() -> None:
         w1_folds = make_family_folds(w1_base.owners["family"].to_numpy(), n_folds=5, seed=20261129)
         q_to_fold = dict(zip(w1_base.owners["qid"].to_list(), w1_folds.tolist(), strict=True))
 
-        # Deployed v8-release (0.526 LB)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_df = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         rr_w1_v8 = (
@@ -254,7 +252,6 @@ def main() -> None:
         del h1_v8_p, np_v8_p
         gc.collect()
 
-        # Acquisition + qmeta + SwapGuard base
         w1_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
         h1_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/kaggle_v8_composition_20261128/readers/h1/shelf/pack/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
         np_qdf = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet"), columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
@@ -311,7 +308,6 @@ def main() -> None:
         sg_su_r = _load_swapguard_specuni_v12(V11_CACHE, V12_CACHE, "right", include_v29=False)
         sg_su_p = _load_swapguard_specuni_v12(V11_CACHE, V12_CACHE, "perm", include_v29=False)
 
-        # --- Step 2: Diagnose WHY v11-Unify (0.516 LB) lost -0.0125 on W1 C1 vs v8 (0.526 LB) ---
         print("\n[2/5] Auditing v11-Unify (0.516 LB) root-cause ablations (strict 5-fold OOF)...", flush=True)
         v11_bundle = load_bundle(check_unsealed(MAIN_ROOT / "configs/v11_unify_bundle.json"))
         w1_v11 = _attach_fh_su_basin(w1_plug, V11_CACHE / "fh_w1.parquet", su_w1_5m)
@@ -390,18 +386,15 @@ def main() -> None:
         del w1_v11, h1_v11, np_v11
         gc.collect()
 
-        # --- Step 3: NO-SpecUni, Low-SpecUni, & Full-SpecUni v12-CommonKey + C3-prior balance ---
         print("\n[3/5] Running NO-SpecUni / Low-SpecUni / Full-SpecUni v12-CommonKey ladder...", flush=True)
         specs: list[V8GateSpec] = [
             V8GateSpec("v12_commonkey_ref", "5m_v28 static c3p=0.12 (ref)", ENGINES_4, WEIGHTS_4, True, False, False, 0.12, 0.80),
-            # NO-SpecUni arms (E2E-v2 + Fwd5-LCE + Fwd4.5 + TC-v3 — ZERO SpecUni!)
             V8GateSpec("ck_nosu_lce_c3p12", "NO-SpecUni + Fwd5-LCE (c3p=0.12)", ENGINES_NOSU_3, WEIGHTS_NOSU_3, False, True, False, 0.12, 0.80),
             V8GateSpec("ck_nosu_lce_step_c3p12", "NO-SpecUni + Fwd5-LCE + E2E-step (c3p=0.12)", ENGINES_NOSU_3, WEIGHTS_NOSU_3, False, True, True, 0.12, 0.80),
             V8GateSpec("ck_nosu_lce_c3p20", "NO-SpecUni + Fwd5-LCE (c3p=0.20 g=0.60)", ENGINES_NOSU_3, WEIGHTS_NOSU_3, False, True, False, 0.20, 0.60),
             V8GateSpec("ck_nosu_lce_step_c3p20", "NO-SpecUni + Fwd5-LCE + E2E-step (c3p=0.20 g=0.60)", ENGINES_NOSU_3, WEIGHTS_NOSU_3, False, True, True, 0.20, 0.60),
             V8GateSpec("ck_nosu_lce_c3p26", "NO-SpecUni + Fwd5-LCE (c3p=0.26 g=0.55)", ENGINES_NOSU_3, WEIGHTS_NOSU_3, False, True, False, 0.26, 0.55),
             V8GateSpec("ck_nosu_lce_reg_fixb_c3p20", "NO-SpecUni + Fwd5-LCE + fix_bias RegimeTrust (c3p=0.20)", ENGINES_NOSU_3, WEIGHTS_NOSU_3, False, True, False, 0.20, 0.60, fit_phys=True, fix_bias=True, l2_regime=0.50, regime_features=REGIME_NOSU_SEP),
-            # Low-SpecUni (w_su=0.12) & Full-SpecUni (w_su=0.25) with balanced C3 prior (c3p=0.20, g=0.60)
             V8GateSpec("ck_lowsu12_lce_c3p20", "Low-SpecUni(0.12) + Fwd5-LCE (c3p=0.20 g=0.60)", ENGINES_4, WEIGHTS_LOWSU_4, True, True, False, 0.20, 0.60),
             V8GateSpec("ck_5m_lce_c3p20", "5m_v28(0.25) + Fwd5-LCE (c3p=0.20 g=0.60)", ENGINES_4, WEIGHTS_4, True, True, False, 0.20, 0.60),
             V8GateSpec("ck_5m_lce_reg_fixb_c3p20", "5m_v28(0.25) + Fwd5-LCE + fix_bias RegimeTrust (c3p=0.20)", ENGINES_4, WEIGHTS_4, True, True, False, 0.20, 0.60, fit_phys=True, fix_bias=True, l2_regime=0.50, regime_features=REGIME_FULL_SEP),
@@ -518,7 +511,6 @@ def main() -> None:
                 flush=True,
             )
 
-        # --- Step 4: Overlay IsoDiff-v2 (ep3 & ep1, p55) on top NO-SpecUni, Low-SpecUni, and Full-SpecUni arms ---
         print("\n[4/5] Applying IsoDiff-v2 (ep3 & ep1, p55) on top NO-SpecUni / Low-SpecUni / Full-SpecUni arms...", flush=True)
         iso_targets: list[str] = []
         for grp_pred in (
@@ -565,7 +557,6 @@ def main() -> None:
                     flush=True,
                 )
 
-        # --- Step 5: v8-Dominance Gate & Paired Bootstraps vs v8_release (0.526) & v12_commonkey_ref ---
         print("\n[5/5] Evaluating v8-Dominance Gate & paired bootstraps...", flush=True)
         v8_dom_all: list[str] = []
         for nm, r in results.items():

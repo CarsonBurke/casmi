@@ -56,7 +56,6 @@ def make_case(length=160, d=32, p=4, slots_per_chunk=19):
                 keep[:] = True
             mask = sum(1 << int(k) for k in np.flatnonzero(keep))
             lo[slot], hi[slot] = np.uint64(mask & ((1 << 64) - 1)), np.uint64(mask >> 64)
-    # Bits beyond the token row are excluded from n_in as well as from sums.
     base[-1], fm[-1], lo[-1], hi[-1] = length - 1, 0, np.uint64(2**64 - 1), np.uint64(2**64 - 1)
     device = "cuda"
     torch.manual_seed(761)
@@ -79,11 +78,10 @@ def test_values_gradients_and_determinism(dtype, d, p):
         expected = reference(*target_args, output_dtype=dtype)
     for a, e in zip(actual, expected, strict=True):
         assert a.dtype == dtype
-        # BF16/FP16 can differ by one rounding at a boundary after FP32 reassociation.
         rtol = {torch.float32: 2e-5, torch.bfloat16: 0.008, torch.float16: 1e-3}[dtype]
         torch.testing.assert_close(a, e, rtol=rtol, atol=3e-5)
     packed_grad = torch.randn((actual[0].shape[0], 3, d), device="cuda", dtype=dtype) * 0.1
-    gradients = list(packed_grad.unbind(1))  # the MLP's concat returns strided slices
+    gradients = list(packed_grad.unbind(1))
     grads = torch.autograd.grad(actual, args[:3], gradients)
     ref_grads = torch.autograd.grad(expected, target_args[:3], gradients)
     for a, e in zip(grads, ref_grads, strict=True):
@@ -100,8 +98,6 @@ def test_compile_and_capture(dtype):
     args = make_case(d=256, slots_per_chunk=17)
     fn = torch.compile(lambda *a: fragment_pool(*a, output_dtype=dtype),
                        fullgraph=True, dynamic=False)
-    # Mutating ownership may put a nonempty mask over zero weights. Keep the
-    # adjoint / FP32.tiny finite while testing capture's changing index data.
     grad = [torch.randn((args[3].numel(), args[0].shape[-1]), device="cuda", dtype=dtype) * 0.1
             for _ in range(3)]
 
@@ -137,8 +133,6 @@ def test_compile_and_capture(dtype):
 
 def test_clamped_denominator_and_zero_atoms():
     args = make_case(slots_per_chunk=3)
-    # One nonempty head below tiny; all values are zero. Scale the corresponding
-    # adjoint so its clamped division stays finite, including at zero-atom slots.
     with torch.no_grad():
         args[1][..., 0] = torch.finfo(torch.float32).tiny / 4
         args[2][..., :8] = 0
@@ -216,7 +210,4 @@ def test_large_fragment_complement_against_float64():
         args[3][0], args[4][0], args[5][0], args[7][0] = -1, 2**63 - 1, 1, 0
         actual = fragment_pool(*args)
         exact = reference(*[x.double() if i < 3 else x for i, x in enumerate(args)], output_dtype=torch.float64)
-    # Subtracting two ~128-sized FP32 sums can lose O(128 * eps) absolute
-    # precision. 8e-5 is a small multiple of that rounding scale; BF16 pooling
-    # instead loses the ~0.01 atom variation (or entire complements).
     torch.testing.assert_close(actual[2][0], exact[2][0].float(), rtol=0, atol=8e-5)

@@ -34,8 +34,8 @@ import torch
 from casmi.cuda_graph import compiled
 
 INDEX_BYTES = 32
-FOLD = -0x61C8864680B583EB  # 0x9E3779B97F4A7C15 as int64: odd and = 5 mod 8, so it has the full order 2**62
-SEED = 1  # the content chain's start: nonzero, so leading all-zero batches still move it (FOLD**n differs per n)
+FOLD = -0x61C8864680B583EB
+SEED = 1
 
 
 def _wrap(value: int) -> int:

@@ -57,7 +57,6 @@ def _targets(ids, train_pairs, offsets, peaks, presence, off, mz, w, pmz):
             if k > off[s] and mz[k] < mz[k - 1]:
                 raise ValueError("Expected sorted packed peaks")
             if 1 < mz[k] < pmz[s] - 1.5:
-                # The source packs sqrt(intensity) / sum(sqrt(intensity)).
                 tic[j] += np.float64(w[k]) ** 2
 
     for j in range(len(ids)):
@@ -78,7 +77,6 @@ def _targets(ids, train_pairs, offsets, peaks, presence, off, mz, w, pmz):
             if k == -2:
                 excluded[0] += 1
                 continue
-            # Unique forward matches move monotonically along the sorted scan.
             back, own = _single(mz[k], back, off[s + 1], mz, w)
             if own < 0 or mz[own] != p:
                 excluded[1] += 1

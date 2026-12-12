@@ -40,7 +40,7 @@ def test_masks_are_connected_subgraphs_of_each_molecule(graphs):
     buf, dropped = SHAPE.collate(graphs, ROWS, 0.25, seed=3)
     v = SHAPE.views(buf.numpy())
     masked, kind = v["g_masked"], v["g_kind"]
-    assert dropped == 0 and not masked[kind != 2].any()  # only atom tokens, never global tokens or padding
+    assert dropped == 0 and not masked[kind != 2].any()
     for i, s in enumerate(SMILES):
         mol = Chem.MolFromSmiles(s)
         n = 0 if mol is None else mol.GetNumAtoms()
@@ -61,12 +61,12 @@ def test_sigreg_samples_cover_the_valid_tokens_and_masks_follow_the_seed(graphs)
     assert not np.array_equal(a["g_masked"], c["g_masked"])
     atoms = np.nonzero(a["g_kind"] == 2)[0]
     assert len(atoms) > SHAPE.atoms and len(set(a["sig_atoms"].tolist()) - set(atoms.tolist())) == 0
-    assert len(np.unique(a["sig_atoms"])) == SHAPE.atoms  # without replacement
-    assert sorted(a["sig_mols"].tolist()) == sorted(a["g_mol_tok"][a["mol_valid"]].tolist())  # each molecule once
+    assert len(np.unique(a["sig_atoms"])) == SHAPE.atoms
+    assert sorted(a["sig_mols"].tolist()) == sorted(a["g_mol_tok"][a["mol_valid"]].tolist())
 
 
 def test_graph_rows_overflow_is_counted(graphs):
-    rows = np.r_[ROWS, ROWS]  # 242 tokens, one row of 136
+    rows = np.r_[ROWS, ROWS]
     shape = TowerShape(mols=len(rows) + 1, graph_rows=1, graph_row_len=136, atoms=64)
     buf, dropped = shape.collate(graphs, rows, 0.25, seed=0)
     v = shape.views(buf.numpy())
@@ -75,8 +75,6 @@ def test_graph_rows_overflow_is_counted(graphs):
 
 
 def test_pool_drops_held_out_keys_and_repeats():
-    # Keys: corpus 10, 11, 12 (12 held out); decoys repeat 10 and 12 and add 20; near-mass decoys repeat
-    # 20 and 12 and add 30 (one unusable); hard decoys repeat 30 and 12 and add 50.
     mols = SimpleNamespace(
         usable=[np.array([True, True, True]), np.ones(3, bool), np.array([True, True, True, False]), np.ones(3, bool)],
         hashes=[np.array([10, 11, 12]), np.array([10, 12, 20]), np.array([20, 12, 30, 40]), np.array([30, 12, 50])])
@@ -84,7 +82,7 @@ def test_pool_drops_held_out_keys_and_repeats():
     src, rows = pretrain_pool(mols, np.array([2]))
     keys = [int(mols.hashes[s][r]) for s, r in zip(src, rows, strict=True)]
     assert sorted(keys) == [10, 11, 20, 30, 50]
-    assert (src[np.array(keys) == 10] == 0).all()  # a corpus structure from the corpus table
+    assert (src[np.array(keys) == 10] == 0).all()
 
 
 def test_sigreg_prefers_an_isotropic_gaussian():
@@ -110,7 +108,6 @@ def test_loss_trains_the_tower_and_the_mask_vector(graphs):
     assert z_atoms.shape == (SHAPE.atoms, 16) and z_mols.shape == (SHAPE.mols - 1, 16)
     loss.backward()
     assert model.unknown.grad.abs().sum() > 0 and model.pred_mol[0].weight.grad.abs().sum() > 0
-    # The fingerprint MLP's table and the retrieval projection are fine-tuning's alone.
     assert sorted(n for n, p in model.tower.named_parameters() if p.grad is None) == ["fp.fp_weight", "out.bias", "out.weight"]
 
 
@@ -123,10 +120,8 @@ def test_context_hides_the_types_of_bonds_touching_masked_atoms(graphs):
     spd, bond = pair // N_BOND_CODES, pair % N_BOND_CODES
     changed = ctx != pair
     assert changed.any() and torch.equal(changed, touch & (spd == 1))
-    assert (bond[changed] > 0).all() and (ctx[changed] == spd[changed] * N_BOND_CODES).all()  # bonded, type 0
-    # Bonded with type 0 occurs in no real pair, so hidden bonds are distinguishable from all others.
+    assert (bond[changed] > 0).all() and (ctx[changed] == spd[changed] * N_BOND_CODES).all()
     assert not ((spd == 1) & (bond == 0)).any()
-    # Masked atoms hide every feature; their unmasked bonded neighbours exactly the bond-revealing ones.
     m_flat, edge = masked, ((spd == 1) & m[:, None, :]).any(-1).view(-1) & ~masked
     assert edge.any() and hide[m_flat].all()
     assert torch.equal(hide[edge], torch.tensor([f in BOND_REVEALING for f in range(N_ATOM_FEAT)]).expand(int(edge.sum()), -1))
@@ -156,8 +151,8 @@ def test_the_stream_runs_epoch_after_epoch():
     assert n == 5 and not set(val.rows) & set(ds.rows)
     epoch0 = np.concatenate([ds.plan(g)[0] for g in range(n)])
     epoch1 = np.concatenate([ds.plan(g)[0] for g in range(n, 2 * n)])
-    for e in (epoch0, epoch1):  # each epoch a fresh shuffle without repeats (the last partial batch left out)
+    for e in (epoch0, epoch1):
         assert len(set(e)) == len(e) == 4 * n and set(e) <= set(ds.rows)
     assert not np.array_equal(epoch0, epoch1)
-    assert ds.plan(n)[1] != ds.plan(0)[1]  # new masks
+    assert ds.plan(n)[1] != ds.plan(0)[1]
     assert np.array_equal(val.plan(1)[0], val.rows[4:8])

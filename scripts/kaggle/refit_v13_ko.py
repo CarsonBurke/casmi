@@ -127,8 +127,6 @@ def fit(p: replay.UnifiedPanel, sf: slotfill.Weights, workers: int) -> tuple[dec
 def serialize(bundle: decision.UnifiedBundle, path: Path) -> decision.UnifiedBundle:
     payload = bundle.to_dict()
     payload["selected_arm"] = "ko_fwd5"
-    # Deployed v13 predates this option. Its loader infers the same default from
-    # use_post_slotfill_h1_rel. Reject any policy that would change on reload.
     a2 = payload["arm2_cross_channel"]
     if a2.pop("first_non_null_p_absent", False) or a2["use_post_slotfill_h1_rel"]:
         raise ValueError("Arm2 absence policy differs from original v13")

@@ -81,7 +81,6 @@ class AtomIon(nn.Module):
             raise ValueError("incompatible width")
         self.heads = heads
         self.d = d
-        # Nine disjoint atom vocabularies. Concatenation avoids a wide embedding per field.
         self.atom = nn.Embedding(9 * 32, 16)
         self.start = nn.Linear(9 * 16, d, bias=False)
         self.link = nn.Embedding(17, heads, padding_idx=0)
@@ -132,7 +131,6 @@ class AtomIon(nn.Module):
         )
 
     def local(self, z, s):
-        # One GEMM per query/head for all viable molecule–ion pairs.
         b, p, h, d = s.probe.shape
         k = len(z.vector) // b
         L = z.valid.shape[1]

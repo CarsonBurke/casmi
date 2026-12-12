@@ -50,9 +50,8 @@ def _small_vocab() -> Vocab:
 
 
 def test_annotate_top_iso_priority_and_codes():
-    # Formula C10H14O2S: tests monoisotopic, 13C M+1, 34S M+2.
     f = formula_vector(parse_formula("C10H14O2S")).astype(np.int64)
-    deltas = ion_deltas(1, np.nan)  # [M+H]+
+    deltas = ion_deltas(1, np.nan)
     f_frag = formula_vector(parse_formula("C6H7O")).astype(np.int64)
     m_mono = float(f_frag @ ELEMENT_MASSES) + PROTON
     m_c13 = m_mono + DM_13C
@@ -66,17 +65,13 @@ def test_annotate_top_iso_priority_and_codes():
     n = np.zeros(len(mz), np.uint8)
     annotate_top_iso(f, mz, deltas, alt, err, kind, n)
 
-    # Peak 0: monoisotopic C6H7O+ must be slot 0 with kind=0 (iso=0, proton).
     assert n[0] >= 1 and kind[0, 0] == 0
     np.testing.assert_array_equal(alt[0, 0], f_frag)
-    # Peak 1: 13C partner of C6H7O+ (iso=1, proton -> kind=2).
     assert n[1] >= 1 and kind[1, 0] == 2
     np.testing.assert_array_equal(alt[1, 0], f_frag)
-    # Peak 2: 34S M+2 match (iso=2, proton -> kind=4).
     assert n[2] >= 1 and kind[2, 0] == 4
     np.testing.assert_array_equal(alt[2, 0], f_s)
 
-    # Separate Cl-only formula C6H10Cl2: tests 37Cl M+2 cleanly (no O/S interference).
     f_cl_mol = formula_vector(parse_formula("C6H10Cl2")).astype(np.int64)
     f_cl = formula_vector(parse_formula("C3H4Cl")).astype(np.int64)
     m_cl37 = np.array([float(f_cl @ ELEMENT_MASSES) + PROTON + DM_37CL], dtype=np.float64)
@@ -88,11 +83,9 @@ def test_annotate_top_iso_priority_and_codes():
     assert n_cl[0] >= 1 and kind_cl[0, 0] == 4
     np.testing.assert_array_equal(alt_cl[0, 0], f_cl)
 
-    # Monoisotopic priority test at high m/z (~500 Da) where 13C and +H are within 10 ppm (4.47 mDa < 5 mDa):
     f_big = formula_vector(parse_formula("C30H42O6")).astype(np.int64)
     f_ion_h = formula_vector(parse_formula("C28H37O5")).astype(np.int64)
-    m_target = float(f_ion_h @ ELEMENT_MASSES) + PROTON  # exact monoisotopic C28H37O5+ (~453 Da)
-    # Note C28H36O5 + 13C is only 4.47 mDa below m_target (< 20 ppm = 9.06 mDa), so both fit!
+    m_target = float(f_ion_h @ ELEMENT_MASSES) + PROTON
     mz_hi = np.array([m_target], dtype=np.float64)
     alt2 = np.zeros((1, ALTS, N_ELEMENTS), np.uint8)
     err2 = np.zeros((1, ALTS), np.int16)
@@ -100,10 +93,9 @@ def test_annotate_top_iso_priority_and_codes():
     n2 = np.zeros(1, np.uint8)
     annotate_top_iso(f_big, mz_hi, deltas, alt2, err2, kind2, n2)
     assert n2[0] >= 2
-    assert kind2[0, 0] == 0  # monoisotopic MUST win slot 0 over 13C
+    assert kind2[0, 0] == 0
     np.testing.assert_array_equal(alt2[0, 0], f_ion_h)
 
-    # Legacy annotate_top (isotopes=False) still leaves peak 1 (13C) unannotated.
     alt0 = np.zeros((len(mz), ALTS, N_ELEMENTS), np.uint8)
     err0 = np.zeros((len(mz), ALTS), np.int16)
     kind0 = np.zeros((len(mz), ALTS), np.uint8)
@@ -113,9 +105,6 @@ def test_annotate_top_iso_priority_and_codes():
 
 
 def test_same_adduct_alignment_and_no_cross_adduct_merge():
-    # 3 scans: slots 0 & 1 share adduct 0 ([M+H]+), slot 2 has adduct 1 ([M+Na]+).
-    # Shared peak at m/z 150.0500 (slot 0: w=0.9, slot 1: 150.0505 w=0.4) -> merges into ONE token with p_sw=[0.9, 0.4, 0].
-    # Slot 2 ALSO has a peak at m/z 150.0500 (w=0.8) -> MUST NOT merge with adduct 0!
     peak_off = np.array([0, 2, 4, 5], dtype=np.int64)
     P_mz = np.array([100.01, 150.0500, 150.0505, 200.10, 150.0500], dtype=np.float32)
     P_w = np.array([0.5, 0.9, 0.4, 0.7, 0.8], dtype=np.float32)
@@ -135,29 +124,23 @@ def test_same_adduct_alignment_and_no_cross_adduct_merge():
     fill_query_lossless(0, rows, caps, floors, drop_iso, peak_off, P_mz, P_w, P_n, P_alt, P_err, P_kind, S_adduct, S_ce, S_pmz, *_targets_lossless(v))
 
     valid = v["p_slot"][0] != ABSENT
-    assert valid.sum() == 4  # 3 unique ions in adduct 0 (100.01, 150.05, 200.10) + 1 ion in adduct 1 (150.05)
-    # First 3 tokens belong to adduct 0, last token belongs to adduct 1.
+    assert valid.sum() == 4
     np.testing.assert_array_equal(v["s_adduct"][0, v["p_slot"][0, :4]], [0, 0, 0, 1])
-    # Token 1 is merged 150.05 across slots 0 & 1 with representative slot 0 (heavier w=0.9) and p_sw=[0.9, 0.4, 0, 0].
     assert v["p_slot"][0, 1] == 0
     assert np.isclose(v["p_w"][0, 1], 0.9, atol=1e-3)
     np.testing.assert_allclose(v["p_sw"][0, 1].astype(np.float32), [0.9, 0.4, 0.0, 0.0], atol=1e-3)
-    # Token 3 is adduct 1's 150.05 with p_sw=[0, 0, 0.8, 0] — NEVER merged into adduct 0!
     assert v["p_slot"][0, 3] == 2
     np.testing.assert_allclose(v["p_sw"][0, 3].astype(np.float32), [0.0, 0.0, 0.8, 0.0], atol=1e-3)
 
-    # With drop_iso=True, peak 3 (200.10, P_kind[3, 0]==2 -> pure isotope) is dropped cleanly.
     _, v2 = Shape(Bucket(8, 1, 0), cfg).empty(0)
     fill_query_lossless(0, rows, caps, floors, True, peak_off, P_mz, P_w, P_n, P_alt, P_err, P_kind, S_adduct, S_ce, S_pmz, *_targets_lossless(v2))
     assert (v2["p_slot"][0] != ABSENT).sum() == 3
     assert not np.any(np.isclose(v2["p_mz"][0, :3], 200.10))
 
-    # drop_iso_row produces the exact same result after online annotation.
     drop_iso_row(0, v["p_slot"], v["p_mz"], v["p_w"], v["p_sw"], v["p_n"], v["p_alt"], v["p_err"], v["p_kind"])
     assert (v["p_slot"][0] != ABSENT).sum() == 3
     np.testing.assert_allclose(v["p_mz"][0, :3], v2["p_mz"][0, :3])
 
-    # Within-scan doublet preservation: two peaks in the SAME scan 1.5 mDa apart must NEVER collapse!
     d_off = np.array([0, 2], dtype=np.int64)
     d_mz = np.array([450.2000, 450.2015], dtype=np.float32)
     d_w = np.array([0.9, 0.5], dtype=np.float32)
@@ -197,14 +180,11 @@ def test_mz_rope_mass_shift_equivariance():
     q1, k1 = _apply_rope(q, c1, s1, model.rot_heads), _apply_rope(k, c1, s1, model.rot_heads)
     q2, k2 = _apply_rope(q, c2, s2, model.rot_heads), _apply_rope(k, c2, s2, model.rot_heads)
 
-    # Attention logits among rotated positions (1..4) must be invariant to uniform mass shift +c!
     att1 = torch.einsum("bhid,bhjd->bhij", q1[:, :, 1:], k1[:, :, 1:])
     att2 = torch.einsum("bhid,bhjd->bhij", q2[:, :, 1:], k2[:, :, 1:])
     torch.testing.assert_close(att1, att2, atol=1e-3, rtol=1e-4)
-    # Unrotated heads (6, 7) must be completely untouched by rotation.
     torch.testing.assert_close(q1[:, 6:], q[:, 6:])
     torch.testing.assert_close(k1[:, 6:], k[:, 6:])
-    # Position 0 (formula token, apply=False) must be untouched on all heads.
     torch.testing.assert_close(q1[:, :, :1], q[:, :, :1])
 
 
@@ -216,8 +196,6 @@ def test_lossless_writer_forward_backward_and_scorer():
     bucket = Bucket(16, 2, 1)
     shape = Shape(bucket, cfg)
     _, v = shape.empty(vocab.pad)
-    # Row 0: 1-scan query (sw_var == 0 -> tests zero-variance sqrt backward stability!).
-    # Row 1: 2-scan same-adduct query with breakdown curve.
     f0 = formula_vector(parse_formula("C3H8O"))
     f1 = formula_vector(parse_formula("C6H6"))
     v["formula"][0] = f0
@@ -259,7 +237,6 @@ def test_lossless_writer_forward_backward_and_scorer():
         if p.grad is not None:
             assert torch.isfinite(p.grad).all(), f"non-finite grad in {name}"
 
-    # Scorer matches direct Writer forward on rows 0, 1.
     model.eval()
     scorer = Scorer(model, prior=True)
     owner = torch.tensor([0, 1], dtype=torch.uint8)
@@ -271,7 +248,6 @@ def _make_mini_pack(root: Path, vocab: Vocab) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "vocab.json").write_text(json.dumps({"tokens": vocab.tokens}) + "\n")
     (root / "build.json").write_text(json.dumps({"sample": 0}) + "\n")
-    # 4 molecules (2 e180, 2 other), 2 spectra each (same adduct, 3 peaks each).
     smiles = ["CC", "CCO", "CCN", "c1ccccc1"]
     formulas = ["C2H6", "C2H6O", "C2H7N", "C6H6"]
     m_formula = np.stack([formula_vector(parse_formula(f)) for f in formulas])
@@ -292,7 +268,6 @@ def _make_mini_pack(root: Path, vocab: Vocab) -> None:
         "canonical": [True, True, True, True],
         "e180": [True, True, False, False],
     }).write_parquet(root / "molecules.parquet")
-    # 8 spectra (2 per mol), 3 peaks each = 24 peaks.
     s_mol = np.repeat(np.arange(4, dtype=np.int32), 2)
     s_role = np.full(8, ROLE_TRAIN, dtype=np.uint8)
     s_adduct = np.zeros(8, dtype=np.int16)
@@ -341,7 +316,6 @@ def test_batches_stream_parity_between_baseline_and_lossless(tmp_path):
         assert b0 == b1
         v0 = Shape(buckets[b0], cfg_base).views(buf0.numpy())
         v1 = Shape(buckets[b1], cfg_loss).views(buf1.numpy())
-        # Identical molecules, spellings, formulas, and chosen spectra across every single batch!
         np.testing.assert_array_equal(v0["tokens"], v1["tokens"])
         np.testing.assert_array_equal(v0["formula"], v1["formula"])
         np.testing.assert_array_equal(v0["s_adduct"], v1["s_adduct"])

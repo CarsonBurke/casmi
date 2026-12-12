@@ -175,8 +175,6 @@ def prepare(pack: WriterPack, owners: pl.DataFrame, candidates: pl.DataFrame, do
     np_count = scan_count = 0
     for p, pair in enumerate(selected):
         paired = pair["paired"]
-        # Use blind evidence for one pair in four. The other pairs see only
-        # lineage-safe measured context and never a slate member as an analog.
         blind = p % 4 == 0
         for side, item in enumerate(paired):
             peer = paired[1 - side]
@@ -205,8 +203,6 @@ def prepare(pack: WriterPack, owners: pl.DataFrame, candidates: pl.DataFrame, do
                 np_count += c["np_member"]
 
             scans = rng.permutation(item["ion_scans"])
-            # Mix single scans of matching ion with multi-scan evidence of the
-            # same ion. Sampling without replacement preserves physical reads.
             scans = scans[:1] if p % 2 == 0 else scans[:cfg.spectra]
             scan_rows[i, j, :len(scans)] = scans
             scan_count += len(scans)

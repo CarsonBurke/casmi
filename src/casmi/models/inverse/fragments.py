@@ -29,11 +29,11 @@ from casmi.molstore import N_ATOM_FEAT
 MAX_DH = 2
 N_DH = 2 * MAX_DH + 1
 MAX_CUTS = 3
-N_FRAGMENT_CODES = 1 + 2 * (MAX_CUTS + 1) * N_DH  # `fragment_code`
+N_FRAGMENT_CODES = 1 + 2 * (MAX_CUTS + 1) * N_DH
 N_FRAGMENT_STATS = 3
 MAX_FRAGMENTS = 8192
 M_H = MONOISOTOPIC["H"]
-F_ELEMENT, F_HS = 0, 2  # atom feature columns of a graph record: element index, hydrogens
+F_ELEMENT, F_HS = 0, 2
 
 
 @njit(cache=True)
@@ -50,7 +50,7 @@ def _record_fragments(data, o, max_cuts):
         bv[b] = data[bd + 2 * b + 1]
     k = max_cuts
     lo, hi, cuts, _, over = enumerate_fragments(n, bu, bv, k, MAX_FRAGMENTS)
-    while over and k > 1:  # too many fragments: keep the complete set of fewer cuts
+    while over and k > 1:
         k -= 1
         lo, hi, cuts, _, over = enumerate_fragments(n, bu, bv, k, MAX_FRAGMENTS)
     atom_mass = np.empty(n)
@@ -81,7 +81,7 @@ def _fragments(data, off, max_cuts):
     masks = np.empty((cap, 2), np.uint64)
     for i in range(n_mol):
         s = frag_off[i]
-        if off[i + 1] == off[i] or data[off[i]] == 0:  # empty graph: no fragments
+        if off[i + 1] == off[i] or data[off[i]] == 0:
             frag_off[i + 1] = s
             continue
         ms, cs, ks = _record_fragments(data, off[i], max_cuts)
@@ -137,7 +137,7 @@ def match_fragments(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n_mz
         lo, hi = frag_off[i], frag_off[i + 1]
         if lo == hi:
             continue
-        atoms = _popcount(masks[hi - 1, 0]) + _popcount(masks[hi - 1, 1])  # the heaviest: the molecule
+        atoms = _popcount(masks[hi - 1, 0]) + _popcount(masks[hi - 1, 1])
         for q in range(n_mz[s]):
             tol = max(tol_ppm * 1e-6 * mz[s, q], tol_abs)
             best_pen, best_err, code, n = 255, np.inf, 0, 0
@@ -263,7 +263,6 @@ def match_alternatives(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n
         for q in range(n_mz[s]):
             tol = max(tol_ppm * 1e-6 * mz[s, q], tol_abs)
             best = 255
-            # Two passes avoid storing inferior explanations or revising a retained union.
             for k in range(deltas.shape[1]):
                 if np.isnan(deltas[s, k]):
                     continue

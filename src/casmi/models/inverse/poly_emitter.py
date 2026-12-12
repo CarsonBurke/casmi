@@ -103,7 +103,6 @@ class Emitter(nn.Module):
         self.transmit = nn.Sequential(nn.Linear(2 * h + 32, h), nn.SiLU(), nn.Linear(h, MODES))
         self.shift = nn.Sequential(atom_ion.Residual(h), nn.Linear(h, 14 * MODES))
         self.weight = nn.Linear(h, MODES + 1)
-        # Learned scan-conditioned background on the same detector support.
         self.noise = nn.Sequential(nn.Linear(32, h), atom_ion.Residual(h), nn.Linear(h, 2 * SIZE))
         self.register_buffer("retention", torch.tensor([3.6, 2.1, 0.8]))
         self.register_buffer("units", molecular_phases().flatten(-2))
@@ -168,7 +167,6 @@ class Emitter(nn.Module):
             carrier = torch.view_as_real(self.carriers[obs.adduct.long()]).flatten(2)
             kernel = torch.view_as_complex((paths.shift @ carrier).reshape(b, MODES, 2, BINS, 2))
             characteristic = x.view(b, MODES, 2, BINS) * kernel
-            # Positive rounding guard for tiny negative FFT residuals.
             raw = torch.fft.irfft(
                 (characteristic * paths.mix[:, 1:, None, None]).sum(1) * self.window, n=SIZE
             )

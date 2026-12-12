@@ -108,7 +108,6 @@ def identity(meta, selected):
         np.array_equal(names["mol_id"].to_numpy(), owners) and names["key"].str.len_bytes().eq(14).all(),
         "unaligned donor identities",
     )
-    # Quarantine a stale structure assignment even if the library release retained it.
     strings = names["smiles"]
     keys = names["key"].to_numpy().astype("S14")
     held = chem.MetricKeys().held(strings)

@@ -72,7 +72,6 @@ def _val_mrr(
             t_sc = s_m[:, :1]
             gt = (s_m > t_sc).sum(dim=-1).float()
             eq = (s_m == t_sc).sum(dim=-1).float().clamp(min=1.0)
-            # Expected RR approximation for fast val selection
             avg_rank = gt + 0.5 * (eq + 1.0)
             acc.append((1.0 / avg_rank).cpu().numpy())
         for p_mat, acc in ((pf, z_pf), (ps, z_ps)):
@@ -211,10 +210,6 @@ def main() -> None:
         tr_idx = torch.from_numpy(np.flatnonzero(~is_val))
         va_idx = torch.from_numpy(np.flatnonzero(is_val))
 
-        # Keep entire compact dataset resident on GPU (only ~300 MB) for zero-stall training!
-        # Guard against owner-self-slot count shortcut: if analog slot m is masked for the owner (ci=0)
-        # while unmasked for rivals (because owner is in library_open_v2), mask slot m for ALL candidates
-        # in that bag so truth and rivals always see the exact same non-exact analog set (matching eval!).
         owner_self_mask = (~v_real[:, 0:1, :]) & (v_real[:, 1:, :].any(dim=1, keepdim=True))
         v_real = v_real & (~owner_self_mask)
 
@@ -310,7 +305,6 @@ def main() -> None:
         train_wall_s = time.monotonic() - t0
         print(f"[SpecDelta Train DONE] best_val_mrr={best_val:.5f}, wall_s={train_wall_s:.2f}s, candidate={cand_ckpt_path}", flush=True)
 
-        # ---- FULL KILL-GATE EVALUATION ----
         ev_dir = args.packed_dir / "eval"
         report: dict = {
             "candidate_ckpt": str(cand_ckpt_path),
@@ -319,7 +313,6 @@ def main() -> None:
             "train_wall_s": round(train_wall_s, 2),
         }
 
-        # 1. H1-k128
         h1_lbl = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/eval/h1-k128/bags.parquet"))
         h1_df, h1_st = score_prepacked_eval(ema_model, ev_dir / "h1", device)
         h1_auc_f, h1_n = within_formula_auc(h1_df, "bag_id", "is_true", "sdelta_score")
@@ -334,7 +327,6 @@ def main() -> None:
             "vs_fwd6": eval_vs_fwd6(h1_df, FWD6_DIR / "fwd6_lce_h1.parquet", h1_lbl.height),
         }
 
-        # 2. NP500-k128 + SwapGuard k128 & k64
         np_lbl = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/eval/np500-k128/bags.parquet"))
         np_df, np_st = score_prepacked_eval(ema_model, ev_dir / "np500", device)
         np_perm_df, _ = score_prepacked_eval(ema_model, ev_dir / "np500_perm", device)
@@ -362,7 +354,6 @@ def main() -> None:
             "vs_fwd6": eval_vs_fwd6(np_df, FWD6_DIR / "fwd6_lce_np500.parquet", np_lbl.height),
         }
 
-        # 3. W1 Strict (2,736q)
         w1_df, w1_st = score_prepacked_eval(ema_model, ev_dir / "w1", device)
         from scripts.w1_autopsy.inputs import load as w1_load
         from scripts.w1_autopsy.report import rank as w1_rank
@@ -389,8 +380,6 @@ def main() -> None:
         w1_res["vs_fwd6"] = eval_vs_fwd6(w1_df, FWD6_DIR / "fwd6_lce_w1_k96.parquet", 2736)
         report["w1"] = w1_res
 
-        # 4. Require `sdelta_score` specifically to pass BOTH k64 and k128 strict SwapGuard before
-        # promoting `candidate.pt -> best.pt` and exporting `sdelta_score` for Clean Slim-Stack Issuer v2.
         sg_np = report["np500_k128"]
         score_sg_pass = bool(
             sg_np["swapguard_k128_score"]["pass_strict"] and sg_np["swapguard_k64_score"]["pass_strict"]

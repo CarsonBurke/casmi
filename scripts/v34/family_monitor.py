@@ -101,7 +101,6 @@ class FamilyMonitor:
         for sign, logs in zip((1, -1), self._logs, strict=True):
             for i, stake in enumerate(_STAKES):
                 logs[i] += math.fsum(math.log1p(sign * stake * x) for x in values)
-            # Log of the uniform mixture, stable even after many losses.
             peak = max(logs)
             log_wealth = peak + math.log(math.fsum(math.exp(v - peak) for v in logs) / len(logs))
             if log_wealth >= self._boundary:

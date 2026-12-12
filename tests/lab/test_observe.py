@@ -22,17 +22,15 @@ def test_pair_features_identical_and_disjoint():
     cos, ent = ob.FEATURES.index("cosine"), ob.FEATURES.index("entropy")
     assert f[0, cos] == pytest.approx(1.0, abs=1e-6) and f[0, ent] == pytest.approx(1.0, abs=1e-5)
     assert f[1, cos] == 0.0
-    # identical spectra: every peak on the diagonal of the class histogram, none unmatched
     diag = [i for i, (t, q) in enumerate(ob.CELLS) if t == q]
     assert f[0, diag].sum() == 4 and f[0, :len(ob.CELLS)].sum() == 4
-    # disjoint: 4 query-only and 2 template-only peaks
     qonly = [i for i, (t, q) in enumerate(ob.CELLS) if t == 0]
     tonly = [i for i, (t, q) in enumerate(ob.CELLS) if q == 0]
     assert f[1, qonly].sum() == 4 and f[1, tonly].sum() == 2
 
 
 def test_pair_features_drops_peaks_above_precursor_and_below_floor():
-    a = ([50.0, 100.0, 300.0], [0.001, 1.0, 1.0], 200.0)  # 50 below the floor, 300 above the precursor
+    a = ([50.0, 100.0, 300.0], [0.001, 1.0, 1.0], 200.0)
     mz, it, off, prec = _store([a, a])
     f = ob.pair_features(np.array([0]), np.array([1]), mz, it, off, prec)
     assert f[0, :len(ob.CELLS)].sum() == 1

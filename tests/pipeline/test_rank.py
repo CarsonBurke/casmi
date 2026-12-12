@@ -56,14 +56,13 @@ def test_named_scores_join_as_an_ensemble():
     assert other.columns == ["qid", "ik14", "b.inv_mean"]
     x, names = features(cands.join(other, on=["qid", "ik14"]))
     assert {"inv_mean_gap", "b.inv_mean_gap", "b.inv_mean_pct", "ens_inv_mean_pct"} <= set(names)
-    # Opposite scores: each candidate's percentiles sum to 1 + 1/n, so their mean is constant.
     assert np.allclose(x["ens_inv_mean_pct"].to_numpy(), 0.5 + 0.5 / 5)
 
 
 def test_ranker_learns_informative_score():
     cands, queries = _synthetic()
     random_mrr = np.mean(1 / np.arange(1, 41))
-    for max_neg in (None, 5):  # negative subsampling for training still scores every candidate
+    for max_neg in (None, 5):
         oof, _, _ = fit_oof(cands, queries, folds=3, rounds=50, max_neg=max_neg)
         assert np.isfinite(oof).all()
         ranks = true_ranks(cands.with_columns(pl.Series("s", oof), mkey=pl.col("ik14")), "s")["rank"].to_numpy()
@@ -101,7 +100,6 @@ def test_saved_boosters_predict_like_the_folds(tmp_path):
     x, names = features(cands)
     expect = np.mean([b.predict(x.select(names).to_numpy()) for b in boosters], 0)
     assert np.allclose(s, expect)
-    # An eval query is scored out of fold by the booster that held it out, as `fit_oof` scored it.
     qids = cands["qid"].to_numpy()
     fold = query_folds(len(np.unique(qids)), 3)[np.unique(qids, return_inverse=True)[1]]
     held = np.where(qids < 100, fold, -1)
@@ -138,23 +136,16 @@ def test_non_np_truths_scored_and_trained_on():
 
 
 def test_stage2_reranks_the_shortlist_above_the_rest():
-    # One query of five: stage 1 ranks 0 > 1 > 2 > 3 > 4 (with truths cleared, the reverse); the
-    # shortlist of 3 is {0, 1, 2}.
     s1 = pl.DataFrame({"qid": [0] * 5, "rank_score": [5.0, 4, 3, 2, 1], "rank_score_non_np": [1.0, 2, 3, 4, 5]})
     short = s1.select(shortlist(3))["rank_score"].to_numpy()
     assert short.tolist() == [True, True, True, False, False]
     out = above_stage1(s1, short, np.array([-9.0, 8, 7]), np.array([0.0, 0.5, 0.2]))
-    # Stage 2 orders the shortlist, at its own values (`casmi.metric.place` reads their tolerance); the rest follow in
-    # stage-1 order.
     assert np.argsort(-out["rank_score"].to_numpy()).tolist() == [1, 2, 0, 3, 4]
     assert out["rank_score"].to_numpy()[short].tolist() == [-9.0, 8, 7]
     assert np.argsort(-out["rank_score_non_np"].to_numpy()).tolist() == [1, 2, 0, 4, 3]
 
 
 def test_shortlist_view_scores_as_the_whole_table():
-    # 60 queries of 2..60 candidates, a shortlist of MAX_RANK, some truths off it (and several per query); one stage-1
-    # score far off the shortlist sets the lift, so only the whole table's bound reproduces the values below the
-    # shortlist. Stage 2's scores differ within the tie tolerance: the shortlist keeps them as they are.
     rng = np.random.default_rng(0)
     n = rng.integers(2, 61, 60)
     qid = np.repeat(np.arange(60, dtype=np.uint32), n)
@@ -177,11 +168,9 @@ def test_shortlist_view_scores_as_the_whole_table():
     keep = short | full["is_true"].to_numpy()
     assert part.equals(whole.filter(keep))
     assert (part["rank_score"].filter(pl.Series(view_short)) == pl.Series(oof)).all()
-    assert not above_stage1(view, view_short, oof, oof_non_np).equals(part)  # the view's own lift is smaller
-    with pytest.raises(AssertionError, match="finite"):  # a NaN would rank a shortlisted row among the dropped ones
+    assert not above_stage1(view, view_short, oof, oof_non_np).equals(part)
+    with pytest.raises(AssertionError, match="finite"):
         above_stage1(view, view_short, np.where(np.arange(oof.size) == 0, np.nan, oof), oof_non_np, bounds)
-    # Every query's RR exactly, and its rank up to MAX_RANK (beyond, the dropped rows no longer count); the
-    # report's sums to rounding (its group order differs).
     assert reciprocal_ranks(part, "rank_score").sort("qid").equals(reciprocal_ranks(whole, "rank_score").sort("qid"))
     ranks = true_ranks(part, "rank_score").join(true_ranks(whole, "rank_score"), on="qid", suffix="_whole")
     assert ranks.height == true_ranks(whole, "rank_score").height
@@ -191,7 +180,6 @@ def test_shortlist_view_scores_as_the_whole_table():
     table_v, head_v = report(part, queries, "rank_score")
     assert head_v == pytest.approx(head, rel=1e-12)
     assert_frame_equal(table_v, table, rel_tol=1e-12)
-    # A shortlist shorter than MAX_RANK leaves the rows below it in reach: those queries are kept whole.
     short8 = full.select(shortlist(8))["rank_score"].to_numpy()
     view8, view8_short, bounds8 = shortlist_view(full, short8)
     assert view8.height > view.height
@@ -256,6 +244,5 @@ def test_ranked_folds_read_the_table_or_its_queries(tmp_path):
 def test_contenders_keep_a_rival_tied_just_below_the_truth():
     from casmi.rank import contenders
 
-    # Truth 1000: a rival 5e-3 below is within the tolerance (1e-2) and counts as tied; one 1 below does not count.
     cands = pl.DataFrame({"qid": [0, 0, 0], "is_true": [True, False, False], "s": [1000.0, 999.995, 999.0]})
     assert contenders(cands, ["s"])["s"].to_list() == [1000.0, 999.995]

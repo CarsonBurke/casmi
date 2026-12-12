@@ -35,7 +35,7 @@ def pack(spectra):
         mz.append(m[keep]), w.append((x / x.sum()).astype(np.float32)), n.append(len(keep))
         raw.append(MAX_PEAKS + 1 if len(it) == MAX_PEAKS else len(it))
         curve.append(curve_of(it))
-    pad = 7  # entries past the slots: the buffer's padding
+    pad = 7
     return {"p_mz": np.r_[np.concatenate(mz), np.zeros(pad)], "p_w": np.r_[np.concatenate(w), np.zeros(pad, np.float32)],
             "s_peaks": np.array(n, np.int32), "s_raw_peaks": np.array(raw, np.int32)}, np.stack(curve)
 
@@ -82,8 +82,6 @@ def test_a_hard_floor_or_a_cap_is_degraded_spectra_on_the_packs_peaks_with_its_r
             np.testing.assert_allclose(gw, ww, rtol=1e-5)
         assert not v["p_mz"][total:].any() and not v["p_w"][total:].any()
         for (_, it), r, n in zip(spectra, v["s_raw_peaks"], v["s_peaks"], strict=True):
-            # The whole recording's count: the cap's when it bites, else the floor's on the source (the floor is no
-            # grid point here, so a tail bin across it counts at its centre: within that bin's peaks).
             whole = (it >= floor).sum() if floor else len(it)
             if cap is not None and whole > cap:
                 assert r == n == cap
@@ -104,10 +102,10 @@ def test_a_floor_on_the_grid_counts_the_tail_exactly_and_a_store_limit_survives_
         for (_, it), r in zip(spectra, v["s_raw_peaks"], strict=True):
             assert r == (it.astype(np.float32) >= np.float32(GRID[g])).sum()
     v, curve = pack(spectra)
-    run(v, curve, t=1e-300)  # nothing lost
+    run(v, curve, t=1e-300)
     assert v["s_raw_peaks"].tolist() == [300, MAX_PEAKS + 1]
     v, curve = pack(spectra)
-    run(v, curve, t=1e-300, k=200)  # an export cap below the limit: exact
+    run(v, curve, t=1e-300, k=200)
     assert v["s_raw_peaks"].tolist() == [200, 200] and v["s_peaks"].tolist() == [CUT, CUT]
 
 
@@ -131,12 +129,11 @@ def test_scatter_and_soft_detection_keep_the_base_peak_and_draw_from_the_key():
     run(a, curve, t=1e-2, width=0.3, scatter=0.3)
     run(b, curve, t=1e-2, width=0.3, scatter=0.3)
     run(c, curve, t=1e-2, width=0.3, scatter=0.3, key=np.arange(4, dtype=np.uint64) + np.uint64(99))
-    assert all(a[k].tobytes() == b[k].tobytes() for k in a)  # a function of the key alone
+    assert all(a[k].tobytes() == b[k].tobytes() for k in a)
     assert a["p_w"].tobytes() != c["p_w"].tobytes()
     got, _ = slots(a)
     for (gm, gw) in got:
         assert np.isclose(gw.sum(), 1, atol=1e-5) and (gw > 0).all() and (np.diff(gm) > 0).all()
-    # Detection at the threshold is a coin: over many draws of one spectrum about half its peaks near t stay.
     m = np.sort(rng.uniform(40, 600, CUT))
     it = np.full(CUT, 10**-2.0)
     it[0] = 1.0
@@ -163,7 +160,7 @@ def test_a_target_that_is_training_draws_neither_a_floor_nor_a_cap():
     x, c, curve = synthetic()
     p = Prior.matched({"log10_rmin": quantiles(x), "peaks": quantiles(c)}, curve, np.arange(len(x)), train=quantiles(x))
     assert p.floor_cdf[0] == 1 and p.cap_sf[-1] > 0.99
-    assert Prior().floor_cdf[0] == 1 and Prior().cap_sf[-1] == 1  # the default: training matched to itself
+    assert Prior().floor_cdf[0] == 1 and Prior().cap_sf[-1] == 1
 
 
 def test_a_floored_target_is_matched_by_the_maximum_of_each_spectrums_floor_and_the_drawn_one():
@@ -172,7 +169,6 @@ def test_a_floored_target_is_matched_by_the_maximum_of_each_spectrums_floor_and_
     p = Prior.matched(target, curve, np.arange(len(x)), train=quantiles(x), broad=0.0)
     d = p.draw(np.arange(len(x)), 1)
     got = np.maximum(x, np.log10(d["t"]))
-    # Past training's own floors (x <= -1) the target's quantiles are interpolated to 0: coarser there.
     for q, tol in ((0.1, 0.03), (0.25, 0.03), (0.5, 0.03), (0.75, 0.03), (0.9, 0.15)):
         assert abs(np.quantile(got, q) - np.quantile(x + 0.5, q)) < tol
 
@@ -211,7 +207,7 @@ def test_acquire_reads_a_spectrum_in_two_slots_alike():
     rng = np.random.default_rng(4)
     s = source(rng, 300)
     v, curve = pack([s, source(rng, 50), s])
-    curves = np.zeros((10, len(GRID)), np.uint16)  # per spectrum id: the slots read spectra 4, 9, 4
+    curves = np.zeros((10, len(GRID)), np.uint16)
     curves[4], curves[9] = curve[0], curve[1]
     acq = Acquire(Prior(broad=1.0), curves)
     acq(v, np.array([4, 9, 4]), step=3, has_raw=True)
@@ -226,16 +222,15 @@ def test_source_peaks_under_the_curves_grid_still_count_and_an_empty_slot_is_lef
     rng = np.random.default_rng(6)
     m, it = source(rng, 128)
     m = np.r_[m, rng.uniform(40, 600, 50)]
-    it = np.r_[it, np.full(50, 1e-7)]  # under GRID[0]: in the raw count, not in the curve
+    it = np.r_[it, np.full(50, 1e-7)]
     v, curve = pack([(m, it)])
-    run(v, curve, t=1e-300, scatter=0.3)  # every peak detected, scattered
+    run(v, curve, t=1e-300, scatter=0.3)
     assert v["s_raw_peaks"].tolist() == [178] and v["s_peaks"].tolist() == [CUT]
     rng = np.random.default_rng(7)
     a, b = source(rng, 30), source(rng, 20)
     v, curve = pack([a, b])
     w, _ = pack([a, b])
     n0 = int(v["s_peaks"][0])
-    # An empty slot between them: the kernel steps over it.
     for k in ("p_mz", "p_w"):
         v[k] = np.r_[v[k][:n0], v[k][n0:]]
     v["s_peaks"] = np.array([n0, 0, v["s_peaks"][1]], np.int32)

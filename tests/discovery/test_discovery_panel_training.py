@@ -282,7 +282,6 @@ def test_each_epoch_must_deliver_every_signed_role_row(declaration, monkeypatch)
         calls += 1
         projected = project(batch, keep, counts)
         if calls == 3:
-            # A valid individual batch is still an invalid second pass.
             return replace(projected, scan=projected.scan[:1], mol_id=projected.mol_id[:1])
         return projected
 

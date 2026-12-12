@@ -32,7 +32,6 @@ def ring_identity(a, x, b, y):
     bonds = np.concatenate((ak, bk, [1, 1]))
     canon = certificate(labels, *csr_of(len(labels), ends, bonds))
     require(len(canon), "uncertified ring product")
-    # The writer expects a rooted certificate. A completed graph can start anywhere.
     canon[1] |= SITE
     return canon.astype(np.uint32).tobytes()
 

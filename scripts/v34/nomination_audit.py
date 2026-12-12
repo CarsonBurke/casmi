@@ -346,7 +346,6 @@ def main():
             }
             for role, select in (("fit", ~held), ("held", held))
         }
-        # The only retained per-row output is a judge-only exclusion bit in original held scan order.
         proof = np.packbits(masks["component"][held]).tobytes().hex()
     ROOT.mkdir(exist_ok=True)
     result = dict(

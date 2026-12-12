@@ -59,14 +59,12 @@ class PackedRows:
 
         uploaded = []
         for column in columns:
-            # Reserve a zero record so even an empty row can be gathered without an invalid read.
             source = np.asarray(column)
             if source.dtype.kind == "u" and source.itemsize > 1:
                 source = source.view(f"i{source.itemsize}")
             values = torch.empty((len(column) + 1, *column.shape[1:]),
                                  dtype=torch.from_numpy(np.empty(0, dtype=source.dtype)).dtype, device=device)
             values[0].zero_()
-            # A read-only mmap cannot be wrapped as a writable tensor. Stage in bounded chunks.
             chunk = max(1, (8 << 20) // max(1, source.nbytes // max(1, len(source))))
             for start in range(0, len(source), chunk):
                 part = torch.from_numpy(source[start:start + chunk].copy(order="C"))
@@ -94,7 +92,7 @@ class PackedRows:
         offsets = torch.nn.functional.pad(cumulative, (1, 0)).to(torch.int32)
         positions = torch.arange(records, device=rows.device)
         owner = torch.searchsorted(cumulative, positions, right=True)
-        index = begin[owner] + positions - offsets[owner] + 1  # zero record is reserved
+        index = begin[owner] + positions - offsets[owner] + 1
         return offsets, tuple(values[index] for values in self.columns)
 
 @dataclass(frozen=True)

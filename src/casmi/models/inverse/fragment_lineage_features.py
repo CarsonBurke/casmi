@@ -111,14 +111,11 @@ def _unpack(
     outer = tl.load(HIT1 + X, one, 0)
     inner = tl.load(HIT2 + i, two, 0)
     rec = tl.where(first, outer, inner)
-    # Both hit formats use identical signed direct mass ticks.
     ticks = (rec >> 32).to(tl.int16).to(tl.float32)
     a = tl.where(first, 2 * e + ((outer >> 16).to(tl.int32) & 1), tl.load(BOUNDARY + 2 * i, two, 0))
     b = tl.load(BOUNDARY + 2 * i + 1, two, -1)
     candidate = tl.where(first, tl.load(PRIMARY + e, one, 0), tl.load(SECOND + i, two, 0))
     mz = tl.load(PEAKS + ((candidate // W) * 96 + (rec.to(tl.int32) & 255)) * 16, LIVE, 0.0)
-    # Atom arrays have one row for each directed primary cut and a single
-    # retained/lost pair for each secondary assignment.
     area = ()
     for j in tl.static_range(16):
         main = tl.load(DIRECT + a * 32 + 16 + j, one, 0.0)

@@ -121,8 +121,6 @@ def test_relation_fit_contract_binds_grid_arms_weights_and_projection(tmp_path, 
 
 
 def _example():
-    # Forty two-member families. The last family misses entirely. The first
-    # truth has no permitted movement under strict eligibility.
     family = np.repeat(np.arange(40), 2)
     member = np.arange(80) % 2 == 0
     present = family < 39
@@ -175,7 +173,7 @@ def test_cumulative_extension_matches_joint_grade_and_preserves_locked_slots():
     names = dict.fromkeys(k for pair in [old, *pairs] for k in pair)
     outcomes, summary = route.placements(c, c.formula, gates, prior, values, names)
     assert len(summary) == 24
-    assert outcomes[old[0]][0] == pytest.approx(1 / 3)  # Locked on its own prior.
+    assert outcomes[old[0]][0] == pytest.approx(1 / 3)
     assert outcomes["strict/all/" + route.LOCAL][0] == 1
     assert outcomes["technical/all/" + route.PAIRED][0] == pytest.approx(0.5)
     assert outcomes["technical/same_formula/" + route.PAIRED][0] == pytest.approx(1 / 3)

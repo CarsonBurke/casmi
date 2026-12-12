@@ -23,7 +23,7 @@ def test_fold_replay_matches_original_full_design_and_candidate_scores():
     data = data.with_columns(pl.when(pl.int_range(0, pl.len()) == 3).then(None).otherwise(pl.col("x")).alias("x"))
     clear = data.with_columns(pl.when(pl.col("is_true")).then(False).otherwise(pl.col("flag")).alias("flag"))
     q = pl.DataFrame({"qid": np.arange(10), "fold": np.arange(10) % 5, "wh": [0., *range(1, 10)]})
-    cont, flags = ["y", "x"], ["flag"]  # Saved order differs from table order.
+    cont, flags = ["y", "x"], ["flag"]
     theta = [rng.normal(size=2 * poe.KNOTS + 1) for _ in range(5)]
     expected, expected_sc, expected_rr = np.empty(len(qid)), np.empty(len(qid)), np.zeros(10)
     for k in range(5):

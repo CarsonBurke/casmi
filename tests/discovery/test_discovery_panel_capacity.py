@@ -16,9 +16,9 @@ def test_exact_edges_and_transitive_groups_match_direct_tanimoto():
     rng = np.random.default_rng(21)
     raw = np.zeros((40, 2048), np.uint8)
     raw[0, :13] = 1
-    raw[1, :20] = 1  # exactly .65
-    raw[2, :30] = 1  # connected through row 1, not directly to row 0
-    raw[3, 256:269] = 1  # identical parity sketch to row 0 but zero Tanimoto
+    raw[1, :20] = 1
+    raw[2, :30] = 1
+    raw[3, 256:269] = 1
     raw[4:] = rng.random(raw[4:].shape) < 0.02
     raw[10] = raw[9]
     raw[10, :10] = 1

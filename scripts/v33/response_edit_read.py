@@ -42,7 +42,6 @@ def ion_terms(obs, features, exact):
     d = _diff(weight * obs[:, :, 3])
     valid = (obs[:, :, 0] > 0) & (obs[:, :, 4] > 0) & (weight > 0)
     shared, exclusive = valid.all(axis=1), valid.sum(axis=1) == 1
-    # Unmatched intensities are censored, never compare a zero-filled residual.
     error = obs[:, :, 9]
     worse = _diff(np.abs(error)) * d > 0
     under = (error * valid).sum(axis=1) >= np.log(8)
@@ -74,7 +73,6 @@ def ion_terms(obs, features, exact):
         return (favored & valid & mask).any(axis=1)
 
     cut_ok = corroborated(exclusive_witness(depth > EPS) | exclusive_witness(exact_move))
-    # A single ion may be child or parent in a different series. Keep each direction separate.
     loss_ok = corroborated(exclusive_witness(features[:, :, 20:32] > EPS))
     series_only = exclusive_witness(features[:, :, 20:32] > EPS).any(axis=1)
     changed.update(series_only=series_only, cut_ok=cut_ok, loss_ok=loss_ok, edit_ok=cut_ok | loss_ok)
@@ -125,7 +123,6 @@ def score(obs, global_scores, features, exact, off, duel_off, sign):
     np.testing.assert_allclose(raw, reconstructed, atol=1e-11, rtol=0)
     decisions = {"raw": raw}
     for k in ("edit_ok", "cut_ok", "loss_ok"):
-        # Abstain outside joint agreement. A zero keeps Direct.
         decisions[k] = np.where((raw < 0) & (columns[k] < 0), raw, 0.0)
     return decisions, columns, counts
 
@@ -184,8 +181,6 @@ def attribution(raw, term, first, second, potential, count=None):
     correction = switched & wrong
     damage = switched & ~wrong
     present = np.abs(term) > 0 if count is None else count > 0
-    # A negative term predicts an incumbent error. A term opposing the raw
-    # choice predicts a raw error. Ties are split, including absent terms.
     aligned = np.where(flip, -term, term)
     correct = contested & ~wrong
     return dict(

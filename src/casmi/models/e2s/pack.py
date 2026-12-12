@@ -140,7 +140,6 @@ def digest_rows(n: int) -> np.ndarray:
 
 
 def _digest(status: np.ndarray, n_atoms: np.ndarray, n_bonds: np.ndarray, atom: np.ndarray, bond: np.ndarray) -> str:
-    # The reading's name is hashed as it was when packs could be of two (the live pack's digest is of "drawn").
     h = hashlib.sha256(f"{READING} rdkit {rdkit.__version__} max_atoms {MAX_ATOMS} elements {','.join(ELEMENTS)}".encode())
     for a, dtype in ((status, np.uint8), (n_atoms, np.int64), (n_bonds, np.int64), (atom, np.int8), (bond, np.uint8)):
         h.update(np.ascontiguousarray(a, dtype).tobytes())
@@ -190,7 +189,7 @@ def window_chunks(store: IsomerStore, masses: np.ndarray, ppm: float) -> np.ndar
 
 def build_graphs(store_path: Path, out: Path, chunks: np.ndarray, workers: int) -> None:
     (out / "chunks").mkdir(parents=True, exist_ok=True)
-    made = out / "chunks" / "graph.json"  # the reading a directory's chunks are of
+    made = out / "chunks" / "graph.json"
     if made.exists() or any((out / "chunks").glob("*.npz")):
         check_reading(json.loads(made.read_text())["graph"] if made.exists() else None, f"the chunks under {out}")
     made.write_text(json.dumps({"graph": READING}) + "\n")
@@ -260,7 +259,6 @@ def assemble(store_path: Path, out: Path, copy: bool) -> None:
     for name in (*IN_MEMORY, *PER_ROW):
         _place(store.path / f"{name}.npy", out / f"{name}.npy", copy)
     ok = np.asarray(status) == 0
-    # The featurisation's name, and that the rows of it this pack holds are its graphs.
     made = out / "chunks" / "graph.json"
     check_reading(json.loads(made.read_text())["graph"] if made.exists() else None, f"the chunks under {out}")
     probe = digest_rows(n)
@@ -313,7 +311,7 @@ def main(argv: list[str] | None = None) -> None:
         meta = SpectrumStore(args.test / "spectra_store").meta.select("adduct", "precursor_mz")
         masses = query_masses(read_queries(args.test / "queries.parquet"), meta)["query_mass"].to_numpy()
         chunks = window_chunks(store, masses, args.ppm)
-    if args.first is not None:  # the chunks of this mass band first: a partial pack serves it while the rest builds
+    if args.first is not None:
         lo, hi = (int(store.group_off[np.searchsorted(store.group_mass, m)]) // CHUNK for m in args.first)
         chunks = chunks[np.argsort((chunks < lo) | (chunks > hi), kind="stable")]
     build_graphs(args.store, args.out, chunks[:args.limit] if args.limit else chunks, args.workers)

@@ -146,7 +146,6 @@ def calibration(name, window, slots, transfer):
 
 def run(name, transfer):
     prices = issue.read(name, PIN)
-    # The common panel reader takes the trial vector solely to check its length.
     slots, z, outcome, family, masks, member = old.panel(name, dict(prices, free=prices["duplex"]))
     source = old.source_positions(slots, z, member)
     formula = old.old.Positions(slots, z)

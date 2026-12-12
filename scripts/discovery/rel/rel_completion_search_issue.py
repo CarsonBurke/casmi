@@ -181,7 +181,6 @@ def issue(profile, root):
                 mass=novel,
                 ptr=np.r_[0, np.cumsum(list(map(len, slots[anchors:])))],
             )
-        # Preserve each private action-to-drawing map so further studies can reuse it.
         with (root / "routes.npz").open("xb") as f:
             np.savez(f, ptr=np.r_[0, np.cumsum(list(map(len, routes)))], mapping=reduce(routes))
         report.update(

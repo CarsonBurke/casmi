@@ -174,8 +174,6 @@ def compare(records):
     graphs, bits = chem.load_drawings(names)
     identities = {s: graph_keys(g) for s, g in graphs.items() if "." not in s}
 
-    # Certificates let a different spelling supply cached arrays only when
-    # the exact same stereo-free labelled graph is in the store.
     def same(a, b):
         if identities.get(a) and identities.get(b):
             return identities[a][0] == identities[b][0]
@@ -291,7 +289,6 @@ def evidence(rows):
     counts["measured"] = len(measured)
     silent = [r for r in measured if not (r["truth"] or r["rival"])]
     for prefix in ("", "shift_"):
-        # Additional resolution on the same fixed denominator, strongest band uninformative.
         counts[prefix + "weak_only"] = Counter(
             str(int(bool(r[prefix + "weak_truth"]))) + str(int(bool(r[prefix + "weak_rival"])))
             for r in silent

@@ -161,8 +161,6 @@ def _write_bank(stage, base, raw, peak_scan, condition_scan, n_right, workers):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for _ in pool.map(physical_features, range(CHUNK, n_right, CHUNK)):
             pass
-        # Every donor is a previously written right row. Only the features
-        # conditional on the recipient precursor change for a wrong slot.
         donors = peak_scan[n_right:]
         donor_rows = np.searchsorted(physical, donors)
         if not np.array_equal(physical[donor_rows], donors):
@@ -198,8 +196,6 @@ def _write_annotations(path, spectra, formula, owner, adducts, workers):
             local.geometry = LatticeGeometry()
         geometry = local.geometry
         hi = min(lo + CHUNK, len(owner))
-        # Read and emit a bounded contiguous slab. Adjacent requests in the
-        # slab share a heavy subformula index whenever their precursors agree.
         for scan in lo + np.argsort(form[lo:hi], kind="stable"):
             a, b = spectra.off[scan:scan + 2]
             mz = spectra.mz[a:b]

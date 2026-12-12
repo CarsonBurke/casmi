@@ -118,7 +118,6 @@ class NeuralMS(nn.Module):
         x = sum(emb(atoms[..., i].long()) for i, emb in enumerate(self.atom_emb))
         spd = pair_code // N_BOND_CODES
         bond = pair_code % N_BOND_CODES
-        # Factored one-hot matmul avoids hot atomic embedding backward.
         categories = torch.arange(MAX_SPD + 2 + 5, device=atoms.device)[:, None, None]
         onehot = ((spd[:, None] == categories) | (bond[:, None] + MAX_SPD + 2 == categories))
         table = torch.cat((self.spd_bias, self.bond_bias), 0)
@@ -141,7 +140,6 @@ class NeuralMS(nn.Module):
 
     def emit(self, graph, adduct, charge, carrier):
         slots, membership = self.subgraphs(graph, adduct, charge)
-        # Keep rounding and mass arithmetic outside BF16 autocast.
         with torch.autocast(graph.atoms.device.type, enabled=False):
             soft = membership.float() @ graph.elements.float()
             precursor = graph.elements.sum(1)[:, None]
@@ -193,7 +191,6 @@ def alignment_loss(ions, mz, weight):
     """Bidirectional mass supervision with narrow and broad Gaussian scales."""
     delta = ions.soft_mz.flatten(1)[..., None] - torch.where(weight > 0, mz, 1e4)[:, None]
     square = delta.square()
-    # The second carrier is redundant for ordinary (de)protonation.
     carriers = (ions.soft_mz[..., :1] != ions.soft_mz[..., 1:]).any(-1)
     feasible = torch.stack((torch.ones_like(carriers), carriers), -1).flatten(1)
     toward_peaks = square.min(-1).values

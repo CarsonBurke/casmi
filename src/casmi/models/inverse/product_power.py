@@ -61,7 +61,6 @@ class Allocation:
         positions = torch.arange(peaks.size(1), device=peaks.device)
         ordinal = peaks[..., 5]
         same = ordinal[:, :, None] == ordinal[:, None, :]
-        # IDs express equivalence only. Compress to the first position in a scan.
         self.key = torch.where(same, positions, peaks.size(1)).amin(-1)
         valid = measured.float()
         count = torch.zeros_like(valid).scatter_add_(1, self.key, valid)

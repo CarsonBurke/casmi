@@ -128,8 +128,6 @@ def gather():
         )
         evidence.append((elsewhere, np.arange(len(elsewhere)), limits, (spans,)))
     if len(missing):
-        # This raw drawing is absent from the fitting menu. It may be a
-        # different tautomer from a visible key. Never borrow the other graph.
         record = SimpleNamespace(owners=owners, pairs=fit_projection.fit_rows())
         spellings, keys = panel_targets_issue._source(record)
         require(data.sha(keys.to_numpy().astype("S14")) == fit_projection._binding()["keys"], "changed keys")

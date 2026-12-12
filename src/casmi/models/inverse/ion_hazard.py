@@ -87,9 +87,6 @@ class Reader(cleavage.Reader):
             if environment is not None:
                 sides = sides + self.chemical(environment)
             return super().forward(b, sides, marks, scan, width, n)
-        # Divide the initial per-scan rates by eight and invert that
-        # change in the mark response. This leaves all foreground terms
-        # at the same scale as the earlier unconditional process.
         state = self.states(sides, environment)
         log_rate = self.rate(state).squeeze(1).float()
         rate = 0.004375 * (3 * (log_rate / 3).tanh()).exp()

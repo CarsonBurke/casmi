@@ -58,8 +58,6 @@ def restore(path, weights_sha256, device="cuda"):
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     require(digest == weights_sha256, "different Structure weights")
     state = torch.load(path, weights_only=True, map_location="cpu", mmap=True)
-    # The catalogue arm delegates its spectrum and normalized structure
-    # projection directly to Inverse. Both trained widths in this arm are 1024.
     with torch.device("meta"):
         model = refit.Inverse("joint", hidden=1024)
     expected = model.state_dict()

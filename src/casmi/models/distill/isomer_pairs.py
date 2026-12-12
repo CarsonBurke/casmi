@@ -103,7 +103,6 @@ def _canon_tokenize_chunk(smiles_list: list[str]) -> list[tuple[str, bytes, int]
         except KeyError:
             out.append((csmi, b"", 0))
             continue
-        # Verify exact 1-to-1 heavy atom token count == RDKit heavy atom count
         n_atom_toks = sum(1 for t in toks if (e := token_element(t)) is not None and e != "H")
         na = mol.GetNumAtoms()
         if n_atom_toks != na or len(ids) > 162:
@@ -132,7 +131,6 @@ def _mcs_smiles_chunk(
         na = mc.GetNumAtoms()
         if na < 5 or na > A_MAX_MCS:
             continue
-        # Skip ultra-floppy aliphatic/lipid chains that trigger exponential MCS automorphisms
         if rdMolDescriptors.CalcNumRotatableBonds(mc) > max_rot:
             continue
         res = compute_mcs_atom_mask(mc, mt, timeout=1)
@@ -207,7 +205,6 @@ def _real_owner_chunk(
             has_m = False
             fw_val = 0.0
             pw_arr = np.zeros(A_MAX_MCS, dtype=np.float16)
-            # Compute exact FindMCS on top-2 highest-Tanimoto seeds when requested (skip ultra-floppy lipids)
             if do_mcs and mt is not None and len(seeds_tok) < 2 and 5 <= na <= 56 and tan >= 0.35:
                 from rdkit.Chem import rdMolDescriptors
 
@@ -266,7 +263,6 @@ def build_distill_isomer_pairs(
     f_grp = meta["formula_group_id"].to_numpy().astype(np.int64)
     mono = meta["mono"].to_numpy().astype(np.float32)
 
-    # 1. Parallel stereo-free canonicalization + Vocab tokenization (verifying 1-to-1 atom alignment)
     t_tok = time.monotonic()
     chunks = [raw_smis[i : i + 4096] for i in range(0, N, 4096)]
     csmi_all: list[str] = []
@@ -289,7 +285,6 @@ def build_distill_isomer_pairs(
     np.cumsum(tok_lens, out=tok_off[1:])
     tok_flat = np.frombuffer(b"".join(tok_bytes_all), dtype=np.uint8).copy()
 
-    # Formula count vectors (N, 16) int16
     f_vec = np.zeros((N, len(ELEMENTS)), dtype=np.int16)
     f_ok = np.ones(N, dtype=np.bool_)
     f_cache: dict[str, np.ndarray | None] = {}
@@ -308,7 +303,6 @@ def build_distill_isomer_pairs(
         flush=True,
     )
 
-    # 2. Ultra-fast Morgan2-2048 lookup from persistent cache + Numba Top-8 same-formula Tanimoto mining
     t_fp = time.monotonic()
     morgan_root = check_unsealed(root / "data/cache/rdkit-2026.03.3/morgan2-2048")
     mc = FingerprintCache(morgan_root, _morgan_chunk, val_dtype=None)
@@ -331,7 +325,6 @@ def build_distill_isomer_pairs(
             if ui is not None:
                 fp_arr[i] = u_fp[ui]
                 pop_arr[i] = u_pop[ui]
-    # Also compute missing FPs cleanly if any molecules weren't in morgan2-2048 cache
     miss_idx = np.flatnonzero((pop_arr == 0) & mol_ok)
     if len(miss_idx) > 0:
         from rdkit.Chem import rdFingerprintGenerator
@@ -349,7 +342,6 @@ def build_distill_isomer_pairs(
                     words[b >> 6] |= np.uint64(1) << np.uint64(b & 63)
                 fp_arr[i] = words
                 pop_arr[i] = len(on_bits)
-    # Mask invalid/untokenizable molecules out of candidate pool by setting pop=0
     pop_arr[~mol_ok] = 0
 
     mol_idx_arr = np.arange(N, dtype=np.int32)
@@ -367,7 +359,6 @@ def build_distill_isomer_pairs(
         np.ascontiguousarray(pop_arr),
         NB_K,
     )
-    # Filter out any neighbor whose token length exceeds context capacity (128)
     for r in range(NB_K):
         m_r = nb_mol[:, r]
         bad = (m_r >= 0) & ((tok_lens[np.maximum(m_r, 0)] > 128) | (~mol_ok[np.maximum(m_r, 0)]))
@@ -381,14 +372,9 @@ def build_distill_isomer_pairs(
         flush=True,
     )
 
-    # 3. Bucket-stratified exact FindMCS across b0/b1/b2 (including heavy b2 NPs up to 56 atoms!):
-    #    Stratifies Tanimoto bands (0.45..0.95) and caps per-bucket targets so AtomErrorAdapter sees
-    #    both surgical 1-edit repairs AND medium-difficulty multi-edit repairs across ALL 3 length buckets,
-    #    while avoiding timeout storms on floppy heavy molecules.
     t_mcs = time.monotonic()
     rng_mcs = np.random.default_rng(20261204)
     bucket_specs = (
-        # (name, tok_lo, tok_hi, na_hi, min_tan, max_rot, target_pairs, oversample)
         ("b0", 1, 56, 26, max(min_tan_mcs, 0.45), 11, min(6_000, int(max_mcs_pairs * 0.50)), 1.5),
         ("b1", 57, 88, 36, max(min_tan_mcs, 0.60), 9, min(4_000, int(max_mcs_pairs * 0.35)), 1.8),
         ("b2", 89, 162, 52, max(min_tan_mcs, 0.68), 8, min(1_500, int(max_mcs_pairs * 0.15)), 2.2),
@@ -414,11 +400,10 @@ def build_distill_isomer_pairs(
                     if s_m >= 0 and b_min_tan <= t_val <= 0.995 and 5 <= int(na_all[s_m]) <= na_hi:
                         cand_b.append((m, s_m, t_val))
                         if slot == 0 and t_val >= 0.65:
-                            break  # 1 clean primary pair per owner to maximize owner diversity
+                            break
             if not cand_b:
                 bucket_mcs_counts[bname] = 0
                 continue
-            # Mix high-Tanimoto and medium-Tanimoto pairs cleanly by shuffling before capping!
             n_pick = min(len(cand_b), int(b_target * over))
             pick_idx = rng_mcs.choice(len(cand_b), size=n_pick, replace=False)
             b_tasks = [
@@ -428,7 +413,6 @@ def build_distill_isomer_pairs(
             b_chunks = [b_tasks[i : i + 32] for i in range(0, len(b_tasks), 32)]
             b_kept: list[tuple[int, int, float, float, int, np.ndarray]] = []
             t_b = time.monotonic()
-            # Submit in bounded waves so breaking at b_target wastes ZERO queued chunks!
             wave = max(4, n_workers * 3)
             next_log = 1000
             for w0 in range(0, len(b_chunks), wave):
@@ -456,7 +440,6 @@ def build_distill_isomer_pairs(
             )
 
     mcs_kept = mcs_kept[:max_mcs_pairs]
-    # Sort by true_mol_idx for O(1) CSR lookup!
     mcs_kept.sort(key=lambda x: (x[0], -x[2]))
 
     M = len(mcs_kept)
@@ -471,7 +454,6 @@ def build_distill_isomer_pairs(
     mcs_off = np.zeros(N + 1, dtype=np.int64)
     np.cumsum(mcs_counts, out=mcs_off[1:])
 
-    # Persist compact memmap arrays
     np.save(out_dir / "tok_flat.npy", tok_flat)
     np.save(out_dir / "tok_off.npy", tok_off)
     np.save(out_dir / "tok_len.npy", tok_lens)
@@ -537,7 +519,6 @@ def build_real_isomer_pairs(
     clean_mols_idx, _, _, v4_audit = build_v4_clean_wpack_filter(root, pack, root / DEFAULT_ANALOG_STORE)
     blocked_v4, blocked_owners, _, _, _ = _build_strict_v4_blocked(root)
 
-    # Map corpus mol_id -> (wpack_mol_idx, key, e180)
     w_mols = pack.molecules
     w_mid = w_mols["mol_id"].to_numpy().astype(np.int64)
     w_key = w_mols["key"].to_list()
@@ -550,17 +531,14 @@ def build_real_isomer_pairs(
             if mid not in blocked_owners and w_key[idx] not in blocked_v4:
                 mid_to_widx[mid] = idx
 
-    # Load corpus SMILES for exact FindMCS truth mols
     corp = pl.read_parquet(check_unsealed(root / "data/corpus/structures.parquet"), columns=["mol_id", "smiles", "n_heavy"])
     mid_to_smi = dict(zip(corp["mol_id"].to_list(), corp["smiles"].to_list(), strict=True))
     mid_to_nh = dict(zip(corp["mol_id"].to_list(), corp["n_heavy"].to_list(), strict=True))
 
-    # Load precomputed V4-clean Top-24 same-formula Tanimoto hard rivals!
     owner_mid = np.load(hard_p / "owner_mol_id.npy")
     hard_rows = np.load(hard_p / "hard_rows.npy")
     hard_tan = np.load(hard_p / "hard_tan.npy").astype(np.float32)
 
-    # Build owner list sorted by priority (Enveda-180 + heavy NPs + top1 Tanimoto) for exact FindMCS selection
     entries: list[tuple[float, int, str, list[tuple[int, float]]]] = []
     for oi in range(len(owner_mid)):
         mid = int(owner_mid[oi])
@@ -600,7 +578,6 @@ def build_real_isomer_pairs(
         for res_list in ex.map(_real_owner_chunk, chunks):
             results.extend(res_list)
 
-    # Pack into compact flat CSR arrays indexed by `owner_idx` (mapping `wpack_mol -> owner_idx`)
     results.sort(key=lambda x: x["wpack_mol"])
     n_owners = len(results)
     owner_wpack_mol = np.asarray([r["wpack_mol"] for r in results], dtype=np.int32)

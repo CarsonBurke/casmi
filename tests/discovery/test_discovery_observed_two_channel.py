@@ -15,7 +15,6 @@ from scripts.discovery import observed_two_channel as conditioned
 
 
 def _inputs(shifted=0, sodium=False):
-    # C3H8 with two terminal bridges and a separate C3H6 triangle.
     index = np.array([[1, 0], [0, 2], [0, 0]], np.int32)
     whole = np.zeros((3, 24), np.uint8)
     whole[1, 5:10] = 3, 128, 0, 3, 8

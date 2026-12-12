@@ -125,7 +125,6 @@ def outcome(m, target, scores):
     order = np.where(hit, 1 + before.sum(1), 0)
     ordered = hit & (order <= metric.MAX_RANK)
     legal = np.divide(1.0, order, out=np.zeros(n), where=ordered)
-    # Pure ordering oracle. Place the answer at its best existing group price.
     best = np.max(scores, where=live & group, initial=-np.inf, axis=1)
     above, tied = metric.place(scores, best[:, None])
     oracle = credit(live)[:, 0]

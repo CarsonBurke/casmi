@@ -8,7 +8,6 @@ from scripts.discovery import atom_complement_bound as b
 def test_conflicting_wins():
     p = []
     for a in [-1.0, 1.0]:
-        # Two possible wins in one slate, prizes cannot skip the first step.
         anchor = np.array([[0, -0.1, -0.2] + [-4.0] * 12])
         score = np.array([[0, 0, 2 * a] + [0.0] * 12])
         p.append(

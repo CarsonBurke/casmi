@@ -18,8 +18,6 @@ from casmi.v32.retrieval import pack_fp2048
 from casmi.v33.live_writer import _describe
 from casmi.v33.serve_pipeline import _cand_fp_u8_for_bag
 
-# Both graphs can be sanitized after renumbering. RDKit 2026.03.3
-# cannot assign explicit bonds in the canonical aromatic order.
 _CASES = (
     (
         "AZCBNPLTVWNGJK",
@@ -66,8 +64,6 @@ def test_beam_uses_the_scored_graph_through_joint_pack_and_csv(monkeypatch, case
     if Chem.MolFromSmiles(broken) is None:
         assert pack_fp2048([broken])[1][0] == 0
         assert process_smiles(broken).status == 2
-    # Use the other isomer as the seed. Exercise the real beam and
-    # Spec2FP scorer, replacing just the edit enumeration.
     seed = Chem.MolToSmiles(_edited(_CASES[1 - case][1])[0], kekuleSmiles=True)
     (row,) = _beam(monkeypatch, seed, "C67H64", [(mol, canonical, 0.0)] * 2)
     text = row["smiles"]
@@ -86,7 +82,6 @@ def test_beam_uses_the_scored_graph_through_joint_pack_and_csv(monkeypatch, case
 
 def test_unrecoverable_product_does_not_consume_key_or_displace_sibling(monkeypatch):
     mol = Chem.MolFromSmiles("CCO")
-    # Force the secondary serialization to another isomer with the same formula.
     original = Chem.MolToSmiles
     monkeypatch.setattr(
         Chem, "MolToSmiles", lambda m, **kw: "COC" if kw.get("kekuleSmiles") else original(m, **kw)

@@ -16,8 +16,6 @@ def test_stops_are_not_first_eos_and_missing_rows_still_charge_work():
             cost.positions(np.array([bad]), np.array([True]))
     with pytest.raises(ValueError, match="early PAD"):
         cost.positions(np.array([[1, 3, 3, 0]]), np.array([False]))
-    # Two owners × two rounds plus 30 invisible owners. The invisible rows
-    # extend the second round one extra graph beyond either surviving owner.
     live = np.full((2, 64), 15)
     live[1, 0] = 25
     live[0, -1] = 20
@@ -67,8 +65,6 @@ def test_branch_ledger_matches_explicit_set_with_duplicates_and_incomplete_draws
 
 
 def test_online_scheduler_cannot_know_length_until_a_check():
-    # Each owner has one long draw. Dropping whole owners initially cannot
-    # reduce the batch, even though 31 of 32 draws in each are finished.
     live = np.full((1, 32, 32), 1)
     live[..., 0] = 46
     live[0, 19, 0] = 47

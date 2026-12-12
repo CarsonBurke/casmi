@@ -19,7 +19,6 @@ import pytest
 W1 = Path(__file__).resolve().parents[2] / "kaggle/writer/w1.py"
 BOOTSTRAP = W1.with_name("casmi_w1_writer.py")
 
-# A frozen release: its ranking, then answers by score, then the file.
 SUBMIT = """
 import argparse
 from pathlib import Path
@@ -40,7 +39,6 @@ def main():
     write_submission(top_answers(cands, "score", 1), None, None, args.out)
 """
 
-# A writer stage whose answers' table is the ranking reversed within each query and one written structure a query.
 SERVE = """
 import argparse, json, os
 from pathlib import Path
@@ -111,7 +109,6 @@ def test_the_frozen_release_answers_from_the_stages_table_and_keeps_its_own(tree
     root, run = trees
     done = run("lambda n: n", "--keep", str(root / "keep"))
     assert done.returncode == 0, done.stderr
-    # The stage reversed each query's rows and wrote a structure above query 0's and below query 1's.
     assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
     assert pl.read_csv(root / "keep/plain.csv").rows() == [(0, "a;b"), (1, "e;f")]
     assert pl.read_parquet(root / "keep/ranked.parquet")["ik14"].to_list() == list("ABCEF")
@@ -125,18 +122,17 @@ def test_the_writer_runs_on_a_prior_only_ranking_and_a_later_levels_flags_pass_a
     database candidates, and runs; a later level's column reaches the stage unchanged."""
     root, run = trees
     cands = pl.read_parquet(root / "test/cands.parquet")
-    generated = [False, True, False, True, False]  # by (qid, ik14): A B C E F
+    generated = [False, True, False, True, False]
     if level == "stage2":
         cands.with_columns(generated=pl.Series(generated)).write_parquet(root / "test/cands.parquet")
     done = run("lambda n: n", "--keep", str(root / "keep"))
     assert done.returncode == 0, done.stderr
-    assert "FALLBACK" not in done.stdout + done.stderr  # the writer's answers, not the ranking's
+    assert "FALLBACK" not in done.stdout + done.stderr
     report = json.loads((root / "keep/report.json").read_text())
     assert report["generated"] == ([False] * 5 if level == "prior" else generated)
     assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
 
 
-# A prior-level ranking as the overlay's prior mode hands it to w1.py: its columns exactly (24246's log).
 PRIOR_COLUMNS = ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]
 
 
@@ -169,14 +165,14 @@ def test_the_stage_split_into_parts_answers_as_one_process_does(trees, monkeypat
     report = json.loads((root / "keep/report.json").read_text())
     assert report["queries"] == 2 and report["written"] == {"decoded_queries": 2} and len(report["shards"]) == 2
     assert report["read_share_of_queries"] == 1.0
-    assert len({r["workers"] for r in report["shards"]}) == 1  # the workers split evenly between the parts
+    assert len({r["workers"] for r in report["shards"]}) == 1
     assert pl.read_parquet(root / "keep/written.parquet").sort("qid")["ik14"].to_list() == ["W0", "W1"]
 
 
 def test_a_part_that_fails_fails_the_stage_and_the_release_answers_from_its_ranking(trees, monkeypatch):
     root, run = trees
     monkeypatch.setenv("CASMI_WRITER_SHARDS", "2")
-    done = run("lambda n: n", read=0.4, env=True)  # each part reads under MIN_READ: the merged share is too
+    done = run("lambda n: n", read=0.4, env=True)
     assert done.returncode == 0, done.stderr
     assert "FALLBACK: writer raised" in done.stdout
     assert pl.read_csv(root / "submission.csv").rows() == [(0, "a;b"), (1, "e;f")]
@@ -189,7 +185,7 @@ def test_queries_split_into_parts_of_about_equal_cost(trees):
     cands = pl.DataFrame({"qid": [0] * 5000 + [1] * 100 + [2] * 100 + [3] * 3000})
     groups = w1.shards(cands, 2)
     assert sorted(q for g in groups for q in g) == [0, 1, 2, 3] and groups == [[0, 2], [3, 1]]
-    assert w1.shards(cands.filter(pl.col("qid") == 0), 2) == [[0]]  # one query: one part
+    assert w1.shards(cands.filter(pl.col("qid") == 0), 2) == [[0]]
     assert w1.merged([{"a": 1}], [3]) == {"a": 1}
 
 
@@ -207,10 +203,6 @@ def test_compiler_launcher_without_cache_runs_a_frozen_source_without_the_served
     assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
 
 
-# The unprobed answers are query 0: "w" (the stage's written structure W0, no ranking row), "c" (C: PubChem, library);
-# query 1: "f" (F: COCONUT, library, not PubChem), "e" (E: PubChem). A row mask puts the placeholder for its list
-# position in place of each answer it drops; an emptied list is what the real `write_submission` turns into its
-# fallback answer.
 @pytest.mark.parametrize(("probe", "rows"), [
     ("np_head", [(0, ""), (1, "f;e")]),
     ("not_np_head", [(0, "w;c"), (1, "")]),
@@ -247,9 +239,6 @@ def test_the_lowlit_np_mask_keeps_only_obscure_pubchem_natural_products():
     spec = importlib.util.spec_from_file_location("writer_entry", W1)
     w1 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(w1)
-    # Per position: A obscure PubChem COCONUT member (10 records, at the bound); B the same in LOTUS with no count (the
-    # frozen ranking fills it 0); C a cited one (11); D obscure but in neither NP catalogue; E an NP member that is not
-    # in PubChem (a library-only row); "w" a written structure, no ranking row.
     chosen = pl.DataFrame({"qid": [0, 1], "smiles": [["a", "b", "c"], ["d", "e", "w"]]})
     table = pl.DataFrame({"qid": [0, 0, 0, 1, 1, 1], "ik14": ["A", "B", "C", "D", "E", "W"],
                           "smiles": ["a", "b", "c", "d", "e", "w"]})
@@ -278,8 +267,6 @@ def test_a_probe_reads_a_written_head_that_is_a_ranking_row_as_that_row():
     spec = importlib.util.spec_from_file_location("writer_entry", W1)
     w1 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(w1)
-    # Query 0's head is a written spelling "w" of ranking row A, a COCONUT member beyond the shortlist; query 1's head
-    # "x" is a written structure that is no ranking row.
     chosen = pl.DataFrame({"qid": [0, 1], "smiles": [["w", "b"], ["x", "e"]]})
     table = pl.DataFrame({"qid": [0, 0, 1, 1], "ik14": ["A", "B", "X", "E"], "smiles": ["w", "b", "x", "e"],
                           "score": [3.0, 2.0, 3.0, 2.0]})
@@ -322,7 +309,6 @@ def bootstrap(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("writer_bootstrap", BOOTSTRAP)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    # These tests' test sets are stubs of the columns they check; `harden` is tested on real ones below.
     monkeypatch.setattr(module, "harden", lambda test, out: test)
     return module
 
@@ -358,7 +344,7 @@ def test_inverse_catalogue_is_bound_to_both_overlay_pin_and_released_db(bootstra
 
 
 def test_a_token_probe_sets_the_domains_on_an_s2o_overlay_only(bootstrap, tmp_path):
-    assert bootstrap.TOKEN_PROBE == "casmi-token-probe.json"  # the name build_assets stages
+    assert bootstrap.TOKEN_PROBE == "casmi-token-probe.json"
     s2o = {"mode": "ranker", "stage2_omni": {}}
     marker = tmp_path / bootstrap.TOKEN_PROBE
     marker.write_text(json.dumps({"inverse_domain": "qtof"}))
@@ -386,7 +372,7 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
         path.write_text(json.dumps({"mode": "ranker", "arguments": {"bias": -0.5}}))
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
-    (bootstrap.INPUT / "competition/train.parquet").touch()  # 3 GB on Kaggle, read by no stage
+    (bootstrap.INPUT / "competition/train.parquet").touch()
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
     monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     monkeypatch.setattr(bootstrap.os, "sched_getaffinity", lambda pid: {2, 8, 10})
@@ -401,7 +387,7 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     bootstrap.main()
     run, kwargs = calls[-1]
     if compiler_mode == "export":
-        assert run[1] == str(bootstrap.TREE / "input/writer/compile_cache.py")  # the bundles are read local
+        assert run[1] == str(bootstrap.TREE / "input/writer/compile_cache.py")
         assert run[run.index("--bias") + 1] == "-0.5"
         assert kwargs["env"]["CASMI_WRITER_COMPILER_OUT"] == str(bootstrap.WORK / "writer/compiler")
         return
@@ -409,15 +395,13 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
         assert kwargs["env"]["CASMI_WRITER_COMPILER_ARCHIVE"] == str(bootstrap.TREE / "input/compiler")
     seam = run.index("--")
     assert run[run.index("--workers") + 1] == "3"
-    # The writer's tree sits beside W1's, so its file-relative data root (casmi.cache.ROOT) is W1's tree too.
     source = Path(run[run.index("--source") + 1])
     assert source == bootstrap.TREE / "src-writer" and source.parents[0] == bootstrap.TREE
     submit = run[seam + 1:]
     assert submit[submit.index("--workers") + 1] == "3"
-    # Every read of the mount was on the lane, one at a time, and the stages are handed local paths only.
     assert bootstrap.LANE.spans and disjoint(bootstrap.LANE.spans) and bootstrap.LANE.strays == []
     assert sorted(p.name for p in (bootstrap.TREE / "input/competition").iterdir()) == ["test.parquet"]
-    handed = [v for k, v in kwargs["env"].items() if os.environ.get(k) != v]  # this test's own CASMI_INPUT aside
+    handed = [v for k, v in kwargs["env"].items() if os.environ.get(k) != v]
     assert bootstrap.unlocalized(bootstrap.TREE, [*map(str, run), *handed]) == []
 
 
@@ -435,9 +419,9 @@ def test_no_two_mount_reads_overlap_and_a_read_outside_the_lane_is_a_stray(boots
     for name in "abc":
         (root / name).write_bytes(b"x" * 1024)
     lane = bootstrap.MountLane(root)
-    live = [True]  # an audit hook outlives the test; once it ends, this one is inert
+    live = [True]
     sys.addaudithook(lambda event, args: live[0] and lane.audit(event, args))
-    started = threading.Barrier(3)  # both readers ask for the lane at once
+    started = threading.Barrier(3)
 
     def read(name):
         started.wait()
@@ -453,8 +437,8 @@ def test_no_two_mount_reads_overlap_and_a_read_outside_the_lane_is_a_stray(boots
         for thread in threads:
             thread.join()
         assert lane.strays == []
-        (root / "c").read_bytes()  # the mount read without the lane
-        (tmp_path / "local").write_bytes(b"")  # not the mount
+        (root / "c").read_bytes()
+        (tmp_path / "local").write_bytes(b"")
     finally:
         live[0] = False
     assert sorted(what for what, *_ in lane.spans) == ["a", "b"] and disjoint(lane.spans)
@@ -477,11 +461,11 @@ def test_the_qualification_waits_for_the_lane_but_never_on_a_stalled_copy(bootst
     copy = threading.Thread(target=stalled_copy)
     copy.start()
     taken.wait(5)
-    bootstrap.qualify_on_lane(rerun)  # returns although the copy keeps the lane
+    bootstrap.qualify_on_lane(rerun)
     release.set()
     copy.join()
     assert ran == [] and [what for what, *_ in bootstrap.LANE.spans] == ["isomers copy"]
-    bootstrap.qualify_on_lane(rerun)  # the lane free: a commit run qualifies, a rerun has nothing to qualify
+    bootstrap.qualify_on_lane(rerun)
     assert ran == ([] if rerun else [False])
 
 
@@ -510,7 +494,7 @@ def test_a_reduced_commit_run_answers_only_the_pinned_visible_placeholders_first
     convert = next(args for args in calls if "casmi.data.test_set" in args)
     answered = Path(convert[convert.index("--src") + 1])
     submit = calls[-1][calls[-1].index("--") + 1:]
-    local = bootstrap.TREE / "input/competition"  # the competition's files, copied off the mount first
+    local = bootstrap.TREE / "input/competition"
     assert Path(submit[submit.index("--sample") + 1]) == local / "sample_submission.csv"
     if case != "commit":
         assert answered == local / test.name
@@ -565,7 +549,6 @@ def test_a_token_probe_ranks_by_the_inverse_alone_and_refuses_a_stage_check(boot
             bootstrap.main()
         return
     bootstrap.main()
-    # The inverse alone ranks the answers: the overlay's submit in its inverse mode, not the writer's entry point.
     args, kwargs = calls[-1]
     assert args[1:3] == ["-m", "casmi.submit"] and args[args.index("--mode") + 1] == "inverse"
     assert kwargs["env"]["CASMI_INVERSE_DOMAIN"] == "qtof" and kwargs["env"]["PYTHONPATH"] == str(bootstrap.TREE / "src")
@@ -579,7 +562,6 @@ def test_the_t4_qualification_runs_after_the_submission_on_the_commit_run_and_ne
     bundle.mkdir(parents=True)
     (bundle / bootstrap.QUALIFICATION).write_text("{}")
     marker = bootstrap.TREE / "children"
-    # A runner that starts a reader process of its own, as the real one starts one per arm.
     body = {"passes": "pass", "fails": "sys.exit(3)", "overruns": "time.sleep(60)"}.get(case, "pass")
     (bundle / "t4_qualification.py").write_text(textwrap.dedent(f"""
         import json, os, subprocess, sys, time
@@ -602,7 +584,7 @@ def test_the_t4_qualification_runs_after_the_submission_on_the_commit_run_and_ne
     monkeypatch.setattr(bootstrap, "verify", verify)
     if case == "late":
         monkeypatch.setattr(bootstrap, "START", time.monotonic() - bootstrap.LIMIT_S)
-    if case == "overruns":  # a deadline just over the 600 s floor, which a wait capped at 5 s reaches at once
+    if case == "overruns":
         monkeypatch.setattr(bootstrap, "LIMIT_S", bootstrap.QUALIFICATION_MARGIN_S + 605)
         real = bootstrap.subprocess.Popen
 
@@ -611,12 +593,12 @@ def test_the_t4_qualification_runs_after_the_submission_on_the_commit_run_and_ne
                 return super().wait(timeout=None if timeout is None else min(timeout, 5))
 
         monkeypatch.setattr(bootstrap.subprocess, "Popen", Quick)
-    bootstrap.qualify(case == "rerun")  # never raises
+    bootstrap.qualify(case == "rerun")
     if case in ("rerun", "late", "unverified"):
         assert not marker.exists() and not (bootstrap.WORK / "t4-qualification").exists()
         return
     assert (bootstrap.WORK / "t4-qualification/status.json").exists()
-    if case == "overruns":  # the runner's own reader died with it
+    if case == "overruns":
         pid = int(marker.read_text())
         time.sleep(0.2)
         with pytest.raises(ProcessLookupError):
@@ -689,12 +671,10 @@ def test_the_floored_probe_answers_only_queries_whose_every_scan_is_floored(tmp_
     spec = importlib.util.spec_from_file_location("writer_entry", W1)
     w1 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(w1)
-    # Scans: 0 floored at 1%; 1 with a .1% peak; 2 floored at exactly .5%; 3 empty (unreadable, in no query).
     store = tmp_path / "spectra_store"
     store.mkdir()
     np.save(store / "intensity.npy", np.array([100.0, 1.0, 50.0, 100.0, 0.1, 200.0, 1.0], np.float32))
     np.save(store / "peak_off.npy", np.array([0, 3, 5, 7, 7]))
-    # Query 0: scans 0 and 2 (both floored); query 1: scans 0 and 1 (one unfloored); query 2: no readable scan.
     pl.DataFrame({"mol_id": [0, 1, 2], "spectra": [[0, 2], [0, 1], []]},
                  schema_overrides={"spectra": pl.List(pl.UInt32)}).write_parquet(tmp_path / "queries.parquet")
     assert sorted(w1.floored(tmp_path, 0.005).to_list()) == [0]
@@ -853,7 +833,7 @@ def test_a_site_runtime_is_unpacked_under_the_tree_and_put_first_on_every_interp
     assert verified == [("torch runtime", frozenset({"torch-site.bin"}))]
     assert unpacked == [(root / "torch-site.bin", digest, bootstrap.TREE / "site", codec)]
     assert (purelib / bootstrap.SITE_PTH).read_text() == f"import sys; sys.path.insert(0, {str(bootstrap.TREE / 'site')!r})\n"
-    check, = calls  # no pip: the fresh interpreter's check alone
+    check, = calls
     assert "pip" not in check and set(json.loads(check[-1])) == {"torch", "triton", "sympy"}
 
 
@@ -907,8 +887,8 @@ def test_the_runtime_report_reads_the_devices_and_the_driver(bootstrap):
     assert report["driver"] >= 12000
 
 
-DATA = Path(__file__).resolve().parents[2] / "data"  # the repository's (a worktree links it to the checkout's)
-V7_SRC = DATA / "kaggle/casmi-overlay-s2o-nbl-mk-em1/src"  # v7's tree, whose test_set.py is the frozen W1's
+DATA = Path(__file__).resolve().parents[2] / "data"
+V7_SRC = DATA / "kaggle/casmi-overlay-s2o-nbl-mk-em1/src"
 VISIBLE = DATA / "raw/competition/test.parquet"
 ADDUCTS = DATA / "kaggle/assets/data/corpus/spectra_store/adducts.txt"
 needs_v7 = pytest.mark.skipif(not (V7_SRC.is_dir() and VISIBLE.is_file() and ADDUCTS.is_file()),
@@ -932,8 +912,6 @@ def kernel(tmp_path, monkeypatch):
         (module.TREE / "data/corpus/spectra_store").mkdir(parents=True)
         (module.TREE / "data/corpus/spectra_store/adducts.txt").symlink_to(ADDUCTS)
     yield module
-    # harden may import the tree's casmi.chem: the suite gets back the very modules it held (deleting them instead
-    # leaves the classes earlier test modules imported unequal to their re-imports, and pickling them fails)
     for name in [m for m in sys.modules if m == "casmi" or m.startswith("casmi.")]:
         del sys.modules[name]
     sys.modules.update(held)
@@ -971,25 +949,25 @@ def test_harden_makes_a_hidden_like_test_set_one_the_frozen_test_set_reads(kerne
     test = tmp_path / "broken.parquet"
     broken.write_parquet(test)
     unhardened = convert(kernel, test)
-    assert unhardened.returncode != 0  # v7's rerun would stop here (a null id; then the adducts' charge)
+    assert unhardened.returncode != 0
     hardened = kernel.harden(test, kernel.TREE / "hardened/test.parquet")
     assert hardened == kernel.TREE / "hardened/test.parquet"
     done = convert(kernel, hardened)
     assert done.returncode == 0, done.stderr
     t = pl.read_parquet(hardened)
     assert t.columns[:12] == list(kernel.SCHEMA) and t["base_peak_intensity"].is_null().all()
-    assert t.height == len(rows) - 5  # the three adducts, the precursor and the molecule id
+    assert t.height == len(rows) - 5
     assert t["spectrum_id"].n_unique() == t.height
     whole = t.filter(pl.col("ms2_mzs").list.len() == pl.col("ms2_normalized_intensities").list.len())
     assert whole.height == t.height
     holed = t.filter(pl.col("spectrum_id") == rows["spectrum_id"][6])
-    assert holed["ms2_mzs"][0].to_list() == first.to_list()  # the null pair removed, the rest kept in order
+    assert holed["ms2_mzs"][0].to_list() == first.to_list()
     untouched = rows.slice(len(cases)).drop("base_peak_intensity")
     assert t.filter(pl.col("spectrum_id").is_in(untouched["spectrum_id"].implode())).select(untouched.columns).equals(untouched)
 
 
-FIXED = Path(__file__).resolve().parents[2] / "kaggle/overlay_s2o/src/casmi"  # the null-safe store, test set and encoder
-OOD = DATA / "tmp/kaggle_stress/ood/test.parquet"  # `scripts/kaggle/stress_sets.py`'s injected cases, where built
+FIXED = Path(__file__).resolve().parents[2] / "kaggle/overlay_s2o/src/casmi"
+OOD = DATA / "tmp/kaggle_stress/ood/test.parquet"
 ENCODE = """
 import json, sys
 from pathlib import Path
@@ -1053,7 +1031,7 @@ def test_a_null_in_any_test_column_reaches_the_encoder_as_ids_inside_its_tables(
     assert done.returncode == 0, done.stderr
     report, _ = encode(kernel)
     assert report["ids_in_tables"] and report["finite_2"] and report[f"finite_{len(ADDUCTS.read_text().split())}"]
-    assert report["spectra"] == {"molecule_id": 16, "adduct": 16, "precursor_mz": 16}.get(column, 24)  # harden's drops
+    assert report["spectra"] == {"molecule_id": 16, "adduct": 16, "precursor_mz": 16}.get(column, 24)
     meta = pl.read_parquet(kernel.TREE / "data/test/spectra_store/meta.parquet")
     assert meta.select(pl.col("adduct_id", "lib_id", "domain_id").null_count()).row(0) == (0, 0, 0)
     if column == "instrument_type":
@@ -1069,7 +1047,7 @@ def test_the_ood_stress_cases_encode_with_ids_inside_the_tables(kernel):
     assert done.returncode == 0, done.stderr
     report, out = encode(kernel)
     assert report["ids_in_tables"] and all(v for k, v in report.items() if k.startswith("finite"))
-    assert "take -1" in out  # the too-small adduct table's clamp, logged per spectrum
+    assert "take -1" in out
 
 
 def stage(kernel, sample: list[str], answers: dict[str, str] | None, events: list[dict]) -> tuple[Path, Path, Path]:
@@ -1079,7 +1057,7 @@ def stage(kernel, sample: list[str], answers: dict[str, str] | None, events: lis
     sample_file.write_text("molecule_id,smiles\n" + "".join(f"{m},CCO\n" for m in sample))
     if answers is not None:
         out.write_text("molecule_id,smiles\n" + "".join(f"{m},{s}\n" for m, s in answers.items()))
-    ledger.write_text("".join(json.dumps(e) + "\n" for e in events) + '{"event": "fell_ba')  # a line cut by a kill
+    ledger.write_text("".join(json.dumps(e) + "\n" for e in events) + '{"event": "fell_ba')
     return out, sample_file, ledger
 
 
@@ -1091,7 +1069,7 @@ def test_secure_answers_every_sample_row_once_with_the_given_answer_where_valid(
     rows = [line.split(",") for line in out.read_text().splitlines()]
     assert rows == [["molecule_id", "smiles"], ["m0", "C;CC"], ["m1", "CCO"], ["m2", "CCO"], ["m3", "CCO"],
                     ["m4", "CCO"], ["m5", "CC;N"]]
-    assert report == {"rows": 6, "answered": 2, "fell_back": [], "reached": ["stage1"]}  # no fallback: no mark
+    assert report == {"rows": 6, "answered": 2, "fell_back": [], "reached": ["stage1"]}
 
 
 def test_secure_writes_every_molecule_the_fallback_when_no_level_was_written(kernel):
@@ -1112,7 +1090,7 @@ def test_a_marked_probe_drops_the_first_raising_stages_share_by_molecule_hash(ke
     lost = {m for m, s in rows.items() if s == "CCO"}
     assert len(lost) == dropped and report.get("marked", {}).get("share", 0) * 100 == dropped
     order = sorted(ids, key=lambda m: hashlib.sha256(m.encode()).hexdigest())
-    assert lost == set(order[:dropped])  # the same molecules on every run, a smaller mark's inside a larger one's
+    assert lost == set(order[:dropped])
 
 
 @pytest.mark.parametrize("rerun", [False, True])
@@ -1127,7 +1105,6 @@ def test_a_release_run_keeps_its_last_level_and_a_commit_run_with_a_fallback_fai
         (kernel.INPUT / bundle / "src").mkdir()
     competition = kernel.INPUT / "competition"
     competition.mkdir()
-    # Its rows are never read (the conversion is faked below); the kernel only needs the file to find the mount by.
     pl.DataFrame({"molecule_id": [], "spectrum_id": []}, schema={"molecule_id": pl.String, "spectrum_id": pl.String}).write_parquet(competition / "test.parquet")
     (competition / "sample_submission.csv").write_text("molecule_id,smiles\nm0,CCO\nm1,CCO\n")
     monkeypatch.setattr(kernel, "verify", lambda writer: None)
@@ -1190,7 +1167,7 @@ def test_an_isomers_catalogue_is_copied_whole_into_the_tree_and_said_loaded(boot
 
 def test_an_isomers_catalogue_replaces_the_links_an_overlays_own_isomers_files_left(bootstrap, capsys, tmp_path):
     root = isomers_dataset(bootstrap, b"db", b"db")
-    shipped = tmp_path / "overlay-isomers.npy"  # a file of the mounted overlay, as `_serve` links it into the tree
+    shipped = tmp_path / "overlay-isomers.npy"
     shipped.write_bytes(b"overlay's")
     (bootstrap.TREE / "data/e2s/isomers").mkdir(parents=True)
     (bootstrap.TREE / "data/e2s/isomers/fp.npy").symlink_to(shipped)
@@ -1198,7 +1175,7 @@ def test_an_isomers_catalogue_replaces_the_links_an_overlays_own_isomers_files_l
     assert "isomers catalogue LOADED" in capsys.readouterr().out
     mounted = bootstrap.TREE / "data/e2s/isomers"
     assert not (mounted / "fp.npy").is_symlink() and (mounted / "fp.npy").read_bytes() == (root / "fp.npy").read_bytes()
-    assert shipped.read_bytes() == b"overlay's"  # the link went, not what it pointed to
+    assert shipped.read_bytes() == b"overlay's"
 
 
 def test_an_isomers_catalogue_of_another_database_is_said_ignored(bootstrap, capsys):
@@ -1225,7 +1202,6 @@ def test_without_an_isomers_catalogue_the_run_says_the_seeds_are_computed(bootst
 MIRROR_STUBS = {
     "casmi/__init__.py": "",
     "casmi/inverse/__init__.py": "",
-    # [M+H]+ only: neutral = m/z - 1; anything else does not parse, as the frozen parser refuses it
     "casmi/chem.py": """
 class _Adduct:
     def neutral_mass(self, mz):
@@ -1259,11 +1235,8 @@ def mirror_tree(bootstrap, tmp_path):
         (bootstrap.TREE / "src" / name).parent.mkdir(parents=True, exist_ok=True)
         (bootstrap.TREE / "src" / name).write_text(text)
     (bootstrap.TREE / "data/db").mkdir(parents=True)
-    # 12 database rows by mass in two row groups: 100.0 .. 100.011 (rows 0-11), then 200 (row 12)
     mono = [100.0 + 0.001 * i for i in range(12)] + [200.0]
     pl.DataFrame({"mono": mono}).write_parquet(bootstrap.TREE / "data/db/structures.parquet", row_group_size=7)
-    # molecule a: 101.0045 and 101.0055 -> neutral median 100.005 (+-20 ppm: 100.003 .. 100.007, rows 3-7);
-    # b: 201 -> 200 (row 12); c's adduct and d's missing m/z: no span
     pl.DataFrame({"molecule_id": ["a", "a", "b", "c", "d"], "adduct": ["[M+H]+", "[M+H]+", "[M+H]+", "[M+X]+", "[M+H]+"],
                   "precursor_mz": [101.0045, 101.0055, 201.0, 150.0, None]}).write_parquet(tmp_path / "test.parquet")
     return tmp_path / "test.parquet"

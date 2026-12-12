@@ -34,7 +34,6 @@ def _make_synthetic_slate(n_queries: int = 25, seed: int = 20261206) -> tuple[pl
         truth_mk = f"Q{q}_ND0" if cls == "C3" else f"Q{q}_DB0"
         owners.append({"qid": q, "truth_key": truth_mk, "cls": cls, "pool": pool, "family": f"fam_{q}"})
 
-        # 6 DB candidates + 3 SA_edit + 2 SA_wri
         for j in range(6):
             mk = f"Q{q}_DB{j}"
             is_t = mk == truth_mk
@@ -136,7 +135,6 @@ def test_exact_key_probability_conservation_and_outside_finalists() -> None:
 
     slates = build_query_finalist_slates(feats, u_phys, u_full, u_nd, j_row, fg_eff, p_abs, sa_log, cfg)
     q2t = dict(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
-    # Force 3 queries to have truth outside finalists -> tests OUTSIDE_FINALISTS target!
     q2t[0] = "MISSING_OUTSIDE_0"
     q2t[1] = "MISSING_OUTSIDE_1"
     q2t[2] = "MISSING_OUTSIDE_2"
@@ -158,27 +156,23 @@ def test_exact_key_invariances_swapguard_and_roundtrip(tmp_path: Path) -> None:
     assert log0["ek_n_tr_queries"] > 0
     issuer = UnifiedExactKeyIssuer(cfg, [fm0])
 
-    # 1. Row-order invariance (0.0 ULP!)
     iss_orig, _, sc_orig, _ = issuer.issue_top25(df, k=25)
     df_rev = df.reverse()
     iss_rev, _, _, _ = issuer.issue_top25(df_rev, k=25)
     assert iss_orig["metric_key"].to_list() == iss_rev["metric_key"].to_list()
     np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_rev["score"].to_numpy())
 
-    # 2. Duplicate-row invariance (0.0 ULP!)
     df_dup = pl.concat([df, df.head(15)], how="vertical")
     iss_dup, _, _, _ = issuer.issue_top25(df_dup, k=25)
     assert iss_orig["metric_key"].to_list() == iss_dup["metric_key"].to_list()
     np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_dup["score"].to_numpy())
 
-    # 2b. Float32/Float64 dtype invariance
     f64_cols = [c for c, dt in df.schema.items() if dt == pl.Float64]
     df_f32 = df.with_columns([pl.col(c).cast(pl.Float32) for c in f64_cols])
     iss_f32, _, _, _ = issuer.issue_top25(df_f32, k=25)
     assert iss_orig["metric_key"].to_list() == iss_f32["metric_key"].to_list()
     np.testing.assert_allclose(iss_orig["score"].to_numpy(), iss_f32["score"].to_numpy(), atol=1e-5, rtol=1e-5)
 
-    # 3. Algebraic 0.0 ULP SwapGuard pure-physics reduction when fg_eff == 0.0
     comp = issuer.predict_components(feats)
     comp_zero = dict(comp)
     comp_zero["fg_eff"] = np.zeros_like(comp["fg_eff"])
@@ -187,7 +181,6 @@ def test_exact_key_invariances_swapguard_and_roundtrip(tmp_path: Path) -> None:
     np.testing.assert_array_equal(sc_zero[feats.is_db], comp["u_phys"][feats.is_db])
     np.testing.assert_array_equal(sc_phys[feats.is_db], comp["u_phys"][feats.is_db])
 
-    # 4. Save/Load round-trip identity (0.0 ULP!) + base4 FitGateV2 isolation
     assert fm0.fit_gate_v31 is not None
     assert set(fm0.fit_gate_v31.sensor_names).issubset(BASE4_FIT_SENSORS)
     assert "su31_ll_fwd" not in fm0.fit_gate_v31.sensor_names
@@ -211,7 +204,6 @@ def test_zero_val_fold_leakage() -> None:
 
     fm_a, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=123)
 
-    # Corrupt ALL labels in val_fold == 0 -> trained model MUST be 0.0 ULP identical!
     own_mut = own.with_columns(
         pl.when(pl.Series(folds == 0))
         .then(pl.lit("CORRUPTED_VAL_TRUTH"))
@@ -233,7 +225,6 @@ def test_empty_db_duplicate_pass2_zero_ulp_invariance() -> None:
     fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=42)
     issuer = UnifiedExactKeyIssuer(cfg, [fm0])
 
-    # Build an empty-DB slate with ONLY Pass-2 candidates
     p2_rows = [
         {
             "qid": 999,
@@ -296,12 +287,10 @@ def test_oof_cache_fail_closed_on_row_shuffle(tmp_path: Path) -> None:
     loaded = load_base_oof_cache(cache_p, fp)
     assert len(loaded) == 5
 
-    # Row-shuffled same-length arrays MUST fail closed with ValueError!
     fp_shuf = oof_cache_fingerprint(qids[::-1], list(reversed(mks)), rfolds[::-1], Path("/tmp/export"))
     with pytest.raises(ValueError, match="Provenance mismatch"):
         load_base_oof_cache(cache_p, fp_shuf)
 
-    # Missing fingerprint cache MUST fail closed with ValueError!
     legacy_p = tmp_path / "legacy_cache.npz"
     np.savez_compressed(legacy_p, **dummy)
     with pytest.raises(ValueError, match="Missing required provenance fingerprint"):
@@ -335,7 +324,6 @@ def test_oof_cache_fail_closed_on_same_key_swap_and_parquet_replace(tmp_path: Pa
     save_base_oof_cache(cache_p, dummy, fp)
     assert len(load_base_oof_cache(cache_p, fp)) == 5
 
-    # Swap rows 0 & 1 which share identical (qid=1, metric_key="SAME_KEY", fold=0) but differ in SMILES & scores
     fp_swap = oof_cache_fingerprint(
         qids,
         mks,
@@ -348,7 +336,6 @@ def test_oof_cache_fail_closed_on_same_key_swap_and_parquet_replace(tmp_path: Pa
     with pytest.raises(ValueError, match="Provenance mismatch"):
         load_base_oof_cache(cache_p, fp_swap)
 
-    # Replace parquet bytes at the exact same path -> must invalidate cache!
     pq_path.write_bytes(b"parquet-v2-bytes-replaced")
     fp_rep = oof_cache_fingerprint(
         qids, mks, rfolds, tmp_path, smiles=smis, feature_arrays=(x_phys,), extra_physics_parquets=(pq_path,)
@@ -381,12 +368,10 @@ def test_oof_cache_fail_closed_on_truth_label_or_config_mutation(tmp_path: Path)
     save_base_oof_cache(cache_p, dummy, fp_a)
     assert len(load_base_oof_cache(cache_p, fp_a)) == 5
 
-    # Mutate ONLY W1 truth_key -> MUST fail closed!
     fp_mut_truth = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_b, config_payload=cfg_a, seed=42)
     with pytest.raises(ValueError, match="Provenance mismatch"):
         load_base_oof_cache(cache_p, fp_mut_truth)
 
-    # Mutate ONLY config flags -> MUST fail closed!
     fp_mut_cfg = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_a, config_payload=cfg_b, seed=42)
     with pytest.raises(ValueError, match="Provenance mismatch"):
         load_base_oof_cache(cache_p, fp_mut_cfg)
@@ -422,7 +407,6 @@ def test_oof_cache_fail_closed_on_precomputed_base_mode(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Provenance mismatch"):
         load_base_oof_cache(cache_p, fp_pre)
 
-    # Mutating a file inside precomputed_base_model_dir also invalidates its fingerprint
     (base_dir / "fold0_u_phys.txt").write_text("tree_v2")
     fp_pre_v2 = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir)
     assert fp_pre_v2 != fp_pre
@@ -485,9 +469,7 @@ def test_v32_rival_prior_decoupled_from_fg_eff_and_zero_anchored() -> None:
             for col in (i_sig, i_exp, i_phys):
                 v1 = s1.x_fin[s1.is_db_fin, col]
                 v2 = s2.x_fin[s2.is_db_fin, col]
-                # 0.0 ULP decoupled from fg_eff when fg_eff > 0!
                 np.testing.assert_array_equal(v1, v2)
-                # Strictly zero-anchored at #1 DB finalist!
                 assert float(np.max(v1)) == 0.0
                 assert float(np.min(v1)) <= 0.0
 
@@ -516,7 +498,6 @@ def test_v32_specuni_prefix_resolution() -> None:
 def test_v32_plug_su33_and_sdelta_nonzero_in_finalist_features() -> None:
     """P1 #1 regression: plug_su33_score and plug_sdelta_score must be NON-ZERO in finalist matrices."""
     df, _, _ = _make_synthetic_slate(n_queries=8, seed=101)
-    # Attach distinct su33_score and sdelta_score where non-DB leads DB so lead_db != 0
     df = df.with_columns(
         pl.when(pl.col("is_db")).then(pl.lit(1.0)).otherwise(pl.lit(3.5)).alias("su33_score"),
         pl.when(pl.col("is_db")).then(pl.lit(0.5)).otherwise(pl.lit(2.75)).alias("sdelta_score"),
@@ -566,8 +547,6 @@ def test_v32_db_relative_log_odds_invariant_to_fg_eff() -> None:
     fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=77)
     assert float(np.linalg.norm(fm0.exact_key_model.mlp_w2)) > 0.0
 
-    # Construct a 5-fold ensemble with distinct per-fold weights, MLP parameters, and out_bias
-    # (probability-space averaging would drift with fg_eff due to fold-varying denominators Z_f!).
     rng = np.random.default_rng(2026)
     fold_models = [fm0]
     for f in range(1, 5):
@@ -626,14 +605,12 @@ def test_v32_load_fails_closed_on_schema_version_mismatch(tmp_path: Path) -> Non
     meta_p = mdl_dir / "exact_key_meta.json"
     meta = json.loads(meta_p.read_text())
 
-    # 1. Pre-fix schema_version ("v3.2") MUST fail closed
     meta_old = dict(meta)
     meta_old["schema_version"] = "v3.2"
     meta_p.write_text(json.dumps(meta_old))
     with pytest.raises(ValueError, match="Incompatible schema_version"):
         UnifiedExactKeyIssuer.load(mdl_dir)
 
-    # 2. Missing schema_version MUST fail closed
     meta_missing = dict(meta)
     meta_missing.pop("schema_version", None)
     meta_p.write_text(json.dumps(meta_missing))
@@ -666,7 +643,6 @@ def test_v32_db_tail_gap_invariant_to_fg_eff_24db_keys() -> None:
         )
     issuer = UnifiedExactKeyIssuer(cfg, fold_models)
 
-    # Build a 24-DB-key + 4-non-DB-key query so omitted DB tail keys (> k_db_phys/k_db_full) definitely exist
     rows = []
     for j in range(24):
         rows.append(
@@ -739,7 +715,7 @@ def test_v32_db_tail_gap_invariant_to_fg_eff_24db_keys() -> None:
         c_mod = dict(comp_24)
         c_mod["fg_eff"] = np.full_like(comp_24["fg_eff"], fge_val)
         _, qs_df, sc, _ = issuer.issue_top25_from_components(feats_24, c_mod, k=25)
-        assert int(qs_df["n_finalists"][0]) < 24  # Confirms omitted DB tail keys exist!
+        assert int(qs_df["n_finalists"][0]) < 24
         db_sc = sc[feats_24.is_db]
         assert len(db_sc) == 24
         gaps = db_sc - db_sc[0]
@@ -785,7 +761,6 @@ def test_v32_c1_promoted_db_gap_invariant_to_fg_eff() -> None:
         )
     issuer = UnifiedExactKeyIssuer(cfg, fold_models)
 
-    # 20 DB keys (key 0 is C1-promoted) + 2 very high-scoring non-DB keys that outscore DB pre-promotion
     rows = []
     for j in range(20):
         rows.append(
@@ -885,7 +860,6 @@ def test_v32_load_fails_closed_on_legacy_24_feature_bundle(tmp_path: Path) -> No
     meta_p = mdl_dir / "exact_key_meta.json"
     meta = json.loads(meta_p.read_text())
     assert meta["n_fin_features"] == len(FIN_FEATURE_NAMES)
-    # Simulate legacy 24-feature v3.1 fold model
     ek0 = meta["folds"][0]["exact_key_model"]
     ek0["fin_feature_names"] = ek0["fin_feature_names"][:24]
     ek0["fin_w"] = ek0["fin_w"][:24]
@@ -921,7 +895,6 @@ def test_v32_oof_cache_fingerprint_invalidates_on_e2e_eq_mode_and_parquet_hash(t
     assert fp_none != fp_sawri
     assert fp_sawri != fp_coal
 
-    # Mutating verified parquet bytes must invalidate fingerprint
     pl.DataFrame({"qid": [1], "ik14": ["K1"], "e2e_v10_eq_score": [2.5], "e2e_v2_eq_score": [1.0]}).write_parquet(
         pq_w1
     )
@@ -930,7 +903,6 @@ def test_v32_oof_cache_fingerprint_invalidates_on_e2e_eq_mode_and_parquet_hash(t
     )
     assert fp_sawri_mut != fp_sawri
 
-    # Fail closed on missing verified parquet or invalid mode
     with pytest.raises(FileNotFoundError, match="Missing verified e2e_eq parquet"):
         oof_cache_fingerprint(
             qids,
@@ -957,7 +929,6 @@ def test_v32_config_e2e_eq_mode_sync_and_conflict_fail_closed() -> None:
     assert c2.e2e_eq_mode == "coalesce_sawri"
     assert c2.base_cfg.e2e_eq_mode == "coalesce_sawri"
 
-    # Round-trip & legacy dict without top-level e2e_eq_mode
     d = c2.to_dict()
     assert d["e2e_eq_mode"] == "coalesce_sawri"
     assert ExactKeyIssuerConfig.from_dict(d).e2e_eq_mode == "coalesce_sawri"
@@ -1006,7 +977,6 @@ def test_v32_issue_top25_e2e_eq_coalesce_sawri_and_fail_closed(tmp_path: Path) -
     import pytest
 
     df, own, folds = _make_synthetic_slate(n_queries=25, seed=94)
-    # Clear legacy e2e scores on SA_wri rows (matching real canonical slates where SA_wri has null E2E)
     df_null_wri = df.with_columns(
         pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_score")).alias("e2e_score"),
         pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
@@ -1033,12 +1003,10 @@ def test_v32_issue_top25_e2e_eq_coalesce_sawri_and_fail_closed(tmp_path: Path) -
     fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=94)
     issuer = UnifiedExactKeyIssuer(cfg, [fm0])
 
-    # With verified e2e_eq parquet: succeeds and produces finite scores
     iss_df, _, sc, _ = issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[eq_pq])
     assert iss_df.height > 0
     assert np.all(np.isfinite(sc))
 
-    # Without e2e_eq parquet and without source columns: MUST fail closed!
     with pytest.raises(ValueError, match="FAIL-CLOSED"):
         issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=None)
 
@@ -1075,20 +1043,17 @@ def test_v32_issue_top25_e2e_eq_fails_closed_on_tampered_or_unverified_parquet(t
     fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=95)
     issuer = UnifiedExactKeyIssuer(cfg, [fm0])
 
-    # 1. Unverified dir (missing provenance.json) MUST fail closed
     unver_pq = tmp_path / "unverified" / "w1.parquet"
     unver_pq.parent.mkdir()
     w1_eq_df.write_parquet(unver_pq)
     with pytest.raises(RuntimeError, match="missing provenance.json"):
         issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[unver_pq])
 
-    # 2. Unverified alias filename inside an otherwise verified dir MUST fail closed
     alias_pq = ver_dir / "w1_alias.parquet"
     w1_eq_df.write_parquet(alias_pq)
     with pytest.raises(RuntimeError, match="unverified parquet"):
         issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[alias_pq])
 
-    # 3. Tampered canonical parquet bytes (SHA-256 mismatch) MUST fail closed
     w1_eq_df.with_columns((pl.col("e2e_v10_eq_score") + 1.0).alias("e2e_v10_eq_score")).write_parquet(eq_pq)
     with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
         issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[eq_pq])
@@ -1112,7 +1077,6 @@ def test_v32_issue_top25_e2e_eq_rejects_inline_cols_without_verified_parquet(tmp
         pl.col("e2e_v2_score").cast(pl.Float64).alias("e2e_v2_eq_score"),
     )
     eq_pq = _write_verified_e2e_eq_dir(tmp_path / "verified_e2e_eq", w1_eq_df)
-    # Ordinary physics sidecar (no e2e_*_eq_score columns)
     ord_pq = tmp_path / "ordinary_phys.parquet"
     df.select(
         pl.col("qid").cast(pl.Int64),
@@ -1132,21 +1096,17 @@ def test_v32_issue_top25_e2e_eq_rejects_inline_cols_without_verified_parquet(tmp
     fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=96)
     issuer = UnifiedExactKeyIssuer(cfg, [fm0])
 
-    # Tampered inline e2e_*_eq_score columns on df
     df_inline_tampered = df_null_wri.with_columns(
         pl.lit(99.0, dtype=pl.Float64).alias("e2e_v10_eq_score"),
         pl.lit(99.0, dtype=pl.Float64).alias("e2e_v2_eq_score"),
     )
 
-    # Inline columns + only ordinary physics sidecar MUST fail closed with ValueError!
     with pytest.raises(ValueError, match="FAIL-CLOSED"):
         issuer.issue_top25(df_inline_tampered, k=25, extra_physics_parquets=[ord_pq])
 
-    # Inline columns + no sidecars at all MUST fail closed with ValueError!
     with pytest.raises(ValueError, match="FAIL-CLOSED"):
         issuer.issue_top25(df_inline_tampered, k=25, extra_physics_parquets=None)
 
-    # Inline columns + verified e2e_eq parquet: inline columns MUST be ignored (0.0 ULP parity with clean df)!
     _, _, sc_clean, _ = issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[ord_pq, eq_pq])
     _, _, sc_inline, _ = issuer.issue_top25(df_inline_tampered, k=25, extra_physics_parquets=[ord_pq, eq_pq])
     np.testing.assert_array_equal(sc_inline, sc_clean)
@@ -1211,7 +1171,6 @@ def test_v32_train_eval_e2e_eq_provenance_fail_closed(tmp_path: Path, monkeypatc
     with pytest.raises(RuntimeError, match="missing provenance.json"):
         ek_cli._verify_e2e_eq_provenance(bad_dir)
 
-    # Unverified parquet carrying e2e_v10_eq_score in extra_phys_dir must be rejected fail-closed
     rogue_dir = tmp_path / "rogue_extra"
     rogue_dir.mkdir()
     pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0]}).write_parquet(rogue_dir / "w1.parquet")
@@ -1234,7 +1193,6 @@ def test_v33_continuous_c1_joint_model_and_pair_floor_gate() -> None:
     )
 
     df, own, _ = _make_synthetic_slate(n_queries=25, seed=133)
-    # Inject rich C1 v5 columns: true DB keys get strong C1+pair, rival DB keys get weaker C1, and one decoy gets pair=-2.7 (below c1_pair_floor=-1.8)
     truth_set = set(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
     seen_neg_q: set[int] = set()
     c1_p, c1_nm, c1_mg, c1_pr = [], [], [], []
@@ -1283,13 +1241,11 @@ def test_v33_continuous_c1_joint_model_and_pair_floor_gate() -> None:
         feats, u_phys, u_full, u_nd, np.zeros(n), np.ones(nq), np.full(nq, 0.1), np.zeros(nq), cfg, c1_joint_models=[c1_mdl]
     )
     idx_ev = FIN_FEATURE_NAMES.index("db_c1_joint_ev")
-    # On qid=1, rival with pair=-2.7 (< -1.8) must be gated out (c1_active=False, db_c1_joint_ev=0.0)!
     sl1 = next(sl for sl in slates_scored if sl.qid == 1)
     for k_s, act, ev in zip(sl1.keys, sl1.c1_active_fin.tolist(), sl1.x_fin[:, idx_ev].tolist(), strict=True):
         if k_s == neg_keys_by_q[1]:
             assert not act
             assert ev == 0.0
-    # On qid=2 (even, c1_prob=0.45 < 0.65), truth must receive positive continuous C1 evidence!
     sl2 = next(sl for sl in slates_scored if sl.qid == 2)
     t_i = sl2.keys.index(q2tk[2])
     assert sl2.c1_active_fin[t_i]
@@ -1417,7 +1373,6 @@ def test_v33_c1_oof_crossfit_no_insample_fallback_and_zero_val_leakage() -> None
     in_sample_mdl = fit_c1_joint_model(sl_raw, q2tk, l2=0.02)
     assert in_sample_mdl is not None
 
-    # Pass BOTH in_sample_mdl AND c1_models_by_qid where qid=1 is missing and qid=2 maps to ()
     c1_by_q = {int(q): [in_sample_mdl] for q in feats.unique_qids.tolist() if int(q) not in (1, 2)}
     c1_by_q[2] = ()
     sl_oof = build_query_finalist_slates(
@@ -1439,7 +1394,6 @@ def test_v33_c1_oof_crossfit_no_insample_fallback_and_zero_val_leakage() -> None
         assert np.all(sl_q.x_fin[:, idx_ev] == 0.0)
         assert sl_q.c1_joint_prob_fin is not None and np.all(sl_q.c1_joint_prob_fin == 0.0)
 
-    # Zero val_fold leakage check with rich C1 v5 columns: mutating val_fold truth keys must not change fold 0 model!
     fm_a, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=136)
     own_mut = own.with_columns(
         pl.when(pl.Series(folds == 0)).then(pl.lit("BOGUS_VAL_TRUTH_KEY")).otherwise(pl.col("truth_key")).alias("truth_key")
@@ -1485,21 +1439,18 @@ def test_v33_load_fails_closed_on_corrupted_c1_joint_model_dims_or_nan(tmp_path:
     meta_p = mdl_dir / "exact_key_meta.json"
     orig_meta = json.loads(meta_p.read_text())
 
-    # 1. Truncated coef (9 vs 10)
     bad1 = json.loads(json.dumps(orig_meta))
     bad1["folds"][0]["c1_joint_model"]["coef"] = bad1["folds"][0]["c1_joint_model"]["coef"][:-1]
     meta_p.write_text(json.dumps(bad1))
     with pytest.raises(ValueError, match="Incompatible c1_joint_model"):
         UnifiedExactKeyIssuer.load(mdl_dir)
 
-    # 2. Mismatched feature name
     bad2 = json.loads(json.dumps(orig_meta))
     bad2["folds"][0]["c1_joint_model"]["feature_names"][0] = "wrong_feature"
     meta_p.write_text(json.dumps(bad2))
     with pytest.raises(ValueError, match="Incompatible c1_joint_model"):
         UnifiedExactKeyIssuer.load(mdl_dir)
 
-    # 3. Non-positive sd (0.0)
     bad3 = json.loads(json.dumps(orig_meta))
     bad3["folds"][0]["c1_joint_model"]["sd"][0] = 0.0
     meta_p.write_text(json.dumps(bad3))
@@ -1511,7 +1462,6 @@ def test_v33_r2_train_serve_c1_context_zero_ulp_parity() -> None:
     """codex-retainer Round-2 REVISE regression: C1JointModel features (`x_c1`, `c1_joint_prob_fin`, `db_c1_joint_ev`) must be 0.0 ULP identical between booster-free training slates and booster-selected serving slates (zero train/serve skew!)."""
     from casmi.specworld.exact_key_issuer import build_query_finalist_slates, fit_c1_joint_model
 
-    # Build a 20-DB-key query (> k_db_phys=8) so different u_phys/u_full select DIFFERENT DB finalists!
     rng = np.random.default_rng(3302)
     rows = []
     for q in range(1, 21):
@@ -1554,7 +1504,6 @@ def test_v33_r2_train_serve_c1_context_zero_ulp_parity() -> None:
     n = len(feats.qids)
     nq = len(feats.unique_qids)
     u_zero = feats.phys_consensus.copy()
-    # Booster-free training slates
     sl_train = build_query_finalist_slates(
         feats, u_zero, u_zero, u_zero, np.zeros(n), np.ones(nq), np.zeros(nq), np.zeros(nq), cfg, u_phys_c1_safe=u_zero
     )
@@ -1575,7 +1524,6 @@ def test_v33_r2_train_serve_c1_context_zero_ulp_parity() -> None:
         u_phys_c1_safe=u_zero,
         c1_joint_models=[c1_mdl],
     )
-    # Wildly different booster u_phys/u_full at serve time (changing which non-C1 DB finalists enter F_q!)
     u_phys_srv = rng.normal(0.0, 5.0, size=n)
     u_full_srv = rng.normal(0.0, 5.0, size=n)
     u_nd_srv = rng.normal(0.0, 5.0, size=n)
@@ -1646,7 +1594,6 @@ def test_v34_isodiff_db_fg_eff_invariance_and_unscored_neutral_anchor() -> None:
     from casmi.specworld.exact_key_issuer import build_query_finalist_slates
 
     df, _, _ = _make_synthetic_slate(n_queries=4, seed=141)
-    # For each query, mark first 3 DB rows as IsoDiff-scored (+2.0, 0.0, -2.0) and remaining DB rows as unscored (gate=0.0, score=-25.0)
     deltas, scores, gates = [], [], []
     db_seen: dict[int, int] = {}
     for q, is_db in zip(df["qid"].to_list(), df["is_db"].to_list(), strict=True):
@@ -1699,13 +1646,10 @@ def test_v34_isodiff_db_fg_eff_invariance_and_unscored_neutral_anchor() -> None:
             np.testing.assert_array_equal(sh.x_fin[sh.is_db_fin, ci], sl.x_fin[sl.is_db_fin, ci])
             if bool((~sh.is_db_fin).any()):
                 assert np.all(sh.x_fin[~sh.is_db_fin, ci] == 0.0)
-        # Check unscored DB finalists sit strictly between winner (0.0) and loser (min < neutral)
         v_db_d = sh.x_fin[sh.is_db_fin, idx_dg]
         if len(v_db_d) >= 4:
-            # Neutral mean sits strictly between 0.0 (winner) and min (loser), never -25 cliff
             mid_vals = [v for v in v_db_d.tolist() if float(np.min(v_db_d)) < v < 0.0]
             assert len(mid_vals) >= 1
-        # Non-DB IsoDiff lead is positive when non-DB beats best DB and scales with fg_eff
         if bool((~sh.is_db_fin).any()):
             assert float(np.max(sh.x_fin[~sh.is_db_fin, idx_dl])) > 0.0
             np.testing.assert_allclose(sh.x_fin[~sh.is_db_fin, idx_dl] * 0.3, sl.x_fin[~sl.is_db_fin, idx_dl], rtol=1e-12)
@@ -1730,7 +1674,6 @@ def test_v34_isodiff_duplicate_order_invariance_and_fingerprint_schema_fail_clos
         pl.Series("isodiff_v3_score", np.linspace(-2.0, 2.0, df.height)),
         pl.Series("isodiff_v3_gate", np.full(df.height, 0.85)),
     )
-    # Duplicate first 3 rows with unscored (gate=0.0) and reverse order
     dup_unscored = df_iso.head(3).with_columns(
         pl.lit(0.0).alias("isodiff_v3_delta"),
         pl.lit(-30.0).alias("isodiff_v3_score"),
@@ -1752,7 +1695,6 @@ def test_v34_isodiff_duplicate_order_invariance_and_fingerprint_schema_fail_clos
         np.testing.assert_array_equal(a.x_fin, b.x_fin)
         np.testing.assert_array_equal(a.x_mlp, b.x_mlp)
 
-    # oof_cache_fingerprint must change when isodiff parquet bytes change
     p1 = tmp_path / "iso1.parquet"
     p2 = tmp_path / "iso2.parquet"
     pl.DataFrame({"qid": [1], "ik14": ["A"], "isodiff_v3_delta": [0.5], "isodiff_v3_gate": [0.8]}).write_parquet(p1)
@@ -1761,7 +1703,6 @@ def test_v34_isodiff_duplicate_order_invariance_and_fingerprint_schema_fail_clos
     fp2 = oof_cache_fingerprint(f1.qids, f1.metric_keys, np.zeros(len(f1.qids), dtype=np.int32), None, isodiff_dir=tmp_path, isodiff_parquets=[p2])
     assert fp1 != fp2
 
-    # Save/load roundtrip + fail-closed rejection of v3.3_r2
     fm, _, _ = train_exact_key_fold(f1, own, folds, val_fold=0, cfg=cfg, workers=1, seed=142)
     iss = UnifiedExactKeyIssuer(cfg, [fm])
     mdir = tmp_path / "v34_model"
@@ -1809,10 +1750,8 @@ def test_v34_r2_su33_s_duel_best_s1u_centering_and_c1_in_u_full_invariance() -> 
         assert float(np.min(v_db)) < 0.0
         np.testing.assert_array_equal(v_db, sl.x_fin[sl.is_db_fin, idx_duel])
         s1u_vals.append(float(sh.x_out[idx_s1u]))
-    # best_s1u_v5 must distinguish s1u=8.0 (-2.0) vs s1u=18.0 (+1.333), never constant 5.0!
     assert min(s1u_vals) < -1.5 and max(s1u_vals) > 1.0
 
-    # c1_in_u_full=False: x_full must be 0.0 ULP invariant to changing C1 columns
     df_c1_mut = df_s.with_columns(pl.lit(0.95).alias("c1_prob"), pl.lit(40.0).alias("c1_max_n_matched"), pl.lit(True).alias("c1_verified"))
     f_no1 = extract_clean_slim_features(df_s, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
     f_no2 = extract_clean_slim_features(df_c1_mut, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
@@ -1831,21 +1770,16 @@ def test_v34_r3_oof_meta_models_zero_insample_fallback_and_disjoint_folds() -> N
     x_da = rng.normal(0.0, 1.0, size=(nq, len(DB_ABSENT_FEATURE_NAMES)))
     x_sa = rng.normal(0.0, 1.0, size=(nq, len(SA_ARBITER_FEATURE_NAMES)))
     q_folds = np.array([i % 4 for i in range(nq)], dtype=np.int32)
-    # Fold 0 & 1 have both classes; fold 2 has ONLY class 0 (so fold 3 trained on fold 2 must stay neutral!)
     q_is_c3 = np.where(q_folds == 2, 0.0, ((np.arange(nq) // 4) % 2).astype(np.float64))
     q_w = np.ones(nq, dtype=np.float64)
 
-    # Disjoint pairs: (0, [1]), (1, [0]), (2, [3]), (3, [2])
     p_abs, sa_lg = _compute_disjoint_oof_meta_preds(
         x_da, x_sa, q_is_c3, q_w, q_folds, [(0, [1]), (1, [0]), (2, [3]), (3, [2])]
     )
-    # Fold 3 trained on single-class fold 2 -> MUST stay exact neutral (0.5, 0.0), NEVER in-sample!
     np.testing.assert_array_equal(p_abs[q_folds == 3], np.full((q_folds == 3).sum(), 0.5))
     np.testing.assert_array_equal(sa_lg[q_folds == 3], np.zeros((q_folds == 3).sum()))
-    # Fold 0 trained on two-class fold 1 -> fitted non-neutral predictions
     assert float(np.std(sa_lg[q_folds == 0])) > 1e-4
 
-    # In-sample overlap must raise ValueError fail-closed
     with pytest.raises(ValueError, match="In-sample fold overlap"):
         _compute_disjoint_oof_meta_preds(x_da, x_sa, q_is_c3, q_w, q_folds, [(0, [0, 1])])
 
@@ -1867,28 +1801,24 @@ def test_v34_r3_load_rejects_zero_or_nonfinite_normalization_scales(tmp_path: Pa
     meta_p = mdir / "exact_key_meta.json"
     orig_text = meta_p.read_text()
 
-    # 1. Mutate mlp_sd[0] -> 0.0
     meta = json.loads(orig_text)
     meta["folds"][0]["exact_key_model"]["mlp_sd"][0] = 0.0
     meta_p.write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="non-positive normalization scale"):
         UnifiedExactKeyIssuer.load(mdir)
 
-    # 2. Mutate out_sd[0] -> 0.0
     meta = json.loads(orig_text)
     meta["folds"][0]["exact_key_model"]["out_sd"][0] = 0.0
     meta_p.write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="non-positive normalization scale"):
         UnifiedExactKeyIssuer.load(mdir)
 
-    # 3. Mutate out_sd[0] -> NaN
     meta = json.loads(orig_text)
     meta["folds"][0]["exact_key_model"]["out_sd"][0] = float("nan")
     meta_p.write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="non-positive normalization scale"):
         UnifiedExactKeyIssuer.load(mdir)
 
-    # 4. Mutate fit_gate_v31.scale[0] -> 0.0
     meta = json.loads(orig_text)
     if meta["folds"][0].get("fit_gate_v31") is not None:
         meta["folds"][0]["fit_gate_v31"]["scale"][0] = 0.0
@@ -1896,7 +1826,6 @@ def test_v34_r3_load_rejects_zero_or_nonfinite_normalization_scales(tmp_path: Pa
         with pytest.raises(ValueError, match="non-positive scale"):
             UnifiedExactKeyIssuer.load(mdir)
 
-    # 5. Malformed finite tensor shapes in exact_key_model and fit_gate_v31 must fail closed
     meta = json.loads(orig_text)
     meta["folds"][0]["exact_key_model"]["mlp_w1"] = meta["folds"][0]["exact_key_model"]["mlp_w1"][:-1]
     meta_p.write_text(json.dumps(meta))
@@ -1957,11 +1886,9 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
         ).write_parquet(pq)
         slate_hashes[panel] = hashlib.sha256(pq.read_bytes()).hexdigest()
 
-    # 1. Missing provenance.json -> fails closed
     with pytest.raises(RuntimeError, match="missing provenance.json"):
         verify_isodiff_provenance(iso_dir)
 
-    # 2. Valid provenance.json -> passes verify & attach
     prov_p = iso_dir / "provenance.json"
     prov = {
         "swapguard_passed": True,
@@ -1975,7 +1902,6 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     attached = attach_isodiff_parquets(df, [iso_dir / "w1.parquet"], verify_provenance=True)
     assert "isodiff_v3_delta" in attached.columns
 
-    # 2a. swapguard_passed missing or False -> fails closed
     for bad_sg in (False, None, "true"):
         prov_bad_sg = dict(prov)
         if bad_sg is None:
@@ -1987,24 +1913,20 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
             verify_isodiff_provenance(iso_dir)
     prov_p.write_text(json.dumps(prov))
 
-    # 2b. DB-only subset of a mixed Stage-A sidecar passes (>= 50% overlap), while wrong DB-only sidecar fails
     db_only_df = df.filter(pl.col("is_db"))
     attached_db = attach_isodiff_parquets(db_only_df, [iso_dir / "w1.parquet"], verify_provenance=True)
     assert "isodiff_v3_delta" in attached_db.columns
 
-    # 3. Tampered checkpoint bytes -> fails closed
     ckpt.write_bytes(b"tampered-checkpoint-bytes")
     with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):
         verify_isodiff_provenance(iso_dir)
     ckpt.write_bytes(b"fake-isodiff-checkpoint-bytes")
 
-    # 4. Tampered parquet bytes -> fails closed
     bad_pq = iso_dir / "w1.parquet"
     pl.DataFrame({"qid": [1], "ik14": ["ZZZ"], "isodiff_v3_delta": [0.1], "isodiff_v3_gate": [0.8]}).write_parquet(bad_pq)
     with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
         verify_isodiff_provenance(iso_dir)
 
-    # 5. Mismatched finalist roster -> fails closed even without provenance check
     mismatch_pq = tmp_path / "mismatch.parquet"
     pl.DataFrame(
         {
@@ -2017,7 +1939,6 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     with pytest.raises(ValueError, match="finalist-roster mismatch"):
         attach_isodiff_parquets(df, [mismatch_pq], verify_provenance=False)
 
-    # 6. Zero overlapping qids -> fails closed
     disjoint_q_pq = tmp_path / "disjoint_q.parquet"
     pl.DataFrame(
         {
@@ -2030,7 +1951,6 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     with pytest.raises(ValueError, match="zero overlapping qids"):
         attach_isodiff_parquets(df, [disjoint_q_pq], verify_provenance=False)
 
-    # 6b. Partial qid coverage (only 1 of 6 target queries present) -> fails closed via qid_coverage denominator!
     first_q = int(df["qid"][0])
     partial_df = df.filter(pl.col("qid") == first_q)
     partial_pq = tmp_path / "partial_q.parquet"
@@ -2045,7 +1965,6 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     with pytest.raises(ValueError, match="qid_coverage="):
         attach_isodiff_parquets(df, [partial_pq], verify_provenance=False)
 
-    # 6c. All-zero isodiff_v3_gate with verify_provenance=True -> fails closed!
     zero_dir = tmp_path / "zero_iso"
     zero_dir.mkdir()
     z_hashes: dict[str, str] = {}
@@ -2067,14 +1986,12 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     with pytest.raises(ValueError, match="zero active scored rows"):
         attach_isodiff_parquets(df, [zero_dir / "w1.parquet"], verify_provenance=True)
 
-    # 7. Missing/unreadable checkpoint_path -> fails closed
     prov_missing_ckpt = dict(prov)
     prov_missing_ckpt["checkpoint_path"] = str(tmp_path / "does_not_exist.pt")
     prov_p.write_text(json.dumps(prov_missing_ckpt))
     with pytest.raises(RuntimeError, match="checkpoint_path is missing or unreadable"):
         verify_isodiff_provenance(iso_dir)
 
-    # 8. issue_top25() with require_isodiff_provenance=True and no sidecar -> fails closed
     df_t, own_t, folds_t = _make_synthetic_slate(n_queries=15, seed=147)
     feats_t = extract_clean_slim_features(df_t, slim_engines=True)
     cfg_req = ExactKeyIssuerConfig(
@@ -2100,8 +2017,6 @@ def test_v34_r3_fixed_oof_boosting_rounds_independent_of_base_log() -> None:
         oof_it_full=12,
         oof_it_nd=12,
     )
-    # Run once from scratch and once reusing precomputed_base_fold (where base_log has NO it_phys/it_full/it_nd!):
-    # outer OOF predictions must be 0.0 ULP identical because both use fixed cfg.oof_it_*!
     fm1, _, oof1 = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=148)
     _, _, oof2 = train_exact_key_fold(
         feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=148, precomputed_base_fold=fm1.base_fold
@@ -2139,13 +2054,11 @@ def test_v34_r4_live_vs_offline_serving_parity_su34_and_no_c1_in_u_full(tmp_path
     mdir = tmp_path / "v34_r4_model"
     iss.save(mdir)
 
-    # Offline top-25 predictions
     off_top25, _, _, _ = iss.issue_top25(df_s, k=25)
     off_by_q: dict[int, list[str]] = {}
     for (qv,), grp in off_top25.sort(["qid", "rank"]).group_by("qid", maintain_order=True):
         off_by_q[int(qv)] = [str(s) for s in grp["smiles"].to_list()]
 
-    # Live serving entry point (`issue_v15_top25_and_submission`)
     qids = sorted(off_by_q.keys())
     qid_to_mid = {q: f"MOL_{q:04d}" for q in qids}
     sample_csv = tmp_path / "sample_submission.csv"
@@ -2188,17 +2101,14 @@ def test_v34_r4_fail_closed_c1_override_and_input_provenance(tmp_path: Path) -> 
         _collect_extra_physics_provenance,
     )
 
-    # 1. Missing C1 dir -> FileNotFoundError
     with pytest.raises(FileNotFoundError, match="--c1-scores-dir does not exist"):
         _collect_c1_override_provenance(tmp_path / "no_such_c1_dir")
 
-    # 2. Incomplete C1 dir -> FileNotFoundError
     c1_dir = tmp_path / "c1_v6"
     c1_dir.mkdir()
     with pytest.raises(FileNotFoundError, match="missing required C1 override parquet"):
         _collect_c1_override_provenance(c1_dir)
 
-    # 3. Complete C1 dir + score_summary.json -> captures all 5 hashes + ckpt hash
     ckpt_p = tmp_path / "c1_best.pt"
     ckpt_p.write_bytes(b"c1-v6-ckpt")
     for _, fname in _REQUIRED_C1_OVERRIDE_FILES:
@@ -2208,7 +2118,6 @@ def test_v34_r4_fail_closed_c1_override_and_input_provenance(tmp_path: Path) -> 
     assert set(c1_prov["per_slate_sha256"].keys()) == {"w1", "h1", "np500", "sg_right", "sg_perm"}
     assert c1_prov["checkpoint_sha256"] == hashlib.sha256(b"c1-v6-ckpt").hexdigest()
 
-    # 4. Extra physics dir -> captures all 5 SpecUni hashes + su34_provenance.json
     ep_root = tmp_path / "su34_run"
     ep_dir = ep_root / "export"
     ep_dir.mkdir(parents=True)
@@ -2256,7 +2165,6 @@ def test_v16_live_wiring_specuni_v34_isodiff_v3_fail_closed_and_parity(tmp_path:
     mdir = tmp_path / "v16_model"
     iss.save(mdir)
 
-    # 1. Offline Top-25 via issue_top25_from_components
     comp = iss.predict_components(feats)
     off_top25, _, _, _ = iss.issue_top25_from_components(feats, comp, k=25)
     off_by_q: dict[int, list[str]] = {}
@@ -2272,7 +2180,6 @@ def test_v16_live_wiring_specuni_v34_isodiff_v3_fail_closed_and_parity(tmp_path:
         for q in qids:
             w.writerow([qid_to_mid[q], "C"])
 
-    # 2. Fail-closed: missing isodiff_v3_* columns -> ValueError
     with pytest.raises(ValueError, match="missing columns"):
         issue_v15_top25_and_submission(
             df_full.drop("isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score"),
@@ -2284,7 +2191,6 @@ def test_v16_live_wiring_specuni_v34_isodiff_v3_fail_closed_and_parity(tmp_path:
             shard_telemetry={},
         )
 
-    # 3. Fail-closed: all-zero isodiff_v3_gate -> ValueError (both live & issue_top25_from_components)
     df_zero_iso = df_full.with_columns(pl.lit(0.0).alias("isodiff_v3_gate"), pl.lit(0.0).alias("isodiff_v3_delta"))
     with pytest.raises(ValueError, match="0 active isodiff_v3_gate"):
         issue_v15_top25_and_submission(
@@ -2300,7 +2206,6 @@ def test_v16_live_wiring_specuni_v34_isodiff_v3_fail_closed_and_parity(tmp_path:
     with pytest.raises(ValueError, match="0 active isodiff_gate"):
         iss.issue_top25_from_components(feats_zero, iss.predict_components(feats_zero), k=25)
 
-    # 4. Live serving with active IsoDiff-v3 + SpecUni v34 + c1_in_u_full=False -> exact Top-25 parity!
     out_csv = tmp_path / "v16_sub.csv"
     rec = issue_v15_top25_and_submission(
         df_full,
@@ -2343,7 +2248,6 @@ def test_v16_live_isodiff_v3_scorer_uncentered_parity_and_cli_forwarding(tmp_pat
     s_spec.loader.exec_module(sm)
     _make_cfg, build_parser = sm._make_cfg, sm.build_parser
 
-    # 1. Build a minimal real SpectrumStore (2 scans) + MolStore (3 real SMILES)
     sp_dir = tmp_path / "spectra_store"
     sp_dir.mkdir(parents=True, exist_ok=True)
     scans = [
@@ -2401,7 +2305,6 @@ def test_v16_live_isodiff_v3_scorer_uncentered_parity_and_cli_forwarding(tmp_pat
             for mol_rows, _scan_slots in bags:
                 k = len(mol_rows)
                 deltas = np.linspace(0.4, -0.2, k, dtype=np.float64)
-                # Deliberately return a centered `scores` array != base + delta to prove `_score_isodiff_v3_live` uses uncentered `fwd6v2_lce_bilat + delta`!
                 out.append({"delta_score": deltas, "scores": np.zeros(k, dtype=np.float64), "gate": 0.91})
             return out
 
@@ -2430,7 +2333,6 @@ def test_v16_live_isodiff_v3_scorer_uncentered_parity_and_cli_forwarding(tmp_pat
     )
     np.testing.assert_allclose(joined["isodiff_v3_gate"].to_numpy(), 0.91, atol=0.0, rtol=0.0)
 
-    # 2. Verify Kaggle launcher `_build_v15_stage_cmd` and `run_v15_stage` CLI forward `--isodiff-v3-ckpt` & `specuni_relpath`
     repo_root = Path(__file__).resolve().parents[2]
     k_spec = importlib.util.spec_from_file_location(
         "casmi_arm_v15_clean_5eng_v16test",
@@ -2483,8 +2385,7 @@ def test_v16_live_isodiff_v3_scorer_uncentered_parity_and_cli_forwarding(tmp_pat
     su_idx = cmd.index("--specuni-v33-ckpt")
     assert cmd[su_idx + 1] == str((v15_root / "specuni_v34/ema_stage2a.pt").resolve())
 
-    # Parse through run_v15_stage.py CLI -> V15ServingConfig
-    cli_args = cmd[2:]  # drop [sys.executable, stage_script]
+    cli_args = cmd[2:]
     parsed = build_parser().parse_args(cli_args)
     serving_cfg = _make_cfg(parsed)
     assert serving_cfg.isodiff_v3_ckpt == (v15_root / "isodiff_v3/best.pt").resolve()
@@ -2503,7 +2404,6 @@ def test_isodiff_v3_scan_selector_filters_empty_before_16_cap(tmp_path: Path) ->
 
     sp_dir = tmp_path / "spectra_17"
     sp_dir.mkdir(parents=True, exist_ok=True)
-    # Scan 0 is empty (0 peaks); scans 1..16 are 16 valid scans
     mz_parts: list[np.ndarray] = [np.zeros(0, dtype=np.float32)]
     in_parts: list[np.ndarray] = [np.zeros(0, dtype=np.float32)]
     for i in range(1, 17):
@@ -2535,12 +2435,10 @@ def test_isodiff_v3_scan_selector_filters_empty_before_16_cap(tmp_path: Path) ->
     ).write_parquet(sp_dir / "meta.parquet")
     store = SpectrumStore(sp_dir)
 
-    # Empty scan 0 and out-of-range 999 must be filtered BEFORE the 16-scan cap -> all 16 valid scans kept!
     sel = select_isodiff_scans([0, 999, *range(1, 17)], store, max_scans=16)
     assert sel == list(range(1, 17))
     assert len(sel) == 16
 
-    # Verify `_score_isodiff_v3_live` forwards all 16 valid scan slots to the scorer
     mc = mol_cache(tmp_path / "mc17")
     mc.rows(["CCO", "CCN"], workers=1)
     ms = MolStore(mc)
@@ -2603,21 +2501,17 @@ def test_apply_e2e_eq_partial_stagea_status2_live_tolerance_and_10pct_fail_close
     mdir = tmp_path / "e2e_partial_model"
     iss.save(mdir)
 
-    # Inject 1 null `e2e_v10_eq_score` Stage-A candidate (simulating status=2 RDKit/graph failure)
     df_one_null = df_eq_base.with_row_index("_ri").with_columns(
         pl.when(pl.col("_ri") == 0).then(None).otherwise(pl.col("e2e_v10_eq_score")).alias("e2e_v10_eq_score"),
         pl.when(pl.col("_ri") == 0).then(None).otherwise(pl.col("e2e_v2_eq_score")).alias("e2e_v2_eq_score"),
     ).drop("_ri")
 
-    # 1. Offline default `allow_partial_stagea=False` MUST still fail closed on 1 null
     with pytest.raises(ValueError, match="FAIL-CLOSED"):
         _apply_e2e_eq(df_one_null, mode="coalesce_sawri", context="offline_strict")
 
-    # 2. `allow_partial_stagea=True` preserves finite `e2e_score` (never overwrites with null!)
     res_ok = _apply_e2e_eq(df_one_null, mode="coalesce_sawri", context="live_ok", allow_partial_stagea=True)
     assert res_ok["e2e_score"][0] is not None and np.isfinite(res_ok["e2e_score"][0])
 
-    # 3. Live `issue_v15_top25_and_submission` succeeds with nan_scores == 0 and records n_null_e2e_eq_stagea == 1
     qids = sorted(df_one_null["qid"].unique().to_list())
     qid_to_mid = {int(q): f"MOL_{int(q):04d}" for q in qids}
     sample_csv = tmp_path / "sample.csv"
@@ -2638,7 +2532,6 @@ def test_apply_e2e_eq_partial_stagea_status2_live_tolerance_and_10pct_fail_close
     assert rec["nan_scores"] == 0
     assert rec["n_null_e2e_eq_stagea"] == 1
 
-    # 4. >10% null Stage-A rows MUST still fail closed even when allow_partial_stagea=True!
     n_null_bad = max(2, int(0.15 * df_eq_base.height))
     df_many_null = df_eq_base.with_row_index("_ri").with_columns(
         pl.when(pl.col("_ri") < n_null_bad).then(None).otherwise(pl.col("e2e_v10_eq_score")).alias("e2e_v10_eq_score"),

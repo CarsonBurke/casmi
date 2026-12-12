@@ -24,7 +24,6 @@ def case():
     scores = np.random.default_rng(38199).normal(size=(7, layout.scores[-1])).astype(np.float32)
     scores[:, :50] = np.linspace(0.99998, 1.00002, 50, dtype=np.float32)
     scores[:, layout.scores[2] : layout.scores[3]] = 0
-    # Ties at rank 25 must receive expected credit even when the slate has >25 ties.
     slots = np.array([[1, 2], [3, 4], [5, 6], [7, 8]])
     return c, scores, slots
 

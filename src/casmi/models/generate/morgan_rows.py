@@ -43,10 +43,7 @@ FINGERPRINT = f"morgan{MORGAN_RADIUS}-{MORGAN_BITS} bits"
 BLOCK = 4096
 WORDS = MORGAN_BITS // 64
 ESCAPE = 255
-# Two row stretches are read as one when the bytes between them are fewer than this: the mount's long reads are
-# 60x faster than its scattered ones, so reading past a gap beats a new request.
 MERGE_BYTES = 16 << 20
-# The longest read (and the buffer it fills): Linux returns at most 2 GiB from one read.
 READ_BYTES = 256 << 20
 
 
@@ -134,11 +131,10 @@ def _decode(buf: np.ndarray, count: np.ndarray, first: int, want: np.ndarray, ou
             bit = prev + g
             prev = bit
             if take:
-                # np.packbits is big-endian within a byte; the uint64 view is little-endian over bytes.
                 out[j, bit >> 6] |= np.uint64(1) << np.uint64(8 * ((bit >> 3) & 7) + 7 - (bit & 7))
         if take:
             j += 1
-            while j < len(want) and want[j] == row:  # a repeated row: the same bits
+            while j < len(want) and want[j] == row:
                 out[j] = out[j - 1]
                 j += 1
 
@@ -182,13 +178,12 @@ class MorganRows:
             return out, ok
         want = db_rows[order]
         blocks = np.unique(want // self.block)
-        gap = self.block_start[blocks[1:]] - self.block_start[blocks[:-1] + 1]  # bytes between touched blocks
+        gap = self.block_start[blocks[1:]] - self.block_start[blocks[:-1] + 1]
         cuts = np.flatnonzero(gap >= MERGE_BYTES) + 1
-        # Then no stretch longer than READ_BYTES: a cut wherever a stretch's bytes so far would pass it.
         parts = []
         for part in np.split(blocks, cuts):
             while len(part):
-                span = self.block_start[part + 1] - self.block_start[part[0]]  # bytes read to each block's end
+                span = self.block_start[part + 1] - self.block_start[part[0]]
                 k = max(1, int(np.searchsorted(span, READ_BYTES, "right")))
                 parts.append(part[:k])
                 part = part[k:]
@@ -251,7 +246,7 @@ def build(out: Path, db: Path, iso: Path, chunk: int = 1 << 17) -> dict:
             have = rows >= 0
             bits = np.unpackbits(np.asarray(fp[rows[have]]).view(np.uint8), axis=1)
             r, c = np.nonzero(bits)
-            r = np.flatnonzero(have)[r]  # rows of this batch
+            r = np.flatnonzero(have)[r]
             miss = np.flatnonzero(~have)
             if len(miss):
                 idx, _, lens = _morgan_bits_chunk(smiles.take(miss).to_pylist())
@@ -264,7 +259,7 @@ def build(out: Path, db: Path, iso: Path, chunk: int = 1 << 17) -> dict:
             cnt = np.empty(b - a, np.int64)
             first = np.empty(b - a, np.int64)
             k = _encode(r, c, b - a, buf, cnt, first)
-            heads = np.arange(-(-a // BLOCK) * BLOCK, b, BLOCK)  # the blocks starting in this batch
+            heads = np.arange(-(-a // BLOCK) * BLOCK, b, BLOCK)
             block_start[heads // BLOCK] = pos + first[heads - a]
             gaps.write(buf[:k].tobytes())
             pos += k
@@ -308,7 +303,6 @@ def verify(path: Path, db: Path, sample: int) -> dict:
     got, ok = store.fingerprints(rows, smiles)
     out = {"sample": sample, "vouched": int(ok.sum()), "equal": int((got == want).all(1).sum()),
            "read_s": round(time.monotonic() - t0, 2), "bytes_read": store.bytes_read,
-           # SMILES shifted by one row: the hash must refuse them.
            "shifted_vouched": int(store.fingerprints(rows[:1000], smiles[1:1001])[1].sum()),
            "zero_rows": int((want == 0).all(1).sum())}
     return out

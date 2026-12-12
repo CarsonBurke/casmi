@@ -43,7 +43,6 @@ def prefix16(values):
         data = chunk.to_arrow(compat_level=pl.CompatLevel.newest())
         if not pa.types.is_string_view(data.type):
             raise TypeError("Arrow string views unavailable")
-        # 16 bytes per Arrow view. Skip the length word, read the inline prefix.
         raw = np.ndarray(
             (len(data),), dtype="<u4", buffer=data.buffers()[1], offset=data.offset * 16 + 4, strides=(16,)
         )

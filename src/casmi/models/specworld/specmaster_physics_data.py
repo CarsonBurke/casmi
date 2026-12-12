@@ -45,15 +45,12 @@ from casmi.specworld.data import check_unsealed
 EXPECTED_H2_MASK_SHA_PREFIX = "43df5992b41e92b8"
 EXPECTED_LIB2_STRUCT_SHA_PREFIX = "d2f5772f5af56ee9"
 
-# Clean Forward-v6b domain weights (proven optimal against novel-scaffold overfitting)
 DOMAIN_WEIGHTS_V6B: dict[str, float] = {
     "timstof": 0.75,
     "orbitrap": 1.20,
     "qtof": 1.45,
     "itft": 1.25,
 }
-
-# Big-endian uint64 popcount & Tanimoto mining (NEVER bitorder="little"!)
 
 
 def sha256_file(path: Path) -> str:
@@ -93,7 +90,7 @@ def pack_morgan_bits_big_endian(bits_bool: np.ndarray) -> np.ndarray:
     arr = np.asarray(bits_bool, dtype=np.uint8)
     if arr.ndim != 2 or arr.shape[1] != 2048:
         raise ValueError(f"Expected (N, 2048) bit array, got {arr.shape}")
-    packed_u8 = np.packbits(arr, axis=1, bitorder="big")  # (N, 256)
+    packed_u8 = np.packbits(arr, axis=1, bitorder="big")
     return np.ascontiguousarray(packed_u8.view(">u8")).astype(np.uint64, copy=False)
 
 
@@ -120,16 +117,16 @@ def popcount_fp_u64(fp: np.ndarray) -> np.ndarray:
 
 @njit(parallel=True, cache=True)
 def mine_topk_same_formula_tanimoto(
-    owner_mc_row: np.ndarray,  # (N_own,) int64
-    owner_kh: np.ndarray,  # (N_own,) int64
-    owner_grp: np.ndarray,  # (N_own,) int64
-    owner_fp: np.ndarray,  # (N_own, 32) uint64
-    owner_pop: np.ndarray,  # (N_own,) int32
-    cand_grp_off: np.ndarray,  # (G + 1,) int64
-    cand_mc_row: np.ndarray,  # (N_cand,) int64
-    cand_kh: np.ndarray,  # (N_cand,) int64
-    cand_fp: np.ndarray,  # (N_cand, 32) uint64
-    cand_pop: np.ndarray,  # (N_cand,) int32
+    owner_mc_row: np.ndarray,
+    owner_kh: np.ndarray,
+    owner_grp: np.ndarray,
+    owner_fp: np.ndarray,
+    owner_pop: np.ndarray,
+    cand_grp_off: np.ndarray,
+    cand_mc_row: np.ndarray,
+    cand_kh: np.ndarray,
+    cand_fp: np.ndarray,
+    cand_pop: np.ndarray,
     k: int,
     max_scan_per_group: int = 2048,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -224,7 +221,6 @@ def mine_topk_same_formula_tanimoto(
                             min_val = mv
             j += step
 
-        # Insertion sort descending by Tanimoto
         for a in range(1, n_fill):
             key_t = top_t[a]
             key_r = top_r[a]
@@ -273,7 +269,6 @@ def build_permuted_swap_bags(
         f_src = src.get("formula", "")
         m_src = float(src.get("precursor_mz", 0.0))
         donor_idx = -1
-        # Search circularly for a genuinely different-formula & different-mass donor
         for off in range(1, n):
             cand_j = (bi + off) % n
             dst = bags[cand_j]
@@ -296,7 +291,6 @@ def build_permuted_swap_bags(
             perm_bags.append(pb)
             is_swapped.append(True)
         else:
-            # Skipped swap: carry original target index intact and mark is_swapped=False
             pb = dict(src)
             pb["orig_target_idx"] = int(src["truth_idx"])
             pb["is_perm"] = True
@@ -328,7 +322,6 @@ def build_full_corpus_isomer_index(
     out_dir.mkdir(parents=True, exist_ok=True)
     data_root = Path(data_root)
 
-    # 1. Hard SHA-256 & zero-exposure verification (NEVER touch data/splits/h2_frozen_*)
     mask_path = check_unsealed(data_root / "splits/h2_embargo_mask_library_open_v2.npy")
     st_path = check_unsealed(data_root / "library_open_v2/structures.parquet")
     scan_meta_path = check_unsealed(data_root / "cache/forward_v6_libopen2_epoch_v1/scan_meta.parquet")
@@ -351,7 +344,6 @@ def build_full_corpus_isomer_index(
     st_formulas = st_df["formula"].to_numpy()
     st_masses = st_df["mass"].to_numpy().astype(np.float64)
 
-    # Build strict V4 + H2 forbidden metric_key set
     from casmi.treecross.bienc import _build_strict_v4_blocked
 
     v4_blocked_keys = set(_build_strict_v4_blocked(root=data_root.parent)[0])
@@ -362,20 +354,17 @@ def build_full_corpus_isomer_index(
     h2_blocked_keys = set(str(k) for k in st_keys[h2_drop].tolist())
     forbidden_keys = v4_blocked_keys | h2_blocked_keys
 
-    # 2. Load V4+H2-clean scan_meta from forward_v6_libopen2_epoch_v1 (306k owners, 1.77M HR scans)
     sm_df = pl.read_parquet(scan_meta_path, columns=["scan_id", "mol_id", "domain", "mass"])
     sm_mol_id = sm_df["mol_id"].to_numpy().astype(np.int64)
     sm_scan_id = sm_df["scan_id"].to_numpy().astype(np.int64)
     sm_domain = sm_df["domain"].to_numpy()
 
-    # Double-verify zero leak on all owners
     uniq_mids = np.unique(sm_mol_id)
     h2_leak = int(h2_drop[uniq_mids].sum())
     v4_leak = sum(1 for m in uniq_mids if str(st_keys[m]) in v4_blocked_keys)
     if h2_leak != 0 or v4_leak != 0:
         raise RuntimeError(f"Embargo leak in scan_meta! h2_leak={h2_leak}, v4_leak={v4_leak}")
 
-    # Resolve mol_cache_row for all clean owners (ZERO RDKit!)
     mc = mol_cache()
     own_smiles_list = [str(st_smiles[m]) for m in uniq_mids]
     own_mc_rows = mc.rows(own_smiles_list).astype(np.int64)
@@ -384,7 +373,6 @@ def build_full_corpus_isomer_index(
     own_mc_rows = own_mc_rows[valid_own_mask]
     n_owners = len(uniq_mids)
 
-    # Map mol_id -> compact owner idx [0, n_owners)
     mid_to_oid = np.full(len(st_keys), -1, dtype=np.int64)
     mid_to_oid[uniq_mids] = np.arange(n_owners, dtype=np.int64)
     scan_oid = mid_to_oid[sm_mol_id]
@@ -393,7 +381,6 @@ def build_full_corpus_isomer_index(
     sm_scan_id = sm_scan_id[keep_scans]
     sm_domain = sm_domain[keep_scans]
 
-    # Sort scans by owner idx to build CSR owner_scan_off / owner_scans
     ord_s = np.argsort(scan_oid, kind="mergesort")
     scan_oid = scan_oid[ord_s]
     owner_scans = sm_scan_id[ord_s].astype(np.int64)
@@ -402,7 +389,6 @@ def build_full_corpus_isomer_index(
     np.add.at(owner_scan_off[1:], scan_oid, 1)
     np.cumsum(owner_scan_off, out=owner_scan_off)
 
-    # Clean Forward-v6b domain weights per owner (mean of scan domain weights)
     owner_weight = np.ones(n_owners, dtype=np.float64)
     for oi in range(n_owners):
         s0, s1 = int(owner_scan_off[oi]), int(owner_scan_off[oi + 1])
@@ -411,13 +397,11 @@ def build_full_corpus_isomer_index(
             owner_weight[oi] = float(DOMAIN_WEIGHTS_V6B.get(d0, 1.0))
     owner_weight /= max(1e-12, float(owner_weight.mean()))
 
-    # Owner keys, hashes, formulas, masses
     own_keys = [str(st_keys[m]) for m in uniq_mids]
     owner_kh = np.fromiter((_hash_key_str(k) for k in own_keys), dtype=np.int64, count=n_owners)
     own_forms = [str(st_formulas[m]) for m in uniq_mids]
     owner_mass = st_masses[uniq_mids].astype(np.float64)
 
-    # Assign compact formula_id to every distinct owner formula
     form_to_id: dict[str, int] = {}
     owner_fid = np.empty(n_owners, dtype=np.int64)
     for oi, f in enumerate(own_forms):
@@ -428,7 +412,6 @@ def build_full_corpus_isomer_index(
         owner_fid[oi] = fid
     n_fids = len(form_to_id)
 
-    # Build reciprocal measured isomer CSR per formula_id
     f_ord = np.argsort(owner_fid, kind="mergesort")
     recip_grp_owners = f_ord.astype(np.int64)
     recip_grp_off = np.zeros(n_fids + 1, dtype=np.int64)
@@ -438,8 +421,6 @@ def build_full_corpus_isomer_index(
     n_recip_groups = int((grp_sizes >= 2).sum())
     n_recip_owners = int(grp_sizes[grp_sizes >= 2].sum())
 
-    # 3. Mine hard same-formula Tanimoto rivals using big-endian uint64 Morgan2-2048 from IsomerStore
-    #    + COCONUT/LOTUS DistillStore NPs (strictly V4+H2 clean, present in mol_cache!)
     from casmi.e2s.isomers import IsomerStore, _vector
 
     iso = IsomerStore.open(
@@ -447,8 +428,7 @@ def build_full_corpus_isomer_index(
         splits=data_root / "splits",
         corpus=data_root / "corpus/structures.parquet",
     )
-    iso_fp = iso.fp  # (90.8M, 32) uint64 big-endian memmap
-    # Vectorized lookup of all 51k owner formulas in IsomerStore via _vector + iso.groups_of!
+    iso_fp = iso.fp
     fid_to_form = [""] * n_fids
     for f_str, fid in form_to_id.items():
         fid_to_form[fid] = f_str
@@ -537,8 +517,6 @@ def build_full_corpus_isomer_index(
             if not need_own and not need_np:
                 break
 
-    # Assemble combined same-formula candidate pool:
-    # (1) All clean library_open_v2 owners with valid FP
     own_pop = popcount_fp_u64(owner_fp)
     own_has_fp = own_pop > 0
     cand_fids_list.append(owner_fid[own_has_fp])
@@ -546,7 +524,6 @@ def build_full_corpus_isomer_index(
     cand_kh_list.append(owner_kh[own_has_fp])
     cand_fp_list.append(owner_fp[own_has_fp])
 
-    # (2) All matched clean COCONUT+LOTUS NPs with valid FP
     if np_fp_rows:
         cand_fids_list.append(np.asarray(np_fid_ok, dtype=np.int64))
         cand_mc_list.append(np.asarray(np_mcr_ok, dtype=np.int64))
@@ -584,7 +561,6 @@ def build_full_corpus_isomer_index(
         int(max_scan_per_group),
     )
 
-    # 4. Filter s3_fit (lists-s3-strict): unconditionally exclude blocked-fit-bags.parquet + H2 embargo!
     s3_dir = check_unsealed(data_root / "tmp/iso_unified_20261124/lists-s3-strict")
     s3_bags_df = pl.read_parquet(s3_dir / "bags.parquet")
     blk_fit_path = data_root / "tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
@@ -613,7 +589,6 @@ def build_full_corpus_isomer_index(
             continue
         s3_clean_indices.append(idx_b)
 
-    # Save compact index artifacts
     np.savez(
         out_dir / "owners.npz",
         owner_mol_id=uniq_mids.astype(np.int64),
@@ -695,8 +670,8 @@ def _water_fill_cpu(n_pk: np.ndarray, valid: np.ndarray, p_max: int) -> np.ndarr
 
 def pack_dense_spec_bag_cpu(
     raw_np: dict[str, np.ndarray],
-    bag_scans: np.ndarray,  # (B, S_max) int64
-    bag_s_valid: np.ndarray,  # (B, S_max) bool
+    bag_scans: np.ndarray,
+    bag_s_valid: np.ndarray,
     *,
     p_max: int = 160,
 ) -> dict[str, np.ndarray]:
@@ -747,7 +722,6 @@ def pack_dense_spec_bag_cpu(
                 continue
             w_slice = p_w_all[p0 : p0 + p_tot]
             if nk < p_tot:
-                # Top-nk strongest peaks sorted by m/z
                 top_loc = np.argpartition(w_slice, -nk)[-nk:]
                 top_loc = top_loc[np.argsort(p_mz_all[p0 + top_loc])]
             else:
@@ -829,17 +803,14 @@ class FullCorpusIsomerBagSource:
         self.owner_probs = self.owner_weight / max(1e-12, float(self.owner_weight.sum()))
         self.n_owners = len(self.owner_mol_id)
 
-        # Precompute mass-sorted index for close-mass (±12 ppm) fallback ONLY when a formula has <2 isomers
         m_ord = np.argsort(self.owner_mass, kind="mergesort")
         self.mass_sorted_val = self.owner_mass[m_ord]
         self.mass_sorted_mc = self.owner_mc_row[m_ord]
 
-        # Reciprocal groups with >= 2 clean measured isomers
         gsz = np.diff(self.recip_grp_off)
         self.recip_fids = np.flatnonzero(gsz >= 2).astype(np.int64)
         self.has_recip = gsz >= 2
 
-        # Load clean s3_fit bags
         s3_z = np.load(self.index_dir / "s3_clean.npz", allow_pickle=False)
         self.s3_clean_idx = s3_z["clean_bag_indices"].astype(np.int64)
         self._s3_bags: list[dict] | None = None
@@ -852,7 +823,6 @@ class FullCorpusIsomerBagSource:
         bags_df = pl.read_parquet(s3_dir / "bags.parquet")
         cands_df = pl.read_parquet(s3_dir / "lists_s3.parquet")
         keep_set = set(self.s3_clean_idx.tolist())
-        # Group candidates by bag_id
         row_col = "mol_row" if "mol_row" in cands_df.columns else "row"
         cand_map: dict[int, tuple[list[int], int]] = {}
         for bid, grp in cands_df.select("bag_id", row_col, "is_true").group_by("bag_id", maintain_order=False):
@@ -905,7 +875,6 @@ class FullCorpusIsomerBagSource:
             can_pair = (len(bags) + 2 <= batch_size) and ((g1 - g0) >= 2) and (rng.random() < p_recip_pair)
 
             if can_pair:
-                # Pick a distinct measured same-formula partner B
                 partner_oi = oi
                 for _ in range(8):
                     cand = int(self.recip_grp_owners[int(rng.integers(g0, g1))])
@@ -995,7 +964,6 @@ class FullCorpusIsomerBagSource:
                 slate.append(r_b)
                 seen.add(r_b)
 
-        # 1. Hard Tanimoto-nearest same-formula rivals (interleaving A & B's hardest rivals)
         hr_a = self.hard_mc_rows[oi]
         hr_b = self.hard_mc_rows[partner_oi] if partner_oi >= 0 else None
         for j in range(hr_a.shape[0]):
@@ -1011,7 +979,6 @@ class FullCorpusIsomerBagSource:
                     slate.append(rb)
                     seen.add(rb)
 
-        # 2. Additional measured same-formula isomers from library_open_v2
         g0, g1 = int(self.recip_grp_off[fid]), int(self.recip_grp_off[fid + 1])
         if g1 - g0 > 1 and len(slate) < self.k_cands:
             n_try = min(g1 - g0, (self.k_cands - len(slate)) * 3)
@@ -1024,7 +991,6 @@ class FullCorpusIsomerBagSource:
                     slate.append(ro)
                     seen.add(ro)
 
-        # 3. Close-mass (±12 ppm) fallback ONLY if formula bucket had < 2 unique structures (NEVER uniform random!)
         if len(slate) < 2:
             m = float(self.owner_mass[oi])
             tol = max(m * 12e-6, 0.01)
@@ -1054,7 +1020,6 @@ class FullCorpusIsomerBagSource:
             rows = b["mol_rows"]
             t_idx = b["truth_idx"]
             if len(rows) > self.k_cands:
-                # Keep truth + top-(k_cands-1) hardest candidates
                 keep = [t_idx] + [j for j in range(len(rows)) if j != t_idx][: self.k_cands - 1]
                 rows = [rows[j] for j in keep]
                 t_idx = 0
@@ -1118,7 +1083,6 @@ def pack_specmaster_bags(
     all_bags = list(bags) + perm_bags
     B_tot = len(all_bags)
 
-    # 1. Collect unique molecules and unique spectra across all bags
     mol_list: list[int] = []
     spec_list: list[int] = []
     for b in all_bags:
@@ -1130,7 +1094,6 @@ def pack_specmaster_bags(
     mol_to_u = {int(r): i for i, r in enumerate(mols_u.tolist())}
     spec_to_u = {int(s): i for i, s in enumerate(specs_u.tolist())}
 
-    # 2. Denoise ONLY the unique scans in this batch (exact SpecDenoise ABC parity)
     denoise_cfg = DenoiseConfig.from_mode(denoise_mode)
     if denoise_cfg.enabled:
         off = spectra.off
@@ -1173,7 +1136,6 @@ def pack_specmaster_bags(
         mini_sp = spectra
         local_specs = specs_u
 
-    # 3. Build pair indices (mol_u, spec_u) and bag metadata arrays
     bag_mols = np.full((B_tot, c_max), -1, dtype=np.int64)
     bag_c_valid = np.zeros((B_tot, c_max), dtype=np.bool_)
     bag_scans = np.full((B_tot, s_max), -1, dtype=np.int64)
@@ -1223,7 +1185,6 @@ def pack_specmaster_bags(
     pair_m_arr = np.asarray(pair_m, dtype=np.int64)
     pair_s_arr = np.asarray(pair_s, dtype=np.int64)
 
-    # 4. Pack ragged arrays using RaggedCollator (handles BOTH PackedStore and GatheredStore!)
     i_mol_global = mols_u[pair_m_arr]
     i_spec_local = local_specs[pair_s_arr]
     n_m = len(mols_u)
@@ -1255,7 +1216,6 @@ def pack_specmaster_bags(
 
     n_rows_cap = _p2(int(np.ceil((tot_atoms + n_m) / float(row_len))) + n_m // 2 + 8, 16)
     n_chunks_cap = _p2(int(np.sum(np.ceil(np.maximum(mol_frags, 1) / float(chunk_len)))) + 8, 16)
-    # Subformula-density-scaled edge cap (0 edge overflows!)
     edge_cap = _p2(max(tot_peaks * hits * 2, tot_peaks * 12) + 1024, 4096)
 
     shape = RaggedShape(
@@ -1283,7 +1243,6 @@ def pack_specmaster_bags(
     buf_np = res["buf"].numpy() if isinstance(res["buf"], torch.Tensor) else res["buf"]
     raw_np = collator.views(buf_np)
 
-    # 5. Assemble dense `(B_tot, P_max)` spectrum bag on CPU (ZERO `.item()` GPU syncs!)
     spec_bag_np = pack_dense_spec_bag_cpu(raw_np, bag_scans, bag_s_valid, p_max=p_max)
 
     def _to_t(arr: np.ndarray) -> torch.Tensor:
@@ -1348,7 +1307,6 @@ class AsyncBatchPrefetcher:
             self._pending, return_when=concurrent.futures.FIRST_COMPLETED
         )
         fut = next(iter(done))
-        # Put back any other completed futures so none are lost
         for other in done:
             if other is not fut:
                 self._pending.add(other)

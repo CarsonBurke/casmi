@@ -37,7 +37,6 @@ def arrange(table):
     pick = table["selected"].to_numpy()
     source = np.where(pick, pick.cumsum() - 1, pick.sum() + (~pick).cumsum() - 1)
     keys = ["pair", *data.CHANNEL]
-    # Resolve ties between e.g. 10+30 and 20 by full vector, never by acquisition or label.
     doses = {f"level{i}": pl.col("ce").list.get(i) for i in range(6)}
     sorted_rows = table.with_columns(pl.Series("source", source), **doses).sort(*keys, "energy", *doses)
     groups = sorted_rows.group_by(*keys, maintain_order=True).agg(

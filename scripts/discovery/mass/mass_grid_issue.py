@@ -71,9 +71,6 @@ def ward(hist, width):
     first = np.arange(len(occupied))
     weights = hist[occupied].astype(np.float64)
     means = occupied.astype(np.float64) + 0.5
-    # Parallel rounds recover the hierarchy, not its chronological cut.
-    # A cheap pair created in a later round can precede a distant expensive
-    # pair from round one. Rank the removed boundaries by global cost.
     level = np.full(len(first), np.inf)
     while len(first) > 1:
         a, b = weights[:-1], weights[1:]
@@ -95,7 +92,6 @@ def ward(hist, width):
 def collect():
     rows = fit_projection.fit_rows()
     owners = np.unique(rows[:, 1])
-    # 2**21 cells extend beyond any measured m/z. Access is range-checked.
     hist = np.zeros(1 << 21, np.float64)
     seen = []
     n = 0

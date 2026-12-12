@@ -18,7 +18,6 @@ def test_pair_reuses_real_pack_and_times_only_unhooked_abba(toy_world, monkeypat
     cfg = model.joint_cfg
     spectra = toy_world["packed"]
     bag = toy_world["bags"][0]
-    # Exercise two gradient passes under a single allowance.
     sampler = profile.p.live._sample_k_grad_rows
 
     def force_miss(scores, valid, **kwargs):
@@ -52,8 +51,6 @@ def test_pair_reuses_real_pack_and_times_only_unhooked_abba(toy_world, monkeypat
     assert [event for event, _ in events] == ["work", *(["measurement"] * 4), "paired"]
     counts = events[0][1]["diagnostics"]
     assert counts["A"]["aux"]["energy_pairs"]
-    # Each dense padded attention block costs just over 512 MiB. A single
-    # shared allowance saves the first of the two calls.
     assert counts["A"]["replay"]["cascade_slots"] == [4096, 4096]
     assert counts["B"]["replay"]["cascade_slots"] == [4096]
     assert not counts["B"]["replay"]["energy_pairs"]

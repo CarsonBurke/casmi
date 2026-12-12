@@ -26,14 +26,12 @@ def reference(scores, groups, live):
 
 
 def test_correct_assignment_still_pushes_the_losing_spectrum():
-    # A wins twice. The assignment margin is positive. Only B needs a correction.
     scores = torch.tensor([[3.0, 0.0], [1.0, 0.0]], requires_grad=True)
     loss = pair_objective.paired_loss(scores, torch.tensor([2, 2]), torch.tensor([True, True]))
     torch.testing.assert_close(loss, F.softplus(torch.ones(2)))
     (grad,) = torch.autograd.grad(loss.sum(), scores)
     torch.testing.assert_close(grad[0], torch.zeros(2))
     torch.testing.assert_close(grad[1], 2 * torch.sigmoid(torch.ones(2)) * torch.tensor([1.0, -1.0]))
-    # The same exchange with no common preference already solves both rows.
     balanced = pair_objective.paired_loss(torch.eye(2), torch.tensor([2, 2]), torch.tensor([True, True]))
     assert (balanced < loss).all()
 
@@ -103,9 +101,6 @@ def test_complete_objective_adds_only_the_measured_term(amp):
     assert result.shape == (5,)
     torch.testing.assert_close(result[1:], original[1:], rtol=0, atol=0)
     torch.testing.assert_close(result[0], expected)
-    # Both terms share a matmul in the new loss. Separate references can
-    # round their gradients separately in BF16, so compare full gradients
-    # against the FP32 reference and check finiteness for both dtypes.
     gradients = torch.autograd.grad(result[0], tuple(model.parameters()))
     assert all(torch.isfinite(grad).all() for grad in gradients)
     if not amp:

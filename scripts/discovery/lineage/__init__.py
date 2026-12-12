@@ -210,7 +210,6 @@ def measured():
     lib = touched(source("lib_nb.npy", ORIGIN + "synth-analog/", aug), synth_ok, len(m))
     check((~(used | lib) | prev).all(), "unlicensed context")
 
-    # Project by corpus mol_id. The teacher includes owners without a Writer row.
     corpus = pl.read_parquet(
         i.bind(CORPUS, _signed(signed, CORPUS)), columns=["mol_id", "key", "metric_key", "smiles"]
     )
@@ -270,8 +269,6 @@ def measured():
     )
     check(not np.isin(mx[masks["train"]], tx[strict]).any(), "retained blocked owner")
     path = ROOT / "measured.npz"
-    # Keep only small ordered arrays and masks. Reuse the shared fingerprint
-    # index for donor chemistry rather than saving a second chemistry store.
     np.savez_compressed(
         path,
         **masks,

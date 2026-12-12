@@ -75,7 +75,6 @@ class Inventory:
         available = np.zeros(len(lib.mol_mk), dtype=np.uint8)
         for neg in (0, 1):
             available[lib.spec_mol[allowed & (lib.is_neg == neg)]] |= 1 << neg
-        # Raw IK14s absent from the metric alphabet still need distinct veto IDs.
         aliases = dict(lib.mk_id)
 
         def index(x):
@@ -89,7 +88,6 @@ class Inventory:
     def nearest(self, bits, modes, omit, k=8):
         rows = np.asarray(bits, dtype=np.uint64)
         require(rows.shape == (len(modes), 32) and len(rows) == len(omit), "unaligned structures")
-        # Existing Morgan caches and the served library both use MSB-first packing.
         counts = np.bitwise_count(rows).sum(axis=1, dtype=np.int64)
         excluded = np.array(
             [[self.aliases.get(q.encode(), -1) for q in pair] for pair in omit], dtype=np.int64

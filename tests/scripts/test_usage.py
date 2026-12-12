@@ -12,8 +12,8 @@ import pytest
 
 from casmi.usage import GIB, Scope, Workers, cgroup, process
 
-HELD = 300 * 2**20  # bytes each worker allocates and touches
-BUSY = 0.3  # CPU seconds each worker burns
+HELD = 300 * 2**20
+BUSY = 0.3
 
 _BARRIER = None
 
@@ -29,7 +29,7 @@ def _task(_: int) -> dict:
     start = time.process_time()
     while time.process_time() - start < BUSY:
         held[::4096] += 1.0
-    _BARRIER.wait()  # both workers hold their memory now
+    _BARRIER.wait()
     time.sleep(0.5)
     _BARRIER.wait()
     reading = process()
@@ -55,10 +55,9 @@ def test_worker_readings_count_each_worker(pooled):
     for r in readings:
         workers.add(r)
     got = workers.report()
-    assert got["workers"] == 2  # two workers: the barrier lets neither task finish alone
+    assert got["workers"] == 2
     assert got["cpu_s"] >= 2 * BUSY and got["largest_peak_rss_gb"] >= HELD / GIB
     assert all(r["peak_rss_gb"] >= HELD / GIB for r in readings)
-    # The parent's RUSAGE_CHILDREN never waited for them (the forkserver's children): it missed their CPU.
     assert children < BUSY
 
 
@@ -66,7 +65,6 @@ def test_scope_counts_the_workers(pooled):
     readings, report, _ = pooled
     if report is None:
         pytest.skip("no cgroup v2 accounting here")
-    # The cgroup holds the workers: its CPU covers theirs, and both held HELD at once (sampled every 0.05 s).
     assert report["cpu_s"] >= sum(r["cpu_s"] for r in readings) - 0.05
     assert report["anon_peak_gb"] - report["anon_start_gb"] >= 1.9 * HELD / GIB
     assert report["memory_peak_gb"] is None or report["memory_peak_gb"] >= report["anon_peak_gb"] * 0.99
@@ -105,7 +103,6 @@ def test_rss_wrapper_measures_the_scope_systemd_run_makes(tmp_path):
     assert record["exit"] == 0 and scope["dedicated"] and scope["cgroup"].endswith(".scope")
     assert scope["cgroup"] != str(cgroup())
     assert scope["cpu_s"] >= 2 * BUSY and scope["anon_peak_gb"] >= 1.9 * HELD / GIB
-    # The command's own process is all RUSAGE_CHILDREN saw: neither worker's memory.
     assert record["largest_waited_rss_gb"] < HELD / GIB
 
 
@@ -127,12 +124,12 @@ def test_an_mlq_attempts_own_scope_is_dedicated_beside_a_sibling(tmp_path, monke
     scope = tmp_path / "mlq-77-19157-bee3b5e5.scope"
     scope.mkdir()
     (scope / "cgroup.stat").write_text("nr_descendants 0\nnr_dying_descendants 0\n")
-    (scope / "cgroup.procs").write_text("1\n")  # init: neither this process's ancestor-free kin nor its descendant
+    (scope / "cgroup.procs").write_text("1\n")
     monkeypatch.delenv("MLQ_JOB_ID", raising=False)
     assert not dedicated(scope)
     monkeypatch.setenv("MLQ_JOB_ID", "78")
-    assert not dedicated(scope)  # another job's scope
+    assert not dedicated(scope)
     monkeypatch.setenv("MLQ_JOB_ID", "77")
     assert dedicated(scope)
     (scope / "cgroup.stat").write_text("nr_descendants 1\n")
-    assert not dedicated(scope)  # a child cgroup's processes are not in cgroup.procs
+    assert not dedicated(scope)

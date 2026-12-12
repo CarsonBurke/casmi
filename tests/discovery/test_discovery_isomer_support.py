@@ -17,8 +17,6 @@ def arrays():
     formula[:, 0] = [1, 2, 3, 4]
     owners = np.arange(5, dtype=np.uint32) + 11
     group = np.array([3, 1, 0, 2, 3], np.int32)
-    # Composition order differs from native DB addresses. Cases include an
-    # empty group and two adjacent eligible-rank holes at the beginning.
     native = np.array([0, 1, 5, 55])
     starts = np.array([0, 70, 60, 2])
     excluded = np.array([0, 3, 6, 7])

@@ -196,7 +196,6 @@ def build_compact_iso_pack(
         if p.is_file():
             receipt.write(p, json.loads(p.read_text()) | {"rows_id": row_id})
     table = pl.read_parquet(pack_dir / "table.parquet")
-    # Preserve smiles for drawings.parquet & rewrite table digest if needed (table already has qid, ik14, formula, row, ok)
     table_with_sm = table.join(
         nominees.select(pl.col("qid").cast(table.schema["qid"]), "ik14", "smiles"),
         on=["qid", "ik14"],
@@ -207,7 +206,6 @@ def build_compact_iso_pack(
     drawings_path.parent.mkdir(parents=True, exist_ok=True)
     unique_drawings.write_parquet(drawings_path)
 
-    # Edge count on GPU (FP16-safe on T4)
     bb_ckpt = package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"]
     bb_cfg = omni.network_config(bb_ckpt, None)
     adducts = tuple(torch.load(bb_ckpt, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
@@ -369,7 +367,6 @@ def main() -> None:
     bundle_obj = json.loads(bundle_bytes.decode("utf-8"))
     bundle_version = str(bundle_obj.get("version", ""))
 
-    # Fail fast BEFORE packing if C1 gating requires a pinned corpus and `--c1-corpus-dir` is omitted/missing!
     c1_dir_eff = resolve_c1_corpus_dir(
         c1_ckpt=args.c1_ckpt,
         c1_corpus_dir=args.c1_corpus_dir,
@@ -385,7 +382,6 @@ def main() -> None:
     queries_path = args.test_dir / "queries.parquet"
     spectra_store_dir = args.test_dir / "spectra_store"
 
-    # Optional qids subsetting for fast local dry runs: filter BOTH slots AND queries to exact active_qids!
     active_qids: list[int] | None = None
     if args.qids_json is not None:
         from casmi.queries import read_queries as _read_sub_queries
@@ -424,8 +420,6 @@ def main() -> None:
         print(f"[v8-stage] compact iso_pack ready: {json.dumps(pack_rep)}", flush=True)
         return
 
-    # Run omni.pack + omni.count in a short child subprocess so 100% of GPU-0 CUDA context is freed
-    # before launching serve_v8_on_v7fix.py (critical for 15 GiB T4 headroom!).
     pack_cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -451,7 +445,6 @@ def main() -> None:
     subprocess.run(pack_cmd, check=True)
     pack_rep = json.loads(pack_rep_path.read_text())
 
-    # Auto-detect devices (2xT4 -> "0,1", 1 GPU -> None)
     import torch
 
     devices_arg = args.devices
@@ -539,7 +532,6 @@ def main() -> None:
     if devices_arg:
         cmd.extend(["--devices", devices_arg])
 
-    # Attach live hybrid analogs for Iso-RAG + TreeCross-RAG if present (filtering to pack_queries qids)
     analogs_path = args.test_dir / "work/analogs.parquet"
     if analogs_path.is_file() and (args.corpus_dir / "spectra_store").is_dir():
         pack_qids = pl.read_parquet(pack_dir / "queries.parquet", columns=["qid"]).with_columns(pl.col("qid").cast(pl.Int64))

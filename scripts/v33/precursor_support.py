@@ -63,7 +63,6 @@ def db_spans(store, banned: np.ndarray, hyp: PrecursorHypothesis, ppm: float = 2
         return ()
     if hyp.elem_filter:
         keep = _elem_filter_mask(store.group_formula[lo:hi], hyp.elem_filter)
-        # Only visit edges of eligible formula runs, then split at deleted rows.
         bounds = np.flatnonzero(np.diff(keep, prepend=False, append=False))
         offsets = store.group_off[lo + bounds].reshape(-1, 2).tolist()
     else:
@@ -314,7 +313,6 @@ def residual(store, pairs, banned, wanted, panel, fields):
         truth = panel["truth_key"][i].encode("ascii")
         rows = candidates[keys == truth]
         result["index_hits"] += int(bool(len(rows)))
-        # Cross-check the in-window lookup independently by full-store skeleton.
         found = contains_any(db_union(pairs[i].old), rows)
         require(found == bool(fields["old_db"][i]), "different exact DB support under inverse lookup")
         if fields["old_eligible"][i]:
@@ -341,7 +339,6 @@ def adjudicate(store, pairs, banned):
 
     data = Path("data")
     panel = population(data)
-    # Join only previously published rank-one indicators for declared controls.
     keys = ["uid", "truth_key", "family"]
     history = pl.read_parquet(
         checked(data / "tmp/reach_vs_order_20261211/per_query.parquet", ANCHOR_SHA),

@@ -9,9 +9,6 @@ from scripts.discovery import path_alias_direction as direction
 
 
 def fixture():
-    # First direction (truth=0) peaks 0 and 1 denote one route repeated
-    # in two scans. Peak 2 is ambiguous. Peak 3 has an opposing K1 mark.
-    # The reciprocal direction (truth=3) has a singleton on its rival.
     slots = np.array([[[0, 1], [3, 2]]])
     values = np.zeros((2, 96, 16), np.float32)
     values[:, 1, 5] = 1

@@ -288,7 +288,6 @@ def build_lib_key_row_index(
         key_meta[k] = (int(mid), str(smi), str(fml), str(k))
         mol_to_key[int(mid)] = k
 
-    # Filter HR valid physical rows belonging to cached valid mol_ids and group by (key, canon_lib)
     v_idx = np.flatnonzero(valid_row)
     v_mols = ref_store.mol_id[v_idx].astype(np.int64)
     v_df = pl.DataFrame(
@@ -333,14 +332,12 @@ def pick_lib_row(
     entries = key_lib_rows.get(key)
     if not entries:
         return -1
-    # Pass 1: polarity-matched row outside forbidden_libs
     for clib, prow, nrow, _arow in entries:
         if forbidden_libs and clib in forbidden_libs:
             continue
         cand = nrow if neg_only else prow
         if cand >= 0 and valid_row_mask[cand]:
             return int(cand)
-    # Pass 2: any HR row outside forbidden_libs
     for clib, _prow, _nrow, arow in entries:
         if forbidden_libs and clib in forbidden_libs:
             continue
@@ -377,13 +374,6 @@ def merge_bag_union_donors(
     Returns `(ranked_list, counts)` where each item is `(key, lib_row, sim, source)` with
     `source in {"se_only", "fl_only", "both"}`.
     """
-    # Note on `exclude_same_lib`:
-    # - Different-molecule analog donors (`key != truth_key`) are allowed from ANY library (matching
-    #   both V4 `fit-r25`/`w1-r25` and live `v10-Native` `live_donors`), strictly gated by `global_excl`
-    #   + `quarantine_donors` / per-bag copy-component quarantine.
-    # - Same-molecule donors (`key == truth_key`, possible only on `s3_fit` Flash donors) STRICTLY
-    #   enforce `forbidden_libs` (`exclude_same_lib`) so exact-key training never uses a same-lib scan,
-    #   and `_same_ion` enforces `qlib != rlib` for all `exact_eligible` prefix slots.
     se_k: list[str] = []
     se_s: list[float] = []
     se_row_map: dict[str, int] = {}
@@ -463,10 +453,6 @@ def merge_bag_union_donors(
         out.append((k, lrow, sim_val, src))
     return out, counts
 
-
-# ---------------------------------------------------------------------------
-# Parallel sharded iso-rag-sidecar-v3 worker (bit-exact with library_pack.py)
-# ---------------------------------------------------------------------------
 
 _W_CTX: dict = {}
 
@@ -661,7 +647,6 @@ def build_sidecar_v3_parallel(
     if cands_s["smiles"].null_count():
         raise ValueError("Missing candidate SMILES in drawings.parquet")
 
-    # Verify PackedSpectra binding once in parent
     q_store = SpectrumStore(query_store_dir)
     packed = PackedSpectra.load(spectra_dir)
     bearing = pl.col("bag_id").is_in(cands_s["bag_id"].unique().implode())
@@ -685,7 +670,6 @@ def build_sidecar_v3_parallel(
     if donors_s.filter((pl.col("rank") >= peak_width) & pl.col("exact_eligible")).height:
         raise ValueError("donor-only tail slots cannot authorize exact-key evidence")
 
-    # Precompute packed Morgan fingerprints ONCE across all unique candidate + donor SMILES
     uniq_smis_s = pl.concat([cands_s["smiles"], donors_s["smiles"]]).unique().sort()
     uniq_smis = uniq_smis_s.to_list()
     smi_to_idx = {s: i for i, s in enumerate(uniq_smis)}
@@ -701,7 +685,6 @@ def build_sidecar_v3_parallel(
     bag_spectra_list = bags_s["spectra"].to_list()
     B = len(bag_ids_np)
 
-    # CSR offsets for candidates and donors aligned with sorted `bag_ids_np`
     c_bids = cands_s["bag_id"].to_numpy().astype(np.int64)
     c_bpos = np.searchsorted(bag_ids_np, c_bids)
     c_counts = np.bincount(c_bpos, minlength=B)
@@ -734,7 +717,6 @@ def build_sidecar_v3_parallel(
             continue
         cs0, cs1 = int(c_off[b0]), int(c_off[b1])
         ds0, ds1 = int(d_off[b0]), int(d_off[b1])
-        # Slice only fingerprints referenced in this chunk to minimize IPC size
         used_fp_idx = np.unique(np.concatenate([c_sidx_np[cs0:cs1], d_sidx_np[ds0:ds1]]))
         remap = np.empty(len(uniq_smis), dtype=np.int32)
         remap[used_fp_idx] = np.arange(len(used_fp_idx), dtype=np.int32)
@@ -937,7 +919,6 @@ def cmd_ann(args: argparse.Namespace) -> None:
             bag_ids = bags["bag_id"].cast(pl.Int64).to_numpy()
             spectra_lists = [sorted(int(x) for x in s if x is not None) for s in bags["spectra"].to_list()]
 
-            # Deduplicate identical spectra bags so duplicate variants get bit-exact identical ANN rows
             uniq_map: dict[tuple[int, ...], int] = {}
             uniq_spectra: list[list[int]] = []
             bag_to_uniq = np.empty(len(bag_ids), dtype=np.int32)
@@ -1020,7 +1001,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
     ref_struct = pl.read_parquet(lib_dir / "structures.parquet", columns=["mol_id", "key", "smiles", "formula"])
     keys_df = pl.read_parquet(se_idx_dir / "keys.parquet")
 
-    # Pre-verify Morgan cache parseability for all library_open_v2 cached keys ONCE
     all_lib_smis_s = ref_struct.join(keys_df.select("mol_id"), on="mol_id", how="semi")["smiles"].unique()
     all_lib_smis = all_lib_smis_s.to_list()
     mc = morgan_cache()
@@ -1046,7 +1026,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
     lib_rep_rows = keys_df["rep_lib_row"].to_numpy().astype(np.int64)
     key_to_idx = {k: i for i, k in enumerate(lib_keys) if k in key_meta}
 
-    # Build key -> smiles lookup (library_open_v2 + corpus + old library + H1/NP500 owners for truth/flash quality audit)
     key_to_smiles: dict[str, str] = {k: meta[1] for k, meta in key_meta.items()}
     for extra_st in (data_root / "library/structures.parquet", data_root / "corpus/structures.parquet"):
         if extra_st.is_file():
@@ -1054,7 +1033,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
             for k, smi in edf.iter_rows():
                 if k and smi and k not in key_to_smiles:
                     key_to_smiles[str(k)] = str(smi)
-    # Include H1 & NP500 truth_smiles from eval bags so pure-analog quality audit covers 100% of H1 (154q) & NP500 (500q)
     for ev_bags_p in (
         data_root / "tmp/iso_unified_20261124/eval/h1-k128/bags.parquet",
         data_root / "tmp/iso_unified_20261124/eval/np500-k128/bags.parquet",
@@ -1091,7 +1069,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
             cands_df = pl.read_parquet(check_unsealed(sp.bags_dir / "lists_s3.parquet"), columns=["bag_id", "row", "key", "formula"])
             drawings_df = pl.read_parquet(check_unsealed(sp.drawings_path), columns=["row", "smiles"])
 
-            # Load truth_key mapping for V4 embargo + pure-analog donor quality audit
             truth_df = pl.read_parquet(check_unsealed(sp.truth_bags_path))
             if "variant" in truth_df.columns:
                 truth_primary = truth_df.filter(pl.col("variant") == "primary")
@@ -1112,7 +1089,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
             base_excl = v4_blocked | h2_drop_keys
             global_excl = (base_excl | panel_truth_keys) if sp.exclude_truth_globally else set(base_excl)
 
-            # Load existing V4-clean FlashHybrid donors grouped by bag_id
             old_flash = pl.read_parquet(check_unsealed(sp.flash_donors_path), columns=["bag_id", "key", "sim"]).with_columns(
                 pl.col("bag_id").cast(pl.Int64), pl.col("key").cast(pl.String), pl.col("sim").cast(pl.Float64)
             )
@@ -1120,7 +1096,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
             for bt, grp in old_flash.sort(["bag_id", "sim"], descending=[False, True]).group_by("bag_id", maintain_order=True):
                 fl_by_bag[int(bt[0])] = (grp["key"].to_list(), [float(x) for x in grp["sim"].to_list()])
 
-            # Load GPU ANN top-128 results
             ann_npz = np.load(ann_dir / f"{name}.npz")
             ann_bids = ann_npz["bag_ids"].astype(np.int64)
             bag_to_uniq = ann_npz["bag_to_uniq"].astype(np.int32)
@@ -1131,7 +1106,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 raise RuntimeError(f"{name}: ANN bag_ids misaligned with bags.parquet")
 
             spectra_lists = bags_df["spectra"].to_list()
-            # Merge per unique spectra bag so duplicate variant bags receive bit-exact identical donors
             uniq_donors: dict[int, list[tuple[str, int, float, str]]] = {}
             src_counts = {"se_only": 0, "fl_only": 0, "both": 0}
             bag_forb_libs: dict[int, set[str]] = {}
@@ -1167,11 +1141,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 )
                 uniq_donors[uid] = merged
 
-            # Strict raw spectral copy quarantine:
-            # - Eval splits (w1, np500, h1): global `quarantine_donors` across ALL query scans vs ALL proposed lib_rows.
-            # - Training split (s3_fit): per-bag copy-component quarantine using the exact same copy predicate,
-            #   so molecule B (bag 2) can still serve as an analog donor for molecule A (bag 1) while bag 1 NEVER
-            #   receives any exact/subset/transitive copy of its own query scans!
             t_q = time.monotonic()
             all_q_scans = bags_df["spectra"].explode(empty_as_null=False).drop_nulls().unique().to_numpy().astype(np.int64)
             all_prop_rows = sorted({lrow for lst in uniq_donors.values() for _, lrow, _, _ in lst})
@@ -1194,7 +1163,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 flush=True,
             )
 
-            # Finalize top-25 unique keys per bag after quarantine veto
             d_bids_l: list[int] = []
             d_lrows_l: list[int] = []
             d_keys_l: list[str] = []
@@ -1245,7 +1213,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 }
             )
 
-            # Authorize `exact_eligible` ONLY on rank < 4 using `_same_ion` (identical to live_donors)
             exact_arr = np.zeros(donors_df.height, dtype=bool)
             if donors_df.height:
                 aligned_mask = (donors_df["rank"] < PEAK_WIDTH).to_numpy()
@@ -1256,7 +1223,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 )
                 exact_arr[aligned_mask] = _same_ion(aligned_df, q_store, ref_store)
                 if sp.exclude_same_lib:
-                    # Enforce full-bag independent canonical library for every exact_eligible slot
                     full_bag_indep = np.fromiter(
                         (
                             str(row_canon_lib[int(lr)]) not in bag_forb_libs.get(int(b), set())
@@ -1268,7 +1234,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
                     exact_arr &= full_bag_indep
             donors_df = donors_df.with_columns(pl.Series("exact_eligible", exact_arr, dtype=pl.Boolean))
 
-            # HARD V4 ZERO-EXPOSURE INVARIANT VERIFICATION
             n_leak_global = int(donors_df.filter(pl.col("key").is_in(pl.Series(sorted(global_excl), dtype=pl.String).implode())).height)
             if sp.exclude_truth_globally:
                 n_leak_veto = int(donors_df.filter(pl.col("lib_row").is_in(pl.Series(sorted(veto_rows), dtype=pl.Int64).implode())).height) if veto_rows else 0
@@ -1280,7 +1245,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 )
             n_leak_samelib = 0
             if sp.exclude_same_lib and donors_df.height:
-                # Same-molecule / exact-eligible donors MUST strictly come from an independent canonical library
                 for b, k, lr, ex in donors_df.select("bag_id", "key", "lib_row", "exact_eligible").iter_rows():
                     if (ex or bag_truth_map.get(int(b)) == str(k)) and str(row_canon_lib[int(lr)]) in bag_forb_libs.get(int(b), set()):
                         n_leak_samelib += 1
@@ -1303,7 +1267,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
             if h2_mask_leak_check is not None and h2_mask_leak_check != 0:
                 raise RuntimeError(f"H2 EMBARGO LEAK VIOLATION on {name}: h2_mask_leak_check={h2_mask_leak_check}")
 
-            # Pack iso-rag-sidecar-v3 arrays in parallel
             t_pk = time.monotonic()
             sidecar = build_sidecar_v3_parallel(
                 bags_df,
@@ -1344,7 +1307,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 check_unsealed(sp.graph_dir),
                 extra_meta,
             )
-            # Round-trip verification through LibrarySidecar.open
             opened = LibrarySidecar.open(
                 out_dir,
                 check_unsealed(sp.bags_dir),
@@ -1357,7 +1319,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
             fe = opened.flash_entropy
             fe_pres = fe[dp] if (dp is not None and fe is not None and dp.any()) else np.zeros(1, dtype=np.float32)
 
-            # Pure-analog donor quality vs old 108k Flash donors
             new_qual = pure_analog_donor_quality(donors_df, truth_primary, key_to_smiles, workers)
             old_flash_aug = old_flash.filter(pl.col("bag_id").is_in(truth_primary["bag_id"].cast(pl.Int64).implode())).with_columns(
                 pl.col("key").replace_strict(key_to_smiles, default="", return_dtype=pl.String).alias("smiles")

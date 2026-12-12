@@ -9,7 +9,7 @@ def _case(device, dtype, m=5000, rows=300, f=200, seed=0):
     many with a few, some with none."""
     g = torch.Generator().manual_seed(seed)
     heavy = torch.randint(0, 8, (m // 2,), generator=g)
-    light = torch.randint(0, rows - 20, (m - m // 2,), generator=g)  # the last 20 rows get nothing
+    light = torch.randint(0, rows - 20, (m - m // 2,), generator=g)
     idx = torch.cat([heavy, light])[torch.randperm(m, generator=g)]
     x = torch.randn(rows, f, generator=g).to(dtype)
     grad = torch.randn(m, f, generator=g).to(dtype)
@@ -28,7 +28,6 @@ def test_gather_backward_is_the_fp32_segment_sum_cpu(dtype):
     assert torch.equal(y, x.detach()[idx])
     y.backward(grad)
     ref = _reference(x, idx, grad)
-    # fp32 accumulation, rounded once to the gradient's dtype.
     tol = {torch.float32: 1e-5, torch.bfloat16: 1e-2}[dtype]
     assert torch.allclose(x.grad.double(), ref, rtol=tol, atol=tol)
     assert (x.grad[-20:] == 0).all()
@@ -46,15 +45,11 @@ def test_gather_backward_on_the_gpu_is_exact_deterministic_and_capturable(dtype)
     x, idx, grad = _case("cuda", dtype, m=200_000, rows=8448, f=256)
     ref = _reference(x, idx, grad)
     out = segment_sum(grad, idx, x.shape[0])
-    # fp32 accumulation of a row's n terms (rounding error grows with the partial sums: ~ n * eps32 * the terms'
-    # scale), then one rounding to dtype. Rows here have up to ~12k terms, spanning hundreds of blocks.
     n = torch.bincount(idx.cpu(), minlength=x.shape[0]).double()[:, None]
     bound = 2 * n * 2.0**-24 * grad.abs().max().double().cpu() + ref.abs() * {torch.float32: 2.0**-24, torch.bfloat16: 2.0**-8}[dtype]
     assert out.dtype == dtype and ((out.double().cpu() - ref).abs() <= bound).all()
-    # Deterministic: a fixed summation order, no atomics.
     assert torch.equal(out, segment_sum(grad, idx, x.shape[0]))
 
-    # Compiled (no graph break) and captured in a CUDA graph, through autograd.
     xs = x.clone().requires_grad_()
     fn = torch.compile(lambda a, i: (gather(a, i).float() * grad.float()).sum(), dynamic=False, fullgraph=True)
     fn(xs, idx).backward()
@@ -84,10 +79,10 @@ def test_segment_sum_skips_out_of_range_and_handles_k_and_one_huge_row():
     g = torch.Generator().manual_seed(1)
     m, rows, f = 70_000, 50, 96
     idx = torch.randint(0, rows, (m, 3), generator=g)
-    idx[torch.rand(m, 3, generator=g) < 0.8] = 7  # one huge row
+    idx[torch.rand(m, 3, generator=g) < 0.8] = 7
     idx[:100, 0] = -1
     idx[100:200, 1] = rows + 5
-    idx[200:300, 2] = 2**32 + 1  # wraps to an in-range row if narrowed to int32 unclamped
+    idx[200:300, 2] = 2**32 + 1
     grad = torch.randn(m, f, generator=g)
     flat = idx.reshape(-1)
     keep = (flat >= 0) & (flat < rows)
@@ -106,14 +101,13 @@ def test_segment_sum_presorted_is_the_sorted_sum_bitwise(dtype):
     g = torch.Generator().manual_seed(2)
     m, rows, f = 300_000, 9000, 37
     idx = torch.sort(torch.randint(0, rows, (m,), generator=g)).values
-    idx[: m // 3] = 5  # one row over many blocks
-    idx[-1000:] = rows  # out of range, last (as a dummy key past the rows)
+    idx[: m // 3] = 5
+    idx[-1000:] = rows
     idx = torch.sort(idx).values
     grad = torch.randn(m, f, generator=g).to(dtype)
     a = segment_sum(grad.cuda(), idx.cuda(), rows)
     b = segment_sum(grad.cuda(), idx.cuda(), rows, presorted=True)
     assert torch.equal(a, b)
-    # `segment_pool`'s forward and `gather`'s backward pass the claim through (int32 keys, as the batch's indices).
     i32 = idx.int().cuda()
     assert torch.equal(segment_pool(grad.cuda(), i32, rows), segment_pool(grad.cuda(), i32, rows, presorted=True))
     inside = idx.clamp(max=rows - 1).cuda()
@@ -163,7 +157,7 @@ def test_injective_gather_gradcheck_float64_with_masks_and_dim():
     x = torch.randn(7, 3, dtype=torch.float64, requires_grad=True)
     f = lambda t: injective_gather(t, idx, inv, keep, inv_keep)  # noqa: E731
     assert torch.autograd.gradcheck(f, (x,)) and torch.autograd.gradgradcheck(f, (x,))
-    swap = torch.tensor([2, 3, 0, 1, 4, 5])  # pairs (0, 2) and (1, 3) swapped, 4 and 5 fixed
+    swap = torch.tensor([2, 3, 0, 1, 4, 5])
     z = torch.randn(2, 3, 6, dtype=torch.float64, requires_grad=True)
     h = lambda t: injective_gather(t, swap, None, dim=-1)  # noqa: E731
     assert torch.equal(h(z), z[..., swap])

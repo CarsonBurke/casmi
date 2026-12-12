@@ -13,8 +13,6 @@ from scripts.discovery.panel_spectra import TrainingBatch
 
 WIDTH = 65536
 MAX_TOKENS = 640
-# Fine fragment and loss, nominal fragment and loss, precursor neutral mass,
-# observed M+1/M+2 pairs, polarity-specific fragments and acquisition context.
 BASE = np.array([0, 32768, 49152, 51200, 53248, 61440, 63488, 65280, WIDTH], np.int64)
 BUDGET = np.array([128, 128, 100, 100, 16, 48, 96, 24], np.int64)
 
@@ -65,12 +63,10 @@ def _spectrum(state, precursor, adduct, charge, neutral, energy, mz, intensity):
         _add(occupied, loc, weight, 0, _fine(x, 500, 1200, 32768), w)
         _add(occupied, loc, weight, 2, nominal, 0.55 * w)
         _add(occupied, loc, weight, 6, min(895, nominal) + (896 if positive else 0), 0.45 * w)
-        # Hypothesis that precursor and fragment retain the same charge.
         loss = (precursor - x) * z
         if loss > 0.55:
             _add(occupied, loc, weight, 1, _fine(loss, 250, 600, 16384), 0.85 * w)
             _add(occupied, loc, weight, 3, min(2047, int(loss + 0.5)), 0.45 * w)
-        # Singly charged isotope spacings. Two monotone cursors avoid all-pairs work.
         tol = max(0.003, 0.00001 * x)
         while j < len(mz) and mz[j] < x + 1.003355 - tol:
             j += 1
@@ -115,7 +111,6 @@ def _encode(groups, peak_off, mz, intensity, pmz, adduct, ce, ions):
             z = int(ions[a, 0])
             neutral = pmz[s] * abs(z) + ions[a, 1]
             _spectrum(state, pmz[s], a, z, neutral, ce[s], mz[lo:hi], intensity[lo:hi])
-        # Sparse reset. Keep the strongest entries, then the lowest bin on ties.
         norm = 0.0
         for c in range(len(BUDGET)):
             keep = [(0.0, np.int64(-1)) for _ in range(0)]

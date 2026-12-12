@@ -105,11 +105,10 @@ def main() -> None:
         q = read_queries(SPLITS / "queries.parquet")
         withheld = np.load(SPLITS / "train_excluded_spectra.npy")
         mols = np.load(SPLITS / "train_excluded_mols.npy")
-        lib_mask = eval_library(store, q, withheld, mols)  # library_k's mask
-        ana_mask = eval_library(store, q, withheld, None)  # analogs_k's mask (own mol excluded per C2/C3 query)
+        lib_mask = eval_library(store, q, withheld, mols)
+        ana_mask = eval_library(store, q, withheld, None)
         n = len(store)
 
-        # 1. copy rates per library pair, whole store
         a, b = mirrors.copy_pairs()
         lib = meta["lib"].to_numpy()
         er, eo = np.concatenate([a, b]), np.concatenate([b, a])
@@ -123,13 +122,12 @@ def main() -> None:
                  .len("cross").join(size, on="lib").with_columns(share=pl.col("cross") / pl.col("rows")))
         lp.write_parquet(out / "library_pairs.parquet")
 
-        # 2. copies of every query's own spectra
         full = full_lists(q, meta)
         own = full.with_columns(grp=pl.Series(group[full["spectrum"].to_numpy()]))
         rows = pl.DataFrame({"copy": np.arange(n), "grp": group}).filter(
             pl.col("grp").is_in(own["grp"].unique().implode()))
         qc = (own.join(rows, on="grp").filter(pl.col("copy") != pl.col("spectrum"))
-              .join(full.rename({"spectrum": "copy"}), on=["qid", "copy"], how="anti")  # another own spectrum
+              .join(full.rename({"spectrum": "copy"}), on=["qid", "copy"], how="anti")
               .join(q.select("qid", "pool", "cls", "mol_id"), on="qid"))
         c, o = qc["copy"].to_numpy(), qc["spectrum"].to_numpy()
         qc = (qc.with_columns(copy_mol=pl.Series(store.mol_id[c].astype(np.int64)), copy_lib=pl.Series(lib[c]),
@@ -138,17 +136,16 @@ def main() -> None:
               .with_columns(ana_kept=pl.col("ana_kept") & ((pl.col("cls") == "C1") | ~pl.col("same_mol"))))
         qc.write_parquet(out / "query_copies.parquet")
         sub = q.select("qid", "spectra").explode("spectra").rename({"spectra": "spectrum"})
-        qc_sub = qc.join(sub, on=["qid", "spectrum"])  # copies of the spectra the eval actually reads
+        qc_sub = qc.join(sub, on=["qid", "spectrum"])
 
-        # 3. C1: every same-mol, same-mode library row outside the own list, against each own spectrum
         c1 = q.filter(pl.col("cls") == "C1")
         cand = np.ones(n, bool)
         c1_own = full.join(c1.select("qid"), on="qid")["spectrum"].to_numpy()
         cand[c1_own] = False
         removed_split = np.zeros(n, bool)
         removed_split[withheld] = True
-        removed_split[c1_own] = False  # the split's mirrors (full lists)
-        removed_eval = ~lib_mask & cand & ~np.isin(store.mol_id, mols)  # what eval_library dropped beyond own rows
+        removed_split[c1_own] = False
+        removed_eval = ~lib_mask & cand & ~np.isin(store.mol_id, mols)
         mm = meta.with_row_index("row").select("row", "mol_id", "mode", "lib")
         pairs = (full.join(c1.select("qid", "pool", "mol_id"), on="qid")
                  .join(mm.rename({"row": "spectrum"}).select("spectrum", "mode", own_lib="lib"), on="spectrum")

@@ -204,7 +204,6 @@ def _score(model, bags, spectra, ms, packed, training, device):
         if training:
             loss, _ = live.joint_v33_loss(out)
     if training:
-        # The old CPU cascade checkpoint otherwise changes SDPA graph on replay.
         with nullcontext() if cuda else sdpa_kernel(SDPBackend.MATH):
             loss.backward()
     if cuda:

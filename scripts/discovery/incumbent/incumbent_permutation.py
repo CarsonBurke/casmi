@@ -39,7 +39,6 @@ class RankResponse:
             return self.floor
         before = np.searchsorted(values, self.threshold, side="left")
         after = np.searchsorted(values, self.threshold, side="right")
-        # Equal scores retain the recipient's original relative order.
         wins = (
             len(values) - np.where(self.first, before, after)
             if self.generated
@@ -59,7 +58,6 @@ def response(proposal, truth):
     best = 1 + np.count_nonzero(generated[:i] == h)
     if best > K:
         return frozen
-    # Crossing opponent j improves the rank from best+j+1 to best+j (j begins at zero).
     opp = np.flatnonzero(generated != h)[: K - best + 1]
     rank = best + np.arange(len(opp))
     jump = 1 / rank - np.where(rank < K, 1 / (rank + 1), 0.0)

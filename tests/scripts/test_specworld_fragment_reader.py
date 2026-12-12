@@ -60,7 +60,6 @@ def test_current_model_mining_uses_each_source_and_keeps_distinct_rivals():
     scores = torch.tensor([[0., 8., 7., 6., 5., 4., 9., 3.]])
     positive = torch.tensor([[True, False, False, False, False, False, False, False]])
     valid = torch.tensor([[True, True, True, True, True, True, False, True]])
-    # Positions 1 and 3 are present in two proposal pools.
     sources = torch.tensor([[0, 3, 1, 6, 2, 4, 7, 4]])
     selected = mine_candidates(scores, positive, valid, sources, (1, 1, 1))
     assert selected.tolist() == [[True, True, False, True, False, False, False, False]]

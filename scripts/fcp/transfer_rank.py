@@ -165,7 +165,6 @@ def run(args):
         for channel in ('fwd_ll', 'fwd_readout'):
             draw = paired_jitter(deltas, list(score.select(rank.KEYS).iter_rows()), source, channel, args.fit)
             score = score.with_columns((pl.col(channel) + pl.Series(draw)).alias(channel))
-        # For addition the original source preserves its feature names; new evidence has a namespace.
         prefix = source if len(sources) > 1 and source != 'v2' else None
         candidates = rank.aligned(candidates, rank.named_scores(score, prefix))
     mapping = pl.read_parquet(out / 'folds.parquet')

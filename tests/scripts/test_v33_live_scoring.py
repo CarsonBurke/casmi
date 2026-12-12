@@ -20,8 +20,6 @@ from scripts.v33 import profile_live
 @pytest.mark.parametrize("n_items", [42, 64])
 @pytest.mark.parametrize("tol,ppm", [(0, 0), (0.015, 20.0)])
 def test_ion_index_matches_dense_edges_at_ties_and_window_boundaries(n_items, tol, ppm):
-    # Repeat masses, carriers and ion lanes. More than four hits per
-    # channel and out-of-order queries must retain original edge order.
     mass = torch.tensor([2, 21.01, 46, 76, 255, 911.3333333333], dtype=torch.double).repeat_interleave(7).repeat(3)
     spec = torch.tensor([0, 7, 777], dtype=torch.int64).repeat_interleave(mass.numel() // 3)
     charge = torch.ones(778, dtype=torch.long)
@@ -130,8 +128,6 @@ def test_served_pass1_uses_exact_likelihood_only_for_all_scans(toy_world, monkey
 
 def test_chunk_reuse_is_bounded_by_payload_bytes_and_released_between_slates(toy_world, monkeypatch):
     model = _make_joint_model(len(toy_world["adducts"])).eval()
-    # Four single-instance chunks still exercise both a split candidate
-    # and a partially retained prefix without repeating full-slate scoring.
     bag = joint.take_bag_candidates(toy_world["bags"][0], np.array([0, 1]))
     args = ([bag], toy_world["ms"], toy_world["packed"])
     n = len(bag.cand_mc_rows) * len(bag.scan_ids)

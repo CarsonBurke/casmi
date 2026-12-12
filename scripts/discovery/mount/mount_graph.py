@@ -51,8 +51,6 @@ def _invert(dest, count):
 
 @njit(nogil=True)
 def _encode(start, rows, base, off_a, idx_a, off_b, idx_b, edits, size):
-    # Reserve dictionary capacity before the row lengths. Backfill labels in
-    # encounter order once their count is known, with no payload copy.
     output = np.empty(PREFIX + size, np.uint8)
     pos = PREFIX + 4 * len(rows)
     lookup = np.full(131072, -1, np.int32)
@@ -186,8 +184,6 @@ def _frames(shards, db_to_row, edits, blocks, workers, *, sample=None):
             a, b = int(ids.min()) // SHARD, int(ids.max()) // SHARD
             if b > a + 1:
                 raise ValueError("unexpected nonlocal graph order")
-            # This generation is mass-ordered with short permutations across
-            # the cuts. Read a shard once, retaining both sides of an overlap.
             for old in list(active):
                 if last_tile[old] < i:
                     del active[old]

@@ -21,7 +21,6 @@ def test_positive_average_hides_a_loss():
 
 def test_compare_against_last_acceptance_and_recompute_final_bound():
     rows = [Posterior(dict(a=0.1, b=0.6, c=0.3), 0), Posterior(dict(a=0.1, b=0.3, c=0.6), 0)]
-    # CBA beats ABC for both members but damages BCA for the first.
     orders = [tuple(s) for s in ("bac", "bca", "cba", "bca")]
     result = conservative_order(tuple("abc"), iter(orders), iter(rows))
     assert [step.accepted for step in result.steps] == [True, True, False, False]

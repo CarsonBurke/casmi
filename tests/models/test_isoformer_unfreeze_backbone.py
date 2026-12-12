@@ -36,7 +36,7 @@ def test_backbone_groups_are_nested_and_exclude_unused_native_readout(units_case
     assert not any(name.startswith(f"{ATOM}layers.0.") for name in top)
     assert any(name.startswith("query.") for name in full - top)
     assert not any(name.startswith(("readout.", "query.state_out.")) for name in full)
-    assert all(p.requires_grad for p in net.parameters())  # the selector does not mutate
+    assert all(p.requires_grad for p in net.parameters())
     active = configure_unfreeze(net, "top-gnn", checkpoint=True)
     assert {name for name, p in net.named_parameters() if p.requires_grad} == top
     assert set(name for name, _ in active) == top
@@ -56,7 +56,6 @@ def test_checkpoint_matches_native_list_gradients_and_frozen_values(units_case):
     with torch.no_grad():
         axial.readout_head[-1].weight.fill_(0.01)
 
-    # The default call remains frozen even when given a plain OmniModel.
     baseline = extract_backbone(net, views, shape, 16)
     assert not baseline.tok_h.requires_grad and not baseline.spec_ll.requires_grad
     assert int(baseline.table.n) > 0
@@ -74,7 +73,6 @@ def test_checkpoint_matches_native_list_gradients_and_frozen_values(units_case):
         loss = isoformer_loss(out.ll_weighted.reshape(dims), out.w_eff.reshape(dims), out.r_iso.reshape(dims), unit)
         assert bool(torch.isfinite(loss.total)) and int(loss.units) > 0
         if not checkpoint:
-            # The residual read alone can teach both graph states and predicted kinetic intensities.
             residual = isoformer_loss(torch.zeros(dims), out.w_eff.reshape(dims).detach(), out.r_iso.reshape(dims), unit)
             residual_grads = torch.autograd.grad(residual.total, (net.structure.encoder.mol.ln.weight,
                                                                   net.structure.rows.out.weight), retain_graph=True)

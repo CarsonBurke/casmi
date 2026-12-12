@@ -36,8 +36,8 @@ from casmi.v8_unify.replay import (
 def _synthetic_slots() -> tuple[pl.DataFrame, slotfill.Weights]:
     """Small valid-SMILES synthetic slot_fill fixture (2 queries, listed members + listed hyps + writes)."""
     smiles_pool = [
-        ("CCCCCCCC", "F1", "IK000000000001"),  # octane
-        ("CCCCCCC(C)", "F1", "IK000000000002"),  # same formula? C8H18
+        ("CCCCCCCC", "F1", "IK000000000001"),
+        ("CCCCCCC(C)", "F1", "IK000000000002"),
         ("CCCCCC(C)C", "F1", "IK000000000003"),
         ("CCCCC(C)CC", "F1", "IK000000000004"),
         ("CCCC(C)(C)CC", "F1", "IK000000000005"),
@@ -138,15 +138,12 @@ def test_exact_v7fix_baseline_replay_and_dedupe(tmp_path: Path) -> None:
     assert len(scores) == slots.height
     assert np.isfinite(scores).all()
 
-    # Verify slot_fill keeps member slots fixed and reproduces slotfill.serve directly
     direct = slotfill.serve(slots, w)
     direct_aligned = slots.select("qid", "ik14").join(direct.select("qid", "ik14", "slot_fill"), on=["qid", "ik14"])
     np.testing.assert_allclose(scores, direct_aligned["slot_fill"].to_numpy(), rtol=0.0, atol=0.0)
 
-    # Exact literal top-25 issuance + metric_key deduplication (C7H16 / C8H18 isomers deduplicated properly)
     issued, km = issue_top25_from_scores(slots, scores, workers=1)
     assert issued.height == 2
-    # CCCCCCC(C) and CCCCCCCC are identical octane -> same metric_key, must appear at most once!
     q10_keys = [km[s] for s in issued.filter(qid=10)["smiles"].item()]
     assert len(q10_keys) == len(set(q10_keys))
 
@@ -169,18 +166,15 @@ def test_centered_residual_zero_tail_inversion() -> None:
     r = centered_residual_within_group(df, "eng", ref_col="s2")
     assert np.allclose(r[3:], 0.0)
     assert r[:3].mean() == pytest.approx(0.0, abs=1e-12)
-    assert r[1] > r[0]  # eng prefers row 1 over row 0 relative to s2
+    assert r[1] > r[0]
 
 
 def test_within_formula_member_only_preserves_channel_and_formula_slots() -> None:
     slots, _ = _synthetic_slots()
-    # Reverse member order inside F1
     w = np.arange(slots.height, dtype=np.float64)
     mod = within_formula_reorder_slots(slots, w, rank_cols=("release", "s"), member_only=True)
-    # Non-member release positions must be bit-identical!
     non_m = (~slots["member"]).to_numpy()
     np.testing.assert_array_equal(slots["release"].to_numpy()[non_m], mod["release"].to_numpy()[non_m])
-    # Multiset of member release values inside each (qid, formula) is identical
     for qid in (10, 20):
         for form in ("F1", "F2"):
             a = sorted(slots.filter((pl.col("qid") == qid) & (pl.col("formula") == form) & pl.col("member"))["release"].to_list())
@@ -213,12 +207,10 @@ def test_arm1_and_arm2_end_to_end_invariants() -> None:
     s2_logp, q_pi = m2.score(mod, s1, m_hyp)
     assert np.isfinite(s2_logp).all()
     assert ((q_pi["pi"] > 0.0) & (q_pi["pi"] < 1.0)).all()
-    # Higher e2e_p_absent query (qid=20, 0.75 vs qid=10, 0.15) must get higher absence posterior pi
     pi10 = q_pi.filter(qid=10)["pi"].item()
     pi20 = q_pi.filter(qid=20)["pi"].item()
     assert pi10 < pi20
 
-    # Round-trip JSON serialization across all 3 pillars
     import json
 
     assert PurePhysicsModel.from_dict(json.loads(json.dumps(phys.to_dict()))) == phys
@@ -228,14 +220,12 @@ def test_arm1_and_arm2_end_to_end_invariants() -> None:
 
 def test_redteam_regressions_nan_coalesce_bilat_monotone_bundle(tmp_path: Path) -> None:
     """Regressions for C3 (NaN sort), C4 (bilat partial offset), C5 (coalesce+sign), M3 (group), M4 (bundle), M5 (monotone)."""
-    # 1. C3: NaN must NEVER sort above finite scores in issue_top25_from_scores
     tiny = pl.DataFrame(
         {"qid": [1, 1, 1], "ik14": ["A", "B", "C"], "smiles": ["CCC", "CCCC", "CCCCC"]}
     )
     iss, _ = issue_top25_from_scores(tiny, np.array([10.0, np.nan, 5.0]), workers=1)
     assert iss["smiles"].item().to_list() == ["CCC", "CCCCC", "CCCC"]
 
-    # 2. C5 + M4: apply_plugins coalesces over existing columns and respects higher_is_better=False
     base = pl.DataFrame({"qid": [1, 1], "ik14": ["A", "B"], "fwd40_ll": [-2.0, -3.0]})
     p_top = tmp_path / "partial.parquet"
     pl.DataFrame({"qid": [1], "ik14": ["A"], "fwd40_ll": [-1.0], "err": [0.25]}).write_parquet(p_top)
@@ -246,10 +236,9 @@ def test_redteam_regressions_nan_coalesce_bilat_monotone_bundle(tmp_path: Path) 
             EnginePlugin(name="p2", paths=(p_top,), column_map={"err": "neg_err"}, higher_is_better=False),
         ],
     )
-    assert out["fwd40_ll"].to_list() == [-1.0, -3.0]  # B preserved via coalesce!
+    assert out["fwd40_ll"].to_list() == [-1.0, -3.0]
     assert out["neg_err"][0] == pytest.approx(-0.25)
 
-    # 3. C4 + M3: partial fwd40_unm_sum has exact zero mean shift vs uncovered rows; group=("qid",) respected with formula col
     bilat_df = pl.DataFrame(
         {
             "qid": [1] * 6,
@@ -261,14 +250,12 @@ def test_redteam_regressions_nan_coalesce_bilat_monotone_bundle(tmp_path: Path) 
     )
     b = add_bilat_forward_column(bilat_df, group=("qid", "formula"))
     f1 = b.filter(formula="F1")
-    # Mean of covered rows (0,1) equals mean of uncovered rows (2,3) -> zero offset bias!
     assert f1["fwd40_bilat"][:2].mean() == pytest.approx(f1["fwd40_bilat"][2:].mean(), abs=1e-12)
     pm = PurePhysicsModel(("e2e_score", "fwd_family"), (0.5, 0.5))
     s_with_f = pm.score(bilat_df, group=("qid",))
     s_no_f = pm.score(bilat_df.drop("formula"), group=("qid",))
     np.testing.assert_allclose(s_with_f, s_no_f, atol=1e-12)
 
-    # 4. M5: Arm 2 preserves member order even if mod_slots["s"] is inverted relative to arm1_scores
     slots, w = _synthetic_slots()
     inv_s = slots.with_columns(s=-pl.col("s"))
     m2 = Arm2CrossChannelInterleave(
@@ -286,7 +273,6 @@ def test_redteam_regressions_nan_coalesce_bilat_monotone_bundle(tmp_path: Path) 
         ord2 = grp.sort(["a2", "ik14"], descending=[True, False])["ik14"].to_list()
         assert ord1 == ord2
 
-    # 5. M4: load_bundle + score_bundle serving entrypoint
     phys = PurePhysicsModel(("e2e_score", "tc_rag", "fwd_family"), (0.35, 0.20, 0.45))
     m1 = Arm1WithinFormulaModel(
         w_s2_gap_z=0.2, w_c2_lo=0.5, w_c2_hi=2.0, alpha_q=0.9,
@@ -330,7 +316,7 @@ def test_build_plugin_manifest_and_h2_seal_rejection(tmp_path: Path) -> None:
         forward_v5={"sg_right": extra_p},
         specduel={"sg_perm": extra_p},
     )
-    assert len(manifest["np500"]) == 4  # 3 top64 + ionize_bayes
+    assert len(manifest["np500"]) == 4
     assert [p.name for p in manifest["w1"]] == ["forward_tta"]
     assert [p.name for p in manifest["sg_right"]] == ["forward_v5"]
     assert [p.name for p in manifest["sg_perm"]] == ["specduel"]
@@ -338,7 +324,6 @@ def test_build_plugin_manifest_and_h2_seal_rejection(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown panel key"):
         build_plugin_manifest(forward_tta={"h2": extra_p})
 
-    # H2 sealed path must be rejected by apply_plugins via check_unsealed
     slots, _ = _synthetic_slots()
     h2_fake = Path("/home/marvin/Documents/repositories/casmi/data/splits/h2_frozen_20261127/foo.parquet")
     with pytest.raises(Exception):
@@ -348,7 +333,7 @@ def test_build_plugin_manifest_and_h2_seal_rejection(tmp_path: Path) -> None:
 def test_family_folds_and_paired_bootstrap() -> None:
     fams = np.array(["f1", "f1", "f2", "f3", "f4", "f5", "f6"])
     folds = make_family_folds(fams, n_folds=3, seed=42)
-    assert folds[0] == folds[1]  # same family always in same fold
+    assert folds[0] == folds[1]
     res = paired_family_bootstrap(
         np.array([0.5, 0.5, 0.5, 0.0, 0.5, 0.5, 0.0]),
         np.array([1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 0.5]),

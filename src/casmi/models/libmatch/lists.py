@@ -96,11 +96,8 @@ def assemble(bags: pl.DataFrame, refs: pl.DataFrame, store, seed: int = 0, c_max
     rng = np.random.default_rng(seed)
     group = Mirrors.open().group
     bags = bags.sort("list_id", "row")
-    # mirror copies of each bag's scans, under any structure
     bag_groups = bags.with_columns(g=pl.Series(group[bags["row"].to_numpy()])).select("list_id", "g").unique()
     refs = refs.with_columns(g=pl.Series(group[refs["row"].to_numpy()])).join(bag_groups, on=["list_id", "g"], how="anti").drop("g")
-    # cap references per candidate, then test the truth's kept ones for processed copies of the bag (a rival's
-    # copy would be a mislabelled record: 25 such pairs in the whole library, mirror audit)
     refs = refs.with_columns(u=pl.Series(rng.random(refs.height))).sort("list_id", "key_id", "u")
     refs = refs.filter(pl.int_range(pl.len()).over("list_id", "key_id") < R_STORE + 4).drop("u")
     pairs = refs.with_row_index("i").filter(pl.col("truth")).select("i", "list_id", pl.col("row").alias("r")).join(
@@ -109,7 +106,6 @@ def assemble(bags: pl.DataFrame, refs: pl.DataFrame, store, seed: int = 0, c_max
     bad = pairs.filter(pl.Series(pc, dtype=pl.Boolean))["i"].unique()
     refs = refs.with_row_index("i").filter(~pl.col("i").is_in(bad.implode())).drop("i")
     refs = refs.filter(pl.int_range(pl.len()).over("list_id", "key_id") < R_STORE)
-    # cap candidates per list (truth first, then random)
     cands = refs.group_by("list_id", "key_id").agg(pl.col("truth").first()).with_columns(
         u=pl.Series(rng.random(refs.select("list_id", "key_id").n_unique())))
     cands = cands.sort("list_id", pl.col("truth").not_(), "u")
@@ -162,14 +158,7 @@ def embargoed_formulas() -> set[str]:
     return out
 
 
-# Provenance conditions of a list's query collection L (`PROVENANCE`): every one occurs for a hidden query, whose lab
-# (Enveda) also contributed a collection we hold (enveda-180): L serves no reference ("drop"), L serves every
-# candidate including the truth's other spectra ("keep"), or L serves the rivals only ("rivals": the truth is not in
-# the lab's collection, a rival is, on the same instrument and CE grid; the served bench condition too).
 PROVENANCE = ("drop", "keep", "rivals")
-# Rival keys of another formula: within ISOBAR Da of the truth's neutral mass or of it +- one hydrogen, the
-# offsets of the bench v3 dev rosters' referenced other-formula rivals (30% of referenced rivals; 98% within 10 mDa,
-# the rest at +-1.008). At most OTHER_SHARE of a list's rivals.
 ISOBAR = 0.012
 H_MASS = 1.007825
 OTHER_SHARE = 0.3
@@ -240,7 +229,6 @@ def training_lists(c2_per_c1: float = 1.0, seed: int = 0) -> Lists:
     other = (a.join(near, on="formula").join(fkeys.rename({"formula": "other"}), on="other")
              .with_columns(truth=pl.lit(False)))
     other = other.with_columns(u=pl.Series(rng.random(other.height))).sort("list_id", "u").join(n_same, on="list_id", how="left")
-    # other-formula rivals: OTHER_SHARE of the list's rivals (at least one when the formula has no other key)
     cap = (pl.col("ns").fill_null(0) * OTHER_SHARE / (1 - OTHER_SHARE)).ceil().clip(1, C_MAX // 2)
     other = other.filter(pl.int_range(pl.len()).over("list_id") < cap).drop("u", "ns", "other")
     cand = pl.concat([same, other.select(same.columns)])
@@ -321,7 +309,6 @@ def series_lists(panel: str, provenance: str = "drop", served: bool = False, see
         ex = exclusion()
         held = np.zeros(len(store), bool)
         held[: len(ex.spectra)] = ex.spectra
-        # the guard's listed spectra cover corpus rows; its keys cover the library extension rows too
         guard_keys = st.filter(pl.col("key").is_in(ex.keys.implode()))["key_id"]
         rows = rows.filter(~pl.Series(held[rows["row"].to_numpy()]) & ~pl.col("key_id").is_in(guard_keys.implode()))
     cands = (q.select("list_id", "formula", pl.col("key").alias("truth_key"))

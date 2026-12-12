@@ -70,7 +70,6 @@ PROTON = 1.007276467
 M_H2O = 2.0 * MONOISOTOPIC["H"] + MONOISOTOPIC["O"]
 M_H = MONOISOTOPIC["H"]
 
-# Reactive role bitmask (fast integer filtering without RDKit at retrieval time)
 ROLE_ACID = 1 << 0
 ROLE_AMINE = 1 << 1
 ROLE_OH = 1 << 2
@@ -135,11 +134,6 @@ _H2O_VEC = formula_to_vec("H2O")
 assert _H2O_VEC is not None
 
 
-# ---------------------------------------------------------------------------
-# Canonical biosynthetic tailoring blocks (Lane 1)
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class TailoringBlock:
     """One canonical biosynthetic appendage added to a core scaffold.
@@ -154,12 +148,12 @@ class TailoringBlock:
     delta_vec: tuple[int, ...]
     delta_mass: float
     attach_smiles: str
-    kind: str  # "glycosyl", "acyl", "methyl", "prenyl", "inorganic"
+    kind: str
     alt_nl_masses: tuple[float, ...] = ()
     pos_reporter_mzs: tuple[float, ...] = ()
     neg_reporter_mzs: tuple[float, ...] = ()
     prior_weight: float = 1.0
-    specificity: float = 1.0  # Higher for larger/more diagnostic neutral losses
+    specificity: float = 1.0
 
 
 def _mk_block(
@@ -194,7 +188,6 @@ def _mk_block(
 
 
 TAILORING_BLOCKS: tuple[TailoringBlock, ...] = (
-    # Glycosyl appendages
     _mk_block(
         "hexose",
         {"C": 6, "H": 10, "O": 5},
@@ -251,7 +244,6 @@ TAILORING_BLOCKS: tuple[TailoringBlock, ...] = (
         prior_weight=0.95,
         specificity=1.30,
     ),
-    # Phenolic / aliphatic acyl appendages
     _mk_block(
         "coumaroyl",
         {"C": 9, "H": 6, "O": 2},
@@ -336,7 +328,6 @@ TAILORING_BLOCKS: tuple[TailoringBlock, ...] = (
         prior_weight=1.10,
         specificity=1.10,
     ),
-    # Small / terpenoid / inorganic tailoring
     _mk_block(
         "prenyl",
         {"C": 5, "H": 8},
@@ -379,7 +370,6 @@ TAILORING_BLOCKS: tuple[TailoringBlock, ...] = (
 
 BLOCK_BY_NAME: dict[str, TailoringBlock] = {b.name: b for b in TAILORING_BLOCKS}
 
-# Precomputed 1-step and 2-step tailoring delta lookup: delta_vec -> list[tuple[TailoringBlock, ...]]
 _DELTA_TO_PATHS: dict[tuple[int, ...], list[tuple[TailoringBlock, ...]]] = defaultdict(list)
 for _b in TAILORING_BLOCKS:
     _DELTA_TO_PATHS[_b.delta_vec].append((_b,))
@@ -415,10 +405,6 @@ for _n1 in _TWO_STEP_FIRST:
         _DELTA_TO_PATHS[_dv].append((_b1, _b2))
 
 
-# ---------------------------------------------------------------------------
-# RDKit SMARTS & Chemoselective Site Enumeration / Coupling
-# ---------------------------------------------------------------------------
-
 _PATT_ACID = Chem.MolFromSmarts("[CX3](=[OX1])[OX2H1]")
 _PATT_AMINE_PRI = Chem.MolFromSmarts("[NX3H2;!$([NX3][CX3]=[OX1,SX1,NX2]);!$([NX3]S=O)]")
 _PATT_AMINE_SEC = Chem.MolFromSmarts("[NX3H1;!$([NX3][CX3]=[OX1,SX1,NX2]);!$([NX3]S=O)]")
@@ -430,7 +416,6 @@ _PATT_ENOL_OH = Chem.MolFromSmarts("[OX2H1][CX3]=[CX3]")
 _PATT_HEMIACETAL = Chem.MolFromSmarts("[CX4]([OX2H1])[OX2][#6]")
 _PATT_ACT_AROM_CH = Chem.MolFromSmarts("[cH1;$(c:c[OX2H1,OX2C])]")
 _PATT_CHELATED_5OH = Chem.MolFromSmarts("[OX2H1]c:c[CX3]=O")
-# Sugar ring OHs (6'-CH2OH and 2'-OH next to anomeric carbon) for disaccharides & acylated glycosides
 _PATT_SUGAR_6OH = Chem.MolFromSmarts("[OX2H1][CH2][CX4]1[OX2][CX4]([OX2])[CX4][CX4][CX4]1")
 _PATT_SUGAR_2OH = Chem.MolFromSmarts("[OX2H1][CX4]1[CX4]([OX2])[OX2][CX4][CX4][CX4]1")
 
@@ -519,7 +504,6 @@ def _ranked_tailoring_sites(
 
     if block.kind == "glycosyl":
         if prefer_sugar_oh:
-            # Disaccharide formation: 6'-OH (rutinose/gentiobiose) & 2'-OH (sophorose/neohesperidose)
             _add(_PATT_SUGAR_6OH, 0, 1.15, skip=acid_oh)
             _add(_PATT_SUGAR_2OH, 0, 1.08, skip=acid_oh)
         _add(_PATT_ENOL_OH, 0, 1.05, skip=acid_oh)
@@ -533,7 +517,6 @@ def _ranked_tailoring_sites(
             _add(_PATT_ACT_AROM_CH, 0, 0.85 if allow_c_glycoside else 0.45)
     elif block.kind == "acyl":
         if prefer_sugar_oh:
-            # 6''-O-acylated glycosides (acetyl/malonyl/coumaroyl/caffeoyl/feruloyl/galloyl)
             _add(_PATT_SUGAR_6OH, 0, 1.15, skip=acid_oh)
             _add(_PATT_SUGAR_2OH, 0, 1.04, skip=acid_oh)
         _add(_PATT_AMINE_PRI, 0, 1.05)
@@ -555,7 +538,7 @@ def _ranked_tailoring_sites(
         _add(_PATT_PHENOL_OH, 0, 0.95, skip=acid_oh)
         _add(_PATT_ALIPH_OH_ANY, 0, 0.70, skip=acid_oh)
         _add(_PATT_AMINE_SEC, 0, 0.65)
-    else:  # inorganic (sulfate, phosphate)
+    else:
         _add(_PATT_PHENOL_OH, 0, 1.05, skip=acid_oh)
         _add(_PATT_ALIPH_OH_PRI, 0, 1.00, skip=acid_oh)
         _add(_PATT_ALIPH_OH_ANY, 0, 0.92, skip=acid_oh)
@@ -653,7 +636,6 @@ def enumerate_tailoring_products(
                 break
         return results
 
-    # 2-step ladder: attach glycosyl first so step 2 sees BOTH sugar OHs and core OHs
     b0, b1 = blocks[0], blocks[1]
     if b1.kind == "glycosyl" and b0.kind != "glycosyl":
         b0, b1 = b1, b0
@@ -723,10 +705,9 @@ def _nucleophile_sites(mol: Chem.Mol, bond_kind: str, max_sites: int = 5) -> lis
             raw.append((m[0], 1.05))
         for m in mol.GetSubstructMatches(_PATT_AMINE_SEC):
             raw.append((m[0], 0.90))
-        # Fallback for N-acyl imides / di-acylated amines (common in z_np conjugates)
         for m in mol.GetSubstructMatches(_PATT_AMIDE_NH):
             raw.append((m[0], 0.55))
-    else:  # ester or acetal
+    else:
         if bond_kind == "acetal":
             for m in mol.GetSubstructMatches(_PATT_SUGAR_6OH):
                 if m[0] not in acid_oh:
@@ -825,12 +806,8 @@ def couple_donors(
     return results
 
 
-# ---------------------------------------------------------------------------
-# Fast Vectorized CPU Sub-Spectrum & Modified-Cosine Inverted Peak Index
-# ---------------------------------------------------------------------------
-
 _PEAK_BIN_DA = 0.01
-_MAX_BIN = 160000  # 1600.00 Da
+_MAX_BIN = 160000
 
 
 class SpectralDonorIndex:
@@ -1036,7 +1013,6 @@ class SpectralDonorIndex:
                 for ds in touched_slices:
                     buf[ds] = 0.0
 
-        # Vectorized mass & score threshold filter
         keep = (cand_sc >= 0.03) & (self.donor_mass[cand_d] <= max_donor_mass)
         cand_d = cand_d[keep]
         cand_sc = cand_sc[keep]
@@ -1050,7 +1026,6 @@ class SpectralDonorIndex:
                 return True
             return bool(global_exclude_keys and (ik in global_exclude_keys or mk in global_exclude_keys))
 
-        # Partial top-K selection before Python exclude filter; fall back to full sort if needed
         k_pre = min(len(cand_d), top_k + len(exclude_ik14s) + 16)
         if len(cand_d) > k_pre:
             top_idx = np.argpartition(cand_sc, -k_pre)[-k_pre:]
@@ -1115,11 +1090,6 @@ class SpectralDonorIndex:
         cos_dir = _dot_at_shift(0.0)
         cos_shift = _dot_at_shift(mass_shift) if abs(mass_shift) > 1.0 else 0.0
         return cos_dir, cos_shift
-
-
-# ---------------------------------------------------------------------------
-# ModularNPIndex: Unified Formula, Mass, Role, Hydrolyzed-Part, & Spectral Index
-# ---------------------------------------------------------------------------
 
 
 def load_v4_embargo_keys(data_dir: Path | str = Path("data")) -> set[str]:
@@ -1322,8 +1292,6 @@ class ModularNPIndex:
         self.mass_sorted_records: list[DonorRecord] = all_kept
         self.mass_sorted_vals: np.ndarray = np.asarray([r.mass for r in all_kept], dtype=np.float64)
 
-        # Pre-strip global embargo keys from hydrolysis parents once at init so per-query
-        # `_hydro_parent_counts` is O(len(exclude_keys)) instead of scanning 95k global keys.
         self._hydro_surviving: dict[int, tuple[int, frozenset[str]]] = {}
         g_excl = self._global_exclude_keys
         for r in all_kept:
@@ -1467,7 +1435,6 @@ class ModularNPIndex:
         lst = self.by_formula.get(formula, ())
         if not lst or limit <= 0:
             return []
-        # Exact branch-and-bound: `lst` is sorted by `-r.prior` and `effective_prior <= r.prior`.
         survivors: list[tuple[float, DonorRecord]] = []
         min_kept_prior = -math.inf
         any_reweighted = False
@@ -1516,8 +1483,6 @@ class ModularNPIndex:
         hi = int(np.searchsorted(self.mass_sorted_vals, target_mass + tol, side="right"))
         if hi <= lo:
             return []
-        # Pre-filter by exact O(1) complementary-formula availability BEFORE sorting or
-        # calling `is_excluded` (eliminates ~98.5% of dead-end PubChem rows & RDKit work!).
         raw_slice = self.mass_sorted_records[lo:hi]
         if complement_target_vec is not None:
             valid_fms: dict[str, bool] = {}
@@ -1535,7 +1500,6 @@ class ModularNPIndex:
             if not filtered:
                 return []
             raw_slice = filtered
-        # Sort window by upper-bound prior FIRST so branch-and-bound inspects only top candidates
         window = sorted(
             raw_slice,
             key=lambda r: (-r.prior, r.metric_key or r.ik14, r.smiles),
@@ -1689,8 +1653,6 @@ class ModularNPIndex:
                     mk_val = _cached_metric_key(smi) or rk
                 donor_mk_list.append(mk_val or rk)
 
-            # Mask excluded donors in spectral index by setting their key/ik14 to excluded markers
-            # AND filtering at retrieval time via global_exclude_keys.
             cc_off = np.load(dstore / "donor_cc_off.npy", mmap_mode="r")
             cc_mz = np.load(dstore / "donor_cc_mz.npy", mmap_mode="r")
             cc_w = np.load(dstore / "donor_cc_w.npy", mmap_mode="r")
@@ -1777,7 +1739,7 @@ class ModularNPIndex:
                     continue
                 is_np = bool(r["in_coconut"] or r["in_lotus"])
                 if is_np:
-                    parent_smiles_to_mk[smi] = mk_val  # empty "" resolved before hydrolysis below
+                    parent_smiles_to_mk[smi] = mk_val
                 fv = formula_to_vec(fm)
                 if fv is None:
                     continue
@@ -1813,9 +1775,6 @@ class ModularNPIndex:
                 (pl.col("kind").list.len() > 0) & pl.col("smiles").is_in(list(parent_smiles_to_mk.keys()))
             )
             if hyd_raw.height > 0:
-                # Only allow parents with verified canonical metric_key (zero unkeyed tautomer
-                # leakage into hydrolysis). Small fixtures (<= 2000 rows) resolve via RDKit;
-                # production loads use the shared MetricKeys cache (99.2% coverage) with 0 RDKit wait.
                 valid_parent_map: dict[str, str] = {}
                 for psmi_parent in hyd_raw["smiles"].unique().to_list():
                     pmk = parent_smiles_to_mk.get(psmi_parent, "")
@@ -1910,17 +1869,12 @@ class ModularNPIndex:
         return idx
 
 
-# ---------------------------------------------------------------------------
-# Query Spectrum Summary + Lane 1 & Lane 2 Assembly
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class QueryScan:
     """One MS2 scan of a query molecule."""
 
     precursor_mz: float
-    polarity: int  # +1 or -1
+    polarity: int
     mz: np.ndarray
     intensity: np.ndarray
     adduct: str = ""
@@ -1935,7 +1889,7 @@ class ModularCandidate:
     ik14: str
     formula: str
     score: float
-    lane: str  # "lane1_nl", "lane1_analog", "lane2_analog", "lane2_cleavage"
+    lane: str
     detail: str
 
 
@@ -2034,14 +1988,12 @@ def _detect_nl_ladders(
         for blk in TAILORING_BLOCKS:
             best_sc = 0.0
             c_glyc_flag = False
-            # Primary neutral loss from precursor OR adduct-independent core ion [M_core +/- H]
             r_main = max(
                 _match_peak_rel(mz, rel, pmz - blk.delta_mass, cfg.nl_ppm, cfg.nl_min_da),
                 _match_peak_rel(mz, rel, core_ref_mz - blk.delta_mass, cfg.nl_ppm, cfg.nl_min_da),
             )
             if r_main >= cfg.min_rel_peak:
                 best_sc = max(best_sc, 1.0 + 1.6 * math.sqrt(r_main))
-            # Alternate losses (hydrated NL+H2O, radical CH3, ortho-prenyl, C-glyc 120)
             alt_min_rel = 0.025 if blk.name == "methyl" else cfg.min_rel_peak
             for alt_m in blk.alt_nl_masses:
                 r_alt = max(
@@ -2053,7 +2005,6 @@ def _detect_nl_ladders(
                     best_sc = max(best_sc, w_alt * (0.85 + 1.4 * math.sqrt(r_alt)))
                     if blk.name == "hexose" and abs(alt_m - 120.04226) < 0.01:
                         c_glyc_flag = True
-            # Diagnostic reporter ions
             reps = blk.pos_reporter_mzs if pol >= 0 else blk.neg_reporter_mzs
             for rep_mz in reps:
                 r_rep = _match_peak_rel(mz, rel, rep_mz, cfg.nl_ppm, cfg.nl_min_da)
@@ -2063,7 +2014,6 @@ def _detect_nl_ladders(
                 best_sc *= blk.prior_weight * blk.specificity
                 _update((blk.name,), best_sc, c_glyc_flag)
 
-        # 2-step ladders (cumulative loss + optional intermediate ladder bonus)
         for b1, b2 in _TWO_STEP_PAIRS:
             tot_loss = b1.delta_mass + b2.delta_mass
             if core_ref_mz - tot_loss < 80.0:
@@ -2120,7 +2070,6 @@ def assemble_lane1_tailoring(
     scored_plans: list[tuple[DonorRecord, tuple[TailoringBlock, ...], float, str, bool]] = []
     seen_plan: set[tuple[str, tuple[str, ...]]] = set()
 
-    # Path 1A-Ret: Cross-modal Conjugate-MS2 -> Free-Core retriever hits matching T - delta(1..2 blocks)
     if bank is not None and ret_nuc_hits:
         for mk_ret, ret_sc in ret_nuc_hits:
             if ret_sc <= 0.05:
@@ -2156,7 +2105,6 @@ def assemble_lane1_tailoring(
                 )
                 scored_plans.append((rec, blk_tuple, total_sc, "lane1_retriever", c_flag))
 
-    # Path 1A: Sub-spectrum library analog directly matches T - delta(1 or 2 tailoring blocks)
     if spec_idx is not None and subspec_hits:
         for didx, sub_sc in subspec_hits:
             mk = spec_idx.donor_metric_key[didx]
@@ -2192,7 +2140,6 @@ def assemble_lane1_tailoring(
                 )
                 scored_plans.append((rec, blk_tuple, total_sc, "lane1_analog", c_flag))
 
-    # Path 1B: Observed neutral-loss ladders -> core formula lookup in open DB + library
     ranked_nl = sorted(nl_evidence.items(), key=lambda x: -x[1][0])[:16]
     core_limit = 48 if bank is not None else 24
     for pnames, (nl_sc, c_flag) in ranked_nl:
@@ -2237,7 +2184,6 @@ def assemble_lane1_tailoring(
             )
             path_scored.append((rec, total_sc))
         path_scored.sort(key=lambda x: (-x[1], x[0].metric_key or x[0].ik14, x[0].smiles))
-        # Soft-cap per NL path so one noisy loss cannot crowd out other ladders
         for rec, total_sc in path_scored[: cfg.max_cores_per_nl_path]:
             seen_plan.add((index.bank_key(rec), pnames))
             scored_plans.append((rec, blks, total_sc, "lane1_nl", c_flag))
@@ -2368,7 +2314,6 @@ def _resolve_pair_cleavage_support(
     best_a = ev_a[0][0] if ev_a else 0.0
     best_b = ev_b[0][0] if ev_b else 0.0
     if best_a > 0.0 and best_b > 0.0:
-        # Both pieces only matched the exact same observed ion; credit it once, never twice.
         return best_a, 0.0, False
     return best_a, best_b, False
 
@@ -2400,7 +2345,6 @@ def assemble_lane2_conjugates(
     bank = index.donor_bank if (z_elec is not None and z_nuc is not None) else None
     q_mz_p, _, q_sw_p = merged_by_pol[primary_pol]
 
-    # Pre-sort scan arrays once per query for fast cleavage-evidence lookup
     scans_sorted: list[tuple[np.ndarray, np.ndarray, float, int]] = []
     for sc in scans:
         if len(sc.mz) == 0:
@@ -2422,7 +2366,6 @@ def assemble_lane2_conjugates(
     def _add_anchor(rec: DonorRecord, sc: float, src: str) -> None:
         if rec.mass < 32.0 or rec.mass >= t_mass - 25.0:
             return
-        # O(1) dead-end veto BEFORE `is_excluded`: anchor MUST have a complementary formula in index
         b_v = vec_sub(t_plus_h2o, rec.formula_vec)
         if b_v is None:
             return
@@ -2468,7 +2411,6 @@ def assemble_lane2_conjugates(
             cos_cache[rkey] = v
         return v
 
-    # Path 2A-Ret: Cross-modal Conjugate-MS2 -> Free-Donor anchors (both E and N halves!)
     if bank is not None:
         for hits_ret in (ret_nuc_hits, ret_elec_hits):
             for mk_ret, ret_sc in hits_ret:
@@ -2479,7 +2421,6 @@ def assemble_lane2_conjugates(
                     continue
                 _add_anchor(rec, 3.0 * max(0.0, ret_sc), "lane2_retriever")
 
-    # Path 2A: Sub-spectrum matching V4-clean library donors A
     if spec_idx is not None and subspec_hits:
         for didx, sub_sc in subspec_hits:
             mk = spec_idx.donor_metric_key[didx]
@@ -2493,7 +2434,6 @@ def assemble_lane2_conjugates(
             cos_a = _cos_cached(rec)
             _add_anchor(rec, 2.8 * cos_a + 1.2 * sub_sc, "lane2_analog")
 
-    # Path 2B: Dominant cleavage peaks across ALL available polarities (exact target_mass +/- H+ reference!)
     for pol, (qm, qr, _) in merged_by_pol.items():
         if len(qm) == 0:
             continue
@@ -2543,7 +2483,6 @@ def assemble_lane2_conjugates(
                     sc_peak = hw * (0.75 + 1.35 * math.sqrt(pr))
                     _add_anchor(rec, sc_peak, "lane2_cleavage")
 
-    # Stratified anchor quota merge so retriever anchors cannot evict analog/cleavage anchors
     def _rank_bucket(b: dict[str, tuple[DonorRecord, float, str]], cap: int) -> list[tuple[DonorRecord, float, str]]:
         return sorted(
             b.values(),
@@ -2679,8 +2618,6 @@ def assemble_lane2_conjugates(
                     seen_pairs.add(pkey)
                     pair_plans.append((e_rec, n_rec, bkind, pair_base + kbonus, src_a))
             else:
-                # Symmetric, zero-double-counting scoring: every pair is evaluated identically
-                # on spectral cosine, sub-spectrum match, distinct cleavage, and retriever cosine.
                 cos_a = _cos_cached(rec_a)
                 cos_b = _cos_cached(rec_b)
                 for e_rec, n_rec, bkind, kbonus in couplings:
@@ -2721,8 +2658,6 @@ def assemble_lane2_conjugates(
 
     pair_plans.sort(key=lambda x: (-x[3], x[0].smiles, x[1].smiles, x[2]))
 
-    # Stratified materialization: when retriever is active, materialize BOTH top overall plans
-    # AND top analog/cleavage plans with full `cfg.max_sites_per_pair` regioisomer coverage.
     sites_cap = cfg.max_sites_per_pair
     if bank is not None:
         chosen_plans: list[tuple[DonorRecord, DonorRecord, str, float, str]] = []
@@ -2808,8 +2743,6 @@ def _merge_lane_candidates(
     l2_pre = _pre_dedup_sort(l2_all)
 
     if not cfg.resolve_output_metric_key:
-        # Fast defer mode: return lane-balanced candidates keyed by canonical SMILES so
-        # `finalize_batch_candidates` can resolve exact `metric_key`s across CPU processes.
         best_by_smi: dict[str, ModularCandidate] = {}
         for c in (*l1_pre, *l2_pre):
             k = c.metric_key or c.smiles
@@ -2848,7 +2781,6 @@ def _merge_lane_candidates(
         merged_d.sort(key=lambda x: (-x.score, x.metric_key or x.smiles))
         return merged_d
 
-    # Resolve exact `metric_key` only within the candidate merge window (at most ~max_candidates+8 per lane)
     win1 = max(cfg.max_candidates + 8, cfg.lane1_quota + 16)
     win2 = max(cfg.max_candidates + 8, cfg.lane2_quota + 16)
 
@@ -2924,10 +2856,8 @@ def finalize_batch_candidates(
 
     smi_to_mk: dict[str, str] = {}
     if need_smis:
-        # 1. Zero-RDKit lookup in shared MetricKeys cache
         smi_to_mk.update(_lookup_held_metric_keys(pl.Series("smiles", need_smis, dtype=pl.String)))
         missing = [s for s in need_smis if s not in smi_to_mk]
-        # 2. Parallel process pool for remaining novel structures
         if missing:
             if workers > 1 and len(missing) >= 64:
                 chunk_sz = max(32, (len(missing) + workers * 4 - 1) // (workers * 4))
@@ -3003,7 +2933,6 @@ def assemble_query(
     q_mz, q_rel, q_sw = merged_by_pol[primary_pol]
     max_t_mass = max(float(formula_mass(parse_formula(fm) or {})) for fm, _ in valid_targets)
 
-    # Single shared vectorized sub-spectrum retrieval across all formula targets (< 3 ms)
     subspec_hits: list[tuple[int, float]] = []
     if index.spectral_index is not None and len(q_mz) > 0:
         subspec_hits = index.spectral_index.retrieve_subspectrum_donors(
@@ -3016,7 +2945,6 @@ def assemble_query(
             top_k=cfg.top_subspec_donors,
         )
 
-    # Cross-modal Conjugate-MS2 -> Free-Donor retrieval (shared across all candidate formulas!)
     z_elec = query_donor_embs[1] if query_donor_embs is not None else None
     z_nuc = query_donor_embs[2] if query_donor_embs is not None else None
     resolved_ret_elec: Sequence[tuple[str, float]] = ret_elec_hits or ()

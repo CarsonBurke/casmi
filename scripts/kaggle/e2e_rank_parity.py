@@ -24,7 +24,7 @@ import numpy as np
 import polars as pl
 
 M = Path("/home/marvin/Documents/repositories/casmi")
-DEV = M / "src"  # main's tree: its casmi/rank.py is omni-full's
+DEV = M / "src"
 CHILD = """
 import sys, numpy as np, polars as pl
 import casmi.rank as rank
@@ -85,7 +85,6 @@ def main() -> None:
         report["dumps"][dump.name] = rec
         ok &= rec["pass"]
 
-    # The run's own W1 ranking (before the writer stage) orders the shortlist rows as the dumped scores do.
     ranked_path = e2e / "tree/writer/work/ranked.parquet"
     if len(dumps) == 1 and ranked_path.is_file():
         table = pl.read_parquet(dumps[0], columns=["qid", "ik14", "stage2_score"])

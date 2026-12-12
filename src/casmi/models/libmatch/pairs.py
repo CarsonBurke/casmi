@@ -35,7 +35,7 @@ def draw_refs(r_off: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray
     n = np.diff(r_off)
     u = rng.random(r_off[-1])
     cand = np.repeat(np.arange(len(n)), n)
-    order = np.lexsort((u, cand))  # positions grouped by candidate, random within
+    order = np.lexsort((u, cand))
     j = np.arange(k)[None, :] % np.maximum(n, 1)[:, None]
     return order[r_off[:-1, None] + j].astype(np.int64)
 

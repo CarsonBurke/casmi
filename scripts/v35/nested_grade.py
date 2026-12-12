@@ -30,7 +30,7 @@ GRID = "c803065d25ab3f39a9a60bb64c9da108f39ac8b944888fd40dfc5dd8a799a698"
 TEACHER = "a30278f8992c03fef54916429c0b1e9ef65429a1f2a12831f57ef0829bda6631"
 REFERENCE = "7f73562f57422fd15093b149816d5162fe1732cede22f211138aa780e13d9077"
 FIT = "f7d2c320bb655f6b061eadd9ac4592f54efba772af83e8b13263d9a8c451373a"
-ISSUER = "34a69e8a57954d612d46d8b901907926966ae789b4a4ff832829adaa91e01133"
+ISSUER = "480054916638de8cb211214934107bfc5c532da597f9398d3ed9543b00b8f96c"
 
 
 def widths(start):
@@ -367,8 +367,6 @@ def load(sha):
     restored = hold.restore(first_half(bounds).astype(np.float64), second=False)
     require(np.array_equal(restored, scores["visible"]), "wrong canonical mask")
     teacher_error = compare_teacher(start, scores["nested_full"])
-    # The candidate index is the owning acquisition in the canonical held
-    # roster. Recheck its unique slot after validating all score identities.
     n = np.diff(start)
     owner = np.repeat(np.arange(len(n)), n)
     truth = np.flatnonzero(owner == data["candidate"])
@@ -379,7 +377,6 @@ def load(sha):
         .collect()
     )
     component, populations = hold_judge.masks(start, roster)
-    # Component identities are opaque hashes. Only equality enters resampling.
     _, component = np.unique(component, return_inverse=True)
     require(
         len(owner) == 29448

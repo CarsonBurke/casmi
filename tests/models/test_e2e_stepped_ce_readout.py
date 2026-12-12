@@ -38,7 +38,7 @@ def _run_mocked(s_ce: torch.Tensor, all_slot: torch.Tensor, all_valid: torch.Ten
     B_q = int(all_slot.shape[0])
     K = 6
     cand_valid = torch.ones((B_q, K), dtype=torch.bool)
-    cand_valid[:, -1] = False  # test masked trailing slot
+    cand_valid[:, -1] = False
 
     base_scores = {
         "stock": torch.arange(B_q * K, dtype=torch.float32).view(B_q, K) * 0.1,
@@ -92,7 +92,6 @@ def _run_mocked(s_ce: torch.Tensor, all_slot: torch.Tensor, all_valid: torch.Ten
 
 
 def test_stepped_ce_modes_exact_algebra_and_nonstepped_parity():
-    # Batch with 3 queries: q0=stepped [20,40,60], q1=single [40], q2=NaN
     s_ce = torch.tensor(
         [
             [20.0, 40.0, 60.0],
@@ -108,13 +107,11 @@ def test_stepped_ce_modes_exact_algebra_and_nonstepped_parity():
     res_e3, _, _, views_e3 = _run_mocked(s_ce, all_slot, all_valid, "fast_v2_step_e3")
     res_e3n, _, _, views_e3n = _run_mocked(s_ce, all_slot, all_valid, "fast_v2_step_e3_nan")
 
-    # Non-stepped queries (q1 single-CE and q2 CE=NaN) must be 0.0 ULP bit-identical to fast_v1!
     for res in (res_e3, res_e3n):
         assert torch.equal(res.score[1:], res_fv1.score[1:])
         assert torch.equal(res.ll_weighted[1:], res_fv1.ll_weighted[1:])
         assert torch.equal(res.r_iso[1:], res_fv1.r_iso[1:])
 
-    # Stepped query q0 must equal exact uniform 3-energy / 4-way average!
     exp_e3 = ((base["step_e0"][0] + base["step_e1"][0] + base["step_e2"][0]) / 3.0) * cv[0].float()
     exp_e3n = (0.25 * (base["step_e0"][0] + base["step_e1"][0] + base["step_e2"][0] + base["step_nan"][0])) * cv[0].float()
     assert torch.allclose(res_e3.score[0], exp_e3, atol=1e-6, rtol=0.0)
@@ -155,7 +152,6 @@ def test_transform_ce_slots_step_idx_preserves_nonstepped_and_orders_energies():
         out = transform_ce_slots(s_ce, u_valid, ce_mode="step_idx", ce_value=float(j))
         assert float(out[0, 0]) == expected
         assert torch.isnan(out[0, 1]) and torch.isnan(out[0, 2])
-        # Single-CE scan must be untouched
         assert float(out[1, 0]) == 35.0
         assert torch.isnan(out[1, 1]) and torch.isnan(out[1, 2])
 
@@ -169,7 +165,6 @@ def test_unknown_tta_mode_raises():
 
 
 def test_two_energy_stepped_scan_does_not_double_second_energy():
-    # Batch with ONLY a 2-energy stepped scan [20, 60] (no 3rd CE): must average only {e0, e1} (+ nan), NOT double e1!
     s_ce = torch.tensor([[20.0, 60.0, math.nan]], dtype=torch.float32)
     all_slot = torch.tensor([[0]], dtype=torch.long)
     all_valid = torch.ones((1, 1), dtype=torch.bool)
@@ -177,7 +172,7 @@ def test_two_energy_stepped_scan_does_not_double_second_energy():
     res_e3, base, cv, views_e3 = _run_mocked(s_ce, all_slot, all_valid, "fast_v2_step_e3")
     res_e3n, _, _, views_e3n = _run_mocked(s_ce, all_slot, all_valid, "fast_v2_step_e3_nan")
 
-    assert views_e3 == ["stock", "step_e0", "step_e1"]  # step_e2 skipped!
+    assert views_e3 == ["stock", "step_e0", "step_e1"]
     assert views_e3n == ["stock", "step_e0", "step_e1", "step_nan"]
     exp_2 = (0.5 * (base["step_e0"][0] + base["step_e1"][0])) * cv[0].float()
     exp_2n = ((base["step_e0"][0] + base["step_e1"][0] + base["step_nan"][0]) / 3.0) * cv[0].float()
@@ -186,7 +181,6 @@ def test_two_energy_stepped_scan_does_not_double_second_energy():
 
 
 def test_padded_inactive_rows_do_not_trigger_unused_views():
-    # q0 is active stepped [20, 40, 60]; q1 is an inactive padded dummy row (all_valid=False, cand_valid=False).
     s_ce = torch.tensor([[20.0, 40.0, 60.0], [math.nan, math.nan, math.nan]], dtype=torch.float32)
     all_slot = torch.tensor([[0], [1]], dtype=torch.long)
     all_valid = torch.tensor([[True], [False]], dtype=torch.bool)
@@ -215,16 +209,13 @@ def test_padded_inactive_rows_do_not_trigger_unused_views():
     ):
         score_e2e_tta_prod_v1(None, None, {}, None, 4, pre, enabled=True, mode="fast_v2_step_e3")
 
-    # Padded dummy row q1 must NOT trigger llonly_sig3_ppmm2 or llonly_grass_soft_01_sig3_ppmm2!
     assert called == ["stock", "step_e0", "step_e1", "step_e2"]
 
 
 def test_pre_none_derives_per_query_stepped_flags_from_anchor():
-    # q0 uses stepped slot 0 [20, 40, 60], q1 uses single-CE slot 1 [40]: pre=None must separate them per query!
     s_ce = torch.tensor([[20.0, 40.0, 60.0], [40.0, math.nan, math.nan]], dtype=torch.float32)
     B_q, K = 2, 3
     cand_valid = torch.ones((B_q, K), dtype=torch.bool)
-    # Instance 0 -> slot 0 (stepped), Instance 1 -> slot 1 (single-CE)
     inst_spec = torch.tensor([0, 1], dtype=torch.long)
     inst_for_all = torch.tensor([[[0], [0], [0]], [[1], [1], [1]]], dtype=torch.long)
     has_all = torch.ones((B_q, K, 1), dtype=torch.bool)
@@ -258,6 +249,5 @@ def test_pre_none_derives_per_query_stepped_flags_from_anchor():
     ):
         res = score_e2e_tta_prod_v1(None, None, {}, None, 4, None, enabled=True, mode="fast_v2_step_e3")
 
-    # q0 gets (1+2+3)/3 = 2.0; q1 gets 0.5*(10+20) = 15.0 (NOT treated as stepped!)
     assert torch.allclose(res.score[0], torch.full((K,), 2.0))
     assert torch.allclose(res.score[1], torch.full((K,), 15.0))

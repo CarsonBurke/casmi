@@ -28,7 +28,6 @@ def _signed(hit, j):
 
 @njit(inline="always", cache=True)
 def _calibrated(hit, mz, parent):
-    # Same residual and variances as the fixed cleavage inputs, in 10 μDa.
     direct = _signed(hit, 4)
     loss = _signed(hit, 6)
     ratio = np.float64(mz) / parent
@@ -54,8 +53,6 @@ def _one(i, index, values, offsets, hits, result):
             peaks += 1
     if peaks == 0:
         return
-    # A peak contributes once per drawing even when both orientations
-    # and several symmetrically placed cuts are possible.
     occurrence = np.zeros(PEAKS, np.int32)
     seen = np.zeros((k, PEAKS), np.uint16)
     reliability = np.zeros((k, PEAKS), np.float32)
@@ -74,8 +71,6 @@ def _one(i, index, values, offsets, hits, result):
             seen[c, p] += 1
             confidence = _calibrated(h, values[i, p, 0], values[i, p, 2])
             reliability[c, p] = max(reliability[c, p], confidence)
-    # If all candidates share a peak it supplies no differential support.
-    # Unexplained measurements cannot be allocated to a candidate.
     idf = np.zeros(PEAKS, np.float64)
     scale = 0.0
     for p in range(PEAKS):

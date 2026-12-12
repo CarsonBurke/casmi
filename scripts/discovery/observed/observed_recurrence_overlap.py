@@ -54,8 +54,6 @@ def choose(menu, values, slot):
 
 @dataclass(frozen=True)
 class Profiles:
-    # First coordinate is query. Second is answer followed by the chosen rivals.
-    # Final coordinate is actual, positive shift, negative shift.
     unique: np.ndarray
     paths: np.ndarray
     weighted: np.ndarray
@@ -109,8 +107,6 @@ def profiles(x, position, span, local, owner, slots):
         and np.all(x.support.ravel()[key] >= r[:, 10]),
         "changed route or bucket",
     )
-    # Answer/rival can share an observed component even if the directing paths disagree.
-    # Encode the global component and phase. Owner is therefore part of the key.
     draw = row[first]
     mark = key[first]
     occurrence = np.zeros(3 * int(x.axis[-1]), np.bool_)
@@ -313,7 +309,6 @@ def assess(role):
     owner, slots = choose(menu, prices, ladder.target_slots(menu, labels))
     verify_rivals(previous, owner, slots, prices, menu.scores)
 
-    # Reconstruct the virtual-to-physical permutation on the original signed channel profiles.
     model = issue.resolve
     virtual = issue.project(
         role,

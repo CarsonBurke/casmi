@@ -75,8 +75,6 @@ class DonorBank:
         self._allowed = np.zeros(len(self.store), dtype=bool)
         self._allowed[allowed] = True
 
-        # The V4 copy proof maps the registered serving-library prefix to the fit corpus by stable IDs.
-        # Keep the V4 raw peaks, rather than trusting an older archive's copy of the serving arrays.
         guard = json.loads((data / GUARD).read_text())
         corpus_meta = self.store.path / "meta.parquet"
         serving = signed(data / "library/spectra_store/meta.parquet", guard["outer_mirrors"]["serving_meta"])

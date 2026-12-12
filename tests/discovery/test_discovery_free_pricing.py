@@ -133,7 +133,6 @@ def test_reversed_opaque_axis_origin_joins_and_draw_index_invariance():
 def test_fixed_wrong_rival_accounts_for_refit_and_override_and_missing():
     original = menu()
     design = f.augment(original, projection([[(B, -1, 0)], [(B, -2, 2)]]), projection([[], []]))
-    # New writer contribution +1, inherited refit +.25, direct gap .5. Owner 2 takes fallback.
     beta = np.zeros(45)
     beta[2] = -0.25
     beta[16] = 2

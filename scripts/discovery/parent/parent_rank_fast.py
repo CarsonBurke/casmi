@@ -29,15 +29,12 @@ def _sweep(keys, starts, centres):
         lower[c] = centre - tolerance
         upper[c] = centre + tolerance
 
-    # A left mass above half the last upper endpoint has no right partner.
     stop = np.searchsorted(keys, upper[-1] / 2, side="right")
     rows = np.empty((starts[stop] * count, 3), np.int64)
     lo = np.full(count, len(keys), np.int64)
     hi = np.full(count, len(keys), np.int64)
     used = total = 0
     for run in range(stop):
-        # Increasing the left mass can only move a right endpoint down.
-        # Subtract in the original order. Comparing sums changes end ties.
         left = keys[run]
         for c in range(count):
             a, b = lower[c] - left, upper[c] - left
@@ -49,8 +46,6 @@ def _sweep(keys, starts, centres):
                 start -= 1
             lo[c], hi[c] = start, end
 
-        # The same mass may belong to many drawings. Keep self-pairs and
-        # advance the exclusion boundary separately for each drawing.
         for i in range(starts[run], starts[run + 1]):
             last = i
             for c in range(count):

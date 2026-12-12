@@ -33,8 +33,6 @@ def _cut(retained, lost, bond=0, *, reverse=False):
 
 
 def test_conditioned_endpoints_match_enumerated_paths_and_gradients():
-    # Bond token offsets differ per molecule. Exercise the high mask's sign
-    # bit, reversed orientation, two cuts, no cuts, and an unsupported lane.
     codes = oriented_cut_codes({
         "bond_tok": torch.tensor([[9, 10], [74, 11], [327, 202]]),
         "bond_u": torch.tensor([0, 65, 127]),
@@ -49,7 +47,6 @@ def test_conditioned_endpoints_match_enumerated_paths_and_gradients():
         codes, torch.tensor([0, 0, 1, 1, 2, 3]),
         torch.cat((q.flatten(), torch.ones(2))), torch.zeros(4, SITE_WIDTH),
     )
-    # Unsorted CSR, same (row=0, channel=0) contributes to two observations.
     rows = torch.tensor([0, 1, 0, 0, 2])
     joint._compute_channel_conditioned_row_col_states(
         torch.tensor([0, 3, 0, 1, 4, 6]), logits,
@@ -102,7 +99,6 @@ def test_factored_exchange_matches_enumerated_pairs_and_gradients():
 def test_independent_control_is_the_exact_permutation_mean():
     def second(i, j, k):
         def directed(a, b):
-            # All three edges of a triangle, indexed by their missing vertex.
             return _cut(a, b, 3 - a - b, reverse=a > b)
 
         return 0.8 * directed(j, i) + 0.2 * directed(i, k)
@@ -110,8 +106,6 @@ def test_independent_control_is_the_exact_permutation_mean():
     sites = torch.stack((0.5 * _cut(0, 1, 2), second(0, 1, 2)))[None]
     source = torch.tensor([[[1.0, 0.0], [0.0, -0.2]]])
     null, marginal = site_messages(sites, source, torch.tensor([3]))
-    # Fix the first ion's numbering. The second ion's relative permutation
-    # is uniform even if the first ion is independently permuted.
     outcomes = []
     for perm in permutations(range(3)):
         changed = sites.clone()
@@ -122,8 +116,6 @@ def test_independent_control_is_the_exact_permutation_mean():
 
 
 def test_equal_marginals_different_weak_ion_support_and_orientation():
-    # Only cross-ion alignment differs. Identical one-ion information and
-    # identical judge parameters must suffice to discriminate the three cases.
     sites = torch.stack([torch.stack((_cut(0, 1), second)) for second in (
         _cut(0, 1), _cut(1, 0, reverse=True), _cut(2, 3, 1),
     )])[None]
@@ -142,7 +134,6 @@ def test_equal_marginals_different_weak_ion_support_and_orientation():
     grad = torch.autograd.grad(aligned[:, :, 0].square().sum(), occupancy)[0]
     assert grad[0, :2, 1].abs().min() > 0
     assert grad[0, 2].abs().sum() == grad[..., 0].abs().sum() == 0
-    # Relabel all atoms consistently. Masking the other ion removes the link.
     permuted = sites.view(1, 3, 2, 4, -1).flip(-1)[..., [0, 1, 3, 2], :].flatten(3)
     torch.testing.assert_close(aligned, layer(h, CleavageInput(permuted), *args))
     valid[..., 1] = False
@@ -152,8 +143,6 @@ def test_equal_marginals_different_weak_ion_support_and_orientation():
 
 
 def test_bond_coupling_distinguishes_identical_atom_marginals():
-    # Two ions each support two alternatives on a four-cycle. Marginalizing
-    # the endpoints loses which retained atom goes with which lost atom.
     ll_rr = (_cut(0, 2, 0) + _cut(1, 3, 1)) / 2
     lr_rl = (_cut(0, 3, 2) + _cut(1, 2, 3)) / 2
     sites = torch.stack((torch.stack((ll_rr, ll_rr)), torch.stack((ll_rr, lr_rl))))
@@ -202,7 +191,6 @@ def test_joint_physics_gradient_and_no_leakage(toy_world):
     assert mass.min() >= 0 and mass.max() < 1.00001
     assert mass[:, :, out["peak_is_absent"][0]].sum() > 0
     assert mass[:, :, ~out["peak_is_absent"][0]].sum() > 0
-    # Isolate the new route all the way back to Forward's channel logits.
     loss = torch.nn.functional.cross_entropy(out["ll_phys"], out["target"])
     grad = torch.autograd.grad(loss, sites, retain_graph=True)[0]
     assert grad.abs().sum() > 0
@@ -236,7 +224,6 @@ def test_frozen_replay_and_hybrid_learn_the_same_exchange(toy_world, tmp_path, m
                     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         assert cache.hits == 1
         assert cache.written < cache.raw
-    # Cutting across both scans can reorder floating point reductions.
     frozen.eval()
     frozen.joint_cfg = replace(frozen.joint_cfg, eval_max_pairs=1)
     chunked = frozen(*args, return_debug=True)

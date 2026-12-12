@@ -102,7 +102,6 @@ class Trajectory(amplitude.Duplex):
 def make(arm):
     require(arm in ARMS, "unknown scan treatment")
     net = capacity._expand(Trajectory(spectral=capacity.SPECTRAL), capacity.STRUCTURE)
-    # Draw both blocks in column-major order, pairing initial mean weights.
     width = WIDTH if arm == "pooled" else 2 * WIDTH
     layer = torch.nn.Linear(width, capacity.SPECTRAL, bias=False, device="meta")
     layer.weight = torch.nn.Parameter(

@@ -28,7 +28,6 @@ from numba import njit
 
 from casmi.chem import ELEMENT_INDEX
 
-# Element indices from casmi.chem.ELEMENTS
 EL_C = int(ELEMENT_INDEX["C"])
 EL_H = int(ELEMENT_INDEX["H"])
 EL_N = int(ELEMENT_INDEX["N"])
@@ -44,20 +43,15 @@ N_PHYSCHEM = 54
 WL_DIM = 4096
 
 PHYSCHEM_NAMES = (
-    # Global topology / size / DOF (14)
     "log1p_n_heavy", "n_heavy_s", "n_bonds_s", "n_rings_s", "n_arom_s",
     "arom_frac", "sp3_frac", "sp2_frac", "sp_frac", "rot_bonds_s",
     "rot_frac", "fused_atoms_s", "formal_pos", "formal_neg",
-    # Elemental composition (10)
     "n_C_s", "n_N_s", "n_O_s", "n_S_s", "n_P_s",
     "n_F_s", "n_Cl_s", "n_Br_s", "O_to_C", "N_to_C",
-    # Acidic protons / [M-H]- drivers (10)
     "n_carboxylic_acid", "n_phenol", "n_aliph_oh", "n_enol_vinyl_oh", "n_sulfo_oh",
     "n_phospho_oh", "n_sulfonamide_nh", "n_amide_nh", "n_imide_nh", "n_acidic_arom_nh",
-    # Basic / proton-affinity / [M+H]+ drivers (9)
     "n_prim_aliph_amine", "n_sec_aliph_amine", "n_tert_aliph_amine", "n_quat_n", "n_aniline",
     "n_basic_arom_n", "n_guanidine_amidine", "n_tert_amide", "n_urea_carbamate",
-    # Chelation / adduct & CID lability motifs (11)
     "n_ester_acyclic", "n_lactone_cyclic", "n_ketone_aldehyde", "n_ether", "n_glycosidic_acetal",
     "n_vicinal_diol", "n_beta_dioxygen", "n_sulfone_sulfoxide", "n_nitro", "n_nitrile",
     "n_labile_hetero_bonds",
@@ -141,7 +135,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
     if n == 0:
         return
 
-    # Build lightweight adjacency (max degree <= 8 in organic chemistry; clamp safely)
     max_deg = 8
     adj_n = np.zeros(n, np.int32)
     adj_to = np.zeros((n, max_deg), np.int32)
@@ -169,19 +162,16 @@ def _extract_single_physchem(af, bnd, bf, out_row):
             adj_bt[v, dv] = bt
             adj_ring[v, dv] = in_ring
             adj_n[v] = dv + 1
-        # Rotatable bond proxy: acyclic single bond between non-terminal atoms (deg >= 2)
         if bt == 1 and in_ring == 0:
             if af[u, 1] >= 2 and af[v, 1] >= 2:
                 rot_bonds += 1
             eu = af[u, 0]
             ev = af[v, 0]
-            # Acyclic C-O, C-N, C-S, O-S, O-P, C-P single bond (CID cleavage site)
             if (eu == EL_C and (ev == EL_O or ev == EL_N or ev == EL_S or ev == EL_P)) or (
                 ev == EL_C and (eu == EL_O or eu == EL_N or eu == EL_S or eu == EL_P)
             ) or (eu == EL_O and (ev == EL_S or ev == EL_P)) or (ev == EL_O and (eu == EL_S or eu == EL_P)):
                 labile_hetero += 1
 
-    # Global & element counts
     n_arom = 0
     n_sp3 = 0
     n_sp2 = 0
@@ -198,7 +188,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
     n_Cl = 0
     n_Br = 0
 
-    # Pre-flag carbonyl C, sulfonyl S, phosphoryl P, hydroxyl C
     is_carbonyl_c = np.zeros(n, np.int8)
     is_sulfonyl_s = np.zeros(n, np.int8)
     is_phosphoryl_p = np.zeros(n, np.int8)
@@ -240,7 +229,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
         elif el == EL_BR:
             n_Br += 1
 
-        # Identify C=O, S=O, P=O, and atoms bonded to -OH / any O
         deg = adj_n[i]
         for k in range(deg):
             nb = adj_to[i, k]
@@ -258,7 +246,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
                 elif bt == 1 and adj_n[nb] == 1 and af[nb, 2] >= 1:
                     has_oh[i] = 1
 
-    # Motif counters
     n_cooh = 0
     n_phenol = 0
     n_aliph_oh = 0
@@ -300,7 +287,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
         deg = adj_n[i]
 
         if el == EL_O:
-            # Terminal -OH
             if deg == 1 and hs >= 1:
                 nb = adj_to[i, 0]
                 nb_el = af[nb, 0]
@@ -317,7 +303,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
                     n_sulfo_oh += 1
                 elif nb_el == EL_P and is_phosphoryl_p[nb]:
                     n_phospho_oh += 1
-            # Bridging -O- (ester, lactone, ether)
             elif deg == 2:
                 u0 = adj_to[i, 0]
                 u1 = adj_to[i, 1]
@@ -334,7 +319,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
         elif el == EL_N:
             if fc > 0:
                 n_quat_n += 1
-            # Count neighbor types
             n_co = 0
             n_so = 0
             n_o_nb = 0
@@ -401,7 +385,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
                 elif n_hetero_sgl >= 2 and n_n_sgl >= 1:
                     n_urea_carb += 1
             elif hyb == 2 and arom == 0:
-                # Guanidine / amidine C bonded to >=2 N's
                 n_nb_n = 0
                 for k in range(deg):
                     if af[adj_to[i, k], 0] == EL_N:
@@ -409,7 +392,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
                 if n_nb_n >= 2:
                     n_guan_amid += 1
             elif hyb == 3:
-                # Glycosidic / acetal / ketal C bonded to >=2 O's
                 n_nb_o = 0
                 for k in range(deg):
                     if af[adj_to[i, k], 0] == EL_O:
@@ -417,7 +399,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
                 if n_nb_o >= 2:
                     n_glyco_acetal += 1
 
-            # Vicinal diol & beta-dioxygen (chelation pockets: C-C where both carry OH / O)
             if has_oh[i] or has_any_o[i]:
                 for k in range(deg):
                     nb = adj_to[i, k]
@@ -430,7 +411,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
         elif el == EL_S and is_sulfonyl_s[i] and not has_oh[i]:
             n_sulfone_sulfox += 1
 
-    # Number of rings via Euler characteristic (n_bonds - n_atoms + 1 for connected, clamped >= 0)
     n_rings = max(0, m - n + 1)
     inv_n = 1.0 / float(n)
     inv_m = 1.0 / float(max(1, m))
@@ -502,16 +482,12 @@ def _extract_batch_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows, 
     n_rows = len(rows)
     phys = np.zeros((n_rows, N_PHYSCHEM), np.float32)
 
-    # First pass: compute physchem + upper-bound WL entries (4 * n_atoms per molecule, capped by wl_dim)
-    # Use a compact fixed per-molecule hash buffer then emit unique sorted bins
     wl_counts = np.zeros(n_rows, np.int64)
     total_atoms = 0
     for r in range(n_rows):
         idx = rows[r]
         n = int(atom_off[idx + 1] - atom_off[idx])
         total_atoms += n
-    # Allocate generous upper bound: at most 4 * total_atoms entries (deduplicated per mol)
-    # To avoid huge RAM on 1M rows, chunking is handled in Python wrapper!
     max_entries = max(1, 4 * total_atoms)
     out_idx = np.empty(max_entries, np.uint16)
     out_val = np.empty(max_entries, np.float32)
@@ -519,7 +495,6 @@ def _extract_batch_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows, 
 
     mask = np.uint64(wl_dim - 1)
     cursor = 0
-    # Scratch for per-molecule WL hashing (max 256 atoms)
     max_deg = 8
 
     for r in range(n_rows):
@@ -540,7 +515,6 @@ def _extract_batch_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows, 
 
         _extract_single_physchem(af, bnd, bf, phys[r])
 
-        # Build adjacency for WL r0..r3
         adj_n = np.zeros(n, np.int32)
         adj_to = np.zeros((n, max_deg), np.int32)
         adj_bt = np.zeros((n, max_deg), np.uint64)
@@ -566,7 +540,6 @@ def _extract_batch_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows, 
         raw_bins = np.empty(4 * n, np.int32)
         rb = 0
         for i in range(n):
-            # Pack 9 atom features into initial 64-bit invariant
             h = np.uint64(int(af[i, 0]) & 0xFF)
             h = (h << np.uint64(4)) ^ np.uint64(int(af[i, 1]) & 0xF)
             h = (h << np.uint64(4)) ^ np.uint64(int(af[i, 2]) & 0xF)
@@ -589,7 +562,6 @@ def _extract_batch_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows, 
                 for k in range(deg):
                     nb = adj_to[i, k]
                     nbr_buf[k] = _mix64(cur[nb] ^ (adj_bt[i, k] * np.uint64(0x9E3779B97F4A7C15)))
-                # Insertion sort small neighbor array (deg <= 8)
                 for a in range(1, deg):
                     key = nbr_buf[a]
                     b = a - 1
@@ -606,7 +578,6 @@ def _extract_batch_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows, 
             for i in range(n):
                 cur[i] = nxt[i]
 
-        # Sort raw_bins[0:rb] and run-length encode to sparse (idx, log1p(count))
         sub = raw_bins[:rb]
         sub.sort()
         i = 0
@@ -686,7 +657,6 @@ def collate_graphs_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows):
 
     out_af = np.empty((tot_a, atom_feat.shape[1]), np.int8)
     out_batch = np.empty(tot_a, np.int32)
-    # Undirected edges: 2 * tot_b directed edges
     out_src = np.empty(2 * tot_b, np.int32)
     out_dst = np.empty(2 * tot_b, np.int32)
     out_ef = np.empty((2 * tot_b, bond_feat.shape[1]), np.int8)

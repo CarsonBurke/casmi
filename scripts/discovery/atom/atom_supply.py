@@ -60,7 +60,6 @@ def schedule(rows, lengths):
     rand = torch.randperm(n, device=rows.device)
     rem = n % base.BATCH
     if rem:
-        # Place the extra occurrences in a separate final batch before shuffling batches.
         tail = rand[: base.BATCH]
         rand = rand[rem:]
     order = rand[bucket[rand].argsort(stable=True)]
@@ -135,7 +134,6 @@ class Supply(base.Fit):
         events = []
         sequence = range(len(rows))
         if limit:
-            # Include the true high-water batches in the profile.
             sequence = sorted(set(range(limit)) | {widths.index(L) for L in set(widths)})
         with torch.cuda.stream(stream):
             for j in sequence:
@@ -174,7 +172,6 @@ class Supply(base.Fit):
 
 
 def run(profile):
-    # The regular launcher imports this module by its canonical name for issuance.
     from scripts.discovery import atom_supply as recipe
 
     spec = atom_lab.binding(recipe, None)

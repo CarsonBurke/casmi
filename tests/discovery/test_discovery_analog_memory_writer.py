@@ -27,8 +27,6 @@ def test_no_extra_parents_preserves_the_original_mass():
 def test_additional_independent_paths_receive_absolute_likelihood():
     w = writer([np.log(3), 0.0])
     z = w.prices("paths")
-    # First reconstruction carries 0.2/0.8 of a 0.5 conserved volume,
-    # plus two corroborating paths of absolute probability 0.2 each.
     assert np.exp(z[0, 4]) == pytest.approx(0.525)
     assert np.array_equal(w.prices("external"), z)
     assert np.isneginf(w.prices("missing")[0, 4])

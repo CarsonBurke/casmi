@@ -8,8 +8,6 @@ from scripts.v34.holdout_budget import require_clean_candidate
 
 
 def cohort():
-    # Owner 1 links 0 to 2, even though 1 is outside the selection mix.
-    # Its second view also links 3. Owner 4 is independent.
     return dict(
         original=[0, 0, 2, 3, 4, 5],
         view_qids=[0, 1, 2, 1, 3, 4, 5],
@@ -22,8 +20,6 @@ def cohort():
 
 
 def test_archived_fold_choice_can_depend_on_a_held_relative():
-    # Each archived panel family belongs to just one fold. After closure
-    # owner 2 is a relative of held owner 0 and can decide its winning arm.
     fold = np.array([0, 1, 1, 1, 2, 2])
     cells = {
         MEMBER: np.array([False, False, True, False, True, False]),

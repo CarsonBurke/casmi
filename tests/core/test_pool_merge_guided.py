@@ -9,7 +9,6 @@ from casmi.chem import metric_key
 from casmi.eval import pool as pool_mod
 from casmi.eval.pool import merge_guided
 
-# A built pool (`merge_generated`'s output): query 0 has A (true) and B (generated), query 1 has D.
 POOL = pl.DataFrame({
     "qid": pl.Series([0, 0, 1], dtype=pl.UInt32), "ik14": ["A", "B", "D"],
     "smiles": ["CCO", "OCC(C)", "CCCC"], "formula": ["C2H6O", "C3H8O", "C4H10"], "mono": [46.04, 60.06, 58.08],
@@ -19,8 +18,6 @@ POOL = pl.DataFrame({
     "pc_n_cids": [3, 1, 2], "pc_literature": [5, 0, 7], "pc_patents": [1, 0, 0], "pc_synonyms": [4, 1, 2],
     "pc_sids": [9, 2, 5], "n_routes": pl.Series([0, 2, 0], dtype=pl.UInt32), "edit_kind": [None, "attach", None],
 })
-# Spectrum-guided products (`casmi.generate.guided`), as Int64 qids: A is already a candidate (under another
-# SMILES and formula, so which side wins shows); C (dimethyl ether, the truth's isomer) and E are new.
 GUIDED = pl.DataFrame({
     "qid": [0, 0, 1], "ik14": ["A", "C", "E"], "smiles": ["OCC", "COC", "CC(C)C"],
     "formula": ["XX", "C2H6O", "C4H10"], "mono": [-1.0, 46.04, 58.08],
@@ -41,7 +38,6 @@ def _row(df: pl.DataFrame, qid: int, ik14: str) -> dict:
 def test_merge_guided_adds_new_products_and_marks_existing():
     out = merge_guided(POOL, GUIDED, None, workers=1)
 
-    # One row per (qid, ik14) of either side, sorted, with the pool's qid dtype and no helper columns.
     assert out.select("qid", "ik14").rows() == [(0, "A"), (0, "B"), (0, "C"), (1, "D"), (1, "E")]
     assert out.schema["qid"] == pl.UInt32
     assert set(out.columns) == set(POOL.columns) | {"guided", "guided_kind", "guided_sim", "guided_seed_literature",
@@ -49,19 +45,16 @@ def test_merge_guided_adds_new_products_and_marks_existing():
     assert out["guided"].to_list() == [True, False, True, False, True]
     assert out["guided"].null_count() == 0 and out["guided_routes"].null_count() == 0
 
-    # An existing candidate keeps its own structure, annotations and labels, and gains the guided provenance.
     a = _row(out, 0, "A")
     assert {k: a[k] for k in POOL.columns} == POOL.row(0, named=True)
     assert (a["guided_kind"], a["guided_sim"], a["guided_seed_literature"], a["guided_routes"]) == \
         ("move", pytest.approx(0.9), 11, 2)
 
-    # Untouched candidates are unchanged and carry no guided provenance.
     for qid, ik14, i in ((0, "B", 1), (1, "D", 2)):
         r = _row(out, qid, ik14)
         assert {k: r[k] for k in POOL.columns} == POOL.row(i, named=True)
         assert (r["guided_kind"], r["guided_sim"], r["guided_seed_literature"], r["guided_routes"]) == (None, None, None, 0)
 
-    # New products: the guided structure, the query's mass, and absent database evidence (not NP-seeded `generated`).
     c = _row(out, 0, "C")
     assert (c["smiles"], c["formula"], c["mono"], c["query_mass"]) == ("COC", "C2H6O", 46.04, 46.04)
     assert _row(out, 1, "E")["query_mass"] == 58.08
@@ -74,9 +67,7 @@ def test_merge_guided_adds_new_products_and_marks_existing():
 
 def test_merge_guided_labels_only_new_rows_with_the_truth():
     out = merge_guided(POOL, GUIDED, _truth(), workers=1)
-    # C is the truth's structure; A keeps the pool's label; E (another query) and D, B stay false.
     assert out.select("ik14", "is_true").rows() == [("A", True), ("B", False), ("C", True), ("D", False), ("E", False)]
-    # Without a hit among the new rows, no labels change.
     miss = merge_guided(POOL, GUIDED.filter(pl.col("ik14") != "C"), _truth(), workers=1)
     assert miss.select("ik14", "is_true").rows() == [("A", True), ("B", False), ("D", False), ("E", False)]
 
@@ -89,7 +80,6 @@ def test_merge_guided_without_pc_sids():
 def test_cli_guided_writes_the_merge_and_its_new_rows(tmp_path, monkeypatch):
     POOL.write_parquet(base := tmp_path / "pool.parquet")
     GUIDED.write_parquet(guided := tmp_path / "guided.parquet")
-    # Queries with truths (`key`): the CLI labels the new rows from them.
     pl.DataFrame({"qid": pl.Series([0, 1], dtype=pl.UInt32), "key": [metric_key("COC"), metric_key("CCCCC")],
                   "formula": ["C2H6O", "C5H12"], "smiles": ["COC", "CCCCC"], "pool": ["np", "pub"], "cls": ["C2", "C3"]},
                  ).write_parquet(queries := tmp_path / "queries.parquet")
@@ -104,7 +94,6 @@ def test_cli_guided_writes_the_merge_and_its_new_rows(tmp_path, monkeypatch):
     written = pl.read_parquet(out)
     assert written.equals(expect)
     assert written.filter(pl.col("ik14") == "C")["is_true"].item()
-    # The new rows: the merged pool's rows absent from the base, in pool order.
     assert pl.read_parquet(new).equals(expect.filter(pl.col("ik14").is_in(["C", "E"])))
 
 

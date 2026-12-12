@@ -83,24 +83,21 @@ LOCAL_FG_NAMES: tuple[str, ...] = (
     "ring_O_het",
     "alpha_CH_to_OH_or_CO",
 )
-N_LOCAL_FG: int = len(LOCAL_FG_NAMES)  # 12
-N_LOCAL_FG_POOLED: int = N_LOCAL_FG * 3  # 36: inside (12), outside (12), cut_adjacent (12)
+N_LOCAL_FG: int = len(LOCAL_FG_NAMES)
+N_LOCAL_FG_POOLED: int = N_LOCAL_FG * 3
 
 EV_DOMAINS = frozenset({"timstof", "qtof", "qqq"})
 N_TRANS_BASIS = 4
 N_BREAKDOWN_FEATURES = 9
 
-# Forward-v7 Upgrade 1: ms-pred geometric abs-sines periods (period 2 = exact H parity / nitrogen rule)
 ABS_SINE_PERIODS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 32.0, 64.0)
 
-# Forward-v7 Upgrade 2: Enveda timsTOF exact integer ion-count floor & smooth shot-noise weighting
 COUNT_DETECT_FLOOR_COUNTS: float = 9.0
 COUNT_SHOT_NOISE_K0: float = 18.0
 COUNT_SHOT_NOISE_W_MIN: float = 0.25
 COUNT_RESID_ABS_TOL: float = 1e-2
 COUNT_RESID_REL_TOL: float = 2.5e-7
 
-# Pure-physics SpecDenoise ABC constants (exact match to `casmi.specuni.denoise`, avoiding circular import)
 _DENOISE_RINGING_MIN_DA: float = 0.05
 _DENOISE_RINGING_MAX_DA: float = 0.55
 _DENOISE_ABOVE_PMZ_DA: float = 0.45
@@ -340,7 +337,7 @@ def segment_lse_1d(src: torch.Tensor, idx: torch.Tensor, size: int, *, presorted
     """Deterministic, atomic-free, NaN-safe logsumexp of 1D `src` grouped by `idx` in [0, size)."""
     valid = torch.isfinite(src)
     safe_src = torch.where(valid, src, torch.full_like(src, -torch.inf))
-    m = segment_amax(safe_src, idx, size)  # detached, no backward
+    m = segment_amax(safe_src, idx, size)
     shifted = torch.where(valid, src - m[idx], torch.zeros_like(src))
     exp_v = torch.where(valid, torch.exp(shifted), torch.zeros_like(src))
     s = segment_pool(exp_v[:, None], idx, size, presorted=presorted)[:, 0]
@@ -582,7 +579,6 @@ def compute_breakdown_features(
         is_lo = pv & (mz_d < (0.5 * pmz_p))
         mz_f = peak_mz.float()
 
-        # Single 5-column segment_sum replaces 5 separate 1-column segment_pool calls on the same `ps`.
         agg5 = segment_sum(
             torch.stack(
                 (
@@ -768,14 +764,11 @@ class InstrumentObservationHead(nn.Module):
         self.learned_stepped_weights = bool(learned_stepped_weights)
         self.use_isotope_envelope = bool(use_isotope_envelope)
         ev = torch.tensor([d in EV_DOMAINS for d in DOMAINS[:n_domains]], dtype=torch.bool)
-        # 1. Effective CE calibration (4 scalars/domain): softplus(scale_raw) * (pmz/500)^(-gamma) * CE + shift.
-        # Inverse softplus of 0.75 (eV) vs 1.0 (NCE):
         scale_init = torch.where(
             ev,
             torch.full((n_domains,), math.log(math.exp(0.75) - 1.0)),
             torch.full((n_domains,), math.log(math.e - 1.0)),
         )
-        # gamma = 1.2 * sigmoid(gamma_raw): ~0.5 for eV domains, ~0.05 for NCE domains.
         gamma_init = torch.where(
             ev,
             torch.full((n_domains,), math.log(0.5 / 0.7)),
@@ -785,35 +778,28 @@ class InstrumentObservationHead(nn.Module):
         self.ce_gamma_raw = nn.Parameter(gamma_init)
         self.ce_shift_raw = nn.Parameter(torch.zeros(n_domains))
         self.ce_default_raw = nn.Parameter(torch.zeros(n_domains), requires_grad=not no_ce_quadrature)
-        # Optional v3: learned K-point quadrature for missing-CE scans (`[15, 35, 65]` init, strictly ascending >=5 eV gap)
         if no_ce_quadrature:
             if n_energies == 3:
                 targets = (15.0, 35.0, 65.0)
             else:
                 targets = tuple(15.0 + 50.0 * k / (n_energies - 1) for k in range(n_energies))
             gaps = [targets[0]] + [targets[k] - targets[k - 1] for k in range(1, n_energies)]
-            # inc = 5.0 + 4.0 * softplus(raw) => softplus(raw) = (gap - 5.0) / 4.0
             raw_init = torch.tensor([_inv_softplus(max((g - 5.0) / 4.0, 0.25)) for g in gaps], dtype=torch.float32)
             self.ce_quad_raw = nn.Parameter(raw_init[None, :].expand(n_domains, n_energies).clone())
             self.quad_pi_logits = nn.Parameter(torch.zeros(n_domains, n_energies))
         else:
             self.ce_quad_raw = None
             self.quad_pi_logits = None
-        # Optional v3: learned energy-dependent mixture weights for stepped-CE scans (2 scalars/domain, zero-init = uniform)
         if learned_stepped_weights:
             self.step_pi_w = nn.Parameter(torch.zeros(n_domains, 2))
         else:
             self.step_pi_w = None
-        # 2. Smooth 4-DOF mass transmission T_dom(rho) anchored T(0.5) = 0 (4 scalars/domain, zero-init).
         self.trans_w = nn.Parameter(torch.zeros(n_domains, N_TRANS_BASIS))
-        # 3. Censored detection floor (2 scalars/domain; frozen when censored_floor=False).
         self.floor_shift = nn.Parameter(torch.zeros(n_domains), requires_grad=censored_floor)
         self.log_detect_slope = nn.Parameter(torch.full((n_domains,), math.log(0.5)), requires_grad=censored_floor)
-        # 4. Mass-error calibration (4 scalars/domain).
         self.offset_ppm = nn.Parameter(torch.zeros(n_domains, 2))
         self.log_sigma_ppm = nn.Parameter(torch.full((n_domains,), math.log(4.0)))
         self.log_sigma_abs = nn.Parameter(torch.full((n_domains,), math.log(5e-4)))
-        # 5. Optional conserved M+1/M+2 precursor isotope transmission (2 scalars/domain: 0 < t2 <= t1 <= 1.2).
         if use_isotope_envelope:
             self.iso_logit_t1 = nn.Parameter(torch.zeros(n_domains))
             self.iso_logit_t2 = nn.Parameter(torch.zeros(n_domains))
@@ -849,7 +835,7 @@ class InstrumentObservationHead(nn.Module):
         K = self.n_energies
         dev = ce.device
         known = torch.isfinite(ce) & (ce > 0.0)
-        n = known.sum(dim=1)  # (S,)
+        n = known.sum(dim=1)
         srt = torch.sort(torch.where(known, ce.float(), torch.full_like(ce.float(), float("inf"))), dim=1).values
         k = torch.arange(K, device=dev)
         if K == 1:
@@ -871,7 +857,7 @@ class InstrumentObservationHead(nn.Module):
         if self.learned_stepped_weights:
             assert self.step_pi_w is not None
             u_e = (calibrated - 40.0) / 40.0
-            sw = _dom_lookup(self.step_pi_w, dom)  # (S, 2)
+            sw = _dom_lookup(self.step_pi_w, dom)
             raw_pi = 2.0 * torch.tanh((sw[:, 0:1] * u_e + sw[:, 1:2] * u_e.square()) / 2.0)
             z_pi = safe_row_lse(raw_pi, live_known)
             z_safe = torch.where(torch.isfinite(z_pi), z_pi, torch.zeros_like(z_pi))
@@ -882,8 +868,8 @@ class InstrumentObservationHead(nn.Module):
 
         if self.no_ce_quadrature:
             ce_quad_tbl, log_pi_quad_tbl = self.quadrature_nodes()
-            ce_missing = _dom_lookup(ce_quad_tbl, dom)  # (S, K)
-            log_pi_missing = _dom_lookup(log_pi_quad_tbl, dom)  # (S, K)
+            ce_missing = _dom_lookup(ce_quad_tbl, dom)
+            log_pi_missing = _dom_lookup(log_pi_quad_tbl, dom)
             live_missing = torch.ones_like(live_known)
         else:
             ce0_div = 30.0 / self.ce_param_temp
@@ -910,12 +896,11 @@ class InstrumentObservationHead(nn.Module):
         rs = row_spec.long()
         pmz = gather(spec_pmz.float().clamp(min=1.0)[:, None], rs, presorted=presorted)[:, 0]
         rho = (row_mass.float() / pmz).clamp(min=0.0, max=1.0)
-        u = 2.0 * rho - 1.0  # [-1, 1], 0 at rho = 0.5
+        u = 2.0 * rho - 1.0
         u2 = u * u
-        basis = torch.stack((u, u2, u * (u2 - 0.5), u2 * (u2 - 1.0)), dim=-1)  # (R, 4), all 0 at u=0
-        # Atomic-free: map domain -> spectrum via one-hot matmul, then presorted gather to rows!
-        spec_w = _dom_lookup(self.trans_w, domain_id.long())  # (S, 4)
-        w = gather(spec_w, rs, presorted=presorted)  # (R, 4)
+        basis = torch.stack((u, u2, u * (u2 - 0.5), u2 * (u2 - 1.0)), dim=-1)
+        spec_w = _dom_lookup(self.trans_w, domain_id.long())
+        w = gather(spec_w, rs, presorted=presorted)
         raw = (basis * w).sum(dim=-1)
         return 4.0 * torch.tanh(raw / 4.0)
 
@@ -1223,7 +1208,7 @@ def compute_atom_fg_tags(
     elem = tf[:, 0]
     deg = tf[:, 1]
     n_h = tf[:, 2]
-    chg = tf[:, 3]  # formal_charge + 2 (1 = -1, 2 = 0, 3 = +1)
+    chg = tf[:, 3]
     is_arom = is_atom & (tf[:, 4] > 0)
     in_ring = is_atom & (tf[:, 5] > 0)
     is_sp3 = is_atom & (tf[:, 7] == 3)
@@ -1252,17 +1237,17 @@ def compute_atom_fg_tags(
         s_double = bv2 & (bt2 == 2)
         msg1 = torch.stack(
             (
-                (s_double & is_O[src]).float(),                  # 0: nbr_dbl_O
-                (s_single & is_O[src]).float(),                  # 1: nbr_single_O
-                (bv2 & is_C[src]).float(),                       # 2: nbr_any_C
-                (bv2 & is_C[src] & is_arom[src]).float(),        # 3: nbr_arom_C
-                (bv2 & is_C[src] & (~is_arom[src])).float(),     # 4: nbr_aliph_C
-                (s_single & is_ch3_C[src]).float(),              # 5: nbr_ch3_C
-                (s_single & is_N[src]).float(),                  # 6: nbr_single_N
-                (bv2 & is_N[src]).float(),                       # 7: nbr_any_N
-                (s_single & is_OH_O[src]).float(),               # 8: nbr_OH_O
-                (s_single & is_neg_O[src]).float(),              # 9: nbr_neg_O
-                (s_single & is_divalent_O[src]).float(),         # 10: nbr_divalent_O
+                (s_double & is_O[src]).float(),
+                (s_single & is_O[src]).float(),
+                (bv2 & is_C[src]).float(),
+                (bv2 & is_C[src] & is_arom[src]).float(),
+                (bv2 & is_C[src] & (~is_arom[src])).float(),
+                (s_single & is_ch3_C[src]).float(),
+                (s_single & is_N[src]).float(),
+                (bv2 & is_N[src]).float(),
+                (s_single & is_OH_O[src]).float(),
+                (s_single & is_neg_O[src]).float(),
+                (s_single & is_divalent_O[src]).float(),
             ),
             dim=-1,
         )
@@ -1304,13 +1289,13 @@ def compute_atom_fg_tags(
         assert src is not None and dst is not None and bv2 is not None and s_single is not None
         msg2 = torch.stack(
             (
-                (bv2 & is_carbonyl_C[src]).float(),              # 0: nbr_carbonyl_C
-                (bv2 & is_carboxyl_C[src]).float(),              # 1: nbr_carboxyl_C
-                (bv2 & is_ester_C[src]).float(),                 # 2: nbr_ester_C
-                (bv2 & is_amide_C[src]).float(),                 # 3: nbr_amide_C
-                (bv2 & is_ketone_ald_C[src]).float(),            # 4: nbr_ketone_ald_C
-                (bv2 & is_glycosidic_C[src]).float(),            # 5: nbr_glycosidic_C
-                (s_single & is_aliph_carbinol_C[src]).float(),   # 6: nbr_aliph_carbinol_C
+                (bv2 & is_carbonyl_C[src]).float(),
+                (bv2 & is_carboxyl_C[src]).float(),
+                (bv2 & is_ester_C[src]).float(),
+                (bv2 & is_amide_C[src]).float(),
+                (bv2 & is_ketone_ald_C[src]).float(),
+                (bv2 & is_glycosidic_C[src]).float(),
+                (s_single & is_aliph_carbinol_C[src]).float(),
             ),
             dim=-1,
         )
@@ -1517,7 +1502,7 @@ def _local_fg_in_out_cpu(
     j_bit = pos - base_c
     word = torch.where(j_bit < 64, lo_c, hi_c)
     member = (((word >> (j_bit & 63)) & 1) == 1) & (j_bit >= 0) & (j_bit < 128)
-    fg_chunk = fg_rows[chunk_row.long()]  # (C, L, 12)
+    fg_chunk = fg_rows[chunk_row.long()]
     inside = torch.bmm(member.float(), fg_chunk).view(SL, N_LOCAL_FG)
     outside = (mol_fg[frag_mol.long()] - inside).clamp(min=0.0)
     is_real = ((frag_lo != 0) | (frag_hi != 0))[:, None]
@@ -1558,15 +1543,14 @@ def pool_local_fg(batch: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
         row_len,
     )
 
-    # Cut-adjacent FG counts: unique atoms incident to the fragment's broken cut bonds (<= 2 * MAX_K = 6).
-    cb = batch["frag_cut_bonds"].long()  # (SL, MAX_K)
+    cb = batch["frag_cut_bonds"].long()
     B = int(batch["bond_tok"].shape[0])
     T = int(fg_atom.shape[0])
     if B > 0 and T > 0:
         cb_valid = (cb >= 0) & (cb < B)
         cb_safe = cb.clamp(0, B - 1)
-        ep = batch["bond_tok"].long()[cb_safe]  # (SL, MAX_K, 2)
-        ep = torch.where(cb_valid.unsqueeze(-1), ep, torch.full_like(ep, -1)).reshape(SL, -1)  # (SL, 2*MAX_K)
+        ep = batch["bond_tok"].long()[cb_safe]
+        ep = torch.where(cb_valid.unsqueeze(-1), ep, torch.full_like(ep, -1)).reshape(SL, -1)
         n_ep = int(ep.shape[1])
         tril = torch.tril(torch.ones((n_ep, n_ep), device=dev, dtype=torch.bool), diagonal=-1)
         dup = (ep[:, :, None] == ep[:, None, :]) & tril[None, :, :]
@@ -2244,7 +2228,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         max_smem = int(getattr(props, "shared_memory_per_block", 49152))
         block_g = 32 if dp <= 256 else 16
         block_j = 16
-        # Keep BLOCK_R=16 for D>=256 so (BLOCK_R, D) float32 stays in registers without local-memory spills.
         block_ln = 32 if (dp <= 128 and 4 * (32 + block_j) * dp < max_smem) else 16
         req_smem = 4 * (block_ln + block_j) * dp
         return block_g, block_ln, block_j, req_smem
@@ -2258,7 +2241,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         props = torch.cuda.get_device_properties(projected.device)
         max_smem = int(getattr(props, "shared_memory_per_block_optin", getattr(props, "shared_memory_per_block", 49152)))
         base_smem = int(getattr(props, "shared_memory_per_block", 49152))
-        # Stay strictly within hardware default shared memory on SM<80 (T4 SM75 = 48 KiB default / 64 KiB opt-in).
         smem_budget = base_smem if int(getattr(props, "major", 0)) < 8 else max_smem
         _, _, _, req_smem = self._fused_energy_triton_blocks(dp, projected.device)
         if req_smem > smem_budget:
@@ -2385,7 +2367,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         with torch.autocast(dev, enabled=False):
             cond_base = self.base_cond(batch["adduct_id"], batch["mode"], batch["precursor_mz"])
             gamma_base, beta_base = self.film(cond_base).chunk(2, dim=-1)
-            gamma_e, beta_e = self.energy_cond(ce_eff, has_ce)  # (S, K_E, dp)
+            gamma_e, beta_e = self.energy_cond(ce_eff, has_ce)
         row_spec = batch["row_spec"]
         pair_row = batch["pair_row"]
         pair_spec = row_spec[pair_row]
@@ -2396,13 +2378,11 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else projected.dtype
         pair_x = gather(projected.to(act), batch["pair_frag"])
         if self.cfg.energy_before_hidden:
-            # Fold base FiLM (gamma_base, beta_base) with energy FiLM (gamma_e, beta_e) at (S, K_E, dp)
-            # to eliminate the (P, dp) h_pair materialization and contended base-FiLM scatter-adds.
             with torch.autocast(dev, enabled=False):
-                base_scale = 1.0 + torch.tanh(gamma_base)  # (S, dp)
-                scale_e = 1.0 + torch.tanh(gamma_e)  # (S, K_E, dp)
-                eff_scale = base_scale[:, None, :] * scale_e  # (S, K_E, dp)
-                eff_beta = beta_base[:, None, :] * scale_e + beta_e  # (S, K_E, dp)
+                base_scale = 1.0 + torch.tanh(gamma_base)
+                scale_e = 1.0 + torch.tanh(gamma_e)
+                eff_scale = base_scale[:, None, :] * scale_e
+                eff_beta = beta_base[:, None, :] * scale_e + beta_e
             h_in = pair_x
             scale_pre = True
         else:
@@ -2444,7 +2424,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             lin = seq[1]
             ln = seq[2]
             P = int(h_in.shape[0])
-            u = fused_film_gelu_multi_k(h_in.to(act), eff_scale, eff_beta, pair_spec, presorted=True)  # (K, P, dp)
+            u = fused_film_gelu_multi_k(h_in.to(act), eff_scale, eff_beta, pair_spec, presorted=True)
             with torch.autocast(dev, enabled=False):
                 if act in (torch.bfloat16, torch.float16) and u.dtype == act:
                     y = F.linear(
@@ -2471,10 +2451,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             return row_logits_k, glob, cond_base
 
         if use_ckpt:
-            # Pool each energy inside its own checkpoint so we never keep (P, K*n_items) FP32 alive
-            # (saves ~4-5 GiB peak VRAM at P=1M, K=4, n_items=64). Use our fused Triton kernels
-            # (fused_film_gelu_multi_k K=1 + F.linear + fused_ln_gelu_out_cap + fused_segment_lse_nd)
-            # whenever eligible for ~1.5-2x faster energy forward+backward with bit-exact parity.
             pair_frag = batch["pair_frag"]
             can_fused_ckpt = (
                 self.cfg.energy_before_hidden
@@ -2504,7 +2480,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                     def _fused_energy_pool_no_fg(h_, g_, b_, ps_, pr_):
                         u = fused_film_gelu_multi_k(
                             h_.to(act), g_.unsqueeze(1), b_.unsqueeze(1), ps_, presorted=True
-                        ).squeeze(0)  # (P, dp)
+                        ).squeeze(0)
                         with torch.autocast(dev, enabled=False):
                             if act in (torch.bfloat16, torch.float16) and u.dtype == act:
                                 y = F.linear(
@@ -2530,7 +2506,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                     def _fused_energy_pool_with_fg(h_, g_, b_, ps_, pr_, fgs_, pf_):
                         u = fused_film_gelu_multi_k(
                             h_.to(act), g_.unsqueeze(1), b_.unsqueeze(1), ps_, presorted=True
-                        ).squeeze(0)  # (P, dp)
+                        ).squeeze(0)
                         with torch.autocast(dev, enabled=False):
                             if act in (torch.bfloat16, torch.float16) and u.dtype == act:
                                 y = F.linear(
@@ -2658,7 +2634,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                 ck = ck + fg_pair_bias
             per_k.append(ck)
         with torch.autocast(dev, enabled=False):
-            capped_all = per_k[0] if K == 1 else torch.cat(per_k, dim=-1)  # (P, K * n_items)
+            capped_all = per_k[0] if K == 1 else torch.cat(per_k, dim=-1)
             pooled = segment_lse_2d(capped_all, pair_row, R, presorted=presorted, all_finite=True)
             row_logits_k = pooled.view(R, K, n_items).permute(1, 0, 2)
         return row_logits_k, glob, cond_base
@@ -2727,9 +2703,8 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         rs = row_spec.long()
         j = torch.arange(n_items, device=dev, dtype=torch.int64)
         item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
-        # Dummy row R-1 keeps bit 0 valid for safe padding.
         if trans is None:
-            trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)  # (R,)
+            trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)
         if prune_live and not torch.is_grad_enabled() and not torch.compiler.is_compiling() and K > 1:
             live_k_any = live.any(dim=0).tolist()
             active_ks = [k for k, ok in enumerate(live_k_any) if ok]
@@ -2739,8 +2714,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                 log_pi = log_pi[:, active_ks]
                 K = len(active_ks)
         if not torch.is_grad_enabled() and not torch.compiler.is_compiling() and chunk_r < R:
-            # Exact chunked inference along independent row axis R to avoid >20 GiB (K, R, n_items) intermediates
-            # on giant heavy-NP bags (e.g. H1 bag_id=13 with ~925k fragments x 12 scans).
             row_lse_k = torch.empty((K, R), device=dev, dtype=row_logits_k.dtype)
             for r0 in range(0, R, chunk_r):
                 r1 = min(R, r0 + chunk_r)
@@ -2773,26 +2746,24 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                     log_p_raw[r0:r1] = safe_dim_lse(term_k_c, live_k_c, dim=0)
                     valid_out[r0:r1] = live_k_c.any(dim=0)
         else:
-            # Avoid materializing (K, R, ITEMS) `lk`, `term_k`, `vk`, `live_k` (~2.0 GiB on b0/b1):
-            # trans[r] is constant across ITEMS so LSE_j(logits + trans) == LSE_j(logits) + trans.
-            row_lse_base = safe_row_lse(row_logits_k, item_valid[None, :, :])  # (K, R)
+            row_lse_base = safe_row_lse(row_logits_k, item_valid[None, :, :])
             row_lse_k = torch.where(
                 torch.isfinite(row_lse_base), row_lse_base + trans[None, :], -torch.inf
             )
-            spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), rs, S, presorted=presorted, all_finite=False)  # (S, K)
+            spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), rs, S, presorted=presorted, all_finite=False)
             z_safe = torch.where(torch.isfinite(spec_z), spec_z, torch.zeros_like(spec_z))
-            row_z = gather(z_safe, rs, presorted=presorted).transpose(0, 1)  # (K, R)
-            row_live = live[rs].transpose(0, 1)  # (K, R)
-            row_log_pi = gather(log_pi, rs, presorted=presorted).transpose(0, 1)  # (K, R)
-            pi_k_2d = torch.where(row_live, row_log_pi, torch.zeros_like(row_log_pi))  # (K, R)
-            bias_kr = trans[None, :] - row_z + pi_k_2d  # (K, R)
+            row_z = gather(z_safe, rs, presorted=presorted).transpose(0, 1)
+            row_live = live[rs].transpose(0, 1)
+            row_log_pi = gather(log_pi, rs, presorted=presorted).transpose(0, 1)
+            pi_k_2d = torch.where(row_live, row_log_pi, torch.zeros_like(row_log_pi))
+            bias_kr = trans[None, :] - row_z + pi_k_2d
             if (not torch.is_grad_enabled()) and K == 1:
                 term0 = row_logits_k[0] + bias_kr[0, :, None]
                 live0 = row_live[0, :, None] & item_valid & torch.isfinite(row_logits_k[0])
                 log_p_raw = torch.where(live0 & torch.isfinite(term0), term0, -torch.inf)
                 valid_out = live0
             else:
-                log_p_raw = _SafeDim0LSEWithRowBias.apply(row_logits_k, bias_kr, item_valid, row_live)  # (R, ITEMS)
+                log_p_raw = _SafeDim0LSEWithRowBias.apply(row_logits_k, bias_kr, item_valid, row_live)
                 valid_out = (row_live[:, :, None] & torch.isfinite(row_logits_k)).any(dim=0) & item_valid
 
         use_cnt_floor = bool(self.cfg.use_count_noise and is_count is not None and spec_bpi is not None)
@@ -2856,7 +2827,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             return empty_f, empty_f.clone(), empty_b
         S = domain_id.shape[0]
         rs = row_spec.long()
-        trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)  # (R,)
+        trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)
 
         use_cnt_floor = bool(self.cfg.use_count_noise and is_count is not None and spec_bpi is not None)
         apply_censor = bool(self.cfg.censored_floor or use_cnt_floor)
@@ -2928,7 +2899,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         else:
             j = torch.arange(n_items, device=dev, dtype=torch.int64)
             item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
-            # Pass 1: row_lse for BOTH all_bits and iv in a single chunked pass over row_logits_k
             row_lse_both = torch.empty((R, 2 * K), device=dev, dtype=row_logits_k.dtype)
             step_r = chunk_r if chunk_r < R else R
             for r0 in range(0, R, step_r):
@@ -2947,7 +2917,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             z_all_safe = z_safe_both[:, :K]
             z_iv_safe = z_safe_both[:, K:]
 
-            # Pass 2: compute log_p_raw_all and log_p_raw_iv together
             log_p_all = torch.empty((R, n_items), device=dev, dtype=row_logits_k.dtype)
             log_p_iv = torch.empty((R, n_items), device=dev, dtype=row_logits_k.dtype)
             valid_iv = torch.empty((R, n_items), device=dev, dtype=torch.bool)
@@ -3160,7 +3129,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         R = log_p_det.shape[0]
         S = full["spec_valid"].shape[0]
         lt1, lt2 = self.obs.isotope_log_transmission(full["domain_id"])
-        iso_ls = self.isotope_shares(full, lt1, lt2)  # (R, ITEMS, 3)
+        iso_ls = self.isotope_shares(full, lt1, lt2)
         log_p_3 = (log_p_det[:, :, None] + iso_ls).permute(2, 0, 1).reshape(3 * R, ITEMS)[iso["iso_perm"]]
         j = torch.arange(ITEMS, device=dev)
         v_3 = (((iv_3[:, None] >> j[None, :]) & 1) != 0) & torch.isfinite(log_p_3)

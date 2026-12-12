@@ -42,7 +42,6 @@ INFER_CAPS = np.array(
     [16, 512, 8192, 512, 6144, 16384, 24, 4096, 128, 32768, 65536, 32768, 131072],
     dtype=np.int64,
 )
-# Tight multi-bag micro-batch caps keeping peak FP16 VRAM <= 2.2 GiB on 2xT4!
 BATCH_INFER_CAPS = np.array(
     [96, 2048, 16384, 2048, 12288, 40960, 96, 12288, 384, 49152, 98304, 49152, 196608],
     dtype=np.int64,

@@ -19,8 +19,8 @@ from scripts.discovery import refit_model_history_issue as issuer
 
 FIT_SHA = "8b75967f0838d714cee7841d60e71b18e7c955fe174c855d6b5b255bb7a0c56c"
 ISSUE_SHA = "67abcf69eca4153ddbb5255a56084e3b8895c8b4ea7ada7995b4a9f49f05f5d2"
-JUDGE_SHA = "f68ef17abcddaef616dc80b14bab6f693455b8ba26d39f903758b350d8725003"
-CONTROL_SHA = "29a04c8bd8ee00066d18c85e3494b8c708e6dab5fed28070a4a0e2a2bc42fa6d"
+JUDGE_SHA = "8e454133ac73bb990154e8cb61f8693e5a98cfc6e1f2c5d7c0284282d4a83523"
+CONTROL_SHA = "3eec849ef251fe102a2e201943ee770a3a808dd52b69caa1e814cf1e518d526c"
 PAIRS = (
     ("joint", "v4_wide"),
     ("joint_m2", "v4_m2"),

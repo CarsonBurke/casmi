@@ -91,9 +91,6 @@ def controls(src, groups, adducts):
         by_scan[j] = np.median(neutral[q])
     native = pack(pmz)
     remapped = pack(projected)
-    # pack_queries filters both stages at the supplied carrier median.
-    # query_batch also filters stage 1 internally. Enforce the common
-    # ceiling before changing the m/z used for loss and shifted matching.
     low = np.minimum(native[-2], remapped[-2])
     common = pack(low[owner, cc])
     s1_limit = np.repeat(low.ravel() - 1.6, np.diff(common[0]))

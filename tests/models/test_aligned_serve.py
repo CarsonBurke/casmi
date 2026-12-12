@@ -30,21 +30,20 @@ def order(t: pl.DataFrame, q: int) -> list[str]:
 def test_z_is_within_the_group_and_a_missing_score_is_its_mean():
     t = pl.DataFrame({"qid": [0, 0, 0, 0, 1], "formula": ["A", "A", "A", "B", "A"], "x": [1.0, 3.0, None, 5.0, 7.0]})
     got = t.select(z("x"))["x"].to_list()
-    assert got == pytest.approx([-1 / np.sqrt(2), 1 / np.sqrt(2), 0.0, 0.0, 0.0])  # singletons and the missing row: 0
+    assert got == pytest.approx([-1 / np.sqrt(2), 1 / np.sqrt(2), 0.0, 0.0, 0.0])
 
 
 def test_a_group_keeps_its_places_and_only_its_rows_change_places():
     t = ranking().with_columns(writer=pl.Series([0.0, 0.0, 5.0, 9.0, -1.0, None, None, 4.0]))
-    out = fused(t, "writer", 100.0, ("score",))  # the writer decides every group it read
-    assert order(out, 0) == ["a3", "b1", "a2", "a1", "b2"]  # A's rows at places 1, 3, 4 in the writer's order; B as it was
+    out = fused(t, "writer", 100.0, ("score",))
+    assert order(out, 0) == ["a3", "b1", "a2", "a1", "b2"]
     assert sorted(out["score"].to_list()) == sorted(t["score"].to_list())
-    assert order(out, 1) == ["c1", "c2", "d1"]  # a group the writer did not read, and a singleton
+    assert order(out, 1) == ["c1", "c2", "d1"]
 
 
 def test_weight_zero_is_the_ranking_and_the_weight_trades_the_two_orders():
     t = ranking().with_columns(writer=pl.Series([0.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 0.0]))
     assert fused(t, "writer", 0.0, ("score",))["score"].to_list() == t["score"].to_list()
-    # Query 1, group C: z(score) = +-.707, z(writer) = -+.707; the writer wins once its weight passes 1.
     assert order(fused(t, "writer", 0.9, ("score",)), 1)[:2] == ["c1", "c2"]
     assert order(fused(t, "writer", 1.1, ("score",)), 1)[:2] == ["c2", "c1"]
 
@@ -100,7 +99,7 @@ def test_acquired_spectra_are_the_packs_selection_of_a_stores_rows():
     np.testing.assert_array_equal(got.s_pmz, store.precursor_mz[[2, 1]])
     assert got.adduct_deltas.shape == (2, 2) and got.p_mz.dtype == np.float32
     a, b = store.peak_off[1], store.peak_off[2]
-    keep = np.sort(np.argsort(-store.intensity[a:b], kind="mergesort")[:PEAKS])  # the heaviest, in m/z order
+    keep = np.sort(np.argsort(-store.intensity[a:b], kind="mergesort")[:PEAKS])
     np.testing.assert_array_equal(got.p_mz[5:], store.mz[a:b][keep].astype(np.float32))
     np.testing.assert_allclose(got.p_w[5:], np.sqrt(store.intensity[a:b][keep] / store.intensity[a:b].max()), rtol=1e-6)
     np.testing.assert_allclose(got.p_w[:5].max(), 1.0)
@@ -120,7 +119,7 @@ def test_the_shortlist_is_each_querys_best_rows_and_contested_rows_have_a_rival_
     t = ranking()
     short = t.filter(serve.shortlisted(t, 4))
     assert short["ik14"].to_list() == ["a1", "b1", "a2", "a3", "c1", "c2", "d1"]
-    assert serve.contested(short)["ik14"].to_list() == ["a1", "a2", "a3", "c1", "c2"]  # b1's rival fell off the shortlist
+    assert serve.contested(short)["ik14"].to_list() == ["a1", "a2", "a3", "c1", "c2"]
     with pytest.raises(ValueError):
         serve.shortlisted(t.with_columns(score=pl.lit(float("nan"))), 4)
 
@@ -138,10 +137,10 @@ def test_the_stage_fuses_the_shortlist_alone_and_reports_what_moved(tmp_path, mo
     monkeypatch.setattr(serve, "likelihoods", scores)
     monkeypatch.setattr(serve.Served, "load", classmethod(lambda cls, *a: SimpleNamespace(step=1)))
     out, report = serve.writer_fused(t, None, None, tmp_path, 100.0, 4, tmp_path / "work", 1)
-    assert seen["rows"] == ["a1", "a2", "a3", "c1", "c2"]  # the contested rows of the shortlist
+    assert seen["rows"] == ["a1", "a2", "a3", "c1", "c2"]
     assert out.columns == t.columns and out["ik14"].to_list() == t["ik14"].to_list() and out["extra"].to_list() == t["extra"].to_list()
     assert order(out, 0) == ["a3", "b1", "a2", "a1", "b2"] and order(out, 1) == ["c1", "c2", "d1"]
-    assert out.filter(ik14="b2")["score"].item() == 5.0  # off the shortlist: untouched, and still below it
+    assert out.filter(ik14="b2")["score"].item() == 5.0
     assert report["rows"] == 7 and report["contested_rows"] == 5 and report["read_rows"] == 3
     assert report["read_queries"] == 1 and report["queries"] == 2 and report["top1_changed"] == 0.5
     assert report["read_share_of_contested_rows"] == pytest.approx(0.6)
@@ -212,7 +211,7 @@ def test_a_stopped_spelling_resumes_from_its_parts_and_writes_the_store_it_would
     score.write_candidates(tmp_path / "whole", rows, VOCAB.tokens, 0, 1)
     added = []
 
-    def stop(self, reading):  # the parent's tally of a structure: stopped at part 1's first structure
+    def stop(self, reading):
         if len(added) == 2:
             raise KeyboardInterrupt
         added.append(reading)
@@ -227,7 +226,6 @@ def test_a_stopped_spelling_resumes_from_its_parts_and_writes_the_store_it_would
     assert not (tmp_path / "parts/parts").exists()
     for name in store:
         assert (tmp_path / "parts" / name).read_bytes() == (tmp_path / "whole" / name).read_bytes(), name
-    # parts of other structures are not read
     (tmp_path / "parts/parts").mkdir()
     np.savez(tmp_path / "parts/parts/00000.npz", tok=np.zeros(0, np.uint8), length=np.zeros(0, np.int64),
              counts=np.zeros(2, np.int64), canonical=np.zeros(2, bool))
@@ -264,7 +262,7 @@ def group_rows(b: list[float]) -> pl.DataFrame:
 
 def test_the_written_policy_answers_with_the_structures_the_ranking_lacks_by_likelihood():
     out = serve.POLICIES["written"](serve.Stage(ranking().with_columns(smiles=pl.lit("C")), written_rows()))
-    assert order(out, 0) == ["w2", "w1"] and order(out, 1) == ["w4"]  # a1 and b2 are rows, w3 has no likelihood
+    assert order(out, 0) == ["w2", "w1"] and order(out, 1) == ["w4"]
     t = ranking().with_columns(smiles=pl.lit("C"))
     assert serve.POLICIES["fused"](serve.Stage(t))["ik14"].to_list() == t["ik14"].to_list()
 
@@ -272,12 +270,12 @@ def test_the_written_policy_answers_with_the_structures_the_ranking_lacks_by_lik
 def test_the_insert_rules_columns_are_the_writers_alone():
     t = serve.insert_columns(written_rows(), group_rows([2.0, 0.0, -2.0]))
     at = {k: i for i, k in enumerate(t["ik14"])}
-    assert t["wc_gap"].to_list() == [-1.0, 1.0, 3.0, 2.0, -30.0, -30.0]  # less the group's best row, -4; none: -30
+    assert t["wc_gap"].to_list() == [-1.0, 1.0, 3.0, 2.0, -30.0, -30.0]
     assert t["pmi"].to_list() == [4.0, 1.0, 6.0, 0.5, 0.0, 1.0]
     assert t["wl"][at["w3"]] == -15.0 and t["wl"][at["w1"]] == -2.0
     assert t["ln_rank"][at["b2"]] == pytest.approx(np.log(5)) and t["ln_n"][at["w1"]] == pytest.approx(np.log(9))
     assert t["margin"].to_list() == [0.0, -1.0, -2.0, -3.0, -19.0, 0.0]
-    assert t["top_row"].to_list() == [1.0] * 5 + [0.0]  # query 0's first structure is a shortlist row
+    assert t["top_row"].to_list() == [1.0] * 5 + [0.0]
     assert t["bmax"].to_list() == [2.0] * 5 + [0.0] and t["no_wc"].to_list() == [0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
 
 
@@ -287,20 +285,18 @@ def insert_scores(group: pl.DataFrame) -> dict[str, float]:
 
 
 def test_a_written_structure_sits_below_the_group_rows_that_score_at_least_it():
-    t = ranking().with_columns(smiles=pl.lit("C"))  # query 0: a1 b1 a2 a3 b2
+    t = ranking().with_columns(smiles=pl.lit("C"))
     group = group_rows([2.0, 0.0, -2.0])
     s = insert_scores(group)
     assert s["w1"] > s["w2"] > s["b2"] > s["w3"] and s["w1"] - s["w2"] < 0.9 < s["w1"] - s["b2"] < 2.9
     stage = lambda bias, insert=50: serve.Stage(t, written_rows(), group, insert, bias)  # noqa: E731
-    out = serve.POLICIES["interleave"](stage(2.5 - s["w3"]))  # each above every group row's score
-    assert order(out, 0) == ["w1", "w2", "b2", "w3", "a1", "b1", "a2", "a3"]  # the row b2 left its place
-    assert order(out, 1) == order(t, 1)  # nothing is placed in a query without a group
+    out = serve.POLICIES["interleave"](stage(2.5 - s["w3"]))
+    assert order(out, 0) == ["w1", "w2", "b2", "w3", "a1", "b1", "a2", "a3"]
+    assert order(out, 1) == order(t, 1)
     assert out.columns == list(serve.ANSWERS) and out["smiles"].filter(out["ik14"] == "w2").item() == "W2"
-    # w1 and w2 between a1 and a2: just above a2, so below the other formula's b1; b2 between a2 and a3; w3 below the group
     out = serve.POLICIES["interleave"](stage(0.9 - s["w1"]))
     assert order(out, 0) == ["a1", "b1", "w1", "w2", "a2", "b2", "a3", "w3"]
     assert order(serve.POLICIES["interleave"](stage(-2.5 - s["w1"])), 0) == ["a1", "b1", "a2", "a3", "w1", "w2", "b2", "w3"]
-    # a score equal to a row's is below that row; the first structures by place are the candidates
     assert order(serve.POLICIES["interleave"](stage(2.0 - s["w1"], 2)), 0) == ["a1", "b1", "w1", "w2", "a2", "a3", "b2"]
     assert order(serve.POLICIES["interleave"](stage(9.0, 0)), 0) == order(t, 0)
     late = written_rows().with_columns(place=pl.col("place") + pl.when(pl.col("ik14").is_in(["w2", "w3"])).then(serve.WITHIN).otherwise(0))
@@ -310,10 +306,10 @@ def test_a_written_structure_sits_below_the_group_rows_that_score_at_least_it():
 
 
 def test_a_written_structure_counts_the_rows_by_the_weight_one_score_whatever_order_is_served():
-    t = ranking().with_columns(smiles=pl.lit("C"))  # served: a1 a2 a3; by b: a2 a1 a3
+    t = ranking().with_columns(smiles=pl.lit("C"))
     group = group_rows([0.0, 2.0, -2.0])
     s = insert_scores(group)
-    out = serve.POLICIES["interleave"](serve.Stage(t, written_rows(), group, 1, 1.0 - s["w1"]))  # one row scores at least 1
+    out = serve.POLICIES["interleave"](serve.Stage(t, written_rows(), group, 1, 1.0 - s["w1"]))
     assert order(out, 0) == ["a1", "b1", "w1", "a2", "a3", "b2"]
 
 
@@ -323,15 +319,14 @@ def test_the_tail_probe_answers_with_the_groups_rows_below_the_best_by_likelihoo
     group = pl.DataFrame({"qid": [0, 0, 0, 0], "ik14": ["a1", "a2", "a3", "a4"], "writer": [-1.0, -9.0, None, -3.0], "rank": [1, 3, 4, 6],
                           "answered": [False] * 4}, schema_overrides={"qid": pl.UInt32})
     out = serve.POLICIES["tail"](serve.Stage(t, group=group))
-    assert order(out, 0) == ["a4", "a3", "a2"] and out["qid"].unique().to_list() == [0]  # a3, unread, at the median
+    assert order(out, 0) == ["a4", "a3", "a2"] and out["qid"].unique().to_list() == [0]
     assert out.filter(ik14="a2")["smiles"].item() == "A2"
     answered = serve.POLICIES["tail"](serve.Stage(t, group=group.with_columns(answered=pl.col("ik14") == "a4")))
-    assert order(answered, 0) == ["a2", "a3"]  # a3 at the median of a2 alone, below it by the ranking's order
+    assert order(answered, 0) == ["a2", "a3"]
 
 
 def test_a_row_is_answered_when_it_carries_the_key_of_one_of_the_rankings_answers(monkeypatch):
     monkeypatch.setattr(serve, "MAX_RANK", 2)
-    # 2-hydroxypyridine and 2-pyridone are one structure to the scorer: the best two distinct keys are a1's and a3's
     t = pl.DataFrame({"qid": pl.Series([0, 0, 0, 0, 1], dtype=pl.UInt32), "ik14": ["a1", "a2", "a3", "a4", "b1"],
                       "smiles": ["Oc1ccccn1", "O=c1cccc[nH]1", "CCO", "CCN", "Oc1ccccn1"], "score": [9.0, 8.0, 7.0, 6.0, 1.0]})
     out = serve.answered(t, t.filter(pl.col("ik14") != "a1"), 1)
@@ -358,15 +353,13 @@ def test_a_structure_given_as_its_spelling_is_stored_without_rdkit(tmp_path):
     score.write_candidates(tmp_path, rows, VOCAB.tokens, 0, 1, spelled=True)
     store = score.Candidates(tmp_path)
     assert store.canonical.tolist() == [True, False]
-    assert store.tok[store.off[0]:store.off[1]].tolist() == VOCAB.encode("OCC").tolist()  # as given, not respelled
+    assert store.tok[store.off[0]:store.off[1]].tolist() == VOCAB.encode("OCC").tolist()
 
 
 def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_independent_writer(tmp_path, monkeypatch):
     from casmi.absent.slotfill import Weights
 
     member = {"a1": True, "b1": True, "a2": True, "a3": False, "b2": True, "c1": False, "c2": True, "d1": True}
-    # a3 is a2 drawn as its other tautomer (one metric key): the slot fill's lists hold a key once, at its first row.
-    # w1 and w2 share a heavy-atom skeleton, so their metric keys are computed, and differ.
     smiles = {"a1": "CCO", "b1": "CCN", "a2": "Oc1ccccn1", "a3": "O=c1cccc[nH]1", "b2": "CCCCl", "c1": "c1ccccc1",
               "c2": "CC(=O)O", "d1": "CCCC", "w1": "C=CCO", "w2": "CCCO", "w3": "OCCO", "w4": "NCCN"}
     t = ranking().with_columns(smiles=pl.col("ik14").replace_strict(smiles), in_pubchem=pl.col("ik14").replace_strict(member),
@@ -394,18 +387,18 @@ def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_indepen
     common = (t, None, None, tmp_path / "run", "slot_fill", 2.0, 4, 512, 50, 9.0)
     out, report = serve.served_answers(*common, tmp_path / "work", 1, fill=fill)
     before, _ = serve.served_answers(*common[:4], "interleave", *common[5:], tmp_path / "work0", 1)
-    assert [c[0] for c in calls if c[3]] == ["run"]  # the writer's own prior, once: on the served formula's rows
+    assert [c[0] for c in calls if c[3]] == ["run"]
     assert calls[0][1:] == ([], False, False) and calls[1][1:] == (["a1", "a2", "a3", "c1", "c2"], False, True)
-    assert ("aprime", ["a1", "a2", "c1", "c2"], False, False) in calls  # A′: the served formula's distinct shortlist rows
-    assert ("aprime", ["w1", "w2", "b2", "w3", "w4"], True, False) in calls  # and the inserted structures, as spelled
+    assert ("aprime", ["a1", "a2", "c1", "c2"], False, False) in calls
+    assert ("aprime", ["w1", "w2", "b2", "w3", "w4"], True, False) in calls
     assert report["slot_fill"]["distinct"] | {"seconds": 0} == {"rows": 12, "keyed_rows": 4, "keyed_structures": 4, "keyless": 0,
                                                                "twins": 1, "seconds": 0}
-    assert "a3" in order(before, 0) and "a3" not in out["ik14"]  # the later twin leaves the answers
+    assert "a3" in order(before, 0) and "a3" not in out["ik14"]
     hyp = {"c1", "w1", "w2", "b2", "w3", "w4"}
     for qid in (0, 1):
         was, now = [k for k in order(before, qid) if k != "a3"], order(out, qid)
-        assert [k in hyp for k in was] == [k in hyp for k in now]  # each position keeps its kind
-        assert [k for k in now if k not in hyp] == [k for k in was if k not in hyp]  # members keep their order
+        assert [k in hyp for k in was] == [k in hyp for k in now]
+        assert [k for k in now if k not in hyp] == [k for k in was if k not in hyp]
         assert [k for k in now if k in hyp] == sorted((k for k in was if k in hyp), key=lambda k: -a[k])
     assert report["slot_fill"]["hypotheses"] == 6 and report["slot_fill"]["coverage"]["a"] == 1.0
     raw = pl.read_parquet(tmp_path / "work/slot_fill.parquet")
@@ -415,7 +408,7 @@ def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_indepen
     assert "a3" not in raw["ik14"]
     with pytest.raises(ValueError, match="provenance"):
         serve.served_answers(t.drop("generated"), *common[1:], tmp_path / "work2", 1, fill=fill)
-    with pytest.raises(ValueError, match="F0"):  # weights that read F0 need F0's
+    with pytest.raises(ValueError, match="F0"):
         Weights.of("t", ("f0_gap",), np.array([1.0]), np.zeros(1), np.ones(1), 0.1, {}).save(tmp_path / "wf.json")
         serve.served_answers(*common, tmp_path / "work3", 1, fill=serve.SlotFill(tmp_path / "aprime", tmp_path / "wf.json"))
     asked = []
@@ -430,9 +423,9 @@ def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_indepen
     monkeypatch.setattr(fserve, "f0_scores", f0_scores)
     out, report = serve.served_answers(*common, tmp_path / "work4", 1,
                                        fill=serve.SlotFill(tmp_path / "aprime", tmp_path / "wf.json", tmp_path / "f0.pt"))
-    assert asked == [sorted(["a1", "b1", "a2", "c1", "c2", "d1", "w1", "w2", "b2", "w3", "w4"])]  # every kept row
+    assert asked == [sorted(["a1", "b1", "a2", "c1", "c2", "d1", "w1", "w2", "b2", "w3", "w4"])]
     assert report["slot_fill"]["f0"]["step"] == 4737 and report["slot_fill"]["coverage"]["f0"] == 1.0
-    for qid in (0, 1):  # F0 here is -A′: the hypotheses now run the other way
+    for qid in (0, 1):
         assert [k for k in order(out, qid) if k in hyp] == sorted((k for k in order(before, qid) if k in hyp), key=lambda k: a[k])
 
 
@@ -500,11 +493,11 @@ def test_frozen_metric_key_adapter_delegates_only_metric_key(tmp_path, monkeypat
     assert receipt["source_sha256"] == hashlib.sha256(Path(frozen_metric_keys.__file__).read_bytes()).hexdigest()
 
 
-@pytest.mark.parametrize("a, b", [("Oc1ccccn1", "O=c1cccc[nH]1"),  # tautomers
-                                  ("C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O"),  # stereoisomers
-                                  ("[NH3+]CC(=O)[O-]", "NCC(=O)O"),  # a zwitterion: charges and hydrogens ignored
-                                  ("CC(=O)O[Na]", "CC(=O)[O-].[Na+]"),  # a bond to a metal is cut, as InChI does
-                                  ("[2H]C(=O)O", "C(=O)O")])  # a labelled hydrogen is a hydrogen
+@pytest.mark.parametrize("a, b", [("Oc1ccccn1", "O=c1cccc[nH]1"),
+                                  ("C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O"),
+                                  ("[NH3+]CC(=O)[O-]", "NCC(=O)O"),
+                                  ("CC(=O)O[Na]", "CC(=O)[O-].[Na+]"),
+                                  ("[2H]C(=O)O", "C(=O)O")])
 def test_drawings_of_one_metric_key_share_a_skeleton(a, b):
     from casmi.chem import metric_key
 
@@ -519,5 +512,4 @@ def test_a_skeleton_keeps_elements_and_neighbours_but_not_bond_orders():
     assert t("C=CCO") == t("CCCO") and metric_key("C=CCO") != metric_key("CCCO")
     assert t("CCOC") != t("CCCO") and t("CCN") != t("CCO")
     assert t("not a smiles") is None
-    # parses unsanitised (a skeleton is drawable) but has no metric key: no skeleton, so distinct_rows drops it
     assert metric_key("CC(C)Cl=C") is None and t("CC(C)Cl=C") is None

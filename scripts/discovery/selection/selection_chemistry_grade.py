@@ -148,7 +148,6 @@ def assess(role, reference, scores, info, features):
         and abs(prices["catalogue.base"] - previous["independent"]) < 1e-12,
         "wrong existing score",
     )
-    # Include the original population weights and no filtering in primary reads.
     strict = {k: v[independent] for k, v in masks.items()}
     clean = auth.common.intervals(
         role, family[independent], strict, {k: v[independent] for k, v in rr.items()}, pairs

@@ -109,7 +109,7 @@ def test_topk_uses_finite_references_and_whole_row_empty_fallback():
     assert rows.all()
     assert count.tolist() == [1, 1, 1, 1, 0]
     torch.testing.assert_close(got[:, :4], torch.tensor([[-5.0, -5.0, 0.0, 0.0], [0.0, 0.0, 5.0, 5.0]]))
-    b["mol_hash"][1] = b["target_hash"][1]  # no off-diagonal ref for this eligible row-0 decoy
+    b["mol_hash"][1] = b["target_hash"][1]
     got, rows, _ = adjusted_logits(raw, b, 1, 32)
     assert not rows[0]
     torch.testing.assert_close(got[0, :4], raw[0, :4])
@@ -172,7 +172,6 @@ def test_shape_default_record_and_layout_remain_legacy_and_opt_in_retains_formul
     old = InverseShape(**kwargs)
     new = InverseShape(**kwargs, formula_metadata=True)
     assert asdict(old) == asdict(new)
-    # A record omits the shared-list fields at their defaults, so shapes recorded before them still compare.
     assert old.record() == {k: v for k, v in asdict(old).items() if k not in ("pairs", "cross_only")}
     assert old != new and hash(old) == hash(tuple(old.record().items()))
     assert "mol_formula" not in old.fields() and new.fields()["mol_formula"][1] == (7, N_ELEMENTS)
@@ -389,7 +388,6 @@ def test_cuda_raw_api_and_actual_graph_sigreg_rng_replay(graph_tower):
     legacy_fwd = torch.compile(model, dynamic=False, fullgraph=True)
     raw_fwd = torch.compile(partial(model, return_raw=True), dynamic=False, fullgraph=True)
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-        # Default forward unpacks the public two-value encode/three-value molecules APIs.
         legacy, raw = legacy_fwd(static.views), raw_fwd(static.views)
     assert tuple(model.state_dict()) == keys and set(legacy) == {"spec", "mol"}
     assert torch.equal(legacy["spec"], raw["spec"]) and torch.equal(legacy["mol"], raw["mol"])

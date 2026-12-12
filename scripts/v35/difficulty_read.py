@@ -194,7 +194,6 @@ def run(folder):
         label_free=True,
         allow_promotion=False,
     )
-    # The complete detector is sealed before either comparison role is inspected.
     held, held_fold, held_meta = library(True)
     require(len(held_fold) == 6408 and (held.width >= 4).sum() == 2998, "wrong held population")
     report["inputs"]["held_acquisition"] = held_meta

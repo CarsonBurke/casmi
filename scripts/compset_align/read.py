@@ -65,7 +65,6 @@ def _rhos(
     return stats, by_query
 
 
-
 def _truth_formula_rr(
     rows: pl.DataFrame, queries: pl.DataFrame, arms: tuple[str, ...],
 ) -> tuple[dict, dict[str, np.ndarray]]:
@@ -142,8 +141,6 @@ def _pick(
             passing = np.array([
                 all(_gate(float(mrr), spearman).values()) for mrr, spearman in zip(values_, rho, strict=True)
             ])
-        # The existing pointwise baseline is the explicit fallback. A fallback
-        # is a diagnostic and never counts as a successful guarded fit.
         option = np.flatnonzero(passing)
         best = int(option[np.argmax(means[option])]) if len(option) else 0
         selected.append(best)
@@ -360,7 +357,6 @@ def evaluate(
         fusion_options["forward"] = options
     if panel.name in _FUSION:
         base_names = _FUSION[panel.name]
-        # The deployed full shelf stays full. Only native candidates receive a CompSet increment.
         parent = panel.shelf.sort(IDENTITY) if panel.shelf is not None else rows
         index = _indices(parent, rows) if panel.shelf is not None else np.arange(rows.height)
         result["deployed_rows"] = parent.height

@@ -36,7 +36,6 @@ def _path(a, b, c, lost):
 
 @njit(cache=True)
 def _project(low, high, n, edges, labels, weight, path, mass):
-    # XOR incident sets over the cached atom mask cancels all internal bonds.
     incidence = np.zeros((n, 4), np.uint64)
     bridge = np.empty(len(edges), np.int32)
     for i in range(len(edges)):
@@ -77,7 +76,6 @@ def _project(low, high, n, edges, labels, weight, path, mass):
 
 @njit(cache=True)
 def _tree(n, edges):
-    # A tree coordinate per bond. XOR for a cut gives the side excluding atom zero.
     head = np.full(n, -1, np.int32)
     link = np.empty(2 * len(edges), np.int32)
     for j in range(len(link)):
@@ -168,7 +166,6 @@ def _missing(n, edges, labels, weight, path, mass, start):
                     or z != _in(tree, k, edges[j, 0])
                 ):
                     continue
-                # The central fragment is the intersection of the three inner half-trees.
                 lo = tree[i, 0] ^ tree[j, 0] ^ tree[k, 0]
                 hi = tree[i, 1] ^ tree[j, 1] ^ tree[k, 1]
                 flip = int(_inside(lo, hi, edges[i, 0])) != (_in(tree, i, edges[i, 0]) == x)

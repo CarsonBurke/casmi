@@ -23,7 +23,6 @@ from scripts.specworld.physics_v5_fold import open_prepared
 FORMAT = "casmi-specworld-forward-v4-cascade-complement-v1"
 DOSE = 12
 MATCHING = "monoisotopic"
-# Archived Forward-v4.0 config.json binds the acquisition inputs before folding.
 ARCHIVED_INPUTS = {
     "full_audit": "d8a259944a2681eb9e31eeb9c765c6a9b9378c0b899af7db8b6521b45db3f7ec",
     "full_admission": "472995af8c56c724eef8c381fb6fc4a2bde96c4cff80b1ec09b20ca0146ed93d",

@@ -14,7 +14,6 @@ from scripts.v34 import slate_model as model
 def issuer(monkeypatch):
     channels = issue._reduce(np.empty((0, 2, 16)), np.zeros((1, 2, 4)), np.array([0]))
     rng = np.random.default_rng(36788)
-    # Shuffle columns to catch any implicit dependence on storage order.
     data = dict(
         schema=issue.SCHEMA,
         forward=issue.FORWARD,
@@ -46,7 +45,7 @@ def sample():
     weights[::9] = 0
     for start, end in zip(off[:-1], off[1:], strict=True):
         obs[start:end, 7] = weights[: end - start]
-    obs[1, 7] += 1e-7  # Aggregation uses the pair's weight mean.
+    obs[1, 7] += 1e-7
     return ids, rows, off, obs, g
 
 
@@ -85,7 +84,7 @@ def test_all_channels_agree_with_explicit_lstsq_including_empty_and_singleton(is
         np.testing.assert_allclose(z[indices], coord, atol=1e-12, rtol=0)
         for key, v in expected.items():
             np.testing.assert_allclose(scores[key][indices], v, atol=1e-11, rtol=0)
-    assert np.any(scores["conditional"][ids == 2] != 0)  # whole-scan evidence survives
+    assert np.any(scores["conditional"][ids == 2] != 0)
     assert np.any(scores["shared"] != scores["conditional"])
     np.testing.assert_allclose(margins, np.concatenate(direct), atol=1e-11, rtol=0)
 
@@ -171,7 +170,6 @@ def test_issuer_signs_only_named_inference_axes(issuer, tmp_path, monkeypatch):
 def test_domain_update_reprojects_only_affected_scans(issuer):
     from scripts.v34 import slate_model_domains as domains
 
-    # Six three-graph scans. Two noncontiguous corrected blocks include the empty scan.
     rng = np.random.default_rng(38)
     ids, rows = np.repeat(np.arange(6), 3), np.tile(np.arange(3), 6)
     lengths = np.repeat([0, 4, 3, 6, 2, 1], 3)
@@ -193,7 +191,6 @@ def test_domain_update_reprojects_only_affected_scans(issuer):
     obs[np.repeat(changed[ids], lengths), 9] *= -1
     expected = np.empty(18)
     control = model.basis(issuer, ids, rows, off, obs, g, margins=expected)
-    # Poison the unchanged rows. A full recomputation would now fail.
     g[~changed[ids]] = np.nan
     scores, slots, info = domains.update(issuer, d, {"obs": obs, "global": g}, changed, arrays)
     assert info == dict(scans=3, instances=9, edges=9, slots=6)

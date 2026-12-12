@@ -55,17 +55,16 @@ from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
-TOL_DA = 0.02  # fragment match tolerance, the analog search's
+TOL_DA = 0.02
 MIN_MATCHED = 6
-FLOOR = 0.5  # links are kept from this score; below it only a spectrum's best is known
+FLOOR = 0.5
 THRESHOLDS = (0.6, 0.7, 0.8)
-SAME_MASS_DA = 0.01  # two precursors' neutral masses closer than this are one mass (and one tailoring difference)
-MAX_WALK = 20_000  # library spectra scored below the floor in search of a spectrum's best link
-K_NEIGHBOURS = 20  # linked structures kept per query for the seed study: the shortlist seeds are the best of 20
+SAME_MASS_DA = 0.01
+MAX_WALK = 20_000
+K_NEIGHBOURS = 20
 NEAR_TANIMOTO = 0.7
-NEAR_EDITS = 6  # `casmi.e2s.coupling`'s n_diff; a moved substituent is 4, an added methyl or hydroxyl 4
+NEAR_EDITS = 6
 MODES = ("positive", "negative")
-# Formula differences that tailoring makes between members of a natural-product family.
 TAILORING = {
     "H2": "H2", "CH2": "CH2", "O": "O", "H2O": "H2O", "CO": "CO", "C2H4": "C2H4", "CH2O": "CH2O", "O2": "O2",
     "C2H2O": "C2H2O (acetyl)", "CO2": "CO2", "C3H6": "C3H6", "C5H8": "C5H8 (prenyl)", "SO3": "SO3",
@@ -74,10 +73,9 @@ TAILORING = {
     "C9H6O3": "C9H6O3 (caffeoyl)", "C6H8O6": "C6H8O6 (glucuronide)", "C10H8O3": "C10H8O3 (feruloyl)",
 }
 TAILORING_MASS = {name: formula_mass(parse_formula(f)) for f, name in TAILORING.items()}
-_SLACK = 1e-3  # the bound's extra tolerance (float32 neutral losses) and score margin
+_SLACK = 1e-3
 
 
-# ------------------------------------------------------------------------------------------------ spectra
 @dataclass(frozen=True)
 class Peaks:
     """Cleaned spectra, packed: spectrum i's peaks are `mz[off[i]:off[i + 1]]`, ascending, with unit-norm sqrt
@@ -145,11 +143,10 @@ def load_peaks(store: SpectrumStore, rows: np.ndarray, owner: np.ndarray, worker
         cache_dir.mkdir(parents=True, exist_ok=True)
         for name in ("mz", "w", "off"):
             np.save(cache_dir / f"{name}.npy", getattr(peaks, name))
-        np.save(cache_dir / "rows.npy", rows)  # last: the cache is complete once its rows are named
+        np.save(cache_dir / "rows.npy", rows)
     return peaks
 
 
-# ------------------------------------------------------------------------------------------------ similarity
 @njit(cache=True, nogil=True)
 def _matches(mz_a, mz_b, shift, tol, out_a, out_b, n):
     """Appends to `out_*` from position `n` the pairs (i, j) with |mz_a[i] - shift - mz_b[j]| <= tol and returns
@@ -338,7 +335,6 @@ def search(query: Peaks, lib: Peaks, excluded: list[np.ndarray] | None = None, t
     return pl.concat(links), pl.concat(best).sort("q")
 
 
-# ------------------------------------------------------------------------------------------------ link tables
 def tailoring(delta: pl.Expr) -> pl.Expr:
     """The tailoring difference whose mass |delta| is, within `SAME_MASS_DA`; null for any other difference."""
     out = pl.lit(None, pl.String)
@@ -445,7 +441,7 @@ def evaluation(args: argparse.Namespace) -> None:
     """Evaluation queries against each other and against the library the models trained on: the reference
     library without the held-out structures and spectra and without mirrors of C1 query spectra
     (`casmi.eval.library.eval_library`), and per query without its own structure (`own_structures`)."""
-    reference = reference_store()  # query spectra index its first rows, the corpus
+    reference = reference_store()
     queries = read_queries(ROOT / "data/splits/queries.parquet")
     query = query_peaks(queries, reference, args.workers)
     if not (args.out / "best_eval_eval.parquet").exists():
@@ -472,7 +468,6 @@ def _staged(path: Path, build) -> pl.DataFrame:
     return pl.read_parquet(path)
 
 
-# ------------------------------------------------------------------------------------------------ seeds
 def neighbours(links: pl.DataFrame, k: int = K_NEIGHBOURS) -> pl.DataFrame:
     """Per query its `k` best linked neighbours (query, neighbour, score, matched, delta, rows of the best
     spectrum pair, rank from 1), a neighbour scored by its best spectrum pair."""
@@ -599,7 +594,7 @@ def seeds(args: argparse.Namespace) -> None:
     def shortlist() -> pl.DataFrame:
         pairs = pl.read_parquet(args.shortlist_pairs).filter(pl.col("score_rank") <= K_NEIGHBOURS)
         pairs = pairs.select(pl.col("qid").cast(pl.Int64), "a", "b", "tanimoto", "n_diff", rank="score_rank").sort("a", "b")
-        parts = args.out / "seeds_shortlist.parts"  # the stage resumes by block
+        parts = args.out / "seeds_shortlist.parts"
         parts.mkdir(exist_ok=True)
         return pl.concat([_staged(parts / f"part-{i // 4096:05d}.parquet",
                                   lambda block=pairs[i:i + 4096]: exchanges(block, vocabulary, args.workers))
@@ -607,7 +602,6 @@ def seeds(args: argparse.Namespace) -> None:
     _staged(args.out / "seeds_shortlist.parquet", shortlist)
 
 
-# ------------------------------------------------------------------------------------------------ report
 def _markdown(frame: pl.DataFrame) -> str:
     def cell(v: object) -> str:
         return "" if v is None else f"{v:.3f}" if isinstance(v, float) else str(v).replace("|", "\\|")
@@ -764,7 +758,6 @@ def report(args: argparse.Namespace) -> None:
             cell=pl.lit("truth absent from shortlist, ") + pl.col("cell").str.split(" ").list.first())
         lib, among = pl.read_parquet(out / "seeds_lib.parquet"), pl.read_parquet(out / "seeds_eval.parquet")
         shortlist = pl.read_parquet(out / "seeds_shortlist.parquet")
-        # A neighbour the served ranker gets wrong still takes its place among a query's links, as no seed.
         wrong = ~pl.col("top1_true").fill_null(False)
         known = among.with_columns(tanimoto=pl.when(wrong).then(None).otherwise("tanimoto"),
                                    n_diff=pl.when(wrong).then(None).otherwise("n_diff"),

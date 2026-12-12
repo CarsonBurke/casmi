@@ -111,8 +111,6 @@ def alternative_schedule(groups, rows, live, off):
     stride = ((int(lengths.max()) + 127) // 128) * 128
     data.require(stride > 0 and off[-1] < 2**31, "empty or unsupported catalogue")
     result = np.full((len(nb), stride), off[-1], dtype=np.int32)
-    # Chunk the rank expansion so temporary gathers fit in L2. The last
-    # batch of each epoch may be short. A padded query nominates no group.
     local = np.arange(CHUNK)
     for i in range(0, len(nb), 32):
         j = min(len(nb), i + 32)
@@ -148,7 +146,6 @@ def widths(lengths, *, graphs=4, align=128):
     values, counts = np.unique(rounded, return_counts=True)
     n = len(values)
     prefix = np.r_[0, counts.cumsum()]
-    # cost[i,j] counts all rows when sizes i..j-1 share the largest width.
     cost = (prefix[None, :] - prefix[:, None]) * np.r_[0, values][None, :]
     cost = np.where(np.triu(np.ones_like(cost, bool), 1), cost, np.inf)
     optimum = np.r_[0.0, np.full(n, np.inf)]
@@ -167,9 +164,6 @@ def widths(lengths, *, graphs=4, align=128):
 
 @triton.jit
 def _project(bits, addresses, out, WIDTH: tl.constexpr, TILE: tl.constexpr):
-    # The global output index has unit stride. The most significant bit is
-    # the first fingerprint feature for every byte. Read the sentinel from
-    # a dedicated zero row and exclude it from all losses via group = -1.
     row = tl.program_id(0)
     feature = tl.program_id(1) * TILE + tl.arange(0, TILE)
     address = tl.load(addresses + row)
@@ -350,7 +344,6 @@ def optimize(arm, table, *, profile):
                     if width not in graphs:
                         start = perf_counter()
                         graph = torch.cuda.CUDAGraph()
-                        # Separate pools avoid assumptions about subsequent order.
                         with torch.cuda.graph(graph, stream=stream):
                             step(width)
                         graphs[width] = graph

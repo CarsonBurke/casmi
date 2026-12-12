@@ -92,7 +92,6 @@ def schedule(rows, live, exchanges):
     count = active.sum(axis=2)
     require((count.sum(axis=1) == np.count_nonzero(degree)).all(), "incomplete visits")
     packed = np.zeros((*count.shape, 5, count.max()), dtype=np.int64)
-    # Work one epoch at a time. No per-update compaction or host synchronization.
     for epoch, mask in enumerate(active):
         batch, pos = np.nonzero(mask)
         owner = rows[epoch, batch, pos]
@@ -170,8 +169,6 @@ def optimize(arm, table, extra, epochs):
     steps = 0
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
-    # Graphs keep no outputs between invocations. Model, optimizer and per-owner
-    # history were allocated before capture and all bucket replays are serial.
     pool = torch.cuda.graph_pool_handle()
     with torch.cuda.stream(stream):
         for epoch in range(epochs):

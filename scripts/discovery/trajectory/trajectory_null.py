@@ -70,8 +70,6 @@ def priorities(g, start, size, banned, width):
     n = int(size - len(omitted))
     rng = np.random.default_rng([0x4341534D, 0x492D5252, int(g)])
     selected = rng.choice(n, size=min(n, width + K), replace=False)
-    # Moving from the compact to the physical axis, the jth gap lies before
-    # every ordinal at least omitted[j] - start - j.
     shift = np.searchsorted(omitted - start - np.arange(len(omitted)), selected, side="right")
     return (start + selected + shift).astype(np.int32), n
 
@@ -136,7 +134,6 @@ def pack(pairs, controls, n, width=WIDTH):
     anchor = owner[first]
     sentinel = paid[anchor, (controls[anchor] >= 0).argmax(1)]
     require(np.isin(sentinel, known).all(), "missing control")
-    # Each owner gets one extra priced control alongside its unknown slots.
     rows = np.r_[owner, anchor]
     order = np.argsort(rows, kind="stable")
     counts = np.bincount(rows, minlength=n)
@@ -151,7 +148,6 @@ def pack(pairs, controls, n, width=WIDTH):
     address[order] = pack_id * width + rank % width
     route = np.empty(len(pairs), np.int32)
     route[~reuse] = address[: len(needed)]
-    # Negative pointers reference exact previously signed scores.
     route[reuse] = ~original[at[reuse]]
     check = address[len(needed) :]
     copied = original[np.searchsorted(distinct, sentinel)]

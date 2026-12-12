@@ -71,7 +71,6 @@ def nominate_many(rows: pl.DataFrame, arms: Mapping[str, Sequence[str]], *,
             _row=pl.coalesce(pl.when(pl.col(rank_names[c]) == pl.col("_best")).then(pl.col(row_names[c]))
                              for c in channels),
         )
-        # Live keys are equivalence-class labels. Their deterministic tie order is the representative's ik14.
         tie = identity if identity == "mkey" else "_row"
         selected = (chosen.sort(["qid", "_best", "_rrf", tie], descending=[False, False, True, False])
                     .group_by("qid", maintain_order=True).head(limit)

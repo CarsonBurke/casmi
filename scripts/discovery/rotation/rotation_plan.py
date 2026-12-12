@@ -86,7 +86,6 @@ def sample(bank, excluded):
         begin = base[g] - legacy
         rows[begin : begin + len(extra)] = start + extra
     require(np.all(np.diff(rows) > 0), "duplicate or unsorted physical addresses")
-    # Independent cross-check using physical ordinals rather than rank compression.
     owners = np.searchsorted(native, excluded, side="right") - 1
     targets = bank.rep_start[owners] + excluded - native[owners]
     for reject in (targets, bank.address):

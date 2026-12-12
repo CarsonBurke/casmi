@@ -18,9 +18,6 @@ def gradients(x, y, g, live, ng, lw, *, fn=risk.expanded):
 
 
 def test_condition_on_each_included_candidate_against_exhaustive_subsets():
-    # Each two-row sample has a different normalization. Explicitly compute
-    # the denominator under known inclusion of one candidate, measuring the
-    # other two identity masses exactly and expanding the remaining draw.
     x = torch.tensor([[1.1, -1.0], [0.8, -0.1]], dtype=torch.double)
     mass = torch.tensor([[1, 2, 4, 20, 300], [6, 3, 17, 1, 3]], dtype=x.dtype)
     g = torch.tensor([2, 2])

@@ -44,13 +44,11 @@ def _three():
 def test_complete_mixture_and_conditional_peak_shares():
     low, high, step = _three()
     np.testing.assert_allclose(_plan(low, high, step).weight, [1, 1, 0], atol=1e-14)
-    # A new fragment in the stepped record gets full evidence at its mass.
     fresh = _scan([1, 4, 1], [10, 30])
     p = _plan(low, high, fresh)
     np.testing.assert_allclose(p.weight, [1, 1, 1 / 6], atol=1e-7)
     np.testing.assert_allclose(p.peak_share[-1], [0.0, 0.0, 1.0], atol=1e-7)
     np.testing.assert_allclose(_plan(low, high, _scan([1, 4, 0.0001], [10, 30])).peak_share[-1][-1], 1.0)
-    # A parent with missing ions cannot fabricate the other energy.
     np.testing.assert_allclose(_plan(low, step).weight, [1, 1])
 
 
@@ -177,7 +175,7 @@ def test_deterministic_tolerance_bins_do_not_link_a_mass_chain():
 
 def test_read_never_fits_parent_coefficients_on_held_out_bins():
     x = np.array([[0.4, 0.6, 0.0, 0.0], [0.0, 0.0, 0.4, 0.6]])
-    y = np.array([0.36, 0.06, 0.04, 0.54])  # mutually inconsistent coefficients across halves
+    y = np.array([0.36, 0.06, 0.04, 0.54])
     findings = _reconstruct(x, y)
     assert findings["cv_fit"] < findings["cv_mean"] < findings["fit"]
     sx = _reconstruct(x, np.array([0.1, 0.15, 0.3, 0.45]))
@@ -231,8 +229,6 @@ def test_selector_permutation_and_duplication_invariance():
 
 
 def test_selector_uses_only_visible_mass_bins_and_prediction_targets():
-    # Four distinct valid rows. Exchanging intensities of hidden ions
-    # cannot change the choice computed from the other masses.
     a, b, c = _scan([1, 0, 3], [10]), _scan([0, 1, 20], [20]), _scan([1, 1, 1], [30])
     data, [ids] = _pack(a, b, c, _scan([0, 2, 3], [40]))
     ev = scan_evidence(data, ids)

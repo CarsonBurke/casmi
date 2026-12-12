@@ -29,7 +29,6 @@ def model():
 class Scans:
     def __init__(self, raw, selected=None, device="cuda"):
         scans = np.arange(len(raw.scan)) if selected is None else selected
-        # Sample within a scan, never across a scan boundary.
         indices = np.empty((len(scans), POINTS), dtype=np.int32)
         offset = np.arange(len(raw.scan) + 1, dtype=np.int32)
         if selected is not None and not np.array_equal(scans, offset[:-1]):

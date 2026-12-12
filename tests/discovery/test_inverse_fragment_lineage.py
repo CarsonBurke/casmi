@@ -68,7 +68,6 @@ def test_exact_single_cut_reach(atoms, bonds):
     n = len(arms) // 2
     one, two = [], []
     parts = []
-    # A path is an interval. A single additional bridge removes a prefix or suffix.
     for (i, direction), part in arms.items():
         one.append(hit(len(parts), i, direction, 4))
         parts.append(part)
@@ -84,14 +83,12 @@ def test_exact_single_cut_reach(atoms, bonds):
     }
     values = np.zeros((96, 16), np.float32)
     values[: len(parts), 0] = [len(p) * 13 for p in parts]
-    # Include a ring path with a valid peak but unrelated bond addresses.
     actual, _, counts = run(graph, one, [*two, hit(0, 6 + 64, 155, 226)], values)
     assert actual == expected
     assert (counts > 0).tolist() == [True, True, False, True]
 
 
 def test_disjoint_arms_exactly_two_possible_parents():
-    # The central charged component is the complement of two disjoint leaves.
     full, cuts, mask, arms = chain(4, [0, 2])
     mask[0, 0] = 2
     cuts[0, 5] = cuts[0, 8] = cuts[0, 9] = 1
@@ -102,7 +99,7 @@ def test_disjoint_arms_exactly_two_possible_parents():
     actual, occupied, counts = run((full, cuts, mask, arms), one, two, values)
     assert actual == {(0, 2), (1, 2)}
     assert counts.tolist() == [0, 2, 0, 0]
-    assert occupied.sum() == 2  # One measured edge at bit 1, not two.
+    assert occupied.sum() == 2
 
 
 def test_reject_cross_scan_wrong_carrier_isotope_unaffordable_h_or_equal_peak():
@@ -126,7 +123,6 @@ def test_reject_cross_scan_wrong_carrier_isotope_unaffordable_h_or_equal_peak():
 
 
 def test_ties_different_ancestry_on_identical_peak_support():
-    # In candidate 1 the daughter is inside the primary and in 2 it is outside.
     full, cuts, mask, _ = chain(5)
     geom = (
         np.stack([full] * 3),

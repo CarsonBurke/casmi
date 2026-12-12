@@ -92,7 +92,7 @@ def main() -> None:
     groups = corpus.group_by("formula").agg("mol_id", "smiles", "train_ik14s").join(iso, on="formula", suffix="_iso")
     tasks = [(r["mol_id"], r["smiles"], r["train_ik14s"], r["smiles_iso"], r["ik14"], r["row"], args.per_mol)
              for r in groups.iter_rows(named=True)]
-    tasks.sort(key=lambda t: -len(t[3]) * len(t[0]))  # largest first, for load balance
+    tasks.sort(key=lambda t: -len(t[3]) * len(t[0]))
     del groups, iso
     picks = []
     with mp.get_context("forkserver").Pool(args.workers) as pool:
@@ -104,7 +104,7 @@ def main() -> None:
     own = corpus.select(pl.col("mol_id").cast(pl.UInt32), pl.col("key").alias("own_key"))
     out = (chosen.join(keys, on="smiles", how="left").join(own, on="mol_id")
            .filter(pl.col("key").is_not_null() & (pl.col("key") != pl.col("own_key")))
-           .unique(["mol_id", "key"], keep="first")  # tautomers of one another: one row
+           .unique(["mol_id", "key"], keep="first")
            .sort("mol_id", "tanimoto", descending=[False, True])
            .select("mol_id", "formula", "key", "smiles", "tanimoto"))
     OUT.mkdir(parents=True, exist_ok=True)

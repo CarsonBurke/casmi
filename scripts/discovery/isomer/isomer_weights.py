@@ -136,7 +136,6 @@ class Query:
 
 
 def basis(model):
-    # If L = U S V', h V S has the same norm and pair cosine as h L'.
     readout = model.log_odds.weight.double()
     w, v = torch.linalg.eigh(readout.T @ readout)
     return (v * w.clamp_min(0).sqrt()).float()
@@ -155,7 +154,6 @@ def query(model, signal, transform):
 def reference(model, transform, inputs):
     x = sparse(inputs.spectra)
     signal, timing = project(x, model.mass.numpy())
-    # The fitting mean is taken after per-query normalization.
     values = []
     for chunk in signal.split(BATCH):
         q = query(model, chunk, transform)
@@ -445,7 +443,6 @@ def receiver(model, transform, inputs, family, means):
     mass = model.mass.numpy()
     signal, profile = project(x, mass)
     q = query(model, signal, transform)
-    # Only neutral precursor mass plus adduct and energy channels. No source ID.
     rows = np.arange(x.shape[1])
     base = features.BASE
     keep = ((rows >= base[4]) & (rows < base[5])) | (rows >= base[7])

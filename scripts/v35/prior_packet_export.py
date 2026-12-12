@@ -92,8 +92,6 @@ def recover(x, value, *, generated):
     require(proof["rank"] == x.shape[1], "rank-deficient prior")
     if generated:
         return np.delete(beta, drop)
-    # Generated logits were published with rounded coefficients. Catalogue
-    # logits retained the original binary64 values. No target is involved.
     active = beta != 0
     a = x[:, active]
     best = np.max(np.abs(value - x @ beta))
@@ -168,9 +166,6 @@ def compare(data, keys, ref, got, c, r):
         b = np.lexsort((keys, -new, owner))
         i, j = a[a != b], b[a != b]
         if len(i):
-            # Check the sole admissible exception independently of the
-            # metric's wider tolerance. The live scorer cannot distinguish
-            # equal inputs by the old BLAS row position.
             require(
                 name in ("catalogue", "route", "balanced_route")
                 and np.array_equal(owner[i], owner[j])

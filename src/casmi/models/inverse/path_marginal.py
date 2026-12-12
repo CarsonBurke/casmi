@@ -193,7 +193,6 @@ def tensor_prices(groups: Tensor, base: Tensor, changes: Tensor) -> Tensor:
     center = maximum.gather(2, idx)
     sums = torch.zeros_like(z).scatter_add(2, idx, (z - center).exp())
     grouped = center + sums.gather(2, idx).log()
-    # Empty rows have no valid loss term. Avoid an all -inf softmax gradient.
     visible = valid | ~valid.any(1, keepdim=True)
     normalizer = z.masked_fill(~visible, -torch.inf).logsumexp(2, keepdim=True)
     nominal, integrated = (grouped - normalizer).unbind(0)

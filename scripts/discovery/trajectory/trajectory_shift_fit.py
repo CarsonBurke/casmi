@@ -55,7 +55,6 @@ def parity(table):
     reference = parent.make("scalar").cuda()
     baseline = {k: v for k, v in net.state_dict().items() if k in reference.state_dict()}
     reference.load_state_dict(baseline, strict=True)
-    # Nonzero readouts ensure this is sensitive to an accidental changed directed state.
     for a, b in (
         (net.directed, reference.directed),
         (net.arc, reference.arc),

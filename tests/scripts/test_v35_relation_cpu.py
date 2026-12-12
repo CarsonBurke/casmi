@@ -22,8 +22,6 @@ def test_aligned_tiles_keep_every_logit_including_real_ties_and_padding(arm):
         assert torch.isneginf(got[~valid]).all()
         assert torch.isfinite(got[valid]).all()
         if shape[1] > 1:
-            # The original CPU kernels can split byte-identical evidence by
-            # one ULP. Preserve every actual tie and every strict comparison.
             expected = (ref[::2, 0] - ref[::2, 1]).sign()
             assert (expected == 0).any()
             assert torch.equal(expected, (got[::2, 0] - got[::2, 1]).sign())

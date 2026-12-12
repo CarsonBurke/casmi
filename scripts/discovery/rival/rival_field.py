@@ -48,7 +48,6 @@ class Field:
     start: np.ndarray
     group: np.ndarray
     owners: np.ndarray
-    # The product of two ragged arrays needs one offset per receiving slot.
     edge_start: np.ndarray
     partners: np.ndarray
     contrasts: np.ndarray
@@ -69,7 +68,6 @@ class Field:
         )
         slots = np.flatnonzero(valid)
         if formula is None:
-            # The unrestricted arm lets every supported candidate compete.
             code = owner[slots]
         else:
             require(
@@ -83,7 +81,6 @@ class Field:
             code = code.ravel()
         order = np.argsort(code, kind="stable")
         count = np.unique(code, return_counts=True)[1]
-        # Singletons can neither change their own probability nor influence another slot.
         use = count > 1
         slots = slots[order][np.repeat(use, count)]
         count = count[use]
@@ -93,7 +90,6 @@ class Field:
         edge_start = degree.cumsum() - degree
         src = np.repeat(np.arange(len(group)), degree)
         dst = start[group[src]] + np.arange(len(src)) - edge_start[src]
-        # Store one row per channel. This keeps each weighted reduction contiguous.
         contrast = np.empty((x.shape[1], len(src)))
         for col, z in enumerate(x[slots].T):
             np.subtract(z[src], z[dst], out=contrast[col])
@@ -151,7 +147,6 @@ class Field:
             elif name in ("native", "prior"):
                 j = NAMES.index(name)
                 x = x[:, [j, j + len(NAMES)]]
-            # Every group has the same origin label. Fit one pooled slope.
             fitted = origin_tilt.fit(starts, blocks, base[keep], x[keep], truth[self.slots[keep]])
             prediction = origin_tilt.apply(fitted, target_starts, target_blocks, base[test], x[test])
             if len(prediction):
@@ -196,7 +191,6 @@ def crossfit(menu, designs, truth, family, inner, axis, active, fixed=None, cach
         cache = {}
 
     def fit(selected):
-        # The caller owns a single menu. Bind targets as well as membership.
         rows = selected[owner]
         target = truth[rows]
         key = (id(menu), selected.tobytes(), target.tobytes())

@@ -24,14 +24,13 @@ CLASSES = ("C1", "C2", "C3")
 
 def test_rescoring_deltas_are_b_minus_a_where_both_are_scored(tmp_path):
     a = pl.DataFrame({"qid": [0, 0, 1, 1, 2], "ik14": ["A", "B", "A", "B", "A"], "fwd_ll": [1.0, 2.0, None, 4.0, 5.0]})
-    # b lacks (2, A), adds (3, A), holds a NaN, and its rows are in another order.
     b = pl.DataFrame({"qid": [1, 0, 1, 3, 0], "ik14": ["B", "A", "A", "A", "B"],
                       "fwd_ll": [4.5, 0.75, 3.0, 9.0, float("nan")], "other": 0})
     a.write_parquet(tmp_path / "a.parquet")
     b.write_parquet(tmp_path / "b.parquet")
     d = rescoring_deltas(tmp_path / "a.parquet", tmp_path / "b.parquet")
     assert isinstance(d, np.ndarray)
-    assert sorted(d.tolist()) == [-0.25, 0.5]  # (0, A) and (1, B); a null, a NaN and unmatched keys drop
+    assert sorted(d.tolist()) == [-0.25, 0.5]
     assert sorted(rescoring_deltas(tmp_path / "b.parquet", tmp_path / "a.parquet").tolist()) == [-0.5, 0.25]
 
 
@@ -118,19 +117,17 @@ def test_each_fit_sees_its_own_jitter_drawn_from_the_rescoring_deltas(tmp_path, 
     assert as_is.select("qid", "ik14").equals(scores.select("qid", "ik14"))
     for c in ("fwd_ll", "fwd_readout", "inv_mean"):
         assert as_is[c].equals(scores[c])
-    # Options reach the fit as given; query weights read the full pool's truth popularity, not the shortlist's.
     assert kw["pools"] == {"np": 1.0, "pub": 0.5} and kw["hard_neg"] == 7 and kw["hard_by"] == "inv_mean"
     assert kw["non_np_share"] == 0.3 and kw["class_mix"] == {"C1": 0.2, "C2": 0.4, "C3": 0.4}
     assert kw["popularity"].sort("qid").equals(truth_popularity(pool).sort("qid"))
 
     jitters = []
     for fit, _ in rec.calls[1:]:
-        assert fit["inv_mean"].equals(scores["inv_mean"])  # not a forward score: never jittered
+        assert fit["inv_mean"].equals(scores["inv_mean"])
         for c in ("fwd_ll", "fwd_readout"):
             j = (fit[c] - scores[c]).to_numpy()
-            assert np.isclose(j[:, None], deltas[None]).any(1).all(), c  # every draw is an observed delta
+            assert np.isclose(j[:, None], deltas[None]).any(1).all(), c
             jitters.append(j)
-    # Independent per column and per fit.
     for i in range(len(jitters)):
         for k in range(i):
             assert not np.allclose(jitters[i], jitters[k])
@@ -144,14 +141,12 @@ def test_a_split_bag_pairs_fit_by_fit_with_a_full_one(tmp_path, monkeypatch, cap
     full = _run(monkeypatch, paths, "--fits", "3", "--fits-dir", str(tmp_path / "full"), "--out", str(tmp_path / "full.parquet"))
     assert {p.name for p in (tmp_path / "full").iterdir()} == {"fit0.npz", "fit1.npz", "fit2.npz", "receipt.json", "models"}
 
-    # Fit 2 alone: the same jitter as the full bag's fit 2; no summary, no output yet.
     part = _run(monkeypatch, paths, "--fits", "3", "--only", "2", "--fits-dir", str(tmp_path / "split"),
                 "--out", str(tmp_path / "split.parquet"))
     assert len(part.calls) == 1 and part.calls[0][0].equals(full.calls[2][0])
     assert "1 of 3 fits present; the summary waits for the rest" in capsys.readouterr().out
     assert not (tmp_path / "split.parquet").exists()
 
-    # The rest: fits 0 and 1 are fitted, fit 2 is read back; the bag equals the full one.
     rest = _run(monkeypatch, paths, "--fits", "3", "--only", "0", "1", "--fits-dir", str(tmp_path / "split"),
                 "--out", str(tmp_path / "split.parquet"))
     assert len(rest.calls) == 2
@@ -161,13 +156,10 @@ def test_a_split_bag_pairs_fit_by_fit_with_a_full_one(tmp_path, monkeypatch, cap
         assert np.array_equal(a["oof"], b["oof"]) and np.array_equal(a["oof_non_np"], b["oof_non_np"])
     assert pl.read_parquet(tmp_path / "split.parquet").equals(pl.read_parquet(tmp_path / "full.parquet"))
 
-    # With every fit kept, a further call fits nothing.
     again = _run(monkeypatch, paths, "--fits", "3", "--fits-dir", str(tmp_path / "split"))
     assert again.calls == []
-    # The receipt binds the inputs' content, not how their paths are spelled.
     respelled = {k: str(Path(v).parent / "." / Path(v).name) for k, v in paths.items()}
     assert _run(monkeypatch, respelled, "--fits", "3", "--fits-dir", str(tmp_path / "split")).calls == []
-    # The output carries the split it was fitted on and its receipt, which binds the bag's size.
     out = pl.read_parquet(tmp_path / "full.parquet")
     folds = pl.read_parquet(paths["ranked"]).select("qid").unique().sort("qid")["qid"].to_numpy()
     assert out.select("qid", "fold").unique().sort("qid").equals(fold_table(folds, 5).cast({"qid": out["qid"].dtype}))
@@ -175,7 +167,6 @@ def test_a_split_bag_pairs_fit_by_fit_with_a_full_one(tmp_path, monkeypatch, cap
     assert made["config"]["fits"] == 3 and "fits" not in json.loads((tmp_path / "full" / "receipt.json").read_text())["config"]
     capsys.readouterr()
 
-    # A changed input (same shape, new values) or setting is a different bag: its fits are not resumed.
     scores = pl.read_parquet(paths["scores"])
     scores.with_columns(pl.col("inv_mean") + 1).write_parquet(paths["scores"])
     with pytest.raises(ValueError, match=r"inputs\.scores"):
@@ -183,7 +174,6 @@ def test_a_split_bag_pairs_fit_by_fit_with_a_full_one(tmp_path, monkeypatch, cap
     scores.write_parquet(paths["scores"])
     with pytest.raises(ValueError, match=r"config\.hard_neg"):
         _run(monkeypatch, paths, "--fits", "3", "--hard-neg", "7", "--fits-dir", str(tmp_path / "split"))
-    # Fits from before receipts cannot be checked, so they are not resumed either.
     (tmp_path / "split" / "receipt.json").unlink()
     with pytest.raises(ValueError, match="without a receipt"):
         _run(monkeypatch, paths, "--fits", "3", "--fits-dir", str(tmp_path / "split"))
@@ -202,7 +192,6 @@ def test_bagged_output_is_the_fits_mean_above_stage1(tmp_path, monkeypatch, caps
     mean_non_np = np.mean([(c["fwd_ll"] - c["fwd_readout"]).to_numpy() for c, _ in rec.calls], 0)
     for col, bag in (("rank_score", mean), ("rank_score_non_np", mean_non_np)):
         s = out[col].to_numpy()
-        # Within the shortlist, the bag's order; outside it, stage 1's; every shortlisted row above the rest.
         lift = s[short] - bag
         assert np.allclose(lift, lift[0])
         rest = s[~short] - ranked[col].to_numpy()[~short]
@@ -218,7 +207,7 @@ def _headline_inputs(seed: int = 0):
     qid = np.repeat(np.arange(N_Q, dtype=np.uint32), N_C)
     truth = np.zeros(N_Q * N_C, bool)
     truth[np.arange(N_Q) * N_C] = True
-    s1 = np.where(truth, 10.0, rng.normal(size=len(qid)))  # every truth in the stage-1 shortlist
+    s1 = np.where(truth, 10.0, rng.normal(size=len(qid)))
     full = pl.DataFrame({"qid": qid, "ik14": [f"K{c:02d}" for c in np.tile(np.arange(N_C), N_Q)], "is_true": truth,
                          "pc_literature": rng.poisson(3, len(qid)).astype(float), "pc_patents": 0.0, "pc_synonyms": 0,
                          "rank_score": s1, "rank_score_non_np": s1}).with_columns(mkey=pl.col("ik14"))
@@ -238,10 +227,9 @@ def test_headline_is_the_class_mix_weighted_mrr_of_stage2(first, first_non_np, w
     every query scores 1, second 1/2; the cleared score enters at `NON_NP_SHARE`."""
     full, short, truth, queries = _headline_inputs()
     n = short.sum()
-    rank_ix = np.tile(np.arange(TOP), N_Q)  # a stage-2 order within each query's shortlist
+    rank_ix = np.tile(np.arange(TOP), N_Q)
 
     def oof(truth_first: bool) -> np.ndarray:
-        # Negatives score -1, -2, -3; the truth (shortlist row 0 of its query) 1, or -1.5 (second).
         return np.where(truth, 1.0 if truth_first else -1.5, -rank_ix.astype(np.float64))
 
     assert len(truth) == n
@@ -268,7 +256,7 @@ def test_scores_only_cached_fit_reuses_without_fabricating_weights(tmp_path, mon
 
     paths, fits = _tables(tmp_path), tmp_path / "fits"
     _run(monkeypatch, paths, "--fits", "2", "--fits-dir", str(fits))
-    shutil.rmtree(fits / "models")  # represents a receipt-matching scores-only cache
+    shutil.rmtree(fits / "models")
     capsys.readouterr()
     again = _run(monkeypatch, paths, "--fits", "2", "--fits-dir", str(fits))
     assert again.calls == []
@@ -315,7 +303,7 @@ def test_failed_score_publication_keeps_previous_complete_pair(tmp_path, monkeyp
 def test_partial_resume_rejects_changed_realized_jitter(tmp_path, monkeypatch):
     paths, fits = _tables(tmp_path), tmp_path / "fits"
     _run(monkeypatch, paths, "--fits", "2", "--fits-dir", str(fits))
-    (fits / "fit1.npz").unlink()  # retry needs the retained per-fold inference artifact
+    (fits / "fit1.npz").unlink()
     original = s2_sensitivity.rescoring_deltas
     monkeypatch.setattr(s2_sensitivity, "rescoring_deltas", lambda *args: original(*args)[::-1])
     with pytest.raises(ValueError, match=r"tables\.jitter"):

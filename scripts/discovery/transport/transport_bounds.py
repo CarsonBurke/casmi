@@ -139,7 +139,6 @@ class Population:
         if gamma is None:
             return np.empty((0, len(self.p)))
         require(np.isfinite(gamma) and gamma >= 1, "invalid odds tolerance")
-        # np.unique sorts membership last, placing the two observed states side by side.
         i = np.flatnonzero(np.all(self.x[1:] == self.x[:-1], axis=1))
         j = i + 1
         require(not self.masked[i].any() and self.masked[j].all(), "bad conditional order")

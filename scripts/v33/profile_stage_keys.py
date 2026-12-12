@@ -168,7 +168,6 @@ def _timings(name, batch, store, curated):
 
 
 def _io_probes(live):
-    # No eviction or process-global hint changes. Each arm owns its own mappings.
     indexed = set()
     for block, first in enumerate(("random", "normal", "normal", "random")):
         ref = None

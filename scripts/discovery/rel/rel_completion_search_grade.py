@@ -299,7 +299,6 @@ def summaries(a, b):
         report["displacement"] = displacement(rows)
         rr = credit[..., 0]
         delta = (rr[:, :, 2:] - rr[:, 0:1, 0:1]).reshape(len(rows["family"]), -1)
-        # Explicitly compare both physical counterfactuals on the same generated products.
         chem = rr[:, [1, 2, 2], 2] - rr[:, [0, 0, 1], 2]
         delta = np.column_stack((delta, chem))
         report["contrasts"] = [f"{h} {k} vs indexed" for h in ARMS for k in POLICIES[2:]] + [

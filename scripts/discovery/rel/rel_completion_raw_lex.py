@@ -42,8 +42,6 @@ def binding():
 
 
 def fragments(root):
-    # Every legal single-bridge half fits inside two FIT molecules. The envelope
-    # derives solely from positive donors, with no mass or count supplied by a receiver.
     donors = counterjoin_pairs.load()
     inventory = donors["formula"]
     require(len(donors["owners"]) == 70902, "different donor set")

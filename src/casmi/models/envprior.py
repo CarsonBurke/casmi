@@ -42,9 +42,9 @@ from rdkit.Chem import rdFingerprintGenerator
 
 ROOT = Path(__file__).resolve().parents[3]
 RADIUS = 2
-BG_PREFIXES = ("AA", "AB", "AC", "AD")  # about 4 / 676 of PubChem
+BG_PREFIXES = ("AA", "AB", "AC", "AD")
 BG_MASS = (100.0, 1500.0)
-ENV_SCORES = ("env_ratio", "env_np", "env_np_min", "env_seen")  # larger: more natural-product-like, as `casmi.rank.SCORES`
+ENV_SCORES = ("env_ratio", "env_np", "env_np_min", "env_seen")
 
 
 def _environment_chunk(smiles: list[str | None]) -> tuple[np.ndarray, np.ndarray]:
@@ -77,10 +77,10 @@ class EnvCounts:
     """Document frequencies of environments (`ids` ascending) in the natural-product and background corpora,
     the corpora's sizes, and the InChIKey first blocks counted in each (for leaving a structure out)."""
 
-    ids: np.ndarray  # uint32
-    df_np: np.ndarray  # int32
-    df_bg: np.ndarray  # int32
-    np_keys: np.ndarray  # sorted, bytes (S14)
+    ids: np.ndarray
+    df_np: np.ndarray
+    df_bg: np.ndarray
+    np_keys: np.ndarray
     bg_keys: np.ndarray
 
     @property
@@ -107,7 +107,7 @@ def count_environments(np_smiles: list[str], np_keys: list[str], bg_smiles: list
     assert len(set(np_keys)) == len(np_keys) and len(set(bg_keys)) == len(bg_keys), "a structure counted twice"
     ids_np, _ = environments(np_smiles, workers)
     ids_bg, _ = environments(bg_smiles, workers)
-    u_np, c_np = np.unique(ids_np, return_counts=True)  # each molecule's ids are distinct: counts are document frequencies
+    u_np, c_np = np.unique(ids_np, return_counts=True)
     u_bg, c_bg = np.unique(ids_bg, return_counts=True)
     ids = np.union1d(u_np, u_bg)
     df_np, df_bg = np.zeros(len(ids), np.int32), np.zeros(len(ids), np.int32)
@@ -130,17 +130,14 @@ def env_scores(cands: pl.DataFrame, counts: EnvCounts, workers: int = 1) -> pl.D
     lens = np.diff(off)
     assert uniq["ik14"].null_count() == 0, "candidates need an InChIKey first block"
     keys = np.array(uniq["ik14"].to_list(), "S14")
-    # Leave each structure out of the corpora it is in.
     own_np = np.repeat(_member(counts.np_keys, keys), lens).astype(np.int64)
     own_bg = np.repeat(_member(counts.bg_keys, keys), lens).astype(np.int64)
     at = np.searchsorted(counts.ids, ids).clip(max=max(len(counts.ids) - 1, 0))
     known = counts.ids[at] == ids if len(counts.ids) else np.zeros(len(ids), bool)
-    # A member drawn differently from its corpus entry (a tautomer: about 5 in 10^5 of members' environments)
-    # can have environments its entry lacks; their removal takes another structure's count, clamped at 0.
     df_np = np.where(known, counts.df_np[at], 0)
     df_bg = np.where(known, counts.df_bg[at], 0)
     df_np, df_bg = df_np - np.minimum(own_np, df_np), df_bg - np.minimum(own_bg, df_bg)
-    n_np = counts.n_np - own_np  # per environment: the size of the corpus it was counted over
+    n_np = counts.n_np - own_np
     n_bg = counts.n_bg - own_bg
     ratio = np.log((df_np + 1) / (n_np + 1)) - np.log((df_bg + 1) / (n_bg + 1))
     lnp = np.log1p(df_np)

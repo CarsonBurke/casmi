@@ -160,8 +160,6 @@ def nest(menu, truth, family, inner, axis, active, d, historical=None):
     )
     labels = np.unique(axis[active])
     require(historical is None or set(historical) == set(map(str, labels)), "outer archive axis")
-    # The cache lives only for this call. Distinct outer/inner combinations
-    # that leave the exact same training set can reuse the same base fit.
     cache = {}
 
     def base_fit(train):
@@ -191,7 +189,6 @@ def nest(menu, truth, family, inner, axis, active, d, historical=None):
             beta = fixed
         held_base = _direct(menu, held_key, beta)
         scores["direct"][held_key] = held_base
-        # Only fill inner receiving slots. Refuse a missing or duplicated score.
         offsets = np.full(len(owner), np.nan)
         inner_counts = {}
         for fold in np.unique(inner[train]):

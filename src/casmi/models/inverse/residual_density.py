@@ -16,8 +16,6 @@ from torch import Tensor
 
 
 class Support(NamedTuple):
-    # One entry per attempted K1 or K2 path. -1 denotes a censored
-    # or padded residual. Repeated addresses on active routes are normal.
     site: Tensor
     signature: Tensor
     features: Tensor
@@ -33,8 +31,6 @@ def _component(d: Tensor, e: Tensor, r: Tensor, center: Tensor, variance: Tensor
     c = low + r - center
     f = high - r - center
 
-    # Twice the CDF difference. Compute in FP64 for the compact oracle:
-    # the shared-drift mode can be between two far-separated windows.
     scale2 = 2.0 * variance
 
     def primitive(x):

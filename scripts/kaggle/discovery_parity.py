@@ -20,7 +20,6 @@ def digest(path):
 
 
 def model_source(path):
-    # Kaggle serializes the PyTorch enum in title case when pulling a script.
     parts = path.split("/")
     require(len(parts) == 5 and all(parts), "unversioned model mount")
     if parts[2] == "PyTorch":
@@ -33,7 +32,7 @@ def check_metadata(local, hosted):
     require(local["enable_gpu"] is True and "@sha256:" in local["docker_image"], "unbound accelerator")
     for key, expected in local.items():
         if key == "code_file":
-            continue  # Pull renames the script to the kernel slug.
+            continue
         actual = hosted[key]
         if key == "model_sources":
             require(isinstance(actual, list) and isinstance(expected, list), "invalid model mounts")

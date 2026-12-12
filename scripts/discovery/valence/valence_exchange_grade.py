@@ -64,7 +64,6 @@ def run(pin):
     resolved = chem.metric_keys([word or None for word in words], workers=grant())
     exact = np.zeros(len(owner), bool)
     exact[idx] = resolved == keys[owner[idx]]
-    # Preserve the original 1,438 axis across all rank, stratum and credit calculations.
     n = len(keys)
     rank_table = {}
     for name, cell in (("direct", x.mode == 0), ("incremental_hub", x.mode > 0), ("union", x.mode >= 0)):

@@ -115,7 +115,6 @@ BIND_COLUMNS = [
 
 def build_roster(rows, old, queries, f, side=None):
     """Build the blind identity features from physical source rows, complete pre-policy order and frozen scores."""
-    # The exact physical row that supplied each issued position also sets its candidate features.
     actual = old.join(rows.select(BIND_COLUMNS), on=[*SOURCE, "metric_key"], validate="1:1")
     w1_head = (
         rows.filter((pl.col("source") == "listed") & pl.col("metric_key").is_not_null())
@@ -160,7 +159,6 @@ def build_roster(rows, old, queries, f, side=None):
             a=pl.when(pl.col("q_drawing_matches_key")).then(pl.col("q_aprime"))
         )
         scores.append("a")
-    # Bounded log-rank, with 1 at the best identity and neutral zero for unavailable channels.
     scorefeat = []
     for s in scores:
         rank = pl.col(s).rank(method="min", descending=True)
@@ -298,7 +296,6 @@ class Lists:
                 for f in self.form
             ]
         )
-        # Roster excludes deep catalogue keys. The old complete rank is still needed for the evaluation ledger.
         old = pl.read_parquet(OUT / "release_order.parquet").join(
             self.q.select("qid", metric_key="key"), on=ID, how="semi"
         )
@@ -350,7 +347,6 @@ def fit(data, ids):
 
     def objective(b):
         logit = x @ b
-        # Bounded features and weak Gaussian penalties keep exp stable; centre on the largest alternative.
         peak = np.maximum(0, np.maximum.reduceat(logit, start))
         probs = np.exp(logit - peak[active])
         den = np.exp(-peak) + np.add.reduceat(probs, start)
@@ -387,10 +383,8 @@ def policy_options(rank, write, agree, keys, prob, *, incumbent_count=None):
     if not len(candidates):
         return [{**no, **common} for _ in GATES]
     stop = min(25, n_base)
-    # With fresh writes, a short baseline has a free slot immediately after its last identity.
     new_tail = incumbent_count is not None and np.any(rank > n_base) and stop < 25
     d = np.arange(1, stop + 1 + int(new_tail))
-    # All old ranks 1..25 appear in the roster, even when other catalogue ranks are omitted.
     assert np.array_equal(rank[:stop], d[:stop])
     h = reward(d)
     costs = prob[:stop] * (h[:stop] - reward(d[:stop] + 1))
@@ -411,7 +405,6 @@ def policy_options(rank, write, agree, keys, prob, *, incumbent_count=None):
         if best <= 0:
             options.append({**no, **common})
             continue
-        # Candidate order follows old rank; prefer the latest destination if equal for that candidate.
         ri = int(np.flatnonzero(np.max(score, axis=1) == best)[0])
         di = int(np.flatnonzero(score[ri] == best)[-1])
         ci = int(candidates[ri])
@@ -567,7 +560,6 @@ def infer(data, ids, coef):
         rank, write, keys = data.rank[lo:hi], data.write[lo:hi], data.key[lo:hi]
         p = probabilities(data.x[lo:hi], coef)
         opts = policy_options(rank, write, data.agree[lo:hi], keys, p)
-        # Everything before this point depends only on features; truth joins below evaluate fixed decisions.
         truth = data.yrank[i]
         for g, a in enumerate(opts):
             j = a["candidate"]
@@ -732,7 +724,6 @@ def train(name):
 
 
 def fixtures():
-    # A move to 25 evicts its old occupant, charging the full boundary penalty.
     rank = np.arange(1, 27)
     write = rank == 26
     agree = np.zeros(26, bool)

@@ -73,7 +73,6 @@ def menus(scores):
         with np.load(checked(choice_observations.TARGET, judge.OBSERVATIONS), allow_pickle=False) as primary:
             require(primary["slots"].item() == judge.SLOTS, "different main support")
             scores["spec2fp"] = np.r_[primary["direct"][:, 0], f["spec2fp"]]
-    # Full candidate order for each fixed scorer is decided before reading labels.
     full_owner = np.r_[owner, group]
     full_keys = np.r_[keys, unused].astype("U14")
     rendered = {}

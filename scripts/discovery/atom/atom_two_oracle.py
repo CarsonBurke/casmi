@@ -86,8 +86,6 @@ def compare(graph, first, second, d):
 
 
 def fixture(pool):
-    # Branched tree, fused triangles, direct fused-ring bond alone unable to pair,
-    # macrocycle with pendant edges, and repeated signatures with reversed orientation.
     fused = [(0, 1), (1, 2), (2, 0), (0, 3), (3, 2)]
     ring = [(i, (i + 1) % 67) for i in range(67)] + [(67, 10), (68, 67), (12, 69)]
     rows = [[(1, 0), (1, 2), (3, 1), (3, 4), (2, 5)], fused, ring, fused[::-1]]

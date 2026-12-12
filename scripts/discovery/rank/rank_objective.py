@@ -60,7 +60,6 @@ def _context(d, x):
     leader = (novel == 0) & (rank == top[owner])
     count = np.add.reduceat(leader.astype(np.float64), start)
     require((count > 0).all(), "missing search nominee")
-    # Inverse, conditional canonical response and comparative likelihood.
     inverse = x[:, 6:10].mean(axis=1)
     valid = x[:, 16] == 0
     sentence = x[:, [17, 19]].mean(axis=1)
@@ -77,7 +76,6 @@ def _context(d, x):
     against = np.maximum.reduceat(np.where(novel == 1, vote, -1.0), start)[owner]
     disagreement = np.sqrt(np.maximum(0, (comparison**2).sum(axis=1) / scale - vote**2))
     dispersion = np.maximum.reduceat(disagreement, start)[owner]
-    # Soft number of plausible existing answers measured without new ones.
     density = np.log(np.add.reduceat(np.where(novel == 0, np.exp(2 * gap), 0), start))
     return np.column_stack(
         (
@@ -109,7 +107,6 @@ def build(menu, tape, common_e, neutral, ions, ion_names):
             source = "conditional" if arm in ("retained", "rr") else PRIMARY
             z = x[source]
             if arm in ("unranked", "unpriced"):
-                # Keep column positions fixed, including all slope constraints.
                 z = z.copy()
                 drop = (
                     (*base.ORIGIN[:2], base.ORIGIN[3], base.ORIGIN[5], *CONTEXT)
@@ -130,8 +127,6 @@ def build(menu, tape, common_e, neutral, ions, ion_names):
         if arm in ("ions", PRIMARY, "without_origin", "neutral_e"):
             chunks.append(ions)
             labels += tuple(ion_names)
-        # The no-origin treatment also removes old search-only scores,
-        # including the artificial zero regret of an unmeasured writer key.
         if plain:
             chunks.append(spec.x["conditional"][:, 23:27])
             labels += base.BATTLES[:4]

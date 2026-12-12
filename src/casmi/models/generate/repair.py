@@ -40,13 +40,10 @@ from casmi.queries import read_queries
 from casmi.structure.digests import skeletons
 from casmi.structure.skeleton import skeleton_digest
 
-# Isomers depend on the edit definitions and the chemistry helpers they use: any change starts a new cache.
 ISOMER_CACHE = CACHE / "isomers_{}".format(
     hashlib.sha1(b"".join(Path(m.__file__).read_bytes() for m in (isomers, edits, chem))).hexdigest()[:12])
 MAX_GROUP = 8
-# Heap per worker: RDKit's tautomer canonicalisation (the metric key) of a few products with many tautomeric
-# sites grows without bound; such a product gets no key (and is dropped) instead of exhausting the machine.
-WORKER_HEAP = 5 << 29  # 2.5 GiB
+WORKER_HEAP = 5 << 29
 RING_REACH = 3
 OP_ORDER = {op: i for i, op in enumerate(isomers.OPS)}
 
@@ -92,7 +89,7 @@ def _isomer_lists(smiles: list[str]) -> list[tuple[list[str] | None, list[str] |
     for s in smiles:
         try:
             iso = isomers.isomers(s)
-        except (RuntimeError, ValueError, TypeError):  # TypeError: RDKit's Boost.Python argument errors
+        except (RuntimeError, ValueError, TypeError):
             out.append((None, None, None))
             continue
         out.append(([p for p, _, _ in iso], [op for _, op, _ in iso], [span for _, _, span in iso]))
@@ -169,7 +166,7 @@ def new_routes(seeds: pl.DataFrame, pool: pl.LazyFrame, ppm: float, workers: int
     are not already candidates of the query in `pool` (qid, ik14, smiles, formula), with the product's
     identity (ik14, formula, mono, heavy-atom skeleton `skel`) and `key`: the metric key where a tautomer of
     another product or candidate could share it (`tautomer_keys`), else the ik14 (which then identifies it)."""
-    pool = pool.filter(pl.col("qid").is_in(seeds["qid"].unique().implode()))  # the scans read these queries' rows only
+    pool = pool.filter(pl.col("qid").is_in(seeds["qid"].unique().implode()))
     routes = isomer_routes(seeds, workers, max_group, ring_reach)
     print(f"routes: {routes.height} from {seeds.height} seeds over {seeds['qid'].n_unique()} queries", flush=True)
     uniq = routes["smiles"].unique().to_list()

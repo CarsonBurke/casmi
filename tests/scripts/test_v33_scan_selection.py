@@ -67,12 +67,10 @@ def test_coverage_compacts_ragged_rows_and_keeps_every_scan_aligned():
     before = [[], [bad, near, first]]
     after = [[bad], [rich, first, farther]]
     raw = [*before, [bad, first, bad, near, rich, farther, extra], *after]
-    # The first valid anchor stays first. Another carrier enters before
-    # same-channel observations. Duplicating its fragment support adds nothing.
     _compare(legacy.pack_chunk(raw), legacy.pack_chunk([*before, [first, near, rich, farther], *after]))
     selected = enabled.pack_chunk(raw)
     _compare(selected, legacy.pack_chunk([*before, [first, extra, rich, farther], *after]))
-    assert len(selected[2][2][1]) == 154  # pre-cap m/z metadata
+    assert len(selected[2][2][1]) == 154
     assert np.diff(selected[0].off)[3] == 128
     _compare(enabled.pack_chunk(before), legacy.pack_chunk(before))
     _compare(enabled.pack_chunk([[], [bad]]), legacy.pack_chunk([[], [bad]]))

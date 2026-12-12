@@ -53,23 +53,18 @@ from casmi._moved import module_file
 HERE = Path(__file__).resolve().parents[2]
 REPO = Path("/home/marvin/Documents/repositories/casmi")
 VENV = REPO / "data/kaggle_env/venv"
-LOCK_FD = "KAGGLE_ENV_LOCK_FD"  # names, to kaggle_env.sh, the inherited descriptor on which its caller holds the venv
-BUSY = 75  # exit status when the venv is held by another run (EX_TEMPFAIL): preflight.sh waits outside cpujob, retries
-RUNTIMES = REPO / "data/kaggle_env/runtime"  # each runtime dataset's wheels unpacked once, by its receipts' digest
-PACKAGES = ("casmi", "scripts")  # the trees' own top-level packages; everything else is the image's or a wheel's
-# What the kernel launches from each tree (kaggle/writer/casmi_w1_writer.py `main`, the writer's w1.py, the overlay's
-# submit.py for omni, t4_qualification.py's workers), as modules, plus files run with the tree on PYTHONPATH.
-W1 = ("casmi.data.test_set",)  # plus every attached writer's w1.py, which runs on the W1 tree
+LOCK_FD = "KAGGLE_ENV_LOCK_FD"
+BUSY = 75
+RUNTIMES = REPO / "data/kaggle_env/runtime"
+PACKAGES = ("casmi", "scripts")
+W1 = ("casmi.data.test_set",)
 OMNI = ("casmi.omni.serve",)
-WRITER = ("casmi.aligned.serve",)  # plus its compile_cache.py
+WRITER = ("casmi.aligned.serve",)
 ARM = ("casmi.receipt", "casmi.usage", "casmi.cuda_graph", "casmi.device", "casmi.spectra",
        "casmi.forward.spectrum_subset")
 ARMS = {"inverse": ("casmi.inverse.score", "scripts.bench.refit_inverse_scores"),
         "omni128": ("casmi.omni.evaluate",), "omni512": ("casmi.omni.evaluate",),
         "f0": ("casmi.molstore", "casmi.one.fread", "casmi.one.fserve")}
-# Deferred imports read and found off every path the kernel runs, as (importer, enclosing function, imported): the
-# closure doesn't follow them. Each is a function-level import, so the entry stops applying if the import moves; read
-# the function's callers again when they change. A cut that no tree meets is reported, as a stale entry.
 OFF_PATH = {
     ("casmi.structure.graph", "build", "casmi.e2s.isomers"): "builds the graph store; serving only reads it",
     ("casmi.aligned.score", "cands", "casmi.omni.evaluate"): "cands() spells the dev lists' tables; serving uses "
@@ -87,15 +82,13 @@ OFF_PATH = {
         "the refit CLI's serving preparation; the inverse worker reads PackedBlocks and checked only",
     ("scripts.bench.incumbent_reference", "cpu_evidence", "casmi.submit"): "called by incumbent_replay's CLI only",
 }
-# Per tree kind, code run in the tree (CPU only) that crosses module boundaries the import probe can't test. A batch
-# collate goes through inverse/data.py's layout and molgraph.py's reset_graphs, which must agree on the graph fields.
 SMOKES = {
     "W1": {"inverse tower batch collates": "from casmi.inverse.score import tower_shape\n"
                                             "buf, dropped = tower_shape().collate(None, [], None)\n"
                                             "assert dropped == 0 and buf.numel() > 0"},
 }
-SITE: list[Path] = []  # the unpacked wheels on every probe's path, after the tree: the assets', then the runtime's
-RUNTIME = "casmi-torch.json"  # the kernel's (kaggle/writer/casmi_w1_writer.py RUNTIME)
+SITE: list[Path] = []
+RUNTIME = "casmi-torch.json"
 PROBE = r"""
 import importlib, json, sys, traceback
 failed = {}
@@ -127,13 +120,13 @@ class Tree:
         """Every module of the tree's own packages that the seeds import, at any depth, transitively, except through
         an `OFF_PATH` edge. `from casmi.x import y` adds `casmi.x.y` only if that file exists (else y is x's
         attribute); a module the tree lacks otherwise stays in, so the probe fails on it as the run would."""
-        self.parent: dict[str, str] = {}  # first importer of each module (`module:function` if deferred), for `chain`
-        self.cut: set[tuple[str, str, str]] = set()  # the OFF_PATH edges met
+        self.parent: dict[str, str] = {}
+        self.cut: set[tuple[str, str, str]] = set()
         seen: set[str] = set()
         pending = [(name, self.locate(name), "") for name in self.modules]
         pending += [(None, f, "") for f in self.files]
         while pending:
-            name, path, parent = pending.pop(0)  # breadth first: each module's chain is a shortest one
+            name, path, parent = pending.pop(0)
             if name is not None:
                 if name in seen:
                     continue
@@ -222,7 +215,7 @@ def runtime_skew(python: str, runtime: Path | None) -> list[str]:
     build = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(build)
     locked = {name: package["version"] for name, package in build.runtime_closure().items()}
-    if runtime is None:  # the image's own torch: the rest of its closure is the image's business
+    if runtime is None:
         pinned, skew = {n: locked[n] for n in ("torch", "triton")}, []
     else:
         pinned = json.loads((runtime / RUNTIME).read_text())["packages"]
@@ -278,12 +271,12 @@ def unpacked(python: str, runtime: Path, verify) -> Path:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not target.is_dir():
             verify(runtime, runtime.name)
-            for stale in RUNTIMES.glob(".*-*"):  # an unpack killed midway
+            for stale in RUNTIMES.glob(".*-*"):
                 shutil.rmtree(stale)
             manifest = json.loads((runtime / RUNTIME).read_text())
             with tempfile.TemporaryDirectory(prefix=f".{key}-", dir=RUNTIMES) as scratch:
                 site = Path(scratch) / "site"
-                if "site" in manifest:  # a site directory, tarred (build_assets.py --runtime), as the kernel unpacks it
+                if "site" in manifest:
                     site.mkdir()
                     subprocess.run(["tar", "-x", "-C", site, "-f", runtime / manifest["site"]], check=True)
                 else:
@@ -335,9 +328,6 @@ def check(datasets: list[Path], lock: int) -> None:
     for what in attached(datasets):
         fail(f"kernel-metadata.json: {what}")
     python = mirror_python(lock)
-    # Beside the venv, not into it: the venv stays the bare image (kaggle_env.sh), as the e2e's kernel expects. The
-    # runtime's after the assets', ahead of the venv's own on the path, as over the image. The kernel installs the
-    # runtime second, so it would win a package both ship; here the assets' would, so none may be shared.
     wheels = sorted((assets / "wheels").glob("*.whl"))
     subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target", SCRATCH / "wheels",
                     *wheels], check=True)
@@ -407,7 +397,7 @@ def check(datasets: list[Path], lock: int) -> None:
                 print(f"ok   {d.name}: qualification preflight", flush=True)
     for edge in sorted(set(OFF_PATH) - met):
         print(f"     stale OFF_PATH entry, met by no tree: {edge}", flush=True)
-    for cache in sorted(caches(datasets) - before):  # a byte of it fails the kernel's verify
+    for cache in sorted(caches(datasets) - before):
         fail(f"wrote into a dataset: {cache}")
     print(json.dumps({"python": python, "failed": failed}, indent=1))
     sys.exit(1 if failed else 0)

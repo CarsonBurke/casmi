@@ -134,8 +134,6 @@ def _tiny_store_and_multi_spectra(ce_zero_mode: str = "mixed") -> tuple[PackedSt
         r_idx = rows[si]
         f0, f1 = int(store.formula_off[r_idx]), int(store.formula_off[r_idx + 1])
         f_masses = np.sort(store.formula_mass[f0:f1].astype(np.float64))
-        # Set precursor_mz near the 65th percentile so ~35% of items are invalid (matching real MS/MS censoring),
-        # and place observed peaks directly on real valid fragment masses so match_likelihood has real hits.
         valid_cut = max(4, int(0.65 * len(f_masses)))
         pmz = float(f_masses[min(valid_cut, len(f_masses) - 1)]) + float(carrier_mass[si])
         pick = np.linspace(0, max(0, valid_cut - 1), num=min(5, valid_cut), dtype=np.int64)
@@ -607,7 +605,6 @@ def test_clean_unfrozen_stage1_backward_finite():
     m_tr = SpecUni(cfg_tr).train()
     _amplify_model_weights(m_tr)
     bags_4 = _make_4_bags(rows, shared_mol=True)
-    # Pair bags[0] and bags[3]: share candidate rows[2] while having disjoint truths so perm swap is genuinely foreign.
     raw_m, shape_m, meta_m = FastBagPacker(store, sp_mix, p_max=cfg_tr.p_max).pack(
         [bags_4[0], bags_4[3]], c_max=3, s_max=2, perm_b=1
     )
@@ -787,7 +784,6 @@ def test_bug3_freeze_head1_with_latent_ce_and_eval_in_enable_grad():
         assert not torch.equal(v, dfp_before[k]), f"duel_frag_proj.{k} did not update"
     assert any(not torch.equal(v, lce_before[k]) for k, v in model.latent_ce_est.state_dict().items())
 
-    # Also verify `eval()` inside `torch.enable_grad()` with `freeze_head1()`
     model.eval()
     model.zero_grad(set_to_none=True)
     with torch.enable_grad():

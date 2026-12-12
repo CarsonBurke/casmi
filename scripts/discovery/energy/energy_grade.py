@@ -15,7 +15,7 @@ from scripts.discovery import isomer_grade_hard as lab
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
 
-JUDGE = "e13c1eba8603e002e7c4e25b2fd4c01b46f3d30fc7c82c265261b213c36c7ad3"
+JUDGE = "a56f1f616f6edc6da9fe9c6f8335708ad48ada88d086f4e71391b9589cc65422"
 REFERENCE = "d2df5e3798642d4b6be823bfaa7a940ef6b832fddf7d7bb71ad09a372196cd14"
 ORDER = "e97d8dd20dd4fd9cef40f4d599a4d2d3da78880e0e7a16dd9737e8fd0aa1c1cb"
 CONTROL = "562a17e0bb62d6205f2d82cabbc74d66d275b031cde732ae318f74182cf40b9b"
@@ -62,7 +62,6 @@ def reconcile(report, reference, eligible):
 
 def run(pin, fit):
     require(data.digest(lab.__file__) == JUDGE and lab.REFERENCE == REFERENCE, "changed paired grade")
-    # No opening the answer ledger or prior grades before checking the issued predictions.
     scores, eligible, binding = issuer.tape(pin, fit)
     require(
         eligible.dtype == bool and len(eligible) == 18038 and binding["shape"] == [2, 88171434],

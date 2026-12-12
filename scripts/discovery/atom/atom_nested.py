@@ -54,7 +54,6 @@ class Reader(mixed.Reader):
         values = (ion, coarse, total)
         if not controls:
             return values
-        # Remove matches alone, holding all contextual states and softmax weights fixed.
         erased = super().scores(z, full._replace(query=strong.query))[2]
         return *values, erased
 
@@ -65,8 +64,6 @@ def model():
 
 class Fit(mixed.Fit):
     def step(self, length):
-        # Preserve the number of optimizer updates. Backpropagate each physical
-        # sub-batch before constructing the next two fields of observations.
         self.optimizer.zero_grad(set_to_none=True)
         n = 64 if length <= 32 else 32 if length == 48 else 16 if length == 64 else 8
         factor = n / mixed.BATCH

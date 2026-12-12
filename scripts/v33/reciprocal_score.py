@@ -44,14 +44,14 @@ def _prepare():
     from scripts.v33 import eval_joint_v33_panel as panel
 
     for module, digest in (
-        (reciprocal, "9bc1bbf1b26c41f9ab6d315bc4d74d81d42bd73f0531c8788dec89ae701e1654"),
-        (swap, "501ceac75a287b7f32e57dde6db6cbfcab7dc1394f1cbfbc5c0bfcb095d1418a"),
+        (reciprocal, "76a6e155e4857e4b88430e5a29e523d0e235ec1a7e9652d09d347b29f268ab4d"),
+        (swap, "fc2e5b2b4ff56ef1bc67dfa0d0f045ce4568614aafa21bcd09b8bffa07e74510"),
         (swap.joint, "b2fa504511ecdb0b7b457c413f582502d8629de014ed3b79bbb1fcb5c0a71991"),
         (swap.pair, "9f27863324c0868995b16f2e6b88cc100aa99b430a2099bed61742fd856f2023"),
         (panel, "ca85bf21e36873ba98e12e4e21add1066658fe5c39b47379f04c2a3a15123d9c"),
         (async_pack, "c28961963a3bece6b00efe5b2d8ecefb250306f8dfcbf9fb5dbb5f3fda8f2653"),
-        (molstore, "e986e22dd892817f65487b9e83a8883b91b48c7045da14708fba691dbae38cd7"),
-        (physics_v5, "5084292e9bc330cdc3433d5620a8108d8d176de78670fb47d7e1ecad1dd8a610"),
+        (molstore, "d9ffe9fcea81f2c369d33573d01bd24f252bc7e58e7261c10e7c2faa8604f6e2"),
+        (physics_v5, "c80c9314c6f80b362a3d8f66b51d099627926ef5c517a3daa67ead9136ff1829"),
     ):
         _check_hash(Path(module.__file__), digest)
     _check_hash(LIVE / "summary.json", SUMMARY_SHA)
@@ -69,8 +69,6 @@ def _prepare():
     bags, meta = panel.load_bags_and_meta(shards)
     panel.validate_panel_bags(bags, meta, k_cap=128)
 
-    # The collector only receives blinded, aligned inputs. Resolve labels for
-    # grading afterwards. Reuse the exact same disjoint matching as 36476.
     batches = []
 
     def collect(views):
@@ -93,7 +91,6 @@ def _prepare():
 
 
 def _grade_positions(bags, meta, batches):
-    # Use the metric key even if a structure ID occurs more than once.
     by_scans = {tuple(b.scan_ids): (b, m) for b, m in zip(bags, meta, strict=True)}
     if len(by_scans) != len(bags):
         raise ValueError("Ambiguous acquisition")
@@ -123,8 +120,6 @@ def _intervention(kwargs, *, templates, extras):
 
 
 def _crossed_total(pf, out, kwargs):
-    # Both slates use identical graph rows. Only the five live route
-    # columns move. Mass, isotope, templates and all other inputs stay put.
     x = kwargs["ctx_feat"]
     crossed = x.clone()
     crossed[..., swap.LIVE_CTX] = x.flip(0)[..., swap.LIVE_CTX]
@@ -167,7 +162,6 @@ def score_pair(model, bags, ms, spectra, host):
         raise ValueError("Missing templates or inherited physical features")
 
     def rows(normal, crossed):
-        # Native A, native B, acquisition B with A's route, A with B's route.
         return torch.cat((normal, crossed.flip(0)))
 
     fwd = native["ll_fwd"]

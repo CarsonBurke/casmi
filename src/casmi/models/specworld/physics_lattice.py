@@ -41,7 +41,6 @@ def count_log_prob(count, low, high, logits, loc, scale):
     return (p + logits.float().log_softmax(-1)).logsumexp(-1).masked_fill(~valid, -torch.inf)
 
 
-
 def _accumulate_prefix(log_prob, parent):
     """Sum a <=16-element tree path by doubling the ancestor distance each pass."""
     for _ in range((N_ELEM - 1).bit_length()):
@@ -194,7 +193,6 @@ class LatticePhysics(nn.Module):
         low = batch["carrier_lower"][scan, pc, element].long()
         high = f.gather(1, element[:, None]).squeeze(-1).long()
         delta = (high - low).clamp_min(0)
-        # Stagger adjacent components initially. Centers can all move anywhere in the count interval.
         centers = low[:, None] + delta[:, None] * (center + center.new_tensor((-1., 0., 1.))).sigmoid()
         scale = .03 + F.softplus(dispersion)
         parent = batch["prefix_parent"].long()
@@ -241,8 +239,6 @@ class LatticePhysics(nn.Module):
         peak_weight = batch["p_w"].float()
         log_noise = F.logsigmoid(peak_noise)
         baseline = segment_pool((peak_weight * log_noise)[:, None], batch["p_spec"].long(), scan.numel())[:, 0]
-        # Unmatched peaks retain the scan-wide noise baseline. Only matched
-        # observations need a candidate-specific update to that baseline.
         fg = F.logsigmoid(-peak_noise[obs_peak]) + signal + width[oi].log()
         excess = F.softplus(fg - log_noise[obs_peak])
         weight = peak_weight[obs_peak].masked_fill(~batch["obs_valid"], 0.)

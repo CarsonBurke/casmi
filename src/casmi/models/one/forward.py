@@ -39,10 +39,10 @@ from casmi.denovo.model import count_features
 from casmi.forward.data import ITEMS, N_PEAK_FEATURES
 from casmi.spectra import LIB_INDEX, LIBS
 
-N_ELEMENTS = 16  # `casmi.chem.ELEMENTS`
+N_ELEMENTS = 16
 N_LIBS = len(LIBS)
 UNKNOWN_LIB = LIB_INDEX["unknown"]
-N_DOMAINS = 8  # `casmi.data.domains.DOMAINS`
+N_DOMAINS = 8
 N_ADDUCTS = 32
 MAX_CUTS = 3
 NOISE_BOUND = 6.0
@@ -51,14 +51,14 @@ LOGIT_CAP = 30.0
 
 @dataclass
 class ForwardConfig:
-    d: int = 512  # the trunk's atom width
-    d_pair: int = 64  # the trunk's pair width
+    d: int = 512
+    d_pair: int = 64
     d_frag: int = 256
     d_emit: int = 128
     d_cond: int = 256
     energy_bands: int = 16
     noise_dim: int = 128
-    item_hidden: int = 32  # the per-item mass term (`ItemMass`)
+    item_hidden: int = 32
 
 
 def relu2(x: torch.Tensor) -> torch.Tensor:
@@ -140,20 +140,18 @@ class FragmentStates(nn.Module):
 
     def forward(self, atoms: torch.Tensor, pairs: torch.Tensor, molecule: torch.Tensor, b: dict) -> torch.Tensor:
         B, N, _ = atoms.shape
-        real = (b["element"] >= 0).to(atoms.dtype)  # (B, N)
+        real = (b["element"] >= 0).to(atoms.dtype)
         mask = fragment_masks(b["frag_lo"], b["frag_hi"], N).to(atoms.dtype) * b["frag_valid"][..., None].to(atoms.dtype)
         rest = (real[:, None, :] - mask).clamp(min=0) * b["frag_valid"][..., None].to(atoms.dtype)
         n_in, n_out = mask.sum(-1, keepdim=True).clamp(min=1), rest.sum(-1, keepdim=True).clamp(min=1)
         x = self.inside((mask @ atoms) / n_in) + self.outside((rest @ atoms) / n_out) + self.molecule(molecule)[:, None]
-        # One message per cut bond: the kept atom's and the lost atom's states and their pair state.
-        cin, cout = b["cut_in"], b["cut_out"]  # (B, F, 3)
+        cin, cout = b["cut_in"], b["cut_out"]
         has = (cin >= 0)
         i, j = cin.clamp(min=0), cout.clamp(min=0)
         rows = torch.arange(B, device=atoms.device)[:, None, None]
-        kept, lost = self.kept(atoms), self.lost(atoms)  # (B, N, f)
-        msg = kept[rows, i] + lost[rows, j] + self.pair(pairs[rows, i, j])  # (B, F, 3, f)
+        kept, lost = self.kept(atoms), self.lost(atoms)
+        msg = kept[rows, i] + lost[rows, j] + self.pair(pairs[rows, i, j])
         msg = self.cut(relu2(msg)) * has[..., None].to(msg.dtype)
-        # What the fragment is: its formula's counts, its share of the atoms, its mass.
         fu = b["frag_u"]
         counts = torch.gather(b["u_formula"], 1, fu[..., None].expand(-1, -1, N_ELEMENTS))
         mass = torch.gather(b["u_mass"], 1, fu).float()
@@ -162,7 +160,7 @@ class FragmentStates(nn.Module):
         what = self.formula(torch.cat([count_features(counts), size], -1).to(x.dtype))
         x = x + msg.sum(-2) + self.cuts(b["frag_cuts"].clamp(0, MAX_CUTS)) + what
         x = x + self.mlp(x)
-        return self.out(x)  # (B, F, d_emit)
+        return self.out(x)
 
 
 class PeakNoise(nn.Module):
@@ -174,7 +172,7 @@ class PeakNoise(nn.Module):
         self.peak, self.cond = nn.Linear(N_PEAK_FEATURES, d), nn.Linear(c.d_cond, d, bias=False)
         self.mlp = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
         nn.init.zeros_(self.mlp[-1].weight)
-        nn.init.constant_(self.mlp[-1].bias, -1.2)  # fwd-v2's mean gate on its data: a noise share near .23
+        nn.init.constant_(self.mlp[-1].bias, -1.2)
 
     def forward(self, feat: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
         x = self.peak(feat) + self.cond(cond)[:, None]
@@ -227,8 +225,8 @@ class ItemMass(nn.Module):
 
     def forward(self, mz: torch.Tensor, pmz: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
         """mz (S, U, I), pmz (S,), cond (S, d_cond) -> (S, U, I) fp32."""
-        h = relu2(self.mass(self.grid)[None] + self.cond(cond)[:, None])  # (S, GRID, h)
-        table = self.out(h).squeeze(-1).float()  # (S, GRID)
+        h = relu2(self.mass(self.grid)[None] + self.cond(cond)[:, None])
+        table = self.out(h).squeeze(-1).float()
         x = (mz / pmz.float().clamp(min=1.0)[:, None, None]).clamp(0, self.R_MAX) * ((self.GRID - 1) / self.R_MAX)
         lo = x.floor().clamp(max=self.GRID - 2)
         frac = x - lo
@@ -273,7 +271,7 @@ class Forward(nn.Module):
         self.emission = Emission(c)
         self.noise = PeakNoise(c)
         self.item_mass = ItemMass(c)
-        self.offset_ppm = nn.Parameter(torch.zeros(N_DOMAINS, 2))  # per (domain, polarity): a calibration offset
+        self.offset_ppm = nn.Parameter(torch.zeros(N_DOMAINS, 2))
         self.log_sigma_ppm = nn.Parameter(torch.full((N_DOMAINS,), math.log(5.0)))
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(0.001)))
 
@@ -289,8 +287,8 @@ class Forward(nn.Module):
         U = b["u_mass"].shape[1]
         cond = self.acquisition(b["lib"], b["domain"], b["adduct"], b["mode"], b["ce"], b["pmz"])
         row = b["spec_row"]
-        logits = self.emission(v[row], cond)  # (S, F, ITEMS)
-        item = segment_lse(logits, b["frag_u"][row], U, b["frag_valid"][row])  # (S, U, ITEMS)
+        logits = self.emission(v[row], cond)
+        item = segment_lse(logits, b["frag_u"][row], U, b["frag_valid"][row])
         item_mz = b["u_mass"][row].float()[..., None] + b["item_delta"].float()[:, None, :]
         item = item + self.item_mass(item_mz, b["pmz"], cond)
         item = item.masked_fill(~b["item_valid"], -torch.inf)
@@ -303,7 +301,6 @@ class Forward(nn.Module):
         S, P = b["peak_w"].shape
         log_item, _, cond = self.items(v, b)
         log_item = log_item.reshape(-1)
-        # Measurement: Gaussian m/z error, per domain in ppm plus an absolute floor.
         e_peak, e_valid = b["e_peak"], b["e_valid"]
         e_spec = e_peak // P
         mz = b["peak_mz"].reshape(-1)[e_peak].float()
@@ -315,7 +312,7 @@ class Forward(nn.Module):
         m_safe = torch.where(torch.isfinite(peak_items), peak_items, torch.zeros_like(peak_items)).detach()
         sums = torch.zeros(S * P, device=v.device).scatter_add(0, e_peak, torch.where(e_valid, torch.exp(e_lp - m_safe[e_peak]), 0.0))
         peak_items = (safe_log(sums) + m_safe).reshape(S, P)
-        t = self.noise(b["peak_feat"], cond)  # (S, P)
+        t = self.noise(b["peak_feat"], cond)
         log_range = torch.log(b["pmz"].float().clamp(min=50.0))[:, None]
         noise = F.logsigmoid(t) - log_range
         peak_ll = torch.logaddexp(F.logsigmoid(-t) + peak_items, noise)

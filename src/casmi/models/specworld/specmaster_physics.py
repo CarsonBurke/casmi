@@ -73,7 +73,6 @@ DEFAULT_ADDUCTS: tuple[str, ...] = (
 class SpecMasterPhysicsConfig:
     """Configuration for SpecMaster-Physics v1 (~44M params)."""
 
-    # Warm-started Forward-v6b Hybrid-DAG trunk (9.61M params, exact v6b parity)
     d_mol: int = 256
     mol_layers: int = 6
     mol_heads: int = 8
@@ -93,7 +92,6 @@ class SpecMasterPhysicsConfig:
     denoise_mode: str = "ABC"
     use_latent_ce: bool = True
 
-    # Candidate-Independent Multi-Scan Spectrum Encoder (~15M params)
     d_spec: int = 384
     spec_layers: int = 8
     spec_heads: int = 8
@@ -104,14 +102,12 @@ class SpecMasterPhysicsConfig:
     a_max: int = 80
     ce_drop_prob: float = 0.50
 
-    # Deep Multi-Scan Spectrum-to-Atom/Fragment Cross-Attention Tower (~13M params)
     d_cross: int = 448
     cross_layers: int = 5
     cross_heads: int = 8
     cross_ffn_mult: int = 4
     d_frag_peak: int = 64
 
-    # Peak-Differential Cross-Candidate Slate Transformer (~6.5M params)
     d_peak_duel: int = 128
     peak_duel_heads: int = 4
     d_slate: int = 320
@@ -165,26 +161,26 @@ class SpecMasterPhysicsConfig:
 class SpecEncOut(NamedTuple):
     """Candidate-independent spectrum encoding (0.0 ULP invariant to candidate slate)."""
 
-    h_peak: torch.Tensor  # (B, P, d_spec)
-    peak_valid: torch.Tensor  # (B, P) bool
-    peak_w: torch.Tensor  # (B, P) float32
-    has_peaks: torch.Tensor  # (B,) bool
-    ce_latent: torch.Tensor  # (B, S, K_E) float32
-    log_pi_latent: torch.Tensor  # (B, S, K_E) float32
-    ce_hat: torch.Tensor  # (B, S) float32
+    h_peak: torch.Tensor
+    peak_valid: torch.Tensor
+    peak_w: torch.Tensor
+    has_peaks: torch.Tensor
+    ce_latent: torch.Tensor
+    log_pi_latent: torch.Tensor
+    ce_hat: torch.Tensor
 
 
 class SpecMasterOut(NamedTuple):
     """Outputs of SpecMasterPhysicsV1."""
 
-    s_total: torch.Tensor  # (B, K) final listwise score (0.0 when S=null)
-    s_flip: torch.Tensor  # (B, K) score with detached ll_fwd for reciprocal flip loss
-    ll_fwd: torch.Tensor  # (B, K) Head-1 generative forward likelihood (0.0 when S=null)
-    r_cross: torch.Tensor  # (B, K) SpecAtomFragTower score (0.0 when S=null)
-    s_slate: torch.Tensor  # (B, K) SlatePeakDuel score (0.0 when S=null)
-    ce_hat: torch.Tensor  # (B, S) candidate-independent latent CE estimate
-    ce_latent: torch.Tensor  # (B, S, K_E)
-    log_pi_latent: torch.Tensor  # (B, S, K_E)
+    s_total: torch.Tensor
+    s_flip: torch.Tensor
+    ll_fwd: torch.Tensor
+    r_cross: torch.Tensor
+    s_slate: torch.Tensor
+    ce_hat: torch.Tensor
+    ce_latent: torch.Tensor
+    log_pi_latent: torch.Tensor
 
 
 def _clean_ce_tensor(ce: torch.Tensor) -> torch.Tensor:
@@ -199,7 +195,7 @@ def _leave_one_out_stats(x: torch.Tensor, cand_valid: torch.Tensor) -> tuple[tor
     if K <= 1:
         z = torch.zeros_like(x)
         return z, z
-    cv = cand_valid[:, :, None]  # (B, K, 1)
+    cv = cand_valid[:, :, None]
     x_m = x.masked_fill(~cv, -1e9)
     top2_v, top2_i = torch.topk(x_m, k=2, dim=1)
     k_ar = torch.arange(K, device=x.device)[None, :, None]
@@ -207,7 +203,7 @@ def _leave_one_out_stats(x: torch.Tensor, cand_valid: torch.Tensor) -> tuple[tor
     loo_max = torch.where(is_top1, top2_v[:, 1:2, :], top2_v[:, 0:1, :])
 
     x_z = torch.where(cv, x, torch.zeros_like(x))
-    cnt = cv.float().sum(dim=1, keepdim=True)  # (B, 1, 1)
+    cnt = cv.float().sum(dim=1, keepdim=True)
     tot = x_z.sum(dim=1, keepdim=True)
     loo_mean = (tot - x_z) / (cnt - 1.0).clamp(min=1.0)
 
@@ -240,20 +236,19 @@ class PreNormSelfAttnBlock(nn.Module):
 
     def forward(
         self,
-        x: torch.Tensor,  # (N, L, D)
-        key_mask: torch.Tensor,  # (N, L) bool True=valid
-        attn_bias: torch.Tensor | None = None,  # (N, H, L, L) or broadcastable
+        x: torch.Tensor,
+        key_mask: torch.Tensor,
+        attn_bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         N, L, D = x.shape
         h = self.ln1(x)
         qkv = self.qkv(h).view(N, L, 3, self.n_heads, self.head_dim)
         q, k, v = qkv.unbind(dim=2)
-        q = q.transpose(1, 2)  # (N, H, L, hd)
+        q = q.transpose(1, 2)
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
 
-        # Build additive mask (safe when all keys are masked: attend to slot 0, then zero output!)
-        any_valid = key_mask.any(dim=-1, keepdim=True)  # (N, 1)
+        any_valid = key_mask.any(dim=-1, keepdim=True)
         safe_mask = key_mask.clone()
         safe_mask[:, 0] = safe_mask[:, 0] | (~any_valid[:, 0])
         mask_bias = torch.where(
@@ -284,12 +279,9 @@ class MultiScanSpectrumEncoder(nn.Module):
         self.cfg = cfg
         d = cfg.d_spec
         self.n_fourier = cfg.n_fourier
-        # Log-spaced Fourier frequencies covering 0.005 Da .. 500 Da
         freqs = torch.exp(torch.linspace(math.log(0.02), math.log(400.0), cfg.n_fourier))
         self.register_buffer("fourier_freqs", freqs, persistent=True)
 
-        # Peak scalar features: [mz_fourier (2F), nl_fourier (2F), mz/1000, nl/1000, w, log1p(100*w),
-        #                        ce_mean/100, has_ce, is_stepped, pmz/1000]
         in_dim = 4 * cfg.n_fourier + 8
         self.peak_in = nn.Sequential(
             nn.Linear(in_dim, d),
@@ -301,7 +293,6 @@ class MultiScanSpectrumEncoder(nn.Module):
         self.pol_emb = nn.Embedding(4, d)
         self.scan_pos_emb = nn.Embedding(cfg.s_max + 1, d)
 
-        # Pairwise same-scan / cross-scan + mass-difference attention bias
         self.pair_bias_mlp = nn.Sequential(
             nn.Linear(4, cfg.spec_heads * 2),
             nn.GELU(),
@@ -313,7 +304,6 @@ class MultiScanSpectrumEncoder(nn.Module):
         )
         self.out_ln = nn.LayerNorm(d)
 
-        # Candidate-independent LatentCE estimator q(e | S)
         self.latent_ce = LatentCEEstimator(n_energies=cfg.n_energies, hidden=64)
         base_ce = torch.tensor([15.0, 35.0, 60.0][: cfg.n_energies], dtype=torch.float32)
         base_log_pi = torch.full((cfg.n_energies,), -math.log(cfg.n_energies), dtype=torch.float32)
@@ -339,22 +329,21 @@ class MultiScanSpectrumEncoder(nn.Module):
         apply_ce_dropout: bool = False,
         drop_bag: torch.Tensor | None = None,
     ) -> SpecEncOut:
-        mz = spec_bag["mz"].float()  # (B, P)
-        pmz = spec_bag["pmz"].float()  # (B, P)
-        w = spec_bag["w"].float()  # (B, P)
-        peak_valid = spec_bag["peak_valid"].bool()  # (B, P)
-        scan_idx = spec_bag["scan_idx"].long().clamp(0, self.cfg.s_max)  # (B, P)
-        adduct = spec_bag["adduct"].long().clamp(0, self.cfg.n_adducts + 1)  # (B, P)
-        pol = spec_bag["polarity"].long().clamp(0, 3)  # (B, P)
-        ce_p = spec_bag["ce"].float()  # (B, P, MAX_CE)
-        s_valid = spec_bag["s_valid"].bool()  # (B, S)
-        s_pmz = spec_bag["s_pmz"].float()  # (B, S)
+        mz = spec_bag["mz"].float()
+        pmz = spec_bag["pmz"].float()
+        w = spec_bag["w"].float()
+        peak_valid = spec_bag["peak_valid"].bool()
+        scan_idx = spec_bag["scan_idx"].long().clamp(0, self.cfg.s_max)
+        adduct = spec_bag["adduct"].long().clamp(0, self.cfg.n_adducts + 1)
+        pol = spec_bag["polarity"].long().clamp(0, 3)
+        ce_p = spec_bag["ce"].float()
+        s_valid = spec_bag["s_valid"].bool()
+        s_pmz = spec_bag["s_pmz"].float()
 
         B, P = mz.shape
         S = s_valid.shape[1]
-        has_peaks = peak_valid.any(dim=-1)  # (B,)
+        has_peaks = peak_valid.any(dim=-1)
 
-        # 50% bag-level CE dropout during training (shared mask with Head-1!)
         if drop_bag is not None:
             ce_p = torch.where(drop_bag.view(B, 1, 1), torch.full_like(ce_p, float("nan")), ce_p)
         elif apply_ce_dropout and self.training and self.cfg.ce_drop_prob > 0.0:
@@ -386,7 +375,6 @@ class MultiScanSpectrumEncoder(nn.Module):
         h = self.peak_in(feat) + self.adduct_emb(adduct) + self.pol_emb(pol) + self.scan_pos_emb(scan_idx)
         h = h * peak_valid[..., None].to(h.dtype)
 
-        # Pairwise same-scan & mass-difference attention bias (B, H, P, P)
         same_scan = (scan_idx[:, :, None] == scan_idx[:, None, :]).float()
         dmz = (mz[:, :, None] - mz[:, None, :]) / 100.0
         abs_dmz = dmz.abs().clamp(max=10.0)
@@ -394,7 +382,7 @@ class MultiScanSpectrumEncoder(nn.Module):
             [same_scan, dmz.clamp(-10.0, 10.0), torch.log1p(abs_dmz), (abs_dmz < 0.2).float()],
             dim=-1,
         )
-        attn_bias = self.pair_bias_mlp(pair_f).permute(0, 3, 1, 2)  # (B, H, P, P)
+        attn_bias = self.pair_bias_mlp(pair_f).permute(0, 3, 1, 2)
 
         for blk in self.blocks:
             if self.cfg.grad_checkpoint and self.training and torch.is_grad_enabled():
@@ -409,9 +397,7 @@ class MultiScanSpectrumEncoder(nn.Module):
 
         h = self.out_ln(h) * peak_valid[..., None].to(h.dtype)
 
-        # Candidate-independent per-scan LatentCE q(e | S) from observable breakdown statistics
         with torch.autocast(mz.device.type, enabled=False):
-            # Aggregate simple 9-dim observable breakdown stats per (b, s) strictly from peaks (ZERO mol info!)
             s_bd = torch.zeros((B, S, 9), dtype=torch.float32, device=mz.device)
             p_flat_w = torch.where(peak_valid, w.float(), torch.zeros_like(w))
             p_flat_mz = torch.where(peak_valid, mz.float(), torch.zeros_like(mz))
@@ -492,10 +478,10 @@ class SpecAtomCrossLayer(nn.Module):
 
     def forward(
         self,
-        h_cp: torch.Tensor,  # (BK, P, D)
-        a_mol: torch.Tensor,  # (BK, A, D)
-        peak_valid: torch.Tensor,  # (BK, P) bool
-        atom_valid: torch.Tensor,  # (BK, A) bool
+        h_cp: torch.Tensor,
+        a_mol: torch.Tensor,
+        peak_valid: torch.Tensor,
+        atom_valid: torch.Tensor,
     ) -> torch.Tensor:
         BK, P, D = h_cp.shape
         A = a_mol.shape[1]
@@ -531,7 +517,6 @@ class SpecAtomFragTower(nn.Module):
         super().__init__()
         self.cfg = cfg
         dc = cfg.d_cross
-        # Fuse H_peak (d_spec) + per-(cand, peak) physics [E_peak, gain_peak, dmz_cal, supported, F_peak]
         self.peak_phys_in = nn.Linear(cfg.d_spec + 4 + cfg.d_frag_peak, dc)
         self.atom_in = nn.Linear(cfg.d_mol, dc)
         self.layers = nn.ModuleList(
@@ -540,7 +525,6 @@ class SpecAtomFragTower(nn.Module):
         )
         self.out_ln = nn.LayerNorm(dc)
         self.to_peak_duel = nn.Linear(dc, cfg.d_peak_duel, bias=False)
-        # Spectrum-gated per-peak score readout (no un-gated bias -> exact S=null => 0.0!)
         self.peak_score_head = nn.Sequential(
             nn.Linear(dc, dc // 2, bias=False),
             nn.GELU(),
@@ -549,25 +533,23 @@ class SpecAtomFragTower(nn.Module):
 
     def forward(
         self,
-        h_peak: torch.Tensor,  # (B, P, d_spec)
-        peak_valid: torch.Tensor,  # (B, P) bool
-        peak_w: torch.Tensor,  # (B, P) float32
-        atom_states: torch.Tensor,  # (B, K, A, d_mol)
-        atom_valid: torch.Tensor,  # (B, K, A) bool
-        cand_valid: torch.Tensor,  # (B, K) bool
-        peak_phys: torch.Tensor,  # (B, K, P, 4 + d_frag_peak) float32
+        h_peak: torch.Tensor,
+        peak_valid: torch.Tensor,
+        peak_w: torch.Tensor,
+        atom_states: torch.Tensor,
+        atom_valid: torch.Tensor,
+        cand_valid: torch.Tensor,
+        peak_phys: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Returns `(z_cp: (B, K, P, d_peak_duel), r_cross: (B, K))`, both strictly `0.0` when `S=null`."""
         B, K, A, _ = atom_states.shape
         P = h_peak.shape[1]
         BK = B * K
 
-        # Split peak_phys_in.weight at d_spec so spectrum half applies ONCE to (B, P, d_spec)
-        # and broadcasts over K candidates (exact state_dict parity, ~80% fewer MACs!).
         w_spec = self.peak_phys_in.weight[:, : self.cfg.d_spec]
         w_phys = self.peak_phys_in.weight[:, self.cfg.d_spec :]
-        x_spec = F.linear(h_peak, w_spec, self.peak_phys_in.bias)  # (B, P, d_cross)
-        x_phys = F.linear(peak_phys.to(h_peak.dtype), w_phys)  # (B, K, P, d_cross)
+        x_spec = F.linear(h_peak, w_spec, self.peak_phys_in.bias)
+        x_phys = F.linear(peak_phys.to(h_peak.dtype), w_phys)
         x = x_spec[:, None, :, :] + x_phys
         pv_bk = (peak_valid[:, None, :] & cand_valid[:, :, None]).reshape(BK, P)
         av_bk = (atom_valid & cand_valid[:, :, None]).reshape(BK, A)
@@ -588,7 +570,6 @@ class SpecAtomFragTower(nn.Module):
         x = self.out_ln(x) * pv_bk[..., None].to(x.dtype)
         z_cp = self.to_peak_duel(x).view(B, K, P, self.cfg.d_peak_duel) * pv_bk.view(B, K, P, 1).to(x.dtype)
 
-        # Intensity-weighted sum over valid peaks -> strictly 0.0 when peak_valid is all False!
         p_score = self.peak_score_head(x).view(B, K, P).float()
         w_eff = torch.where(pv_bk.view(B, K, P), peak_w[:, None, :].float(), torch.zeros_like(p_score))
         w_sum = w_eff.sum(dim=-1).clamp(min=1e-6)
@@ -613,11 +594,9 @@ class SlatePeakDuel(nn.Module):
         self.cfg = cfg
         dp = cfg.d_peak_duel
         ds = cfg.d_slate
-        # Inject 4 leave-one-out peak differentials into z_cp (bias=False for S=null => 0.0)
         self.diff_in = nn.Linear(4, dp, bias=False)
         self.peak_cand_attn = PreNormSelfAttnBlock(dp, cfg.peak_duel_heads, ffn_mult=2, dropout=cfg.dropout)
 
-        # Pool peak-level competitive states (intensity-weighted mean + max) + 5 physics summaries -> d_slate
         self.slate_in = nn.Linear(2 * dp + 5, ds, bias=False)
         self.slate_blocks = nn.ModuleList(
             PreNormSelfAttnBlock(ds, cfg.slate_heads, cfg.slate_ffn_mult, cfg.dropout)
@@ -625,24 +604,23 @@ class SlatePeakDuel(nn.Module):
         )
         self.slate_ln = nn.LayerNorm(ds)
         self.score_out = nn.Linear(ds, 1, bias=False)
-        nn.init.zeros_(self.score_out.weight)  # Step-0 stability
+        nn.init.zeros_(self.score_out.weight)
 
     def forward(
         self,
-        z_cp: torch.Tensor,  # (B, K, P, d_peak_duel)
-        e_peak: torch.Tensor,  # (B, K, P) float32
-        gain_peak: torch.Tensor,  # (B, K, P) float32
-        peak_valid: torch.Tensor,  # (B, P) bool
-        peak_w: torch.Tensor,  # (B, P) float32
-        cand_valid: torch.Tensor,  # (B, K) bool
-        phys_summary: torch.Tensor,  # (B, K, 5) float32 (already 0.0 when S=null)
+        z_cp: torch.Tensor,
+        e_peak: torch.Tensor,
+        gain_peak: torch.Tensor,
+        peak_valid: torch.Tensor,
+        peak_w: torch.Tensor,
+        cand_valid: torch.Tensor,
+        phys_summary: torch.Tensor,
     ) -> torch.Tensor:
         """Returns `s_slate: (B, K)` strictly `0.0` when `S=null`."""
         B, K, P, dp = z_cp.shape
-        has_peaks = peak_valid.any(dim=-1)  # (B,)
-        g_spec = (has_peaks[:, None] & cand_valid).float()  # (B, K)
+        has_peaks = peak_valid.any(dim=-1)
+        g_spec = (has_peaks[:, None] & cand_valid).float()
 
-        # 1. Exact leave-one-out per-peak competitive differentials
         d_e_max, d_e_mean = _leave_one_out_stats(e_peak, cand_valid)
         d_g_max, d_g_mean = _leave_one_out_stats(gain_peak, cand_valid)
         diff_f = torch.stack([d_e_max, d_e_mean, d_g_max, d_g_mean], dim=-1).clamp(-10.0, 10.0)
@@ -650,20 +628,17 @@ class SlatePeakDuel(nn.Module):
         pv_bkp = peak_valid[:, None, :] & cand_valid[:, :, None]
         z = z * pv_bkp[..., None].to(z.dtype)
 
-        # 2. Per-peak cross-candidate attention: (B*P, K, dp)
         z_bp = z.permute(0, 2, 1, 3).contiguous().view(B * P, K, dp)
         cv_bp = (cand_valid[:, None, :] & peak_valid[:, :, None]).reshape(B * P, K)
         z_bp = self.peak_cand_attn(z_bp, cv_bp)
-        z_out = z_bp.view(B, P, K, dp).permute(0, 2, 1, 3).contiguous()  # (B, K, P, dp)
+        z_out = z_bp.view(B, P, K, dp).permute(0, 2, 1, 3).contiguous()
 
-        # 3. Intensity-weighted mean + max pooling over peaks (strictly 0.0 when S=null)
         w_eff = torch.where(pv_bkp, peak_w[:, None, :].float(), torch.zeros((B, K, P), device=z.device))
         w_sum = w_eff.sum(dim=-1, keepdim=True).clamp(min=1e-6)
-        z_mean = (z_out.float() * w_eff[..., None]).sum(dim=2) / w_sum  # (B, K, dp)
+        z_mean = (z_out.float() * w_eff[..., None]).sum(dim=2) / w_sum
         z_max = z_out.float().masked_fill(~pv_bkp[..., None], -1e4).max(dim=2).values
         z_max = torch.where(has_peaks[:, None, None] & cand_valid[:, :, None], z_max, torch.zeros_like(z_max))
 
-        # 4. Slate Transformer across K candidates
         h = self.slate_in(torch.cat([z_mean, z_max, phys_summary.float()], dim=-1).to(z.dtype))
         h = h * g_spec[..., None].to(h.dtype)
         for blk in self.slate_blocks:
@@ -686,10 +661,9 @@ class SpecMasterPhysicsV1(nn.Module):
         self.cross_tower = SpecAtomFragTower(cfg)
         self.slate_duel = SlatePeakDuel(cfg)
 
-        # Learnable positive fusion scales + listwise temperature
-        self.beta_fwd_raw = nn.Parameter(torch.tensor(0.54132485))  # softplus -> 1.0
-        self.beta_cross_raw = nn.Parameter(torch.tensor(-0.4327521))  # softplus -> 0.5
-        self.log_temp = nn.Parameter(torch.tensor(0.0))  # temp = exp(log_temp) clamped [0.2, 5.0]
+        self.beta_fwd_raw = nn.Parameter(torch.tensor(0.54132485))
+        self.beta_cross_raw = nn.Parameter(torch.tensor(-0.4327521))
+        self.log_temp = nn.Parameter(torch.tensor(0.0))
         self._head1_frozen = False
 
     def param_count(self) -> int:
@@ -815,7 +789,6 @@ class SpecMasterPhysicsV1(nn.Module):
             if fwd.cfg.frag_layers:
                 projected = fwd.fragment_context(projected, indexed, glob)
 
-        # Gather dense heavy-atom states (N_mol, A_max, d_mol)
         A_max = self.cfg.a_max
         mol_tok = indexed["mol_tok"]
         a_ar = torch.arange(A_max, device=atom_h.device)[None, :]
@@ -834,13 +807,13 @@ class SpecMasterPhysicsV1(nn.Module):
         drop_bag: torch.Tensor | None = None,
         n_real_pairs: int = 0,
     ) -> tuple[
-        torch.Tensor,  # atom_states_bk (B, K, A_max, d_mol)
-        torch.Tensor,  # atom_valid_bk (B, K, A_max)
-        torch.Tensor,  # ll_fwd (B, K)
-        torch.Tensor,  # e_peak (B, K, P)
-        torch.Tensor,  # gain_peak (B, K, P)
-        torch.Tensor,  # peak_phys (B, K, P, 4 + d_frag_peak)
-        torch.Tensor,  # phys_summary_raw (B, K, 4) [smooth_log_m, expl_frac, ppm_cal_gain, ll_fwd]
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
     ]:
         """Run native `Forward-v6b` Head-1 (`match_likelihood` + `censored_absence_score`) & extract `(B, K, P)` physics.
 
@@ -854,10 +827,9 @@ class SpecMasterPhysicsV1(nn.Module):
         S_max = meta["bag_s_valid"].shape[1]
         bag_mols = meta["bag_mols"].long()
         cand_valid = meta["bag_c_valid"].bool()
-        bag_pair_idx = meta["bag_pair_idx"].long()  # (B, K, S_max)
+        bag_pair_idx = meta["bag_pair_idx"].long()
         has_peaks = spec_out.has_peaks
 
-        # Expand ragged batch on GPU/CPU
         batch_d, match_d = expand(raw, shape)
         if "peak_feat" not in batch_d:
             s_peaks = raw["s_peaks"].long()
@@ -875,17 +847,14 @@ class SpecMasterPhysicsV1(nn.Module):
 
         atom_states_u, atom_valid_u, projected, glob = self._encode_mols_and_frags(batch_d)
 
-        # Gather per-(B, K) atom states
         nm = atom_states_u.shape[0]
         bm_safe = bag_mols.clamp(0, max(0, nm - 1))
         atom_states_bk = atom_states_u[bm_safe] * cand_valid[:, :, None, None].to(atom_states_u.dtype)
         atom_valid_bk = atom_valid_u[bm_safe] & cand_valid[:, :, None]
 
-        # Run native Forward-v6b physics likelihood
         fwd = self.forward_v5
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch_d.items()}
         ce_inst = _clean_ce_tensor(indexed["ce"].float())
-        # Apply shared bag-level 50% CE dropout to Head-1 as well!
         if drop_bag is not None:
             S_inst_all = ce_inst.shape[0]
             drop_inst = torch.zeros(S_inst_all, dtype=torch.bool, device=dev)
@@ -941,14 +910,12 @@ class SpecMasterPhysicsV1(nn.Module):
                     presorted=True,
                 )
 
-            # Reuse ALREADY-computed `projected` & `glob`, skip padded pairs (`:n_rp`),
-            # and precompute FiLM scales on the small scan table BEFORE gathering!
             with torch.autocast(dev.type, enabled=False):
                 cond_base = fwd.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
                 gamma_base, beta_base = fwd.film(cond_base).chunk(2, dim=-1)
-                scale_base = 1.0 + torch.tanh(gamma_base)  # (S, dp)
-                gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)  # (S, K_E, dp)
-                scale_e = 1.0 + torch.tanh(gamma_e)  # (S, K_E, dp)
+                scale_base = 1.0 + torch.tanh(gamma_base)
+                gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)
+                scale_e = 1.0 + torch.tanh(gamma_e)
 
             row_spec = indexed["row_spec"]
             pair_row_all = indexed["pair_row"]
@@ -1011,13 +978,11 @@ class SpecMasterPhysicsV1(nn.Module):
                 peak_valid=peak_keep if denoise_on else None,
             )
 
-            # Native Forward-v6b matching, exact likelihood (signal=logsigmoid(-t)), and bilateral absence!
             with torch.autocast(dev.type, enabled=False):
                 full_w = full | {"peak_w": w_safe.contiguous()}
                 match_tup, eff_edges, eff_hits, _mstats = compact_match_exact(
                     full_w, edges=shape.edges, hits=8
                 )
-                # Trim edge arrays to exact accepted `n_e` before match_likelihood (shrinks native backward sort!)
                 n_e_trim = max(1, min(eff_edges, int(_mstats.get("edges", eff_edges))))
                 if n_e_trim < eff_edges:
                     if len(match_tup) == 2:
@@ -1072,7 +1037,7 @@ class SpecMasterPhysicsV1(nn.Module):
                 )
                 spec_ll = measured["spec_ll"]
                 expl_inst = measured["explained"]
-                u_peak = measured["peak_signal"]  # (Q,) -inf where unmatched
+                u_peak = measured["peak_signal"]
                 ep = measured["e_peak"].long()
                 ei = measured["e_item"].long()
                 dm = measured["e_dmz"].float()
@@ -1092,7 +1057,6 @@ class SpecMasterPhysicsV1(nn.Module):
                 )
                 ll_inst = (spec_ll + fwd.cfg.absence_weight * smooth_log_m) * spec_valid.float()
 
-                # Native Forward-v6b per-peak signal responsibility & gain (exact sign: signal = u + logsigmoid(-t))
                 has_edge = torch.isfinite(u_peak)
                 t_p = t_noise.float().reshape(-1)[:Q_tot]
                 log_bg_p = F.logsigmoid(t_p) - full["log_range"][peak_spec].float()
@@ -1103,13 +1067,11 @@ class SpecMasterPhysicsV1(nn.Module):
                 gain_q = (ll_peak_p - log_bg_p).clamp(-8.0, 12.0)
                 supp_q = has_edge.float()
 
-                # Strictly real edges ONLY (`e_ar < n_edges` and `ep < Q_tot - 1`) — ZERO dummy-edge pollution!
                 e_ar = torch.arange(ep.shape[0], device=dev, dtype=torch.int64)
                 real_e = (e_ar < n_edges.to(torch.int64)) & (ep >= 0) & (ep < Q_tot - 1) & (ei >= 0)
                 ep_s = ep.clamp(0, max(0, Q_tot - 1))
                 ei_s = ei.clamp(0, max(0, log_p_det.numel() - 1))
 
-                # Detached edge weights over real edges ONLY for mass self-cal & matched-fragment pooling
                 e_spec = peak_spec[ep_s]
                 dom_e = full["domain_id"][e_spec].long()
                 pol_e = (full["spec_charge"][e_spec] > 0).long()
@@ -1131,7 +1093,6 @@ class SpecMasterPhysicsV1(nn.Module):
                     dm, emz, ep_s, real_e, ew, peak_spec, w_safe.float(), has_edge, spec_valid
                 )
 
-        # OUTSIDE `torch.no_grad()` so `self.frag_to_peak` ALWAYS trains in Stage 1!
         proj_for_peak = projected.detach() if self._head1_frozen else projected
         frag_proj_all = self.frag_to_peak(proj_for_peak.to(self.frag_to_peak.weight.dtype)).float()
         frag_f = batch_d["frag_formula"].long()
@@ -1152,7 +1113,6 @@ class SpecMasterPhysicsV1(nn.Module):
         frag_q = torch.zeros((Q_tot, self.cfg.d_frag_peak), device=dev, dtype=torch.float32)
         frag_q.index_add_(0, ep_s, e_frag)
 
-        # Aggregate per-(B, K) scan-averaged Head-1 scalars
         pidx_safe = bag_pair_idx.clamp(0, max(0, S_inst - 1))
         p_valid = (bag_pair_idx >= 0) & cand_valid[:, :, None] & meta["bag_s_valid"][:, None, :]
         p_cnt = p_valid.float().sum(dim=-1).clamp(min=1.0)
@@ -1163,17 +1123,16 @@ class SpecMasterPhysicsV1(nn.Module):
         absent_pen = ((smooth_log_m[pidx_safe] * p_valid.float()).sum(dim=-1) / p_cnt) * g_spec
         ppm_gain = ((ppm_gain_s[pidx_safe] * p_valid.float()).sum(dim=-1) / p_cnt) * g_spec
 
-        # Map per-instance peak tensors `(Q,)` into dense `(B, K, P)` via `peak_scan_local`
-        psl = meta["peak_scan_local"].long()  # (B, P, 2): (scan_pos_in_bag, local_peak_idx)
-        s_pos = psl[:, :, 0].clamp(0, max(0, S_max - 1))  # (B, P)
-        loc_p = psl[:, :, 1].clamp(min=0)  # (B, P)
+        psl = meta["peak_scan_local"].long()
+        s_pos = psl[:, :, 0].clamp(0, max(0, S_max - 1))
+        loc_p = psl[:, :, 1].clamp(min=0)
 
         inst_n_pk = torch.zeros(S_inst, dtype=torch.long, device=dev)
         inst_n_pk.scatter_add_(0, peak_spec, torch.ones_like(peak_spec))
         inst_p_start = torch.cumsum(inst_n_pk, dim=0) - inst_n_pk
 
         s_pos_bk = s_pos[:, None, :].expand(B, K, P)
-        inst_bkp = torch.gather(bag_pair_idx, 2, s_pos_bk)  # (B, K, P)
+        inst_bkp = torch.gather(bag_pair_idx, 2, s_pos_bk)
         valid_bkp = (inst_bkp >= 0) & spec_out.peak_valid[:, None, :] & cand_valid[:, :, None]
         inst_safe = inst_bkp.clamp(0, max(0, S_inst - 1))
         q_idx = (inst_p_start[inst_safe] + loc_p[:, None, :]).clamp(0, max(0, Q_tot - 1))
@@ -1213,19 +1172,16 @@ class SpecMasterPhysicsV1(nn.Module):
         if apply_ce_dropout and self.training and self.cfg.ce_drop_prob > 0.0:
             drop_bag = torch.rand((B,), device=spec_bag["mz"].device) < self.cfg.ce_drop_prob
 
-        # 1. Candidate-Independent Multi-Scan Spectrum Encoder (O(B), 0.0 ULP slate invariance!)
         spec_out = self.spec_enc(spec_bag, apply_ce_dropout=apply_ce_dropout, drop_bag=drop_bag)
         meta_ext = dict(meta)
         meta_ext["peak_scan_local"] = spec_bag["peak_scan_local"]
 
-        # 2. Native Forward-v6b Head-1 + per-(cand, peak) physics extraction
         atom_states_bk, atom_valid_bk, ll_fwd, e_peak, gain_peak, peak_phys, phys_sum_raw = (
             self._score_head1_and_extract_peak_phys(
                 raw, shape, spec_out, meta_ext, drop_bag=drop_bag, n_real_pairs=n_real_pairs
             )
         )
 
-        # 3. Deep 4L Spectrum-to-Atom/Fragment Cross-Attention Tower
         cand_valid = meta["bag_c_valid"].bool()
         z_cp, r_cross = self.cross_tower(
             spec_out.h_peak,
@@ -1237,8 +1193,6 @@ class SpecMasterPhysicsV1(nn.Module):
             peak_phys,
         )
 
-        # 4. Peak-Differential Cross-Candidate Slate Transformer
-        # Center physics summaries within each valid slate (strictly 0.0 when S=null)
         g_spec = (spec_out.has_peaks[:, None] & cand_valid).float()
         cnt = g_spec.sum(dim=1, keepdim=True).clamp(min=1.0)
         r_cross_c = (r_cross - (r_cross * g_spec).sum(dim=1, keepdim=True) / cnt) * g_spec
@@ -1259,7 +1213,6 @@ class SpecMasterPhysicsV1(nn.Module):
         beta_fwd = F.softplus(self.beta_fwd_raw)
         beta_cross = F.softplus(self.beta_cross_raw)
         s_total = (beta_fwd * ll_fwd + beta_cross * r_cross + s_slate) * g_spec
-        # Detach ll_fwd before beta_fwd weighting for reciprocal flip supervision!
         s_flip = (beta_fwd * ll_fwd.detach() + beta_cross * r_cross + s_slate) * g_spec
 
         return SpecMasterOut(
@@ -1376,7 +1329,6 @@ def compute_specmaster_loss(
     tgt_safe = truth_idx.clamp(0, max(0, K - 1))
     b_ar = torch.arange(B, device=dev)
 
-    # 1. Branchless Listwise Cross-Entropy on hard same-formula slates
     def _listwise_ce(scores: torch.Tensor) -> torch.Tensor:
         sc = scores * temp
         sc_m = sc.masked_fill(~cand_valid, -1e4)
@@ -1387,7 +1339,6 @@ def compute_specmaster_loss(
     loss_list = _listwise_ce(out.s_total)
     loss_cross = _listwise_ce(out.r_cross)
 
-    # 2. Branchless Bidirectional Reciprocal Isomer Flip Loss (on s_flip with detached ll_fwd!)
     valid_rec = right_mask & (recip_pid >= 0) & (recip_partner >= 0) & (recip_partner < K)
     rec_f = valid_rec.float()
     rec_cnt = rec_f.sum().clamp(min=1.0)
@@ -1395,8 +1346,6 @@ def compute_specmaster_loss(
     margin = out.s_flip[b_ar, tgt_safe] - out.s_flip[b_ar, part_safe]
     loss_recip = (F.softplus(-margin) * rec_f).sum() / rec_cnt
 
-    # 3. Branchless SwapGuard Permuted-Spectrum Null & Margin Regularization
-    # Strictly only on genuinely swapped bags (`is_perm & is_swapped`), carrying exact `orig_target`!
     swap_mask = is_perm & is_swapped & (orig_target >= 0) & (orig_target < K)
     swap_f = swap_mask.float()
     swap_cnt = swap_f.sum().clamp(min=1.0)
@@ -1408,11 +1357,9 @@ def compute_specmaster_loss(
     margin_pen = F.relu(s_orig - mean_k.squeeze(-1)).pow(2)
     loss_swap = ((var_k + 2.0 * margin_pen) * swap_f).sum() / swap_cnt
 
-    # 4. Branchless Anchored True-Spectrum Generative NLL (Stage 2)
     ll_true = out.ll_fwd[b_ar, tgt_safe]
     loss_nll = ((-ll_true) * right_f).sum() / right_cnt if anchor_nll_active else torch.zeros((), device=dev)
 
-    # 5. Branchless LatentCE Huber Aux on known single-CE scans (before CE dropout!)
     loss_ce_aux = torch.zeros((), device=dev, dtype=torch.float32)
     if "s_ce" in spec_bag and "s_valid" in spec_bag:
         s_ce = _clean_ce_tensor(spec_bag["s_ce"].float())

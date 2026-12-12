@@ -56,7 +56,6 @@ DEFAULT_OUT = ROOT / "data/tmp/writer_analog_20261124/analog_store_v4_clean"
 
 MAX_CC_PEAKS = 64
 
-# Retain the import surface used by older offline and staged writer callers.
 _merge_cc_peaks = analog_retrieval.merge_carrier_peaks
 _bipartite_prenorm = analog_retrieval._bipartite_prenorm
 _pack_eval_queries = analog_retrieval.pack_queries
@@ -322,7 +321,6 @@ def main() -> None:
     eval_dir.mkdir(exist_ok=True)
 
     with usage.Scope() as scope:
-        # Load cryptographically guarded pack (fit_guard.json verified inside WriterPack!)
         pack = WriterPack(args.pack)
         assert pack.guard is not None, f"{args.pack} must be a signed fit_guard.json pack view!"
         n_mols = len(pack.molecules)
@@ -340,7 +338,6 @@ def main() -> None:
         st_corpus = SpectrumStore(CORPUS_SPECTRA)
         adduct_carrier = adduct_carrier_table(st_corpus.adducts.names)
 
-        # Strict forbidden keys: holdout.prior U guard_keys U eval U s1 U H1
         h = Holdout.read(args.holdout)
         guard_rows = np.load(args.guard_rows)
         g_keys = key_ids(pl.read_parquet(args.guard_keys)["mkey"].drop_nulls().unique())
@@ -352,7 +349,6 @@ def main() -> None:
         h1_keys = key_ids(h1_tbl.filter("positive")["ik14"].unique())
         forbidden = np.union1d(np.union1d(np.union1d(h.prior, g_keys), ev_keys), h1_keys)
 
-        # Verify scan-level zero overlap with BOTH guard_rows AND V3 copy_guard on guarded ROLE_TRAIN!
         sp_ids = pl.read_parquet(args.pack / "spectra.parquet", columns=["spec_id"])["spec_id"].to_numpy()
         tr_mask_all = (np.asarray(pack.s_role) & ROLE_TRAIN) > 0
         assert not np.isin(sp_ids[tr_mask_all], guard_rows).any(), "LEAK: guard_rows in guarded pack ROLE_TRAIN!"
@@ -361,13 +357,11 @@ def main() -> None:
         flagged_ids = np.array([1177898, 1867068, 981324, 1574339, 1574341, 1574345, 1858784], dtype=np.int64)
         assert not np.isin(flagged_ids, sp_ids[tr_mask_all]).any(), "LEAK: flagged copy-graph scan in guarded pack ROLE_TRAIN!"
 
-        # clean_lib: strictly surviving training molecules in guarded pack, outside forbidden keys, with valid spelling
         clean_lib = m_train & (~np.isin(m_key, forbidden)) & has_sp & (m_canon_len > 0)
         assert not np.isin(m_key[clean_lib], forbidden).any(), "LEAK: forbidden key in clean_lib!"
         assert not clean_lib[copy_closed_owners].any(), "LEAK: V3 copy-closed scan owner in clean_lib!"
         print(f"[lib] total={n_mols} m_train={m_train.sum()} forbidden_keys={len(forbidden)} clean_lib={clean_lib.sum()}", flush=True)
 
-        # 1. Build carrier-class merged peak bank FROM SCRATCH strictly on unguarded ROLE_TRAIN scans!
         t1 = time.monotonic()
         train_sp = np.flatnonzero(tr_mask_all & clean_lib[pack.s_mol])
         assert not np.isin(sp_ids[train_sp], guard_rows).any(), "LEAK: guard_rows in train_sp for cc bank!"
@@ -393,12 +387,10 @@ def main() -> None:
         np.cumsum(cc_counts, out=cc_off[1:])
         cc_mz = np.concatenate(mz_parts)
         cc_w = np.concatenate(w_parts)
-        # Drop any clean_lib molecule that has 0 merged peaks across all 4 carriers
         has_peaks = (cc_off[N_CARRIERS::N_CARRIERS] - cc_off[:-1:N_CARRIERS]) > 0
         clean_lib = clean_lib & has_peaks
         print(f"[cc_peaks] built from scratch: {len(cc_mz):,} peaks across {clean_lib.sum():,} clean_lib mols in {time.monotonic()-t1:.1f}s", flush=True)
 
-        # Save core arrays
         np.save(args.out / "adduct_carrier.npy", adduct_carrier)
         np.save(args.out / "clean_lib.npy", clean_lib)
         np.save(args.out / "forbidden_keys.npy", forbidden)
@@ -409,14 +401,12 @@ def main() -> None:
         np.save(args.out / "m_e180.npy", m_e180)
         np.save(args.out / "m_canon_len.npy", m_canon_len)
 
-        # 2. Pre-normalize library peaks & build Stage-1 Stein-Scott inverted index
         t2 = time.monotonic()
         lib_off, lib_mz, lib_qw, lib_ent = _precompute_lib_norm_peaks(clean_lib, cc_off, cc_mz, cc_w, m_mass)
         idx_tup = _build_ss_index(clean_lib, cc_off, cc_mz, cc_w, m_mass, args.max_s1_peaks)
         f_off, f_mol, f_mz, f_val, f_norm, l_off, l_mol, l_mz, l_val, l_norm, sel_off, sel_mz, sel_w = idx_tup
         print(f"[index] prenorm ({len(lib_mz):,}) + SS-0.01 (f={len(f_mol):,}, l={len(l_mol):,}) in {time.monotonic()-t2:.1f}s", flush=True)
 
-        # 3. Build all 9 eval panels
         K_EVAL = 16
 
         def _pack_scans(sp_rows_list):
@@ -482,26 +472,22 @@ def main() -> None:
             print(f"[panel {name:16s}] n={len(qids):4d} ge4={ge4:.3f} med_s1={med_s1:.3f} e180_top4={e180_t4:.3f} ({time.monotonic()-tp:.1f}s)", flush=True)
             return mols_out
 
-        # Panel 1: s1
         s1_q = pack.queries.filter(set="s1").sort("qid")
         s1_mol = np.searchsorted(pack.molecules["mol_id"].to_numpy(), s1_q["mol_id"].to_numpy())
         run_eval_panel("s1", s1_q["qid"].to_numpy(), _pack_scans([np.asarray(x, np.int64) for x in s1_q["spectra"].to_list()]), m_key[s1_mol], False)
 
-        # Panel 2: eval
         ev_q = pack.queries.filter(set="eval").sort("qid")
         ev_mol = np.searchsorted(pack.molecules["mol_id"].to_numpy(), ev_q["mol_id"].to_numpy())
         ev_scans = _pack_scans([np.asarray(x, np.int64) for x in ev_q["spectra"].to_list()])
         ev_nb = run_eval_panel("eval", ev_q["qid"].to_numpy(), ev_scans, m_key[ev_mol], False)
         run_eval_panel("eval_noe180", ev_q["qid"].to_numpy(), ev_scans, m_key[ev_mol], True)
 
-        # Panel 3: clean_z
         hq = holdout_queries(pack, NOVEL_Z).filter(pl.col("pool").is_in(["z_np", "z_other"])).sort("qid")
         cz_scans = _pack_scans([np.asarray(x, np.int64) for x in hq["spectra"].to_list()])
         cz_ek = m_key[hq["mol"].to_numpy()]
         cz_nb = run_eval_panel("clean_z", hq["qid"].to_numpy(), cz_scans, cz_ek, False)
         cz_no180 = run_eval_panel("clean_z_noe180", hq["qid"].to_numpy(), cz_scans, cz_ek, True)
 
-        # Panel 4: np500
         np_q = pl.read_parquet(NP500_DIR / "queries.parquet").sort("qid")
         np_t = (
             pl.read_parquet(NP500_DIR / "rows.parquet", columns=["qid", "ik14", "key_truth", "smiles", "is_true"])
@@ -516,14 +502,12 @@ def main() -> None:
         np_nb = run_eval_panel("np500", np_q["qid"].to_numpy(), np_scans, np_ek, False)
         np_no180 = run_eval_panel("np500_noe180", np_q["qid"].to_numpy(), np_scans, np_ek, True)
 
-        # Panel 5: H1
         h1_q = read_queries(H1_DIR / "input/test/queries.parquet").sort("qid")
         h1_store = SpectrumStore(H1_DIR / "input/test/spectra_store")
         h1_scans = _ext_scans(h1_store, [np.asarray(x, np.int64) for x in h1_q["spectra"].to_list()])
         run_eval_panel("h1", h1_q["qid"].to_numpy(), h1_scans, np.zeros(h1_q.height, np.uint64), False)
         run_eval_panel("h1_noe180", h1_q["qid"].to_numpy(), h1_scans, np.zeros(h1_q.height, np.uint64), True)
 
-        # 4. Build train_nb / train_sim for ALL clean_lib molecules using the EXACT SAME self-contained engine!
         t_tr = time.monotonic()
         lib_mols = np.flatnonzero(clean_lib).astype(np.int32)
         K_TR = 32
@@ -579,7 +563,6 @@ def main() -> None:
             train_sim[ms] = sim_c
             print(f"[train_nb] {a + nm:6d}/{len(lib_mols)} ({time.monotonic()-tc:.1f}s)", flush=True)
 
-        # Strict audit assertions
         valid_tr = train_nb[lib_mols]
         found_tr = valid_tr[valid_tr >= 0]
         assert clean_lib[found_tr].all(), "LEAK: non-clean_lib neighbor in train_nb!"
@@ -592,7 +575,6 @@ def main() -> None:
         np.save(args.out / "train_sim.npy", train_sim)
         print(f"[train_nb] done in {time.monotonic()-t_tr:.1f}s; ge4={(train_nb[lib_mols, 3] >= 0).mean():.4f}", flush=True)
 
-        # 5. Exact Morgan2-2048 Tanimoto diagnostics
         fp_bits = np.load(args.fp_dir / "m_fp2048_bits.npy", mmap_mode="r")
         fp_pop = np.load(args.fp_dir / "m_fp2048_pop.npy", mmap_mode="r")
         gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)

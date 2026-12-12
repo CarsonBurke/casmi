@@ -118,8 +118,6 @@ def library(data: Path, held_keys: set[str]) -> tuple[SpectrumStore, np.ndarray,
             or np.isin(owners["mol_id"].to_numpy(), forbidden_owners).any()):
         raise ValueError("V4 owner identities or outer key disjointness changed")
 
-    # The archived member lists and copy rows are store ordinals. Provider
-    # spec_id is metadata and need not be consecutive or match that ordinal.
     raw = pl.read_parquet(store.path / "meta.parquet", columns=["mol_id", "lib", "adduct", "mode"])
     if not np.array_equal(raw["mol_id"].to_numpy(), store.mol_id):
         raise ValueError("numeric and signed spectrum owner arrays differ")

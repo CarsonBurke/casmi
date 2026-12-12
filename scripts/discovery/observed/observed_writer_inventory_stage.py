@@ -65,8 +65,6 @@ def build(stage, source):
 
 
 def verify_contact(table, source):
-    # A deterministic throwaway workload, deliberately includes exact matches and
-    # additional queries with the same low word as those matches. No spectra.
     key = np.arange(1, (1 << 20) + 1, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
     key ^= key >> np.uint64(23)
     chosen = source[::4096]

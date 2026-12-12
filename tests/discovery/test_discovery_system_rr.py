@@ -40,7 +40,6 @@ def _oracle(cases):
             totals["entered"] += weight * b
         elif a:
             totals["displaced"] -= weight * a
-        # Choosing the better intact list differs from moving a reachable truth to rank one.
         totals["best"] += weight * max(a, b)
         totals["union"] += weight * (key in set(old).union(new))
     assert totals["after"] - totals["before"] == sum(totals[k] for k in ("entered", "shared", "displaced"))
@@ -62,7 +61,6 @@ def _check(cases):
         return rr
 
     a, b = grade(old), grade(new)
-    # Minimal historical support makes every entry a genuinely new proposal.
     split = judge.reach(b, a, weights, a > 0, a > 0, np.zeros_like(a))
     actual = {
         "before": weights @ a,
@@ -108,7 +106,6 @@ def test_every_paid_rank_transition_including_misses():
 
 
 def test_entered_truth_can_already_be_in_the_historical_union():
-    # The first two views share one key. Only the third requires a new proposal.
     split = judge.reach(
         score=np.array([1, 1 / 2, 1 / 25]),
         control=np.zeros(3),
@@ -133,8 +130,6 @@ def test_reject_wrong_slot_budget_even_with_first_hit(size):
 def test_two_stratum_bootstrap_with_prescribed_family_copies(monkeypatch):
     from scripts.v34 import slate_judge
 
-    # A and B each span both strata with opposite multiplicities. The other
-    # 18 families miss in both strata and meet the judges' 20-family minimum.
     family = np.array([0, 0, 1, *range(2, 20), 0, 1, 1, *range(2, 20)])
     member = np.arange(42) < 21
     cells = {"v13_C1C2": member, "c3": ~member}
@@ -147,15 +142,11 @@ def test_two_stratum_bootstrap_with_prescribed_family_copies(monkeypatch):
             return np.pad([[20, 0], [0, 20], [10, 10]], ((0, 0), (0, 18)))
 
     monkeypatch.setattr(np.random, "default_rng", lambda seed: Copies())
-    # Each original stratum has 21 owners. The mixed draw has 30 in each.
-    # Store the point and the three paired differences in draw order.
     expected = {
         ("x", "base"): (17 / 210, [0.85, 0, 17 / 30]),
         ("y", "base"): (3 / 210, [0, 0.15, 0.10]),
         ("x", "y"): (1 / 15, [0.85, -0.15, 7 / 15]),
     }
-    # Standardizing x and y cancels their class weights. Each dominates
-    # one extreme draw, so the two largest maxima coincide at the 95th percentile.
     critical = (19 / 21) / sqrt(7 / 27)
     for module, se in ((judge, "se"), (slate_judge, "paired_se")):
         report = module.intervals(family, cells, scores, list(expected), draws=3)

@@ -70,8 +70,6 @@ class _NoMass(TRAIN.make):
 @lru_cache(maxsize=1)
 @torch.no_grad()
 def interventions(chemistry):
-    # Instantiate once before CUDA graph capture. Neither intervention
-    # mutates the shared live reader or changes any learned coefficients.
     device = next(chemistry.parameters()).device
     without = TRAIN.make("flat")
     erased = _NoMass("flat")

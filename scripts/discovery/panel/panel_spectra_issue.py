@@ -23,7 +23,7 @@ def proof() -> bytes:
         "approved peak coordinates differ",
     )
     digests = [corpus.block(i).digest() for i in range(len(corpus))]
-    del corpus  # release the first store's resident pages before the other pass
+    del corpus
     _require(
         len(digests) == len(library)
         and all(library.block(i).digest() == digest for i, digest in enumerate(digests)),

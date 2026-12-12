@@ -397,7 +397,6 @@ def run_v34_gate(
     model.eval()
     dmode = str(getattr(cfg, "denoise_mode", "ABC"))
 
-    # 1. SwapGuard k64 (registered for issuer alignment + closed-Kuhn primary)
     sg_reg = _eval_swapguard(model, out_dir, device, batch_queries=1, chunk_k=chunk_k, use_tta=False, denoise_mode=dmode)
     z_reg = _compute_z_perm_true(sg_reg["perm_df"], "specuni_score", "qid")
     sg_reg_rep = {
@@ -434,7 +433,6 @@ def run_v34_gate(
     }
     scored: dict[str, pl.DataFrame] = {}
 
-    # 2. H1-k128 & NP500-k128 (normal + Zero-CE + slices + T4 FP16 peak VRAM)
     for pname, p_in_rel, p_ev_rel in (
         ("h1", "wide-donors/h1-k128-input", "eval/h1-k128"),
         ("np500", "wide-donors/np500-k128-input", "eval/np500-k128"),
@@ -513,13 +511,11 @@ def run_v34_gate(
         }
         print(f"[v34 {tag} {pname}] {json.dumps(res['panels'][pname])} vram={res['t4_vram_gib'][pname]}", flush=True)
 
-    # 3. Closed-Kuhn k128 SwapGuard (Gate 2: perm <= 0.095 target, strictly <= 0.100)
     res["swapguard_k128"] = _eval_k128_swapguard(
         model, scored["np500"], device, dmode=dmode, chunk_k=chunk_k, max_frags_per_unit=max_frags_per_unit
     )
     print(f"[v34 {tag} SG k128] {json.dumps(res['swapguard_k128'])}", flush=True)
 
-    # 4. W1 Strict (2,736 queries) normal + 0%-CE masked + 1-scan & ce_absent slices
     w1_in = DATA / "tmp/iso_rag_20261125/wide-donors/w1-input"
     w1_pk = DATA / "tmp/iso_unified_20261124/w1-packed"
     w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -583,7 +579,6 @@ def run_v34_gate(
     }
     print(f"[v34 {tag} w1] norag={json.dumps(w1_sl)} zeroce={json.dumps(w1_z_sl)} acq={json.dumps(w1_acq_slices)}", flush=True)
 
-    # 5. Paired bootstrap vs SpecUni v33-AliasClean
     if (V33_GATE_DIR / "v33_s1_10000_cap120k_h1.parquet").is_file():
         res["vs_v33_cap120k"] = {}
         for pn, ev_rel, v33_fn in (
@@ -648,7 +643,6 @@ def run_v34_gate(
                 "slice_flips": slice_flips,
             }
 
-    # 6. Decisive Gate 1 + Gate 2 Verdict
     all_n_nan = sum(int(res["panels"][p]["n_nan"]) for p in ("h1", "np500", "w1"))
     all_ov_rem = sum(_overflow_remaining_total(res["panels"][p].get("overflow_stats")) for p in ("h1", "np500", "w1"))
     max_vram = max(float(res["t4_vram_gib"][p]["peak_alloc_gib"]) for p in ("h1", "np500", "w1"))
@@ -676,7 +670,6 @@ def run_v34_gate(
     res["gate2_strict_095_pass"] = bool(res["gate2_pass"] and k128_perm <= 0.095)
     res["overall_promotion_pass"] = bool(res["gate1_pass"] and res["gate2_pass"])
 
-    # 7. Export su34_* issuer-alignment parquets
     if export_issuer_dir is not None and (res["overall_promotion_pass"] or allow_diagnostic_export):
         export_issuer_dir.mkdir(parents=True, exist_ok=True)
         col_map = {

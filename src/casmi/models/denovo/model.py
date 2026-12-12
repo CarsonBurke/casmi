@@ -58,8 +58,6 @@ class DecodeCache:
         if self.cross_draws > 1:
             raise ValueError("fixed query-group caches do not support beam reordering")
         def cross_select(t):
-            # All beams for one query share encoder projections. Preserve the
-            # broadcast view instead of materialising B copies after every top-k.
             if t.shape[0] == 1 or t.stride(0) == 0:
                 return t[:1].expand(indices.shape[0], *t.shape[1:])
             return t.index_select(0, indices)
@@ -79,7 +77,6 @@ def cached_cross_attention(q: torch.Tensor, cross: tuple[torch.Tensor, torch.Ten
         return F.scaled_dot_product_attention(q, *cross, attn_mask=mask[:, None, None, :], dropout_p=dropout)
 
     if grouped:
-        # Draws are independent query positions attending to the same memory.
         owners, heads, length, head_dim = mask.shape[0], *q.shape[1:]
         queries = q.reshape(owners, draws, heads, length, head_dim).transpose(1, 2)
         queries = queries.reshape(owners, heads, draws * length, head_dim)
@@ -87,8 +84,6 @@ def cached_cross_attention(q: torch.Tensor, cross: tuple[torch.Tensor, torch.Ten
                                                    dropout_p=dropout)
         return attended.reshape(owners, heads, draws, length, head_dim).transpose(1, 2).reshape_as(q)
 
-    # The compact cache owns one K/V per physical query. Keep the single-token
-    # attention geometry by broadcasting it over that query's contiguous draws.
     k, v = cross
     return torch.cat([
         F.scaled_dot_product_attention(

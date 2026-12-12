@@ -49,9 +49,6 @@ def build(rows, targets, values, slots, groups):
         ntruth=np.zeros(n, np.int32),
         alternatives=np.zeros(n, np.int32),
     )
-    # A different arm may reject a metric-equivalent sibling at a
-    # different position. Recover the unchanged structure term from the
-    # sealed pair price on the pair arm’s own admitted positions.
     structure = score - np.log(rows["power"] + rows["pair"])
     common = active & np.isfinite(rows["scores"][STRUCTURE])
     require(

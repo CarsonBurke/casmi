@@ -114,7 +114,6 @@ def test_immutable_separate_roles_and_pins(tmp_path):
     (root / "scan").write_bytes(receiver.tobytes())
     with pytest.raises(ValueError):
         smooth._open(root, pin, "fit", rows)
-    # The receiver release remains usable when the other role is unavailable.
     y = smooth._open(tmp_path / "receiver", specs["receiver"]["sha256"], "receiver", smooth._sha(receiver))
     np.testing.assert_array_equal(y.scan, [1])
 

@@ -55,7 +55,6 @@ def forecast(
 ) -> tuple[dict, pl.DataFrame]:
     strata = paired_cells(panel, ranks)
     rng = np.random.default_rng(SEED)
-    # The historical .498→.510 contrast is omitted. The other probes use .510.
     reads = {"T": OBSERVED["T"], "A": OBSERVED["A"], "N": 0.390}
     masses, means, unweighted, noise, weights = [], [], [], [], []
     for _ in range(resamples):

@@ -89,9 +89,6 @@ def draw(bank, slots, exclude, groups, *, verify=False):
             "different exclusion set or catalogue draws",
         )
 
-    # Rotation is a cyclic k-window. Every entry sees floor(24*k / size)
-    # full cycles, and a prefix gets one extra hit. The first k entries are
-    # permuted within the first draw only, which cannot change that count.
     offsets, _, tail = rotation_plan.geometry(x)
     k = np.diff(x.off)
     size = np.diff(offsets)
@@ -231,7 +228,6 @@ def compare(bank, slots, route, which, actual, nominated, prices):
             ):
                 name = f"{key}_{label}"
                 counts[name] = counts.get(name, 0) + int(flag.sum())
-            # Same draw across both routes and all owners of this formula.
             np.add.at(cells[key][0], group, (use & (state == 0)).sum(1))
             np.add.at(cells[key][1], group, (use & old).sum(1))
         for name, flag in (

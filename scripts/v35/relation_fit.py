@@ -97,7 +97,6 @@ def fit_arm(batches, model, device, *, epochs=EPOCHS):
             with torch.amp.autocast(backend, dtype=torch.bfloat16, enabled=cuda):
                 logits = model(*b.inputs())
                 loss = cross_entropy(logits, b.target, reduction="sum")
-            # Scan count varies across buckets. Each scan has the same coefficient before clipping.
             (loss * scale).backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0, foreach=True)
             opt.step()

@@ -74,7 +74,6 @@ def test_intervals_share_draws_and_control_familywise_error():
 
 def test_reciprocal_orientation_and_connected_components():
     arms = ("catalogue", "v")
-    # A-observed score of A minus B then B-observed score of B minus A.
     u = np.array([[2, 1], [3, 1], [3, -3], [0, 1]])
     v = np.array([[-1, 1], [-3, 1], [-4, 2], [1, 1]])
     costs = np.stack([u, np.zeros_like(u), v, np.zeros_like(v)])

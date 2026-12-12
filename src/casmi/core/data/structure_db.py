@@ -19,7 +19,6 @@ import duckdb
 ROOT = Path(__file__).resolve().parents[4]
 
 MIN_MASS, MAX_MASS = 90.0, 1600.0
-# A formula is admissible when only these elements remain after stripping (no charge, no mixtures).
 ALLOWED = r"(Cl|Br|C|H|N|O|P|S|F|I)\d*"
 
 

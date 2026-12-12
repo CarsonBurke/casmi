@@ -49,7 +49,6 @@ class _Writer:
         values = ions.values[take]
         valid = ions.valid[take]
         counts = self.counts[self.rows : end]
-        # The leading min(scan count, budget) rows must be individual base peaks.
         scans = values[:, :, 5]
         base = np.arange(release.PEAKS)[None] < counts[:, None]
         distinct = np.sort(np.where(base, scans, -1), axis=1)

@@ -119,11 +119,6 @@ class LocalMoveProposal:
     priority: int
 
 
-# ---------------------------------------------------------------------------
-# Pure-Numba Exact Formula- & Valence-Preserving Local Move Kernels
-# ---------------------------------------------------------------------------
-
-
 @njit(cache=True)
 def _is_halogen(e: int) -> bool:
     return e in (_ELEM_F, _ELEM_CL, _ELEM_BR, _ELEM_I)
@@ -231,7 +226,6 @@ def _generate_local_moves_numba(
     cand_b = np.empty((n, n), np.int8)
     cand_h = np.empty(n, np.int8)
 
-    # Precompute heavy-atom degrees
     deg = np.zeros(n, np.int32)
     for i in range(n):
         d = 0
@@ -240,7 +234,6 @@ def _generate_local_moves_numba(
                 d += 1
         deg[i] = d
 
-    # Track acyclic pendant bridges for Move Families 0 and 3: (anchor, root, pendant_size)
     max_pendants = n * 2
     pend_anchor = np.empty(max_pendants, np.int32)
     pend_root = np.empty(max_pendants, np.int32)
@@ -253,13 +246,12 @@ def _generate_local_moves_numba(
                 continue
             comp_u = _component_excluding_edge(bonds, u, u, v)
             if comp_u[v]:
-                continue  # Ring bond, not a bridge
+                continue
             sz_u = 0
             for k in range(n):
                 if comp_u[k]:
                     sz_u += 1
             sz_v = n - sz_u
-            # Attach the smaller side as pendant (if <= max_pendant_atoms)
             if 1 <= sz_v <= max_pendant_atoms and sz_v <= sz_u and n_pend < max_pendants:
                 pend_anchor[n_pend] = u
                 pend_root[n_pend] = v
@@ -273,7 +265,6 @@ def _generate_local_moves_numba(
                     pend_mask[n_pend, k] = comp_u[k]
                 n_pend += 1
 
-    # --- Move Family 0: Pendant Substituent Migration ---
     for p in range(n_pend):
         if count >= max_out:
             break
@@ -310,7 +301,6 @@ def _generate_local_moves_numba(
                 out_hashes[count] = h
                 count += 1
 
-    # --- Move Family 1: Terminal Double-Bond (=O / =S / =NH / =CH2) Migration ---
     term_dbl_u = np.empty(n, np.int32)
     term_dbl_v = np.empty(n, np.int32)
     n_tdbl = 0
@@ -359,7 +349,6 @@ def _generate_local_moves_numba(
                 out_hashes[count] = h
                 count += 1
 
-    # --- Move Family 2: Carbonyl (=O) <-> Hydroxyl (-OH) Swap ---
     term_oh_w = np.empty(n, np.int32)
     term_oh_o = np.empty(n, np.int32)
     n_oh = 0
@@ -411,7 +400,6 @@ def _generate_local_moves_numba(
                 out_hashes[count] = h
                 count += 1
 
-    # --- Move Family 3: Disjoint Pendant Swap (e.g. swap -OH and -OMe on ring) ---
     for p1 in range(n_pend):
         if count >= max_out:
             break
@@ -426,7 +414,6 @@ def _generate_local_moves_numba(
                 continue
             if pend_mask[p1, u2] or pend_mask[p2, u1]:
                 continue
-            # Ensure subtrees are strictly disjoint
             disjoint = True
             for k in range(n):
                 if pend_mask[p1, k] and pend_mask[p2, k]:
@@ -463,13 +450,10 @@ def _generate_local_moves_numba(
                 out_hashes[count] = h
                 count += 1
 
-    # --- Move Families 4 & 5: Connected Formula- & Valence-Preserving 2-Switches ---
     if include_general_2switches and count < max_out and max_general_2switches > 0:
         u_arr = units(bonds, hs)
         m = len(u_arr)
         sw_added = 0
-        # Two passes: pass 0 strictly preserves ring count (ester/ether/C=C/FG shifts),
-        # pass 1 allows <= 1 ring open/close if budget remains.
         for pass_id in range(2):
             if count >= max_out or sw_added >= max_general_2switches:
                 break
@@ -494,14 +478,12 @@ def _generate_local_moves_numba(
                             x1, y1, x2, y2 = a, c, b, d
                         else:
                             x1, y1, x2, y2 = a, d, b, c
-                        # Avoid H-H
                         if (x1 == H or y1 == H) and (x2 == H or y2 == H):
                             continue
                         if x1 == y1 or x2 == y2:
                             continue
                         cand_b[:] = bonds
                         cand_h[:] = hs
-                        # Remove old units
                         if b == H:
                             cand_h[a] -= 1
                         else:
@@ -512,7 +494,6 @@ def _generate_local_moves_numba(
                         else:
                             cand_b[c, d] -= 1
                             cand_b[d, c] -= 1
-                        # Add new unit 1
                         valid = True
                         if x1 == H:
                             cand_h[y1] += 1
@@ -528,7 +509,6 @@ def _generate_local_moves_numba(
                                     valid = False
                         if not valid:
                             continue
-                        # Add new unit 2
                         if x2 == H:
                             cand_h[y2] += 1
                         elif y2 == H:
@@ -641,7 +621,6 @@ def generate_local_moves_from_seed(
 
     ex_cache = _local_cache if _local_cache is not None else {}
     ex_set = {str(k)[:14] for k in exclude_keys if k} if exclude_keys else set()
-    # Always exclude the seed itself (canonically); _smiles_exclusion_keys returns (mk14, ik14, hint14)
     seed_mk, seed_ik14, _ = _smiles_exclusion_keys(
         seed_smiles,
         canonical_key_map=canonical_key_map,
@@ -711,7 +690,6 @@ def generate_local_moves_for_query(
     use_cfg = cfg if cfg is not None else GCV5SearchConfig()
     ex_cache = _local_cache if _local_cache is not None else {}
 
-    # Strict embargo filter on input seeds BEFORE generating any moves!
     clean_seeds = filter_gc_excluded_smiles(
         list(seed_smiles),
         exclude_keys,
@@ -791,7 +769,7 @@ def expand_step2_local_moves_for_query(
             p_smi,
             max_pendant_atoms=use_cfg.max_pendant_atoms,
             max_raw_moves=use_cfg.step2_max_moves_per_parent,
-            include_general_2switches=False,  # Step-2 focuses on high-precision regio/carbonyl/swap moves
+            include_general_2switches=False,
             max_general_2switches=0,
             step=2,
             seed_rank=p_rank,
@@ -874,11 +852,6 @@ def generate_local_moves_parallel(
     for q, rows in raw_out:
         out[int(q)] = [LocalMoveProposal(**r) for r in rows]
     return out
-
-
-# ---------------------------------------------------------------------------
-# Candidate-Local Pure Physics (`Forward-v6b` LCE, 0.0 ULP Slate-Independent)
-# ---------------------------------------------------------------------------
 
 
 def build_candidate_local_ce_posteriors(
@@ -971,11 +944,6 @@ def score_candidates_fwd6b_local(
     return lce_scores, stock_scores, explained, report
 
 
-# ---------------------------------------------------------------------------
-# Unified `gc_serve_v5_unified` Canonical Merge & Cap
-# ---------------------------------------------------------------------------
-
-
 def merge_and_cap_gc_v5_candidates(
     gc_v4_rows: Sequence[Mapping[str, Any]],
     local_move_rows: Sequence[Mapping[str, Any]],
@@ -1056,7 +1024,6 @@ def merge_and_cap_gc_v5_candidates(
     if len(ranked) <= k_cap:
         return ranked
 
-    # Optional GC v4 diversity reserve (disabled by default: 0 -> pure Forward-v6b order)
     reserve = min(int(use_cfg.min_gc_v4_reserve_slots), k_cap)
     if reserve <= 0:
         return ranked[:k_cap]
@@ -1069,7 +1036,6 @@ def merge_and_cap_gc_v5_candidates(
     extra_gcv4 = [x for x in ranked[k_cap:] if x.get("in_gc_v4")][:need]
     if not extra_gcv4:
         return top
-    # Replace lowest-ranked non-GC-v4 tail slots
     keep = list(top)
     replaced = 0
     for idx in range(len(keep) - 1, -1, -1):

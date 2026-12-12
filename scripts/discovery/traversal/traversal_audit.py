@@ -109,8 +109,6 @@ def census(start, truth, prior, formula, score):
         and (np.add.reduceat(truth.astype(int), start) <= 1).all(),
         "unsupported or ambiguous slots",
     )
-    # Count changed pair memberships over the full common proposal support as
-    # well as changed rivals of a supported answer. Distinct slots only.
     totals = np.zeros((n, 4), np.int64)
     rank = np.zeros((n, 2, 2), np.int64)
     answered = np.zeros(n, bool)

@@ -65,7 +65,7 @@ def test_later_fold_copies_sealed_proposal_repairs_instead_of_enumerating(tmp_pa
     pl.DataFrame({"smiles": names[:1], "row": [0]}).write_parquet(packed.parent / "smiles.parquet")
     pl.DataFrame({"smiles": names[1:], "row": [1, 2]}).write_parquet(packed.parent / "pool.parquet")
     native = PackedStore(packed)
-    native.status = np.array([0, 0, 1], np.int8)  # the native CCOC row used fewer cuts
+    native.status = np.array([0, 0, 1], np.int8)
     real_store = prep.PackedStore
     monkeypatch.setattr(prep, "PackedStore", lambda path: native if path == packed else real_store(path))
     truth = pl.DataFrame({"mol_id": [7], "row": [0], "key": ["AAAAAAAAAAAAAA"], "spectra": [[16]]})

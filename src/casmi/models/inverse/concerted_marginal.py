@@ -43,8 +43,6 @@ def _reduce(
     P: tl.constexpr,
     K: tl.constexpr,
 ):
-    # Retain only the mass, opportunity and reliability matrices for the
-    # adjoint. Recompute the posterior with one program for each candidate.
     i = tl.program_id(0)
     u = tl.arange(0, P)
     j = tl.arange(0, K)
@@ -69,8 +67,6 @@ def _reduce(
     else:
         delta = tl.load(DC + i)
         posterior = unnorm / norm
-        # Conditional contribution of each observation and state to the
-        # derivative wrt log r. Subtract its expectation for each softmax.
         g = posterior[None, :] * (rho[:, None] * r / f)
         row = tl.sum(g, 1)
         col = tl.sum(g, 0)

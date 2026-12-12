@@ -53,9 +53,9 @@ def _fake_evidence(cfg: WriterConfig, B: int, seed: int = 0):
     ev["p_sw"][:, 1, 0] = 0.5
     ev["p_sw"][:, 2, 1] = 0.7
     formula = torch.zeros(B, N_ELEMENTS, dtype=torch.int16)
-    formula[:, 0] = 10  # C10
-    formula[:, 1] = 14  # H14
-    formula[:, 2] = 2   # O2
+    formula[:, 0] = 10
+    formula[:, 1] = 14
+    formula[:, 2] = 2
     return formula, ev
 
 
@@ -67,22 +67,16 @@ def test_carrier_class_modifinder_exact_and_isobaric():
     assert carrier_of_adduct("[M-H]-") == 3
     assert carrier_of_adduct("[M+CH2O2-H]-") == 3
 
-    # Query has 3 peaks: slot 0 = pos_H (adduct 0), slot 1 = pos_Na (adduct 1).
-    # Analog 0 (mol 0): delta_M = +14.01565 (+CH2) -> peak 0 direct match in pos_H, peak 1 shifted match in pos_H,
-    # peak 2 is in pos_Na where analog 0 has NO pos_Na peaks (must NOT cross-match pos_H!).
-    # Analog 1 (mol 1): isobaric delta_M = +0.03639 (CH4 <-> O) -> shift match MUST fire!
     adduct_carrier = np.array([0, 1], dtype=np.int8)
     s_adduct = np.array([[0, 1]], dtype=np.int16)
     p_slot = np.array([[0, 0, 1]], dtype=np.uint8)
     p_mz = np.array([[150.050, 214.11565, 150.050]], dtype=np.float32)
     p_w = np.array([[0.6, 0.4, 0.5]], dtype=np.float32)
 
-    # Analog 0 (pos_H: 150.051, 200.100; pos_Na: empty)
-    # Analog 1 (pos_H: 214.07926 = 214.11565 - 0.03639)
     cc_off = np.zeros(2 * N_CARRIERS + 1, dtype=np.int64)
-    cc_off[1] = 2  # mol 0 pos_H has 2 peaks
+    cc_off[1] = 2
     cc_off[2:] = 2
-    cc_off[1 * N_CARRIERS + 1 :] = 3  # mol 1 pos_H has 1 peak
+    cc_off[1 * N_CARRIERS + 1 :] = 3
     cc_mz = np.array([150.051, 200.100, 214.07926], dtype=np.float32)
     cc_w = np.array([0.8, 0.9, 0.7], dtype=np.float32)
 
@@ -93,14 +87,10 @@ def test_carrier_class_modifinder_exact_and_isobaric():
         314.01565, np.array([0, 1], dtype=np.int64), np.array([300.0, 313.97926], dtype=np.float64),
         cc_off, cc_mz, cc_w, out_pa, out_fr,
     )
-    # Analog 0: peak 0 direct match (pos_H)
     assert np.isclose(out_pa[0, 0, 0, 0], 0.8)
     assert abs(out_pa[0, 0, 0, 1]) < 0.3
-    # Analog 0: peak 1 shifted match (214.11565 - 14.01565 = 200.100)
     assert np.isclose(out_pa[0, 1, 0, 2], 0.9)
-    # Analog 0: peak 2 is pos_Na -> MUST NOT match mol 0's pos_H peak at 150.051!
     assert out_pa[0, 2, 0, 0] == 0.0 and out_pa[0, 2, 0, 2] == 0.0
-    # Analog 1: isobaric 36.39 mDa shift MUST fire on peak 1!
     assert np.isclose(out_pa[0, 1, 1, 2], 0.7)
     assert abs(out_pa[0, 1, 1, 3]) < 0.1
     assert np.isclose(out_fr[0, 0, 0], 0.6 / 1.5, atol=1e-4)
@@ -110,17 +100,16 @@ def test_carrier_class_modifinder_exact_and_isobaric():
 def test_analog_zero_init_blind_identity_and_active_slice_isolation():
     model, vocab = _tiny_analog_writer(context=3)
     cfg = model.config
-    B = 4  # 2 queries + 2 alone
+    B = 4
     formula, ev = _fake_evidence(cfg, 2)
     formula_all = torch.cat([formula, formula], 0)
     tokens = torch.tensor([[1, 3, 3, 4, 2, 0, 0, 0]] * B)
 
-    # At init (zero-init peak_analog_out & ctx_attn.out), logits WITH analogs MUST equal logits WITHOUT analogs!
     with torch.inference_mode():
         logits_blind = model(tokens[:, :-1], formula_all, ev)
 
         ctx_ev = dict(ev)
-        ctx_ev["c_idx"] = torch.tensor([0], dtype=torch.long)  # only row 0 active!
+        ctx_ev["c_idx"] = torch.tensor([0], dtype=torch.long)
         ctx_ev["p_analog"] = torch.randn(1, cfg.peaks, cfg.context, 4).abs()
         ctx_ev["c_tok"] = torch.tensor([[[1, 3, 4, 2, 0, 0], [1, 3, 5, 2, 0, 0], [0, 0, 0, 0, 0, 0]]], dtype=torch.uint8)
         ctx_ev["c_formula"] = formula[:1, None, :].expand(1, cfg.context, -1).clone()
@@ -128,7 +117,6 @@ def test_analog_zero_init_blind_identity_and_active_slice_isolation():
         logits_ctx_init = model(tokens[:, :-1], formula_all, ctx_ev)
         assert torch.allclose(logits_blind, logits_ctx_init, atol=1e-5)
 
-        # Now perturb zero-init output weights -> row 0 changes, rows 1, 2, 3 remain BIT-IDENTICAL to blind!
         for attn in model.ctx_attn:
             attn.out.weight.normal_(0, 0.05)
         model.peak_analog_out.weight.normal_(0, 0.05)
@@ -136,7 +124,6 @@ def test_analog_zero_init_blind_identity_and_active_slice_isolation():
         assert not torch.allclose(logits_ctx_on[0], logits_blind[0], atol=1e-4)
         assert torch.allclose(logits_ctx_on[1:], logits_blind[1:], atol=1e-5)
 
-        # With all-pad c_tok (k=0) even with non-zero weights, row 0 equals blind with zero NaNs!
         ctx_empty = dict(ctx_ev)
         ctx_empty["c_tok"] = torch.zeros_like(ctx_ev["c_tok"])
         ctx_empty["p_analog"] = torch.zeros_like(ctx_ev["p_analog"])
@@ -147,7 +134,6 @@ def test_analog_zero_init_blind_identity_and_active_slice_isolation():
 
 def test_analog_guided_decode_matches_teacher_forcing():
     model, vocab = _tiny_analog_writer(context=2)
-    # Enable non-zero context weights to prove incremental step uses ctx_attn identically to decode!
     with torch.no_grad():
         for attn in model.ctx_attn:
             attn.out.weight.normal_(0, 0.1)
@@ -171,16 +157,14 @@ def test_analog_guided_decode_matches_teacher_forcing():
             width=4, length=cfg.max_len, guidance=0.5, ctx_mem=ctx_mem, ctx_mask=ctx_mask,
         )
         heavy = torch.zeros(1, model.token_atoms.shape[-1])
-        heavy[0, 0] = 2.0  # C2
+        heavy[0, 0] = 2.0
         gws.rng.manual_seed(7)
         gws.reset(heavy)
         for _ in range(5):
             gws._body()
 
-        # Verify exact parity with teacher-forced Writer.decode on the sampled prefix!
         ids = gws.ids[:, :6]
         rem = heavy.expand(4, -1)[:, None, :] - model.token_atoms[ids[:, :-1]].cumsum(1)
-        # Note: Writer.decode expects remaining AFTER each input token (`tokens` includes BOS at 0, atoms[BOS]=0).
         logits_c = model.decode(ids[:, :-1], rem, mc.expand(4, -1, -1), mkc.expand(4, -1),
                                 ctx_mem, ctx_mask, None, torch.zeros(4, dtype=torch.long))
         logits_p = model.decode(ids[:, :-1], rem, mp.expand(4, -1, -1), mkp.expand(4, -1))
@@ -206,13 +190,11 @@ def test_analog_guided_decode_matches_teacher_forcing():
         assert torch.allclose(gws.score_prior, sp_ref, atol=1e-4)
 
 
-
 def test_all_pad_context_equals_blind_bit_exact():
     """An all-pad context row (`c_tok == pad`, `p_analog == 0`) must match `p_analog=None` (`blind`) bit-for-bit,
     even after `peak_analog_out.bias` and `ctx_attn.out` become non-zero during training."""
     model, vocab = _tiny_analog_writer(context=2)
     cfg = model.config
-    # Populate non-zero weights/biases in both Channel A and Channel B to catch any unmasked bias leak!
     torch.manual_seed(7)
     with torch.no_grad():
         model.peak_analog_out.weight.normal_(std=0.2)
@@ -257,7 +239,6 @@ def test_kinetic_forward_wrapper_padding_slot_isolation():
         net.structure.rows.out.bias.normal_(std=0.1)
     wrapper = KineticForwardWrapper(net, adducts, with_isotopes=False).eval()
 
-    # Verify the sentinel-masking invariant directly on RowHead with synthetic padded slots.
     U, slots, d = 4, 8, 32
     frag = torch.randn(slots, d)
     glob = torch.randn(2, d)
@@ -276,26 +257,23 @@ def test_kinetic_forward_wrapper_padding_slot_isolation():
     with torch.no_grad():
         t1, _ = wrapper.rows_head(frag, glob, b, s_idx)
         frag2 = frag.clone()
-        frag2[3:] = 99.0  # drastically perturb padding slots
+        frag2[3:] = 99.0
         t2, _ = wrapper.rows_head(frag2, glob, b, s_idx)
     assert torch.equal(t1, t2), f"padding slots leaked into formula 0: max_abs={(t1 - t2).abs().max().item()}"
 
 
 def test_fill_decoy_absent_exact_and_carrier_isolation():
     """`fill_decoy_absent` measures contradicted analog/seed peak weight strictly inside acquired query carriers."""
-    adduct_carrier = np.array([0, 3], dtype=np.int8)  # 0: pos_H, 1: neg_H
-    s_adduct = np.array([[0]], dtype=np.int16)  # query only has pos_H!
+    adduct_carrier = np.array([0, 3], dtype=np.int8)
+    s_adduct = np.array([[0]], dtype=np.int16)
     p_slot = np.array([[0, 0]], dtype=np.uint8)
     p_mz = np.array([[150.050, 214.11565]], dtype=np.float32)
     p_w = np.array([[0.8, 0.6]], dtype=np.float32)
 
-    # Analog 0 (dm = +14.01565): pos_H peaks [150.051 (direct hit, w=0.5), 200.100 (shifted hit, w=0.3), 250.000 (absent, w=0.2)];
-    # neg_H peak [180.000 (w=1.0)] MUST be ignored because query has no neg_H spectrum!
-    # Analog 1 (dm = 0.0, same-formula DB seed): pos_H peaks [150.050 (hit, w=0.4), 199.000 (absent, w=0.6)].
     cc_off = np.zeros(2 * N_CARRIERS + 1, dtype=np.int64)
-    cc_off[1:4] = 3  # mol 0 pos_H: 0..3
-    cc_off[4] = 4    # mol 0 neg_H: 3..4
-    cc_off[5:] = 6   # mol 1 pos_H: 4..6
+    cc_off[1:4] = 3
+    cc_off[4] = 4
+    cc_off[5:] = 6
     cc_mz = np.array([150.051, 200.100, 250.000, 180.000, 150.050, 199.000], dtype=np.float32)
     cc_w = np.array([0.5, 0.3, 0.2, 1.0, 0.4, 0.6], dtype=np.float32)
 
@@ -307,7 +285,6 @@ def test_fill_decoy_absent_exact_and_carrier_isolation():
     )
     assert np.isclose(out_abs[0, 0], 0.2 / (0.5 + 0.3 + 0.2), atol=1e-4)
     assert np.isclose(out_abs[0, 1], 0.6 / (0.4 + 0.6), atol=1e-4)
-    # Exact carrier cosine for mol 1 (same-formula seed): only 150.050 matches (0.8 * 0.4) / sqrt((0.8^2+0.6^2)*(0.4^2+0.6^2))
     c1 = calc_carrier_cos(0, 2, p_slot, p_mz, p_w, s_adduct, adduct_carrier, 1, cc_off, cc_mz, cc_w)
     expected_c1 = (0.8 * 0.4) / np.sqrt((0.8**2 + 0.6**2) * (0.4**2 + 0.6**2))
     assert np.isclose(c1, expected_c1, atol=1e-4)
@@ -342,7 +319,6 @@ def test_context_v2_all_pad_unexplained_pool_and_slot_kind():
     tok[:, 1:4] = 3
     tok[:, 4] = vocab.eos
 
-    # 1. All-pad == blind bit-exact
     ev_pad = {
         **ev,
         "c_idx": torch.arange(2, dtype=torch.long),
@@ -356,17 +332,16 @@ def test_context_v2_all_pad_unexplained_pool_and_slot_kind():
         out_pad = model(tok[:, :-1], formula, ev_pad)
     assert torch.equal(out_pad, out_blind), f"context_v2 all-pad leaked: {(out_pad - out_blind).abs().max().item()}"
 
-    # 2. Unexplained peak pooling responds to peak 1 (dw=0, sw=0, p_w=0.5) even at dm=0
     c_tok = torch.tensor([[[1, 3, 4, 2, 0, 0], [0, 0, 0, 0, 0, 0]]], dtype=torch.uint8)
-    c_f = formula[:1, None, :].expand(1, cfg.context, -1).clone()  # dm = 0!
+    c_f = formula[:1, None, :].expand(1, cfg.context, -1).clone()
     p_an = torch.zeros(1, cfg.peaks, cfg.context, 4)
-    p_an[0, 0, 0, 0] = 0.9  # peak 0 explained directly; peaks 1 & 2 unexplained!
+    p_an[0, 0, 0, 0] = 0.9
     c_feat_m = torch.tensor([[[0.6, 0.6, 0.4, 0.0, 0.3, 0.0], [0.0] * 6]])
     c_feat_db = c_feat_m.clone()
-    c_feat_db[0, 0, 5] = 1.0  # flip slot_kind: measured (0) -> sim_db_seed (1)
+    c_feat_db[0, 0, 5] = 1.0
     mp = torch.randn(1, cfg.peaks, cfg.d)
     mp_mod = mp.clone()
-    mp_mod[0, 1] += 2.0  # perturb unexplained peak 1 only
+    mp_mod[0, 1] += 2.0
 
     with torch.no_grad():
         cm_a, _ = model.encode_context(formula[:1], mp, c_tok, c_f, c_feat_m, p_an, p_w=ev["p_w"][:1])
@@ -385,7 +360,6 @@ def test_context_v2_all_pad_unexplained_pool_and_slot_kind():
         )
     assert torch.equal(context, expected) and torch.equal(mask, expected_mask)
 
-    # 3. Missing p_w must raise ValueError
     try:
         model.encode_context(formula[:1], mp, c_tok, c_f, c_feat_m, p_an)
     except ValueError:

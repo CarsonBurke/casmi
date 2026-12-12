@@ -9,8 +9,6 @@ from pathlib import Path
 
 from scripts.v33.blind_split import BAGS, FORWARD, _sha
 
-# Recorded at split creation. Recomputing this from the local manifest alone
-# would silently accept a regenerated split after inspecting its outcomes.
 ARM_A_SHA256 = "6a15a883cf4d652ff1e5e6a7f0548df181304e6f7634121ee1271ac7aee2a368"
 TRAIN = BAGS / "pretrain_25k_fold1_only/train"
 SPECTRA = BAGS / "pretrain_25k/spectra"

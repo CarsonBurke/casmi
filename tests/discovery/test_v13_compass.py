@@ -10,7 +10,6 @@ from scripts.discovery.v13_compass import assign
 
 
 def case():
-    # First and third rows are two drawings of key 0, the later one has the opposite origin.
     anchor = 10.0 - 0.125 * np.arange(15)[None, :]
     scores = np.insert(anchor[0], 2, 9.82)
     source = np.insert(np.arange(15), 2, 0)
@@ -32,9 +31,9 @@ def test_earliest_representative_and_written():
 
 def test_joint_price_one_permutation():
     slots, scores, head, weak, valid = case()
-    weak[0, 1] = -1.5  # 9.875 + .5 - .375 ties 10 and retains original order
+    weak[0, 1] = -1.5
     assert not assign(slots, scores, head, weak, valid).any()
-    weak[0, 1] = -2.0  # exact cancellation
+    weak[0, 1] = -2.0
     assert not assign(slots, scores, head, weak, valid).any()
 
 

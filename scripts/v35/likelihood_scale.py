@@ -33,7 +33,6 @@ def validate_global(scores):
     raw, obs, unmatched, smooth = scores.astype(float).T
     require(((unmatched >= 0) & (unmatched <= 1)).all(), "invalid unmatched probability")
     relation = np.max(abs(raw - obs - ABSENCE * smooth))
-    # Invert the floor, avoiding log(1-u) when float32 unmatched mass rounded to one.
     matched = np.exp(smooth) * (1 + FLOOR) - FLOOR
     floor = np.max(abs(1 - matched - unmatched))
     require(max(floor, relation) < 1e-5, "physical scale mismatch")
@@ -131,8 +130,6 @@ def components(a, g, row):
         "incomplete marginal decomposition",
     )
     intensity_magnitude = total(abs(terms[0]) * weight[reliable], reliable)
-    # d log mixture / d log item intensity at fixed other terms equals its posterior.
-    # This is local sensitivity before simplex renormalization, not a model-parameter gradient.
     sensitivity = total((w * post).mean(axis=1))
     return dict(
         raw=raw,

@@ -65,7 +65,6 @@ class PeakBuffer:
         lengths = sidecar.off[scans + 1] - sidecar.off[scans]
         if not np.array_equal(lengths, counts) or lengths.sum() > self.output.shape[0]:
             raise ValueError("held peak feature rows disagree with their decoded spectrum slots")
-        # A shared physical scan can occur in two query slots. Copy each slot in the same order as p_mz and p_w.
         _copy_rows(self.host[slot].numpy().reshape(-1), sidecar.features.reshape(-1),
                    sidecar.off, scans, N_PEAK_FEATURES)
         self.output.copy_(self.host[slot], non_blocking=True)
@@ -184,7 +183,6 @@ def score_panel(net: ForwardModel, panel: StagedEval, sidecar, workers: int,
         pl.Series("mean_explained", np.bincount(cells, data[1], minlength=physical.height) / counts),
         pl.Series("scan_count", counts.astype(np.uint32)),
     )
-    # The input tape's counts came from the isotope-aware packer, which sizes tiles.
     match_name = "isotope_edges" if isotope is not None else "monoisotopic_edges"
     match_counts = {match_name: edges, "archived_packing_edges": int(panel.edges.sum()),
                     "edge_overflow": edge_overflow, "hit_overflow": hit_overflow}

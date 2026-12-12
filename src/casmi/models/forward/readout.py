@@ -125,7 +125,6 @@ class PeakCache:
         self.rows = fwd.select(*KEYS, "fwd_ll").with_row_index("_row").join(
             layout, on=KEYS, how="left", maintain_order="left")
         self.queries = {row["qid"]: row for row in queries.iter_rows(named=True)}
-        # Null is the sole unsupported-score representation. Inf/NaN must fail.
         if self.rows.filter(pl.col("fwd_ll").is_not_null() & ~pl.col("fwd_ll").is_finite()).height:
             raise ValueError("nonfinite forward likelihood")
         score_path = peaks / "scores.parquet"
@@ -151,7 +150,7 @@ class PeakCache:
             if off is None or count is None or off < 0 or count < 0 or off + count > len(self.weight):
                 raise ValueError(f"query {qid} has invalid peak bounds")
             if not count:
-                continue  # historical W1 policy: no measured peaks => null readout
+                continue
             bad = valid.filter(pl.col("peak_off").is_null() | pl.col("n_peaks").is_null()
                                | (pl.col("peak_off") < 0) | (pl.col("n_peaks") != count)
                                | (pl.col("peak_off") + count > len(self.density)))
@@ -202,7 +201,7 @@ def readout_scores(model_path: Path | str, peaks_path: Path | str, fwd_table: pl
         raise ValueError("held-out folds must be one per forward row, in -1..4")
     shape = tile_shape(max_peak_cells)
     network = load_readouts(model_path, device)
-    tiled = compiled(network, variants=2, fullgraph=True)  # one tile shape (`tile_shape`)
+    tiled = compiled(network, variants=2, fullgraph=True)
     table = PeakCache(peaks_path, fwd_table)
     output = np.full(fwd_table.height, np.nan, np.float32)
     nc, npk = shape

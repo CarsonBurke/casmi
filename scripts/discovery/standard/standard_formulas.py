@@ -57,7 +57,6 @@ def rows(lines):
 
 
 def assess(row):
-    # Retain the indicated charge magnitude on non-grammar labels for the audit only.
     expected = re.fullmatch(r"\[.*\]([+-])(\d*)", row["ADDUCT"])
     if expected is None:
         raise ValueError("unrecognised charge")

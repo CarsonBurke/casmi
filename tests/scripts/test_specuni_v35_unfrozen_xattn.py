@@ -51,13 +51,11 @@ def test_peak_atom_xattn_v2_zero_ulp_perm_invariance_and_grad_flow() -> None:
         resp_p=resp_p[:, perm], supp_p=supp_p[:, perm],
         cand_mol=cand_mol[:, perm], cand_valid=cand_valid[:, perm],
     )
-    # Exact 0.0 ULP candidate-permutation equivariance
     assert torch.equal(dh1[:, perm], dh2)
     assert torch.equal(dz1[:, perm], dz2)
     assert torch.equal(dh1[1, 6:], torch.zeros_like(dh1[1, 6:]))
     assert torch.equal(dz1[1, 6:], torch.zeros_like(dz1[1, 6:]))
 
-    # Zero-peak safety (exact 0 output when no valid peaks)
     dh0, dz0 = mod(
         mol_atoms=mol_atoms, mol_atom_valid=mol_atom_valid, qp=qp, peak_mz=peak_mz,
         precursor_mz=precursor_mz, w=w, peak_valid=torch.zeros_like(peak_valid), resp_p=resp_p, supp_p=supp_p,
@@ -66,7 +64,6 @@ def test_peak_atom_xattn_v2_zero_ulp_perm_invariance_and_grad_flow() -> None:
     assert torch.equal(dh0, torch.zeros_like(dh0))
     assert torch.equal(dz0, torch.zeros_like(dz0))
 
-    # Backward gradient flow into BOTH mol_atoms (unfrozen GNN) and PeakAtomCrossAttnV2 params
     loss = dh1.square().sum() + dz1.square().sum()
     loss.backward()
     assert mol_atoms.grad is not None and float(mol_atoms.grad.abs().max()) > 1e-6
@@ -77,12 +74,11 @@ def test_peak_atom_xattn_v2_zero_ulp_perm_invariance_and_grad_flow() -> None:
 
 def test_shared_scan_ce_drop_deduplication_exact_rate() -> None:
     torch.manual_seed(20261207)
-    # Every unique scan is shared across 2 right bags! Legacy OR would give ~66.9%; deduplicated gives ~42.5%
     n_unique = 4000
     B_r = 2000
     S_max = 4
     scans_a = torch.arange(n_unique, dtype=torch.long).view(B_r // 2, S_max)
-    bag_scans = torch.cat([scans_a, scans_a], dim=0)  # (B_r, S_max) with every scan shared by 2 bags
+    bag_scans = torch.cat([scans_a, scans_a], dim=0)
     bag_s_valid = torch.ones((B_r, S_max), dtype=torch.bool)
 
     drop_u = _sample_ce_drop_mask(
@@ -100,7 +96,6 @@ def test_make_perm_bags_prefers_acquisition_match() -> None:
     ]
     perm = make_perm_bags(bags, b_p=2)
     assert len(perm) == 2
-    # Bag 0 (1-scan, [M+H]+) should prefer Bag 2 (1-scan, [M+H]+) over Bag 1 (2-scan, [M-H]-)
     assert perm[0]["spectra"] == [30]
 
 
@@ -122,11 +117,9 @@ def test_differential_lr_and_freeze_bottom_gnn_layers() -> None:
         cascade_lr_scale=0.05,
         freeze_bottom_gnn_layers=3,
     )
-    # Bottom 3 GNN layers + embeddings must be frozen
     for i in range(3):
         assert all(not p.requires_grad for p in model.forward_v5.mol.layers[i].parameters())
     assert all(not p.requires_grad for p in model.forward_v5.mol.atom_emb.parameters())
-    # Top 3 GNN layers must be unfrozen at 3e-5
     for i in range(3, 6):
         assert all(p.requires_grad for p in model.forward_v5.mol.layers[i].parameters())
     lrs = sorted({round(g["lr"], 7) for g in groups})
@@ -180,7 +173,6 @@ def test_serve_loads_v35p1_peak_atom_xattn_strict_and_issuer_allowlist(tmp_path:
     ckpt_p = tmp_path / "v35p1_test.pt"
     torch.save({"config": asdict(cfg), "step": 2500, "model": m0.state_dict()}, ckpt_p)
 
-    # Mirrors src/casmi/pipeline/v15_clean/serve.py strict loading path
     ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
     su_cfg = SpecUniConfig(**ck["config"])
     m1 = SpecUni(su_cfg).eval()
@@ -195,8 +187,6 @@ def test_serve_loads_v35p1_peak_atom_xattn_strict_and_issuer_allowlist(tmp_path:
 def test_regime_score_scales_four_regimes_and_zero_ulp_perm_invariance() -> None:
     from casmi.specuni.model import compute_bag_regime_id
 
-    # 4 bags covering all 4 (has_ce, is_multiscan) regimes:
-    #   0: ce_present & multi_scan, 1: ce_present & 1_scan, 2: ce_absent & multi_scan, 3: ce_absent & 1_scan
     s_ce = torch.tensor(
         [
             [[20.0, float("nan")], [40.0, float("nan")]],
@@ -233,7 +223,6 @@ def test_regime_score_scales_four_regimes_and_zero_ulp_perm_invariance() -> None
 
     sc1 = m.combine_scores(ll, ion, rc, sd, cv, regime_id=rid)
     sc2 = m.combine_scores(ll[:, perm], ion[:, perm], rc[:, perm], sd[:, perm], cv[:, perm], regime_id=rid)
-    # Exact 0.0 ULP candidate-permutation equivariance + distinct regime scaling
     assert torch.equal(sc1[:, perm], sc2)
     assert not torch.allclose(bf[0], bf[2])
 
@@ -259,7 +248,6 @@ def test_score_no_duel_exact_per_regime_beta_duel() -> None:
     )
     m = SpecUni(cfg).eval()
     assert m.beta_regime is not None
-    # Set 4 distinct per-regime beta_duel values
     target_bds = [1.12, 0.94, 1.07, 0.85]
     with torch.no_grad():
         m.beta_regime.beta_duel_raw.copy_(torch.tensor([math.log(math.expm1(v)) for v in target_bds]))
@@ -290,7 +278,6 @@ def test_score_no_duel_exact_per_regime_beta_duel() -> None:
     for col in ("su36_score", "su36_ll_fwd", "su36_r_cross", "su36_s_duel"):
         assert is_allowed_extra_physics_col(col, slim_engines=True)
 
-    # Verify forward_rag_from_base respects regime_id (no silent fallback to regime 0)
     out_r0 = m.forward_rag_from_base(
         h_base=torch.zeros(4, 3, 32), qp=torch.zeros(4, 4, 32), w=torch.ones(4, 4),
         peak_valid=torch.ones(4, 4, dtype=torch.bool), cand_valid=cv, cand_formula_id=None,

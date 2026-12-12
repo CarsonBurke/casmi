@@ -104,8 +104,6 @@ def load(pin, device="cuda"):
     for arr in parameters.values():
         arr.flags.writeable = False
     folds.flags.writeable = False
-    # Reuse the authenticated bytes through a read-only view. Downstream can
-    # pass its own chunk or leave ions unspecified to avoid a second full copy.
     inputs = rel_ions.load_fit()
     owners = inputs.owners
     require(data.sha(owners) == fit.fit_projection.OWNERS_SHA, "changed FIT observations")

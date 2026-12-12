@@ -228,8 +228,6 @@ def run(args: argparse.Namespace) -> dict:
     assert near["smiles"].null_count() == 0, "an --exclude-neighbours structure without corpus SMILES"
     rows = pl.read_parquet(args.exclude_rows, columns=["smiles"])["smiles"].drop_nulls().unique()
     cands = rows.to_list()
-    # Excluded by key too: the candidates and every drawing of the evaluated truths' neighbours (their tautomers and
-    # other drawings have other graph hashes).
     rows = pl.concat([rows, pl.Series("smiles", sum(pooled(neighbour_smiles, [near["smiles"].to_list()[i : i + 64]
                                                                                   for i in range(0, near.height, 64)],
                                                            args.workers, np.zeros(0, np.uint64)), []),
@@ -248,8 +246,6 @@ def run(args: argparse.Namespace) -> dict:
     bit_ids = np.array([i for p in parts for i in p[2]], np.int64)
     packed = np.concatenate([p[3] for p in parts])
     del parts
-    # Keyed against the corpus and the excluded structures alike: a product of an excluded structure's key that the
-    # graph hash missed (another drawing of it, a tautomer) is keyed, and dropped below.
     say(f"{products.height} products drawn for {own.height} owners")
     keys = keys_sharing(products["smiles"], pl.concat([corpus["smiles"], near["smiles"], rows]), args.workers)
     say(f"{int((keys != b'').sum())} products keyed")
@@ -258,7 +254,6 @@ def run(args: argparse.Namespace) -> dict:
     t3 = time.monotonic()
     own_key = products.select("mol_id").join(own.select("mol_id", "key"), on="mol_id", how="left", maintain_order="left")["key"]
     same_key = (key_strings(keys) == own_key).fill_null(False)
-    # The excluded candidates' keys, gated the other way: only a candidate sharing a skeleton with a product is keyed.
     banned = pl.concat([near["key"], key_strings(keys_sharing(rows, products["smiles"], args.workers))]).drop_nulls().unique()
     keyed_banned = key_strings(keys).is_in(banned.implode()).fill_null(False).to_numpy()
     say(f"{banned.len()} excluded keys; {int(keyed_banned.sum())} products of them")

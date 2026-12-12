@@ -46,8 +46,6 @@ def _accepted(vocab, formula, block, floor):
 
 
 def _resolve_extra(vocab, blocks, native):
-    # Retain only the best 16 unique proposals and one draw block. A tie
-    # always favors an earlier route, then the earlier draw in that route.
     blocked = {p.key for p in native}
     ranked = []
     for formula, block in blocks:
@@ -96,7 +94,6 @@ def _issue(writer, source, donors, menu, budgets, supported, dtype):
         for route, (formula, count) in enumerate(zip(routes, draws, strict=True)):
             if not count:
                 continue
-            # Only the final native formula can occupy multiple slots.
             if previous is None or not np.array_equal(previous, formula):
                 with cuda_autocast(writer.device, dtype):
                     heavy = writer._condition(source, donors, formula.copy())

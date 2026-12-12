@@ -34,7 +34,7 @@ def tree(pid: int) -> list[int]:
         try:
             for task in Path(f"/proc/{p}/task").iterdir():
                 stack += [int(c) for c in (task / "children").read_text().split()]
-        except OSError:  # exited between listing and reading
+        except OSError:
             continue
     return out
 
@@ -80,7 +80,7 @@ def main() -> None:
 
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
-    if args.timeline is not None:  # stamp the command's output with the timeline's clock
+    if args.timeline is not None:
         for line in child.stdout:
             sys.stdout.write(f"[{time.monotonic() - start:8.1f}s] {line}")
             sys.stdout.flush()
@@ -100,7 +100,7 @@ def main() -> None:
     if args.record is not None:
         with args.record.open("a") as f:
             f.write(line + "\n")
-    sys.exit(code if code >= 0 else 128 - code)  # killed by signal N: 128 + N, as a shell reports it
+    sys.exit(code if code >= 0 else 128 - code)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,6 @@ from casmi.physics import precursor_iso_ppm as isotope
 
 ARMS = ("original", "shift", "mixture", "independent", "joint", "reflected", "rare", "extra")
 MODES = ("stationary", "calibrated", "rounded", "narrow")
-# 1% diffuse contamination over a region of 1,000,000 ppm.
 FLOOR = 1e-8
 ODDS = np.exp(-6.0)
 ISOTOPES = (
@@ -45,7 +44,6 @@ class Measurements:
     counts: np.ndarray
     adduct: np.ndarray
     mz: np.ndarray
-    # Observed minus true in Da, corresponding spread, weight within carrier.
     correction: np.ndarray
     spread: np.ndarray
     weight: np.ndarray
@@ -116,7 +114,6 @@ def observed(batch, counts, known, ticks):
     center = np.add.reduceat(shift[order], first) / size
     spread = np.sqrt(np.add.reduceat((shift[order] - np.repeat(center, size)) ** 2, first) / size)
     canonical = [_ion(name) for name in names]
-    # Alias spellings of one physical ion must not buy a second vote.
     ident = np.array([canonical.index(k) for k in canonical])[adduct]
     code = owner * len(names) + ident
     _, back, pairs = np.unique(code, return_inverse=True, return_counts=True)

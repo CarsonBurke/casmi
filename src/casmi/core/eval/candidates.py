@@ -31,8 +31,6 @@ from casmi.structure.digests import skeletons
 
 ROOT = Path(__file__).resolve().parents[4]
 DB = ROOT / "data/db/structures.parquet"
-# The parquet key cache that `metric_keys` read until 2026-11-21, superseded by `chem.MetricKeys` (which holds its rows).
-# Only scripts that record its parts as provenance or extend it directly still name it; new code calls `metric_keys`.
 LEGACY_KEY_CACHE = CACHE / "metric_keys_nostereo"
 
 
@@ -50,10 +48,7 @@ def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-# Pools whose precursor m/z are mostly theoretical values (library records computed from the
-# structure: |error| < 0.1 ppm for 25 % of pub spectra) rather than measurements.
 EXACT_PRECURSOR_POOLS = ("pub",)
-# Pools measured on the test instrument, whose query-mass errors stand in for the exact ones.
 MEASURED_POOLS = ("np", "e180")
 
 
@@ -85,7 +80,7 @@ def metric_keys(smiles: list[str], workers: int, *, store: Path | None = None,
         key=pl.when(pl.col("key") != "").then("key"))
 
 
-BUCKET = 100.0  # mass buckets per Da for window joins
+BUCKET = 100.0
 
 
 def window_buckets(windows: pl.DataFrame) -> pl.DataFrame:
@@ -146,7 +141,6 @@ def label_truth(rows: pl.DataFrame, truth: pl.DataFrame, workers: int) -> pl.Ser
     r = (rows.select("qid", "smiles", "formula").with_row_index("row").join(hill, on="formula", how="left")
          .join(truth, on="qid"))
     same_formula = r.filter(pl.col("hill") == pl.col("true_hill"))
-    # One lookup for both sides: each costs a pass over the structure store's index.
     uniq = pl.concat([same_formula["smiles"], truth["true_smiles"]]).unique().drop_nulls()
     skel = pl.DataFrame({"smiles": uniq, "skel": skeletons(uniq.to_list(), workers, extend=False)})
     near = (same_formula.join(skel, on="smiles")
@@ -185,8 +179,6 @@ def alternate_candidates(
     if exclusions is not None and not exclusions.absent.is_empty():
         absent = exclusions.absent.select(pl.col("qid").cast(resolved.schema["qid"]), metric_key="key")
         resolved = resolved.join(absent, on=["qid", "metric_key"], how="anti")
-    # The decimal namespace cannot collide with the all-uppercase 14-letter InChIKey block.
-    # The source Parquet row ordinal is unique and stable within its signed release.
     return resolved.with_columns(
         ik14=pl.concat_str(pl.lit("v"), pl.col("drawing_row").cast(pl.String).str.zfill(13)),
         in_coconut=pl.col("provenance").list.eval(pl.element().struct.field("source") == "coconut").list.any(),
@@ -279,8 +271,6 @@ def main() -> None:
         summarize(cands, queries)
         return
 
-    # Library structures whose spectra are withheld (C2/C3 held-out molecules) are excluded: in the
-    # test, class-2/3 structures reach the candidate list only through the databases.
     library = library_structures(np.load(ROOT / "data/splits/train_excluded_mols.npy"))
     phase("loaded inputs")
     variants = None if args.no_drawing_variants else drawing_variants(args.drawing_variants)
@@ -288,7 +278,6 @@ def main() -> None:
     phase(f"retrieved {cands.height} rows")
     cands = cands.with_columns(label_truth(cands, truth, args.workers))
     phase("labelled")
-    # C3: the true structure (every tautomeric form of it) is absent from every database and the library.
     cands = cands.filter(~(pl.col("qid").is_in(c3.to_list()) & pl.col("is_true")))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     cands.sort("qid", "ik14").write_parquet(args.out)

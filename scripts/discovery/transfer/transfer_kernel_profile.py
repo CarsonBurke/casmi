@@ -66,8 +66,6 @@ def profile(b, k, dtype):
         if not all(torch.equal(a, b) for a, b in zip(actual, old, strict=True)):
             raise RuntimeError("different reductions across replays")
     del old
-    # Mutate all four inputs. Preserve the mask for probabilities by leaving
-    # candidate slots in place while relabeling rooted IDs across the batch.
     code, prob, choice, table = inputs
     code.copy_(torch.where(code > 0, VOCAB - code, 0))
     prob.square_()

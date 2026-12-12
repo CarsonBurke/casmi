@@ -112,7 +112,7 @@ def pieces(draws: list[str]) -> dict[str, tuple[Formula, int]]:
             _, dc = cuts(s)
         except Exception:  # noqa: BLE001 - `cuts` rejects some drawings by raising
             continue
-        for core, other, _n, f in dc:  # both sides: `cuts` does not always list a cut both ways
+        for core, other, _n, f in dc:
             fc = formula(f)
             for piece, fp in ((core, fc), (other, minus(whole, fc))):
                 if fp is not None and piece not in out:
@@ -132,7 +132,7 @@ def joins(draws: list[str], target: Formula) -> list[tuple[int, int, str, str]]:
             continue
         for a, ra in ps:
             for b, rb in by_f[g]:
-                if f == g and b < a:  # one formula on both sides: each unordered pair once, self-pairs (dimers) kept
+                if f == g and b < a:
                     continue
                 if a == HYDROGEN and b == HYDROGEN:
                     continue
@@ -190,7 +190,7 @@ def propose(task: tuple[int, list[str], str, int, str | None]) -> pl.DataFrame:
     return pl.DataFrame(out, schema=SCHEMA, orient="row").with_columns(is_true=pl.col("ik14").is_in(list(truths)))
 
 
-MATE_SAMPLE = 250  # clean z_mate queries read beside clean z (seed 0): the familiar-series contrast
+MATE_SAMPLE = 250
 
 
 def panel() -> pl.DataFrame:
@@ -206,16 +206,12 @@ def build(out: Path, max_cands: int, workers: int) -> dict:
     t = pl.read_parquet(NOVEL / "truths.parquet").select("qid", "smiles").join(panel(), on="qid")
     s = pl.read_parquet(NOVEL / "seeds.parquet").filter(pl.col("source") == "az").sort("qid", "rank")
     draws = s.group_by("qid", maintain_order=True).agg("smiles")
-    # the query formula: A drew at the truth's formula, so every draw carries it; read it off the first valid draw
     x = t.rename({"smiles": "truth"}).join(draws, on="qid", how="inner")
     tasks = []
     for qid, truth, sm in zip(x["qid"].to_list(), x["truth"].to_list(), x["smiles"].to_list(), strict=True):
         f = next((CalcMolFormula(m) for m in map(Chem.MolFromSmiles, sm) if m is not None), None)
         if f is not None:
             tasks.append((qid, sm, f, max_cands, truth))
-    # Each query's proposals go to parts/ as it finishes: memory stays one query's, a stopped build resumes from the
-    # parts it has, and progress is visible. (The first build held every query's frames until one concatenation:
-    # about 1 MB a query, 4.2 GB at its end.)
     parts = out / "parts"
     parts.mkdir(parents=True, exist_ok=True)
     todo = [task for task in tasks if not (parts / f"{task[0]}.parquet").is_file()]
@@ -248,7 +244,7 @@ BUCKET = ROOT / "data/aligned/cands_holdout/table.parquet"
 RUNS = (ROOT / "data").resolve().parent / "runs"
 A_SCORES = RUNS / "aligned/ab/novel-z/holdout_bucket/scores"
 F_SCORES = RUNS / "one/forward/f0/holdout_bucket/scores/f_ll.parquet"
-PMI_WEIGHT = .1  # K1's pick on clean z (agents/objective/k1_out.txt: F + a x prior + b x pmi at a 0, b .1)
+PMI_WEIGHT = .1
 SCORERS = {"S1": {"F": 1.0, "pmi": PMI_WEIGHT}, "S2": {"F": 1.0}, "S3": {"canon": 1.0}}
 
 
@@ -279,10 +275,10 @@ def _scored(table: pl.DataFrame, a_dir: Path, f_path: Path) -> pl.DataFrame:
 def _rr(rows: pl.DataFrame, weights: dict[str, float], offset: float = 0.0) -> pl.DataFrame:
     """Per query of `rows` (qid, is_true, prop, score columns): the truth's expected RR@25 under the weighted score,
     each proposal row (`prop`) shifted by `offset` (+-inf: every proposal above or below every catalogue row)."""
-    s = reduce(operator.add, [pl.col(c) * w for c, w in weights.items()])  # a null term leaves the score null
-    if np.isneginf(offset):  # proposals last: an unscored proposal too, so this is the catalogue-only order
+    s = reduce(operator.add, [pl.col(c) * w for c, w in weights.items()])
+    if np.isneginf(offset):
         s = pl.when("prop").then(s.fill_null(0.0) - 1e12).otherwise(s)
-    elif offset:  # a large finite shift stands for +inf: scores are log-likelihood sums of at most thousands of nats
+    elif offset:
         s = s + pl.when("prop").then(pl.lit(float(min(offset, 1e9)))).otherwise(0.0)
     r = rows.with_columns(s=s)
     t = r.filter("is_true").select("qid", ts="s")
@@ -295,7 +291,6 @@ def _rr(rows: pl.DataFrame, weights: dict[str, float], offset: float = 0.0) -> p
     return c.select("qid", rr=pl.Series(np.where(c["ts"].is_null().to_numpy(), 0.0, rr)))
 
 
-# The channel split as one offset on every proposal row, in the score's units (nats); +-inf: proposals last or first.
 OFFSETS = (-np.inf, -64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, np.inf)
 P_ABSENT = tuple(round(x, 2) for x in np.linspace(0, 1, 11))
 
@@ -306,7 +301,7 @@ def CELLS(pool: np.ndarray) -> list[tuple[str, np.ndarray]]:  # noqa: N802 - a t
     return [(c, m) for c, m in cells if m.any()]
 
 
-SERIES = NOVEL / "series_members.parquet"  # per qid, A's training molecules carrying a half-core of the truth
+SERIES = NOVEL / "series_members.parquet"
 
 
 def _series(per: pl.DataFrame) -> pl.DataFrame:
@@ -316,7 +311,7 @@ def _series(per: pl.DataFrame) -> pl.DataFrame:
     return per.join(m, on="qid", how="left", maintain_order="left")
 
 
-TOP = 32  # proposals per query and scorer keyed by metric key: with the truth at rank <= 25, at most 24 rows are above
+TOP = 32
 
 
 def _metric_keys(smiles: list[str]) -> list[str | None]:
@@ -345,7 +340,6 @@ def _metric_dedupe(props: pl.DataFrame, catalogue: pl.DataFrame, workers: int = 
     listed = props.join(catalogue.select("qid", key="ik14"), on=["qid", "key"], how="semi")["i"]
     order = props.sort(["qid", pl.col("source") != "draw", "rank"])
     order = order.filter(pl.col("i").is_in(listed.implode()).not_())
-    # a key once a query, and the truth once (its drawings are one metric key whether or not they were keyed here)
     repeat = order.filter((pl.int_range(pl.len()).over("qid", "key") > 0)
                           | (pl.col("is_true") & (pl.col("is_true").cum_sum().over("qid") > 1)))["i"]
     drop = pl.concat([listed, repeat]).unique()
@@ -406,15 +400,12 @@ def read(out: Path, n: int, boot: int = 2000) -> dict:
             g = m & (per["truth_source"] == src).fill_null(False).to_numpy()
             r[f"C3 present {src}"] = {"n": int(g.sum()), **{f"{a} {name}": float(grid[(a, "C3", name, 0.0)][g].mean())
                                                            for a in ("D", "X") for name in SCORERS}}
-        # the loss budget's question: crossover-only truths with and without a training series member
         for fam in (True, False):
             g = m & (per["truth_source"] == "cross").fill_null(False).to_numpy() & (per["series"] == fam).fill_null(False).to_numpy()
             r[f"C3 present cross, series {'in' if fam else 'not in'} training"] = {
                 "n": int(g.sum()), **{f"X {name}": float(grid[("X", "C3", name, 0.0)][g].mean()) if g.any() else None
                                       for name in SCORERS}}
         res[cell] = r
-    # the channel split against the absent share, on clean z: S1 with the proposal offset cross-fitted over qid
-    # parity halves
     z = CELLS(pool)[0][1]
     grid = {k: v[z] for k, v in grid.items()}
     half = (per["qid"].to_numpy()[z] % 2).astype(bool)
@@ -458,7 +449,6 @@ def reach(out: Path, n: int) -> dict:
                  how="left", maintain_order="left")
     for arm, rows in (("D", props.filter(pl.col("source") == "draw")), ("X", props)):
         for col in ("canon", "pmi"):
-            # the truth's rank among the arm's proposals by the score; ties count half (null scores last)
             r = (rows.with_columns(s=pl.col(col).fill_null(-np.inf)).join(
                 rows.filter("is_true").select("qid", ts=pl.col(col).fill_null(-np.inf)), on="qid")
                 .group_by("qid").agg(rank=1 + (pl.col("s") > pl.col("ts")).sum()

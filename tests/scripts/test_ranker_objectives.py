@@ -21,7 +21,7 @@ def lists(seed=0, queries=6, size=40, extra=0):
     return qids, label, keys, rng.normal(size=len(qids))
 
 
-L2 = 1.0  # a leaf's value is -sum(g) / (sum(h) + L2): checks g's scale, not only g / h
+L2 = 1.0
 
 
 def native_step(qids, label, init, weight):
@@ -75,5 +75,5 @@ def test_only_each_keys_best_drawing_gets_gradient():
     s = np.array([0.1, 0.5, 0.9, 0.2, 0.0, -0.3])
     for f in (objectives.key_ndcg, objectives.key_mrr, objectives.key_softmax):
         g, _ = f(objectives.ListMeta.build(qids, label, keys, np.ones(6)))(s, None)
-        assert g[0] == 0 and g[3] == 0  # the truth's and rival A's weaker drawings
+        assert g[0] == 0 and g[3] == 0
         assert g[1] < 0 and g[2] > 0

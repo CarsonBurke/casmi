@@ -69,7 +69,6 @@ def shift_sites(graph: Graph, query: np.ndarray, donor: np.ndarray, precursor: f
     matches = np.zeros(len(donor_mz), np.int32)
     for cut in bridges(graph):
         base = atom_mass[cut.side].sum() + carrier
-        # H transfer at a cleavage can leave the drawn H count, add one, or remove one.
         errors = base + np.arange(-1, 2)[:, None] * ELEMENT_MASSES[H] - donor_mz
         where = np.flatnonzero(np.min(np.abs(errors), axis=0) <= .02)
         for i in where:
@@ -95,8 +94,6 @@ def neighbours(graph: Graph, target: tuple[int, ...], remaining: int, references
     choices = tuple(planned(delta, remaining))
     cuts = tuple(bridges(graph)) if any(m.kind in ("detach", "exchange", "move") for m in choices) else ()
     parent_id = int(wl_hash(graph.element, graph.hs, graph.bonds))
-    # One WL representative per drawing neighbourhood at this cheap stage. Only nominated drawings
-    # become beam entries, where the caller uses the actual competition key.
     tailoring: dict[int, Neighbour] = {}
     for move in choices:
         for product, touched in tailor(graph, cuts, move):
@@ -114,7 +111,6 @@ def neighbours(graph: Graph, target: tuple[int, ...], remaining: int, references
     if delta == ZERO or (remaining > 1 and delta in DIRECT):
         switch, hashes, similarity, _ = expand(graph.element, graph.hs, graph.bonds, references)
         if len(sites):
-            # Hydrogen is encoded as -1. Average the touched heavy atoms only.
             touched = switch[:, 3:]
             present = touched >= 0
             site = (sites[touched.clip(min=0)] * present).sum(1) / present.sum(1)
@@ -131,7 +127,6 @@ def neighbours(graph: Graph, target: tuple[int, ...], remaining: int, references
                 if ok:
                     yield Neighbour(Graph(graph.element, hs, bonds), "switch", float(similarity[i]))
 
-        # Reserve room for each family. One family's larger menu must not consume both quotas.
         changed = list(islice(switches(), limit - min(len(tail), limit // 2)))
         tail = tail[:limit - len(changed)]
         yield from sorted([*tail, *changed], key=lambda v: -v.proxy)

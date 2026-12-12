@@ -33,7 +33,7 @@ from casmi.e2s.ktrain import (
 )
 from casmi.forward.model import ForwardConfig, ForwardModel
 
-C = 4  # the toy's longest list
+C = 4
 
 
 @pytest.fixture(scope="module")
@@ -53,7 +53,7 @@ def toy(packed):  # noqa: F811
 def holding_shape(store, ps, i_mol, i_spec) -> RaggedShape:
     """A shape holding all of these instances in one batch, edges counted."""
     costs = Costs.of(store, ps, i_mol, i_spec)
-    budget = int(costs.inst[:, INST_COSTS.index("pairs")].sum())  # the pair budget: all of them
+    budget = int(costs.inst[:, INST_COSTS.index("pairs")].sum())
     probe = RaggedShape.fit(costs, budget, 1.0, 64, 16)
     v = probe.views(RaggedCollator(store, ps, probe)(i_mol, i_spec)["buf"])
     edges = count_edges(v, probe)[0][: len(i_mol)].numpy()
@@ -117,7 +117,7 @@ def test_pack_items_keeps_items_whole_under_limits():
                     inst_cost[lo:hi].sum(0), e - a]
         assert np.array_equal(totals[b], ref)
         assert over[b] == (not (ref <= limits).all()) and (not over[b] or e - a == 1)
-        if e < 200:  # the next item would not have fitted
+        if e < 200:
             lo2, hi2 = lo, item_off[e + 1]
             nxt = np.r_[mol_cost[np.unique(i_mol[lo2:hi2])].sum(0), spec_cost[np.unique(i_spec[lo2:hi2])].sum(0),
                         inst_cost[lo2:hi2].sum(0), e + 1 - a]
@@ -134,7 +134,7 @@ def test_kread_equals_ragged_forward_model(packed, frag_layers):  # noqa: F811
     torch.manual_seed(0)
     cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=len(spectra.adducts), frag_layers=frag_layers)
     ref = ForwardModel(cfg).eval()
-    for p in ref.parameters():  # zero-initialised outputs would hide differences
+    for p in ref.parameters():
         p.data.add_(0.02 * torch.randn_like(p))
     net = KNet(cfg).eval()
     net.f.load_state_dict(ref.state_dict())
@@ -166,7 +166,6 @@ def test_kcollator_rank_fields(toy):
     shape, nll, rank, (n_mol, r_mol, r_spec, item_off, cell) = rank_case(toy)
     v = shape.views(KCollator(store, ps, shape, g)(nll, rank)["buf"].numpy())
     nn_, nr = len(n_mol), len(r_mol)
-    # Unit 0 (group 0, 4 rows, 2 spectra) rows c-major: cell c for instances 2c, 2c + 1.
     assert cell[:8].tolist() == [0, 0, 1, 1, 2, 2, 3, 3] and r_spec[:8].tolist() == [0, 2] * 4
     assert v["i_nll"][:nn_].all() and not v["i_nll"][nn_:].any()
     unit = np.repeat(np.arange(3), np.diff(item_off))
@@ -177,7 +176,6 @@ def test_kcollator_rank_fields(toy):
     for u, grp in enumerate((0, 0, 1)):
         rows = g.l_row[g.g_off[grp] : g.g_off[grp + 1]]
         assert np.array_equal(mols[v["q_mol"][u * C : u * C + len(rows)]], rows)
-    # The prior's denominator: every row but another member's truth.
     assert v["q_prior"][:4].tolist() == [1, 0, 1, 1] and v["q_prior"][4:8].tolist() == [0, 1, 1, 1]
     assert v["q_prior"][8:11].tolist() == [1, 0, 1]
 
@@ -195,7 +193,6 @@ def test_kloss_ce_and_prior_against_reference(toy):
     v = shape.views(KCollator(store, ps, shape, g)(nll, rank)["buf"])
     with torch.no_grad():
         out = KLoss(net, shape, 4)(v)
-        # Reference: each instance alone through KRead on its own shape.
         def one(m, s):
             rs = holding_shape(store, ps, np.array([m]), np.array([s]))
             o = KRead(net, rs, 4)(rs.views(RaggedCollator(store, ps, rs)(np.array([m]), np.array([s]))["buf"]))
@@ -269,9 +266,6 @@ def test_gate_detach_stops_only_the_ce_path_into_the_gate(toy):
     assert any(not torch.allclose(c1[n], c0[n]) for n in names if not n.startswith("noise_head"))
 
 
-# ------------------------------------------------------------------------------------------------------- reads
-
-
 def s1_case(u_own, u_donors, kinds, prior=None, donor_row=None):
     """One query per list; lists given as score vectors with the truth first."""
     q = np.concatenate([np.full(len(k), i) for i, k in enumerate(kinds)])
@@ -291,16 +285,13 @@ def test_s1_ranks_with_ties_rival_sets_and_window_scaling():
     own = [np.array([5.0, 6, 5, 1, 9]), np.array([3.0, 1, 2, 4, 0])]
     index, raw = s1_case(own, [], kinds)
     s1 = kread.S1(index, raw)
-    # Query 0: all rivals {6, 5, 1}: 1 better, 1 tied; generated {5, 1}: 0 better, 1 tied; slice {6}: 1 better.
     from casmi.metric import expected_rr
 
     assert s1.own("all")["rr"][0] == pytest.approx(expected_rr(np.array([1]), np.array([1]))[0])
     assert s1.own("generated")["top1"][0] == pytest.approx(0.5)
     assert s1.own("slice")["top1"][0] == 0
     assert s1.own("multi")["rr"][0] == pytest.approx(expected_rr(np.array([2]), np.array([1]))[0])
-    # Window scaled to its full 10 rows: query 1 has 1 of 2 window rows better -> 5 of 10.
     assert s1.own("multi_full")["rr"][1] == pytest.approx(expected_rr(np.array([5]), np.array([0]))[0])
-    # The prior moves the own read; lambda 1 with a prior favouring query 0's truth lifts it to rank 1.
     raw["s1_prior"] = np.array([2.0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
     assert kread.S1(index, raw).own("all", 1.0)["top1"][0] == 1
 
@@ -320,7 +311,7 @@ def test_swap_leaves_the_donor_structure_out():
     read leaves that row out."""
     kinds = [np.array([0, 1, 2])]
     donor_row = np.zeros((3, 2), bool)
-    donor_row[1, 1] = True  # row 1 is donor 1's structure
+    donor_row[1, 1] = True
     index, raw = s1_case([np.array([1.0, 0, 0])], [[np.array([1.0, 5, 0])]], kinds, donor_row=donor_row)
     assert kread.S1(index, raw).swap("all")["top1"][0] == 1
     index["s1_donor_row"][:] = False
@@ -336,7 +327,6 @@ def test_s1_held_marks_queries_by_their_corpus_structure_or_listed_truth_key(tmp
                   "ik14": ["A", "X", "B", "A", "C", "D"], "is_true": [True, False, True, False, True, True]}
                  ).write_parquet(tmp_path / "lists.parquet")
     ex = Exclusion(spectra=np.zeros(0, bool), mols=np.array([1], np.uint32), keys=pl.Series(["A", "C"]))
-    # By qid: 10 held by its structure (and key A), 20's truth B is free (A is only its rival), 30 held by key alone.
     assert kread.s1_held(ex, tmp_path).tolist() == [True, False, True, False]
     pl.DataFrame({"qid": pl.Series([10, 20, 30], dtype=pl.UInt32), "ik14": ["A", "B", "C"], "is_true": [True] * 3}
                  ).write_parquet(tmp_path / "lists.parquet")
@@ -373,7 +363,7 @@ def test_held_free_reads_count_only_the_queries_a_read_covered(tmp_path):
     np.savez(tmp_path / "reads/10.npz", **raw)
     fast = dict(raw, s1_u=np.where(np.repeat(np.arange(nq) < 4, 3)[:, None], raw["s1_u"], np.nan))
     np.savez(tmp_path / "reads/5.npz", **fast)
-    held = np.arange(nq) % 4 == 0  # queries 0 and 4
+    held = np.arange(nq) % 4 == 0
     got = kread.held_free(tmp_path, held, None, (0.0,))
     assert [(r["step"], r["read"], r["all"]["queries"], r["held_free"]["queries"]) for r in got] == [
         (5, "fast", 4, 3), (10, "full", 8, 6)]
@@ -385,16 +375,16 @@ def test_lambda_is_cross_fitted_over_query_halves():
     the other half's lambda, not its own."""
     nq = 40
     kinds = [np.array([0, 1, 2])] * nq
-    own = [np.array([0.0, 0.5, -1]) for _ in range(nq)]  # the truth loses to the slice row by .5
+    own = [np.array([0.0, 0.5, -1]) for _ in range(nq)]
     index, raw = s1_case(own, [], kinds)
     s1 = kread.S1(index, raw)
-    helped = s1.half  # the prior lifts the truth only in half A
+    helped = s1.half
     raw["s1_prior"] = np.concatenate([[1.0 if helped[q] else 0.0, 0, 0] for q in range(nq)])
     s1 = kread.S1(index, raw)
     lam_a, lam_b = s1.lambdas((0.0, 1.0))
-    assert lam_a == 0.0 and lam_b == 1.0  # A's lambda from B (no help there); B's from A
+    assert lam_a == 0.0 and lam_b == 1.0
     x = s1.own_x("all", (lam_a, lam_b))["top1"]
-    assert (x[helped] == 0).all() and (x[~helped] == 0).all()  # in-sample, lambda 1 would have won half A
+    assert (x[helped] == 0).all() and (x[~helped] == 0).all()
 
 
 def test_paired_sel_and_verdict():
@@ -409,11 +399,10 @@ def test_paired_sel_and_verdict():
 
 def test_nll_guard_is_paired_with_a_tolerance():
     rng = np.random.default_rng(0)
-    ref = rng.normal(3, 2, 2000)  # between-spectrum spread is large; the paired difference is small
+    ref = rng.normal(3, 2, 2000)
     g = kread.nll_guard(ref + 0.01 + rng.normal(0, 0.02, 2000), ref, 0.03)
     assert g["ok"] and g["se"] < 0.002
     assert not kread.nll_guard(ref + 0.05, ref, 0.03)["ok"]
-    # Clustered: 500 queries of 4 spectra sharing a query-level shift; the SE is the query-level one, not 1/2 of it.
     q = np.repeat(np.arange(500), 4)
     shift = np.repeat(rng.normal(0, 0.05, 500), 4)
     d = kread.nll_guard(ref + shift + rng.normal(0, 0.001, 2000), ref, 0.03, q)
@@ -448,13 +437,9 @@ def test_nll_noise_is_the_se_of_a_mean():
 
 def test_s2_swap_leaves_both_truths_out():
     """Two members of one list: under the other's spectra, the truth ranks among rivals that exclude the donor's truth."""
-    # List of 3: positions 0 (member a's truth), 1 (member b's truth), 2 (a negative).
     index = {"s2_m": np.repeat([0, 1], 3), "s2_pos": np.tile([0, 1, 2], 2), "s2_truth": np.repeat([0, 1], 3),
              "s2_group": np.zeros(6, np.int64), "s2_kind": np.tile([0, 0, 1], 2), "s2_drawn": np.tile([1, 0, 0], 2),
              "s2_row": np.tile([7, 8, 9], 2), "s2_nspec": np.full(6, 2)}
-    # Under a's spectra u = (2, 5, 1); under b's, (3, 9, 4). Own reads keep the other member's truth as a rival:
-    # a loses to 5, b wins. Swap: a under b's spectra, 3 against the negative's 4 alone (b's 9 left out): loses;
-    # b under a's, 5 against 1 alone (a's 2 left out either way): wins.
     raw = {"s2_u": np.array([2.0, 5, 1, 3, 9, 4]), "s2_gate": np.zeros(6)}
     r = kread.s2_reads(index, raw)
     assert r["own_top1"].tolist() == [0.0, 1.0]
@@ -495,7 +480,7 @@ def test_s2_reads_are_the_member_by_member_definition():
     rng = np.random.default_rng(3)
     cols = {k: [] for k in ("s2_m", "s2_pos", "s2_truth", "s2_group", "s2_kind", "s2_drawn", "s2_row", "s2_nspec")}
     u = []
-    members = rng.permutation(400)  # member ids not in group order
+    members = rng.permutation(400)
     i = 0
     for g in range(120):
         k, n = rng.integers(1, 6), rng.integers(2, 9)
@@ -514,7 +499,7 @@ def test_s2_reads_are_the_member_by_member_definition():
     u[rng.random(len(u)) < 0.03] = np.nan
     raw = {"s2_u": u, "s2_gate": np.zeros(len(u))}
     got, want = kread.s2_reads(index, raw), _s2_reads_loop(index, raw)
-    assert np.isnan(want["swap_rr"]).any() and (want["own_top1"] % 1 != 0).any()  # a lone member; a tie
+    assert np.isnan(want["swap_rr"]).any() and (want["own_top1"] % 1 != 0).any()
     for k in want:
         np.testing.assert_allclose(got[k], want[k], rtol=1e-12, atol=0, err_msg=k)
 
@@ -551,7 +536,6 @@ def test_step_batches_come_out_in_step_order_from_any_start():
         got = list(DataLoader(StepBatches(plan, collates, 5, 9, False, read_ahead=ahead), batch_size=None, num_workers=2))
         assert [(int(s), int(b), int(n), r) for s, b, (_, n, r) in got] == [(s, 0, s, None) for s in range(5, 9)]
         assert list(StepBatches(plan, collates, 9, 9, False, read_ahead=ahead)) == []
-        # More workers than steps: a worker without steps yields nothing.
         got = list(DataLoader(StepBatches(plan, collates, 5, 7, True, read_ahead=ahead), batch_size=None, num_workers=3))
         assert [int(s) for s, _, _ in got] == [5, 6]
 
@@ -637,7 +621,7 @@ def test_step_batches_read_ahead_announces_each_step_just_before_collating_it(st
     log.clear()
     it = iter(StepBatches(plan, [Logged(store, ps, shape, g)], 4, 7, True))
     next(it)
-    assert [x[0] for x in log if x[0] != "spectra"] == ["store", "collate"]  # step 5 not asked for while 4 waits
+    assert [x[0] for x in log if x[0] != "spectra"] == ["store", "collate"]
     log.clear()
     assert len(list(StepBatches(plan, [Logged(store, ps, shape, g)], 4, 7, True, read_ahead=False))) == 3
     assert log == [("collate",)] * 3
@@ -660,7 +644,6 @@ def test_bucket_caps_is_the_optimal_partition():
             cost = lambda c, need=need: np.asarray(c)[np.searchsorted(c, need)].sum()  # noqa: E731
             best = min(cost(list(c) + [vals[-1]]) for j in range(min(k, len(vals))) for c in itertools.combinations(vals[:-1], j))
             assert cost(caps) == best, (need, k, caps)
-
 
 
 def test_read_set_packs_by_row_then_spectrum_and_indexes_positions(toy):
@@ -697,13 +680,10 @@ def test_layout_need_is_what_the_collator_lays_out(toy):
     with pytest.raises(BatchOverflow):
         RaggedCollator(store, ps, replace(shape, rows=rows, chunks=chunks - 1, atoms=rows * shape.row_len))(i_mol, i_spec)
 
-# Toy kgroups (rows of the toy store 0-5 are molecules 2, 0, 1, 0, 2, 1; molecule m's spectra are 3m, 3m + 1, 3m + 2):
-# list groups 0, 1 (held out: S2) and 2, and group 3 without a list. Group 0 lists S2's truth key K103 as a rival,
-# and S2's row 4 without a key (a drawn form that is the very record of S2's member 104).
-KG_MEMBERS = [  # mol_id, group, split, row, e180
+KG_MEMBERS = [
     (100, 0, "L", 0, False), (101, 0, "R", 1, True), (102, 0, "R", 2, False), (103, 1, "R", 3, False),
     (104, 1, "L", 4, True), (105, 2, "R", 5, False), (106, 2, "L", 0, False), (107, 3, "L", 1, False)]
-KG_CANDS = [  # group, kind, key, owner, row, drawn
+KG_CANDS = [
     (0, 0, "K100", 100, 0, False), (0, 0, "K101", 101, 1, True), (0, 0, "K102", 102, 2, False),
     (0, 1, "K103", 100, 3, False), (0, 2, "", 101, 4, True), (0, 3, "X0", 102, 5, False),
     (1, 0, "K103", 103, 3, True), (1, 0, "K104", 104, 4, False), (1, 5, "X1", 103, 0, False),
@@ -726,7 +706,7 @@ def test_groups_drop_s2_truth_keys_from_training_lists(tmp_path):
     write_kgroups(tmp_path)
     g = Groups.load(np.array([1]), tmp_path)
     assert g.dropped_s2 == 2
-    assert np.diff(g.g_off).tolist() == [4, 6, 4, 0]  # group 0 lost both; S2's own list is whole
+    assert np.diff(g.g_off).tolist() == [4, 6, 4, 0]
     assert g.l_row[g.g_off[0] : g.g_off[1]].tolist() == [0, 1, 2, 5]
     assert g.held.tolist() == [False, False, False, True, True, False, False, False]
     assert g.truth_pos.tolist() == [0, 1, 2, 0, 1, 0, 1, -1]
@@ -750,9 +730,9 @@ def test_list_keys_are_computed_once_per_version_of_the_smiles(tmp_path, monkeyp
     pl.DataFrame({"row": [5, 2], "smiles": ["CCO", "C1CC1"]}).write_parquet(tmp_path / "smiles.parquet")
     first = list_keys(tmp_path)
     assert first.to_dicts() == [{"row": 5, "key": "cco"}, {"row": 2, "key": "c1cc1"}]
-    assert list_keys(tmp_path).equals(first) and len(calls) == 1  # the second load reads the array
+    assert list_keys(tmp_path).equals(first) and len(calls) == 1
     pl.DataFrame({"row": [5], "smiles": ["CCN"]}).write_parquet(tmp_path / "smiles.parquet")
-    os.utime(tmp_path / "smiles.parquet", ns=(1, 1))  # a new version, whatever the clock's resolution
+    os.utime(tmp_path / "smiles.parquet", ns=(1, 1))
     assert list_keys(tmp_path)["key"].to_list() == ["ccn"] and len(calls) == 2
 
 
@@ -760,22 +740,16 @@ def test_groups_exclude_held_panel_scans_and_structures_from_training_only(tmp_p
     from casmi.data.held_panels import Exclusion
     from casmi.e2s import ktrain
 
-    # Group 2 also lists two held structures its stored keys miss: a drawn copy without a key (row 6) and a row keyed
-    # otherwise than its structure (row 7). Only their structures' own keys (`list_keys`) say so.
     write_kgroups(tmp_path, [(2, 3, "", 105, 6, True), (2, 3, "Y7", 106, 7, False)])
     monkeypatch.setattr(ktrain, "list_keys", lambda groups: pl.DataFrame(
         {"row": range(8), "key": ["R0", "R1", "R2", "R3", "R4", "R5", "H6", "H7"]}))
     spectra = np.zeros(9, bool)
-    spectra[[3, 7]] = True  # one of molecule 1's scans and one of molecule 2's
-    # Held structures: member 101 (K101, its truth row in group 0), S2's member 104 (read, never trained: untouched),
-    # the rival X4 of group 2 and the structures H6 and H7.
+    spectra[[3, 7]] = True
     ex = Exclusion(spectra=spectra, mols=np.array([101, 104]), keys=pl.Series(["K101", "K104", "X4", "H6", "H7"]))
     g = Groups.load(np.array([1]), tmp_path, ex)
     got = [g.spec[g.spec_off[i] : g.spec_off[i + 1]].tolist() for i in range(len(g.mol_id))]
-    assert got == [[6, 8], [], [4, 5], [0, 1, 2], [6, 7, 8], [4, 5], [6, 8], [0, 1, 2]]  # S2 (103, 104) keeps all
+    assert got == [[6, 8], [], [4, 5], [0, 1, 2], [6, 7, 8], [4, 5], [6, 8], [0, 1, 2]]
     assert g.excluded == 3 + 1 + 1 + 1 + 1
-    # Group 0 loses K101 by key; group 2 loses X4 by key, its keyless row 1, which is 101's database form (as S2's
-    # rows go), and rows 6 and 7 by their structures. S2's list is whole.
     assert g.guarded == 1 + 4 and np.diff(g.g_off).tolist() == [3, 6, 2, 0]
     assert g.l_row[g.g_off[0] : g.g_off[1]].tolist() == [0, 2, 5]
     assert g.truth_pos.tolist() == [0, -1, 1, 0, 1, 0, 1, -1]
@@ -789,20 +763,20 @@ def test_donors_skip_the_truths_structure_and_match_adduct_and_energy():
 
     adduct = np.array([0, 1, 0, 0, 1, 0, 0])
     ce = np.array([[20.0], [20], [40], [10], [20], [35], [np.nan]])
-    own = [0, 1]  # adduct 0 at 20 eV, adduct 1 at 20 eV
-    pool = [(7, "SAME", np.array([3, 4])),  # the truth's structure: never a donor
-            (8, "A", np.array([2, 5])),  # adduct 0 only: 35 eV nearer 20 than 40; no adduct 1
-            (9, "B", np.array([3, 4])),  # both adducts
-            (10, "C", np.array([6]))]  # adduct 0 at no stated energy: any
+    own = [0, 1]
+    pool = [(7, "SAME", np.array([3, 4])),
+            (8, "A", np.array([2, 5])),
+            (9, "B", np.array([3, 4])),
+            (10, "C", np.array([6]))]
     d = donors_of(own, pool, adduct, ce, 2, "SAME")
-    assert [x["mol_id"] for x in d] == [9, 8]  # most matched spectra first, then pool order
+    assert [x["mol_id"] for x in d] == [9, 8]
     assert d[0] == {"mol_id": 9, "ik14": "B", "spectra": [3, 4]} and d[1]["spectra"] == [5, -1]
     assert [x["mol_id"] for x in donors_of(own, pool, adduct, ce, 6, "SAME")] == [9, 8, 10]
 
 
 def test_model_size_overrides_keep_everything_else_and_refuse_bad_sizes():
     base = ForwardConfig(noise_gate="peak")
-    assert KConfig().model(base) == base  # 0 everywhere: fwd-v2's own config
+    assert KConfig().model(base) == base
     big = KConfig(d_model=512, n_layers=12, d_pair=256, attn_pool_heads=8).model(base)
     assert (big.d_model, big.n_layers, big.d_pair, big.n_heads, big.attn_pool_heads) == (512, 12, 256, base.n_heads, 8)
     restored = dataclasses.replace(
@@ -814,7 +788,7 @@ def test_model_size_overrides_keep_everything_else_and_refuse_bad_sizes():
             KConfig(**bad)
     with pytest.raises(ValueError, match="divide"):
         KConfig(d_model=384, n_heads=5).model(base)
-    with pytest.raises(ValueError, match="64 features"):  # the fused fragment pooling's head width
+    with pytest.raises(ValueError, match="64 features"):
         KConfig(d_model=512).model(base)
 
 
@@ -839,14 +813,14 @@ def test_board_replays_follows_and_rebuilds_on_truncation(tmp_path):
     board = Board(tmp_path)
     assert steps("train/nll") == [100, 200] and steps("val/sel") == [200]
     with open(log, "a") as f:
-        f.write(rec(300) + '{"step": 4')  # a record still being written
+        f.write(rec(300) + '{"step": 4')
     board.sync()
     assert steps("train/nll") == [100, 200, 300]
     with open(log, "a") as f:
         f.write('00, "nll": 0.2, "ms_per_step": 50.0}\n')
     board.sync()
     assert steps("train/nll") == [100, 200, 300, 400]
-    log.write_text(rec(100))  # a resume truncates to its checkpoint: tb/ is rebuilt to match
+    log.write_text(rec(100))
     board.sync()
     board.close()
     assert steps("train/nll") == [100] and steps("val/sel") == [200]
@@ -856,19 +830,15 @@ def test_next_alpha_follows_the_current_gap():
     from casmi.e2s.ktrain import next_alpha
 
     g = lambda excess, se=0.0: {"excess": excess, "se": se}  # noqa: E731
-    assert next_alpha(0, g(0.02, 0.01), 3, 0.03) == 1  # .02 + .02 - .03 > 0: down
-    assert next_alpha(2, g(0.02, 0.01), 3, 0.03) == 2  # already at the last
-    assert next_alpha(1, g(0.0, 0.01), 3, 0.03) == 1  # gap -.01: inside, above -tol/2: stays
-    assert next_alpha(2, g(-0.01, 0.002), 3, 0.03) == 1  # gap -.036 < -.015: back up
+    assert next_alpha(0, g(0.02, 0.01), 3, 0.03) == 1
+    assert next_alpha(2, g(0.02, 0.01), 3, 0.03) == 2
+    assert next_alpha(1, g(0.0, 0.01), 3, 0.03) == 1
+    assert next_alpha(2, g(-0.01, 0.002), 3, 0.03) == 1
     assert next_alpha(0, g(-0.05), 3, 0.03) == 0
-
-
-# --------------------------------------------------------------------------------------------------------- GPU
 
 
 def gpu_net(n_adducts: int, prior: bool = True, frag_layers: int = 0) -> KNet:
     torch.manual_seed(0)
-    # Two fragment-context heads: flex_attention on the GPU needs a head width of at least 16.
     net = KNet(ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=n_adducts, frag_layers=frag_layers,
                              frag_heads=2), 32 if prior else 0)
     for p in net.parameters():
@@ -987,13 +957,13 @@ def test_prior_trains_in_phase_a_and_is_frozen_in_phase_b(toy):
     for _ in range(3):
         b(only)
     assert all(torch.equal(x, p) for x, p in zip(p1, net.prior.parameters(), strict=True))
-    assert all(torch.equal(x, y) for x, y in zip(avg, emas[1].avg, strict=True))  # nor does its average move
+    assert all(torch.equal(x, y) for x, y in zip(avg, emas[1].avg, strict=True))
     assert any(not torch.equal(x, p) for x, p in zip(f1, net.f.parameters(), strict=True))
     t = dict(zip(TOTALS, b.totals.tolist(), strict=True))
     assert t["prior_grad_norm"] == 0 and t["units"] == 0 and t["nonfinite"] == 0
 
 
-S1_QUERIES = [  # qid, e180, own spectra, donors (ik14, spectra per own spectrum, -1: none), list (row, kind)
+S1_QUERIES = [
     (0, True, [6, 7], [("IK1", [0, 1]), ("IK5", [3, -1])], [(0, "truth"), (1, "slice"), (2, "slice"), (3, "generated"), (4, "window")]),
     (1, False, [0, 1, 2], [("IK0", [6, 7, -1])], [(1, "truth"), (0, "slice"), (2, "generated"), (5, "window")]),
     (2, True, [3, 4], [("IK1", [0, 2]), ("IK4", [8, 6])], [(2, "truth"), (3, "slice"), (4, "generated"), (0, "window"), (1, "window")]),
@@ -1061,7 +1031,7 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
                 eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
                 kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
-                mle_dir=str(root / "mle"), exclude="")  # toy stores: no corpus panel to hold out
+                mle_dir=str(root / "mle"), exclude="")
     prepare(KConfig(arm="mle", **base))
     prep = json.loads((root / "base/prepare.json").read_text())
     assert prep["dropped_s2_rows"] == 2 and prep["hits"] >= 1
@@ -1075,16 +1045,14 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     assert json.loads((root / "mle/result.json").read_text())["status"] == "done"
     assert [r["step"] for r in load("mle", "reads.jsonl")] == reads
     index = np.load(root / "mle/index.npz")
-    # Cells: per query the truth, then the stored order. A donor's own structure (by ik14) is marked in its read.
     assert np.argwhere(index["s1_donor_row"]).tolist() == [[1, 1], [6, 1], [11, 2], [13, 1]]
-    assert index["nll_q"].tolist() == [0, 0, 1, 1, 1, 2, 2, 3, 3]  # the truths' own spectra, by query
+    assert index["nll_q"].tolist() == [0, 0, 1, 1, 1, 2, 2, 3, 3]
     log = load("mle", "log.jsonl")
     assert {r["phase"] for r in log} == {"A", "B"} and sum(r["steps"] for r in log) == 41
     assert all(r["prior_grad_norm"] == 0 and r["ce"] == 0 for r in log)
     with pytest.raises(AssertionError, match="opened fresh"):
         train(mle)
 
-    # Killed at the read of step 20 (an NLL line no run can pass), then resumed from its checkpoint to the end.
     cut = KConfig(arm="mle", run_dir=str(root / "mle_r"), **(base | {"kill_nll": -1e9, "kill_nll_after": 0.45}))
     train(cut)
     killed = json.loads((root / "mle_r/result.json").read_text())
@@ -1095,7 +1063,6 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     assert [r["step"] for r in load("mle_r", "reads.jsonl")] == reads
     after = load("mle_r", "log.jsonl")[len(before):]
     assert sum(r["steps"] for r in before) == 20 and sum(r["steps"] for r in after) == 21
-    # Weights, optimisers, average and stream restored: every read of the resumed run is the uninterrupted run's.
     nll = lambda d, s: np.load(root / d / "reads" / f"{s}.npz")["nll"]  # noqa: E731
     for s in reads:
         np.testing.assert_array_equal(nll("mle_r", s), nll("mle", s), err_msg=f"read {s}")
@@ -1110,13 +1077,11 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     assert sum(r["steps"] for r in a) == 31 and sum(r["steps"] for r in b) == 10
     assert all(r["prior_ce"] > 0 and r["prior_grad_norm"] > 0 for r in a)
     assert all(r["prior_ce"] == 0 and r["prior_grad_norm"] == 0 and r["alpha"] == 0 for r in b)
-    assert sum("grad_cos" in r for r in a) == 7 and not any("grad_cos" in r for r in b)  # steps 0, 5, ..., 30
+    assert sum("grad_cos" in r for r in a) == 7 and not any("grad_cos" in r for r in b)
     rd = load("full", "reads.jsonl")
     assert [r["step"] for r in rd] == reads and all(r["reference"] == "mle" for r in rd)
-    # S1 at every read; the diagnostics (S2, memo, probes, fp32) at every 3rd read's step, the boundary and the end.
     assert full.full_reads() == {30, 31, 41}
     assert all(("s2" in r) == ("probe" in r) == ("fp32" in r) == (r["step"] in {30, 31, 41}) for r in rd)
-    # alpha: each phase-A read moves it by the guard's gap (`next_alpha`); the logged steps use the current one.
     i, prev = 0, 0
     for r in rd:
         assert r["alpha"] == pytest.approx(full.alphas[i])
@@ -1124,7 +1089,6 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
         if r["step"] < full.boundary:
             i = next_alpha(i, r["nll"]["guard"], len(full.alphas), full.nll_tol)
         prev = r["step"]
-    # The prior and its average are frozen in phase B: the averaged prior read at 41 is the one read at 31.
     prior = lambda s: {k: v for k, v in torch.load(root / f"full/ema_{s}.pt", weights_only=False)["model"].items()  # noqa: E731
                        if k.startswith("prior.")}
     p10, p31, p41 = prior(10), prior(31), prior(41)
@@ -1135,4 +1099,4 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     assert last["nll"]["guard"]["n"] > 0 and np.isfinite(last["nll"]["guard"]["se"])
     assert last["fp32"]["top1_agree"] > 0.5
     ck = torch.load(root / "full/ckpt.pt", map_location="cpu", weights_only=False)
-    assert ck["state"]["step"] == 41 and len(ck["opts"]) == 3 and len(ck["emas"]) == 2  # NorMuon, AdamW; the prior's
+    assert ck["state"]["step"] == 41 and len(ck["opts"]) == 3 and len(ck["emas"]) == 2

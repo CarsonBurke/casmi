@@ -14,7 +14,6 @@ def tape(values):
 
 
 def fixture():
-    # rows 0..6 = equal, O=U, O=C, U=C, all distinct, new unsupported, old unsupported
     ref = tape([-2, -3, -4, -5, -6, -7, np.nan])
     u = tape([-2, -3, -2, -3, -5, -6, np.nan])
     o = tape([-2, -3.5, -4, -5, -6, np.nan, np.nan])
@@ -91,11 +90,10 @@ def test_integrate_before_ratio_including_far_tail():
     u["native"][:2] = [-4, -949]
     c["native"][:2] = [-2, -953]
     result = grade.mixture(u, c)
-    # Normalize both sums by cancelling the common exp(-940) on row 1.
     y0 = np.log((np.exp(-4) + np.exp(-2)) / (np.exp(-1) + np.exp(-5)))
     y1 = np.log((np.exp(-9) + np.exp(-13)) / (np.exp(-10) + np.exp(-5)))
     np.testing.assert_allclose(result["lift"], [y0, y1, np.nan, -4], atol=1e-12)
-    assert result["lift"][0] != 0  # averaging the log ratios would give zero
+    assert result["lift"][0] != 0
     reverse = grade.mixture(c, u)
     for k in result:
         np.testing.assert_array_equal(result[k], reverse[k])

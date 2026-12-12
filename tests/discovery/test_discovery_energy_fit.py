@@ -40,7 +40,6 @@ def test_sign_null_isolated_and_base_padding_never_collides():
 
 
 def test_isolated_worker_output(tmp_path, monkeypatch):
-    # Only a synthetic state and the reserved output descriptor cross this boundary.
     control = tmp_path / "fit_tiny.py"
     control.write_text(
         "import sys, torch\nfrom scripts.discovery import fit_worker\n"

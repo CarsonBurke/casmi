@@ -29,8 +29,6 @@ def corrections(nets, table, ids, cap):
     graph = args[-1]
     baseline = reference()
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        # All six interventions share the same graph. The short input is the
-        # exact prefix verified in the fit, with the same compact row stride.
         delayed = TRAIN.model.transport(graph, 12)
         effects = {"scalar": baseline(*args)}
         for name in TRAIN.ARMS:

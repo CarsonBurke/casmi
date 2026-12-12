@@ -29,7 +29,6 @@ def test_energy_mass_joint_is_visible_even_with_matching_marginals():
     torch.testing.assert_close(x.norm(dim=1), torch.ones(3))
     assert (x[0] - x[1]).norm() > 0.05
     assert (x[0] - x[2]).norm() > 0.05
-    # Padded ions never contribute, whatever the other columns contain.
     v[:, -1, 1:] = 0.5
     assert torch.equal(x, model.ion_moments(v))
 

@@ -141,7 +141,6 @@ def incremental(panel, batch, grid, prior_counts):
         return count
 
     ranges = list(split_batches(batch, widths[active]))
-    # Largest blocks first. Workers only write disjoint owner-complete intervals.
     pairs = np.r_[0, np.cumsum(widths[active] * np.diff(batch.peak_off[batch.owner_offsets]))]
     ranges.sort(key=lambda span: pairs[span[0]] - pairs[span[1]])
     with ThreadPoolExecutor(max_workers=workers()) as pool:

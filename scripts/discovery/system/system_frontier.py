@@ -19,7 +19,6 @@ BOUNDARIES = ("issued_25", "retained", "union")
 def _value(x, low=-1):
     if type(x) not in (int, float) or not low <= x <= 1:
         raise ValueError(f"expected a finite number between {low} and 1")
-    # Keep crossings exact for decimal inputs, including the default .85 mixture.
     return Fraction(str(x))
 
 
@@ -71,7 +70,6 @@ def _positive(masked, member):
 
 
 def _regions(masked, member):
-    # An attainable tie requires lower(w) <= 0 and -upper(w) <= 0.
     a, b = masked[0], member[0]
     c, d = -masked[1], -member[1]
     lo, hi = 0, 1

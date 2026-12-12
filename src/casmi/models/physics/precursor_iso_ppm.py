@@ -26,27 +26,22 @@ import numpy as np
 
 from casmi.chem import MONOISOTOPIC, formula_mass, parse_adduct, parse_formula
 
-# Canonical ELEM11 ordering shared across CASMI retrieval / writer / forward stacks.
 ELEM11_NAMES: tuple[str, ...] = ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "RDBE")
 _ELEM10_NAMES: tuple[str, ...] = ELEM11_NAMES[:10]
 _ELEM10_INDEX: dict[str, int] = {e: i for i, e in enumerate(_ELEM10_NAMES)}
 
-# Exact IUPAC mass defects (Da) relative to monoisotopic peak M0.
-DM_C13: float = 1.003354835   # 13C - 12C
-DM_N15: float = 0.997034893   # 15N - 14N
-DM_H2: float = 1.006276746    # 2H - 1H
-DM_O17: float = 1.0042171     # 17O - 16O
-DM_S33: float = 0.9993877     # 33S - 32S
+DM_C13: float = 1.003354835
+DM_N15: float = 0.997034893
+DM_H2: float = 1.006276746
+DM_O17: float = 1.0042171
+DM_S33: float = 0.9993877
 
-DM_S34: float = 1.9957959     # 34S - 32S (+1.99580 Da)
-DM_CL37: float = 1.9970499    # 37Cl - 35Cl (+1.99705 Da)
-DM_BR81: float = 1.9979535    # 81Br - 79Br (+1.99795 Da)
-DM_O18: float = 2.004245      # 18O - 16O
-DM_C13_2: float = 2.00670967  # 2 * (13C - 12C) (+2.00671 Da)
+DM_S34: float = 1.9957959
+DM_CL37: float = 1.9970499
+DM_BR81: float = 1.9979535
+DM_O18: float = 2.004245
+DM_C13_2: float = 2.00670967
 
-# Exact natural isotope abundances (p0, p1, p2) per element (IUPAC standard).
-# Ratio factors r1 = p1 / p0 and r2 = p2 / p0 enter the exact Poisson-binomial
-# generating function G(x) / P(M0) = prod_e (1 + r1_e x + r2_e x^2)^{n_e}.
 ISOTOPE_ABUNDANCES: dict[str, tuple[float, float, float]] = {
     "C":  (0.9893,   0.0107,   0.0),
     "H":  (0.999885, 0.000115, 0.0),
@@ -59,7 +54,7 @@ ISOTOPE_ABUNDANCES: dict[str, tuple[float, float, float]] = {
     "Br": (0.5069,   0.0,      0.4931),
     "I":  (1.0,      0.0,      0.0),
     "Si": (0.92223,  0.04685,  0.03092),
-    "B":  (0.801,    0.0,      0.0),  # 11B is dominant; 10B is M-1
+    "B":  (0.801,    0.0,      0.0),
 }
 
 _R1_ELEM10 = np.array(
@@ -70,8 +65,6 @@ _R2_ELEM10 = np.array(
     [ISOTOPE_ABUNDANCES[e][2] / ISOTOPE_ABUNDANCES[e][0] for e in _ELEM10_NAMES],
     dtype=np.float64,
 )
-# Mask separating mass-deficient M+2 heteroatoms (S, Cl, Br: +1.9958..+1.9980 Da)
-# from the +2.004..+2.007 Da (18O / 13C2) region.
 _M2_HETERO_MASK = np.array([e in ("S", "Cl", "Br") for e in _ELEM10_NAMES], dtype=np.float64)
 _M2_O18_MASK = np.array([e == "O" for e in _ELEM10_NAMES], dtype=np.float64)
 _R2_HETERO_ELEM10 = _R2_ELEM10 * _M2_HETERO_MASK
@@ -211,11 +204,9 @@ def measure_scan_precursor_isotopes(
 
     tol_da = max(float(min_tol_da), m0_mz * float(tol_ppm) * 1e-6)
 
-    # M+1 (13C, +1.003355 Da / z, ±tol_da)
     m1_mask = np.abs(wmz - (m0_mz + DM_C13 / z)) <= tol_da
     i1 = float(wint[m1_mask].sum()) if np.any(m1_mask) else 0.0
 
-    # M+2 sub-channels: mass-deficient heteroatoms (34S/37Cl/81Br) vs 13C2
     m2_hetero_mask = (
         (np.abs(wmz - (m0_mz + DM_S34 / z)) <= tol_da)
         | (np.abs(wmz - (m0_mz + DM_CL37 / z)) <= tol_da)
@@ -228,7 +219,6 @@ def measure_scan_precursor_isotopes(
     i2_c2 = float(wint[m2_c2_mask].sum()) if np.any(m2_c2_mask) else 0.0
     i2_total = float(wint[m2_total_mask].sum()) if np.any(m2_total_mask) else 0.0
 
-    # Heteroatom M+2 and 13C2 are resolved when their separation cleanly exceeds tol_da
     m2_resolved = bool(((DM_C13_2 - DM_BR81) / z) > 1.5 * tol_da)
 
     return PrecursorIsotopeObs(
@@ -374,7 +364,6 @@ def formula_to_elem11(formula: str | Mapping[str, int] | np.ndarray) -> np.ndarr
     vec = np.zeros(11, dtype=np.float64)
     for elem, idx in _ELEM10_INDEX.items():
         vec[idx] = float(counts.get(elem, 0))
-    # RDBE = C - (H + F + Cl + Br + I)/2 + (N + P)/2 + 1
     c, h, n, _, p, _, f, cl, br, iod = vec[:10]
     vec[10] = c - 0.5 * (h + f + cl + br + iod) + 0.5 * (n + p) + 1.0
     return vec
@@ -419,12 +408,9 @@ def theoretical_isotope_ratios_batch(
     e10 = np.maximum(arr[..., :10], 0.0)
     e10 = _apply_adduct_to_elem10(e10, adduct)
 
-    # Exact generating-function coefficients of G(x)/P(M0) = prod_e (1 + r1_e x + r2_e x^2)^{n_e}
-    # [x^1] = sum_e n_e r1_e
     r1_total = np.einsum("...e,e->...", e10, _R1_ELEM10)
     r1_c13 = e10[..., 0] * _R1_ELEM10[0]
 
-    # [x^2] = sum_e n_e r2_e + 0.5 * ((sum_e n_e r1_e)^2 - sum_e n_e r1_e^2)
     sum_n_r1_sq = np.einsum("...e,e->...", e10, _R1_ELEM10 * _R1_ELEM10)
     r2_double_m1 = 0.5 * np.maximum(0.0, r1_total * r1_total - sum_n_r1_sq)
     r2_hetero = np.einsum("...e,e->...", e10, _R2_HETERO_ELEM10)
@@ -540,7 +526,6 @@ def log_p_iso(
     eff_adduct = adduct if adduct is not None else obs.adduct
     theo = theoretical_isotope_ratios(formula, adduct=eff_adduct)
 
-    # Effective noise floor contribution scales inversely with observed M0 intensity
     floor_term = c.noise_floor / max(obs.m0_intensity, 1e-6)
 
     mu1 = c.m1_transmission * theo.r1_total
@@ -748,7 +733,6 @@ def verify_enveda_np_examples(
     for row in df.iter_rows(named=True):
         by_mol.setdefault(str(row["inchikey14"]), []).append(row)
 
-    # Precompute unique DB formulas sorted by neutral mass for exact ±10 ppm rival lookup
     db_formulas_df = (
         pl.scan_parquet(structures_parquet)
         .select(["formula"])
@@ -777,7 +761,6 @@ def verify_enveda_np_examples(
     db_forms = [db_form_list[i] for i in order.tolist()]
     db_e11 = np.asarray([db_e11_list[i] for i in order.tolist()], dtype=np.float64)
 
-    # Per-molecule observations
     mol_keys = sorted(by_mol.keys())
     mol_records: list[dict[str, Any]] = []
     all_scan_ppm: list[float] = []
@@ -824,7 +807,6 @@ def verify_enveda_np_examples(
             }
         )
 
-    # (a) Observable M0 / M+1 and correlation with true Carbon count
     obs_m0 = [m for m in mol_records if m["bag_obs"].m0_present]
     obs_m1 = [m for m in obs_m0 if m["bag_obs"].r1_obs > 0.0]
     r1_vals = np.array([m["bag_obs"].r1_obs for m in obs_m1], dtype=np.float64)
@@ -834,14 +816,12 @@ def verify_enveda_np_examples(
     corr_r1_theo = float(np.corrcoef(r1_vals, r1_theo_vals)[0, 1]) if len(obs_m1) >= 2 else float("nan")
     med_attenuation = float(np.median(r1_vals / np.maximum(r1_theo_vals, 1e-6))) if len(obs_m1) > 0 else float("nan")
 
-    # (b) PPM error distribution & systematic center
     scan_ppm_arr = np.asarray(all_scan_ppm, dtype=np.float64)
     sys_offset = float(np.median(scan_ppm_arr))
     mad_sigma = max(0.5, 1.4826 * float(np.median(np.abs(scan_ppm_arr - sys_offset))))
     med_abs_ppm_raw = float(np.median(np.abs(scan_ppm_arr)))
     med_abs_ppm_centered = float(np.median(np.abs(scan_ppm_arr - sys_offset)))
 
-    # (c) Strict leave-one-molecule-out formula discrimination against ±10 ppm DB formulas
     mol_ppm_arr = np.asarray(mol_ppm_medians, dtype=np.float64)
     n_q = len(mol_records)
     iso_cfg = IsotopeLikelihoodConfig(m1_transmission=0.80, m2_transmission=0.75)
@@ -852,12 +832,10 @@ def verify_enveda_np_examples(
     pool_sizes: list[int] = []
 
     for qi, rec in enumerate(mol_records):
-        # Leave-one-molecule-out offset and scale estimate (strictly zero-leak)
         other_ppms = np.delete(mol_ppm_arr, qi)
         lomo_offset = float(np.median(other_ppms))
         lomo_sigma = max(0.5, 1.4826 * float(np.median(np.abs(other_ppms - lomo_offset))))
 
-        # Collect competing DB formulas within ±ppm_pool_window of inferred neutral mass
         inferred_nm = []
         for pmz, add in zip(rec["valid_pmzs"], rec["valid_adducts"], strict=True):
             ad = parse_adduct(add)
@@ -872,7 +850,6 @@ def verify_enveda_np_examples(
         cand_masses = db_masses[lo_idx:hi_idx]
         cand_e11 = db_e11[lo_idx:hi_idx]
 
-        # Ensure truth formula is in the candidate pool for exact formula-ranking comparison
         if rec["formula"] not in cand_forms:
             cand_forms.append(rec["formula"])
             cand_masses = np.append(cand_masses, rec["mass"])
@@ -915,8 +892,6 @@ def verify_enveda_np_examples(
             ("ppm_plus_iso", s_comb),
         ):
             t_score = scores[truth_pos]
-            # Strict tie-aware rank (optimistic? no: midpoint / conservative: count strictly greater + 1,
-            # plus 0.5 * ties excluding self for unbiased tie handling)
             n_gt = int(np.sum(scores > t_score + 1e-12))
             n_eq = int(np.sum(np.abs(scores - t_score) <= 1e-12)) - 1
             rank = 1.0 + n_gt + 0.5 * n_eq

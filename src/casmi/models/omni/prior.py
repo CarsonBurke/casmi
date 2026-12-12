@@ -77,7 +77,7 @@ def build_class_index(path: Path = STRUCTURES) -> dict:
     them. Written to a fresh directory and renamed into place: a reader sees the old index or the new, whole.
 
       python -m casmi.omni.prior index   # under cpujob"""
-    keys, cls_, lit = [], [], []  # by row group, as fixed-width arrays: a sort of 91M strings in polars takes >8 GB
+    keys, cls_, lit = [], [], []
     pf = pq.ParquetFile(path)
     for i in range(pf.num_row_groups):
         t = _classes(pl.from_arrow(pf.read_row_group(i, columns=list(CLASS_COLUMNS)))
@@ -89,7 +89,7 @@ def build_class_index(path: Path = STRUCTURES) -> dict:
         cls_.append(t["cls"].to_numpy())
         lit.append(t["lit"].to_numpy())
     keys, cls_, lit = (np.concatenate(a) for a in (keys, cls_, lit))
-    order = np.argsort(keys, kind="stable")  # a key held twice: its first row in file order leads
+    order = np.argsort(keys, kind="stable")
     keys = keys[order]
     first = np.ones(len(keys), bool)
     first[1:] = keys[1:] != keys[:-1]
@@ -109,7 +109,7 @@ def build_class_index(path: Path = STRUCTURES) -> dict:
     (tmp / "source.json").write_text(json.dumps(rec) + "\n")
     old = out.with_name(f"{out.name}.old{os.getpid()}")
     if out.exists():
-        out.rename(old)  # a reader's open maps stay valid: the files are unlinked, not rewritten
+        out.rename(old)
     tmp.rename(out)
     shutil.rmtree(old, ignore_errors=True)
     return rec
@@ -143,15 +143,15 @@ def molecule_classes(ik14: pl.Series, path: Path = STRUCTURES) -> tuple[np.ndarr
         pos = np.zeros(len(u), np.int64)
         if len(keys):
             pos = np.minimum(np.searchsorted(keys, u), len(keys) - 1)
-            hit = (keys[pos] == u) & (u != b"")  # "": a null or a key the index cannot hold, never in it
+            hit = (keys[pos] == u) & (u != b"")
         cls_u = np.where(hit, cls_db[pos] if len(keys) else 0, PRIOR_CLASSES.index("generated_one")).astype(np.uint8)
         lit_u = np.where(hit, lit_db[pos] if len(keys) else 0, 0).astype(np.float32)
-        return cls_u[inv], lit_u[inv]  # fresh arrays: callers relabel rows in place
+        return cls_u[inv], lit_u[inv]
     want = pl.DataFrame({"ik14": ik14.unique()})
     db = (pl.scan_parquet(path).select(CLASS_COLUMNS)
           .join(want.lazy(), on="ik14", how="semi").collect().unique("ik14"))
     t = _classes(pl.DataFrame({"ik14": ik14}).join(db, on="ik14", how="left", maintain_order="left"))
-    return t["cls"].to_numpy(writable=True), t["lit"].to_numpy(writable=True)  # callers relabel rows in place
+    return t["cls"].to_numpy(writable=True), t["lit"].to_numpy(writable=True)
 
 
 class ScalarPrior(nn.Module):
@@ -202,7 +202,7 @@ class ScalarPrior(nn.Module):
         t = lambda x: torch.as_tensor(x)  # noqa: E731
         Q, C, U, L = t(q), t(cls_), t(u_.astype(np.float64)), torch.clamp(torch.log1p(t(lit.astype(np.float64))), max=cap)
         W, T, b0, F = t(w), t(tr), t(start), t(free)
-        theta = torch.zeros(2 + int(free.sum()), dtype=torch.float64, requires_grad=True)  # log tau, gamma, d beta
+        theta = torch.zeros(2 + int(free.sum()), dtype=torch.float64, requires_grad=True)
 
         def parts(th):
             beta = b0.clone()
@@ -227,7 +227,7 @@ class ScalarPrior(nn.Module):
             ce, beta = parts(theta)
         th = theta.detach()
         beta = beta.numpy().copy()
-        if n[PRIOR_CLASSES.index("generated_deep")] == 0 and "generated_deep" not in held:  # no rows: generated_one's
+        if n[PRIOR_CLASSES.index("generated_deep")] == 0 and "generated_deep" not in held:
             beta[PRIOR_CLASSES.index("generated_deep")] = beta[PRIOR_CLASSES.index("generated_one")]
         return {"tau": float(torch.exp(th[0])), "gamma": float(th[1]), "cap": cap,
                 "beta": dict(zip(PRIOR_CLASSES, beta.tolist(), strict=True)),

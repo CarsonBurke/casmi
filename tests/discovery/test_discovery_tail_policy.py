@@ -42,7 +42,6 @@ def plans(forecasts, costs, budgets):
 
 
 def labels(f):
-    # Exactly 200 trials each. Truth frequencies stay fixed if forecasts change.
     _, w, t = f.widths
     return f.keys[:25] * 4 + f.keys[25 : 25 + w] * (50 // w) + f.keys[-t:] * (40 // t) + (key(500),) * 10
 
@@ -88,8 +87,6 @@ def test_known_frequencies_against_every_purchase_and_paid_rr(capsys):
     assert result[0].conversion_regret == 0
     assert result[1].selection.actions == (0, 1, 0)
     assert result[3].selection.actions == (0, 1, 1)
-    # Preserve constructed outcomes. Understate the recoverable outside mass
-    # for B and C, which makes A look like the sole worthwhile purchase.
     wrong = dict(forecasts)
     for k in "BC":
         wrong[k] = replace(forecasts[k], log_event=np.log([0.50, 0.25, 0.001, 0.249]))

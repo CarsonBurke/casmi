@@ -82,11 +82,9 @@ def test_three_coordinate_alignment_and_drift_coherence(tmp_path: Path):
     assert np.isclose(car[1] - car[0], 21.981942, atol=1e-4)
     assert pol.tolist() == [1, 1, -1]
 
-    # Neutral mass M = 300.142724 -> [M+H]+ = 301.1500, [M+Na]+ = 323.131942
     mh = 301.1500
     mna = mh + (car[1] - car[0])
     q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0), (241.110, 0.6)]
-    # Ref [M+Na]+: two direct fragments + two Na-carrier-shifted fragments with coherent +12 ppm drift
     drift = 1.0 + 12e-6
     r_cross = [
         (105.034 / drift, 0.4),
@@ -94,14 +92,13 @@ def test_three_coordinate_alignment_and_drift_coherence(tmp_path: Path):
         ((205.090 + (mna - mh)) / drift, 0.9),
         ((241.110 + (mna - mh)) / drift, 0.5),
     ]
-    # Decoy with random +/-20 ppm errors on the same masses
     r_noisy = [
         (105.034 * (1.0 + 20e-6), 0.4),
         (149.060 * (1.0 - 20e-6), 0.7),
         ((205.090 + (mna - mh)) * (1.0 + 18e-6), 0.9),
         ((241.110 + (mna - mh)) * (1.0 - 18e-6), 0.5),
     ]
-    r_empty = [(322.9, 1.0)]  # above prec - 1.6 -> 0 fragment peaks
+    r_empty = [(322.9, 1.0)]
 
     store = _write_mini_store(
         tmp_path / "s",
@@ -121,13 +118,10 @@ def test_three_coordinate_alignment_and_drift_coherence(tmp_path: Path):
     assert nm[2] == 0
     assert pm[0].sum() == 4
     assert pm[2].sum() == 0
-    # Cross-adduct carrier_cos > 0.3 and same_adduct == 0, same_pol == 1
     assert ctx[0, 5] > 0.3
     assert ctx[0, 21] == 0.0
     assert ctx[0, 22] == 1.0
-    # Coherent +12 ppm drift has MUCH smaller signed_ppm_std (ctx[:, 18]) than random +/-20 ppm decoy!
     assert ctx[0, 18] < ctx[1, 18] * 0.25
-    # v2 unmatched-peak negative evidence: full 4/4 match vs empty 0/4 match
     assert ctx.shape[1] == PAIR_CTX_DIM == 28
     assert ctx[0, 24] == 0.0 and ctx[0, 25] == 0.0
     assert np.isclose(ctx[0, 26], 1.0, atol=1e-5)
@@ -140,7 +134,6 @@ def test_unmatched_intense_peak_negative_evidence(tmp_path: Path):
     """Verify unmatched top-10 fraction and max unmatched intensity flag missing diagnostic base peaks."""
     mh = 301.1500
     q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0)]
-    # Close structural isomer shares 105 & 149, but has a completely different base peak at 255.120!
     r_isomer = [(105.034, 0.4), (149.060, 0.5), (255.120, 1.0)]
     store = _write_mini_store(
         tmp_path / "iso",
@@ -153,22 +146,18 @@ def test_unmatched_intense_peak_negative_evidence(tmp_path: Path):
     )
     _, _, ctx, nm = extract_scan_pair_features(np.array([0]), np.array([1]), store, store)
     assert nm[0] == 2
-    assert ctx[0, 24] > 0.40  # query base peak (1.0 / 2.3 = 0.435) unmatched
-    assert ctx[0, 25] > 0.50  # ref base peak (1.0 / 1.9 = 0.526) unmatched
-    assert np.isclose(ctx[0, 26], 0.5, atol=1e-5)  # 2 / (3 + 3 - 2) = 0.5
-    assert np.isclose(ctx[0, 27], 1.0, atol=1e-5)  # both base peaks (1.0) unmatched
+    assert ctx[0, 24] > 0.40
+    assert ctx[0, 25] > 0.50
+    assert np.isclose(ctx[0, 26], 0.5, atol=1e-5)
+    assert np.isclose(ctx[0, 27], 1.0, atol=1e-5)
 
 
 def test_tanimoto_hard_neighbor_miner():
     """Verify Numba popcount Tanimoto miner selects [0.55, 0.98] different-key neighbors and skips others."""
     fp = np.zeros((4, 32), dtype=np.uint64)
-    # g0: 8 bits set (0..7)
     fp[0, 0] = np.uint64(0xFF)
-    # g1: same key as g0, 8 bits (Tan=1.0 -> must be skipped!)
     fp[1, 0] = np.uint64(0xFF)
-    # g2: different key, 6 shared + 2 diff -> inter=6, union=10, Tan=0.60 (must be selected!)
     fp[2, 0] = np.uint64(0x3F | (0x3 << 8))
-    # g3: different key, 1 shared + 7 diff -> inter=1, union=15, Tan=0.067 (too low -> skipped)
     fp[3, 0] = np.uint64(0x1 | (0x7F << 16))
     pop = np.array([8, 8, 8, 8], dtype=np.int32)
     key_id = np.array([10, 10, 20, 30], dtype=np.int32)
@@ -193,7 +182,6 @@ def test_permutation_invariance_and_zero_match_floor():
     pm = torch.zeros(b, m, t, dtype=torch.bool)
     pm[0, :4, :5] = True
     pm[1, :3, :3] = True
-    # Bag 2 has 0 peak matches across all pairs
     pc = torch.randn(b, m, cfg.pair_ctx_dim)
     pair_mask = torch.zeros(b, m, dtype=torch.bool)
     pair_mask[0, :4] = True
@@ -206,12 +194,10 @@ def test_permutation_invariance_and_zero_match_floor():
         bl0, mpl0 = model(pf, pm, pc, pair_mask, has_any_peak_match=has_pk, bag_match_frac=bmf)
         p0 = model.calibrated_prob(bl0)
 
-    # Hard zero-match floor on bag 2 (and calibrated_prob == 0.0)
     assert float(bl0[2]) == ZERO_MATCH_FLOOR
     assert float(mpl0[2]) == ZERO_MATCH_FLOOR
     assert float(p0[2]) == 0.0
 
-    # Permute peak tokens within each scan pair AND permute scan pairs within each bag
     perm_t = torch.tensor([4, 2, 0, 7, 1, 6, 3, 5])
     perm_m = torch.tensor([3, 0, 5, 1, 4, 2])
     pf_p = pf[:, perm_m][:, :, perm_t]
@@ -237,8 +223,7 @@ def test_fp16_finiteness_and_param_budget():
     pf = torch.randn(b, m, t, PEAK_FEAT_DIM)
     pm = torch.zeros(b, m, t, dtype=torch.bool)
     pm[0, :3, :8] = True
-    pm[1, 0, :1] = True  # single peak
-    # bag 2: valid pair_mask but 0 peaks; bag 3: all pair_mask False
+    pm[1, 0, :1] = True
     pc = torch.randn(b, m, PAIR_CTX_DIM)
     pair_mask = torch.zeros(b, m, dtype=torch.bool)
     pair_mask[0, :3] = True
@@ -313,7 +298,6 @@ def test_v4_embargo_and_neural_scoring_pipeline(tmp_path: Path):
 def test_compatible_scan_consistency_ignores_opposite_polarity_and_cross_adduct(tmp_path: Path):
     """Verify compat_pol_match_frac never penalizes [M+H]+ query for [M-H]- scans, and compat_add_match_frac isolates same-adduct."""
     assert BAG_STAT_DIM == 7
-    # Pure helper check: 1 matching [M+H]+, 1 non-matching [M+Na]+, 3 non-matching [M-H]-
     nm = np.array([5, 0, 0, 0, 0], dtype=np.int32)
     same_pol = np.array([1.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float32)
     same_add = np.array([1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
@@ -321,7 +305,6 @@ def test_compatible_scan_consistency_ignores_opposite_polarity_and_cross_adduct(
     assert np.isclose(pol_mf, 0.5, atol=1e-6)
     assert np.isclose(add_mf, 1.0, atol=1e-6)
 
-    # Fallback when 0 same-adduct scans exist -> compat_add == compat_pol
     pol_mf2, add_mf2 = compute_compat_match_fracs(
         np.array([4, 0, 0], dtype=np.int32),
         np.array([1.0, 0.0, 0.0], dtype=np.float32),
@@ -330,7 +313,6 @@ def test_compatible_scan_consistency_ignores_opposite_polarity_and_cross_adduct(
     assert np.isclose(pol_mf2, 1.0, atol=1e-6)
     assert np.isclose(add_mf2, 1.0, atol=1e-6)
 
-    # End-to-end check through score_candidate_pairs_neural with [M+H]+ query and mixed [M+H]+ / [M+Na]+ / [M-H]- library
     mh = 301.1500
     mna = 323.131942
     mneg = 299.1354
@@ -366,30 +348,27 @@ def test_within_bag_relative_margin_fusion():
         "bag_id": [1, 1, 2, 2, 3, 3, 4, 5, 5],
         "ik14": ["WIN", "LOSE", "ISO1", "ISO2", "TIE1", "TIE2", "SOLO", "GOOD", "LOWPK"],
         "c1_prob": [0.85, 0.20, 0.62, 0.58, 0.80, 0.80, 0.75, 0.75, 0.90],
-        "c1_max_n_matched": [5, 4, 4, 4, 5, 5, 4, 4, 1],  # LOWPK has <2 peaks -> ineligible (p=0.0)
+        "c1_max_n_matched": [5, 4, 4, 4, 5, 5, 4, 4, 1],
     })
 
-    # Hard gate: prob >= 0.50, margin >= 0.10, w = 20.0
     g = compute_c1_fusion_boost(df, prob_thresh=0.50, weight=20.0, min_peaks=2, margin_mode="gate", margin_thresh=0.10)
     gb = {(r["bag_id"], r["ik14"]): r["_boost"] for r in g.iter_rows(named=True)}
     assert np.isclose(gb[(1, "WIN")], (0.85 - 0.50) * 20.0)
     assert gb[(1, "LOSE")] == 0.0
-    assert gb[(2, "ISO1")] == 0.0  # close isomer margin 0.04 < 0.10 -> suppressed!
+    assert gb[(2, "ISO1")] == 0.0
     assert gb[(2, "ISO2")] == 0.0
-    assert gb[(3, "TIE1")] == 0.0  # exact tie margin 0.0 < 0.10 -> suppressed!
+    assert gb[(3, "TIE1")] == 0.0
     assert gb[(3, "TIE2")] == 0.0
-    assert np.isclose(gb[(4, "SOLO")], (0.75 - 0.50) * 20.0)  # sole candidate -> margin=0.75
-    assert np.isclose(gb[(5, "GOOD")], (0.75 - 0.50) * 20.0)  # LOWPK ineligible -> GOOD margin=0.75
+    assert np.isclose(gb[(4, "SOLO")], (0.75 - 0.50) * 20.0)
+    assert np.isclose(gb[(5, "GOOD")], (0.75 - 0.50) * 20.0)
     assert gb[(5, "LOWPK")] == 0.0
 
-    # Soft margin: prob >= 0.50, scale = 0.20, w = 20.0
     s = compute_c1_fusion_boost(df, prob_thresh=0.50, weight=20.0, min_peaks=2, margin_mode="soft", margin_scale=0.20)
     sb = {(r["bag_id"], r["ik14"]): r["_boost"] for r in s.iter_rows(named=True)}
-    assert np.isclose(sb[(1, "WIN")], (0.85 - 0.50) * 20.0)  # margin 0.65 >= 0.20 -> full weight
-    assert np.isclose(sb[(2, "ISO1")], (0.62 - 0.50) * 20.0 * (0.04 / 0.20))  # attenuated 5x!
-    assert sb[(3, "TIE1")] == 0.0  # tie margin 0.0 -> 0 boost
+    assert np.isclose(sb[(1, "WIN")], (0.85 - 0.50) * 20.0)
+    assert np.isclose(sb[(2, "ISO1")], (0.62 - 0.50) * 20.0 * (0.04 / 0.20))
+    assert sb[(3, "TIE1")] == 0.0
 
-    # Excess margin: prob >= 0.50, margin_thresh = 0.10, w = 20.0
     e = compute_c1_fusion_boost(df, prob_thresh=0.50, weight=20.0, min_peaks=2, margin_mode="excess", margin_thresh=0.10)
     eb = {(r["bag_id"], r["ik14"]): r["_boost"] for r in e.iter_rows(named=True)}
     assert np.isclose(eb[(1, "WIN")], (0.65 - 0.10) * 20.0)
@@ -401,7 +380,6 @@ def test_build_live_c1_pairs_cross_polarity_neutral_mass_and_swapguard(tmp_path:
     """Fix #4: build_live_c1_pairs matches neutral mass across polarities by default and stays SwapGuard-clean."""
     from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
 
-    # Neutral mass M = 300.142724 -> [M+H]+ = 301.1500, [M-H]- = 299.135448
     mh = 301.1500
     mneg = 299.135448
     q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0)]
@@ -428,14 +406,12 @@ def test_build_live_c1_pairs_cross_polarity_neutral_mass_and_swapguard(tmp_path:
     cands = pl.DataFrame({"qid": [1, 1], "ik14": ["A" * 14, "B" * 14]})
     queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
 
-    # Default allow_cross_polarity=True matches both neutral-mass cross-polarity pairs
     pairs_on, stats_on = build_live_c1_pairs(
         cands, queries_df, q_store, r_store, ref_structs, quarantine=False, exclude_same_lib=True
     )
     assert stats_on["n_pairs"] == 2
     assert set(pairs_on["key"].to_list()) == {"A" * 14, "B" * 14}
 
-    # Explicit allow_cross_polarity=False excludes opposite-polarity references
     pairs_off, stats_off = build_live_c1_pairs(
         cands,
         queries_df,
@@ -449,7 +425,6 @@ def test_build_live_c1_pairs_cross_polarity_neutral_mass_and_swapguard(tmp_path:
     assert stats_off["n_pairs"] == 0
     assert pairs_off.is_empty()
 
-    # SwapGuard check: 0-matched-peak cross-polarity decoy gets hard ZERO_MATCH_FLOOR and c1_prob == 0.0
     model = C1NeuralMatcher(C1MatcherConfig(d_model=64, n_heads=4, n_layers=2, d_ff=128, dropout=0.0)).eval()
     out = score_candidate_pairs_neural(pairs_on, q_store, r_store, model, torch.device("cpu"), use_fp16=False)
     by_key = {r["key"]: r for r in out.iter_rows(named=True)}

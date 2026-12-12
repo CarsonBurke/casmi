@@ -31,8 +31,6 @@ def fixture(shift=0.0):
     ids = torch.tensor([*range(9), 0, 7])
     live = torch.arange(len(ids)) < 9
     shared = torch.tensor([9, 10, 11, 17, 18, 19, 20, 21, 22, 27, 28])
-    # Same physical drawing can appear in private and public supports and
-    # repeatedly under different owners with different overlap counts.
     heads = torch.tensor(
         [[9, 11], [0, 0], [20, 24], [10, 13], [0, 0], [13, 14], [0, 0], [0, 0], [0, 0], [9, 11], [0, 0]]
     )

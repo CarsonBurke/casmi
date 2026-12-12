@@ -10,7 +10,6 @@ from typing import NamedTuple
 
 import numpy as np
 
-# Original full-fit Structure coefficient used by the serving transfer head.
 NATIVE = 0.9092803001403809
 
 

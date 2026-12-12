@@ -26,15 +26,15 @@ import numba as nb
 import numpy as np
 import polars as pl
 
-TRUNCATION = 25  # casmi.rank.PARAMS["lambdarank_truncation_level"]; also MRR's cut-off
+TRUNCATION = 25
 
 
 @dataclass
 class ListMeta:
-    starts: np.ndarray  # first row of each query (rows grouped by query, contiguous), and the end
-    key: np.ndarray  # per row, a code unique to its (query, metric key); a row without a key is its own key
-    pos: np.ndarray  # per row, whether it is a drawing of the truth
-    weight: np.ndarray  # per row, its query's training weight
+    starts: np.ndarray
+    key: np.ndarray
+    pos: np.ndarray
+    weight: np.ndarray
 
     @staticmethod
     def build(qids: np.ndarray, label: np.ndarray, keys: np.ndarray, weight: np.ndarray,
@@ -45,7 +45,7 @@ class ListMeta:
         code = (pl.DataFrame({"q": qids, "k": k.astype("S16")})
                 .select(pl.struct("q", "k").rank("dense")).to_series().to_numpy().astype(np.int64) - 1)
         pos = label.astype(np.bool_)
-        pos = np.bincount(code, weights=pos, minlength=code.max() + 1)[code] > 0  # the metric scores keys
+        pos = np.bincount(code, weights=pos, minlength=code.max() + 1)[code] > 0
         return ListMeta(np.r_[starts, len(qids)].astype(np.int64), code, pos, weight.astype(np.float64))
 
 
@@ -99,7 +99,6 @@ def _lambda(s, key, pos, weight, starts, kind):
                 npos += 1
         if npos == 0 or npos == n:
             continue
-        # ranks among the active rows (1-based, descending score)
         sc = np.empty(n)
         for i in range(n):
             sc[i] = -s[act[i]]
@@ -126,12 +125,12 @@ def _lambda(s, key, pos, weight, starts, kind):
                 if pos[lo]:
                     continue
                 if rank[i] > TRUNCATION and rank[k] > TRUNCATION:
-                    continue  # LightGBM's truncation: only pairs with one side in the top
+                    continue
                 delta = abs(_gain(rank[i], kind) - _gain(rank[k], kind)) / ideal
                 if delta == 0.0:
                     continue
                 if smax != smin:
-                    delta /= 0.01 + abs(s[hi] - s[lo])  # lambdarank_norm's score-gap scaling
+                    delta /= 0.01 + abs(s[hi] - s[lo])
                 rho = 1.0 / (1.0 + np.exp(s[hi] - s[lo]))
                 pl_ = delta * rho
                 ph = delta * rho * (1.0 - rho)
@@ -142,7 +141,7 @@ def _lambda(s, key, pos, weight, starts, kind):
                 total += 2.0 * pl_
         if total <= 0.0:
             continue
-        norm = np.log2(1.0 + total) / total  # lambdarank_norm
+        norm = np.log2(1.0 + total) / total
         w = weight[act[0]]
         for i in range(n):
             grad[act[i]] = w * norm * lam[i]

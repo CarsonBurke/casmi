@@ -182,7 +182,6 @@ def assess(role, rates, limit):
         axis = np.arange(hi - lo)
         owner = np.repeat(axis, np.diff(span[lo : hi + 1, 0]))
         active = np.bincount(slot[displaced] - lo, minlength=len(axis)) > 0
-        # Numerator unchanged, as only displaced events move.
         impact = np.bincount(owner, weights=np.log1p(before / 3) - np.log1p(after / 3), minlength=len(axis))
         changes.append(impact[active])
     perturbation = np.abs(np.concatenate(changes))

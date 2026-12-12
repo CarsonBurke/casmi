@@ -139,7 +139,7 @@ def _module_to_file(src_root: Path, mod: str) -> Path | None:
 
 
 def _is_forbidden_mod(mod: str, forbidden_packages: tuple[str, ...]) -> str | None:
-    mod = canonical(mod)  # a package is forbidden under its former name and its current one alike
+    mod = canonical(mod)
     for bad in forbidden_packages:
         full = canonical(f"casmi.{bad}")
         if mod in (bad, full) or mod.startswith(f"{full}."):
@@ -224,8 +224,6 @@ def build_v33_casmi_src_zip(
     """Build slim ``casmi_src.zip`` containing ONLY the clean v33 closure + ``git_sha.txt``."""
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     if from_git_head:
-        # Trace imports in precisely the revision whose bytes are packaged. A dirty
-        # runner may otherwise omit HEAD dependencies or add untracked modules.
         with tempfile.TemporaryDirectory(dir=out_zip.parent) as tmp:
             snapshot = Path(tmp)
             cmd = ["git", "archive", git_head, "src/casmi", "scripts/kaggle/run_v33_serve.py"]
@@ -381,7 +379,6 @@ def main() -> int:
     joint_dst = stage / "joint_v33.pt"
     ckpt_meta = _stage_joint_checkpoint(args, joint_dst)
 
-    # 1. Slim v33 casmi_src.zip + run_v33_serve.py + git_sha.txt
     zip_path = stage / "casmi_src.zip"
     zip_sha, rel_files = build_v33_casmi_src_zip(_WT_ROOT, zip_path, git_head, from_git_head=from_head)
     runner_path = stage / "run_v33_serve.py"
@@ -392,7 +389,6 @@ def main() -> int:
         flush=True,
     )
 
-    # 2. JointForwardPairformerV33 checkpoint
     joint_sha = _sha256_file(joint_dst)
     size_breakdown: dict[str, int] = {
         "casmi_src.zip": zip_path.stat().st_size,
@@ -404,7 +400,6 @@ def main() -> int:
         flush=True,
     )
 
-    # 3. Core auxiliary assets
     file_map: dict[str, Path] = {
         "spec2fp_v4_final.pt": args.spec2fp_ckpt,
         "curated_prior_v2.parquet": args.curated_prior,
@@ -423,12 +418,10 @@ def main() -> int:
         size_breakdown[rel_dst] = dst.stat().st_size
         print(f"  staged {rel_dst:42s} ({dst.stat().st_size / 1e6:7.2f} MB) sha256={shas[rel_dst][:12]}", flush=True)
 
-    # 4. reflib_v2
     ref_shas, ref_bytes = _reflink_copy_tree(args.reflib_v2, stage / "reflib_v2", compute_sha=True)
     size_breakdown["reflib_v2/"] = ref_bytes
     print(f"  staged {'reflib_v2/':42s} ({ref_bytes / 1e9:7.3f} GB, {len(ref_shas)} files)", flush=True)
 
-    # 5. Offline wheels
     wheels_dst = stage / "wheels"
     wheels_dst.mkdir(parents=True, exist_ok=True)
     wheel_names: list[str] = []
@@ -444,7 +437,6 @@ def main() -> int:
     size_breakdown["wheels/"] = wheel_bytes
     print(f"  staged {'wheels/':42s} ({wheel_bytes / 1e6:7.2f} MB, {wheel_names})", flush=True)
 
-    # 6. reflib_v2_v10_sketches (separate static dataset by default, or co-staged)
     sketches_dst = (stage / "reflib_v2_v10_sketches") if args.co_stage_sketches else (args.sketches_stage_dir / "reflib_v2_v10_sketches")
     sk_shas, sk_bytes = _reflink_copy_tree(args.templates_store, sketches_dst, compute_sha=(not args.skip_sketches_sha))
     size_breakdown["reflib_v2_v10_sketches/"] = sk_bytes
@@ -463,11 +455,9 @@ def main() -> int:
     core_bytes = sum(v for k, v in size_breakdown.items() if k != "reflib_v2_v10_sketches/")
     total_bytes = core_bytes + sk_bytes
 
-    # Kaggle can materialize the zip as an extracted directory. Bind the same bytes in either form.
     with zipfile.ZipFile(zip_path) as bundle:
         source_files = {name: hashlib.sha256(bundle.read(name)).hexdigest() for name in bundle.namelist()}
     manifest: dict[str, Any] = {
-        # Older kernels must reject any new intervention they would silently ignore.
         "schema_version": (
             "v33_joint_release.v5" if args.precursor_physics else
             "v33_joint_release.v4" if args.disable_alt_hyps else

@@ -84,7 +84,6 @@ def lookup(atoms, ends, feat, required):
         for side in range(2):
             root = u if side == 0 else v
             nodes = queue[:k] if side == 0 else queue[k:]
-            # Overflow can only cause harmless extra exact comparisons.
             key = labels[root] * 100003
             for node in nodes:
                 key += mix[node]
@@ -143,8 +142,6 @@ def active(cuts, witnesses):
 
 def baseline_witnesses():
     lex = bits.load()
-    # For distinct-donor feasibility, one real witness and knowledge of any
-    # second one suffice. -1 is a marker, never a physical teacher address.
     return {
         row[:n].tobytes(): {int(f)} if freq == 1 else {int(f), -1}
         for row, n, f, freq in zip(lex["key"], lex["length"], lex["source"], lex["freq"], strict=True)

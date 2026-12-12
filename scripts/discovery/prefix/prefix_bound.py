@@ -14,8 +14,6 @@ PIN = "8578c1c3d85356d30f7440f4409643af5b340143a1e4af58ed1e9fc4ae848013"
 
 def monotone(x, values):
     """Return the exact maximal value of a monotone binary decision on both inputs."""
-    # Preserve input ties. The archived optimizer expects negative second
-    # arguments for actionable interventions and increasing DB confidence.
     y = np.unique(x[:, 1], return_inverse=True)[1]
     return oracle.monotone(-x[:, 0], -1 - y, values)
 

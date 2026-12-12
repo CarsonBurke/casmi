@@ -64,8 +64,6 @@ def search_terms(primary, components, slots):
     total = sum(data[k] for k in prior.SEARCH)
     error = float((data["score"] - total).abs().max())
     require(error < 1e-11, "primary decomposition drift")
-    # No subtraction on residual columns. Recompute both the canonical best and
-    # the query maximum, including competitors outside the retained top 25.
     cleared = (
         data.group_by(SLOT)
         .agg(clear=(pl.col("ll_E") + pl.col("c1_term")).max())
@@ -142,7 +140,6 @@ def issue(packet, selectors, data, x, clear, clear_rank):
         block[~supported] = 0
         w = weights[fold]
         terms[idx] = block * w
-        # Same matrix product and fold partitioning as choice_attribution.reconstruct.
         direct[idx] += block @ w
         block[supported, :2] = clear_rank[idx[supported]]
         direct_clear[idx] += block @ w

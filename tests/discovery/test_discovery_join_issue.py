@@ -32,7 +32,6 @@ def test_overlapped_transfer_order_including_final_short_block(length):
     source = torch.arange(length, dtype=torch.float32)
     buf = torch.empty(2, 4)
     events = Fence(), Fence()
-    # The caller consumes each view synchronously before requesting the next.
     chunks = [part.copy() for part in trial._staged(source.split(4), buf, events)]
     np.testing.assert_array_equal(np.concatenate(chunks), source.numpy())
     assert not any(e.ready for e in events)

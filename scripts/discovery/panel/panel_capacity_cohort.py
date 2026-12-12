@@ -121,7 +121,6 @@ def _link(parent, bits, folded, count, stop, offset, step):
     for i in range(offset, len(bits), step):
         candidates += stop[i] - i - 1
         for j in range(i + 1, stop[i]):
-            # T = (a+b-h)/(a+b+h) >= 13/20 iff 33*h <= 7*(a+b).
             limit = 7 * (count[i] + count[j])
             h = 0
             for k in range(4):
@@ -158,8 +157,6 @@ def connected(keys, skeleton, bits):
 
     parent = groups(n, np.tile(np.arange(n), 2), np.r_[first(keys), first(skeleton)])
     initial = np.unique(parent).size
-    # Compile on zero iterations. Profile an interleaved 1/32 sample of the
-    # actual work, then finish the other 31 slices without redoing a pair.
     _link(parent, bits, folded, count, stop, n, 1)
     t0 = process_time()
     prefix = _link(parent, bits, folded, count, stop, 0, 32)

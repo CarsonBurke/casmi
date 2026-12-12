@@ -14,9 +14,9 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-N_CARRIERS = 4  # 0: pos_H, 1: pos_Na, 2: pos_K, 3: neg_H
+N_CARRIERS = 4
 TOL_PPM = 15.0
-TOL_DA_MIN = 0.005  # 5 mDa floor (max(15 ppm, 5 mDa) resolves 36.4 mDa CH4<->O and 12.6 mDa NH<->CH3)
+TOL_DA_MIN = 0.005
 
 
 def carrier_of_adduct(name: str) -> int:
@@ -40,7 +40,6 @@ def _match_sorted(mz: float, arr_mz: np.ndarray, arr_w: np.ndarray, lo: int, hi:
     """Best-intensity match in sorted `arr_mz[lo:hi]` within `+-tol` of `mz`. Returns `(w, signed_err / tol)`."""
     if hi <= lo:
         return 0.0, 0.0
-    # Binary search for first element >= mz - tol
     left, right = lo, hi
     target = mz - tol
     while left < right:
@@ -165,7 +164,6 @@ def fill_decoy_absent(
     query spectrum. Captures contradicted/absent seed fragments that `frac_direct_w` alone misses."""
     if q_peaks <= 0:
         return
-    # Group & sort query peaks by carrier class 0..N_CARRIERS-1
     q_cnt = np.zeros(N_CARRIERS, np.int32)
     q_cc_mz = np.empty((N_CARRIERS, q_peaks), np.float64)
     for j in range(q_peaks):
@@ -280,7 +278,6 @@ def build_single_synth_cc(
     cc_off = np.zeros(N_CARRIERS + 1, dtype=np.int64)
     mz_parts: list[np.ndarray] = []
     w_parts: list[np.ndarray] = []
-    # Keep first present condition per carrier class
     cc_at = [-1] * N_CARRIERS
     for c_i in range(len(present_row)):
         if not present_row[c_i]:
@@ -356,7 +353,6 @@ class AnalogStore:
         self.m_mass = np.load(self.path / "m_mass.npy", mmap_mode="r")
         self.m_e180 = np.load(self.path / "m_e180.npy")
         self.m_canon_len = np.load(self.path / "m_canon_len.npy")
-        # Mass-sorted clean_lib index for O(log N) near-mass hard-negative distractor sampling during training
         _cm = np.asarray(self.m_mass[self.clean_mols], np.float64)
         _ord = np.argsort(_cm, kind="mergesort")
         self.clean_mols_by_mass = self.clean_mols[_ord]

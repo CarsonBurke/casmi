@@ -44,7 +44,6 @@ def recurrence(obs, scan, side, links):
         and (scan[left] < scan[right]).all(),
         "invalid owner direction or acquisition order",
     )
-    # Scan IDs are local to this call. The matching routine never crosses series.
     _, edge, count = np.unique(
         scan[left] * (len(scan) + 1) + scan[right], return_inverse=True, return_counts=True
     )
@@ -173,7 +172,6 @@ def shape(index, residual, variance, n):
     m = center(residual.mean(1))
     info = total(h * d * d)
     signed = total(h * d * m)
-    # A solitary peak or constant shape has no information after profiling.
     valid = (np.bincount(index, minlength=n) >= 2) & (info > 1e-20)
     info = np.where(valid, info, 0)
     signed = np.where(valid, signed, 0)

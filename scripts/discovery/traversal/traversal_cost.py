@@ -24,8 +24,6 @@ CANONICAL = "44ee1236fed54db675e4eae754cc4a018eb9b7e3309b271d47539bbf0aa07e43"
 
 
 def inputs():
-    # Reading the signed numeric sidecar directly avoids opening the separate
-    # vocabulary, graph store, score files, original strings or checkpoint.
     arrays, _ = density._validated_inputs(uniform.PREP)
     root = canonical_spelling.ROOT
     require(not root.is_symlink() and not any(p.is_symlink() for p in root.iterdir()), "linked sidecar")
@@ -72,7 +70,6 @@ def prefix_cost(tokens, groups, formula, present):
     all_rows = np.ones(count, bool)
     same_group = states(groups, all_rows)
     same_prior = states(prior.ravel()[groups], all_rows)
-    # No donor tokens means encode adds zero and context is masked out.
     native = states(groups, present[groups]) if present.any() else {"unique_positions": 0}
     before = 3 * lengths.sum()
     after = sum(s["unique_positions"] for s in (same_group, same_prior, native))
@@ -110,7 +107,7 @@ def projections(plan):
     for repair, group, blocks in plan:
         n = sum(len(index) for index, _, _ in blocks)
         padded = sum(len(index) * (width - 1) for index, _, width in blocks)
-        a = 1 + int(repair)  # one native context plus an optional repaired context
+        a = 1 + int(repair)
         spec = (1 + a) * CONFIG.memory * layers
         analog = a * 516 * len(range(1, layers, 2))
         rows += n
@@ -118,8 +115,6 @@ def projections(plan):
         prior += layers * n
         original += spec * n + analog * len(group) * len(blocks)
         cached += (spec + analog) * len(group)
-        # Per query vector: 3 self QKV, 1 self out, 2 cross Q/out, 8 MLP,
-        # plus 2 context Q/out in half the native layers, excluding SDPA.
         dense += padded * ((2 + a) * 14 * layers + a * layers)
     unit = 2 * dim**2 / 1e12
     return dict(
@@ -137,9 +132,6 @@ def probe(arrays, table, length, different):
     """A deterministic middle-size group on CPU with the real owner and attention axes."""
     subset = list(paired_plan(arrays, length, different, group_batch=32))
     _, group, blocks = sorted(subset, key=lambda x: sum(len(b[0]) for b in x[2]))[len(subset) // 2]
-    # No chemistry or checkpoint in this cost probe. Every ordinary symbol is
-    # an opaque embedding with zero element counts, while the original token IDs,
-    # formulas, measurements, masks, projection lengths and row order are used.
     cfg = replace(CONFIG, d=64, heads=4, enc_layers=1, dec_layers=2, d_alt=16, context_layers=1)
     vocab = Vocab(SPECIALS + tuple(f"sym{i}" for i in range(cfg.vocab - len(SPECIALS))))
     model = Writer(cfg, vocab).eval()

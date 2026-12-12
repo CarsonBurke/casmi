@@ -114,7 +114,6 @@ def groups(data):
     """Return raw identity codes, exact duplicate rows, and decision-relevant skeleton collisions."""
     native, skel, price, fixed = data.native, data.skeleton, data.prices, data.fixed
     n, cols = native.shape
-    # Include a unique fallback for each unavailable native digest.
     start = np.arange(n) * cols
     ids = np.arange(native.size, dtype=np.int32).reshape(native.shape)
     exact, uncertain = [], []
@@ -214,12 +213,9 @@ def catalogue_keys(rows):
 
 
 def requests(data, ids, where):
-    # Within each native duplicate class prefer an existing authority. One word
-    # per drawn identity suffices, regardless of owner and recipe multiplicity.
     codes = ids.ravel()[where]
     unique, first, back = np.unique(codes, return_index=True, return_inverse=True)
     cells = where[first]
-    # A native class may contain the answer or a catalogue row plus a synthetic copy.
     np.minimum.at(cells, back, where)
     loc = data.loc.ravel()[cells]
     target = cells % ids.shape[1] == 0
@@ -243,7 +239,6 @@ def settle(data, ids, where, req, generated, public):
     words[req.target] = data.labels.words[req.cells[req.target] // ids.shape[1]]
     words[(req.loc >= 0) & ~req.target] = public[req.dbback]
     words[req.loc < 0] = generated[req.genback]
-    # Collapse only within an owner and a skeleton. Empty keys stay unmerged.
     names = words[req.back]
     known = names != b""
     where = where[known]

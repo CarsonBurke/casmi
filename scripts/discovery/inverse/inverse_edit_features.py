@@ -9,7 +9,6 @@ from scripts.discovery.refit_spectra_features import BASE, WIDTH, _fine
 
 ARMS = ("identity", "precursor", "product", "loss", "transport", "phase")
 VIEWS = len(ARMS) - 1
-# Records keep the measured m/z and charge instead of using the bin midpoint.
 EVENT = np.dtype([("slot", "<i4"), ("charge", "<i4"), ("x", "<f8"), ("parent", "<f8"), ("weight", "<f8")])
 
 

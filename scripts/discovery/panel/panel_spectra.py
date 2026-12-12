@@ -182,7 +182,6 @@ class _Projection:
         cols = {k: _immutable(self.columns[k][sl]) for k in COLUMNS}
         lengths = self.columns["n_peaks"][sl]
         off = np.r_[np.int64(0), np.cumsum(lengths, dtype=np.int64)]
-        # Read exactly the approved ragged rows, without copying intervening scans.
         pos = np.repeat(self.columns["start"][sl] - off[:-1], lengths)
         pos += np.arange(len(pos))
         return TrainingBatch(
@@ -231,8 +230,6 @@ class TrainingSpectra:
         return len(self._projection)
 
     def __reduce__(self):
-        # Reopen verified read-only maps under spawn. Array pickling would
-        # otherwise serialize the entire corpus, including non-training rows.
         return TrainingSpectra, ()
 
     def __getitem__(self, index: int) -> TrainingBatch:

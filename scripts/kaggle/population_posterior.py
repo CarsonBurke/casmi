@@ -69,11 +69,11 @@ N_BOARD = 133
 POOLS = ("pub", "np", "e180")
 READS = ("T", "A", "N", "S")
 OBSERVED = {"T": 0.510, "A": 0.063, "S": 0.012}
-JITTER = {"T": 0.002, "A": 0.002, "N": 0.002, "S": 0.002 * np.sqrt(2)}  # run to run (rows_not_pubchem's parity entry)
+JITTER = {"T": 0.002, "A": 0.002, "N": 0.002, "S": 0.002 * np.sqrt(2)}
 GAPS = (-0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
 NH_SCALES = (0.85, 1.15)
 SEED = 20261121
-FLOOR = DATA / "tmp/kaggle_20261120/population/floor_probe.parquet"  # floor_probe.py's per-query masks
+FLOOR = DATA / "tmp/kaggle_20261120/population/floor_probe.parquet"
 FLOOR_MASKS = ("all_scans_min_ge_0.001", "all_scans_min_ge_0.005", "all_scans_min_ge_0.01", "median_peaks_le_50")
 FLOOR_COST = 0.02
 PHIS = (0.0, 0.1, 0.25, 0.5, 1.0)
@@ -146,10 +146,9 @@ def sample(reads: dict[str, float], cell: tuple, draws: int, rng: np.random.Gene
     derived = {"a": a, "RR_a": (1 - za) * (w @ rr[:, 0]), "RR_p": (1 - zp) * (w @ rr[:, 1]), "e_w_e180": w[:, 2],
                "w_pub": w[:, 0], "w_np": w[:, 1], "z_a": za, "z_p": zp, "F_np_head": (k @ m1[:, 2]) / (k @ m1[:, 0])}
     floor = {}
-    floored = len(READS)  # v's floored-RR column; the masks follow it
+    floored = len(READS)
     for j, mask in enumerate(FLOOR_MASKS if include_floor else (), floored + 1):
         for phi in PHIS:
-            # Per query a floored row with probability phi, else a masked one: the mixture's mean and board variance.
             mu = phi * (k @ m1[:, floored]) + (1 - phi) * (k @ m1[:, j])
             second = phi * (k @ m2[:, floored, floored]) + (1 - phi) * (k @ m2[:, j, j])
             floor[f"{mask}|{phi}"] = (mu, (second - mu**2) / N_BOARD + JITTER["T"] ** 2)
@@ -181,7 +180,7 @@ def pooled(samples: list[dict]) -> dict:
         out[name] = {"mean": float(p @ v), "q05": q(v, 0.05), "q50": q(v, 0.5), "q95": q(v, 0.95),
                      "median_sd_over_resamples": float(np.std(medians)) if len(samples) > 1 else None}
     predicted = {r: float(p @ np.concatenate([s["predicted"][r] for s in samples])) for r in samples[0]["predicted"]}
-    noise = np.random.default_rng([SEED, 1]).standard_normal(len(p))  # one draw of the board per posterior draw
+    noise = np.random.default_rng([SEED, 1]).standard_normal(len(p))
     floor = {}
     for key in samples[0]["floor"]:
         mu = np.concatenate([s["floor"][key][0] for s in samples])

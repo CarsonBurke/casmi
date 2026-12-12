@@ -27,16 +27,13 @@ from casmi.retrieval.spec2fp_window import (
     Spec2FPv4WindowScorer,
 )
 
-# Exact IUPAC monoisotopic masses (Da)
 PROTON_MASS: float = 1.007276466621
 ELECTRON_MASS: float = 0.000548579909065
-NA_ION_MASS: float = 22.989220702  # 22.989769282 - m_e
-ISO_C13_SHIFT: float = 1.003354835  # 13C - 12C
-ISO_2C13_SHIFT: float = 2.006709670  # 2 * (13C - 12C)
-# Midpoint of (37Cl - 35Cl = 1.997050) and (81Br - 79Br = 1.997954): within 0.45 mDa (<1.5 ppm) of both
+NA_ION_MASS: float = 22.989220702
+ISO_C13_SHIFT: float = 1.003354835
+ISO_2C13_SHIFT: float = 2.006709670
 ISO_HAL_SHIFT: float = 1.997502
 
-# Standard 16-element column order in isomers-index group_formula.npy
 ISOMER_ELEMENTS_16: tuple[str, ...] = (
     "C",
     "H",
@@ -72,7 +69,6 @@ _ISOTOPE_SHIFT = {"iso_m1": ISO_C13_SHIFT, "iso_m2_hal": ISO_HAL_SHIFT, "iso_m2_
 ISOTOPE_SHIFT_HYP_TYPES: frozenset[str] = frozenset(_ISOTOPE_SHIFT)
 OBSERVED_ION_POLICY = "observed-ion-v1"
 
-# Per-hypothesis default Stage-1 slot caps and physical log-priors
 DEFAULT_ALT_HYP_BUDGETS: dict[str, int] = {
     "radical_M": 8,
     "na_h_swap": 20,
@@ -122,7 +118,6 @@ class PrecursorHypConfig:
     log_prior_iso_m2_hal: float = DEFAULT_ALT_HYP_LOG_PRIORS["iso_m2_hal"]
     log_prior_iso_m1: float = DEFAULT_ALT_HYP_LOG_PRIORS["iso_m1"]
     log_prior_iso_m2_c13: float = DEFAULT_ALT_HYP_LOG_PRIORS["iso_m2_c13"]
-    # Opt-in only. Omitted in historical checkpoints, slates and submissions.
     precursor_physics: str | None = None
 
     def __post_init__(self):
@@ -209,9 +204,6 @@ def generate_precursor_hypotheses(
         if not math.isfinite(m) or m <= 1.0:
             return True
         tol = max(0.004, m * 20.0 * 1e-6)
-        # A nearby alternative can have a different element constraint and
-        # slot budget (e.g. 37Cl/81Br vs two 13C). Deduplicate concrete rows
-        # after selection, never eliminate a distinct physical channel here.
         return any(
             abs(m - prev.neutral_mass) <= tol
             and (c.precursor_physics is None or not prev.is_alt or prev.hyp_type == kind)
@@ -229,7 +221,7 @@ def generate_precursor_hypotheses(
                     mass_shift_da=0.0,
                     elem_filter=None,
                     log_prior=0.0,
-                    max_candidates=0,  # declared uses dynamic_k / max_db_candidates
+                    max_candidates=0,
                 )
             )
 
@@ -263,7 +255,6 @@ def generate_precursor_hypotheses(
             )
         )
 
-    # 1. Radical / permanent ion [M]+ (pos) or [M]- (neg)
     if pmz is not None and ad_compact not in {"[m]+", "[m]-", "[m+e]-"}:
         if ad.endswith("+"):
             _maybe_add(
@@ -284,7 +275,6 @@ def generate_precursor_hypotheses(
                 c.k_radical_m,
             )
 
-    # 2. [M+H]+ <-> [M+Na]+ adduct swap
     if pmz is not None:
         if ad == "[M+H]+":
             _maybe_add(
@@ -312,7 +302,6 @@ def generate_precursor_hypotheses(
             raise ValueError(f"Invalid primary adduct {ad!r}")
         multiplicity = carrier.n_mol
 
-    # 3. M-2 halogen (37Cl / 81Br isotope peak picked instead of M0)
     _maybe_add(
         "iso_m2_hal",
         nm_base - ISO_HAL_SHIFT / multiplicity,
@@ -322,7 +311,6 @@ def generate_precursor_hypotheses(
         c.k_iso_m2_hal,
     )
 
-    # 4. M-1 13C isotope peak picked instead of M0 (only plausible for C >= 10)
     if nm_base >= c.min_mass_iso_m1:
         _maybe_add(
             "iso_m1",
@@ -333,7 +321,6 @@ def generate_precursor_hypotheses(
             c.k_iso_m1,
         )
 
-    # 5. M-2 13C2 isotope peak picked instead of M0 (only plausible for C >= 20)
     if nm_base >= c.min_mass_iso_m2_c13:
         _maybe_add(
             "iso_m2_c13",
@@ -389,8 +376,6 @@ class CuratedPriors(Mapping[bytes, tuple[bool, float]]):
 
     def __init__(self, priors: Mapping[str, tuple[bool, float]]):
         self._lookup = {k.encode("ascii", errors="ignore"): v for k, v in priors.items() if k}
-        # Scale the bitmap for tiny or alternate catalogues. All construction
-        # and reads use unsigned operations, including the wraparound product.
         self._shift = 64 - min(24, max(8, (len(self._lookup) * 24).bit_length()))
         self._bits = np.zeros(1 << (61 - self._shift), dtype=np.uint8)
         head = np.fromiter(self._lookup, "S8", count=len(self._lookup)).view("<u8")
@@ -513,7 +498,6 @@ def retrieve_alt_hypothesis_rows(
     kept_abs = r_start + kept_locs
     m_kept = int(kept_abs.size)
 
-    # 1. Spec2FP-v4 score over kept rows (referenced to declared window stats when provided)
     w = STAGE1_MONOTONE_WEIGHTS
     score = np.zeros(m_kept, dtype=np.float64)
     s_ret_f64: np.ndarray | None = None
@@ -536,7 +520,6 @@ def retrieve_alt_hypothesis_rows(
             + w["s_ret_gap"] * np.clip(s_ret_f64 - sr_mx, -12.0, 0.0)
         )
 
-    # 2. Mass-error log_p_ppm under this hypothesis's neutral_mass
     g_masses = np.asarray(wholedb.group_mass[g_lo:g_hi], dtype=np.float64)
     if observed_bag is not None:
         log_ppm_g = observed_ion_log_ppm(
@@ -550,7 +533,6 @@ def retrieve_alt_hypothesis_rows(
     ppm_max = float(np.max(log_ppm_row)) if log_ppm_row.size > 0 else 0.0
     score += w["log_p_ppm"] * np.clip(log_ppm_row - ppm_max, -10.0, 0.0)
 
-    # 3. A1 literature/DB prior + curated/NP prior
     a1_win = wholedb.compute_a1_prior_slice(r_start, r_end)
     a1_kept = a1_win[kept_locs] if hyp.elem_filter is not None else a1_win
     score += w["a1_norm"] * np.clip(np.asarray(a1_kept, dtype=np.float64) / 5.0, 0.0, 1.0)
@@ -570,7 +552,6 @@ def retrieve_alt_hypothesis_rows(
             if exclude_row_fn(row, bytes(key)):
                 score[i] = -np.inf
     if seen_rows:
-        # Element filters may introduce holes. Only actual matches are excluded.
         seen = np.fromiter((r for r in seen_rows if r_start <= r < r_end), dtype=np.int64)
         idx = np.searchsorted(kept_abs, seen)
         valid = idx < m_kept
@@ -583,7 +564,6 @@ def retrieve_alt_hypothesis_rows(
         for i, (is_np_v, nc_v) in zip(locs.tolist(), curated_meta.values(), strict=True):
             score[i] += w_cur + (w_np if is_np_v else 0.0) + w_nc * math.log1p(max(0.0, float(nc_v)))
 
-    # 4. Select top k_cap deduplicated by metric_key
     k_fetch = min(m_kept, max(k_cap * 3, k_cap + 32))
     if m_kept > k_fetch:
         top_i = np.argpartition(score, -k_fetch)[-k_fetch:]

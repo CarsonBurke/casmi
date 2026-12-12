@@ -46,10 +46,10 @@ import casmi_admission  # noqa: E402
 INTERVAL = 0.5
 VRAM_INTERVAL = 2.0
 GIB_PER = {"K": 2**-20, "M": 2**-10, "G": 1, "T": 2**10}
-BUSY_FLOOR = 0.20  # of a GPU lease the card ran this job's kernels: below it the lease mostly holds the card idle
-OVER_DECLARED = 2.0  # declared VRAM over the peak: above it, the declaration keeps other jobs off the card for nothing
-STALL_SHARE = 0.05  # of the wall stalled on memory: above it, the cap costs the job real time
-MOVE_WAIT_S = 30.0  # how long systemd-run may take to move the command into its scope (gpuscope: no limit)
+BUSY_FLOOR = 0.20
+OVER_DECLARED = 2.0
+STALL_SHARE = 0.05
+MOVE_WAIT_S = 30.0
 
 
 def moved(child: subprocess.Popen, cmd: list[str]) -> Path | None:
@@ -59,7 +59,7 @@ def moved(child: subprocess.Popen, cmd: list[str]) -> Path | None:
     gpuscope = os.path.basename(cmd[0]) == "gpuscope"
     scoped = gpuscope or (os.path.basename(cmd[0]) == "systemd-run" and "--scope" in cmd)
     if not scoped or mine is None or (gpuscope and os.environ.get("MLQ_ADMISSION") == "controlled"):
-        return None  # under controlled admission gpuscope execs the command here, in the attempt's own scope
+        return None
     t0 = time.monotonic()
     while child.poll() is None and (gpuscope or time.monotonic() < t0 + MOVE_WAIT_S):
         path = cgroup(child.pid)
@@ -78,7 +78,7 @@ def moved(child: subprocess.Popen, cmd: list[str]) -> Path | None:
     return None
 
 
-GPUSCOPE_ENV = {"--mem": "CASMI_GPUSCOPE_MEM", "--vram": "CASMI_GPUSCOPE_VRAM"}  # gpuscope's DECLARE_ENV
+GPUSCOPE_ENV = {"--mem": "CASMI_GPUSCOPE_MEM", "--vram": "CASMI_GPUSCOPE_VRAM"}
 
 
 def declared(cmd: list[str], environ=os.environ) -> dict:
@@ -88,7 +88,7 @@ def declared(cmd: list[str], environ=os.environ) -> dict:
         return {}
     opts = [part for a in cmd[1:cmd.index("--")] for part in (a.split("=", 1) if a.startswith("--") else [a])]
     out = {}
-    for flag, bare in (("--mem", 2**-30), ("--vram", 1.0)):  # a unitless --mem is bytes (systemd), --vram GiB
+    for flag, bare in (("--mem", 2**-30), ("--vram", 1.0)):
         value = next((b for a, b in zip(opts, opts[1:]) if a == flag), environ.get(GPUSCOPE_ENV[flag], ""))
         if m := re.fullmatch(r"(\d+(?:\.\d+)?)([KMGT]?)", value.upper()):
             out[f"{flag[2:]}_gib"] = round(float(m[1]) * (GIB_PER[m[2]] if m[2] else bare), 2)
@@ -132,7 +132,7 @@ def watch_vram(path: Path, stop: threading.Event, peak: list, high: list, full: 
     memory-full stall since the watch began, in seconds, into `full[0]`, and its processes' SM % (nvidia-smi pmon)
     summed over the samples into `busy[0]`, with the samples counted in `busy[1]`."""
     key = "/" + str(path.relative_to("/sys/fs/cgroup"))
-    first, high0 = full_us(path), high_events(path)  # an mlq attempt's scope may have reclaimed before the command
+    first, high0 = full_us(path), high_events(path)
     while True:
         if first is not None and (now := full_us(path)) is not None:
             full[0] = (now - first) / 1e6
@@ -181,7 +181,7 @@ def main() -> int:
     label, out = sys.argv[1], sys.argv[2]
     cmd = sys.argv[sys.argv.index("--") + 1:]
     start = time.time()
-    own = Scope(INTERVAL)  # started before the command, in case it never leaves this cgroup
+    own = Scope(INTERVAL)
     child = subprocess.Popen(cmd)
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda n, _f: child.send_signal(n))
@@ -190,7 +190,7 @@ def main() -> int:
         own.stop()
         scope = Scope(INTERVAL, path=path, whole=True)
         wait = time.time() - start
-    elif own.path is not None and own.alone:  # this cgroup is the job's alone (an mlq attempt's scope): watch it as one
+    elif own.path is not None and own.alone:
         path = own.path
     if path is not None:
         threading.Thread(target=watch_vram, args=(path, stop, vram, high, full, busy), daemon=True).start()
@@ -201,7 +201,7 @@ def main() -> int:
     memory_high = None if path is None else limit_gib(path, "memory.high") or limit_gib(path, "memory.max")
     claim = declared(cmd)
     busy_share = busy[0] / 100 / busy[1] if busy[1] else None
-    waited = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 2**20  # KiB -> GiB
+    waited = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 2**20
     with open(out, "a") as f:
         f.write(json.dumps({"label": label, "exit": code, "wall_s": round(time.time() - start, 1),
                             "largest_waited_rss_gb": round(waited, 2), "scope": report,
@@ -225,15 +225,9 @@ def main() -> int:
         summary += f", GPU busy {busy_share:.0%} of its lease"
     summary += lease_warnings(claim.get("vram_gib"), vram[0], busy_share if gpu_job else None)
     if claim.get("vram_gib") and vram[0] > claim["vram_gib"]:
-        # gpuscope admits other jobs against the declaration, so a peak above it eats their room: their OOM, not ours
         summary += (f"; WARNING: VRAM peak {vram[0]:.1f} GiB exceeds the {claim['vram_gib']:g} declared, which gpuscope "
                     f"admits others against: declare --vram {math.ceil(1.1 * vram[0])} next time")
     if path is not None and high[0]:
-        # memory.events `high` counts every reclaim at MemoryHigh, page cache included: a job reading mmapped stores
-        # logs many at no cost. It is a throttle only when the job's own memory (anon) nears MemoryHigh, which gpuscope
-        # sets 5% (at least 128 MiB) below the cap.
-        # The limit in force: gpuscope's scope's, or mlq's attempt scope's (controlled admission: gpuscope's --mem is
-        # then only checked against it); read at exit, so a scope gone by then falls back to gpuscope's rule.
         cap = claim.get("mem_gib")
         high_gib = memory_high or (cap and cap - max(0.125, 0.05 * cap))
         near = report is not None and high_gib and report["anon_peak_gb"] >= 0.9 * high_gib

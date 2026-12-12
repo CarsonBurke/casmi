@@ -35,7 +35,6 @@ def collect(mid):
 
 
 def compare(owners, seeds):
-    # The original drawing wins every ik14 collision in merge_guided.
     offered = (
         owners.select("arm", "qid", "recovered")
         .explode("recovered")

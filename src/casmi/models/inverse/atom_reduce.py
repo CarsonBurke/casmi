@@ -49,7 +49,6 @@ def _reduce(
     site = tl.load(VALID + (b * K + k) * N + j, j < N, other=0).to(tl.int1)
     count = tl.sum(site.to(tl.int32), 0)
     live = (p[:, None] < P) & site[None, :]
-    # Pointer only. Masked locations may lie beyond the final graph.
     index = ((row // K * P + p[:, None]) * K + k) * N + j[None, :]
     weight = tl.load(WEIGHT + (b * P + p) * H + h, p < P, other=0.0).to(tl.float32)
     x = tl.load(DOTS + index, live, other=0.0).to(tl.float32) * SCALE

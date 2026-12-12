@@ -89,7 +89,6 @@ def copy_edges(scans, owner):
             lo = mz.searchsorted(center - tol - 1e-9)
             hi = mz.searchsorted(center + tol + 1e-9)
             choices = np.unique(np.concatenate([order[a:b] for a, b in zip(lo, hi, strict=True) if a < b]))
-            # Run both directions since the reference and query implementations differ.
             choices = choices[owner[choices] != owner[j]]
             for other in choices[is_query_copy_mask(bank, query, choices, scan_idx=int(j))]:
                 yield int(owner[j]), int(owner[other])

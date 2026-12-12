@@ -6,7 +6,6 @@ from scripts.discovery import valence_assembly_proof as proof
 
 
 def sample():
-    # C-C-C* with one open valence and *C**H with three.
     a = producer.METHYL
     b = a - 8192
     key = np.array([3, a, b, b + 1048576, 9, 41, 1, b - 8192 + 3 * 1048576], np.int32)

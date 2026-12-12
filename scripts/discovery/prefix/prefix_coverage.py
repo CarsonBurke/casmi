@@ -56,7 +56,6 @@ def path(prob):
     score = np.zeros((len(prob), 1))
     back = []
     for k in range(1, K + 1):
-        # Tied paths prefer DB-first by adding the fresh request later.
         fresh = np.pad(score, ((0, 0), (1, 0)), constant_values=-np.inf)
         db = np.pad(score, ((0, 0), (0, 1)), constant_values=-np.inf)
         back.append(fresh >= db)
@@ -104,7 +103,6 @@ def learn(c, x, size, missing, family, libs):
         mass = np.bincount(missing[fit].astype(int), minlength=2)
         require(mass.min() > 0, "unidentified prevalence")
         strata = np.eye(9)[group[fit]]
-        # All-owner and conditional predictions use exactly the same costs.
         design = np.column_stack((np.ones(fit.sum()), strata))
         freq = []
         for j, p in enumerate(PRIORS.values()):
@@ -169,7 +167,6 @@ def load():
     archive = DigestStore()
     archive.check()
     identity = archive.identity
-    # The label-free feature path may see heads and partition contrast only.
     active = sizes[:, 1] > 0
     x = np.zeros((len(owners), 2))
     mass = observed[active, 5]

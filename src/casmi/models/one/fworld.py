@@ -42,16 +42,13 @@ from torch import nn
 
 from casmi.one import fdata
 
-ROOT = Path.cwd()  # the main checkout: stores and runs are read relative to it, as fread's callers do
+ROOT = Path.cwd()
 BUCKET = ROOT / "runs/one/forward/f0/holdout_bucket"
 L2 = ROOT / "data/tmp/basin_20261119/l2"
 EPS = 0.2
 PEAKS = fdata.PEAKS
-_LOAD: dict = {}  # fread's own checkpoint loader, kept when `read` puts the world's in its place
-SAME_MZ = 1e-6  # items closer than this are one ion formula (to float rounding)
-
-
-# ----------------------------------------------------------------------------------------------------- build
+_LOAD: dict = {}
+SAME_MZ = 1e-6
 
 
 def build(out: Path, bucket_cap: int, seed: int = 0) -> None:
@@ -84,9 +81,6 @@ def build(out: Path, bucket_cap: int, seed: int = 0) -> None:
               "truth_instances": inst.height, "bucket_cap": bucket_cap, "seed": seed}
     (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
-
-
-# ----------------------------------------------------------------------------------------------------- world
 
 
 class ConstantNoise(nn.Module):
@@ -194,7 +188,7 @@ def synth(run: Path, out: Path, ions: list[int], eps: float, reps: int, workers:
             batch.pop("bucket")
             inst = batch.pop("inst")
             b = to_device(batch, device)
-            with torch.autocast("cuda", dtype=torch.bfloat16):  # as the verifier reads (`fread.read`)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
                 v = model.states(b)
                 logp, item_mz, _ = model.f.items(v, b)
             logp, item_mz = logp.float().cpu().numpy(), item_mz.double().cpu().numpy()
@@ -242,9 +236,6 @@ def _instances(out: Path, world: pl.DataFrame) -> None:
     inst = e.select("graph", "id").unique().sort("graph", "id")
     np.savez(out / "instances.npz", row=inst["graph"].to_numpy(), spec=inst["id"].to_numpy())
     per.write_parquet(out / "rows.parquet")
-
-
-# ------------------------------------------------------------------------------------------------- read, finish
 
 
 def read(run: Path, out: Path, shard: int, shards: int, workers: int, eps: float) -> None:

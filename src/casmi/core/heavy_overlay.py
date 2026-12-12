@@ -24,8 +24,6 @@ from casmi import fragments
 from casmi import molstore as ms
 from casmi.cache import CSRCache, locked, write_durable
 
-# Order wider fields first, so every column decodes into an aligned read-only
-# view of one buffer. Graph columns remain views of the shared parent store.
 _FIELDS = sorted(
     (
         (name, np.dtype(dtype), shape, math.prod(shape), group == "frag_off")
@@ -38,7 +36,6 @@ _FRAG_BYTES, _FORMULA_BYTES = (
     sum(dt.itemsize * width for _, dt, _, width, frag in _FIELDS if frag == is_frag)
     for is_frag in (True, False)
 )
-# Recipe digest, row, fragment/formula counts, compressed size, payload CRC, header CRC.
 _HEADER = struct.Struct("<16sQIIIII")
 _OVERFLOW_GROUPS = {
     None: {"base_row": (np.int64, ())},
@@ -49,8 +46,6 @@ _OVERFLOW_GROUPS = {
 
 @functools.cache
 def _algorithm() -> str:
-    # The parent's digest excludes the heavy selector. Include its transitive
-    # helpers here without renaming the shared store itself.
     functions = (
         ms.record_from_graph_3cut_deduped,
         ms.fragment_3cut_deduped,
@@ -136,8 +131,6 @@ class HeavyOverlay:
             self._manifest_time = manifest.stat().st_mtime_ns
 
     def _check_base(self) -> None:
-        # generation_of uses the first immutable index part. Stat only that
-        # part on the hot path, never glob every append.
         stat = self.index.stat()
         if f"{self.index.stem}.{stat.st_size}.{stat.st_mtime_ns}" != self.generation:
             raise ValueError(f"{self.root}: molstore generation changed")
@@ -216,7 +209,6 @@ class HeavyOverlay:
             self.digest, row, len(rec.frag_lo), len(rec.formulas), len(payload), zlib.crc32(payload), 0
         )
         header = header[:-4] + struct.pack("<I", zlib.crc32(header[:-4]))
-        # One reusable scratch file per locked bucket, even if a writer is killed.
         tmp = path.parent / ".pending"
         with tmp.open("wb") as f:
             f.write(header)
@@ -233,8 +225,6 @@ class HeavyOverlay:
             if rec is not None:
                 return rec
             index = self._extra_rows.get(row)
-            # Stored depth-two formulas use exact H counts. The full layout exposes
-            # clipped counts only, so use the same graph path for potentially clipped H.
             if index is None or (hy >= 4).any():
                 rec = ms.record_from_graph_3cut_deduped(
                     af,

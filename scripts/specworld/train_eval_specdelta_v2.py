@@ -152,14 +152,12 @@ def score_prepacked_eval_v2(
         active_orig_idx = np.arange(n_orig, dtype=np.int64)
 
     n = len(active_orig_idx)
-    # Group LOCAL row indices `0..n-1` by (bag_id, formula) so same-formula isomers attend to each other!
     bids = meta["bag_id"].to_numpy()
     forms = meta["formula"].to_list()
     groups_dict: dict[tuple[int, str], list[int]] = {}
     for row_idx, (b_val, f_val) in enumerate(zip(bids, forms, strict=True)):
         groups_dict.setdefault((int(b_val), str(f_val or "")), []).append(row_idx)
 
-    # Sort slates by K ascending for tight bucketed batching (minimal padding!)
     slates = sorted(groups_dict.values(), key=len)
     out_full = np.empty(n, dtype=np.float32)
     out_shift = np.empty(n, dtype=np.float32)
@@ -280,20 +278,16 @@ def main() -> None:
             va_idx = np.flatnonzero(is_val)
             n_va = len(va_idx)
 
-            # Keep large FP16 feature arrays disk-backed (mmap) and copy only each batch (7.2 MB) to GPU:
-            # cuts VRAM from ~7 GiB -> ~1.5 GiB and host anon RSS -> ~1.5 GB while keeping 5090 saturated!
             x_real_mm = np.load(tr_dir / "x_real.npy", mmap_mode="r")
             x_perm_mm = np.load(tr_dir / "x_perm.npy", mmap_mode="r")
             v_real_all = torch.from_numpy(np.load(tr_dir / "v_real.npy"))
             v_perm_all = torch.from_numpy(np.load(tr_dir / "v_perm.npy"))
             c_all = torch.from_numpy(np.load(tr_dir / "cand_valid.npy"))
 
-            # Uniform owner_self_mask: eliminate 7-vs-8 valid-analog-count shortcut on library_open_v2 owners
             owner_self_mask = (~v_real_all[:, 0:1, :]) & (v_real_all[:, 1:, :].any(dim=1, keepdim=True))
             v_real_all.bitwise_and_(~owner_self_mask)
             del owner_self_mask
 
-            # Small val split (~12.5k bags = ~175 MB FP16) fits directly on GPU for instant val MRR
             x_va_r = _stream_memmap_to_device(tr_dir / "x_real.npy", va_idx, device)
             v_va_r = v_real_all[va_idx].to(device)
             x_va_p = _stream_memmap_to_device(tr_dir / "x_perm.npy", va_idx, device)
@@ -403,7 +397,6 @@ def main() -> None:
                     best_val = val_m["val_mrr_full"]
                     best_state = copy.deepcopy(ema_model.state_dict())
 
-            # Free training tensors before FP16 inference benchmarking so peak VRAM reflects serving!
             del x_va_r, v_va_r, x_va_p, v_va_p, c_va, v_real_all, v_perm_all, c_all, train_model, base_model, opt
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -429,7 +422,6 @@ def main() -> None:
                 flush=True,
             )
 
-        # ---- FULL KILL-GATE EVALUATION (FP16 SERVING PARITY) ----
         ev_dir = args.packed_dir / "eval"
         report: dict = {
             "version": "v2",
@@ -441,7 +433,6 @@ def main() -> None:
             "train_wall_s": round(train_wall_s, 2),
         }
 
-        # 1. H1-k128
         h1_lbl = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/eval/h1-k128/bags.parquet"))
         h1_df, h1_st = score_prepacked_eval_v2(ema_model, ev_dir / "h1", device)
         h1_auc_f, h1_n = within_formula_auc(h1_df, "bag_id", "is_true", "sdelta_score")
@@ -456,7 +447,6 @@ def main() -> None:
             "vs_fwd6": eval_vs_fwd6(h1_df, FWD6_DIR / "fwd6_lce_h1.parquet", h1_lbl.height),
         }
 
-        # 2. NP500-k128 + Closed-Kuhn SwapGuard + Registered table_perm SwapGuard
         np_lbl = pl.read_parquet(check_unsealed(DATA / "tmp/iso_unified_20261124/eval/np500-k128/bags.parquet"))
         np_df, np_st = score_prepacked_eval_v2(ema_model, ev_dir / "np500", device)
         np_perm_df, _ = score_prepacked_eval_v2(ema_model, ev_dir / "np500_perm", device)
@@ -471,15 +461,12 @@ def main() -> None:
         )
         k64_keys = np_c64.select("bag_id", "ik14").unique()
         k64_key_set = {(int(b), str(ik)) for b, ik in k64_keys.iter_rows()}
-        # Rescore actual k64-filtered slates through SpecDeltaNetV2 (NEVER filter post-sibling-attention k128 logits!)
         sg64_r, _ = score_prepacked_eval_v2(ema_model, ev_dir / "np500", device, keep_bag_ik_keys=k64_key_set)
         sg64_p, _ = score_prepacked_eval_v2(ema_model, ev_dir / "np500_perm", device, keep_bag_ik_keys=k64_key_set)
         sg64_p_reg, _ = score_prepacked_eval_v2(
             ema_model, ev_dir / "np500_perm_registered", device, keep_bag_ik_keys=k64_key_set
         )
 
-        # Filter strictly to natural unmasked primary bags ONLY (`variant == "primary"`, 500 queries!)
-        # BEFORE computing ALL FOUR SwapGuard gates (NEVER include 475 truth_masked 0-MRR bags in denominator!).
         np_primary_bids = (
             np_lbl.filter(pl.col("variant") == "primary").select("bag_id").unique()
             if "variant" in np_lbl.columns
@@ -514,7 +501,6 @@ def main() -> None:
             "vs_fwd6": eval_vs_fwd6(np_df_p, FWD6_DIR / "fwd6_lce_np500.parquet", n_np_primary),
         }
 
-        # 3. W1 Strict (2,736q)
         w1_df, w1_st = score_prepacked_eval_v2(ema_model, ev_dir / "w1", device)
         from scripts.w1_autopsy.inputs import load as w1_load
         from scripts.w1_autopsy.report import rank as w1_rank
@@ -547,10 +533,8 @@ def main() -> None:
         report["w1"] = w1_res
         report["scope"] = scope.report()
 
-        # 4. Score the actual published Issuer `sg_perm` slate BEFORE promotion and gate on ALL 5 SwapGuard gates!
         sg_perm_issuer_dir = ev_dir / "sg_perm_issuer"
         sg_perm_exp, sg_perm_st = score_prepacked_eval_v2(ema_model, sg_perm_issuer_dir, device)
-        # Attach canonical truth labels (`metric_key == truth_key`) for the published Issuer sg_perm slate
         sg_perm_slate = pl.read_parquet(
             check_unsealed(DATA / "tmp/v15_mixed_slate_20261205/clean_r2/slates/sg_perm.parquet")
         ).select("qid", "ik14", "metric_key")
@@ -582,8 +566,6 @@ def main() -> None:
         report["sg_perm_issuer_stats"] = sg_perm_st
         report["np500_k128"]["swapguard_issuer_sg_perm_score"] = issuer_sg_res
 
-        # Require ALL FIVE strict SwapGuard gates (closed-Kuhn primary k128/k64, registered primary k128/k64,
-        # AND the actual published Issuer `sg_perm` slate) before promotion!
         sg_np = report["np500_k128"]
         score_sg_pass = bool(
             sg_np["swapguard_k128_score"]["pass_strict"]
@@ -597,7 +579,6 @@ def main() -> None:
             (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
             raise RuntimeError("SpecDelta v2 sdelta_score failed one or more of the 5 strict SwapGuard gates; refusing to promote!")
 
-        # Filter H1 & NP500 / SwapGuard exports strictly to natural unmasked primary bags ONLY (`variant == "primary"`):
         h1_primary_bids = (
             h1_lbl.filter(pl.col("variant") == "primary").select("bag_id").unique()
             if "variant" in h1_lbl.columns

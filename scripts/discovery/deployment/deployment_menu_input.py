@@ -85,8 +85,6 @@ def costs(groups, grid, banned, compressed):
     r = routes(groups, grid, banned)
     distinct, first = np.unique(r.group[r.active], return_index=True)
     width = r.visible[r.active][first]
-    # Union of touched physical tiles without enumerating query-candidate incidences.
-    # For a historical alias at a tile edge use the whole formula as the I/O upper bound.
     ends = grid.reps.cumsum(dtype=np.int64)[distinct]
     starts = ends - grid.reps[distinct]
     tile = observed_bank.TILE
@@ -188,7 +186,6 @@ def encode(batch, formula):
     batch = canonical(batch, tuple(raw.decode().splitlines()))
     require(len(formula) == len(batch.owners), "missing composition")
     ions = rel_ions_encode.encode(batch)
-    # Isotope cursor scans in the original sparse projection require sorted m/z within each scan.
     for i in range(0, len(batch), 8192):
         boundaries = batch.peak_off[i : i + 8193].astype(np.int64)
         mz = batch.mz[boundaries[0] : boundaries[-1]]

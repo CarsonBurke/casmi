@@ -30,7 +30,7 @@ def score(mode):
     metadata = json.loads(check(ROOT / "map.json", MAP).read_text())
     data = json.loads(check(ROOT / "data.json", DATA).read_text())
     if mode == "full":
-        engine.JointBlocks.table = True  # 24443, sorted cache reads, bitwise parity in all six legs
+        engine.JointBlocks.table = True
         assert json.loads((ROOT / "profile.json").read_text())["passed"]
     q = query()
     pool = pl.scan_parquet(ROOT / "pool.parquet")

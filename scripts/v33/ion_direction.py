@@ -110,7 +110,6 @@ def checked_inputs():
     require(ok.all() and len(peaks.mz) == 1_475_125, "peak order or selection changed")
     y = presence_labels(ids, peaks.off, peaks.mz, sp.off, sp.mz, sp.w)
     if not all(receipt["inputs"][k] == v for k, v in metadata.items()):
-        # The peak-selection fix requires a bytewise proof against the issued observations.
         from scripts.v33.ion_teacher_parity import verify_features
 
         verify_features(receipt["inputs"], metadata, peaks, y)

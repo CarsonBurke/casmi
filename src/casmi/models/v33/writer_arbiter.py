@@ -124,7 +124,6 @@ class WriterArbiter:
         return [RankedKey(keys[i], float(scores[i])) for i in order]
 
     def _score(self, search, writer):
-        # Search keys first in score order. Exact score ties have midrank.
         n = len(search)
         edges = np.r_[0, 1 + np.flatnonzero(search[1:] != search[:-1]), n]
         rank = np.repeat((edges[:-1] + edges[1:] + 1) / 2, np.diff(edges))
@@ -133,8 +132,6 @@ class WriterArbiter:
             x = np.zeros((len(writer), len(self._weights)))
             x[:n, 0] = -np.log(rank)
             x[:n, 1] = -np.log1p(gap)
-            # Each new key gets a writer-only offset and rank decay. Shared
-            # keys retain their search evidence and get a separate boost.
             x[n:, 2] = 1
             x[n:, 3] = -np.log(writer[n:])
             shared = np.flatnonzero(writer[:n])

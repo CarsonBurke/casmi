@@ -82,8 +82,6 @@ class Primary:
         self.log = torch.from_numpy(levels).to(codes.device)
 
     def reference(self, ids, b):
-        # Straight integer gather on direct addresses. Support CPU fixtures
-        # and an independent device oracle without compacting live entries.
         K = self.store.width
         off = self.store.c_off
         base = ids * K
@@ -222,9 +220,6 @@ def attach(table, role="fit", virtual=None, *, stats=None):
         else:
             policy = None if virtual is None else virtual.policy
             if virtual is None:
-                # The original projection was signed with an additional
-                # K1+K2 ambiguity table. Check that receipt binding against
-                # this table's physical axes. No old count data are used.
                 upstream = ladder.physical.binding(role)
                 require(
                     all(

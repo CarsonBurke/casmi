@@ -68,8 +68,6 @@ class _Directed(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        # Every w->u feeding u->v implies v->u feeds u->w. Both groups
-        # have degree deg(u)-1. R reverses a bond, so A^T = R A R.
         (incoming,) = ctx.saved_tensors
         return _cuda(grad, incoming, True), None
 
@@ -96,7 +94,6 @@ class Propagation(nn.Module):
         super().__init__()
         self.label = nn.Linear(32, WIDTH)
         self.pass_through = nn.Linear(WIDTH, WIDTH, bias=False)
-        # Retain weak distant differences in the linear region of tanh.
         nn.init.orthogonal_(self.pass_through.weight)
 
     def forward(self, graph, depth=HOPS, *, snapshots=False):

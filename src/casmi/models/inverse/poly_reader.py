@@ -46,7 +46,6 @@ class Reader(nn.Module):
         self.register_buffer("scale", scale)
 
     def forward(self, g, sites, global_):
-        # Blocks see no coordinates associated with the list or the storage offset.
         local = (sites.float() * torch.where(self.prior, 8.0, 128.0)).asinh()
         fields = atom_fields.lookup(g.atom, self.atom.weight)
         x = self.start(torch.cat((fields, (local * self.prior).to(fields.dtype)), -1))

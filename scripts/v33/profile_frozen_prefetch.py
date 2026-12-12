@@ -34,7 +34,7 @@ class _JudgeOnly(AsyncJointBatchPrefetcher):
             training=True,
             batch_seed=self._batch_seeds[idx],
         )
-        inputs.host_all = None  # Preserve the async marker used in the physical key.
+        inputs.host_all = None
         return inputs
 
 

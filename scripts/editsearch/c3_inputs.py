@@ -26,8 +26,6 @@ from casmi.compile_cache import grant
 ROOT = Path(__file__).resolve().parents[2]
 PANELS = ("clean_z", "np500")
 SIZES = {"z_np": 204, "z_other": 534, "np500": 500}
-# Physical corpus scans with direct measured copies in the switch and writer
-# training streams. Keep every affected query in the evaluation denominator.
 TRAINING_COPIES = {
     22450: (1314853, 1314856),
     44238: (1356451, 1356454),
@@ -80,7 +78,6 @@ def _tag(frame: pl.DataFrame, panel: str) -> pl.DataFrame:
 def _clean_z(p: SimpleNamespace) -> pl.DataFrame:
     from casmi.aligned.holdout import queries as holdout_queries
 
-    # holdout.queries only needs these read-only columns; leave the 8M-row prior and peak payload unopened.
     pack = SimpleNamespace(
         molecules=pl.read_parquet(p.pack / "molecules.parquet", columns=["mol_id", "spellings"]),
         s_mol=np.load(p.pack / "s_mol.npy", mmap_mode="r"),
@@ -88,7 +85,6 @@ def _clean_z(p: SimpleNamespace) -> pl.DataFrame:
     )
     query = holdout_queries(pack, p.holdout).filter(pl.col("pool").is_in(["z_np", "z_other"]))
     physical = pl.read_parquet(p.pack / "spectra.parquet", columns=["spec_id", "mol"])
-    # WriterPack's spec_id is the physical corpus store row, not the raw spec_id at that row.
     lookup = physical["spec_id"].to_numpy()
     pack_owners = physical["mol"].to_numpy()
     owners = pl.read_parquet(spectra_path(p, "clean_z") / "meta.parquet", columns=["mol_id"])["mol_id"].to_numpy()
@@ -128,8 +124,6 @@ def _guard(p: SimpleNamespace, truths: pl.DataFrame, workers: int) -> tuple[pl.D
 
     series = exclusion(corpus=p.corpus, bench=p.bench)
     novel = pl.read_parquet(p.holdout, columns=["key", "kind"]).filter(pl.col("kind") != "synth_near")
-    # The earlier writer study also identified alternate labelled drawings. Withhold both label identities
-    # where its archive and the current measured roster disagree.
     legacy = (pl.read_parquet(p.legacy, columns=["qid", "smiles", "key"])
               .with_columns(pl.col("qid").cast(pl.Int64))
               .join(truths.filter(panel="clean_z").select("qid"), on="qid", how="semi"))
@@ -146,8 +140,6 @@ def _guard(p: SimpleNamespace, truths: pl.DataFrame, workers: int) -> tuple[pl.D
         raise ValueError("series guard and library do not share the corpus's physical spectrum prefix")
     blocked = lib_meta["mol_id"].is_in(pl.Series(held_mols).implode()).to_numpy().copy()
     blocked[:len(series.spectra)] |= series.spectra
-    # The strongest already registered copy rule is n >= 1. Passing the full
-    # reference metadata retains the closure for newly added reference rows too.
     mirrored, mirror = selection_copy_mask(p.data, lib_meta, np.flatnonzero(blocked))
     rows = np.flatnonzero(mirrored)
     series_inputs = [p.bench / rel for rel in (
@@ -194,8 +186,6 @@ def _without_copy_leaks(queries: pl.DataFrame) -> pl.DataFrame:
         pl.col("copies").list.set_difference("spectra").list.len().sum()
     ).item():
         raise ValueError("registered training copy no longer binds its corpus query")
-    # A list set difference may reorder values. These are the writer's
-    # acquisition sequence, so filter in the original order.
     keep = [[i for i in rows if i not in (copies or ())] for rows, copies in joined.select("spectra", "copies").iter_rows()]
     return joined.drop("copies").with_columns(spectra=pl.Series(keep, dtype=pl.List(pl.Int64)))
 
@@ -289,7 +279,6 @@ def _analogs(p: SimpleNamespace, out: Path, workers: int, k: int) -> None:
     index_path = p.index / "index.json"
     index = AnalogIndex.published(p.index)
     definition = json.loads(index_path.read_text())["definition"]
-    # The published index contains immutable row IDs for this specific library.
     if len(store) != definition["spectra"] or receipt.file_digest(store.path / "meta.parquet") != definition["inputs"]["meta.parquet"]:
         raise ValueError("published analog index binds another reference library")
     group_by_formula, molecule_groups = _group_formulas(lib)
@@ -315,7 +304,6 @@ def _analogs(p: SimpleNamespace, out: Path, workers: int, k: int) -> None:
             if (hits["mkey"].null_count() or hits["mkey"].is_in(held.implode()).any()
                     or np.isin(hits["lib_row"].to_numpy(), blocked).any()):
                 raise ValueError(f"{panel}: reference holdout crossed by an analog")
-            # The reference structures file is published one owner per metric key.
             for prefer, source in ((False, "analog_any"), (True, "analog_delta")):
                 ranked = _rank(hits.filter(pl.col("preferred") == prefer), source, k)
                 parts.append(ranked)

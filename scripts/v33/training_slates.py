@@ -310,7 +310,6 @@ def prepare(
     db, reflib = Path("data/e2s/isomers"), DATASET / "reflib_v2"
     library = Reflib(reflib)
     rows, blocked, sizes = index_masks(_mask_panel(panel), DATASET, db, library)
-    # index_masks receives one row per source alias. Keep counts in the same units.
     sizes["n_c3_alias_rows_with_db_match"] = sizes.pop("n_c3_with_db_match")
     hidden, ref_stats = _reference_rows(panel, pq, library, blocked)
     require(len(hidden) and rows["isomer_rows"], "empty training mask")
@@ -442,7 +441,6 @@ def verify(root: Path) -> dict:
         args.reflib_v2,
     )
     masks, _ = runner._read_catalogue_exclusions(args.catalogue_exclusions, hashes)
-    # Strictly load, never execute, both OOF components through serving's own loaders.
     load_spec2fp_v4_checkpoint(args.spec2fp_ckpt, device=torch.device("cpu"))
     model, adducts, meta = runner.load_joint_v33_checkpoint(args.joint_ckpt, device="cpu")
     expected, vocab, _ = build_joint_v33_from_forward_ckpt(FORWARD, device="cpu")
@@ -511,8 +509,6 @@ def export_bound(
     from scripts.kaggle.run_v33_gate2_replay import _run_replay_runner
 
     tree = Path(__file__).resolve().parents[2]
-    # Incomplete attempts cannot publish shards. Any committed molecule rows
-    # remain usable by the next attempt via the shared append-only cache.
     require(not (root / "export").exists(), "training export already exists")
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         staging = Path(tmp)
@@ -605,7 +601,6 @@ def _confirm_overlap(split: dict, train_keys) -> int:
     )
     require(0 < len(rows) == len(ids) == rows["mol_id"].n_unique(), "incomplete identity audit")
     held = set(rows["key"]) | set(rows["train_ik14s"].explode(empty_as_null=False))
-    # Consume every training key even if a collision was already found.
     return len({k for k in train_keys if k in held})
 
 
@@ -790,7 +785,6 @@ def _pack(
                     yield source_key
                     yield mk
                 yield from b.cand_ik14
-            # A multi-precursor union can exceed the nominal 608 + 32.
             validate_panel_bags(bags, meta)
             writer.write(path.name, bags, meta)
         require(next(ledger, None) is None and seen == ordered, "incomplete or repeated training slates")
@@ -848,7 +842,6 @@ def _pack(
 
 def pack(root: Path) -> dict:
     if root.resolve() == ROOT.resolve():
-        # The original CLI must publish the same guarded fit as --arm vanilla.
         from scripts.v33.augment_acquisitions import pack as pack_acquisitions
 
         return pack_acquisitions("vanilla")

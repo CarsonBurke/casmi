@@ -50,7 +50,6 @@ def code(path, pin):
 
 
 def plugins(module):
-    # Use the exact merger table from the release, including archived column names.
     script = ast.parse(Path(module.__file__).read_bytes())
     (table,) = [
         ast.literal_eval(n.iter)
@@ -97,7 +96,6 @@ def compare(work, *, fixture=False, duplex=False):
         from scripts.discovery import v13_portable
 
         sys.path.pop(0)
-        # Counterfactual fixture confined to the temporary directory.
         source = b"""import numpy as np
 import os
 calls=0

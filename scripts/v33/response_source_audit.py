@@ -51,14 +51,10 @@ def masks(pairs, rows):
     require(all_sources["mol_id"].n_unique() == len(rows), "incomplete provenance")
     env_ids = all_sources["mol_id"].filter(source.source_flags(all_sources)).unique()
     env = rows["mol_id"].is_in(env_ids.implode()).to_numpy().reshape(-1, 2).any(1)
-    # Interrogate only the original fit against the flagged held queries. All other
-    # held queries have already been checked against its full superset.
     candidate = held.copy()
     candidate[held] = prior["acquisition_copy"].to_numpy()
     copy = np.zeros(len(pairs), bool)
     if candidate.any():
-        # The reversed guard identifies training-side components to drop for
-        # both fits, without changing the original diagnosis population.
         small = ~held | candidate
         flags = signed.physical(rows.filter(np.repeat(small, 2)), ~held[small])
         copy[~held] = flags["acquisition_copy"] | flags["exact_spectrum"]
@@ -97,7 +93,6 @@ def overlaps(pairs, rows, roles):
         ("domain", ["domain"]),
     ):
         masks[name] = np.isin(held["pair"], held.join(fit.select(keys).unique(), on=keys, how="semi")["pair"])
-    # Give the common judge order only aggregate-source overlap, never the counterpart's identity.
     return (
         pairs.filter(roles.diagnose)
         .select("s", "t", "row_x", "row_y", "component", "similarity")

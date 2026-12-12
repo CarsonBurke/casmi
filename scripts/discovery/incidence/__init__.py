@@ -122,7 +122,6 @@ def population(p, menu, d, truth, groups, folds, library, active, refs, cells, p
             require(abs(report["scores"][cell][arm] - value) < 1e-11, f"changed control {cell} {arm}")
     pairs = report["comparisons"]
     report["tested_pairs"] = len(pairs)
-    # Trim storage after simultaneous inference over the entire menu.
     report["comparisons"] = {
         label: values
         for label, values in pairs.items()

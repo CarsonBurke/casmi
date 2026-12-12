@@ -11,7 +11,6 @@ from scripts.discovery.v13_weights import make_heads, release_features, shapley,
 
 
 def test_allocation_averages_interactions_and_accounts_for_both_signs():
-    # Baseline + contributions 0.2, -0.1 and joint interaction +0.4
     y = np.array([[0.3, 0.5, 0.2, 0.8], [1, 1, 1, 1]])
     np.testing.assert_allclose(shapley(y, 2), [[0.4, 0.1], [0, 0]], atol=1e-14)
     with pytest.raises(ValueError, match="coalition"):
@@ -19,7 +18,6 @@ def test_allocation_averages_interactions_and_accounts_for_both_signs():
 
 
 def test_original_slot_and_final_leader_are_distinct():
-    # Member led the reranked candidate by three slots, but an alternative hypothesis was first.
     leader = release_features(np.array([-2.0]), np.array([-5.0]))
     slot = release_features(np.array([-2.0]), np.array([-1.0]))
     np.testing.assert_allclose(leader, [[0, np.log(0.4)]])
@@ -86,8 +84,6 @@ def test_joint_family_resampling_preserves_correlated_queries():
 
 @pytest.fixture
 def reranked():
-    # A and B led at release. C and D win Arm 1, with E ahead of B among
-    # covered members. Neither hypothesis's absence value should be read.
     slots = pl.DataFrame(
         {
             "qid": [1] * 5,
@@ -130,11 +126,8 @@ def test_arm2_release_and_absence_controls_are_independent(reranked, v13_arm2, p
     if skip_missing:
         expected[:, 3] = 0.4
     np.testing.assert_array_equal(got["X_pi"], expected)
-    # The gated variant of the release term used by v12 follows only rank.
     assert got["q_abs"]["inc_g"].item() == 0.25 * expected[0, 1]
 
-    # A strictly ordered fixture lets us independently impose the read on
-    # the leaders themselves without changing any other inputs to the scores.
     slots, scores, m = reranked
     if post:
         slots = slots.with_columns(release=pl.Series([-4.0, -3.0, -1.0, -2.0, -5.0]))
@@ -151,7 +144,6 @@ def test_old_bundles_resolve_the_coupled_flag_once(reranked, v13_arm2, post):
     legacy = Arm2CrossChannelInterleave.from_dict({**v13_arm2, "use_post_slotfill_h1_rel": post})
     for arm in (legacy, replace(legacy, use_post_slotfill_h1_rel=not post)):
         assert arm.channel_arrays(*reranked)["X_pi"][0, 3] == (0.4 if post else 0.0)
-    # Fallback to SpecUni occurs on the leader before looking at other members.
     fallback = replace(legacy, e2e_only_p_absent=False)
     assert fallback.channel_arrays(*reranked)["X_pi"][0, 3] == 0.8 - 0.5
 

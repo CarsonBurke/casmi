@@ -111,7 +111,6 @@ def measure():
             atol=1e-12,
         )
         comparison[key] = read
-    # Label searches are isolated from the already completed crossfits.
     oracle = {
         "linear": bound.linear(gap, ion, value),
         "monotone": bound.monotone(gap, ion, value),

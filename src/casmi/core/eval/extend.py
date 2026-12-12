@@ -37,7 +37,6 @@ def main() -> None:
     args = ap.parse_args()
     pool_keys = pl.read_parquet(args.pool, columns=KEYS)
     tables = [pl.read_parquet(p) for p in args.tables]
-    # Every table's rows must be pool rows: otherwise --pool is not the pool the tables were grown into.
     kept = [t.join(pool_keys, on=KEYS, how="semi") for t in tables]
     assert all(k.height == t.height for k, t in zip(kept, tables, strict=True)), "a table holds rows the pool lacks"
     tables = kept

@@ -56,7 +56,7 @@ def _dummy_scans(B: int = 8, P: int = 12):
     polarity = torch.tensor([1, 1, 0, 1, 1, 0, 1, 1][:B], dtype=torch.long)
     ce = torch.full((B, 6), float("nan"), dtype=torch.float32)
     ce[0, 0] = 20.0
-    ce[1, :3] = torch.tensor([10.0, 20.0, 40.0])  # stepped CE
+    ce[1, :3] = torch.tensor([10.0, 20.0, 40.0])
     energy = torch.rand(B, 4, dtype=torch.float32)
     return mz, w, valid, pmz, adduct, polarity, ce, energy
 
@@ -95,14 +95,12 @@ def test_spectrum_encoder_shapes_and_ce_nan_safety():
 def test_molecule_pma_pool_shapes_and_gradients():
     cfg = _tiny_cfg()
     model = Stage1UnifiedModel(cfg)
-    # Minimal synthetic packed graph with 3 molecules in 2 rows of len 10
-    M_cap = 4  # 3 real mols + 1 dummy (slot 3)
+    M_cap = 4
     R, L = 2, 10
     x_flat = torch.randn(R * L, cfg.d_mol, requires_grad=True)
     g_full = torch.randn(M_cap, cfg.d_mol, requires_grad=True)
     g_kind = torch.zeros((R, L), dtype=torch.long)
     g_mol = torch.full((R, L), M_cap - 1, dtype=torch.long)
-    # mol 0: tokens 0..3 in row 0; mol 1: tokens 4..7 in row 0; mol 2: tokens 0..4 in row 1
     g_kind[0, 0] = 1; g_kind[0, 1:4] = 2; g_mol[0, 0:4] = 0
     g_kind[0, 4] = 1; g_kind[0, 5:8] = 2; g_mol[0, 4:8] = 1
     g_kind[1, 0] = 1; g_kind[1, 1:5] = 2; g_mol[1, 0:5] = 2
@@ -112,7 +110,6 @@ def test_molecule_pma_pool_shapes_and_gradients():
     assert torch.isfinite(out).all()
     out[:3].sum().backward()
     assert x_flat.grad is not None and torch.isfinite(x_flat.grad).all()
-    # Padding tokens must receive zero gradient
     assert (x_flat.grad[8:10] == 0).all()
     assert (x_flat.grad[15:20] == 0).all()
 
@@ -129,15 +126,12 @@ def test_neutral_mass_and_adduct_sensitivity():
 
 
 def test_multi_scan_colbert_complementary_aggregation():
-    # Scan 0 matches mol slot 0 ([1, 0]); Scan 1 matches mol slot 1 ([0, 1]).
-    # Mol 0 has both slots ([1,0] and [0,1]); Mol 1 only has [1,0] twice.
-    # Complementary ColBERT must rank Mol 0 strictly above Mol 1!
-    z_scans = torch.tensor([[[1.0, 0.0], [1.0, 0.0]], [[0.0, 1.0], [0.0, 1.0]]], dtype=torch.float32)  # (S=2, Q=2, D=2)
-    z_mols = torch.tensor([[[1.0, 0.0], [0.0, 1.0]], [[1.0, 0.0], [1.0, 0.0]]], dtype=torch.float32)   # (N=2, M=2, D=2)
+    z_scans = torch.tensor([[[1.0, 0.0], [1.0, 0.0]], [[0.0, 1.0], [0.0, 1.0]]], dtype=torch.float32)
+    z_mols = torch.tensor([[[1.0, 0.0], [0.0, 1.0]], [[1.0, 0.0], [1.0, 0.0]]], dtype=torch.float32)
     s_cb = score_scans_against_mols(z_scans, z_mols, tau=10.0, agg="colbert")
     s_max = score_scans_against_mols(z_scans, z_mols, tau=10.0, agg="max")
     assert s_cb.shape == (2,)
-    assert s_cb[0] > s_cb[1]  # Complementary scans favor Mol 0!
+    assert s_cb[0] > s_cb[1]
     assert torch.isfinite(s_max).all()
 
 
@@ -215,18 +209,15 @@ def test_pma_and_spectrum_slots_non_collapsed():
     )
     model = Stage1UnifiedModel(cfg).eval()
 
-    # 1. Orthogonal PMA queries
     q_norm = F.normalize(model.mol_pma.queries, dim=-1)
     q_gram = (q_norm @ q_norm.T) - torch.eye(cfg.n_mol_slots)
     assert q_gram.abs().max().item() < 1e-4
 
-    # 2. Spectrum slot non-collapse
     mz, w, valid, pmz, adduct, polarity, ce, energy = _dummy_scans(B=8, P=cfg.p_max)
     z_spec = model.encode_spec(mz, w, valid, pmz, adduct, polarity, ce, energy)
     spec_cos = float(slot_offdiag_abs_cos(z_spec).item())
     assert spec_cos < 0.35, f"Spectrum slots collapsed at init: off-diag |cos|={spec_cos:.4f}"
 
-    # 3. Molecule PMA slot non-collapse (even with identical atom states across a molecule)
     M_cap, R, L = 8, 2, 16
     x_flat = torch.randn(R * L, cfg.d_mol)
     g_full = torch.randn(M_cap, cfg.d_mol)
@@ -246,12 +237,6 @@ def test_pma_and_spectrum_slots_non_collapsed():
 
 def test_build_corpus_negatives_v4_clean_and_mass_prioritized(tmp_path):
     """Verify corpus-vs-corpus hard negatives strictly respect active clean owners, zero self-collisions, and 15-ppm priority."""
-    # 6 owners:
-    #   0, 1, 2: exact same neutral mass 300.1000 (isomers, active)
-    #   3: neutral mass 300.1020 (~6.7 ppm from 300.1000, active)
-    #   4: neutral mass 300.1000 BUT owner_weight=0 (excluded/uncached -> MUST NEVER appear as negative!)
-    #   5: neutral mass 300.2500 (~500 ppm -> fallback, active)
-    #   6: neutral mass 500.0000 (far mass, active -> must NOT appear for 300 Da within 0.5 Da!)
     n_owners = 7
     owner_uid = np.array([10, 11, 12, 13, 14, 15, 16], dtype=np.int32)
     owner_hash = np.array([100, 101, 102, 103, 104, 105, 106], dtype=np.int64)
@@ -284,24 +269,19 @@ def test_build_corpus_negatives_v4_clean_and_mass_prioritized(tmp_path):
     assert set(c_uid.tolist()).issubset(active_uids), "Excluded/zero-weight owner leaked into corpus negatives!"
     assert 14 not in c_uid.tolist(), "Zero-weight owner uid=14 appeared as corpus negative!"
 
-    # Owner 0 (300.1000) must get isomers 11, 12 + 6.7ppm neighbor 13 + 0.15 Da neighbor 15, never self (10), never excluded (14), never far (16)
     o0_uids = c_uid[c_off[0] : c_off[1]].tolist()
     o0_hashes = c_hash[c_off[0] : c_off[1]].tolist()
     assert 10 not in o0_uids and 100 not in o0_hashes
     assert 14 not in o0_uids and 16 not in o0_uids
-    # First two must be the exact isomers (11, 12), third must be 6.7-ppm (13), fourth 0.15-Da (15)
     assert set(o0_uids[:2]) == {11, 12}
     assert o0_uids[2] == 13
     assert o0_uids[3] == 15
 
-    # Owner 6 (500.0000) has no neighbors within 0.5 Da -> 0 edges
     assert c_off[6] == c_off[7]
 
 
 def test_extract_mol_formula_features_exact_physics():
     """Verify exact elemental counts, H-sum, RDBE, N-parity, heteroatom presence, and empty-graph masking."""
-    # Mol 0: pyridine C5H5N -> 5 C (elem 0, 1 H each = 5 H) + 1 N (elem 2, 0 H) -> RDBE = 5 - 2.5 + 0.5 + 1 = 4.0, N_parity = 1
-    # Mol 1: empty graph (no atoms) -> has_graph=False, all features zero
     M_cap, R, L = 3, 1, 10
     g_feat = torch.zeros((R * L, 9), dtype=torch.uint8)
     g_kind = torch.zeros((R, L), dtype=torch.uint8)
@@ -312,12 +292,12 @@ def test_extract_mol_formula_features_exact_physics():
     for a in range(5):
         g_kind[0, 1 + a] = 2
         g_mol[0, 1 + a] = 0
-        g_feat[1 + a, 0] = 0  # C
-        g_feat[1 + a, 2] = 1  # 1 attached H
+        g_feat[1 + a, 0] = 0
+        g_feat[1 + a, 2] = 1
     g_kind[0, 6] = 2
     g_mol[0, 6] = 0
-    g_feat[6, 0] = 2  # N
-    g_feat[6, 2] = 0  # 0 attached H
+    g_feat[6, 0] = 2
+    g_feat[6, 2] = 0
 
     f_mol, t_cont, t_bin, has_graph = extract_mol_formula_features(g_feat, g_kind, g_mol, M_cap)
     assert f_mol.shape == (M_cap, 32)
@@ -325,18 +305,14 @@ def test_extract_mol_formula_features_exact_physics():
     assert t_bin.shape == (M_cap, 11)
     assert bool(has_graph[0].item()) is True
     assert bool(has_graph[1].item()) is False
-    # Exact log1p counts: C=5, H=5, N=1, O=0
     assert abs(t_cont[0, 0].item() - np.log1p(5.0)) < 1e-5
     assert abs(t_cont[0, 1].item() - np.log1p(5.0)) < 1e-5
     assert abs(t_cont[0, 2].item() - np.log1p(1.0)) < 1e-5
     assert abs(t_cont[0, 3].item() - 0.0) < 1e-5
-    # Exact RDBE / 10 = 0.4
     assert abs(t_cont[0, 16].item() - 0.4) < 1e-5
-    # Heteroatom presence: N (idx 0 of hetero) = 1, O (idx 1) = 0; N_parity (idx 10) = 1
     assert t_bin[0, 0].item() == 1.0
     assert t_bin[0, 1].item() == 0.0
     assert t_bin[0, 10].item() == 1.0
-    # Empty graph is strictly zeroed
     assert (f_mol[1] == 0.0).all()
     assert (t_cont[1] == 0.0).all()
     assert (t_bin[1] == 0.0).all()
@@ -357,7 +333,6 @@ def test_v4_formula_head_end_to_end_and_scoring():
     assert form_raw is not None and form_raw.shape == (8, 28)
     assert torch.allclose(z_spec_form.norm(dim=-1), torch.ones(8), atol=1e-4)
 
-    # Build minimal synthetic packed graph for 12 molecules (8 truths + 4 decoys)
     N, M_cap, R, L = 12, 13, 3, 24
     g_feat = torch.zeros((R * L, 9), dtype=torch.uint8)
     g_kind = torch.zeros((R, L), dtype=torch.uint8)
@@ -374,7 +349,7 @@ def test_v4_formula_head_end_to_end_and_scoring():
         for a in range(3):
             g_kind[r, c0 + 1 + a] = 2
             g_mol[r, c0 + 1 + a] = m_i
-            g_feat[r * L + c0 + 1 + a, 0] = 0 if a < 2 else (2 + (m_i % 3))  # C, C, N/O/P
+            g_feat[r * L + c0 + 1 + a, 0] = 0 if a < 2 else (2 + (m_i % 3))
             g_feat[r * L + c0 + 1 + a, 2] = 2
     fp_idx = torch.arange(N, dtype=torch.long) % 64
     fp_val = torch.ones(N, dtype=torch.float32)
@@ -407,7 +382,6 @@ def test_v4_formula_head_end_to_end_and_scoring():
     assert model.spec.form_pred[0].weight.grad is not None
     assert model.mol_form_out[0].weight.grad is not None
 
-    # Formula cosine term in score_scans_against_mols must boost matching formula
     s_same = score_scans_against_mols(
         z_spec[:2].detach(), z_mol[:2].detach(), tau=16.0, agg="colbert",
         z_scans_form=torch.tensor([[1.0, 0.0], [1.0, 0.0]]),
@@ -415,7 +389,7 @@ def test_v4_formula_head_end_to_end_and_scoring():
         alpha_form=0.25,
     )
     s_no_f = score_scans_against_mols(z_spec[:2].detach(), z_mol[:2].detach(), tau=16.0, agg="colbert")
-    assert (s_same[0] - s_no_f[0]).item() > 3.5  # +0.25 * 16.0 = +4.0
+    assert (s_same[0] - s_no_f[0]).item() > 3.5
     assert abs((s_same[1] - s_no_f[1]).item()) < 1e-4
 
 
@@ -425,15 +399,13 @@ def test_v5_variance_centered_hub_global_and_form_ce_and_form_cond_hub():
     (3) loss_form_cond_hub penalizes wrong-spectrum formula variance with finite gradients."""
     torch.manual_seed(19)
     B, K, N, Q, M, D, Df = 8, 3, 12, 2, 2, 8, 6
-    # All spectra and molecules share the exact same constant unit vector -> constant positive col_hub_cos = +1.0,
-    # zero variance across molecules -> variance-centered loss_hub_global MUST be 0 (not 1.0 as in v4!).
     z_spec_const = F.normalize(torch.ones(B, Q, D), dim=-1)
     z_mol_const = F.normalize(torch.ones(N, M, D), dim=-1)
     cand_slot = torch.zeros(B, 1 + K, dtype=torch.long)
     cand_slot[:, 0] = torch.arange(B)
-    cand_slot[:, 1] = (torch.arange(B) + 1) % B  # decoy 1: same formula as truth (will be masked in form_ce)
-    cand_slot[:, 2] = 8                          # decoy 2: wrong formula
-    cand_slot[:, 3] = 9                          # decoy 3: wrong formula
+    cand_slot[:, 1] = (torch.arange(B) + 1) % B
+    cand_slot[:, 2] = 8
+    cand_slot[:, 3] = 9
     cand_valid = torch.ones(B, 1 + K, dtype=torch.bool)
     mol_hash = torch.arange(200, 200 + N, dtype=torch.long)
     truth_hash = mol_hash[:B]
@@ -447,12 +419,10 @@ def test_v5_variance_centered_hub_global_and_form_ce_and_form_cond_hub():
     )
     assert m_const["l_hub_glob"] < 1e-6, f"Expected 0 variance-centered hub_global for constant embeddings, got {m_const['l_hub_glob']}"
 
-    # Now test form_ce (with same-formula masking) and form_cond_hub with learnable embeddings
     z_spec = F.normalize(torch.randn(B, Q, D), dim=-1).requires_grad_(True)
     z_mol = F.normalize(torch.randn(N, M, D), dim=-1).requires_grad_(True)
     z_sf = F.normalize(torch.randn(B, Df), dim=-1).requires_grad_(True)
     z_mf = F.normalize(torch.randn(N, Df), dim=-1).requires_grad_(True)
-    # Truths 0..B-1 share formula A; decoys 8..11 have distinct formula B
     mol_form_cont = torch.zeros(N, 17)
     mol_form_cont[:B, 0] = 2.0
     mol_form_cont[B:, 0] = 3.5
@@ -472,8 +442,6 @@ def test_v5_variance_centered_hub_global_and_form_ce_and_form_cond_hub():
     assert z_sf.grad is not None and torch.isfinite(z_sf.grad).all()
     assert z_mf.grad is not None and torch.isfinite(z_mf.grad).all()
 
-    # If truth perfectly matches z_sf (+1) and wrong-formula decoys are orthogonal (0), l_form_ce must be tiny
-    # even though same-formula decoy 1 ALSO has cosine +1 (proving same-formula masking works!)
     z_sf_perf = torch.zeros(B, Df); z_sf_perf[:, 0] = 1.0
     z_mf_perf = torch.zeros(N, Df); z_mf_perf[:B, 0] = 1.0; z_mf_perf[B:, 1] = 1.0
     _, m_perf = compute_stage1_unified_loss(
@@ -495,26 +463,18 @@ def test_minor_adduct_sampling_weights():
     idx_na = CORPUS_ADDUCT_ORDER.index("[M+Na]+")
     idx_nh4 = CORPUS_ADDUCT_ORDER.index("[M+NH4]+")
 
-    # 5 owners:
-    #   0: [M+H]+ only (active, w=1.0)
-    #   1: [M-H]- only (active, w=1.0)
-    #   2: [M+H]+ and [M+Na]+ (active, w=1.0) -> minor owner!
-    #   3: [M+NH4]+ only (excluded, w=0.0) -> MUST stay 0.0!
-    #   4: 0 scans (active, w=1.0) -> handled cleanly, not boosted
     owner_w = np.array([1.0, 1.0, 1.0, 0.0, 1.0], dtype=np.float64)
     owner_spec_off = np.array([0, 1, 2, 4, 5, 5], dtype=np.int64)
     owner_spec_rows = np.array([0, 1, 2, 3, 4], dtype=np.int64)
     sp_add = np.array([idx_h, idx_mh, idx_h, idx_na, idx_nh4], dtype=np.int32)
     sp_add_w = np.array([1.0, 1.4, 1.0, 2.5, 2.5], dtype=np.float32)
 
-    # mult=1.0 preserves relative weights
     ow1, sw1 = compute_minor_adduct_sampling_weights(
         owner_w, owner_spec_off, owner_spec_rows, sp_add, sp_add_w, minor_adduct_mult=1.0
     )
     assert np.allclose(ow1, [0.25, 0.25, 0.25, 0.0, 0.25])
     assert np.allclose(sw1, sp_add_w)
 
-    # mult=2.0 doubles scan weight for [M+Na]+ & [M+NH4]+ and doubles owner 2 relative to major-only owners
     ow2, sw2 = compute_minor_adduct_sampling_weights(
         owner_w, owner_spec_off, owner_spec_rows, sp_add, sp_add_w, minor_adduct_mult=2.0
     )

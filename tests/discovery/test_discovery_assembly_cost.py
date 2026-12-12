@@ -13,7 +13,6 @@ from scripts.discovery import assembly_rank_graph as chemistry
 
 @pytest.fixture
 def stores(monkeypatch):
-    # Cache order differs from request order. The second graph is refused.
     atoms = np.zeros((11, 9), np.int8)
     atoms[:, 0] = [0, 0, 3, 0, 2, 3, 0, 0, 0, 0, 2]
     atoms[:, 2] = [3, 2, 1, 3, 2, 1, 2, 3, 3, 2, 2]
@@ -46,7 +45,7 @@ def stores(monkeypatch):
             frag_cuts=np.array([1, 1, 3]),
             frag_cut_bonds=np.array([[0, -1, -1], [0, -1, -1], [0, 1, 2]]),
             formulas=formula,
-            frag_formula=np.array([1, 0, 100]),  # three-cut row must stay filtered
+            frag_formula=np.array([1, 0, 100]),
         )
 
     monkeypatch.setattr(chemistry, "MolStore", lambda cache: SimpleNamespace(record=record))

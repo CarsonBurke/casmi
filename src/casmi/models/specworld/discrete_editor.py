@@ -56,7 +56,6 @@ def align_bridge(elements, donor_elements, donor_charges, donor_bonds):
             donor = donor_elements[i, k]
             if not donor[0]:
                 continue
-            # Both axes group atoms by Z. Tied atoms use the donor's native drawing order.
             query_slot = 0
             for a in range(len(donor)):
                 if not donor[a]:
@@ -78,7 +77,6 @@ def align_bridge(elements, donor_elements, donor_charges, donor_bonds):
                     if v >= 0 and order:
                         bonds[i, u, v] = bonds[i, v, u] = order
     return mapping, bonds, charges
-
 
 
 class DiscreteSpecWorldGenerator(nn.Module):

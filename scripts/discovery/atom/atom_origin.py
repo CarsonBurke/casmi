@@ -68,7 +68,6 @@ class Reader(reader.Reader):
         paths = events.features(atom_events.Events.apply(pot, z.ids, s.query, z.table), control)
         cues = self.cues(s.probe.flatten(2))
         field = torch.cat((local, paths, cues[:, None].expand(-1, k, -1, -1)), dim=-1)
-        # Local scoring has neither a view of the other peaks nor a list-dependent normalization.
         point = self.rate(field).squeeze(-1).float()
         live = z.valid.view(b, k, n).any(-1)
         return point.masked_fill(~live[..., None], -1e6), live, cues

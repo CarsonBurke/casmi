@@ -36,7 +36,6 @@ def _reduce(SLOT, OFF, HITS, OUT, B: tl.constexpr):
 def _arrays(table):
     if hasattr(table.store, "h_off"):
         return tuple((x.h_off, x.hits.view(torch.int64).reshape(-1)) for x in (table.store, table.extra))
-    # The small CPU packer deliberately exposes only the original arrays.
     one, two = table.store._fixture[0], table.extra._fixture[1]
     return tuple(
         (torch.tensor(a), torch.tensor(x).view(torch.int64).reshape(-1))
@@ -90,7 +89,6 @@ def robust(peaks, intervals, product, metadata):
     mz, pmz, power = peaks[..., 0], peaks[..., 2], peaks[..., 3]
     parent = direct + loss
     core = (pmz > 0) & (mz >= 0.10 * pmz) & (mz <= 0.80 * pmz)
-    # Declared channel convention: 20 ppm or 4 mDa plus two tick rounding.
     carrier = parent.abs() <= (pmz * 2).clamp_min(400) + 2
     use = unique & valid & core & carrier
     weight = (100 * power).clamp(0, 1).sqrt() * use

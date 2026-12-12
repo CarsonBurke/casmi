@@ -102,58 +102,35 @@ from casmi.ranker_artifact import RankerArtifact, load_boosters
 from casmi.receipt import receipt, write
 
 ROOT = Path(__file__).resolve().parents[3]
-KEYS = ["qid", "ik14"]  # a candidate; pools and their score tables are sorted by it
-# Pool columns no feature reads: its SMILES and annotation strings alone are several GB.
+KEYS = ["qid", "ik14"]
 POOL_UNREAD = {"smiles", "coconut_id", "np_superclass", "np_class", "edit_name", "lib_mol_id"}
 
 PRIOR_COUNTS = ("pc_literature", "pc_patents", "pc_synonyms", "pc_n_cids", "coconut_organisms", "lotus_organisms",
                 "seed_organisms", "seed_literature", "guided_seed_literature")
 FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated", "guided")
-# Scores where larger is better, relativised within each query (and within the formula group).
 SCORES = ("prior", "inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max", "fwd_ll", "fwd_ll_mean", "fwd_explained", "fwd_matched", "fwd_entsim", "fwd_ll_b3", "fwd_score", "fwd_readout", "comb_readout", "omni_score", "omni_novel_bonus", "lib_sim_max", "lib_sim_mean",
           "lib_frag_max", "ana_max", "ana_wmean", "ana_t1", "ana_tmax5", "tana_max", "tana_wmean", "tana_t1",
           "env_ratio", "env_np", "env_np_min", "env_seen", "occam_support", "occam_prior", "occam_exact",
-          # An omni network's score parts (`casmi.omni.evaluate.channels`) and c2's q split into PMI and its
-          # formula-conditioned structure prior, for a readout over the channels (`scripts/omni/readout.py`).
           "omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_prior", "omni_spec_max", "omni_spec_mean",
           "omni_spec_min", "c2_q", "c2_pmi", "c2_prior", "lm_llr",
-          # librival's continuous library likelihood ratio per metric key (`scripts/omni/readout.py`, `ref_lr`), and
-          # the same on rows in neither COCONUT nor LOTUS alone (`ref_lr_nm`).
           "ref_lr", "ref_lr_nm",
-          # The analog features with the candidate's own structure withheld, and the self-match they leave out
-          # (`casmi.analogs.analog_features(withhold_own=True)`).
           "anb_max", "anb_wmean", "anb_t1", "anb_tmax5", "ana_self",
-          *(c for c in EDIT_SCORES if c.endswith("_g")))  # `casmi.envprior.ENV_SCORES`
-# What the query's spectra are like (the same on each of its candidates), read as they are: through
-# interactions, they let stage 2 weigh the forward scores by the spectrum (kept peaks per spectrum, spectra,
-# entropy and largest share of the peak weights).
+          *(c for c in EDIT_SCORES if c.endswith("_g")))
 SPECTRUM_CONTEXT = ("spec_peaks", "spec_n", "spec_entropy", "spec_top")
-# Scores of a query rather than a candidate (`casmi.omni.score`: the probability that the truth is not
-# among the known candidates), read unrelativised; under a model's name as `SCORES` are.
 QUERY_SCORES = ("omni_p_novel",)
-# The flags of a known structure: in a database or the library. A candidate with none is novel (generated only).
 KNOWN = ("in_pubchem", "in_coconut", "in_lotus", "in_library")
-# A critic's `omni_score` (`casmi.critic.score`) on the novel candidates alone (`novel_only`): the one name the
-# training table (`casmi.critic.score --novel`) and the test-time path (`casmi.submit.rerank`) give it.
 NOVEL_SCORE = "omni_novel_bonus"
 EDIT_KINDS = ("attach", "detach", "redox", "move")
-# NPClassifier pathways (COCONUT); a structure can carry several.
 PATHWAYS = ("Alkaloids", "Amino acids and Peptides", "Carbohydrates", "Fatty acids", "Polyketides",
             "Shikimates and Phenylpropanoids", "Terpenoids")
 CATEGORICAL = ("edit_kind", "guided_kind")
-# What a candidate has because it is a COCONUT/LOTUS member, with its value for a structure in neither:
-# the databases' annotations (np_likeness and np_pathway are COCONUT's), and being reached by generation,
-# whose seeds are members only (`casmi.generate.pipeline`; 76 % of member truths are also generated, 4.5 %
-# of non-member truths). Not undone: isomers generated from the truth itself as a seed. Features read these
-# only per candidate or per (qid, formula) group, which `clear_np` relies on.
 NP_DB = {"in_coconut": False, "in_lotus": False, "np_likeness": None, "coconut_organisms": None,
          "coconut_collections": None, "lotus_organisms": None, "np_pathway": None,
          "generated": False, "n_routes": 0, "edit_kind": None, "edit_name": None,
          "seed_np_likeness": None, "seed_organisms": None, "seed_literature": None,
          "edit_prec_np": None, "site_prec_np": None,
-         # Curated metabolite/NP databases (`casmi.data.curated`): 0.1-0.4 % of non-member truths are in each.
          "in_hmdb": False, "in_chebi": False, "in_lipidmaps": False, "in_npatlas": False}
-NON_NP_QID = 1 << 24  # added to a query's qid for its cleared training copy
+NON_NP_QID = 1 << 24
 
 
 def known() -> pl.Expr:
@@ -191,13 +168,10 @@ def feature_exprs(cands: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, pl.Expr]
               "guided_routes", *SPECTRUM_CONTEXT):
         if c in df.columns:
             add(c, pl.col(c).cast(pl.Float64))
-    # NP-seeded plausibility disappears for a cleared truth. Read it per candidate: query-relative
-    # transforms would change all rivals, violating clear_np's formula-local augmentation contract.
     for c in df.columns:
         base = c.rsplit(".", 1)[-1]
         if base in EDIT_SCORES and base.endswith("_np"):
             add(c, pl.when(pl.col("generated")).then(pl.col(c).cast(pl.Float64).fill_nan(None)))
-    # Query-level scores (the same for every candidate of a query, so read as they are, not relativised).
     for c in df.columns:
         if c.rsplit(".", 1)[-1] in QUERY_SCORES:
             add(c, pl.col(c).cast(pl.Float64).fill_nan(None))
@@ -213,11 +187,7 @@ def feature_exprs(cands: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, pl.Expr]
     add("formula_np", (pl.col("in_coconut") | pl.col("in_lotus")).cast(pl.Float64).sum().over("qid", "formula").log1p())
     add("formula_library", pl.col("in_library").cast(pl.Float64).sum().over("qid", "formula"))
 
-    # The combined prior, relativised like the model scores.
     df = df.with_columns(prior_score().alias("prior"))
-    # Scores of further models arrive as `{model}.{score}` (`load_scores`) and are relativised the same way.
-    # A missing score (null, or NaN from older score tables) stays missing: polars ranks NaN above every
-    # number, which would give an unscored candidate the query's best percentile.
     scored = [c for c in df.columns if c.rsplit(".", 1)[-1] in SCORES]
     df = df.with_columns(pl.col(c).cast(pl.Float64).fill_nan(None) for c in scored)
     for c in sorted(scored, key=lambda c: (SCORES.index(c.rsplit(".", 1)[-1]), c)):
@@ -229,15 +199,13 @@ def feature_exprs(cands: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, pl.Expr]
         add(f"{c}_fgap", x - x.max().over("qid", "formula"))
         add(f"{c}_fmax_gap", x.max().over("qid", "formula") - x.max().over("qid"))
         add(f"{c}_fmean", x.mean().over("qid", "formula"))
-    # Agreement of the models: each score's within-query percentile averaged over the models carrying it.
     for base in SCORES:
         members = [c for c in scored if c.rsplit(".", 1)[-1] == base]
         if len(members) > 1:
             add(f"ens_{base}_pct", pl.mean_horizontal(pl.col(c).rank("average").over("qid")
                                                       / pl.len().over("qid") for c in members))
-    # Fixed encodings, so codes agree between training and test-time feature tables.
     add("edit_kind", pl.col("edit_kind").cast(pl.Enum(EDIT_KINDS)).to_physical().cast(pl.Float64))
-    if "guided_kind" in df.columns:  # spectrum-guided products (`casmi.generate.guided`), seeded from any source
+    if "guided_kind" in df.columns:
         add("guided_kind", pl.col("guided_kind").cast(pl.Enum(EDIT_KINDS)).to_physical().cast(pl.Float64))
     for i, pathway in enumerate(PATHWAYS):
         add(f"pathway_{i}", pl.col("np_pathway").str.contains(pathway, literal=True).cast(pl.Float64))
@@ -297,8 +265,8 @@ def read_rows(path: Path | str, columns: list[str] | None = None, rows: np.ndarr
     parts = [lf.slice(0, 0).collect()]
     i = 0
     while i < len(rows):
-        lo = int(starts[np.searchsorted(ends, rows[i], "right")])  # the group holding the next row
-        hi = int(ends[min(np.searchsorted(ends, lo + span, "left"), len(ends) - 1)])  # whole groups, ~`span` rows
+        lo = int(starts[np.searchsorted(ends, rows[i], "right")])
+        hi = int(ends[min(np.searchsorted(ends, lo + span, "left"), len(ends) - 1)])
         j = int(np.searchsorted(rows, hi, "left"))
         parts.append(lf.slice(lo, hi - lo).collect()[rows[i:j] - lo])
         i = j
@@ -358,9 +326,6 @@ def aligned(cands: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
         return cands.hstack(scores.drop(KEYS))
     if scores.height * 4 > cands.height or set(cands.columns) & set(scores.columns) - set(KEYS):
         return cands.join(scores, on=KEYS, how="left", maintain_order="left")
-    # A sparse table (e.g. library scores, a few rows of every query): its keys binary-searched among `cands`' and its
-    # columns scattered into full-length ones. The left join instead gathers every column of `cands` into a new frame:
-    # 9 GB over a 37.7M-row stage-1 pool's 11 GB. Keys with no fixed-width byte form, or repeated, keep the join.
     rows = _positions(cands, scores)
     if rows is None:
         return cands.join(scores, on=KEYS, how="left", maintain_order="left")
@@ -393,7 +358,7 @@ def _positions(cands: pl.DataFrame, scores: pl.DataFrame) -> np.ndarray | None:
     if (not cands.height or not qid.dtype.is_integer() or not scores["qid"].dtype.is_integer()
             or ik.dtype != pl.String or scores["ik14"].dtype != pl.String
             or any(dt.is_nested() or dt in (pl.Null, pl.Object) for c, dt in scores.schema.items() if c not in KEYS)):
-        return None  # (Series.scatter takes no nested, Null or Object column)
+        return None
     width = ik.str.len_bytes()
     if qid.null_count() or qid.min() < 0 or width.null_count() or width.min() != width.max() or not width.min():
         return None
@@ -405,7 +370,6 @@ def _positions(cands: pl.DataFrame, scores: pl.DataFrame) -> np.ndarray | None:
     ordered = ck if order is None else ck[order]
     if order is not None and not (ordered[1:] > ordered[:-1]).all():
         return None
-    # a score key not of that form matches no candidate (as in the join, where null keys match nothing)
     fits = scores.select((pl.col("qid") >= 0) & (pl.col("ik14").str.len_bytes() == width)).to_series().fill_null(False)
     sub = scores.filter(fits)
     sk = _key_bytes(sub["qid"], sub["ik14"], width)
@@ -431,10 +395,6 @@ def stage2_shortlist(pool: Path, rerank: Path, top: int) -> tuple[pl.DataFrame, 
     full = read_pool(pool, columns=[*KEYS, "is_true", *prior_score().meta.root_names()])
     full = aligned(full, read_rows(rerank, [*KEYS, "rank_score", "rank_score_non_np"]))
     short = full.select(shortlist(top))["rank_score"].to_numpy()
-    # The metric keys the report reads (`tie_counts`), for the rows that can take a slot above a truth: the shortlist
-    # (stage 2 lifts it above every other row, so a truth off it ranks beyond MAX_RANK while it holds that many keys:
-    # it does, as a shortlist shorter than MAX_RANK is the whole query), the truths, and the rows at or above their
-    # truth by the prior (or tied with it, `casmi.metric.place`), which is not lifted.
     prior = prior_score().cast(pl.Float64).fill_nan(None).fill_null(-float("inf"))
     above = full.select(pl.col("is_true") | pl.any_horizontal(*place_expr(prior, prior.filter(pl.col("is_true")).max().over("qid"))))
     above = above.to_series()
@@ -501,7 +461,7 @@ def contenders(cands: pl.DataFrame, scores: list[str]) -> pl.DataFrame:
     """The rows of `cands` that its ranking metrics (`casmi.eval.report`) read for `scores`: the true ones and
     those above or tied with their query's best true one by some score (`casmi.metric.place`; `true_ranks` counts
     no other), so the metrics are those of `cands` at a fraction of the work."""
-    def score(c: str) -> pl.Expr:  # as `true_ranks` reads it
+    def score(c: str) -> pl.Expr:
         return pl.col(c).cast(pl.Float64).fill_nan(None).fill_null(-float("inf"))
 
     best = (score(c).filter(pl.col("is_true")).max().over("qid") for c in scores)
@@ -575,12 +535,6 @@ PARAMS = {
 }
 
 
-# Feature families read from the query's spectra: candidate-vs-spectrum scores in every relativised form, the
-# spectra's own context, and the measured precursor's mass error for the candidate's formula (`ppm`). `guided_sim`
-# is the guided seed's similarity to the query's best Stage-1 candidates, so it is spectrum-derived too. Every other
-# candidate feature is prior knowledge about the candidate (databases, popularity, NP annotations, generation
-# routes, environment, how populated its formula is). `QUERY_SHAPE` features are constant within a query, so a
-# ranking objective reads them only through interactions; `MEMBERSHIP` says which databases list the candidate.
 SPECTRAL = ("inv_", "xe_", "joint_", "fwd_", "comb_readout", "omni_", "lib_sim_", "lib_frag_", "ana_", "anb_", "tana_", "spec_", "occam_",
             "lm_", "ref_lr")
 SPECTRAL_NAMES = ("guided_sim", "ppm", "abs_ppm")
@@ -637,10 +591,7 @@ def _dataset(x: np.ndarray, names: list[str], label: np.ndarray, qids: np.ndarra
 
 
 DEVICES = ("cpu", "cuda")
-# LightGBM 4.7.0 built with its CUDA learner for this host (sm_120, the system's shared NCCL); its CPU path equals
-# the PyPI wheel's bit for bit. `uv run --with CUDA_WHEEL python ...` puts it over the project's environment.
 CUDA_WHEEL = ROOT / "data/wheels/lightgbm-4.7.0-cuda-rankw/lightgbm-4.7.0-py3-none-linux_x86_64.whl"
-# Parameters that act on training only, never on a constructed Dataset's bins (`cached_dataset` keys on the rest).
 TRAIN_ONLY = frozenset({
     "objective", "metric", "eval_at", "lambdarank_truncation_level", "label_gain", "learning_rate", "num_leaves",
     "max_depth", "lambda_l1", "lambda_l2", "min_sum_hessian_in_leaf", "bagging_fraction", "bagging_freq",
@@ -884,7 +835,6 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
         for q, k in query_scale.iter_rows():
             if q in w:
                 w[q] *= k
-    # Per query (`uq`, `qi` its index per row): fold, weight, whether trained on, whether its truth is a member.
     starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
     uq = qids[starts]
     qi = np.repeat(np.arange(len(uq), dtype=np.int32), np.diff(np.r_[starts, len(qids)]))
@@ -897,7 +847,6 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     weight[copied] *= 1 - non_np_share
     keep = trained[qi]
     if max_neg is not None:
-        # Random rank of each negative within its query; keep the first max_neg.
         rng = np.random.default_rng(seed)
         bounds = query_bounds(qids)
         for a, b in zip(bounds[:-1], bounds[1:], strict=True):
@@ -908,7 +857,6 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
                 sampled |= hard.to_series().to_numpy() <= hard_neg
             keep[a:b] &= (label[a:b] == 1) | sampled
 
-    # Gather training rows and cleared copies from the features of their full queries.
     train_rows, aug_rows = np.flatnonzero(keep), np.flatnonzero(keep & copied[qi])
     temp = TemporaryDirectory(prefix=".rank-matrices-", dir=scratch) if scratch is not None or sample_out is not None else None
 
@@ -934,7 +882,6 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             n_aug += len(xa)
     assert n == len(train_rows) and n_aug == len(aug_rows)
 
-    # The binning parameters of every fold's set (`boost_folds` sets the threads per fold).
     fold_params = {**params, "num_threads": max(1, params["num_threads"] // folds)}
     train_folds_for_row, aug_folds_for_row = fold[qi[train_rows]], fold[qi[aug_rows]]
     del fold
@@ -966,7 +913,6 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
         temp.cleanup()
         return boosters
 
-    # The sets' content key: the gathered matrices once, then each fold's rows (`cached_dataset`).
     content = [] if dataset_cache is None else [hashlib.blake2b(m.data, digest_size=20).digest() for m in (x, aug_x)]
     content += [json.dumps(names), json.dumps([c for c in CATEGORICAL if c in names])]
 
@@ -1069,7 +1015,7 @@ def fit_sampled(samples: Path, artifact: RankerArtifact) -> None:
 
     if pending:
         with ThreadPoolExecutor(len(pending)) as pool:
-            list(pool.map(fit, pending))  # LightGBM releases the GIL; a fold's error is raised here
+            list(pool.map(fit, pending))
     artifact.complete()
 
 
@@ -1113,7 +1059,6 @@ def score_oof(cands: pl.DataFrame, boosters: list[lgb.Booster], *, seed: int = 0
             if sel.any():
                 out[rows[sel]] = boosters[f].predict(m[sel], num_threads=num_threads)
 
-    # Every candidate scored, and again with its query's truths cleared where that changes its features.
     oof = np.full(len(cands), -np.inf)
     oof_non_np = oof.copy()
     for rows, block, m in feature_blocks(cands, names):
@@ -1308,10 +1253,9 @@ def main() -> None:
         return
     scores = ["prior", "rank_score", "rank_score_non_np"]
     reported = contenders(cands.with_columns(prior_score().alias("prior")).with_row_index("_row"), scores)
-    if "mkey" not in reported.columns:  # stage 1 reads the whole pool: keys of the rows reported
+    if "mkey" not in reported.columns:
         reported = with_pool_keys(reported, args.pool, np.arange(reported.height), reported["_row"].to_numpy())
     reported = reported.drop("_row")
-    # Expected-tie RR is the canonical definition; the midrank headline is the one recorded through 2026-10-24.
     for name, score in (("prior", "prior"), ("ranker", "rank_score")):
         table, _ = report(reported, queries, score, ties="expected")
         for ties in ("expected", "midrank"):
@@ -1323,7 +1267,6 @@ def main() -> None:
     print("headline (expected tie RR) with 90 % bootstrap intervals (paired differences to the prior):")
     print(bootstrap(reported, queries, ["prior", "rank_score"], ties="expected"))
     print(importance(boosters).head(30))
-
 
 
 if __name__ == "__main__":

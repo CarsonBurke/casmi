@@ -10,7 +10,6 @@ from scripts.discovery import challenge_issue as issue
 
 @pytest.fixture
 def trial(monkeypatch, tmp_path):
-    # Use tiny, signed trial releases and the real binary tape reader.
     code = tmp_path / "train.py"
     code.write_text("new")
     names = issue.NAMES

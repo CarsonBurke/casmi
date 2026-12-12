@@ -65,8 +65,6 @@ def test_retrieval_withholds_library_structures_and_every_record_of_an_absent_on
     masses, library = retrieved
     plain = candidates.build_candidates(masses, library, 10.0, threads=1)
     assert plain.equals(candidates.build_candidates(masses, library, 10.0, threads=1, exclusions=None))
-    # Query 0 simulates class 3 (acetone, known under two records, is absent everywhere); query 1 class 2
-    # (propanal keeps its database record but loses its library spectra).
     excl = Exclusions.from_table(table([
         {"molecule_id": "m0", "withheld_mols": [5], "absent": [absent(ACETONE, "C3H6O")]},
         {"molecule_id": "m1", "withheld_mols": [6]}]), QUERIES)

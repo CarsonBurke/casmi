@@ -124,7 +124,6 @@ def test_param_budget_and_fp16_bf16_finiteness() -> None:
     n_params = sum(p.numel() for p in model.parameters())
     assert 3_000_000 <= n_params <= 5_200_000, f"Unexpected param count: {n_params:,}"
 
-    # Verify BF16 / FP32 finiteness across ALL 4 stages including empty-mask rows
     bs, p = 3, 16
     sq, sr = 2, 2
     small_cfg = C1BagGraphConfig(d_model=64, n_heads=4, d_ff=128, p_max=p, s_q_max=sq, s_r_max=sr, dropout=0.0)
@@ -192,7 +191,6 @@ def test_bag_to_bag_permutation_invariance_and_competitive_equivariance() -> Non
     cfg = C1BagGraphConfig(d_model=64, n_heads=4, d_ff=128, p_max=p, s_q_max=sq, s_r_max=sr, dropout=0.0)
     model = C1BagGraphMatcher(cfg).eval()
 
-    # 1. Peak-set permutation invariance in encode_scans + encode_scan_pairs + encode_bag_composite
     bs = 2
     q_f = torch.randn(bs, p, cfg.scan_peak_dim)
     r_f = torch.randn(bs, p, cfg.scan_peak_dim)
@@ -228,7 +226,6 @@ def test_bag_to_bag_permutation_invariance_and_competitive_equivariance() -> Non
     assert torch.allclose(pe1, pe2, atol=1e-4)
     assert torch.allclose(pl1, pl2, atol=1e-4)
 
-    # 1b. Peak-set permutation invariance in encode_bag_composite (Stage 1B)
     qc_f = torch.randn(bs, p, cfg.comp_peak_dim)
     rc_f = torch.randn(bs, p, cfg.comp_peak_dim)
     qc_me = q_mz - 0.01
@@ -248,7 +245,6 @@ def test_bag_to_bag_permutation_invariance_and_competitive_equivariance() -> Non
     assert torch.allclose(cbl1, cbl2, atol=1e-4)
     assert torch.allclose(gme1, gme2, atol=1e-4)
 
-    # 2. 2D Axial Scan-Grid (Sq x Sr) permutation invariance under arbitrary Q-scan and R-scan permutations!
     g_emb = torch.randn(bs, sq, sr, cfg.d_model)
     g_log = torch.randn(bs, sq, sr)
     g_msk = torch.tensor(
@@ -285,7 +281,6 @@ def test_bag_to_bag_permutation_invariance_and_competitive_equivariance() -> Non
     assert torch.allclose(ml1, ml2, atol=1e-4)
     assert torch.allclose(mpl1, mpl2, atol=1e-4)
 
-    # 3. Within-bag candidate permutation equivariance & pure competitive suppression (M=1 exact equality)
     bq, c = 2, 4
     c_emb = torch.randn(bq, c, cfg.d_model)
     m_log = torch.tensor([[2.2, 0.5, -0.3, ZERO_MATCH_FLOOR], [1.4, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR]])
@@ -309,10 +304,6 @@ def test_bag_to_bag_permutation_invariance_and_competitive_equivariance() -> Non
 
 
 def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_path: Path) -> None:
-    # Query: 0%-CE [M+H]+ & [M-H]- scans of molecule A (exact mass 300.100, 1-cut neutral frag 138.047 & 177.061)
-    # Ref A (true match): multi-CE [M+H]+ (10/40 eV) + [M+Na]+ + [M-H]-
-    # Ref B (regioisomer decoy): same formula, different 1-cut fragments (152.063, 163.045)
-    # Ref C (SwapGuard foreign spectrum): 0 matched fragment peaks -> MUST hit exact ZERO_MATCH_FLOOR & c1_prob == 0.0!
     qstore = _make_store(
         tmp_path,
         "qstore",
@@ -354,13 +345,11 @@ def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_pat
     )
     k2r = {"AAAAAAAAAAAAAA": 0, "BBBBBBBBBBBBBB": 1}
 
-    # Verify IDF computation & 0%-CE scan extraction
     mz_idf, nl_idf = compute_empirical_peak_idf(np.array([0, 1, 2, 3], dtype=np.int64), np.array([10, 10, 10, 20]), rstore)
     _, _, _, _, q_ctx, _, _, _ = extract_scans_v4(np.array([0, 1], dtype=np.int64), qstore, mz_idf, nl_idf, p_max=16)
-    assert float(q_ctx[0, 8]) == 0.0  # ce_known == 0 on 0%-CE scan
-    assert float(q_ctx[0, 9]) > 0.0   # physical precursor survival proxy > 0!
+    assert float(q_ctx[0, 8]) == 0.0
+    assert float(q_ctx[0, 9]) > 0.0
 
-    # Verify stratified scan selection preserves both polarities & adducts
     chosen = select_stratified_scans(
         np.arange(10, dtype=np.int64),
         np.array([1, 1, 1, 1, 1, 1, -1, -1, 1, 1]),
@@ -369,12 +358,10 @@ def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_pat
         max_scans=5,
     )
     assert len(chosen) == 5
-    # Must cover negative polarity (indices 6 or 7) and sodium/ammonium buckets (4/5, 8/9)
     assert any(x in (6, 7) for x in chosen)
     assert any(x in (4, 5) for x in chosen)
     assert any(x in (8, 9) for x in chosen)
 
-    # End-to-end scoring + checkpoint round-trip via load_c1_matcher_checkpoint
     pairs = pl.DataFrame(
         {
             "bag_id": [1, 1, 1, 1, 1],
@@ -397,12 +384,10 @@ def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_pat
     assert int(row_a["c1_max_n_matched"][0]) >= 2
     assert np.isfinite(float(row_a["c1_logit"][0]))
     assert 0.0 <= float(row_a["c1_prob"][0]) <= 1.0
-    # Foreign/SwapGuard decoy B has 0 matched fragment peaks -> EXACT 0.0 prob & ZERO_MATCH_FLOOR!
     assert int(row_b["c1_max_n_matched"][0]) == 0
     assert float(row_b["c1_logit"][0]) == pytest.approx(ZERO_MATCH_FLOOR, abs=1e-4)
     assert float(row_b["c1_prob"][0]) == 0.0
 
-    # Checkpoint save & auto-detect load via serve_c1_matcher
     ck_p = tmp_path / "bag_graph_test.pt"
     torch.save({"cfg": cfg.to_dict(), "state_dict": model.state_dict()}, ck_p)
     loaded, meta = load_c1_matcher_checkpoint(ck_p, torch.device("cpu"))
@@ -413,8 +398,6 @@ def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_pat
     )
     assert np.allclose(out["c1_logit"].to_numpy(), out2["c1_logit"].to_numpy(), atol=1e-5)
 
-    # Verify graph-fragment verification actually hits on Molecule A vs misses on decoy B,
-    # AND composite builder is bit-for-bit invariant to scan_locs permutation (even with tied base peaks).
     mol_tbl = build_mol_graph_frag_table(
         ["C17H16O5", "C17H16O5"], np.array([300.100, 300.100]), mol_store=mock_ms, mol_rows=np.array([0, 1])
     )
@@ -436,7 +419,6 @@ def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_pat
         mol_tbl.exact_mass, mol_tbl.frag_off, mol_tbl.frag_mass, mol_tbl.frag_cuts, mol_tbl.has_graph,
         16,
     )
-    # Reversed scan order must produce bit-for-bit identical composites & verif!
     _, _, _, _, _, _, _, _, _, _, verif_ab_rev = build_cand_bag_composites_and_verif_kernel(
         np.array([[1, 0, 0], [1, 0, 0]], dtype=np.int32),
         np.array([2, 2], dtype=np.int32),
@@ -452,7 +434,6 @@ def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_pat
     assert float(verif_ab[1, 0]) == 0.0, "Decoy B 1-cut fragments should NOT explain Molecule A query peaks"
     assert np.allclose(verif_ab, verif_ab_rev, atol=1e-6)
 
-    # End-to-end scoring + pair-order permutation invariance + checkpoint round-trip
     out_rev = score_candidate_pairs_bag_graph(
         pairs.reverse(), qstore, rstore, model, torch.device("cpu"),
         ref_structures=structs, mol_store=mock_ms, key_to_mol_row=k2r, use_fp16=False,
@@ -463,7 +444,6 @@ def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_pat
         atol=1e-5,
     )
 
-    # Verify MolGraphFragTable builds cleanly with formula-only fallback (mol_store=None)
     tbl_fb = build_mol_graph_frag_table(["C17H16O5"], np.array([300.100]), mol_store=None)
     assert tbl_fb.mol_feat.shape == (1, 24)
     assert bool(tbl_fb.has_graph[0]) is False
@@ -482,9 +462,9 @@ def test_live_donors_c1_gate_eliminates_unconfirmed_e180_decoys(tmp_path: Path) 
         "r_live",
         [
             {"mol_id": 100, "lib": "enveda-180", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
-             "mz": [153.070, 164.052, 301.107], "inten": [1.0, 0.9, 0.5]},  # Unconfirmed same-formula decoy!
+             "mz": [153.070, 164.052, 301.107], "inten": [1.0, 0.9, 0.5]},
             {"mol_id": 101, "lib": "gnps", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
-             "mz": [139.055, 178.068, 301.107], "inten": [0.9, 1.0, 0.3]},  # Genuine C1-confirmed match!
+             "mz": [139.055, 178.068, 301.107], "inten": [0.9, 1.0, 0.3]},
         ],
     )
     active = pl.DataFrame({"qid": [1], "spectra": [[0]]})
@@ -493,12 +473,10 @@ def test_live_donors_c1_gate_eliminates_unconfirmed_e180_decoys(tmp_path: Path) 
         {"mol_id": [100, 101], "formula": ["C17H16O5", "C17H16O5"], "metric_key": ["DECOYAAAAAAAAA", "TRUEBBBBBBBBBB"]}
     )
 
-    # Without C1 gate (legacy qlib != rlib bug): BOTH unconfirmed e180 decoy AND true donor get exact_eligible=True!
     d_raw, rep_raw = live_donors(active, active, hits, qstore, rstore, owners, quarantine=False)
     assert rep_raw["exact_eligible_slots"] == 2
     assert rep_raw["exact_eligible_c1_gated"] is False
 
-    # With C1 confirmation gate: ONLY the C1-confirmed match gets exact_eligible=True; decoy is blocked!
     d_gated, rep_gated = live_donors(
         active, active, hits, qstore, rstore, owners,
         quarantine=False,
@@ -511,7 +489,6 @@ def test_live_donors_c1_gate_eliminates_unconfirmed_e180_decoys(tmp_path: Path) 
     assert bool(d_gated.filter(pl.col("key") == "DECOYAAAAAAAAA")["exact_eligible"][0]) is False
     assert bool(d_gated.filter(pl.col("key") == "TRUEBBBBBBBBBB")["exact_eligible"][0]) is True
 
-    # Empty confirmation set (`set()`) MUST reject ALL donors (0 exact_eligible)!
     d_empty, rep_empty = live_donors(
         active, active, hits, qstore, rstore, owners,
         quarantine=False,
@@ -543,18 +520,15 @@ def test_open_mol_store_packed_dir_full_and_compact(tmp_path: Path) -> None:
     mat_slate = pl.DataFrame(
         {"qid": [1, 1], "row": [0, 1], "metric_key": ["KEYASPIRINAAAA", "KEYVANILLINBBB"]}
     )
-    # Direct packed_dir (as passed by `serve.py: packed_dir = mat_dir / "packed"`)
     ps_direct, mc_d, k2r_d = _open_mol_store_for_c1(full_dir, mat_slate, use_mol_cache_fallback=False)
     assert isinstance(ps_direct, PackedStore)
     assert mc_d is None
     assert k2r_d == {"KEYASPIRINAAAA": 0, "KEYVANILLINBBB": 1}
 
-    # Parent mat_dir containing `packed/packed.json`
     ps_parent, _, k2r_p = _open_mol_store_for_c1(mat_dir, mat_slate, use_mol_cache_fallback=False)
     assert isinstance(ps_parent, PackedStore)
     assert k2r_p == k2r_d
 
-    # Compact PackedStore (`part is not None`) must match full PackedStore bit-for-bit!
     ps_compact, _, _ = _open_mol_store_for_c1(compact_dir, mat_slate, use_mol_cache_fallback=False)
     assert isinstance(ps_compact, PackedStore) and ps_compact.part is not None
 
@@ -575,11 +549,6 @@ def test_sparse_bipartite_stratification_preserves_matches_and_guards_empty_grid
     """Verify >s_max sparse bipartite graphs: (1) matched-first stratification retains matched scans,
     and (2) a candidate whose post-stratification grid loses all matched pairs is floored to ZERO_MATCH_FLOOR
     without corrupting Stage-3 M=1 scoring of a sibling candidate."""
-    # Build 10 query scans & 10 ref scans:
-    # - Candidate A: matched on (q=9, r=9), plus 9 unmatched pairs (q=0..8, r=0..8) with s_q_max=2, s_r_max=2.
-    #   Matched-first stratification MUST keep (q=9, r=9) so Candidate A is active!
-    # - Candidate B: 4 matched diagonal pairs (q=0..3, r=0..3) at distinct CEs, PLUS we restrict s_q_max=2, s_r_max=2
-    #   on a disjoint matched pair set where q picks {0, 3} and r picks {1, 2} (disjoint indices -> empty grid!).
     q_scans = []
     r_scans = []
     for i in range(10):
@@ -595,7 +564,6 @@ def test_sparse_bipartite_stratification_preserves_matches_and_guards_empty_grid
                 "mz": [100.0 + 10.0 * i, 150.0 + 10.0 * i, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4],
             }
         )
-    # Ref scan 10..15 with disjoint peaks for unmatched pairs
     for i in range(6):
         r_scans.append(
             {
@@ -608,7 +576,6 @@ def test_sparse_bipartite_stratification_preserves_matches_and_guards_empty_grid
     cfg = C1BagGraphConfig(d_model=64, n_heads=4, d_ff=128, p_max=16, s_q_max=2, s_r_max=2, dropout=0.0)
     model = C1BagGraphMatcher(cfg).eval()
 
-    # Case 1: Candidate A has 1 matched pair (9, 9) buried among 6 unmatched pairs (0..5, 10..15).
     pairs_a = pl.DataFrame(
         {
             "bag_id": [1] * 7,
@@ -621,11 +588,6 @@ def test_sparse_bipartite_stratification_preserves_matches_and_guards_empty_grid
     out_a = score_candidate_pairs_bag_graph(pairs_a, qstore, rstore, model, torch.device("cpu"), use_fp16=False)
     assert float(out_a["c1_logit"][0]) > ZERO_MATCH_FLOOR + 1.0, "Matched-first stratification must preserve (9, 9)"
 
-    # Case 2: Candidate B has 4 matched pairs where q={0,1,2,3} has CEs 10,15,20,25 (stratified picks extremes {0,3})
-    # paired ONLY with r={1,0,3,2} whose CEs are 15,10,25,20 (stratified picks extremes {0,3}):
-    # Surviving (q, r) pairs among {0,3} x {0,3} are {(0,0),(0,3),(3,0),(3,3)}, NONE of which is in {(0,1),(1,0),(2,3),(3,2)}!
-    # So Candidate B's post-stratification grid is EMPTY -> MUST be floored to ZERO_MATCH_FLOOR AND must NOT
-    # perturb Candidate A's exact M=1 competitive logit!
     q_scans2 = [
         {"mol_id": 1, "mode": "positive", "adduct": "[M+H]+", "pmz": 300.1 + PROTON, "ce": 10.0,
          "mz": [111.0, 211.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},
@@ -638,13 +600,13 @@ def test_sparse_bipartite_stratification_preserves_matches_and_guards_empty_grid
     ]
     r_scans2 = [
         {"mol_id": 20, "mode": "positive", "adduct": "[M+H]+", "pmz": 300.1 + PROTON, "ce": 10.0,
-         "mz": [122.0, 222.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},  # matches q=1
+         "mz": [122.0, 222.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},
         {"mol_id": 20, "mode": "positive", "adduct": "[M+H]+", "pmz": 300.1 + PROTON, "ce": 15.0,
-         "mz": [111.0, 211.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},  # matches q=0
+         "mz": [111.0, 211.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},
         {"mol_id": 20, "mode": "positive", "adduct": "[M+H]+", "pmz": 300.1 + PROTON, "ce": 20.0,
-         "mz": [144.0, 244.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},  # matches q=3
+         "mz": [144.0, 244.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},
         {"mol_id": 20, "mode": "positive", "adduct": "[M+H]+", "pmz": 300.1 + PROTON, "ce": 25.0,
-         "mz": [133.0, 233.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},  # matches q=2
+         "mz": [133.0, 233.0, 300.1 + PROTON], "inten": [1.0, 0.8, 0.4]},
     ]
     qstore2 = _make_store(tmp_path, "q_ghost", q_scans2)
     rstore2 = _make_store(tmp_path, "r_ghost", r_scans2)
@@ -684,7 +646,6 @@ def test_p1_zero_pair_shard_and_prebuilt_c1_store_gate_fail_closed(tmp_path: Pat
     from casmi.v8_unify.serve_c1_matcher import build_live_c1_store
     from casmi.v10_native.serve import derive_c1_confirmed_keys
 
-    # Build a 2-molecule PackedStore so both candidate rows have valid packed graphs
     build_store(["CC(=O)Oc1ccccc1C(=O)O", "COc1ccc(C=O)cc1O"], tmp_path / "mol", workers=1)
     ms = MolStore(tmp_path / "mol")
     packed_dir = tmp_path / "packed"
@@ -706,7 +667,6 @@ def test_p1_zero_pair_shard_and_prebuilt_c1_store_gate_fail_closed(tmp_path: Pat
              "mz": [139.055, 178.068, 301.107], "inten": [0.9, 1.0, 0.3]},
         ],
     )
-    # Candidate slate with keys absent from ref_structures -> 0 C1 pairs!
     mat_slate_zero = pl.DataFrame(
         {"qid": [1, 1], "row": [0, 1], "metric_key": ["UNMATCHEDAAAAA", "UNMATCHEDBBBBB"]}
     )
@@ -734,7 +694,6 @@ def test_p1_zero_pair_shard_and_prebuilt_c1_store_gate_fail_closed(tmp_path: Pat
     )
     assert confirmed_zero == set() and confirmed_zero is not None
 
-    # Live donors with zero-pair shard `set()` MUST reject ALL unconfirmed exact_eligible donors
     hits = pl.DataFrame({"qid": [1, 1], "mol_id": [100, 101], "lib_row": [0, 1], "sim": [0.85, 0.80]})
     owners = pl.DataFrame(
         {"mol_id": [100, 101], "formula": ["C17H16O5", "C17H16O5"], "metric_key": ["DECOYAAAAAAAAA", "TRUEBBBBBBBBBB"]}
@@ -747,7 +706,6 @@ def test_p1_zero_pair_shard_and_prebuilt_c1_store_gate_fail_closed(tmp_path: Pat
     assert rep_zero["exact_eligible_c1_gated"] is True
     assert not bool(d_zero["exact_eligible"].any())
 
-    # Defense in depth: `require_c1_gate=True` fails closed even if `c1_confirmed_keys=None`
     d_none_fc, rep_none_fc = live_donors(
         queries_df, queries_df, hits, qstore, rstore, owners,
         quarantine=False, c1_confirmed_keys=None, require_c1_gate=True,
@@ -756,7 +714,6 @@ def test_p1_zero_pair_shard_and_prebuilt_c1_store_gate_fail_closed(tmp_path: Pat
     assert rep_none_fc["exact_eligible_c1_gated"] is True
     assert not bool(d_none_fc["exact_eligible"].any())
 
-    # Prebuilt `C1CandidateStore` (no `c1_mapped`) honors exact-donor gate identically to freshly scored store
     mat_slate = pl.DataFrame(
         {"qid": [1, 1], "row": [0, 1], "metric_key": ["DECOYAAAAAAAAA", "TRUEBBBBBBBBBB"], "ik14": ["DECOYAAAAAAAAA", "TRUEBBBBBBBBBB"]}
     )
@@ -801,7 +758,6 @@ def test_p1_flash_only_fallback_embargo_and_union_cache_binding(tmp_path: Path) 
         _union_rag_cache_binding,
     )
 
-    # 1. Flash-only fallback enforces `exclude_keys` BEFORE top-K ranking
     ref_root = tmp_path / "ref"
     ref_root.mkdir()
     pl.DataFrame(
@@ -828,10 +784,8 @@ def test_p1_flash_only_fallback_embargo_and_union_cache_binding(tmp_path: Path) 
         exclude_keys={"EMBARGOEDAAAAA", "BLOCKEDALIASDD"},
         top_k=1,
     )
-    # Embargoed top-1 (sim=0.99) and train_ik14s-aliased (sim=0.90) are removed BEFORE top-1 -> CLEAN survives!
     assert filtered["mol_id"].to_list() == [20]
 
-    # 2. Union RAG cache binding & invalidation on exclude_keys / query scans / donor index / missing meta
     q_dir = tmp_path / "qstore"
     q_dir.mkdir()
     (q_dir / "meta.parquet").write_bytes(b"qmeta-v1")
@@ -857,7 +811,6 @@ def test_p1_flash_only_fallback_embargo_and_union_cache_binding(tmp_path: Path) 
     (cache_dir / "union_rag_qids.json").write_text(json.dumps([1, 2]))
     (cache_dir / "union_rag_meta.json").write_text(json.dumps(b_orig))
 
-    # Exact match reuses cleanly (including subset of qids)
     out_reuse = tmp_path / "reused.parquet"
     b_sub = _union_rag_cache_binding(
         q_sub.filter(pl.col("qid") == 1), q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA"}
@@ -865,27 +818,23 @@ def test_p1_flash_only_fallback_embargo_and_union_cache_binding(tmp_path: Path) 
     res_ok = _try_reuse_union_rag_hits(cached_hits, {1}, b_sub, out_reuse)
     assert res_ok is not None and res_ok[1]["reused_pass1"] is True
 
-    # Changed exclude_keys MUST invalidate cache!
     b_diff_excl = _union_rag_cache_binding(
         q_sub, q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA", "NEWBLOCKEDBBBB"}
     )
     assert _try_reuse_union_rag_hits(cached_hits, {1, 2}, b_diff_excl, out_reuse) is None
 
-    # Changed scan list for a query MUST invalidate cache!
     q_sub_diff = pl.DataFrame({"qid": [1, 2], "spectra": [[0, 3], [2]]})
     b_diff_scan = _union_rag_cache_binding(
         q_sub_diff, q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA"}
     )
     assert _try_reuse_union_rag_hits(cached_hits, {1, 2}, b_diff_scan, out_reuse) is None
 
-    # Changed donor index MUST invalidate cache!
     (se_idx / "meta.json").write_text('{"v":2}')
     b_diff_idx = _union_rag_cache_binding(
         q_sub, q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA"}
     )
     assert _try_reuse_union_rag_hits(cached_hits, {1, 2}, b_diff_idx, out_reuse) is None
 
-    # Missing union_rag_meta.json (legacy unverified cache) MUST fail closed!
     (cache_dir / "union_rag_meta.json").unlink()
     assert _try_reuse_union_rag_hits(cached_hits, {1, 2}, b_orig, out_reuse) is None
 
@@ -899,9 +848,6 @@ def test_p2_full_store_copy_quarantine_and_missing_packed_graph_coverage(tmp_pat
     from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
     from casmi.v10_native.serve import derive_c1_confirmed_keys
 
-    # 1. Full-store copy quarantine:
-    # q_row=0 is in the C1 pair roster for qid=1 (distinct peaks); q_row=1 is another acquisition in `qstore`
-    # NOT in `queries_df` (no nominees) whose peak list is an exact copy of ref `lib_row=0`!
     qstore = _make_store(
         tmp_path,
         "q_full_quar",
@@ -917,20 +863,19 @@ def test_p2_full_store_copy_quarantine_and_missing_packed_graph_coverage(tmp_pat
         "r_full_quar",
         [
             {"mol_id": 100, "lib": "gnps", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
-             "mz": [139.055, 178.068, 221.080, 301.107], "inten": [1.0, 0.9, 0.5, 0.3]},  # Copy of q_row=1!
+             "mz": [139.055, 178.068, 221.080, 301.107], "inten": [1.0, 0.9, 0.5, 0.3]},
             {"mol_id": 100, "lib": "gnps", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
-             "mz": [115.040, 165.050, 245.060, 301.107], "inten": [0.9, 0.7, 0.6, 0.4]},  # Clean independent scan
+             "mz": [115.040, 165.050, 245.060, 301.107], "inten": [0.9, 0.7, 0.6, 0.4]},
         ],
     )
     cands = pl.DataFrame({"qid": [1], "metric_key": ["TARGETKEYAAAAA"]})
-    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})  # Only q_row=0, NOT q_row=1!
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
     rstruct = pl.DataFrame({"mol_id": [100], "key": ["TARGETKEYAAAAA"]})
 
     pairs_q, stats_q = build_live_c1_pairs(cands, queries_df, qstore, rstore, rstruct, quarantine=True)
     assert stats_q["n_quarantined"] == 1
     assert pairs_q["lib_row"].to_list() == [1], "lib_row=0 (copy of non-roster q_row=1) must be quarantined"
 
-    # 2. Missing packed graph coverage denies exact C1 confirmation (fail closed)
     build_store(["CC(=O)Oc1ccccc1C(=O)O"], tmp_path / "mol_cov", workers=1)
     ms = MolStore(tmp_path / "mol_cov")
     packed_dir = tmp_path / "packed_cov"
@@ -953,19 +898,16 @@ def test_p2_full_store_copy_quarantine_and_missing_packed_graph_coverage(tmp_pat
     )
     c1_st = C1CandidateStore.from_dataframe(c1_df, id_col="qid", min_prob=0.80)
 
-    # Both c1_has_graph=False AND absent PackedStore row 99 deny confirmation; valid row 0 succeeds
     conf_with_mapped = derive_c1_confirmed_keys(
         c1_st, mat_slate, c1_mapped=c1_df, gate_enabled=True, packed_dir=packed_dir, require_graph_coverage=True
     )
     assert conf_with_mapped == {(1, "HASGRAPHAAAAAA")}
 
-    # Even without c1_mapped (prebuilt store), missing PackedStore row 99 is denied!
     conf_prebuilt = derive_c1_confirmed_keys(
         c1_st, mat_slate, c1_mapped=None, gate_enabled=True, packed_dir=packed_dir, require_graph_coverage=True
     )
     assert conf_prebuilt == {(1, "HASGRAPHAAAAAA")}
 
-    # Missing packed_dir fails closed to empty set()
     conf_no_dir = derive_c1_confirmed_keys(
         c1_st, mat_slate, c1_mapped=None, gate_enabled=True, packed_dir=tmp_path / "nonexistent", require_graph_coverage=True
     )
@@ -1011,7 +953,6 @@ def test_r4_p1_2_raw_enol_exclusion_blocks_keto_owner_via_train_ik14s_in_c1_and_
         }
     )
     queries_df = pl.DataFrame({"qid": [1, 2], "spectra": [[0], [1]]})
-    # Candidate slate carries ONLY the canonical keto key (both metric_key and ik14 are KETOKEYAAAAAAA!)
     cands = pl.DataFrame(
         {
             "qid": [1, 1, 2, 2],
@@ -1020,25 +961,21 @@ def test_r4_p1_2_raw_enol_exclusion_blocks_keto_owner_via_train_ik14s_in_c1_and_
         }
     )
 
-    # 1a. Baseline (no exclusions): keto owner pairs for both qid=1 and qid=2
     pairs_base, _ = build_live_c1_pairs(cands, queries_df, qstore, rstore, ref_structs, quarantine=False)
     assert set(pairs_base.select("bag_id", "key").iter_rows()) == {
         (1, keto_key), (1, ctrl_key), (2, keto_key), (2, ctrl_key),
     }
 
-    # 1b. Global raw enol exclusion -> excludes keto owner for ALL queries in C1 pairing!
     pairs_g, _ = build_live_c1_pairs(
         cands, queries_df, qstore, rstore, ref_structs, quarantine=False, exclude_keys={enol_key}
     )
     assert set(pairs_g.select("bag_id", "key").iter_rows()) == {(1, ctrl_key), (2, ctrl_key)}
 
-    # 1c. Per-query raw enol exclusion on qid=1 ONLY -> excludes keto owner for qid=1 while keeping qid=2!
     pairs_pq, _ = build_live_c1_pairs(
         cands, queries_df, qstore, rstore, ref_structs, quarantine=False, per_qid_exclude_keys={1: {enol_key}}
     )
     assert set(pairs_pq.select("bag_id", "key").iter_rows()) == {(1, ctrl_key), (2, keto_key), (2, ctrl_key)}
 
-    # 1d. Direct `score_live_c1_pairs` also blocks raw enol via ref_structures.train_ik14s!
     cfg = C1BagGraphConfig(d_model=32, n_heads=2, d_ff=64, p_max=8, dropout=0.0)
     model = C1BagGraphMatcher(cfg).eval()
     scored_g = score_live_c1_pairs(
@@ -1053,7 +990,6 @@ def test_r4_p1_2_raw_enol_exclusion_blocks_keto_owner_via_train_ik14s_in_c1_and_
     assert (1, keto_key) not in set(scored_pq.select("bag_id", "key").iter_rows())
     assert (2, keto_key) in set(scored_pq.select("bag_id", "key").iter_rows())
 
-    # 2. Live RAG `live_donors`: raw enol exclusion blocks keto owner via `train_ik14s` BEFORE donor ranking!
     hits = pl.DataFrame(
         {
             "qid": [1, 1, 2, 2],
@@ -1101,10 +1037,6 @@ def test_v5_canonical_key_inferred_high_res_and_precursor_window(tmp_path: Path)
             },
         ],
     )
-    # Build ref store with 3 scans:
-    # row 0: high_res=False in meta, BUT genuinely high-res m/z precision (should be RECOVERED!)
-    # row 1: high_res=False in meta, AND genuinely 0.1-Da low-res (should be REJECTED!)
-    # row 2: high_res=True, 0.04 Da precursor offset (should be RECOVERED under default precursor_da=0.05!)
     rstore = _make_store(
         tmp_path,
         "r_v5",
@@ -1146,13 +1078,11 @@ def test_v5_canonical_key_inferred_high_res_and_precursor_window(tmp_path: Path)
                 "adduct": "[M+H]+",
                 "pmz": 300.100 + PROTON,
                 "ce": 20.0,
-                # Unit-spaced spectrum with constant +0.04 Da shift (`k + 0.04`): MUST be rejected!
                 "mz": [100.04, 101.04, 150.04, 200.04],
                 "inten": [1.0, 0.8, 0.6, 0.5],
             },
         ],
     )
-    # Mark rows 0, 1, 3 as high_res=False in rstore.meta
     rstore.meta = rstore.meta.with_columns(
         pl.Series("high_res", [False, False, True, False], dtype=pl.Boolean)
     )
@@ -1169,7 +1099,6 @@ def test_v5_canonical_key_inferred_high_res_and_precursor_window(tmp_path: Path)
             "key": ["CANONKEYAAAAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC", "SHIFTUNITDDDDD"],
         }
     )
-    # Candidates table has `key` + `ik14` (NO `metric_key` column — reproduces lists_s3 bug!)
     cands = pl.DataFrame(
         {
             "qid": [1, 1, 1, 1],
@@ -1230,7 +1159,6 @@ def test_v5_default_full_store_quarantine_above_50k_and_optin_active_only(tmp_pa
     cands = pl.DataFrame({"qid": [1], "metric_key": ["CANONKEYAAAAAA"]})
     queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
 
-    # Simulate a >50k query store via lightweight wrapper
     class _BigStoreProxy:
         def __init__(self, inner):
             self._inner = inner
@@ -1249,7 +1177,6 @@ def test_v5_default_full_store_quarantine_above_50k_and_optin_active_only(tmp_pa
 
     monkeypatch.setattr(scm, "quarantine_donors", _fake_quarantine)
 
-    # Default (`quarantine_active_only=False`): full-store quarantine across all 60,005 rows!
     pairs_default, stats_default = scm.build_live_c1_pairs(
         cands, queries_df, _BigStoreProxy(qstore), rstore, ref_structs, quarantine=True  # type: ignore[arg-type]
     )
@@ -1257,7 +1184,6 @@ def test_v5_default_full_store_quarantine_above_50k_and_optin_active_only(tmp_pa
     assert pairs_default.is_empty()
     assert stats_default["n_quarantined"] == 1
 
-    # Explicit opt-in (`quarantine_active_only=True`): restricts to active query-bag scans (len=1)
     pairs_opt, _ = scm.build_live_c1_pairs(
         cands, queries_df, _BigStoreProxy(qstore), rstore, ref_structs, quarantine=True, quarantine_active_only=True  # type: ignore[arg-type]
     )
@@ -1296,7 +1222,6 @@ def test_v6_similarity_guided_scan_selection_and_invariance() -> None:
     ces = np.linspace(10.0, 80.0, n, dtype=np.float32)
     scores = np.full(n, 0.25, dtype=np.float64)
     counts = np.full(n, 5, dtype=np.int64)
-    # Plant 4 high-similarity scans at arbitrary positions
     best_idx = [3, 11, 19, 27]
     for k, idx in enumerate(best_idx):
         scores[idx] = 0.90 + 0.02 * k
@@ -1307,7 +1232,6 @@ def test_v6_similarity_guided_scan_selection_and_invariance() -> None:
     for idx in best_idx:
         assert int(sids[idx]) in set(sel1.tolist()), "Top-scoring ref scan must NEVER be dropped!"
 
-    # Strictly permutation-invariant w.r.t. input order
     rng = np.random.default_rng(42)
     perm = rng.permutation(n)
     sel2 = select_matched_stratified_scans(
@@ -1326,7 +1250,6 @@ def test_v6_sub_ppm_coherence_under_systematic_drift(tmp_path: Path) -> None:
     pmz = 400.2000 + PROTON
     base_mzs = np.array([120.0450, 165.0700, 210.0950, 255.1200, 310.1450], dtype=np.float64)
     intens = np.array([1.0, 0.8, 0.6, 0.4, 0.2], dtype=np.float32)
-    # Scan 0: reference; Scan 1: +10 ppm systematic offset; Scan 2: random +/- 12 ppm scatter
     shifted_mzs = base_mzs * (1.0 + 10.0e-6)
     noisy_mzs = base_mzs * (1.0 + np.array([-15e-6, -7e-6, 0.0, 8e-6, 16e-6]))
 
@@ -1355,7 +1278,6 @@ def test_v6_sub_ppm_coherence_under_systematic_drift(tmp_path: Path) -> None:
         s_mz, s_nl, s_feat, s_mask, s_ctx,
     )
     assert ex.shape == (2, 14)
-    # Pair 0 (+10 ppm systematic drift) has near-1.0 drift-corrected coherence; Pair 1 (random scatter) is low!
     assert float(ex[0, 7]) > 0.90, f"Expected high sub-ppm coherence under systematic drift, got {ex[0, 7]}"
     assert float(ex[1, 7]) < 0.25, f"Expected low sub-ppm coherence under random scatter, got {ex[1, 7]}"
 
@@ -1403,17 +1325,13 @@ def test_v6_end_to_end_scoring_invariance_and_zero_floor(tmp_path: Path) -> None
     assert out1.height == 2
     r_match = out1.filter(pl.col("key") == "KEYMATCHAAAAAA")
     r_zero = out1.filter(pl.col("key") == "KEYZEROBBBBBBB")
-    # 0-matched-peak decoy strictly floored
     assert float(r_zero["c1_prob"][0]) == 0.0
     assert float(r_zero["c1_logit"][0]) == ZERO_MATCH_FLOOR
-    # Sole active candidate: comp_logit == marg_logit
     assert abs(float(r_match["c1_logit"][0]) - float(r_match["c1_marg_logit"][0])) < 1e-5
-    # Exact 0.0 ULP invariance to pair row permutation
     assert float(out1.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]) == float(
         out2.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]
     )
 
-    # Checkpoint round-trip via load_c1_matcher_checkpoint
     ckpt_p = tmp_path / "v6_test.pt"
     torch.save({"cfg": cfg.to_dict(), "state_dict": model.state_dict()}, ckpt_p)
     loaded, meta = load_c1_matcher_checkpoint(ckpt_p, dev)
@@ -1426,11 +1344,6 @@ def test_p1_h2_alias_closure_rejects_train_ik14s_and_canonical_smiles() -> None:
     """P1 #1: fixed-point filter_h2_alias_closure rejects 3-owner chains (A -> B -> C) via metric_keys & train_ik14s."""
     from casmi.v8_unify.serve_c1_matcher import filter_h2_alias_closure
 
-    # 3-owner chain:
-    # Row 0 (masked H2): tautomer A of 2-pyridone ("O=c1cccc[nH]1")
-    # Row 1 (unmasked!): tautomer B ("Oc1ccccn1", shares canonical metric_key with Row 0) + introduces alias "BRIDGEKEYYYYYY"
-    # Row 2 (unmasked!): different SMILES ("CCO"), NO direct hit to Row 0, but train_ik14s hits "BRIDGEKEYYYYYY" from Row 1!
-    # Row 3 (unmasked!): clean molecule ("c1ccccc1") -> MUST survive!
     st = pl.DataFrame(
         {
             "mol_id": [0, 1, 2, 3],
@@ -1469,9 +1382,6 @@ def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
             {"mol_id": 5, "pmz": 700.300 + PROTON, "mz": [160.0, 260.0], "inten": [1.0, 0.5]},
         ],
     )
-    # Bag 10 ([0, 1]) & Bag 11 ([0, 2]) OVERLAP on scan 0 -> MUST NOT be paired with each other!
-    # Bag 20 ([3]) is disjoint and within 0.05 Da -> pairs with Bag 10 (matched!);
-    # Bag 11 ([0, 2]) has no disjoint 0.05 Da partner left -> fallback alongside isolated 30 & 40!
     bags = pl.DataFrame(
         {"bag_id": [10, 11, 20, 30, 40], "spectra": [[0, 1], [0, 2], [3], [4], [5]]}
     )
@@ -1495,7 +1405,6 @@ def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None
     from casmi.isoformer.c1_bag_graph import SCAN_PEAK_DIM_V6
 
     pmz = 400.200 + PROTON
-    # 5 fragment peaks, 3 tied at intensity 0.50, p_max=4 (so cap splits the 3-way tie!)
     mzs_fwd = [110.0500, 150.0700, 200.0900, 250.1100, 300.1300]
     ins_fwd = [1.00, 0.80, 0.50, 0.50, 0.50]
     store = _make_store(
@@ -1520,7 +1429,6 @@ def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None
 def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> None:
     """P1 #3: v6 serving & uncapped multi-scan calibration (10 q-scans > s_q_max=8, 14 r-scans > s_r_max=12) match 0.0 ULP."""
     pmz = 350.150 + PROTON
-    # 10 query scans (> s_q_max=8) + 14 ref scans (> s_r_max=12)
     scans = []
     for qi in range(10):
         scans.append({"mol_id": 0, "pmz": pmz, "ce": 12.0 + 6.0 * qi, "mz": [120.05, 180.08, 240.11], "inten": [1.0, 0.8, 0.6]})
@@ -1540,7 +1448,6 @@ def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> 
             "lib_row": [r for _ in q_all for r in r_all],
         }
     )
-    # Pre-stratify BOTH query (8) & ref (12) using select_stratified_scans
     sel_q8 = select_stratified_scans(
         np.asarray(q_all, dtype=np.int64), np.ones(10, dtype=np.int8), np.zeros(10, dtype=np.int8),
         np.array([12.0 + 6.0 * qi for qi in range(10)], dtype=np.float32), 8
@@ -1557,7 +1464,6 @@ def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> 
     dev = torch.device("cpu")
     out_full = score_candidate_pairs_bag_graph(pairs, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
     out_pre = score_candidate_pairs_bag_graph(pairs_pre, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
-    # Exact 0.0 ULP equality on uncapped multi-scan query (10->8) x ref (14->12) bag!
     assert float(out_full["c1_logit"][0]) == float(out_pre["c1_logit"][0])
 
 
@@ -1579,7 +1485,6 @@ def test_p1_quarantine_active_only_uses_full_queries_df(tmp_path: Path, monkeypa
         [{"mol_id": 10, "lib": "rlib", "pmz": 300.100 + PROTON, "ce": 20.0, "mz": [138.0472, 177.0615], "inten": [1.0, 0.7]}],
     )
     ref_structs = pl.DataFrame({"mol_id": [10], "key": ["CANONKEYAAAAAA"]})
-    # Only qid=1 has a candidate, while qid=2 is also in queries_df (scan row 1)
     cands = pl.DataFrame({"qid": [1], "metric_key": ["CANONKEYAAAAAA"]})
     queries_df = pl.DataFrame({"qid": [1, 2], "spectra": [[0], [1]]})
 
@@ -1607,7 +1512,6 @@ def test_p1_same_adduct_dimer_pair_parity_serving_and_calibration(tmp_path: Path
         sys.path.insert(0, root)
     from scripts.c1_matcher.train_eval_bag_graph import _build_calib_compatible_pairs
 
-    # [2M+H]+ dimer has n_mol=2 -> monomer neutral_mass is NaN/None; same-adduct |pmz_q - pmz_r| = 0.02 <= 0.05
     store = _make_store(
         tmp_path,
         "dimer_parity",
@@ -1651,8 +1555,6 @@ def test_p1_calib_filter_before_35_key_cap_no_eviction_by_incompatible_rivals(tm
         sys.path.insert(0, root)
     from scripts.c1_matcher.train_eval_bag_graph import _build_calib_compatible_pairs
 
-    # Query bag spans neutral masses 200 Da and 400 Da; 100 incompatible rivals sit at 300 Da;
-    # two compatible non-truth candidates sit at 200 Da and 400 Da.
     scans = [
         {"mol_id": 0, "lib": "qlib", "adduct": "[M+H]+", "pmz": 200.100 + PROTON, "mz": [100.05, 150.08], "inten": [1.0, 0.7]},
         {"mol_id": 0, "lib": "qlib", "adduct": "[M+H]+", "pmz": 400.200 + PROTON, "mz": [120.05, 250.10], "inten": [1.0, 0.7]},

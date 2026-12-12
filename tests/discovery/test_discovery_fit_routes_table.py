@@ -126,9 +126,6 @@ def test_physical_sign_and_isotope_allocation(shift):
         assert torch.equal(marks.clipped, ((ticks == -32768) | (ticks == 32767)).any(1))
         for field in marks:
             assert not field[~marks.valid].any()
-        # The known heavy-product table numbers the three label counts
-        # 0, 1 and 2 for each composition. Retaining one additional H
-        # instead of a 13C differs by only 4.47 mDa, a distinct hypothesis.
         take = (
             marks.valid
             & (marks.parent == shift)

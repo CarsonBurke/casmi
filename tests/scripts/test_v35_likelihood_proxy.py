@@ -27,7 +27,6 @@ def test_hidden_values_cannot_change_any_prediction_or_coefficient():
     assert changed == pars
     for key in old:
         np.testing.assert_array_equal(old[key], new[key])
-    # Four visible responses per owner. Training excludes two of ten owners.
     assert all(row["n"] == 32 for row in pars.values())
     for key, slope in enumerate([2, -3]):
         assert pars[0]["raw"][0][key] == pytest.approx(slope / 1.01)

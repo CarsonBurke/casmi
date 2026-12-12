@@ -61,8 +61,6 @@ def _physical(role):
     record = doc["reports"][role]
     spec = raw._layout(**record["size"])
     pair = observed_physical_resolve.load(role)
-    # The K1 virtual placements and channels can differ between policies,
-    # but physical dictionary rows must be identical to both signed sources.
     names = ("sid", "whole", "cut_off", "cuts", "mask")
     for name in names:
         full = getattr(pair["full"], name)

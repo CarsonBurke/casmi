@@ -258,7 +258,6 @@ def _measure(dest, plan, design):
     _check(dest, ids, plan, report, receipt)
     shards = sorted(export.glob("bags_shard_*.pt"))
     costs = estimate(begin, [p.stat().st_mtime_ns for p in shards], end)
-    # Inspect only unlabelled row ordinals for accounting. Emit no IDs or candidates.
     rows = []
     for path in shards:
         bags = torch.load(path, map_location="cpu", weights_only=False)["bags"]

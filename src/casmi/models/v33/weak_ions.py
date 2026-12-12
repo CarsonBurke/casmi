@@ -23,8 +23,6 @@ from casmi.v33.bilateral_packer import (
 )
 from casmi.v33.ion_index import IonIndex
 
-# Scratch budgets, independent of the selection policy. These never limit the
-# number of candidates, ions or bins considered for the result.
 LANES_PER_TILE = 262_144
 CELLS_PER_TILE = 131_072
 _MAX_BIN = np.iinfo(np.int32).max
@@ -81,14 +79,11 @@ def positive_ion_bins(
         r = r + start
         inst = row_spec[r].long()
         mz = ion_mz.at(r, c, inst) if isinstance(ion_mz, IonIndex) else ion_mz[r, c]
-        # Key zero within an instance is outside every physical window.
-        # Reserve the upper int32 sentinel to fail closed on invalid grid sizes.
         bins = torch.round(mz.double() / width).nan_to_num(nan=0.0).clamp(0, _MAX_BIN).long()
         keys = (inst << 32) | bins
         ordered, perm = torch.sort(keys, stable=True)
         unique, lengths = torch.unique_consecutive(ordered, return_counts=True)
         sums = torch.segment_reduce(p[perm].double(), "sum", lengths=lengths)
-        # Transfer once per tile after aggregating all duplicate masses.
         packed = torch.stack((unique, sums.view(torch.int64))).cpu().numpy()
         spec = packed[0] >> 32
         ids = (packed[0] & 0xFFFFFFFF).astype(np.int32)
@@ -103,8 +98,6 @@ def positive_ion_bins(
                 index = int(spec[lo]) + offset
                 bins_i, p_i = ids[lo:hi][keep], vals[lo:hi][keep]
                 if index in rows:
-                    # One spectrum can straddle any number of tiles. Merge
-                    # immediately, keeping one double per occupied mass bin.
                     prev_ids, prev_p = rows[index]
                     bins_i, inv = np.unique(np.concatenate((prev_ids, bins_i)), return_inverse=True)
                     p_i = np.bincount(inv, weights=np.concatenate((prev_p, p_i)))
@@ -136,7 +129,6 @@ def _union_max(rows: list[tuple[int, _Row]]) -> tuple[np.ndarray, np.ndarray]:
             maxima[bins] = np.maximum(maxima[bins], values)
         ids = np.flatnonzero(maxima).astype(np.int32)
         return ids, maxima[ids]
-    # Avoid a huge array for an unusually fine user-specified mass grid.
     ids = np.unique(np.concatenate([bins for _, (bins, _) in rows]))
     maxima = np.zeros(ids.size, np.float32)
     for _, (bins, values) in rows:
@@ -204,8 +196,6 @@ def select_positive_bins(
             break
         pos = order[lo : lo + step]
         query = ids[pos]
-        # Keep reductions strided if just one column remains. NumPy can
-        # otherwise change summation order at a tile boundary.
         if pos.size == 1:
             query = np.repeat(query, 2)
         score, _, std = _exact_perm_invariant_disagreement(
@@ -277,10 +267,6 @@ def _absence_ranges(
     features_t = torch.as_tensor(features, device=device)
     lower = torch.full((count,), torch.inf, dtype=torch.float32, device=device)
     upper = torch.full_like(lower, -torch.inf)
-    # Batch by mass, independently of candidate order. Evaluate each
-    # (bin, FP32 intensity) exactly once. Equal signals otherwise acquire
-    # tiny artificial ranges from GEMM row positions and tail reductions.
-    # Peak scratch is one sparse tile or one column if K exceeds its size.
     last = max(int(b[-1]) for _, (b, _) in rows)
     lookup = None
     if last < 1 << 20:
@@ -296,7 +282,7 @@ def _absence_ranges(
     hits = np.zeros(count, np.int32)
     for _, (bins, _) in rows:
         pos = columns(bins)
-        hits[pos[pos >= 0]] += 1  # sorted column indices are unique within a candidate
+        hits[pos[pos >= 0]] += 1
     if np.any((hits == 0) | (hits > n_valid)):
         raise ValueError("Inconsistent candidate support for occupancy selection")
     missing = hits < n_valid
@@ -305,8 +291,6 @@ def _absence_ranges(
     while lo < count:
         bound = offsets[lo] + max(cells_per_tile, n_valid)
         hi = int(np.searchsorted(offsets, bound, side="right")) - 1
-        # All probabilities are non-negative FP32, so the low 32 bits are
-        # a lossless intensity key. A zero represents all missing rivals.
         events = np.empty(offsets[hi] - offsets[lo], dtype=np.int64)
         zeros = np.flatnonzero(missing[lo:hi]) + lo
         used = len(zeros)

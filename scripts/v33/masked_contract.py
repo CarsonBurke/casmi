@@ -23,8 +23,6 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2]
 STAGING_CKPT = "658d4cbbe5ac932845608634eff4e5011409bde87aba82e2043d33f2b91b18b2"
 FILES = ("digests.json", "report.json", "submission.csv", "digests.support.parquet")
 OPTIONS = {"scan_selection", "disable_alt_hyps", "isorefine_sampling", "precursor_physics"}
-# The runner already checks the signed catalogue against all identity arrays.
-# These inputs also bind measurements, lookup contents, weights and sketches.
 SINGLE = (
     "spec2fp_ckpt",
     "brics_index",
@@ -89,7 +87,6 @@ def _inputs(args):
         folder = getattr(args, key)
         assets[key] = {p.name: p for p in folder.iterdir() if p.is_file()}
         require(assets[key], f"empty serving store: {key}")
-    # These files have their own pinned content hashes in the raw runner.
     pinned = [args.test_parquet, args.reference_exclusions, args.catalogue_exclusions]
     if args.writer_offers:
         pinned.extend(
@@ -197,7 +194,6 @@ def conditions(digest, report, assets):
         and ("observations" in digest) == ("observations" in meta) == (trained is not None),
         "unmatched observation proof",
     )
-    # The lightweight metadata check can be used before a release exists.
     if assets is None:
         return None
     require(

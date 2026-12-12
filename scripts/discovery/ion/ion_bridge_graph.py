@@ -123,8 +123,6 @@ def _whole(atoms, row):
 
 @njit(cache=True, nogil=True)
 def _prepare(sid, use, status, atom_off, atom, bond_off, bond, bond_feat):
-    # This scratch block never spans the whole release. Keep the first five
-    # raw atom fields while sparse cache pages are in flight.
     n = 0
     for s in sid:
         if not 0 <= s < len(status) or status[s]:
@@ -163,8 +161,6 @@ def _prepare(sid, use, status, atom_off, atom, bond_off, bond, bond_feat):
                 raise ValueError("bad bond")
         adj = fragments._adjacency(len(raw), edges[:, 0], edges[:, 1])
         lo, hi = fragments._flood(adj, 0)
-        # A disconnected drawing has no single precursor atom set. Do not
-        # quietly append a spectator to the complement of a chosen cut.
         if lo != _full(len(raw)) or hi != _full(max(0, len(raw) - 64)):
             whole[i, 0] = 1
             off[i + 1] = count
@@ -236,8 +232,6 @@ def _finish(whole, atoms, off, cuts, mask):
             lo, hi = mask[k]
             if not _inside(lo, hi, row[2]) or _inside(lo, hi, row[3]):
                 raise ValueError("K1 membership and physical endpoints disagree")
-            # Put the side excluding atom zero first. This fixed rule makes
-            # reversing a stored bond harmless and does not use measured ions.
             if lo & ONE:
                 lo ^= _full(n)
                 hi ^= _full(max(0, int(n) - 64))

@@ -48,7 +48,6 @@ def test_charge_direction_and_mass_conservation():
     own, events, sparse, _ = dataset()
     p, a = s.transport(0, 2, np.array([0, 1, 2]), np.array([12.0, 12.0]), own, events, *sparse, 300)
     fixed, precursor, product, loss, mix, phase = (unpack(a[p[i] : p[i + 1]]) for i in range(6))
-    # Singly charged 50 in 200 has product 50 or 38 and neutral loss 138 or 150.
     f0, f1, f2 = 2500, 1900, 3100
     p0, p1, p2 = np.int64(s.BASE[1]) + np.array([7500, 6900, 8100])
     assert f0 in fixed and f0 in precursor and f0 in product and f1 in loss
@@ -58,7 +57,6 @@ def test_charge_direction_and_mass_conservation():
     assert np.isclose(mix[f1] / mix[f0], 1 / 3, rtol=0.01)
     assert np.isclose(mix[p1] / mix[p0], 3.0, rtol=0.01)
     assert s.BASE[5] + 38 in loss and s.BASE[5] + 1024 + 38 in loss
-    # Negative doubly charged precursor moves the product by neutral d / 2.
     q = unpack(a[p[9] : p[10]])
     assert s.BASE[6] + 44 in q and s.BASE[6] + 896 + 44 not in q and 2200 in q
     assert s._split(9, 200, 1, 12) == 0

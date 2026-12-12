@@ -108,8 +108,6 @@ def load(pin, *, scores=True):
         n, source.rel_ions_encode.PEAKS, source.rel_ions_encode.FEATURES
     )
     if not scores:
-        # A signed menu has already consumed all sparse values. No downstream
-        # model or custody reader needs another copy of the spectrum encoding.
         peaks = arrays["peaks"]
         ions = source.rel_ions_encode.Ions(arrays["owners"], peaks, peaks[:, :, 0] > 0, pin)
         return SimpleNamespace(**arrays, ions=ions, sha256=pin)

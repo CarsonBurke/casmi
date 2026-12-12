@@ -174,7 +174,6 @@ def issue(scope):
     x, train, valid, groups = public()
     check(torch.cuda.is_available() and torch.cuda.is_bf16_supported(), "native BF16 required")
     torch.manual_seed(CONFIG["stream"])
-    # Only these directly admitted complete pairs ever enter optimization.
     inp = chem.inputs(torch.from_numpy(x[train.ravel()]).to("cuda"))
     prepared = perf_counter()
     model, trace = fit(inp, CONFIG)

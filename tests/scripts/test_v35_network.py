@@ -32,7 +32,6 @@ def test_molecule_and_ion_permutations_padding_and_gradients(arm):
     assert a[~valid].isneginf().all()
     assert torch.isfinite(a[valid]).all()
     assert len(a) > 1
-    # No other measurement in this batch can change these scores.
     torch.testing.assert_close(a[:1], model(x[:1], g[:1], w[:1], valid[:1]))
     a[valid].sum().backward()
     assert all(p.grad is not None and p.grad.isfinite().all() for p in model.parameters())

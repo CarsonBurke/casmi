@@ -105,7 +105,7 @@ def test_parent_batches_share_physical_queries_and_keep_db_peaks_zero(parent_tap
 def test_parent_tape_rejects_selection_donor_and_changed_carrier_bytes(parent_tapes):
     pack, analog, tape, _, meta = parent_tapes
     slots = np.load(tape / "slots.npy")
-    slots[0, 0, 1] = 1  # The locally held selection owner.
+    slots[0, 0, 1] = 1
     np.save(tape / "slots.npy", slots)
     pinned = tape / "meta.json"
     with pytest.raises(ValueError, match="Content differs"):

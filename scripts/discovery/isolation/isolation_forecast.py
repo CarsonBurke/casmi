@@ -36,7 +36,6 @@ def posterior(history, cut):
         and history["doi"].null_count() == 0,
         "out of period",
     )
-    # One article is one annual opportunity, irrespective of how many structures it reports.
     year = history["year"].to_numpy() - 1990
     annual = history.unique("doi")["year"].to_numpy() - 1990
     extent = np.bincount(annual, minlength=cut - 1989).astype(float)
@@ -48,7 +47,6 @@ def posterior(history, cut):
         data = data.with_columns(pl.Series(name, discount[year]), pl.Series(name + "_time", exposure[year]))
     aggregations = []
     for name in ("slow", "fast"):
-        # Later articles in the opening year count without imposing an intra-year order.
         weight = C(name)
         aggregations.append(((1 + weight.sum() - weight.min()) / (4 + C(name + "_time").max())).alias(name))
     x = data.group_by("key").agg(

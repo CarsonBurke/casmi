@@ -29,7 +29,7 @@ DEPTH = 25
 RESERVE = 0.05
 ORDER = "a3e26f59e7a3cf978eaf7d5e9309be54b4f668dc3b240e8fa14d3f60a30af051"
 SLOTS = "1cf1dad892570a00198bd3e2438dae51bab089320c4846d6294d7433569f224c"
-INCUMBENT = "6c7711bf34deef1c9b35de0ecdbcdb638370b3e79eb89549af399cf72969b79c"
+INCUMBENT = "3550af19e15cef5c7df86ae7ccf4d1dcfb8cf4acd121c335a2168c6563a5e7e5"
 QUERY = "527e90bf7f1462c9aab735eee377608f2a2b5bff9b8db4fa5d405f1666d14a8e"
 DONORS = "63d2ead3ec12c34a8ccab1a0f992de1dfd257d17b689feb4d0439a460d1ffe77"
 OUTPUT = Path("data/tmp/discovery_system_policy_20261211")
@@ -85,8 +85,6 @@ def _precision_order(direct, offered, active):
         ctx.prec = 80
         d, a = exp_shift(direct), exp_shift(offered)
         reserve = Fraction(str(RESERVE))
-        # Multiply by the two common denominators. Equal rational ballot
-        # weights (e.g. .95 / 190 and .05 / 10) then compare exactly.
         left, right = (1 - reserve) * sum(a.values()), reserve * sum(d.values())
         scores = {
             k: left * d.get(k, 0) + right * (a[k] if k in active else 0) for k in d.keys() | active.keys()

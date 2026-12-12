@@ -113,10 +113,10 @@ class V13ArmSpec:
     name: str
     desc: str
     engine_cols: tuple[str, ...]
-    fixed_weights: tuple[float, ...] | None = None  # None -> OOF PurePhysicsModel.fit (literal v8!)
+    fixed_weights: tuple[float, ...] | None = None
     w_su_inv_ortho: float = 0.0
     additive_phys: bool = False
-    su_mode: str = "none"  # "none", "k96_5m", "clean_6m"
+    su_mode: str = "none"
     extra_arm1_cols: tuple[str, ...] = ()
     post_isodiff_wc: bool = False
     l2_arm1: float = 0.05
@@ -229,7 +229,6 @@ def _channel_mix_stats(
     n_q = top_df.height
     if n_q == 0:
         return {"hyp_at_1": 0.0, "edit_at_1": 0.0, "wri_at_1": 0.0, "mean25_mem": 0.0, "mean25_hyp": 0.0}
-    # Map (qid, mk) -> channel flags using slots + km
     s_mk = [km.get(str(s), "") for s in slots["smiles"].to_list()]
     ch_df = (
         slots.select(
@@ -293,7 +292,6 @@ def _apply_within_channel_isodiff(
     iso_g = slots["iso_gate"].cast(pl.Float64).fill_nan(np.nan).fill_null(np.nan).to_numpy()
     iso_sig = iso_g * iso_d
 
-    # Group by (qid, hyp)
     order = np.lexsort((-out, hyp.astype(np.int8), qids))
     q_o = qids[order]
     h_o = hyp[order]
@@ -468,9 +466,6 @@ def main() -> None:
         h1_fams = h1_base.owners["family"].to_numpy()
         np_fams = np_base.owners["family"].to_numpy()
 
-        # =====================================================================
-        # ARM 0: Exact deployed v8-release (0.526 LB) reproduction + diagnostics
-        # =====================================================================
         print("[2/5] Reproducing exact Arm 0 (`v8-release`, 0.526 LB) + channel mix...", flush=True)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_arch = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
@@ -480,7 +475,6 @@ def main() -> None:
             .to_numpy()
             .astype(np.float64)
         )
-        # Score v8_bundle on W1 archived plugins strictly for exact W1 channel-mix diagnostics
         w1_v8_plugins = [
             EnginePlugin(
                 "fwd40_tta",
@@ -567,9 +561,6 @@ def main() -> None:
             flush=True,
         )
 
-        # =====================================================================
-        # BUILD UPGRADED PURE-PHYSICS TABLES (W1, H1, NP500, SwapGuard)
-        # =====================================================================
         print("[3/5] Attaching upgraded Stage-B engines (Fwd5-LCE, Fwd6b, Fwd4.5, E2E-v2 stepped-CE, TC-v3, IsoDiff-v2)...", flush=True)
         w1_up_plugins = [
             EnginePlugin(
@@ -635,12 +626,10 @@ def main() -> None:
         h1_sl = apply_plugins(h1_base.slots, h1_up_plugins)[0]
         np_sl = apply_plugins(np_base.slots, np_up_plugins)[0]
 
-        # Splice E2E-v2 stepped-CE (0.0 ULP unchanged on single-CE queries!)
         w1_sl, n_st_w1 = _splice_e2e_stepped(w1_sl, DEFAULT_STEPPED_DIR / "e2ev2_step_w1_k96.parquet")
         np_sl, n_st_np = _splice_e2e_stepped(np_sl, DEFAULT_STEPPED_DIR / "e2ev2_step_np500.parquet")
         print(f"  Spliced E2E-v2 stepped-CE: W1={n_st_w1} rows, NP500={n_st_np} rows", flush=True)
 
-        # Attach Forward-v5-LCE AND Forward-v6b-LCE cleanly as first-class columns!
         w1_sl = _attach_fwd_lce_col(w1_sl, V12_CACHE / "fwd5_lce_w1_k96.parquet", dst_prefix="fwd5")
         h1_sl = _attach_fwd_lce_col(h1_sl, V12_CACHE / "fwd5_lce_h1.parquet", dst_prefix="fwd5")
         np_sl = _attach_fwd_lce_col(np_sl, V12_CACHE / "fwd5_lce_np500.parquet", dst_prefix="fwd5")
@@ -648,13 +637,11 @@ def main() -> None:
         h1_sl = _attach_fwd_lce_col(h1_sl, FWD6B_DIR / "fwd6_lce_h1.parquet", dst_prefix="fwd6")
         np_sl = _attach_fwd_lce_col(np_sl, FWD6B_DIR / "fwd6_lce_np500.parquet", dst_prefix="fwd6")
 
-        # Attach IsoDiff-v2 ep1 scores
         ev_ep1 = check_unsealed(ISODIFF_DIR / "eval_ep1_full")
         w1_sl = _attach_isodiff_ik14(w1_sl, ev_ep1 / "w1_isodiff.parquet")
         h1_sl = _attach_isodiff_ik14(h1_sl, ev_ep1 / "h1_isodiff.parquet")
         np_sl = _attach_isodiff_ik14(np_sl, ev_ep1 / "np500_isodiff.parquet")
 
-        # Prepare SpecUni caches (NEVER attaching specuni_p_absent!)
         w1_keys, w1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "w1")
         h1_keys, h1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "h1")
         np_keys, np_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "np500")
@@ -673,7 +660,6 @@ def main() -> None:
         del w1_keys, w1_pm, h1_keys, h1_pm, np_keys, np_pm
         gc.collect()
 
-        # SwapGuard tables (pure physics, stepped-CE spliced + Fwd5-LCE + Fwd6b-LCE + Fwd4.5 + TC-v3 + SpecUni NoRAG)
         e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
         e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
         sg_r, sg_p, _ = load_swapguard_tables(
@@ -699,7 +685,6 @@ def main() -> None:
         sg_su_p = _load_swapguard_specuni_v12(V11_CACHE, V12_CACHE, "perm", include_v29=False)
         sg_r = sg_r.join(sg_su_r, on=["qid", "ik14"], how="left", maintain_order="left")
         sg_p = sg_p.join(sg_su_p, on=["qid", "ik14"], how="left", maintain_order="left")
-        # For SwapGuard pure-physics test, ensure tc_v3_rag_eff uses NoRAG on SwapGuard (standard protocol!)
         sg_r_nr = sg_r.drop("tc_v3_rag") if "tc_v3_rag" in sg_r.columns else sg_r
         sg_p_nr = sg_p.drop("tc_v3_rag") if "tc_v3_rag" in sg_p.columns else sg_p
 
@@ -720,11 +705,7 @@ def main() -> None:
                 )
             raise ValueError(su_mode)
 
-        # =====================================================================
-        # FACTORIAL MATRIX (Arms 1, 2, 3)
-        # =====================================================================
         arms: list[V13ArmSpec] = [
-            # Arm 1: Upgraded PurePhys ZeroSU inside literal v8-release contract
             V13ArmSpec(
                 name="arm1a_zerosu_norag",
                 desc="v8-contract + ZeroSU (100% lib-free TC-v3 NoRAG + E2E-v2 stepped + Fwd5/Fwd6b/Fwd4.5, OOF phys, resid)",
@@ -768,7 +749,6 @@ def main() -> None:
                 additive_phys=False,
                 su_mode="none",
             ),
-            # Arm 2: v8-contract + Upgraded PurePhys + SpecUni 5m (NoRAG, Clean-Corpus RAG, K=96 RAG)
             V13ArmSpec(
                 name="arm2a_su5m_norag",
                 desc="v8-contract + SpecUni 5m NoRAG (+w_su_inv_ortho=0.05) + TC-v3 NoRAG + E2E-v2 stepped + Fwd5/6b/4.5 (100% RAG-free!)",
@@ -805,7 +785,6 @@ def main() -> None:
                 su_mode="k96_5m",
                 min_weight_share=0.10,
             ),
-            # Arm 3: IsoDiff-v2 ep1 inside v8 contract (within-formula Arm1 plugin & strictly within-channel post-Arm2)
             V13ArmSpec(
                 name="arm3a_zerosu_norag_iso_a1",
                 desc="v8-contract + ZeroSU NoRAG + IsoDiff-v2 ep1 within-formula Arm1 plugin",
@@ -960,7 +939,6 @@ def main() -> None:
                     oof_sc = _apply_within_channel_isodiff(w1_df, oof_sc, sel_iso_alpha)
                 w1_diag = {"w_c2_mean": round(float(w1_diag_raw["w_c2_mean"]), 4), "pi_p50": round(float(w1_diag_raw["pi_p50"]), 4)}
 
-            # Evaluate W1 OOF, H1 zero-shot, NP500 zero-shot
             top_w1, km = issue_top25_from_scores(w1_df, oof_sc, km, workers=args.workers)
             rr_w1, _, km = eval_issued_rr(top_w1, w1_base.owners, km, workers=args.workers)
             ch_w1 = _channel_mix_stats(w1_df, oof_sc, top_w1, km)
@@ -984,12 +962,10 @@ def main() -> None:
             )["bmg"]
             sg = _eval_swapguard_phys(bundle.pure_physics, sg_r_nr, sg_p_nr)
 
-            # Paired family-cluster bootstraps vs v8-release (0.526 LB): (base, arm, families)
             b_w1 = paired_family_bootstrap(rr_w1_v8, rr_w1, w1_fams, draws=args.n_boot)
             b_h1 = paired_family_bootstrap(rr_h1_v8, rr_h1, h1_fams, draws=args.n_boot)
             b_np = paired_family_bootstrap(rr_np_v8, rr_np, np_fams, draws=args.n_boot)
 
-            # Mandatory all-slice dominance check vs v8-release!
             req_w1_keys = ("all", "envnp", "envnp_db", "C1", "C2", "C3", "C3_np", "C3_lib")
             w1_deltas = {k: round(w1_sl_res[k] - v8_w1_sl[k], 5) for k in req_w1_keys}
             all_w1_pos = all(w1_sl_res[k] >= v8_w1_sl[k] - 1e-9 for k in req_w1_keys)
@@ -1063,9 +1039,6 @@ def main() -> None:
             del w1_d, h1_d, np_d
             gc.collect()
 
-        # =====================================================================
-        # ARM 4: Union(Top-64 release, Top-64 s2) vs K=96 Parity Gate
-        # =====================================================================
         print("\n[5/5] Arm 4 — Exact `Union(Top-64 release, Top-64 s2)` vs `K=96` Parity Gate...", flush=True)
         stage_b_cols = [
             "e2e_score", "e2e_p_absent", "tc_v3_norag", "tc_v3_rag",
@@ -1074,7 +1047,6 @@ def main() -> None:
             "specuni_rag", "specuni_norag", "specuni_fwd",
             "iso_delta", "iso_gate", "iso_gate_delta",
         ]
-        # Pick best ZeroSU arm and best +SpecUni arm (preferring DOMINATES-v8, then highest BMG)
         zerosu_names = [a.name for a in arms if a.su_mode == "none" and not a.post_isodiff_wc and not a.extra_arm1_cols]
         su_names = [a.name for a in arms if a.su_mode != "none" and not a.post_isodiff_wc]
         best_zerosu = max(zerosu_names, key=lambda n: (results[n]["dominates_v8"], results[n]["bmg"]))
@@ -1088,7 +1060,6 @@ def main() -> None:
             w1_u64 = _mask_scores_to_union64(w1_d, stage_b_cols)
             h1_u64 = _mask_scores_to_union64(h1_d, stage_b_cols)
             np_u64 = _mask_scores_to_union64(np_d, stage_b_cols)
-            # Zero-refit transfer of K=96 bundle onto Union-64 live slate
             rec_z, _, _ = _fit_and_eval_arm(
                 sp, w1_u64, h1_u64, np_u64,
                 tag=f"arm4_u64_transfer_{cname}",
@@ -1096,7 +1067,6 @@ def main() -> None:
                 pretrained_iso_alpha=iso_alphas_selected[cname],
             )
             results[rec_z["name"]] = rec_z
-            # Native OOF refit strictly on Union-64 live slate
             rec_r, bnd_r, _ = _fit_and_eval_arm(
                 sp, w1_u64, h1_u64, np_u64,
                 tag=f"arm4_u64_refit_{cname}",
@@ -1106,7 +1076,6 @@ def main() -> None:
             del w1_d, h1_d, np_d, w1_u64, h1_u64, np_u64
             gc.collect()
 
-        # Save all candidate bundles & full report
         bnd_dir = args.out_dir / "bundles"
         bnd_dir.mkdir(parents=True, exist_ok=True)
         for nm, bnd in bundles.items():
@@ -1119,7 +1088,6 @@ def main() -> None:
             }
             save_artifact(bnd_dir / f"{nm}.json", payload)
 
-        # Pick overall winner among strictly v8-dominating arms (preferring cleanlib ZeroSU if within 0.001 BMG)
         dom_arms = [n for n, r in results.items() if r["dominates_v8"] and not n.startswith("arm4_u64_transfer_")]
         best_overall = max(dom_arms, key=lambda n: results[n]["bmg"]) if dom_arms else best_zerosu
 

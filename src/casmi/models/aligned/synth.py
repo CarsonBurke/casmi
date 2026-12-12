@@ -101,21 +101,18 @@ CKPT = ROOT / "runs/forward/v2/best.pt"
 AS_LIB, AS_DOMAIN = "enveda-180", "timstof"
 NP_LIB = "enveda-np-examples"
 TOP_ITEMS = 512
-RANKS = (8, 16, 32, 64, 128, 256, 512)  # merged-ion ranks whose cumulative mass is reported
+RANKS = (8, 16, 32, 64, 128, 256, 512)
 MERGE_PPM = 10.0
 MERGE_ABS = 0.001
-CHUNK = 256  # structures a worker reads and fragments at a time
-HOLD = 12_000_000  # conditions a run holds in memory before writing them (4.6 GB; an 11-minute run makes ~6M)
-ROLE_TRAIN = 1  # `casmi.aligned.pack.ROLE_TRAIN`
+CHUNK = 256
+HOLD = 12_000_000
+ROLE_TRAIN = 1
 
-# Row states. A failure is at least `NO_ROW`.
 PENDING, OK, TRUNCATED, NO_ROW, NO_GRAPH, FORMULA, UNUSABLE, SHAPE = 0, 1, 2, 16, 17, 18, 19, 20
 FAILURES = {NO_ROW: "no_database_graph_row", NO_GRAPH: "no_drawn_graph", FORMULA: "graph_formula_differs",
             UNUSABLE: "unusable_record", SHAPE: "exceeds_batch_shape"}
 I_H, I_O = ELEMENT_INDEX["H"], ELEMENT_INDEX["O"]
 
-
-# --- conditions --------------------------------------------------------------------------------------------------
 
 def draw_conditions(pools: list[np.ndarray], share: list[float], water: np.ndarray, n_o: np.ndarray, per: int,
                     rng: np.random.Generator) -> np.ndarray:
@@ -201,8 +198,6 @@ def item_offsets(adducts: AdductVocab) -> np.ndarray:
     return out
 
 
-# --- ions --------------------------------------------------------------------------------------------------------
-
 def select_ions(logp: torch.Tensor, mz: torch.Tensor, row_spec: torch.Tensor, n_spec: int, top_items: int, k: int,
                 ppm: float = MERGE_PPM, tol_abs: float = MERGE_ABS
                 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -222,7 +217,6 @@ def select_ions(logp: torch.Tensor, mz: torch.Tensor, row_spec: torch.Tensor, n_
     peak = torch.where(torch.isfinite(peak), peak, 0.0)
     total = torch.zeros_like(peak).index_add_(0, s, torch.exp(lp - peak[s]))
     lp = lp - (peak + torch.log(total))[s]
-    # By spectrum, then descending weight, in one sort: normalised log-weights lie in (-4096, 0].
     order = torch.argsort(s.double() * 4096.0 - lp.clamp(min=-4095.0))
     lp, m, s = lp[order], m[order], s[order]
     count = torch.bincount(s, minlength=n_spec)
@@ -235,7 +229,6 @@ def select_ions(logp: torch.Tensor, mz: torch.Tensor, row_spec: torch.Tensor, n_
     held = P.sum(1)
     M, by_mz = M.sort(1)
     P = P.gather(1, by_mz)
-    # Padding (m/z inf, mass 0) sorts last; it joins the last run or forms empty ones, adding no mass either way.
     opens = (M[:, 1:] - M[:, :-1]) > torch.clamp(ppm * 1e-6 * M[:, 1:], min=tol_abs)
     run = torch.cat([torch.zeros_like(opens[:, :1]), opens], 1).long().cumsum(1)
     mass = torch.zeros_like(P).scatter_add_(1, run, P)
@@ -248,8 +241,6 @@ def select_ions(logp: torch.Tensor, mz: torch.Tensor, row_spec: torch.Tensor, n_
     ion_mz = torch.where(present, moment.gather(1, heaviest) / torch.where(present, mass, 1.0), 0.0)
     return ion_mz, torch.log(mass), held, cumulative
 
-
-# --- transient records -------------------------------------------------------------------------------------------
 
 class RecordStore:
     """One record as the store of one molecule (index 0): what `Collator` reads of a `MolStore`."""
@@ -314,7 +305,7 @@ class GraphRecords:
         self._cols = None
 
     def __getstate__(self) -> dict:
-        return self.__dict__ | {"_cols": None}  # the maps are reopened, never pickled
+        return self.__dict__ | {"_cols": None}
 
     def __call__(self, units: np.ndarray) -> list[tuple[MolRecord | None, int]]:
         from casmi.cache import CSRCache
@@ -324,7 +315,7 @@ class GraphRecords:
             self._cols = CSRCache(self.root, None, GROUPS).columns()
         c = self._cols
         out: list = [None] * len(units)
-        for j in np.argsort(self.graph_row[units], kind="stable").tolist():  # the store's order: reads run forward
+        for j in np.argsort(self.graph_row[units], kind="stable").tolist():
             r = int(self.graph_row[units[j]])
             a, b = slice(c["atom_off"][r], c["atom_off"][r + 1]), slice(c["bond_off"][r], c["bond_off"][r + 1])
             out[j] = graph_record(np.asarray(c["atom"][a]), c["bond"][b], c["bond_feat"][b],
@@ -395,7 +386,7 @@ class PackedRecords(IterableDataset):
         try:
             groups = [units]
             parts = [collate_fitting(self.collator, [(src, specs) for src, specs, _ in units])]
-        except BatchOverflow:  # a structure no batch holds: collate one at a time, drop it
+        except BatchOverflow:
             groups, parts = [], []
             for unit in units:
                 try:
@@ -451,8 +442,6 @@ def fit_shape(source, spec_n: np.ndarray, cfg, pair_budget: int, sample: int = 2
         item_rows=max(shape.item_rows, up(most)), pairs=max(shape.pairs, up(most)), bonds=max(shape.bonds, 256),
         edges=max(shape.edges, 16 * shape.spectra))
 
-
-# --- the model's pass --------------------------------------------------------------------------------------------
 
 class Simulation:
     """The forward model over a `PackedRecords` stream. Iterating yields per batch (owner spectrum ids, their
@@ -519,8 +508,6 @@ def load(ckpt: Path):
     return model, cfg
 
 
-# --- build -------------------------------------------------------------------------------------------------------
-
 def prior_graph_rows(pack: Path, rows: np.ndarray | None = None) -> np.ndarray:
     """The drawn-graph store row of every pack prior row (`casmi.aligned.pack.prior_keys`): the isomer-store row of
     the database row of its key; -1 without one."""
@@ -575,10 +562,10 @@ def open_arrays(out: Path, n: int, conditions: int, top: int) -> dict[str, np.me
         if path.exists():
             arrays[name] = np.load(path, mmap_mode="r+")
             assert arrays[name].shape == shape and arrays[name].dtype == dtype, f"{path} is of another build"
-        else:  # under another name until whole: a build stopped here starts the array again
+        else:
             new = np.lib.format.open_memmap(path.with_suffix(".new"), "w+", dtype, shape)
             if name == "ion_logp":
-                for a in range(0, n, 1 << 18):  # absent everywhere, in bounded pieces
+                for a in range(0, n, 1 << 18):
                     new[a:a + (1 << 18)] = -np.inf
             new.flush()
             del new
@@ -696,7 +683,7 @@ def build(args) -> None:
         graph_row = prior_graph_rows(args.pack)
         assert len(graph_row) == N == len(formula), "a graph row per prior row"
         rows = np.arange(N)
-        if args.sample:  # a profile of the real path: a uniform sample of the rows
+        if args.sample:
             rows = np.sort(np.random.default_rng(args.seed).choice(N, args.sample, replace=False))
             np.save(out / "rows.npy", rows)
         n = len(rows)
@@ -709,7 +696,7 @@ def build(args) -> None:
         state = arrays["state"]
         state[(np.asarray(state) == PENDING) & (graph_row[rows] < 0)] = NO_ROW
         todo = np.flatnonzero(np.asarray(state) == PENDING)
-        todo = todo[np.random.default_rng([args.seed, 2]).permutation(len(todo))]  # every batch a like mix of sizes
+        todo = todo[np.random.default_rng([args.seed, 2]).permutation(len(todo))]
         resumed = n - len(todo) - int((graph_row[rows] < 0).sum())
         print(f"{n} rows, {len(todo)} to simulate, {resumed} done before, {time.monotonic() - start:.0f}s", flush=True)
 
@@ -734,7 +721,7 @@ def build(args) -> None:
                 if b % 200 == 0:
                     print(f"batch {b}: {done}/{len(todo)} structures, {time.monotonic() - t0:.0f}s, gpu {sim.gpu_s:.0f}s",
                           flush=True)
-                if time.monotonic() - start > 60 * args.minutes:  # the budget: what is done is a uniform sample
+                if time.monotonic() - start > 60 * args.minutes:
                     break
             loop_s = time.monotonic() - t0
             results.flush()
@@ -745,10 +732,9 @@ def build(args) -> None:
         present = np.zeros((n, C), bool)
         for a in range(0, n, 1 << 18):
             present[a:a + (1 << 18)] = np.asarray(arrays["ion_mz"][a:a + (1 << 18), :, 0]) > 0
-        present &= ok[:, None]  # a pending row may hold the conditions written before a stop: it is simulated again
+        present &= ok[:, None]
         save_whole(out / "present.npy", present)
         compact(out, arrays, present)
-        # Distributions on at most 400k simulated rows (evenly spaced): bounded memory, percent-level precision.
         some = np.flatnonzero(ok)
         some = some[np.linspace(0, len(some) - 1, min(len(some), 400_000)).astype(np.int64)] if len(some) else some
         stats = ion_statistics(np.concatenate([np.asarray(arrays["ion_logp"][some[a:a + 50_000]], np.float32)
@@ -756,7 +742,7 @@ def build(args) -> None:
                                               ).reshape(-1, K), K)
         ad, n_ok = cond_adduct[ok].ravel(), max(int(ok.sum()) * C, 1)
         ce = cond_ce[ok].ravel()
-        level = np.where(np.isnan(ce), -1.0, np.round(ce, 1))  # the loader's stratum key (`wdata.Templates._level`)
+        level = np.where(np.isnan(ce), -1.0, np.round(ce, 1))
         strata, strata_n = np.unique(ad.astype(np.int64) * 100_000 + np.round(level * 10).astype(np.int64) + 10,
                                      return_counts=True)
         report = {
@@ -787,8 +773,6 @@ def build(args) -> None:
     (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
 
-
-# --- fidelity ----------------------------------------------------------------------------------------------------
 
 COVER_PPM = 20.0
 
@@ -859,9 +843,8 @@ def real(args) -> None:
         ids = ids[MolStore(CORPUS_RECORDS).status[spectra.mol_id[ids]] != 2]
         if len(ids) > args.n:
             ids = ids[np.linspace(0, len(ids) - 1, args.n).astype(np.int64)]
-        ids = ids[np.argsort(spectra.mol_id[ids], kind="stable")]  # a molecule's spectra consecutive
+        ids = ids[np.argsort(spectra.mol_id[ids], kind="stable")]
         model, cfg = load(args.ckpt)
-        # Units: a molecule's spectra, at most the training batches' per molecule.
         mol = spectra.mol_id[ids].astype(np.int64)
         first = np.flatnonzero(np.r_[True, mol[1:] != mol[:-1]])
         within = np.arange(len(ids)) - np.repeat(first, np.diff(np.r_[first, len(ids)]))
@@ -886,7 +869,6 @@ def real(args) -> None:
         inten = np.take_along_axis(p, by_mz, 1)[np.take_along_axis(present, by_mz, 1)] ** (1.0 / cfg.intensity_power)
         full, frag = _pair_sims(np.arange(len(ids)), ids, sim_mz, inten.astype(np.float32), off, spectra.precursor_mz[ids],
                                 np.asarray(spectra.mz), np.asarray(spectra.intensity), spectra.peak_off, spectra.precursor_mz)
-        # The measured spectra as the pack holds them: which annotated peaks the simulator's ions reach.
         peak_mz, peak_w, annotated, peak_off = measured_annotations(spectra, ids)
         cover = coverage(peak_mz, peak_w, annotated, peak_off, mz, p)
         frame = pl.DataFrame({"lib": [LIBS[i] for i in spectra.lib_id[ids].tolist()], "sim": full, "frag": frag,
@@ -938,7 +920,7 @@ def main() -> None:
     args.workers = min(args.workers, 8)
     if args.stage == "build":
         build(args)
-    elif args.stage == "conditions":  # a store built before `cond_energies` was kept: its conditions drawn again
+    elif args.stage == "conditions":
         formula = np.load(args.pack / "prior_formula.npy", mmap_mode="r")
         rows = np.load(args.out / "rows.npy") if args.sample else np.arange(len(formula))
         conditions(args, SpectrumStore(), formula, rows)

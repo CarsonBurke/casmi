@@ -22,12 +22,10 @@ def test_unrestricted_stratum_mass_is_attainable_at_both_extremes():
     assert unrestricted(Count(10, 6), low, high) == 0
     assert unrestricted(Count(10, 0), Fraction(0), high) == 0
     assert unrestricted(Count(10, 10), low, Fraction(1)) == 0
-    # Pooled agreement can hide opposite stratum deviations.
     assert unrestricted(Count(20, 10), low, high) == 0
 
 
 def test_scan_hits_constrained_by_class_have_sharp_integer_endpoints():
-    # Stratum 1 has at most one multiple hit and stratum 2 at most one single hit.
     source = ScanTotals.from_cells({"a": Count(5, 3), "b": Count(4, 2)}, {"a": 1, "b": 3})
     assert source.feasible == (2, 4)
     for single in (0, 1, 5, 8, 9):
@@ -46,12 +44,9 @@ def test_scan_hits_constrained_by_class_have_sharp_integer_endpoints():
 @pytest.mark.parametrize("rates", [(0, 0), (1, 0), (0, 1), (1, 1), (Fraction(1, 3), Fraction(1, 2))])
 @pytest.mark.parametrize("extra", [{}, {"new_hits": (1, 2), "single_hits": (0, 1)}])
 def test_overlap_endpoints_against_literal_fractional_allocation(rates, extra):
-    # All observed counts are integers. Counterfactual cell masses use
-    # multiples of 1/6, which span these rational margins exactly.
     for hits in range(7):
         expected = set()
         for x in range(1, 4):
-            # 3 singles, 3 multiples. 4 old, 2 new instrument owners.
             a, b = x * rates[0], (4 - x) * rates[1]
             for scaled in range(6 * (3 - x) + 1):
                 u = Fraction(scaled, 6)

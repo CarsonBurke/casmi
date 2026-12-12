@@ -44,7 +44,6 @@ def load(weights_bytes: bytes, sha256: str, device: str | torch.device) -> dict[
         raise ValueError("Invalid V35 weights archive") from exc
     if not isinstance(weights, dict) or tuple(weights) != ARMS:
         raise ValueError("Wrong V35 model roster")
-    # The constructors initialize temporary parameters before strict restoration.
     with torch.random.fork_rng(devices=[]):
         return {arm: _restore(arm, weights[arm], device) for arm in ARMS}
 
@@ -60,7 +59,6 @@ def _check(data):
         a = data[name]
         if not isinstance(a, np.ndarray) or a.ndim != 2 or a.dtype != np.float32:
             raise ValueError(f"Invalid {name} matrix")
-        # Normalization would silently replace invalid measurements with zeros.
         for i in range(0, len(a), 65536):
             if not np.isfinite(a[i : i + 65536]).all():
                 raise ValueError(f"Nonfinite {name} evidence")
@@ -74,7 +72,6 @@ def score(models, data, device: str | torch.device) -> dict[str, np.ndarray]:
     ):
         raise ValueError("Wrong V35 inference models")
     _check(data)
-    # Keep the signed plan's padding, float32 normalization and complete (1–42) rival sets.
     batches = prepare(data, device, training=False)
     n = len(data["global"])
     if not n:
@@ -87,7 +84,6 @@ def score(models, data, device: str | torch.device) -> dict[str, np.ndarray]:
         inputs = batch.x.double(), batch.g.double(), batch.w.double(), batch.valid
         return torch.stack([model(*inputs) for model in models.values()]).flatten(1)
 
-    # One host transfer and one shared scatter for the entire menu.
     values = torch.cat([predict(batch) for batch in batches], dim=1).cpu().numpy()
     live = slots >= 0
     if not np.isfinite(values[:, live]).all() or not np.isneginf(values[:, ~live]).all():

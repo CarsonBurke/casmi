@@ -91,8 +91,6 @@ def _pool_forward(H, W, V, LO, HI, BASE, ROW, FM, NA, MS, OUT, A32, DEN, COUNT,
 @triton.jit
 def _molecule_grad(GO, N, NA, ORDER, START, OUT, D: tl.constexpr, BD: tl.constexpr, BF: tl.constexpr,
                    GS0: tl.constexpr, GS1: tl.constexpr, PARTS: tl.constexpr):
-    # Put every feature/partial of one molecule next to each other in launch
-    # order, so a large molecule is shared across SMs rather than left as a tail.
     pid = tl.program_id(0)
     blocks = tl.cdiv(D, BD)
     m, block = pid // (PARTS * blocks), pid % blocks
@@ -127,9 +125,6 @@ def _pool_backward(GI, GA, GO, A, DEN, N, LO, HI, BASE, FM, NA, TM, ORDER, START
                    HD: tl.constexpr, BL: tl.constexpr, BD: tl.constexpr, BF: tl.constexpr,
                    GI0: tl.constexpr, GI1: tl.constexpr, GA0: tl.constexpr, GA1: tl.constexpr,
                    GO0: tl.constexpr, GO1: tl.constexpr):
-    # Adjacent programs own adjacent atom tiles of the same row. They revisit
-    # identical slot adjoints, keeping those reads together in L2 rather than
-    # interleaving the working sets of every token row.
     tile, row, head = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     pos = tile * BL + tl.arange(0, BL)
     d = head * HD + tl.arange(0, BD)
@@ -159,8 +154,6 @@ def _pool_backward(GI, GA, GO, A, DEN, N, LO, HI, BASE, FM, NA, TM, ORDER, START
                 go = tl.load(GO + f64[:, None] * GO0 + d[None, :] * GO1, fmask, 0).to(tl.float32)
                 a = tl.load(A + f64[:, None] * D + d[None, :], fmask, 0)
                 gs = gi / tl.maximum(n[:, None], 1) - go / tl.maximum((atoms - n)[:, None], 1)
-                # Empty slots contain no edges. Mask before the dot to prevent an
-                # otherwise irrelevant 0 * inf when a gradient / FP32.tiny overflows.
                 gn = tl.where(n[:, None] > 0, ga / denom[:, None], 0)
                 gd = tl.where(den >= 1.1754943508222875e-38, -tl.sum(ga * a, 1) / denom, 0)
                 dh = tl.dot(mask, gs, dh, input_precision="ieee")
@@ -207,9 +200,6 @@ def _backward(grad: torch.Tensor, a32: torch.Tensor,
     order, start = _groups(chunk_row, rows)
     mo, ms = _groups(frag_mol, mols)
     mg = a32.new_empty((mols, d))
-    # Padding belongs to molecule 0 even when its chunks belong to other rows.
-    # Split each sorted group's tiles to avoid a long, low-occupancy mol-0 tail;
-    # a fixed tree combines the parts without changing ownership or using atomics.
     parts = 32
     partial = a32.new_empty((mols, parts, d))
     wrap_triton(_molecule_grad)[(mols * parts * triton.cdiv(d, 64),)](

@@ -116,7 +116,7 @@ def source_digests() -> dict[str, str]:
             spec = getattr(module, "__spec__", None)
             name = _moved.canonical(spec.name) if spec is not None else Path(path).name
         elif getattr(module, "__name__", name) != name:
-            continue  # a former name of a module listed under its own
+            continue
         if name == "casmi" or name.startswith("casmi.") or module is sys.modules.get("__main__"):
             out[name] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
     return out
@@ -163,7 +163,7 @@ def require(path: Path, current: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = _staged(path, current)
     try:
-        os.link(tmp, path)  # atomic, and fails if another process claimed `path` first
+        os.link(tmp, path)
     except FileExistsError:
         pass
     finally:

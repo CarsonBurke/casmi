@@ -35,7 +35,6 @@ def test_disagreement_requires_independent_loss_support_or_intact_ion():
     assert prediction.anchors == ("CO2", "H2O")
     assert prediction.change == pytest.approx(0.225)
     assert (prediction.center + prediction.mirror) / 2 == pytest.approx(bag.neutral_mass)
-    # Predictions cannot depend on any part of a query or molecule ID.
     assert propose(replace(bag, molecule_id="different")) == prediction
     assert propose(_bag(pmz, [(pmz + 0.501, 1.0)])) is None
 

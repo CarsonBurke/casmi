@@ -81,7 +81,6 @@ def project(off, q, blocks, norm):
 
 
 def issue():
-    # Explicit filename allowlist. Never open any target, previous logit or grade.
     raw, _ = read_projection(ROOT / "v34_transfer_20261211", TRANSFER, ("q", "off", "x"))
     phys, pm = read_projection(ROOT / "v34_physics_transfer_20261211", PHYSICS_TRANSFER, ("obs", "global"))
     edit, em = read_projection(ROOT / "v34_edit_transfer_20261211", EDIT_TRANSFER, ("obs",))

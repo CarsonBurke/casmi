@@ -15,7 +15,6 @@ def part(elements, hs):
 
 
 def test_observation_weighting_and_orientation():
-    # Two distinct cuts on owner 1 together have the same mass as owner 0.
     rows = np.array([[0, 0, 1], [1, 1, 2], [1, 1, 3]])
     marginal, pair, count = d.joint(np.arange(4), rows)
     assert np.isclose(count.sum(), 2)
@@ -41,12 +40,10 @@ def test_exact_root_context_is_recovered_on_an_assembled_graph():
     weights = d.log_density(exact, coarse, rich)
     assert np.allclose(weights[:2], np.log(contact))
     assert (weights[2] < 0).all()
-    # An unseen coarse context has no evidence either way.
     assert d.ratio(contexts[1], -contexts[0], coarse, rich) == 1
 
 
 def test_low_link_and_balance_agree_with_explicit_deletion():
-    # Two rings linked by a single, followed by one terminal chain.
     edges = np.asarray([[0, 1], [1, 2], [2, 0], [2, 3], [3, 4], [4, 5], [5, 3], [5, 6], [6, 7]])
     bonds = np.ones(len(edges), np.int64)
     off, nbr, index = csr_of(8, edges, np.arange(len(edges)))

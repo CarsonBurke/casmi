@@ -50,5 +50,4 @@ class BisectOnOOM:
         self(mid, hi)
 
     def stats(self) -> dict[str, int]:
-        # Kept in receipts for compatibility. Neither scorer changes precision.
         return {"n_fp32_fallbacks": 0, "n_oom_bisections": self.bisections, "n_failed": self.failures}

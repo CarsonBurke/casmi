@@ -253,5 +253,4 @@ def local_context(graph, site):
 
 
 def response(per_peak, weight):
-    # First channel deliberately excludes within-peak intensity comparisons in model selection.
     return np.stack((per_peak.mean(0), np.tensordot(weight, per_peak, axes=1)))

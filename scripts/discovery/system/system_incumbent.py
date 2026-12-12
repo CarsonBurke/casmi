@@ -30,8 +30,6 @@ def _keys(meta, owner):
     with np.load(io.BytesIO(raw), allow_pickle=False) as archive:
         prior.require(archive["slots"].item() == meta["slots"], "different observation slots")
 
-    # The observations archive keeps a hash of the retained keys. Its original
-    # input builder resolves search and writer IDs without opening any grades.
     ids, census, keys, table, _ = observations.inputs()
     prior.require(
         len(ids) == prior.OWNERS

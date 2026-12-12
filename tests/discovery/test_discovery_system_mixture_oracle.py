@@ -22,7 +22,6 @@ def _expected(keys, direct, library, ballot):
     novel = [k for k in offered if k not in keys]
 
     def softmax(values, mass):
-        # Exact division of 100-digit exponentials keeps source ties exact.
         raw = {k: Fraction(Decimal(v).exp()) for k, v in values.items()}
         total = sum(raw.values())
         return {k: mass * v / total for k, v in raw.items()}
@@ -68,8 +67,6 @@ def _compare(keys, direct, library, ballot):
 
 
 def test_suppressed_mass_cannot_be_reallocated():
-    # Both the incumbent head gap and the last incumbent's probability
-    # fall between half and all of the .05 reserve.
     a, b, c, d = map(_key, range(4))
     actual = _compare([a, b, c], [-0.06, 0, -2.9], [0, -2.9, -0.06], [(d, -0.0), (a, 0.0)])
     assert actual["confirm"] == [b, a, c]
@@ -94,15 +91,12 @@ def test_long_tail_remains_ordered_in_both_sources():
 
 @pytest.mark.parametrize("n", [1, 2, 3, 4, 10])
 def test_equal_cross_source_probability_breaks_ties_by_key(n):
-    # Each incumbent gets .95/(19*n), each novel key .05/n.
     keys = list(map(_key, range(n, 20 * n)))
     ballot = [(_key(i), -0.0) for i in reversed(range(n))]
     _compare(keys, [0.0] * len(keys), [-0.0] * len(keys), ballot)
 
 
 def test_equal_cross_source_probability_with_two_logit_levels():
-    # For each assembly key there are 19 Direct keys with its logit.
-    # At both levels the two sources give every key exactly the same mass.
     keys = list(map(_key, range(38)))
     direct = [0.0] * 19 + [-5.0] * 19
     ballot = [(_key(38), 0.0), (_key(39), -5.0)]
@@ -111,8 +105,6 @@ def test_equal_cross_source_probability_with_two_logit_levels():
 
 
 def test_equal_offer_logits_retain_the_incumbent_advantage():
-    # A and Z get equal offers, but Z also has positive Direct mass.
-    # Their combined probabilities differ by less than a float64 ulp.
     a, b, z = map(_key, (0, 1, 25))
     result = _compare([b, z], [0, -42], [-42, 0], [(a, 0), (z, 0)])
     assert result["mixture"] == [b, z, a]

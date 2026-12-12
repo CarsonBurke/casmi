@@ -109,35 +109,26 @@ CORPUS = ROOT / "data/corpus/structures.parquet"
 STORE = ROOT / "data/e2s/isomers"
 SCRATCH = ROOT / "data/tmp/e2s_20261109/isomers"
 
-MAX_ATOMS = 96  # the E2S candidate module's heavy-atom limit
+MAX_ATOMS = 96
 WORDS = MORGAN_BITS // 64
 N_ELEMENTS = len(ELEMENTS)
 
-# Why `describe` drops a structure (0: kept).
 REASONS = ("kept", "unparsable", "fragments", "isotope", "element", "charged", "atoms")
 KEPT, UNPARSABLE, FRAGMENTS, ISOTOPE, ELEMENT, CHARGED, ATOMS = range(len(REASONS))
 
-# `flags` bits. LITERATURE / PATENT: PubChem links the structure to a publication / a patent. RADICAL: an atom
-# with an unpaired electron (kept: such records are candidates of served lists; never a structure-only draw).
-# DIFFERS: the database's formula column is not the formula of its SMILES (the store groups by the SMILES).
 PUBCHEM, COCONUT, LOTUS, LITERATURE, PATENT, RADICAL, DIFFERS = (1 << i for i in range(7))
 SOURCES = PUBCHEM | COCONUT | LOTUS | LITERATURE | PATENT
 FLAG_NAMES = {"in_pubchem": PUBCHEM, "in_coconut": COCONUT, "in_lotus": LOTUS, "literature": LITERATURE,
               "patent": PATENT, "radical": RADICAL, "formula_differs": DIFFERS}
 
-# Structure-only strata, each a population the hidden test's chemistry weights differently: natural products
-# (COCONUT or LOTUS), PubChem structures someone published or patented, and the rest of PubChem (vendor and
-# combinatorial deposits, the enveda-180 kind of chemistry: 88 % of the database).
 STRATA = ("np", "annotated", "bulk")
-SHARES = (0.4, 0.3, 0.3)  # of structure-only draws, by stratum
-ALPHA = 0.5  # a formula's chance within its stratum is its member count to this power
+SHARES = (0.4, 0.3, 0.3)
+ALPHA = 0.5
 
-METALS = ("Na", "K")  # of `ELEMENTS`: no kept row has one (`build_index` checks)
+METALS = ("Na", "K")
 ORDER_SEED = 0x51A7E5EED
-DESCRIBE = 2  # version of `describe`'s output: raise it with any change to what a map part holds
+DESCRIBE = 2
 
-
-# --- one structure -------------------------------------------------------------------------------------------
 
 _GEN = None
 
@@ -246,9 +237,6 @@ def formula_keys(vectors: np.ndarray) -> np.ndarray:
     """A 64-bit hash of each (n, len(ELEMENTS)) count vector: the store's formula key (`build_index` checks that
     no two formulas of the database share one)."""
     return _splitmix((vectors.astype(np.int64).astype(np.uint64) * _MIX).sum(1, dtype=np.uint64))
-
-
-# --- build ---------------------------------------------------------------------------------------------------
 
 
 def _save_array(path: Path, a: np.ndarray) -> None:
@@ -366,7 +354,6 @@ def build_index(db: Path, scratch: Path) -> None:
     if len(np.unique(group_key)) != len(vectors):
         raise ValueError("two formulas share a formula key: change `_MIX`")
     if vectors[:, [ELEMENT_INDEX[e] for e in METALS]].any():
-        # InChI disconnects a covalently drawn metal, so such rows could share a key across skeletons.
         raise ValueError(f"kept rows with a covalently bound metal ({METALS}): their identities need another prefilter")
     mass = vectors.astype(np.float64) @ ELEMENT_MASSES
     order = np.lexsort((group_key, mass))
@@ -375,14 +362,13 @@ def build_index(db: Path, scratch: Path) -> None:
     group = by_key[np.searchsorted(group_key[by_key], key)].astype(np.int32)
     del key
     at = 0
-    for part in parts:  # the groups were found by hash: every row's group has the row's formula
+    for part in parts:
         formula = np.load(part / "formula.npy")
         if not np.array_equal(vectors[group[at:at + len(formula)]], formula):
             raise ValueError(f"{part}: a row's group is not its formula")
         at += len(formula)
     _log(start, f"index: {len(db_row)} rows kept, {len(vectors)} formulas; dropped "
                 f"{dict(zip(REASONS[1:], dropped[1:].tolist(), strict=True))}")
-    # Rows of one (group, skeleton) class are adjacent in this order; a class of one row is its own identity.
     by_class = np.lexsort((skel, group))
     g, s = group[by_class], skel[by_class]
     first = np.concatenate([[True], (g[1:] != g[:-1]) | (s[1:] != s[:-1])])
@@ -465,7 +451,6 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
     db_row, group, skel, shared = index["db_row"], index["group"], index["skel"], index["shared"]
     n, n_groups = len(db_row), len(index["group_key"])
 
-    # Identities: rows of one (group, skeleton, metric key); a row RDKit gave no key is its own.
     keyed = np.flatnonzero(shared)
     keys = np.concatenate([np.load(scratch / f"keys/{g:04d}/key.npy") for g in range(len(parts))])
     key_db_row = np.concatenate([np.load(scratch / f"keys/{g:04d}/db_row.npy") for g in range(len(parts))])
@@ -474,20 +459,20 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
     rand = _splitmix(db_row.astype(np.uint64) ^ np.uint64(ORDER_SEED))
     k0, k1 = _key_words(keys)
     unkeyed = keys == b""
-    k0[unkeyed], k1[unkeyed] = keyed[unkeyed], 1 << 63  # no real key has the top bit (ASCII, 6 bytes)
+    k0[unkeyed], k1[unkeyed] = keyed[unkeyed], 1 << 63
     by_identity = np.lexsort((rand[keyed], k1, k0, skel[keyed], group[keyed]))
     a = [x[by_identity] for x in (group[keyed], skel[keyed], k0, k1)]
     first = np.concatenate([[True], np.any([x[1:] != x[:-1] for x in a], axis=0)])
     duplicate = np.zeros(n, bool)
     duplicate[keyed[by_identity[~first]]] = True
-    rep = np.arange(n, dtype=np.int64)  # in map order, for now
+    rep = np.arange(n, dtype=np.int64)
     rep[keyed[by_identity]] = keyed[by_identity[np.flatnonzero(first)[np.cumsum(first) - 1]]]
     del a, k0, k1, by_identity, first
     _log(start, f"write: {n} rows, {int(duplicate.sum())} tautomeric duplicates of another row "
                 f"({duplicate.mean():.4f}), {int(unkeyed.sum())} of {len(keyed)} keyed rows without a key")
 
-    order = np.lexsort((rand, duplicate, group))  # store row -> map-order row
-    where = np.empty(n, np.int64)  # map-order row -> store row
+    order = np.lexsort((rand, duplicate, group))
+    where = np.empty(n, np.int64)
     where[order] = np.arange(n)
     del rand
     group_off = np.concatenate([[0], np.cumsum(np.bincount(group, minlength=n_groups))]).astype(np.int64)
@@ -495,9 +480,8 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
     ident = where[rep][order].astype(np.uint32)
     del rep
 
-    # Per-row columns small enough for memory, in store order.
     file = pq.ParquetFile(db)
-    bounds = np.searchsorted(db_row, base)  # map-order rows of each part
+    bounds = np.searchsorted(db_row, base)
     atoms, flags = np.zeros(n, np.uint8), np.zeros(n, np.uint8)
     np_likeness, length = np.full(n, np.nan, np.float32), np.zeros(n, np.int64)
     columns = ["in_pubchem", "in_coconut", "in_lotus", "pc_literature", "pc_patents", "np_likeness"]
@@ -512,7 +496,7 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
         np_likeness[dest] = t["np_likeness"].cast(pl.Float32).fill_null(np.nan).to_numpy()
     own_flags = flags.copy()
     dup_rows = np.flatnonzero(ident != np.arange(n))
-    np.bitwise_or.at(flags, ident[dup_rows], own_flags[dup_rows] & SOURCES)  # an identity is in a source if a record is
+    np.bitwise_or.at(flags, ident[dup_rows], own_flags[dup_rows] & SOURCES)
     smiles_off = np.concatenate([[0], np.cumsum(length)]).astype(np.int64)
     db_to_row = np.full(int(base[-1]), -1, np.int32)
     db_to_row[db_row] = where
@@ -522,7 +506,7 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "meta.json").unlink(missing_ok=True)
-    build = _digest(db_row[order])  # the store's rows and their order: what every row index refers to
+    build = _digest(db_row[order])
     for stale in ("anchors", "masks"):
         shutil.rmtree(out / stale, ignore_errors=True)
     small = {"group_off": group_off, "group_rep": group_rep, "group_formula": index["group_formula"],
@@ -536,7 +520,6 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
     del small, skel, db_to_row, np_likeness, own_flags
     _log(start, "write: small arrays saved")
 
-    # The large arrays, part by part.
     progress = scratch / "write/done.json"
     progress.parent.mkdir(parents=True, exist_ok=True)
     large = {"fp": (np.uint64, (n, WORDS)), "ik14": ("S14", (n,)), "smiles_heap": (np.uint8, (int(smiles_off[-1]),))}
@@ -547,7 +530,7 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
     if fresh:
         progress.unlink(missing_ok=True)
         for name in large:
-            (out / f"{name}.npy").unlink(missing_ok=True)  # a reader of the old store keeps its file
+            (out / f"{name}.npy").unlink(missing_ok=True)
     fp, ik14, heap = (open_memmap(out / f"{name}.npy", "w+" if fresh else "r+", dtype, shape)
                       for name, (dtype, shape) in large.items())
     for g, part in enumerate(parts):
@@ -578,7 +561,7 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
             "max_atoms": MAX_ATOMS, "elements": list(ELEMENTS), "fingerprint": f"morgan{MORGAN_RADIUS}-{MORGAN_BITS} bits",
             "keyed_rows": int(len(keyed)), "flags": FLAG_NAMES, "strata": list(STRATA), "skeleton": SKELETON}
     (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
-    progress.unlink()  # the store is whole: nothing to resume
+    progress.unlink()
     _log(start, f"write: store complete at {out}")
 
 
@@ -603,9 +586,6 @@ def _strata(flags: np.ndarray, ident: np.ndarray, group_off: np.ndarray) -> dict
         out[f"strata_group_{name}"] = group[first].astype(np.int32)
         out[f"strata_off_{name}"] = np.concatenate([first, [len(mine)]]).astype(np.int64)
     return out
-
-
-# --- draws: kernels ------------------------------------------------------------------------------------------
 
 
 @njit(inline="always")
@@ -698,7 +678,7 @@ def _fill(ident, blocked, own, lo, n, skip_lo, skip, state, out, count):
     k = len(out)
     if count >= k or n <= 0:
         return count
-    if n <= 4 * k + 16:  # a short range: all of its drawable rows, shuffled
+    if n <= 4 * k + 16:
         rows = np.empty(n, np.int64)
         m = 0
         for j in range(n):
@@ -707,7 +687,7 @@ def _fill(ident, blocked, own, lo, n, skip_lo, skip, state, out, count):
                 rows[m] = r
                 m += 1
         return count + _pick(rows, m, k - count, state, out[count:])
-    for _ in range(16 * k + 64):  # rejection: at least three of four rows of the range are not in `out`
+    for _ in range(16 * k + 64):
         r = _row(lo, _index(_uniform(state), n), skip_lo, skip)
         if _drawable(r, ident, blocked, own) and not _taken(out, count, r):
             out[count] = r
@@ -787,9 +767,7 @@ def _tanimoto_rows(fp, a_fp, rows, out):
             out[i, j] = _similarity(a_fp[i], bits, fp, rows[i, j]) if rows[i, j] >= 0 else np.nan
 
 
-# --- the store -----------------------------------------------------------------------------------------------
-
-CHUNK = 1 << 23  # rows per pass of a whole-store scan
+CHUNK = 1 << 23
 
 
 def metric_keys_of(smiles: list[str], workers: int = 1) -> np.ndarray:
@@ -832,18 +810,18 @@ class IsomerStore:
             raise ValueError("open the store with the split directory whose held-out structures its draws must "
                              "avoid, or with unmasked=True (never to train)")
         self.path = Path(path)
-        self.meta = json.loads((self.path / "meta.json").read_text())  # written last: absent from a partial build
+        self.meta = json.loads((self.path / "meta.json").read_text())
         self.skeleton_definition = self.meta.get("skeleton")
         check_skeleton(self.skeleton_definition, self.path)
         for file in sorted(self.path.glob("*.npy")):
             setattr(self, file.stem, np.asarray(np.load(file, mmap_mode="r")))
         for name in ("group_off", "group_rep", "group_mass", "formula_key", "formula_group", "strata_start"):
-            setattr(self, name, np.array(getattr(self, name)))  # read by every draw: megabytes, in memory
+            setattr(self, name, np.array(getattr(self, name)))
         self.blocked = self.refused = np.zeros(0, bool)
         self.held_mols, self.exclusions = np.zeros(0, np.int64), None
         if splits is not None:
             masks = self.path / "masks" / Path(splits).name
-            self.exclusions = masks / "manifest.json"  # what a checkpoint's split binding records as `negatives`
+            self.exclusions = masks / "manifest.json"
             manifest = json.loads(self.exclusions.read_text())
             changed = differences(manifest["splits"], split_identity(Path(splits), corpus))
             if changed:
@@ -875,7 +853,6 @@ class IsomerStore:
     def anchors(self) -> Anchors:
         return Anchors(self)
 
-    # -- lookup --
 
     def groups_of(self, vectors: np.ndarray) -> np.ndarray:
         """The group of each atom-count vector (n, len(ELEMENTS)); -1 where the store has no such formula."""
@@ -967,7 +944,7 @@ class IsomerStore:
         database does not hold it (`matches`)."""
         out = np.full(len(smiles), -1, np.int64)
         i, row = self.matches(smiles, workers, described=described)
-        out[i] = row  # one identity at most: a formula's rows of one key are one identity
+        out[i] = row
         return out
 
     def rows_by_key(self, ik14: list[str], formulas: list[str]) -> np.ndarray:
@@ -1025,7 +1002,6 @@ class IsomerStore:
         _tanimoto_rows(self.fp, np.ascontiguousarray(fp, np.uint64), np.ascontiguousarray(rows, np.int64), out)
         return out
 
-    # -- draws --
 
     def _anchor(self, anchor, formula, own: int) -> tuple[np.ndarray, int, Group | None]:
         """An anchor's fingerprint, own identity's row and group (None: the store has no such formula)."""
@@ -1196,9 +1172,6 @@ class Anchors:
         return out
 
 
-# --- the corpus and the splits against the store -------------------------------------------------------------
-
-
 def _groups(store: IsomerStore, d: dict[str, np.ndarray]) -> np.ndarray:
     return np.where(d["status"] == KEPT, store.groups_of(d["formula"]), -1)
 
@@ -1279,8 +1252,6 @@ def build_masks(out: Path, splits: Path, corpus: Path, lists: list[Path], worker
     refused = store.identity_mask(rows[np.isin(mols[i], excluded)])
     _log(start, f"masks: {len(mols)} held-out structures, {len(np.unique(i))} of them in the database as "
                 f"{len(np.unique(rows))} identities, {int(held_out.sum())} rows ({int(refused.sum())} refused as anchors)")
-    # Neighbours of the structure as the model reads it, and of every row it is in the database (the only
-    # reading of a structure the store does not take: charged, labelled).
     near = [store.nearest(d["fp"], _groups(store, d), store.rows_of(smiles, workers, described=d), neighbours)[0]]
     mine = np.unique(rows)
     near.append(store.nearest(store.fp[mine], store.group_of(mine), mine, neighbours)[0])
@@ -1305,10 +1276,8 @@ def build_masks(out: Path, splits: Path, corpus: Path, lists: list[Path], worker
     _log(start, f"masks: saved to {directory}")
 
 
-# --- statistics and throughput -------------------------------------------------------------------------------
-
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
-SIZES = (1, 2, 8, 64, 1_000, 10_000, 100_000)  # lower edges of the group-size bins
+SIZES = (1, 2, 8, 64, 1_000, 10_000, 100_000)
 
 
 def _summary(x: np.ndarray) -> dict[str, float]:
@@ -1394,7 +1363,6 @@ def build_stats(out: Path, scratch: Path, splits: Path, corpus: Path, shortlist:
     report["draws"]["corpus stored neighbours hard_frac=0.5"] = {"hard": _summary(stored[:, :8]), "uniform": _summary(stored[:, 8:])}
     _log(start, "stats: corpus")
 
-    # The existing decoy tables, on the same statistic: Morgan Tanimoto of a structure to its decoys.
     structures = pl.read_parquet(corpus, columns=["mol_id", "smiles", "formula"])
     tables = {}
     for name in ("hard", "mined"):
@@ -1420,7 +1388,6 @@ def build_stats(out: Path, scratch: Path, splits: Path, corpus: Path, shortlist:
     report["decoy_tables"] = tables
     _log(start, "stats: decoy tables")
 
-    # Evaluation truths, and the lists they are served in.
     queries = read_queries(splits / "queries.parquet")
     truths = queries["smiles"].to_list()
     d = describe_many(truths, workers)
@@ -1461,7 +1428,6 @@ def build_stats(out: Path, scratch: Path, splits: Path, corpus: Path, shortlist:
                             for pool in ["all", *queries["pool"].unique(maintain_order=True).to_list()]}}
     _log(start, "stats: queries and served lists")
 
-    # Lists across a mass window, as `draw_multi` makes them.
     multi = {"formulas": [], "same": [], "rows": []}
     for q in rng.choice(np.flatnonzero(usable), min(500, int(usable.sum())), replace=False):
         rows = store.draw_multi(d["fp"][q], 32, 0.5, rng, formula=int(group[q]), own=int(own[q]))
@@ -1473,7 +1439,6 @@ def build_stats(out: Path, scratch: Path, splits: Path, corpus: Path, shortlist:
     report["draw_multi k=32 hard_frac=0.5"] = {name: _summary(v) for name, v in multi.items()} | {
         "formulas_in_window": _summary(hi - lo), "structures_in_window": _summary(store.group_off[hi] - store.group_off[lo])}
 
-    # Structure-only draws against uniform draws over the representatives.
     def composition(rows: np.ndarray) -> dict:
         flags, reps = store.flags[rows], store.group_rep[store.group_of(rows)]
         return {"strata": {name: float((stratum_of(flags) == s).mean()) for s, name in enumerate(STRATA)},
@@ -1488,7 +1453,6 @@ def build_stats(out: Path, scratch: Path, splits: Path, corpus: Path, shortlist:
                         "uniform": composition(np.array(store.strata_rows)[rng.integers(len(store.strata_rows), size=n)])}
     _log(start, "stats: draws")
 
-    # The exclusions, checked on the store as built: no draw of any kind returns a blocked row or a held-out key.
     if (out / "masks" / splits.name / "manifest.json").exists():
         masked = IsomerStore(out, splits, corpus)
         mols = mols[masked.anchors.trainable[mols]]
@@ -1565,7 +1529,7 @@ def bench(out: Path, scratch: Path, splits: Path, corpus: Path, seconds: float =
         "draw_multi hard_frac=0.5": multi,
         "smiles": lambda: len(store.smiles(store.random(1 << 16, rng))),
     }
-    for case in cases.values():  # compile
+    for case in cases.values():
         case()
     for name, case in cases.items():
         rates = []

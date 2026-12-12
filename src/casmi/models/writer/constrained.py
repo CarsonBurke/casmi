@@ -38,10 +38,6 @@ from casmi.denovo.tokens import HEAVY, HEAVY_INDEX, Vocab, token_element
 def _constrained_tables(vocab: Vocab) -> dict[str, np.ndarray]:
     """Precompute exact per-token and per-element lookahead tables from RDKit valence rules."""
     aromatic, hydrogen, _ = _atom_table(vocab)
-    # In RDKit, every aromatic atom must participate in a ring (degree o + a >= 2 and a >= 1;
-    # note explicit single/double ring closures like `c1ccccc-1` have (o=1, a=1)). Marking
-    # o + a < 2 or a == 0 as locally invalid (-1) lets sealing & EOS immediately reject
-    # dangling aromatic atoms without false vetoes on kekulized ring closures.
     hydrogen = hydrogen.copy()
     o_idx = np.arange(_ORDINARY_CAP + 1)[:, None]
     a_idx = np.arange(_AROMATIC_CAP + 1)[None, :]
@@ -64,10 +60,6 @@ def _constrained_tables(vocab: Vocab) -> dict[str, np.ndarray]:
             raise ValueError(f"unrecognized Writer atom token {tok!r}")
         charge[i] = int(mol.GetAtomWithIdx(0).GetFormalCharge())
 
-    # For each (token, ord, arom), compute:
-    # - min_future_h[t, o, a]: min_{o'>=o, a'>=a, h>=0} h[t, o', a']
-    # - h_plus_d_max[t, o, a]: max_{o'>=o, a'>=a, h>=0} (h[t, o', a'] + (o' - o) + (a' - a))
-    # Both are 0 at infeasible entries (never used on legal prefixes).
     o_grid = np.arange(_ORDINARY_CAP + 1, dtype=np.int32)[None, :, None]
     a_grid = np.arange(_AROMATIC_CAP + 1, dtype=np.int32)[None, None, :]
     valid_h = hydrogen >= 0
@@ -76,12 +68,10 @@ def _constrained_tables(vocab: Vocab) -> dict[str, np.ndarray]:
     min_h = np.minimum.accumulate(np.minimum.accumulate(h_pos[:, ::-1, ::-1], axis=1), axis=2)[:, ::-1, ::-1]
     min_future_h = np.where(feasible, min_h, 0).astype(np.int32)
 
-    # h(o', a') + o' + a' maximized over o' >= o, a' >= a; then subtract (o + a).
     h_abs = np.where(valid_h, hydrogen.astype(np.int32) + o_grid + a_grid, -127)
     max_abs = np.maximum.accumulate(np.maximum.accumulate(h_abs[:, ::-1, ::-1], axis=1), axis=2)[:, ::-1, ::-1]
     h_plus_d_max = np.where(feasible, max_abs - o_grid - a_grid, 0).astype(np.int32)
 
-    # Per-element bounds over all vocabulary tokens of element e.
     elem_h_plus_d_max = np.zeros(n_heavy, dtype=np.int32)
     elem_min_h = np.full(n_heavy, 127, dtype=np.int32)
     elem_max_pos_q = np.zeros(n_heavy, dtype=np.int32)
@@ -173,14 +163,13 @@ class FormulaConstrainedGrammar:
         self.ring_atom = vec((batch, len(rings) + 1))
         self.ring_bond = vec((batch, len(rings) + 1))
 
-        # Running exact chemical accounting registers
         self.total_h = vec(batch)
         self.invalid_atoms = vec(batch)
         self.sealed_h = vec(batch)
         self.open_min_h = vec(batch)
         self.open_h_plus_d = vec(batch)
         self.open_rings = vec(batch)
-        self.ring_bond_extra = vec(batch)  # sum over open rings of 2 * max(ring_bond - 1, 0) (for =/#)
+        self.ring_bond_extra = vec(batch)
         self.net_charge = vec(batch)
         self.target_h = vec(batch)
         self.target_charge = vec(batch)
@@ -237,28 +226,25 @@ class FormulaConstrainedGrammar:
         have_atom = current > 0
         active_atom = have_atom & ~self.need_atom & (self.pending == 0)
 
-        # Precompute remaining-atom chemical sums when `remaining` is supplied.
         use_rem = remaining is not None
         if use_rem:
             rem_i = remaining.to(torch.int32)
-            rem_heavy = rem_i.sum(-1)  # (B,)
-            rem_hpd = (rem_i * self.elem_h_plus_d_max[None]).sum(-1)  # (B,)
-            rem_min_h = (rem_i * self.elem_min_h[None]).sum(-1)  # (B,)
-            rem_pos_q = (rem_i * self.elem_max_pos_q[None]).sum(-1)  # (B,)
-            rem_neg_q = (rem_i * self.elem_max_neg_q[None]).sum(-1)  # (B,)
-            tok_hpd = (self.token_atoms * self.elem_h_plus_d_max[None]).sum(-1)  # (V,)
-            tok_min_h = (self.token_atoms * self.elem_min_h[None]).sum(-1)  # (V,)
-            tok_pos_q = (self.token_atoms * self.elem_max_pos_q[None]).sum(-1)  # (V,)
-            tok_neg_q = (self.token_atoms * self.elem_max_neg_q[None]).sum(-1)  # (V,)
+            rem_heavy = rem_i.sum(-1)
+            rem_hpd = (rem_i * self.elem_h_plus_d_max[None]).sum(-1)
+            rem_min_h = (rem_i * self.elem_min_h[None]).sum(-1)
+            rem_pos_q = (rem_i * self.elem_max_pos_q[None]).sum(-1)
+            rem_neg_q = (rem_i * self.elem_max_neg_q[None]).sum(-1)
+            tok_hpd = (self.token_atoms * self.elem_h_plus_d_max[None]).sum(-1)
+            tok_min_h = (self.token_atoms * self.elem_min_h[None]).sum(-1)
+            tok_pos_q = (self.token_atoms * self.elem_max_pos_q[None]).sum(-1)
+            tok_neg_q = (self.token_atoms * self.elem_max_neg_q[None]).sum(-1)
         else:
             rem_heavy = rem_hpd = rem_min_h = rem_pos_q = rem_neg_q = None
             tok_hpd = tok_min_h = tok_pos_q = tok_neg_q = None
 
-        # Current atom's existing contributions to open_min_h and open_h_plus_d.
         cur_min_h = torch.where(have_atom, self._min_h_at(left, ordinary, arom), 0)
         cur_hpd = torch.where(have_atom, self._hpd_at(left, ordinary, arom), 0)
 
-        # --- 1. Atom tokens ---
         orders = self._bond_order(left[:, None], self.tokens[None], self.pending[:, None], self.aromatic)
         added_ord = torch.where(orders == 4, 0, orders)
         added_arom = (orders == 4).int()
@@ -268,7 +254,6 @@ class FormulaConstrainedGrammar:
         right_ok = self._fits(self.tokens[None], added_ord, added_arom)
         can_link = left_ok & right_ok
 
-        # If cur_ref == 1, placing a new atom seals `current`: it must be locally valid (h >= 0)!
         seals_cur = have_atom & (cur_ref == 1)
         left_h_after = self._h_at(left[:, None], left_ord_after, left_arom_after)
         seal_valid = ~seals_cur[:, None] | (left_h_after >= 0)
@@ -277,7 +262,6 @@ class FormulaConstrainedGrammar:
         valid &= self.n_atoms[:, None] < self.length
 
         if use_rem and self.enable_h_lookahead:
-            # Post-action H_min and H_max for placing atom token `t`.
             right_ord = torch.where(have_atom[:, None], added_ord, 0)
             right_arom = torch.where(have_atom[:, None], added_arom, 0)
             right_h = self._h_at(self.tokens[None], right_ord, right_arom)
@@ -288,7 +272,6 @@ class FormulaConstrainedGrammar:
             left_min_h_after = self._min_h_at(left[:, None], left_ord_after, left_arom_after)
             left_hpd_after = self._hpd_at(left[:, None], left_ord_after, left_arom_after)
 
-            # Sealed vs still-open contribution of `left` after bond.
             sealed_h_after = self.sealed_h[:, None] + torch.where(seals_cur[:, None], left_h_after.clamp_min(0), 0)
             open_min_h_after = (
                 self.open_min_h[:, None]
@@ -311,8 +294,6 @@ class FormulaConstrainedGrammar:
             h_max_atom = sealed_h_after + open_hpd_after + rem_hpd_after - 2 * min_edges_atom - self.ring_bond_extra[:, None]
             valid &= (h_min_atom <= self.target_h[:, None]) & (h_max_atom >= self.target_h[:, None])
 
-            # Exact terminal-atom check: when this is the LAST heavy atom with no open rings and no
-            # open branches, no further bonds can ever be added, so total_h and invalid_atoms are final.
             is_terminal_atom = (rem_heavy == 1) & (self.open_rings == 0) & (self.depth == 0)
             atom_total_h_after = (
                 self.total_h[:, None]
@@ -336,17 +317,14 @@ class FormulaConstrainedGrammar:
                 q_after - rem_neg_after <= self.target_charge[:, None]
             )
 
-        # --- 2. Branch tokens ---
         if self.has_open_branch:
             open_ok = active_atom & ~heavy_complete
             if use_rem and self.enable_length_lookahead and pos is not None:
                 rem_slots = (self.length - 1) - pos
-                # Opening a branch adds +1 to depth (needs a future ')' token).
                 open_ok = open_ok & (rem_heavy + (self.depth + 1) + self.open_rings + 1 <= rem_slots)
             valid[:, self.open_branch] = open_ok
 
         if self.has_close_branch:
-            # Closing a branch seals `current` iff cur_ref == 1.
             cur_h = self._h_at(left, ordinary, arom)
             close_seals = cur_ref == 1
             close_ok = active_atom & (self.depth != 0) & (~close_seals | (cur_h >= 0))
@@ -362,7 +340,6 @@ class FormulaConstrainedGrammar:
                 close_ok = close_ok & (~is_terminal_close | ((self.total_h == self.target_h) & (self.invalid_atoms == 0)))
             valid[:, self.close_branch] = close_ok
 
-        # --- 3. Ring tokens ---
         if self.ring_tokens.numel():
             ring_atom = self.ring_atom[:, 1:].long()
             ring_bond = self.ring_bond[:, 1:]
@@ -388,7 +365,6 @@ class FormulaConstrainedGrammar:
             present = ((word >> (ring_atom % 64)) & 1) != 0
             consistent = (pending == 0) | (ring_bond == 0) | (pending == ring_bond)
 
-            # Closing ring seals `ring_atom` iff r_ref == 1.
             seals_ring_end = (ring_atom != 0) & (r_ref == 1)
             r_h_new = self._h_at(right, r_ord_new, r_arom_new)
             close_ring = (
@@ -398,7 +374,6 @@ class FormulaConstrainedGrammar:
             open_ring = (ring_atom == 0) & (~heavy_complete | (self.depth > 0))[:, None]
 
             if use_rem and self.enable_h_lookahead:
-                # For closing ring: `current` stays open, `ring_atom` seals iff r_ref == 1, open_rings -= 1.
                 l_min_new = self._min_h_at(left[:, None], l_ord_new, l_arom_new)
                 l_hpd_new = self._hpd_at(left[:, None], l_ord_new, l_arom_new)
                 r_min_old = self._min_h_at(right, r_ord_old, r_arom_old)
@@ -423,8 +398,6 @@ class FormulaConstrainedGrammar:
                 c_h_max = c_sealed + c_open_hpd + rem_hpd[:, None] - 2 * c_min_edges - c_ring_extra
                 close_ring = close_ring & (c_h_min <= self.target_h[:, None]) & (c_h_max >= self.target_h[:, None])
 
-                # Exact terminal ring-close check: if all heavy atoms are placed, depth == 0, and this
-                # is the last open ring, no further bonds can be added after closing it.
                 is_terminal_ring = (rem_heavy == 0) & (self.open_rings == 1) & (self.depth == 0)
                 l_h_old = self._h_at(left, ordinary, arom)[:, None]
                 l_h_new = self._h_at(left[:, None], l_ord_new, l_arom_new)
@@ -443,7 +416,6 @@ class FormulaConstrainedGrammar:
                     ~is_terminal_ring[:, None] | ((c_total_h == self.target_h[:, None]) & (c_invalid == 0))
                 )
 
-                # For opening ring: open_rings += 1, and pending bond adds extra degree if =/#.
                 o_ring_extra = self.ring_bond_extra[:, None] + self._extra_bond_deg(pending)
                 o_min_edges = rem_heavy[:, None] + (self.open_rings + 1)[:, None]
                 o_h_max = self.sealed_h[:, None] + self.open_h_plus_d[:, None] + rem_hpd[:, None] - 2 * o_min_edges - o_ring_extra
@@ -459,7 +431,6 @@ class FormulaConstrainedGrammar:
         else:
             ring_atom = self.ring_atom[:, 1:]
 
-        # --- 4. Bond tokens (-, =, #, :) ---
         existing_endpoint = (ring_atom != 0) & (ring_atom != current[:, None])
         can_bond = have_atom & (self.pending == 0)
         can_bond &= ~heavy_complete | (~self.need_atom & ((self.depth > 0) | existing_endpoint.any(-1)))
@@ -469,25 +440,17 @@ class FormulaConstrainedGrammar:
             left[:, None], ordinary[:, None] + bond_ord, arom[:, None] + bond_arom,
         )
         if use_rem and self.enable_h_lookahead:
-            extra_deg = self._extra_bond_deg(self.bond_tokens)[None]  # (1, V)
+            extra_deg = self._extra_bond_deg(self.bond_tokens)[None]
             min_edges_b = rem_heavy[:, None] + self.open_rings[:, None]
-            # The pending bond will either attach to a remaining atom or a ring closure (already counted in min_edges_b),
-            # adding `extra_deg` beyond a single bond.
             b_h_max = (
                 self.sealed_h[:, None] + self.open_h_plus_d[:, None] + rem_hpd[:, None]
                 - 2 * min_edges_b - self.ring_bond_extra[:, None] - extra_deg
             )
             bond_valid &= b_h_max >= self.target_h[:, None]
 
-            # Exact terminal-bond check: when rem_heavy == 1, open_rings == 0, depth == 0, an explicit
-            # bond token MUST attach to the final heavy atom (opening a ring on current is impossible
-            # since depth == 0 and no later atom exists unless we first attach the last atom, which
-            # would consume the bond). Only allow bond orders for which at least one allowed last atom
-            # achieves exact target_h and zero invalid atoms!
             is_terminal_bond = (rem_heavy == 1) & (self.open_rings == 0) & (self.depth == 0)
-            # Check each bond order o in {1, 2, 3, 4} against all allowed atom tokens `t`.
-            cand_atoms = heavy_allowed & self.is_atom  # (B, V)
-            l_h_old_b = torch.where(have_atom, self._h_at(left, ordinary, arom), 0)[:, None]  # (B, 1)
+            cand_atoms = heavy_allowed & self.is_atom
+            l_h_old_b = torch.where(have_atom, self._h_at(left, ordinary, arom), 0)[:, None]
             order_ok = torch.ones((left.shape[0], 5), device=left.device, dtype=torch.bool)
             for b_ord in (1, 2, 3, 4):
                 bo = 0 if b_ord == 4 else b_ord
@@ -510,11 +473,9 @@ class FormulaConstrainedGrammar:
             bond_valid &= ~is_terminal_bond[:, None] | order_ok[:, self.bond_tokens.long()]
         if use_rem and self.enable_length_lookahead and pos is not None:
             rem_slots = (self.length - 1) - pos
-            # A bond token consumes 1 slot without reducing rem_heavy, depth, or open_rings.
             bond_valid &= (rem_heavy + self.depth + self.open_rings + 1 <= rem_slots)[:, None]
         valid |= bond_valid
 
-        # --- 5. EOS token ---
         eos_ok = (
             active_atom & (self.depth == 0) & (self.open_rings == 0)
             & heavy_complete & (self.invalid_atoms == 0) & (self.total_h == self.target_h)
@@ -588,7 +549,6 @@ class FormulaConstrainedGrammar:
         closing = is_ring & (ring_end > 0)
         opening = is_ring & (ring_end == 0)
 
-        # Initialize newly placed atom (at ref_count = 1).
         new = (self.n_atoms + 1).clamp(max=self.length).long()
         new_atom = torch.where(is_atom, new, 0)
         i = (self.row, new_atom)
@@ -606,7 +566,6 @@ class FormulaConstrainedGrammar:
         self.open_h_plus_d.add_(self.h_plus_d_max[token, 0, 0] * ia)
         self.net_charge.add_(self.charge[token] * ia)
 
-        # Apply new bond (to newly placed atom or closed ring endpoint) BEFORE sealing!
         right = torch.where(is_atom, new_atom, torch.where(closing, ring_end, 0))
         left_token = self.atom_token[self.row, current]
         right_token = self.atom_token[self.row, right]
@@ -616,16 +575,11 @@ class FormulaConstrainedGrammar:
         order = torch.where((right != 0) & (current != 0), order, 0)
         self._bond_update(current, right, order)
 
-        # Update ref_counts and seal atoms whose ref_count reaches 0.
-        # - open_branch / opening ring: +1 to current
         cur_idx = (self.row, current)
         self.ref_count[cur_idx] = self.ref_count[cur_idx] + (open_branch | opening).int()
-        # - is_atom / close_branch: -1 to old current (if current > 0)
         self._seal_if_unreferenced(current, (is_atom | close_branch) & (current > 0))
-        # - closing ring: -1 to ring_end
         self._seal_if_unreferenced(ring_end, closing)
 
-        # Update ring registers.
         self.open_rings.add_(opening.int() - closing.int())
         self.ring_bond_extra.add_(
             self._extra_bond_deg(self.pending) * opening.int()
@@ -635,7 +589,6 @@ class FormulaConstrainedGrammar:
                                                  self.ring_atom[ring_index]).int()
         self.ring_bond[ring_index] = torch.where(is_ring, torch.where(closing, 0, self.pending), ring_bond)
 
-        # Update branch stack & cursor.
         branch_slot = torch.where(open_branch, self.depth + 1, 0).long()
         self.branches[self.row, branch_slot] = current.int()
         branch = self.branches[self.row, self.depth.long()]

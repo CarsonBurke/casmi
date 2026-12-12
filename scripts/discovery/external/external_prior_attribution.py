@@ -51,9 +51,6 @@ def masks(table, canonical, cert, scaffold, blocked):
 
 def chemistry(table, canonical, cert, scaffold, blocked, strict, active, bits):
     flags = masks(table, canonical, cert, scaffold, blocked)
-    # Direct chemistry against all prefix owners plus all opaque suffix vetoes.
-    # Strict survivors already have a proof of no hit. Static bridge losses
-    # are checked for direct Morgan hits as well to isolate pure propagation.
     direct = flags["any_alias"] | flags["skeleton"] | flags["scaffold"]
     require(
         not (flags["static"] & strict).any() and not (direct & ~flags["static"]).any(),
@@ -69,8 +66,6 @@ def chemistry(table, canonical, cert, scaffold, blocked, strict, active, bits):
 
 def mass_masks(table):
     letters = table["formula"].str.contains("N").to_numpy()
-    # Parse the actual counts once per *distinct formula*. Formula strings may
-    # contain Na or Ni, so the initial letter check alone is insufficient.
     unique, ix = np.unique(table["formula"].to_numpy(), return_inverse=True)
     counts = [chem.parse_formula(x) for x in unique]
     free = np.array([not x.get("N") for x in counts])[ix]
@@ -161,7 +156,6 @@ def inventory(rows, flags, fields):
 
 
 def physical_ids(rows, x):
-    # Temporary join key. Never retained or issued as a feature.
     digests = np.empty(len(rows), "V32")
     for i, j in enumerate(rows):
         a, b = x.peak_off[j : j + 2]
@@ -250,7 +244,6 @@ def annotated(v4, b4, aliases, table, canonical, cert, scaffold, bits):
         .join(sizes, on="cluster_id", how="left", validate="m:1")
         .with_columns(complete=pl.len().over("cluster_id") == pl.col("total"))
     )
-    # A byte-exact peak list spanning any unresolved collision cluster is also blocked.
     closed = local.filter(pl.col("complete").all().over("peaks"))
 
     def read(sub):

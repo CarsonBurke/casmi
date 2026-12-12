@@ -82,7 +82,6 @@ def _build_mass_matched_foreign_map(
     """Map every query q to a DIFFERENT-FAMILY foreign query with exact same formula (else closest precursor m/z!)."""
     qids = owners_df["qid"].to_list()
     fams = owners_df["family"].to_list()
-    # Compute representative precursor m/z per query
     q_pmz: dict[int, float] = {}
     for q in qids:
         sps = q_to_sps.get(int(q), [])
@@ -91,13 +90,11 @@ def _build_mass_matched_foreign_map(
         else:
             q_pmz[int(q)] = 0.0
 
-    # Sort all valid queries by precursor m/z for nearest-neighbor mass-matched swap across different families
     valid_list = [(q_pmz[int(q)], int(q), str(fam)) for q, fam in zip(qids, fams, strict=True) if q_to_sps.get(int(q))]
     valid_list.sort()
     n = len(valid_list)
     out: dict[int, list[int]] = {}
     for i, (pmz_i, q_i, fam_i) in enumerate(valid_list):
-        # Search outward from i for closest precursor m/z belonging to a DIFFERENT family
         best_q = None
         best_dm = float("inf")
         for delta in range(1, min(n, 64)):
@@ -240,21 +237,18 @@ def _apply_within_sf_top8_arbitration(
             pl.when(pl.col("c1_hit").fill_null(False)).then(0.0).otherwise(pl.col("__delta")).alias("__delta")
         ).drop("c1_hit")
 
-    # Mark Top-8 same-formula rows inside roster40
     sf_keys = sig_df.with_columns(pl.lit(True).alias("__in_sf8"))
     j = roster40.join(sf_keys, on=["qid", "metric_key"], how="left", maintain_order="left").with_columns(
         pl.col("__in_sf8").fill_null(False),
         pl.col("__delta").fill_null(0.0),
     )
 
-    # Reorder ONLY the __in_sf8 rows' v11_score multiset within each query!
     new_scores = j["v11_score"].to_numpy().astype(np.float64, copy=True)
     in_sf8 = j["__in_sf8"].to_numpy()
     qids_arr = j["qid"].to_numpy()
     ik_arr = j["ik14"].to_numpy()
     delta_arr = j["__delta"].to_numpy()
 
-    # Fast grouped loop over contiguous query segments (roster40 is sorted by qid)
     order_q = np.argsort(qids_arr, kind="mergesort")
     q_ord = qids_arr[order_q]
     splits = np.r_[0, np.flatnonzero(q_ord[1:] != q_ord[:-1]) + 1, len(q_ord)]
@@ -263,9 +257,8 @@ def _apply_within_sf_top8_arbitration(
         sf_local = idxs[in_sf8[idxs]]
         if len(sf_local) < 2:
             continue
-        orig_vals = np.sort(new_scores[sf_local])[::-1]  # exact descending multiset of Top-8 v11_scores!
+        orig_vals = np.sort(new_scores[sf_local])[::-1]
         arb_key = new_scores[sf_local] + alpha * delta_arr[sf_local]
-        # Deterministic tiebreak by ik14 ascending
         perm = np.lexsort((ik_arr[sf_local], -arb_key))
         new_scores[sf_local[perm]] = orig_vals
 
@@ -425,7 +418,6 @@ def main() -> None:
         model = load_isodiff_v2(check_unsealed(args.ckpt), check_unsealed(args.forward_v5), device)
         scorer = IsoDiffV2Scorer(model, device, amp_dtype=torch.float16 if device.type == "cuda" else None)
 
-        # Panel definitions
         q_paths = {
             "h1": (
                 DATA / "tmp/kaggle_v8_composition_20261128/readers/h1/shelf/pack/queries.parquet",
@@ -469,7 +461,6 @@ def main() -> None:
             scored[pname] = df_s
             metas[pname] = meta
 
-            # Mass/formula-matched foreign peak swap control on H1 & NP500 (and W1 EnvNP!)
             if pname in ("h1", "np500"):
                 own_p = pl.read_parquet(check_unsealed(args.top8_dir / f"{pname}_owners.parquet"))
                 f_map = _build_mass_matched_foreign_map(own_p, q_to_sps, raw_st)
@@ -506,7 +497,6 @@ def main() -> None:
                 scored_foreign["w1_envnp"] = df_f
                 metas["w1_envnp_mass_foreign"] = meta_f
 
-        # ---- 1. Official SwapGuard (`NP500-table` vs `NP500-table_perm`) ----
         sg_r_all = pl.read_parquet(check_unsealed(args.top8_dir / "sg_right_all.parquet"))
         sg_p_all = pl.read_parquet(check_unsealed(args.top8_dir / "sg_perm_all.parquet"))
 
@@ -557,7 +547,6 @@ def main() -> None:
                 "gate_pass": bool(p_mrr <= 0.100 and med_rho <= 0.250),
             }
 
-        # Standalone SwapGuard on Top-8 (pure IsoDiff-v2 score vs Forward-v5)
         sg_standalone = {}
         for col in ("iso_bilat", "iso_delta", "iso_score"):
             pair = scored["sg_right"].select("qid", "ik14", pl.col(col).alias("sr")).join(
@@ -579,7 +568,6 @@ def main() -> None:
                 "right_mean_abs_delta": round(float(np.nanmean(np.abs(scored["sg_right"]["iso_delta"].to_numpy()))), 4),
             }
 
-        # ---- 2. Standalone Top-8 Metrics ----
         h1_o = pl.read_parquet(check_unsealed(args.top8_dir / "h1_owners.parquet"))
         np_o = pl.read_parquet(check_unsealed(args.top8_dir / "np500_owners.parquet"))
         h1_r40 = pl.read_parquet(check_unsealed(args.top8_dir / "h1_roster40.parquet"))
@@ -592,7 +580,6 @@ def main() -> None:
             "np500_na": _standalone_panel_metrics(scored["np500"], np_o, np_o["has_na"].to_numpy()),
         }
 
-        # ---- 3. Full-Roster v11-Unify Arbitration (5-Fold OOF on W1 + Zero-Shot on H1 & NP500) ----
         def _add_derived_sigs(df: pl.DataFrame) -> pl.DataFrame:
             fwd_col = "fwd5_bilat" if "fwd5_bilat" in df.columns else "iso_bilat"
             return df.with_columns(
@@ -626,7 +613,6 @@ def main() -> None:
                 scored["w1"], w1_o, ((w1_o["cls"] == "C2") & w1_o["dual_polarity"]).to_numpy()
             )
 
-            # Strictly 5-fold family-grouped OOF selection on W1!
             folds = w1_o["fold"].to_numpy()
             w1_base_rr = w1_o["v11_rr"].to_numpy()
             w1_base_rk = w1_o["v11_rank"].to_numpy()
@@ -687,7 +673,6 @@ def main() -> None:
                 np_rr_for, _ = _apply_within_sf_top8_arbitration(np_r40, np_f_df, np_o, alpha=full_a, score_col=base_col, protect_c1=True)
                 env_rr_for, _ = _apply_within_sf_top8_arbitration(w1_env_r40, env_f_df, w1_env_o, alpha=full_a, score_col=base_col, protect_c1=True)
 
-                # Official SwapGuard at exact full_a, full_ws
                 if base_col == "__orth":
                     sg_r_tmp = _make_orth(scored["sg_right"], full_ws)
                     sg_p_tmp = _make_orth(scored["sg_perm"], full_ws)
@@ -722,7 +707,6 @@ def main() -> None:
                     },
                 }
 
-        # Fixed-alpha sweep on H1 & NP500 (useful for Epoch-1 gate even with --skip-w1)
         alpha_sweep = {}
         for a in (0.25, 0.40, 0.60, 0.85):
             h1_rr, h1_rk = _apply_within_sf_top8_arbitration(h1_r40, scored["h1"], h1_o, alpha=a, score_col="iso_gate_delta", protect_c1=True)
@@ -738,10 +722,9 @@ def main() -> None:
             }
 
         peak_vram = torch.cuda.max_memory_reserved(device) / 2**30 if device.type == "cuda" else 0.0
-        # Project 400q Kaggle 2xT4 serving latency from NP500 (500q) GPU time (2xT4 ~ 1.6x RTX 5090 on small FP16 batches, split 2x across 2 GPUs -> ~0.8-1.0x RTX 5090 wall!)
         np_gpu_s = metas["np500"]["gpu_s"]
         proj_400q_5090_s = np_gpu_s * (400.0 / max(1, metas["np500"]["bags"]))
-        proj_400q_2xt4_s = proj_400q_5090_s * 1.25  # conservative 2.5x per-T4 / 2 shards = 1.25x single 5090
+        proj_400q_2xt4_s = proj_400q_5090_s * 1.25
 
         report = {
             "ckpt": str(args.ckpt),

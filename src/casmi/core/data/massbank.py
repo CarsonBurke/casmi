@@ -46,8 +46,6 @@ OPEN_LICENSES = frozenset({
     "https://www.govdata.de/dl-de/by-2-0",
 })
 NIST_ORIGIN = re.compile(r"\bNIST\b", re.IGNORECASE)
-# Normalized collision energy (% of a precursor-dependent reference) converts to eV as NCE x precursor m/z / 500,
-# the competition file's own conversion.
 NCE_REFERENCE_MZ = 500.0
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
@@ -66,7 +64,7 @@ def _records(path: Path) -> Iterator[tuple[dict[str, str], list[str]]]:
                 peaks.append(line)
             elif ":" in line:
                 key, value = line.split(":", 1)
-                meta.setdefault(key.strip(), value.strip())  # repeated keys (Synon) keep the first
+                meta.setdefault(key.strip(), value.strip())
     if meta:
         yield meta, peaks
 

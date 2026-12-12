@@ -45,7 +45,6 @@ class Layout(stream.Layout):
         )
 
     def tiles(self, start, stop, **kw):
-        # The compressed reader consumes an indexable plan rather than a generator.
         return list(super().tiles(start, stop, **kw))
 
 

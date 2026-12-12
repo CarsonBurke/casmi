@@ -53,7 +53,6 @@ TOL_PPM = tl.constexpr(MATCH_PPM)
 TOL_ABS = tl.constexpr(MATCH_ABS)
 TWO_PI = tl.constexpr(2.0 * math.pi)
 
-# Compile-time constants for v10_64 neutral-loss lanes 42..63 (derived directly from casmi.forward.data).
 _NL_M_42 = tl.constexpr(float(LANE64_NL_MASS_DELTA[42]))
 _NL_M_43 = tl.constexpr(float(LANE64_NL_MASS_DELTA[43]))
 _NL_M_44 = tl.constexpr(float(LANE64_NL_MASS_DELTA[44]))
@@ -976,7 +975,7 @@ def _edge_row_backward(
     valid = real & (((bits >> j.to(tl.uint64)) & 1) != 0) & (j < N_ITEMS_C)
     start = tl.load(PTR + r, r < R, other=0)
     end = tl.load(PTR + r + 1, r < R, other=0)
-    end = tl.where(real, end, start)  # the dummy row owns all padded edges
+    end = tl.where(real, end, start)
     degree = tl.max(tl.max(end - start, 1), 0)
     acc = tl.zeros((B, 64), tl.float32)
     for k in range(degree):
@@ -1066,7 +1065,6 @@ def _edge_op(
     )
     wrap_triton(_sum_segments)[(S,)](peaks, pp, summed, 2, 2, 128)
     if transpose:
-        # Stable ordering fixes each item's accumulation at ascending peak id.
         keys, order = torch.sort(ei, stable=True)
         boundaries = torch.arange(R + 1, device=logits.device, dtype=torch.int32) * n_items
         rowptr = torch.searchsorted(keys, boundaries, out_int32=True)
@@ -1189,8 +1187,6 @@ def _edge_backward(ctx, grad, _dz, grad_signal, *_):
     dx = None
     if extra is not None and ctx.needs_input_grad[17]:
         z = state[17]
-        # d ll / d z = -sum of the spectrum's peak weights a (`_edge_row_backward`).
-        # The dummy spectrum's normalizer ignores its extra.
         real = torch.arange(z.numel(), device=z.device) < z.numel() - 1
         dx = torch.where(real, -torch.exp(extra - z) * sums[:, 0], 0.0)
     return dl, dt, *([None] * 11), do, dp, da, None, dx, None, None, None
@@ -1272,9 +1268,6 @@ def _match_keys_bits(
 
 @tr.jit
 def _window_cutoff(value, stride, UPPER: tl.constexpr):
-    # For stride>0 and |value-stride|<=stride/8, Sterbenz subtraction is
-    # exact and the half-ULP midpoint is representable in the residual domain.
-    # At a midpoint, round-to-even chooses value exactly when its LSB is zero.
     raw = value.to(tl.uint64, bitcast=True)
     neighbor = raw if UPPER else raw - 1
     half_bits = (neighbor & 0x7FF0000000000000) - (53 << 52)

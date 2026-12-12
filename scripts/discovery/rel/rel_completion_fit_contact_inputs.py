@@ -62,7 +62,6 @@ def packed(menu, tail, rows):
     )
     for k, (a, b) in enumerate(columns):
         z = cat(a, b)
-        # The model centers on the first surviving slot after physical deletion.
         if k in (0, 1, 3):
             z -= z[:, :1].copy()
         x[:, :, k] = np.where(live, z, 0)
@@ -113,7 +112,6 @@ def prepare(root):
     for fold in range(1, 5):
         rows = np.flatnonzero(y.folds == fold)
         path = root / f"fold-{fold}.npz"
-        # A contiguous NPZ per fold isolates independent training roles on disk.
         np.savez(
             path,
             values=packed(menu, tail, rows),

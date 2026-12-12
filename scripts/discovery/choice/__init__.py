@@ -61,8 +61,6 @@ def compare(family, cells, rr, registered):
 def fit_policy(menu, truth, group, folds, library, cells, reference, active, registered):
     rr, fits = choice_model.crossfit(menu, truth, group, folds, active)
     transferred, transfer_fits = choice_model.crossfit(menu, truth, group, library, active)
-    # Use exactly the archived global fit. Reconstructing it verifies the
-    # same training support, priors, held folds and owner purges.
     for k, v in fits.items():
         w = registered["fits"]["global"][k]["coefficients"]
         original = [w[name] for name in base.GLOBAL + base.OUTSIDE]

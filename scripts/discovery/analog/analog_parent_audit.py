@@ -108,8 +108,6 @@ def audit():
     prices = rank["scores"][2] + np.log(support + rank["pair"])
     require(np.array_equal(prices, rank["scores"][6]), "changed full prices")
 
-    # Products unique to the narrow beam survive only where the same graph is still
-    # requested by a public parent. Wider witnesses always come from public parents.
     drop = (count < 2) & (public[prev] == 0)
     require((prev[drop] >= 0).all(), "removed corroborated product")
     support[count == 0] = np.minimum(1.0, public[prev[count == 0]])

@@ -16,7 +16,6 @@ from numba import njit
 
 
 class Layout(NamedTuple):
-    # Counts in undirected bonds. All offsets include the zero pad.
     offset: np.ndarray
     pairs: np.ndarray
     words: np.ndarray
@@ -139,8 +138,6 @@ def drawing(atoms, bonds, feat, cuts, ring, words, span):
             head[u] = j * 2 + d
             degree[u] += 1
     _central(links, head, atoms, cuts, span)
-    # Each identifier is the native directed address whose source is the
-    # exposed endpoint at d=0. The reverse is always the next address.
     actual = np.empty(m, np.int32)
     seen = np.zeros(m, np.uint8)
     for j in range(used):
@@ -171,8 +168,6 @@ def drawing(atoms, bonds, feat, cuts, ring, words, span):
         limit = max(limit, degree[u])
     if limit > 127 or start != 2 * m:
         raise ValueError("outgoing adjacency overflow")
-    # Low 17 bits index a star, next 10 bits are a table of outgoing
-    # directions sorted by source. These meanings are independent.
     for j in range(2 * m):
         k = actual[j // 2] ^ (j & 1)
         u = links[k ^ 1, 0]

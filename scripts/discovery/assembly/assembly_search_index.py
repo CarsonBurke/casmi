@@ -28,7 +28,6 @@ def sparse(grid, off, rows, polar, n, x, y):
     strongest = np.zeros((3, n))
     previous = 0
     for peak in x:
-        # Outward rounding only enumerates possible matches. Always check exact forward boundaries below.
         lo = min(peak - 0.005, peak / (1 + 20e-6)) - 1e-9
         hi = max(peak + 0.005, peak / (1 - 20e-6)) + 1e-9
         i = max(previous, np.searchsorted(grid, lo))

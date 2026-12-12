@@ -160,8 +160,6 @@ def grouped_batches(groups, epochs, *, size=BATCH, chunk=32):
     offsets = subgroup.cumsum() - subgroup
     position = np.arange(n)
     for epoch in schedule:
-        # Draw a fresh ordering within each composition then shuffle whole
-        # chunks. A large composition cannot monopolize a full batch.
         perm = rng.permutation(n)
         order = perm[np.argsort(codes[perm], kind="stable")]
         g = codes[order]
@@ -204,7 +202,6 @@ class Device:
         return refit.unpack(self.packed[ids], self.shifts).float()
 
     def prior(self):
-        # Jeffreys smoothing keeps even the rarest compounds finite.
         total = torch.zeros(self.packed.shape[1] * 8, device=self.packed.device)
         for part in self.packed.split(2048):
             total += refit.unpack(part, self.shifts).sum(0, dtype=torch.float32)

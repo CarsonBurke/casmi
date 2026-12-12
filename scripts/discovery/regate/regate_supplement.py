@@ -107,7 +107,6 @@ def join_positions(products, full, requested):
     source = np.flatnonzero(active)
     require(len(source) == int(requested.sum()), "different alternate offer count")
     layout = np.column_stack([products.source.index, np.where(requested, full.source.index, 0)])
-    # The same owner's original and supplemental columns must be disjoint.
     i, j = np.nonzero(layout)
     packed = (i.astype(np.int64) << 32) + layout[i, j]
     require(len(np.unique(packed)) == len(packed), "duplicate projected physical measurement")

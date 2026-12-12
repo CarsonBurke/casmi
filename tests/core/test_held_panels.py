@@ -55,7 +55,6 @@ def guard(tmp_path, monkeypatch):
 
 def test_held_scans_follow_keys_scaffolds_and_listed_scans(corpus, guard):
     ex = exclusion(("g",), corpus)
-    # K1 by guard row (rows 1, 2), K3 by scaffold (rows 4, 5), row 6 listed; K0's acyclic "" scaffold is not held.
     assert ex.spectra.tolist() == [False, True, True, False, True, True, True, False]
     assert ex.mols.tolist() == [1, 3]
     assert sorted(ex.keys.to_list()) == ["K1", "K3"]
@@ -108,9 +107,8 @@ def test_a_missing_id_inside_the_corpus_range_is_refused(corpus, guard, tmp_path
     """Only ids past the corpus's are bench-local; a gap inside the corpus's range is a broken table."""
     held, _, scaffolds = guard
     for table in (corpus / "structures.parquet", corpus / "spectra_store/meta.parquet"):
-        pl.read_parquet(table).filter(pl.col("mol_id") != 2).write_parquet(table)  # ids 0, 1, 3, 4 remain
+        pl.read_parquet(table).filter(pl.col("mol_id") != 2).write_parquet(table)
     owners = _write(pl.DataFrame({"mol_id": pl.Series([2], dtype=pl.UInt32), "key": ["K2"]}), tmp_path / "o.pq")
-    # No scan table: deleting store rows moves every physical row after them.
     monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held, owners), scaffolds=(scaffolds,))})
     with pytest.raises(ValueError, match="id range"):
         exclusion(("g",), corpus)
@@ -150,13 +148,12 @@ def test_listed_scans_are_found_by_store_row_and_checked_against_both_identities
                                                                         scaffolds=(scaffolds,))})
         return exclusion(("g",), corpus)
 
-    # Row 6 (release ID 106, structure 4) and a scan the store lacks, past its end.
     assert ex(_scans([6, 9], [106, 999], [4, 4])).spectra.tolist() == [False, True, True, False, True, True, True, False]
-    for bad in (_scans([6], [6], [4]),  # the physical row as if it were the release ID (wpack2's spec_id)
-                _scans([6], [106], [3]),  # another owner
-                _scans([6], [None], [4]),  # an unresolved release identity
-                _scans([7], [107], [0]).with_columns(spectrum_row=pl.lit(-1)),  # negative index names no row
-                _scans([9], [106], [4])):  # past the end, yet in the store
+    for bad in (_scans([6], [6], [4]),
+                _scans([6], [106], [3]),
+                _scans([6], [None], [4]),
+                _scans([7], [107], [0]).with_columns(spectrum_row=pl.lit(-1)),
+                _scans([9], [106], [4])):
         with pytest.raises(ValueError, match="spectrum_row|past the store"):
             ex(bad)
 
@@ -186,7 +183,6 @@ def test_whole_source_guard_holds_keys_and_copies_with_formula_aliases_for_ident
     old, clean = exclusion(corpus=corpus), exclusion(held_panels.CLEAN_SERIES, corpus=corpus)
     assert old.spectra.tolist() == [False, True, True, False, True, True, True, False]
     assert old.identity_formulas.is_empty()
-    # K0 shares K2's formula, but only its listed copy is held. KX is retained as an external metric key.
     assert clean.spectra.tolist() == [True, True, True, True, True, True, True, False]
     assert clean.mols.tolist() == [1, 2, 3, 4]
     assert sorted(clean.keys) == ["K1", "K2", "K3", "K4", "KX"]

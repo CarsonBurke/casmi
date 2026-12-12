@@ -14,10 +14,10 @@ from casmi.omni.readout import Responsibilities
 class NativeRouteIndex(NamedTuple):
     """Sorted geometry for the expanded native instance and fragment rows."""
 
-    row_key: torch.Tensor  # (R,) instance * native formula capacity + formula, int64 max on padding
-    pair_row: torch.Tensor  # (N,) expanded physical row of each pair, nondecreasing
-    pair_frag: torch.Tensor  # (N,) native fragment slot of each pair
-    n_pairs: torch.Tensor  # () live prefix of the pair arrays
+    row_key: torch.Tensor
+    pair_row: torch.Tensor
+    pair_frag: torch.Tensor
+    n_pairs: torch.Tensor
 
 
 def _span_indices(start: torch.Tensor, end: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -53,11 +53,11 @@ def _uniform_site_probabilities(
 
 
 class _JointRouteTrace(NamedTuple):
-    selected: torch.Tensor  # supported candidate-peak grid positions
-    edge: torch.Tensor      # all explaining edge IDs for those positions
+    selected: torch.Tensor
+    edge: torch.Tensor
     peak_owner: torch.Tensor
-    tracked: torch.Tensor   # positions in edge that have a drawn row
-    fractions: torch.Tensor # event fractions for tracked positions only
+    tracked: torch.Tensor
+    fractions: torch.Tensor
 
 
 def _trace_joint_routes(

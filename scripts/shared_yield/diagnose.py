@@ -44,7 +44,6 @@ def linear_product(mz, intensity, a, b, mask):
 
 
 def diagnose_scan(left, right, left_meta, right_meta):
-    # Ordinal, coordinates, weights and gate concern the very same acquisition.
     if (not np.array_equal(left[:3], right[:3])
             or not np.allclose(left[5], right[5], atol=1e-5, rtol=1e-6)):
         raise ValueError("paired candidates disagree on their acquired peaks or observation-only noise gate")

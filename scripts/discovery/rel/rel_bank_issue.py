@@ -30,9 +30,9 @@ def sources():
     pins = {
         "refit_catalogue_build.py": "c4258eb170d25ac2b26818de387e8c98a8cce500dd5c5e88576f5779ff0d61bd",
         "refit_catalogue.py": replay.CONSUMER,
-        "catalogue_replay.py": "3df68dc8db9c8bdfec195a75c2cbc1c72cacf030a86bb32c0f25735fef8f0e55",
+        "catalogue_replay.py": "4da337e279da254d1fa93debebb0015b19f8169c6cc48953305e16dbf3ade97f",
         "isomer_support.py": "11d9e5054c5e2f41164ad501dde86977f9e3d942895ec384d7f5927749ebd2d4",
-        "fit_projection.py": "994747bd9fefc53a62891852019828dac162654e7c6f1d518cad765a1b7df79b",
+        "fit_projection.py": "a80ad14bb685d1cdc55e48d48ed3a245b6a8104e00e0d41cade8b858079e9482",
     }
     require(all(sha(sibling(k)) == v for k, v in pins.items()), "changed bank source")
     return {**pins, "rel_bank_issue.py": sha(Path(__file__))}

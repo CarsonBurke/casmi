@@ -14,7 +14,6 @@ def test_identical_physical_word_gradients(arm, remove, flip):
     args = fixture()
     old = path_reader.Reader(arm)
     new = path_fast.Reader(arm)
-    # Exercise the nonzero chemical and posterior paths, zeroed on construction.
     with torch.no_grad():
         for parameter in old.parameters():
             parameter.uniform_(-0.15, 0.15)

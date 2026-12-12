@@ -27,11 +27,11 @@ TOPOLOGY = "ee7e0af94987a8c5822655e0657bfa9ab553cbde8d094ecb34f678b6f35ea9e5"
 class TrainingScope:
     """Positive eligibility arrays aligned to the bound upstream tables."""
 
-    measured: np.ndarray  # roles-fit/pack/molecules.parquet
-    donor: np.ndarray  # roles-fit/pack/molecules.parquet
-    teacher: np.ndarray  # omni_np_v4 corpus/members.parquet
-    prior: np.ndarray  # roles-fit/pack/prior_held.npy (opposite polarity)
-    simulated: np.ndarray  # synth/rows.npy, not prior ordinals
+    measured: np.ndarray
+    donor: np.ndarray
+    teacher: np.ndarray
+    prior: np.ndarray
+    simulated: np.ndarray
 
 
 def resolve(topology=TOPOLOGY):
@@ -69,8 +69,6 @@ def resolve(topology=TOPOLOGY):
     )
     accepted = teacher["mol_id"].to_numpy()[scope.teacher]
     check(np.isin(measured["mol_id"].to_numpy()[scope.measured], accepted).all(), "broken teacher projection")
-    # No target alias can reintroduce an embargoed relative through another
-    # training source with an alternate owner ID.
     for table, role in ((teacher, scope.teacher), (measured, scope.measured)):
         metric = table.select("mol_id").join(
             keys, on="mol_id", how="left", maintain_order="left", validate="1:1"

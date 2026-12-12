@@ -39,7 +39,6 @@ def sample(widths, lengths):
 
 
 def test_restore_rejects_collisions_even_when_every_integer_key_matches():
-    # (row 4, scan 3) and (row 5, scan 0) encode the same integer for stride 3.
     wrong = SimpleNamespace(rows=np.array([4]), scan_ids=np.array([3]))
     with pytest.raises(ValueError, match="grid"):
         serving.restore(wrong, np.array([0]), np.array([5]), 3)

@@ -92,7 +92,6 @@ def main():
         raise ValueError("Unexpected fold-1 training shard")
     bags = p.load_joint_bags(shard)
     spectra = p.load_packed_spectra(p.DATA / "pretrain_25k/spectra")
-    # Initialize the compiled CPU gather on an owner outside the measurement.
     rows, scans = instances([bags[1]])
     run(spectra, rows[:1], scans[:1], sparse=False)
     subsets = [instances(bags[offset::16]) for offset in (0, 8)]

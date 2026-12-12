@@ -300,7 +300,7 @@ class BlindFormulaPlanConfig:
     p_top1_split: float = 0.75
     p_top2_min: float = 0.10
     draws_per_temp: int = 512
-    split_mode: str = "iso"  # "iso" (256+256 = 0% extra time), "expand" (512+256), or "top1_only"
+    split_mode: str = "iso"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -312,8 +312,8 @@ class BlindFormulaTarget:
 
     qid: int
     formula: str
-    counts: np.ndarray  # int16[N_ELEMENTS]
-    fh_rank: int  # 1 = Top-1, 2 = Top-2 split, 0 = f0 fallback
+    counts: np.ndarray
+    fh_rank: int
     fh_prob: float
     fh_logp: float
     draws_per_temp: int
@@ -363,7 +363,6 @@ def formula_to_counts_array(formula: str | None) -> np.ndarray | None:
             return None
         arr[idx] = int(cnt)
         total += int(cnt)
-    # Require at least one heavy atom
     heavy = total - int(arr[ELEMENT_INDEX["H"]])
     if heavy <= 0 or total >= (1 << 15):
         return None
@@ -541,7 +540,6 @@ def select_c3_gate_queries(
             )
         elig_idx = np.flatnonzero(elig)
         if len(elig_idx) > 0:
-            # Deterministic descending c3_score, tie-broken by qid ascending
             ord_e = sorted(elig_idx.tolist(), key=lambda idx: (-float(c3_score[idx]), q_universe[idx]))
             if c.max_frac is not None:
                 budget_total = max(0, int(round(float(c.max_frac) * n_total)))
@@ -829,7 +827,7 @@ def retrieve_specgen_v4_donors_blind(
     if eff_k > 0:
         for start in range(0, n, max(1, int(chunk_size))):
             stop = min(start + max(1, int(chunk_size)), n)
-            sims = torch.matmul(q_emb_t[start:stop], d_emb_t)  # (C, N_d)
+            sims = torch.matmul(q_emb_t[start:stop], d_emb_t)
             if global_excl_t is not None:
                 sims.index_fill_(1, global_excl_t, -1e4)
             if row_excl_idx_sets is not None:
@@ -854,7 +852,6 @@ def retrieve_specgen_v4_donors_blind(
                 denom = (qf.sum(dim=-1) + df.sum(dim=-1)).clamp(min=1.0)
                 f_dice = (2.0 * inter) / denom
                 score = vals.float() + float(formula_w) * f_dice
-                # Never rank masked (-1e4) entries ahead of valid ones
                 score = torch.where(vals.float() < -1e3, torch.full_like(score, -1e9), score)
                 ord_r = torch.argsort(score, dim=-1, descending=True)[:, :eff_k]
                 idx = idx.gather(1, ord_r)
@@ -873,7 +870,6 @@ def retrieve_specgen_v4_donors_blind(
 
     del d_emb_t, d_heavy, q_emb_t, q_heavy_t, global_excl_t
 
-    # Optional interleaving with blind Flash/modcos donor lists mapped into donor_store indices
     if flash_donor_lists is not None:
         if len(flash_donor_lists) != n:
             raise ValueError(f"flash_donor_lists length {len(flash_donor_lists)} != {n}")
@@ -914,7 +910,6 @@ def retrieve_specgen_v4_donors_blind(
                 merged_sim[i, : len(ms)] = ms
         nb_out, sim_out = merged_nb, merged_sim
 
-    # Hard zero-leak post-check
     leaks = 0
     if excl_g_norm or row_excl_key_sets is not None:
         for i in range(n):
@@ -967,12 +962,10 @@ def _extract_candidates_from_draws(
     eos_id = vocab.eos
     tokens = vocab.tokens
 
-    # Step 1: Collect unique raw SMILES per (target_idx) with best score_cond across temperatures
     per_target_best: list[dict[str, float]] = [{} for _ in range(n_targets)]
     total_draws = 0
     total_done = 0
     for ids_arr, sc_arr, dn_arr in zip(all_ids, all_scores, all_done, strict=True):
-        # ids_arr: (n_targets, draws_i, L)
         for ti in range(n_targets):
             dn_row = dn_arr[ti]
             sc_row = sc_arr[ti]
@@ -998,7 +991,6 @@ def _extract_candidates_from_draws(
                 if prev is None or sc_v > prev:
                     best_d[smi] = sc_v
 
-    # Step 2: Pre-trim to top-(max_per_query + 32) unique raw SMILES per target before RDKit metric_key resolution
     pre_cap = max(max_per_query + 32, 80)
     trimmed_smiles: list[list[tuple[str, float]]] = []
     all_uniq_smi: set[str] = set()
@@ -1018,7 +1010,6 @@ def _extract_candidates_from_draws(
 
     km = resolve_metric_keys(sorted(all_uniq_smi), workers=workers)
 
-    # Step 3: Deduplicate by metric_key per (qid, fh_rank), then merge Top-1 & Top-2 cleanly per qid
     by_qid: dict[int, list[tuple[BlindFormulaTarget, list[tuple[str, str, float]]]]] = {}
     for ti, tgt in enumerate(targets):
         seen_mk: dict[str, tuple[str, float]] = {}
@@ -1039,13 +1030,10 @@ def _extract_candidates_from_draws(
             tgt, items = groups[0]
             chosen = [(tgt, mk, smi, sc_v) for mk, smi, sc_v in items[:max_per_query]]
         else:
-            # 2-formula adaptive merge: reserve proportional quota for Top-2 (at least max(2, max_per_query // 4))
-            # and interleave cleanly so both k=8/16 and k=48/64 see Top-2 candidates without starving Top-1!
             t1, items1 = groups[0]
             t2, items2 = groups[1]
             p_sum = max(1e-6, t1.fh_prob + t2.fh_prob)
             q2_share = max(0.25, min(0.50, t2.fh_prob / p_sum))
-            # Weighted interleave: e.g. at share=0.25 -> 3 from f1, 1 from f2; at share=0.40 -> 3 from f1, 2 from f2
             seen_q: set[str] = set()
             chosen: list[tuple[BlindFormulaTarget, str, str, float]] = []
             i1 = i2 = 0
@@ -1070,7 +1058,6 @@ def _extract_candidates_from_draws(
                         c1 += 1
 
         for wrk, (tgt, mk, smi, sc_v) in enumerate(chosen, start=1):
-            # Proposal release rank monotonically follows wrk so select_v10_native_slate keeps exact interleave order!
             rel_score = float(1000.0 - wrk)
             out_rows.append(
                 {
@@ -1216,7 +1203,6 @@ def decode_specgen_v4_blind(
         [flash_donors_by_qid.get(t.qid, ()) for t in targets] if flash_donors_by_qid is not None else None
     )
 
-    # 1. Strictly blind donor retrieval (uses ONLY blind target_formulas!)
     nb_arr, sim_arr, donor_stats = retrieve_specgen_v4_donors_blind(
         q_embs_np,
         formulas_np,
@@ -1233,7 +1219,6 @@ def decode_specgen_v4_blind(
         expected_se_sha256=expected_se_sha256,
     )
 
-    # 2. Encode all targets ONCE into (mem_cond, mask_cond, ctx_mem, ctx_mask)
     t_enc = time.monotonic()
     counts = torch.as_tensor(formulas_np, device=device)
     heavy = model.heavy(counts).to(torch.int32)
@@ -1279,7 +1264,6 @@ def decode_specgen_v4_blind(
     ctx_mask = torch.cat(ctx_mask_all, 0) if ctx_mask_all else None
     encode_s = time.monotonic() - t_enc
 
-    # 3. Group targets by rounds_needed so one GuidedDecodeWorkspace CUDA graph serves all targets
     L = model.config.max_len
     width = max(1, int(c.width))
     q_batch = max(1, int(c.q_batch))
@@ -1287,7 +1271,6 @@ def decode_specgen_v4_blind(
     max_rounds = int(rounds_per_target.max())
     max_draws = max_rounds * width
 
-    # Order targets by (rounds_needed, -heavy_atoms) for minimal early-exit waste inside each q_batch
     heavy_np = formulas_np.sum(1) - formulas_np[:, ELEMENT_INDEX["H"]]
     uniq_rounds = sorted({int(r) for r in rounds_per_target.tolist()})
     round_groups: list[tuple[int, np.ndarray]] = []
@@ -1309,7 +1292,6 @@ def decode_specgen_v4_blind(
         sc_t = np.full((n, max_draws), -np.inf, dtype=np.float32)
         dn_t = np.zeros((n, max_draws), dtype=bool)
 
-        # Build workspace once per temperature (supports both GPU CUDA-graph and CPU unit tests)
         first_idx = torch.as_tensor(round_groups[0][1][: min(q_batch, len(round_groups[0][1]))], device=device)
         if len(first_idx) < q_batch:
             first_idx = torch.cat((first_idx, first_idx[-1:].expand(q_batch - len(first_idx))), 0)
@@ -1484,7 +1466,6 @@ def inject_c3_gated_written(
             "rows_out": keep_base.height,
         }
 
-    # Count DB members per gated query so empty-DB queries get the wider k_written_empty_db budget
     has_hyp = "hyp" in keep_base.columns
     m_counts: dict[int, int] = {}
     if not keep_base.is_empty():
@@ -1493,8 +1474,6 @@ def inject_c3_gated_written(
             for q_v, cnt_v in m_sub.group_by("qid").len().iter_rows():
                 m_counts[int(q_v)] = int(cnt_v)
 
-    # Canonicalize metric_key against BOTH `keep_base` AND unselected `full_slots` rows on gated queries
-    # BEFORE Pass-2 scoring so generated tautomers with different raw `ik14` never collide across channels!
     gated_list = sorted(gated_set)
     gated_base = keep_base.filter(is_gated_row)
     w_gated = written_df.with_columns(pl.col("qid").cast(pl.Int64)).filter(pl.col("qid").is_in(gated_list))
@@ -1507,7 +1486,6 @@ def inject_c3_gated_written(
         if not fs.is_empty():
             gated_full = fs
 
-    # Strip certified-singleton "~<hash>" surrogates before resolving true 14-char canonical metric_keys
     km_clean: dict[str, str] = {
         str(s): str(k)
         for s, k in (key_map or {}).items()
@@ -1587,8 +1565,6 @@ def inject_c3_gated_written(
     else:
         w_gated = w_gated.with_columns(pl.col("metric_key").cast(pl.String))
 
-    # Promote unselected DB rows in `full_slots` that match a generated tautomer's canonical `metric_key`
-    # into Pass 2 as the sole representative instead of dropping both (P2-B2).
     promoted_db = pl.DataFrame()
     if promote_matched_full_slots and gf_c is not None and not gf_c.is_empty():
         w_not_in_base = (
@@ -1651,7 +1627,6 @@ def inject_c3_gated_written(
         .drop("__canon_mk")
     )
 
-    # Apply per-query k_written cap (k_written_empty_db when m_cnt == 0, else k_written_with_db)
     cap_df = pl.DataFrame(
         {
             "qid": pl.Series(sorted(gated_set), dtype=pl.Int64),
@@ -1709,8 +1684,6 @@ def inject_c3_gated_written(
                 exprs.append(pl.lit(None, dtype=dt).alias(col))
         return src_df.select(exprs)
 
-    # Align columns cleanly to keep_base schema (preserving any extra metadata columns like fh_logp,
-    # and never leaking stripped legacy columns like s2/s from promoted full_slots rows even when keep_base is empty!)
     has_prom = not promoted_db.is_empty()
     if keep_base.width == 0:
         parts_out = [p for p in (promoted_db, w_sel) if not p.is_empty()]
@@ -1794,8 +1767,6 @@ def merge_c3_pass2_scores(
 
     is_p2_w = pl.col("written").fill_null(False) if "written" in p2.columns else pl.lit(False)
     p2_w = p2.filter(is_p2_w)
-    # Retain newly promoted unselected DB rows from Pass 2 (both when tagged via `specgen_db_promoted=True`
-    # — including queries that had 0 non-written Pass-1 rows — and via anti-join fallback when untagged).
     p2_prom = p2.head(0)
     p2_nonw = p2.filter(~is_p2_w)
     if not p2_nonw.is_empty():
@@ -1821,8 +1792,6 @@ def merge_c3_pass2_scores(
         return base_keep
     p2_new = pl.concat([p2_prom, p2_w], how="vertical_relaxed") if (not p2_prom.is_empty() and not p2_w.is_empty()) else (p2_w if not p2_w.is_empty() else p2_prom)
 
-    # Affine-align each cross-candidate score column (including retained per-trunk norag arrays!)
-    # on Pass-2 new rows (written + promoted DB) to Pass-1 per-qid shared-member (mu, sd).
     trunk_cols = sorted(
         (c for c in p1.columns if c.startswith("specuni_trunk_norag_") and c in p2.columns),
         key=lambda c: int(c[len("specuni_trunk_norag_") :]) if c[len("specuni_trunk_norag_") :].isdigit() else 9999,
@@ -1836,7 +1805,6 @@ def merge_c3_pass2_scores(
     m2_filter = ~pl.col("hyp").fill_null(False) if "hyp" in p2.columns else pl.lit(True)
     p1_m = p1.filter(m1_filter & pl.col("qid").is_in(gated_set))
     p2_m = p2.filter(m2_filter)
-    # Anchor Pass-2 member statistics strictly on members shared with Pass 1 (exclude promoted DB rows)
     if not p2_prom.is_empty() and not p1_m.is_empty() and not p2_m.is_empty():
         anc_k = "metric_key" if ("metric_key" in p1_m.columns and "metric_key" in p2_m.columns) else "ik14"
         if anc_k in p1_m.columns and anc_k in p2_m.columns:
@@ -1880,7 +1848,6 @@ def merge_c3_pass2_scores(
             drop_cols.extend([mu1, sd1, mu2, sd2])
         w_adj = w_adj.with_columns(adj_exprs).drop(drop_cols)
 
-    # Keep Pass-1 calibrated p_absent on non-empty-DB gated queries; empty-DB queries keep Pass-2 p_absent
     for pa_col in ("specuni_p_absent", "e2e_p_absent"):
         if pa_col in p1.columns and pa_col in w_adj.columns and not p1_m.is_empty():
             pa1 = p1_m.group_by("qid").agg(pl.col(pa_col).cast(pl.Float64).first().alias("__pa1"))
@@ -2117,11 +2084,6 @@ def load_specgen_v4_bundle(
     return model, trunk, donor_store, meta
 
 
-# ---------------------------------------------------------------------------
-# v13 Live Pass-2 C3 Writers: IsoRefine v2 + Modular NP v2 + Tautomer Union
-# ---------------------------------------------------------------------------
-
-
 _EMPTY_WRITTEN_SCHEMA: dict[str, pl.DataType] = {
     "qid": pl.Int64,
     "smiles": pl.String,
@@ -2257,7 +2219,6 @@ def extract_isorefine_pass1_seeds(
     )
     k_cap = max(1, int(k_seeds))
 
-    # Index Pass-1 non-written DB members grouped by (qid, formula) sorted by best available score
     by_qf: dict[tuple[int, str], list[tuple[float, str, str]]] = {}
     if not pass1_scored.is_empty():
         sl = pass1_scored.with_columns(pl.col("qid").cast(pl.Int64))
@@ -2296,13 +2257,11 @@ def extract_isorefine_pass1_seeds(
             for lst in by_qf.values():
                 lst.sort(key=lambda x: (-x[0], x[1]))
 
-    # Resolve canonical SMILES & metric_keys for all candidate seeds in one batch
     raw_seed_smis: list[str] = []
     for t in targets:
         for _, smi, _ in by_qf.get((int(t.qid), str(t.formula)), [])[: k_cap * 3]:
             raw_seed_smis.append(smi)
 
-    # Optional same-formula SpecEmbed donor fallback when Pass-1 lacks k_seeds same-formula DB rows
     donor_fb_by_idx: dict[int, list[tuple[float, str, str]]] = {}
     if donor_store is not None and vocab is not None and q_emb_by_qid is not None and len(targets) > 0:
         need_idxs = [
@@ -2383,7 +2342,6 @@ def extract_isorefine_pass1_seeds(
             if ik_raw:
                 excl_q.add(ik_raw)
             chosen_smis.append(csmi)
-            # Map raw score cleanly into (0.05, 0.99) compatibility prior
             comp = float(1.0 / (1.0 + np.exp(-np.clip(sc, -6.0, 6.0))))
             chosen_comp.append(float(np.clip(comp, 0.05, 0.99)))
 
@@ -2463,7 +2421,6 @@ def decode_isorefine_v2_blind(
     )
     smis_all = [[str(s) for s in row] for row in seed_smiles_per_target]
 
-    # Sort by heavy atom count for compact CUDA-graph decode batches
     heavy_np = formulas[:, _HEAVY_COLS].sum(axis=1)
     order = np.argsort(heavy_np, kind="mergesort")
     restore = np.argsort(order)
@@ -2591,7 +2548,6 @@ def decode_isorefine_v2_blind(
     cat_sc = np.concatenate(all_sc, axis=1)
     cat_dn = np.concatenate(all_dn, axis=1)
 
-    # Decode strings -> stereo-free canonical SMILES -> tautomer-canonical metric_keys
     raw_per_target: list[dict[str, float]] = []
     uniq_smis: set[str] = set()
     for i in range(n):
@@ -2611,7 +2567,6 @@ def decode_isorefine_v2_blind(
         raw_per_target.append(best_smi)
         uniq_smis.update(best_smi.keys())
 
-    # Canonicalize & compute metric_keys (including any seed SMILES not yet mapped)
     for row_smis in smis_all:
         uniq_smis.update(row_smis)
     canon_map: dict[str, str] = {}
@@ -2637,7 +2592,6 @@ def decode_isorefine_v2_blind(
             if mk_s:
                 qset.add(mk_s)
 
-    # Deduplicate by (qid, metric_key), strictly rejecting seed repeats and V4-excluded keys
     by_qid: dict[int, dict[str, tuple[float, str, BlindFormulaTarget]]] = {}
     seed_repeats_dropped = 0
     v4_leaks_dropped = 0
@@ -2931,7 +2885,6 @@ def assemble_modular_np_v2_blind(
             "wall_s": 0.0,
         }
 
-    # Build FormulaHead target lists per gated query
     fh_by_q: dict[int, list[tuple[str, float, int, float]]] = {}
     if fh_preds is not None and not fh_preds.is_empty():
         fh_sub = (
@@ -2952,7 +2905,6 @@ def assemble_modular_np_v2_blind(
                 )
             )
 
-    # Filter FormulaHead targets to ±formula_ppm of observed precursor neutral mass when available
     scans_by_q: dict[int, list[object]] = {}
     targets_by_q: dict[int, list[tuple[str, float]]] = {}
     fh_meta_by_qf: dict[tuple[int, str], tuple[int, float, float]] = {}
@@ -2985,7 +2937,6 @@ def assemble_modular_np_v2_blind(
             if len(filtered_t) >= int(c.top_formulas):
                 break
         if not filtered_t and raw_t:
-            # Fallback to top FormulaHead predictions if precursor mass was missing/uncalibrated
             for fm, prob, rnk, lp in raw_t[: int(c.top_formulas)]:
                 filtered_t.append((fm, prob))
                 fh_meta_by_qf[(qid, fm)] = (rnk, prob, lp)
@@ -3009,7 +2960,6 @@ def assemble_modular_np_v2_blind(
             "wall_s": round(time.monotonic() - t0, 2),
         }
 
-    # Batch-encode query bags with ConjugateDonorRetriever & retrieve top-K (elec, nuc) free donors
     n_q = len(active_qids)
     max_p = int(retriever_model.cfg.max_peaks)
     p_mz = np.zeros((n_q, max_p), dtype=np.float32)
@@ -3231,7 +3181,6 @@ def union_pass2_written_candidates(
     combined = pl.concat(parts, how="diagonal_relaxed")
     rows_in = int(combined.height)
 
-    # Resolve tautomer-canonical metric_key for EVERY SMILES cleanly
     need_mk = [str(s) for s in combined["smiles"].drop_nulls().unique().to_list() if str(s) not in km]
     if need_mk:
         km.update(resolve_metric_keys(need_mk, workers=workers))
@@ -3239,10 +3188,6 @@ def union_pass2_written_candidates(
     excl_global = {str(k)[:14] for k in (exclude_keys or ()) if k}
     seed_excl = {int(q): {str(k)[:14] for k in sset if k} for q, sset in (seed_exclude_by_qid or {}).items()}
 
-    # Sort deterministically: (qid, __orig_rank, __src_pri, -w_score, smiles) so writers interleave fairly
-    # while keeping each writer's highest-ranked candidates first!
-    # Coalesce score across w_score / specgen_score / a and source across source / specgen_source so SpecGen v4
-    # preserves its true score and source tag when unioned with IsoRefine v2 / Modular NP v2.
     score_cands = [
         pl.when(pl.col(c).cast(pl.Float64).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None)
         for c in ("w_score", "specgen_score", "a")

@@ -137,7 +137,6 @@ def run():
     archive.check()
     identity, skeleton = archive.identity, archive.skeleton
     columns = grammar.model.store_columns()
-    # Never admit another menu or another owner's slots to the ranking.
     assigned = (menu["sources"] & 1) > 0
     eligible = np.unique(menu["slots"][assigned])
     repeated = np.zeros(len(menu["exact"]), bool)

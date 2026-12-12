@@ -52,15 +52,14 @@ from casmi.spectra import MAX_CE_VALUES
 from casmi.transformer import ReLU2, TransformerBlock
 
 N_ELEMENTS = len(ELEMENTS)
-HEAVY_COLUMNS = tuple(ELEMENTS.index(e) for e in HEAVY)  # a formula's heavy-atom counts in decoding order
-ABSENT = 255  # `p_slot` of a padding peak
-ENERGY_BANDS = 8  # Fourier bands of a collision energy (under `WriterConfig.energies` > 1), periods 8 to 1000 eV:
-# energies of a set differ by 5-20 eV; a shorter period would tell training energies apart by lookup
+HEAVY_COLUMNS = tuple(ELEMENTS.index(e) for e in HEAVY)
+ABSENT = 255
+ENERGY_BANDS = 8
 EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
 CONTEXT_FIELDS = ("c_idx", "p_analog", "c_tok", "c_formula", "c_feat")
-LOSSLESS_PEAKS = 182  # memory = 1 + 9 + 182 = 192 (exact multiple of 64 for SDPA tiles)
-ROTARY_PERIODS = (5e-3, 2000.0)  # Da: resolves 13C/H (4.47 mDa) up to whole-molecule losses
-PHASE_MASSES = 8192  # integer masses in the fp64-precomputed rotary phase table
+LOSSLESS_PEAKS = 182
+ROTARY_PERIODS = (5e-3, 2000.0)
+PHASE_MASSES = 8192
 
 
 def context_len(bucket_length: int) -> int:
@@ -192,22 +191,22 @@ class WriterConfig:
     dec_layers: int = 8
     ffn_mult: int = 4
     dropout: float = 0.0
-    max_len: int = 162  # tokens of a structure, BOS and EOS included
+    max_len: int = 162
     spectra: int = 9
     peaks: int = 118
     alts: int = ALTS
     d_alt: int = 128
     mass_bands: int = 32
-    sources: int = 1  # 2: rows are flagged measured (0) or synthesised (1)
-    annotated: bool = True  # False: a peak is its m/z, loss from the precursor and weight alone (the m/z-only arm)
-    board: int = 0  # structures the memory can hold beside the evidence: the guesses so far
-    energies: int = 1  # collision energies read of a spectrum: 1 its first, `MAX_CE_VALUES` all (the module's)
-    lossless: bool = False  # lossless evidence encoder: 1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas
-    context: int = 0  # K retrieved spectral analogs (0: blind de novo; >0: ModiFinder + analog context encoder)
-    context_layers: int = 2  # bidirectional encoder layers over each analog's header + SMILES tokens
-    context_v2: bool = False  # Phase 2B: unexplained peak residual pooling + frac_decoy_absent + slot_kind (0=measured, 1=sim_db_seed)
-    parent_context: bool = False  # paired parent arms: only physical matches can alter query-peak memory
-    formula_head: bool = False  # analog_v5: 2-layer autoregressive joint formula decoder P(F | S, analogs, M_0)
+    sources: int = 1
+    annotated: bool = True
+    board: int = 0
+    energies: int = 1
+    lossless: bool = False
+    context: int = 0
+    context_layers: int = 2
+    context_v2: bool = False
+    parent_context: bool = False
+    formula_head: bool = False
 
     @property
     def memory(self) -> int:
@@ -230,7 +229,7 @@ class MassFeatures(nn.Module):
             return torch.cat([phase.sin(), phase.cos()], -1).float()
 
 
-FORMULA_COUNT_CAP = 192  # element count classes 0..191; token 192 is <bos>
+FORMULA_COUNT_CAP = 192
 
 
 class FormulaBlock(nn.Module):
@@ -271,7 +270,7 @@ class FormulaHead(nn.Module):
     def __init__(self, d_mem: int, d_f: int = 256, heads: int = 4, layers: int = 2):
         super().__init__()
         self.mem_proj = nn.Linear(d_mem, d_f)
-        self.count_emb = nn.Embedding(FORMULA_COUNT_CAP + 1, d_f)  # 0..191 counts, 192 = <bos>
+        self.count_emb = nn.Embedding(FORMULA_COUNT_CAP + 1, d_f)
         self.elem_pos = nn.Embedding(N_ELEMENTS, d_f)
         self.blocks = nn.ModuleList(FormulaBlock(d_f, heads=heads, ffn_mult=2) for _ in range(layers))
         self.norm = nn.LayerNorm(d_f)
@@ -307,7 +306,6 @@ class Writer(nn.Module):
         self.register_buffer("heavy_columns", torch.as_tensor(HEAVY_COLUMNS), persistent=False)
         self.mass = MassFeatures(c.mass_bands, shortest=1e-3 if c.lossless else 0.02)
         m = 2 * c.mass_bands
-        # Evidence.
         self.formula = nn.Linear(2 * N_ELEMENTS + m, c.d)
         self.adduct = nn.Embedding(c.adducts, c.d)
         self.slot = nn.Embedding(c.spectra, c.d)
@@ -327,7 +325,7 @@ class Writer(nn.Module):
         peak_scalars = 4 if c.lossless else 2
         self.peak = nn.Linear(c.alts * c.d_alt + 2 * m + peak_scalars, c.d)
         self.fits = nn.Embedding(MAX_MATCHES + 1, c.d)
-        for table in (self.adduct, self.slot, self.fits):  # of the size of the projections they are summed with
+        for table in (self.adduct, self.slot, self.fits):
             nn.init.normal_(table.weight, std=c.d ** -0.5)
         if c.lossless:
             self.breakdown = nn.Linear(c.d, c.d)
@@ -349,7 +347,6 @@ class Writer(nn.Module):
             self.rot_pairs = 0
             self.encoder = nn.ModuleList(TransformerBlock(c.d, c.heads, c.ffn_mult, c.dropout) for _ in range(c.enc_layers))
         self.encoder_norm = nn.LayerNorm(c.d)
-        # Structure.
         self.token = nn.Embedding(c.vocab, c.d, padding_idx=c.pad)
         self.position = nn.Embedding(c.max_len, c.d)
         self.remaining = nn.Linear(2 * len(HEAVY), c.d)
@@ -358,28 +355,23 @@ class Writer(nn.Module):
         self.output = nn.Linear(c.d, c.vocab, bias=False)
         self.output.weight = self.token.weight
         if c.board:
-            # A guess on the board is its tokens as the decoder embeds them (so writing one again is a copy), brought
-            # to the evidence tokens' size, plus which guess it is and whether it was ruled out.
             self.board_norm = nn.LayerNorm(c.d)
             nn.init.constant_(self.board_norm.weight, c.d ** -0.5)
             self.board_slot = nn.Embedding(c.board, c.d)
             self.board_ruled = nn.Embedding(2, c.d)
             for table in (self.board_slot, self.board_ruled):
                 nn.init.normal_(table.weight, std=c.d ** -0.5)
-        # Analog-conditioned lossless context (`c.context > 0`).
         self.ctx_layer_idx: tuple[int, ...] = tuple(range(1, c.dec_layers, 2)) if c.context else ()
         self.ctx_layer_map: dict[int, int] = {layer: idx for idx, layer in enumerate(self.ctx_layer_idx)}
         if c.context:
             self.d_ctx = c.d // 2
             ctx_heads = max(2, c.heads // 2)
-            # Channel A: zero-init ModiFinder peak-shift projection into the 182 query ions BEFORE rotary encoder.
             self.peak_analog_in = nn.Sequential(nn.Linear(4, 64), ReLU2())
             self.peak_analog_slot = nn.Embedding(c.context, 64)
             nn.init.normal_(self.peak_analog_slot.weight, std=64 ** -0.5)
             self.peak_analog_out = nn.Linear(64, c.d)
             nn.init.zeros_(self.peak_analog_out.weight)
             nn.init.zeros_(self.peak_analog_out.bias)
-            # Channel B: compact bidirectional analog encoder + conserved/shifted peak pooling + reliability gate.
             self.ctx_tok = nn.Embedding(c.vocab, self.d_ctx, padding_idx=c.pad)
             self.ctx_next = nn.Embedding(c.vocab, self.d_ctx, padding_idx=c.pad)
             self.ctx_pos = nn.Embedding(c.max_len, self.d_ctx)
@@ -389,7 +381,6 @@ class Writer(nn.Module):
             with torch.no_grad():
                 self.ctx_tok.weight[c.pad].zero_()
                 self.ctx_next.weight[c.pad].zero_()
-            # meta_in: count_features(delta_F) [2E] + count_features(F_r) [2E] + mass(|delta_M|) [m] + sign [1] + c_feat [4 or 6]
             cf_dim = c_feat_dim(c)
             self.ctx_meta = nn.Linear(4 * N_ELEMENTS + m + 1 + cf_dim, self.d_ctx)
             self.ctx_conserved = nn.Linear(c.d, self.d_ctx)
@@ -450,7 +441,7 @@ class Writer(nn.Module):
         return formula.float().index_select(-1, self.heavy_columns)
 
     def _formula_token(self, formula: torch.Tensor) -> torch.Tensor:
-        with torch.autocast("cuda", enabled=False):  # a bf16 product would round the mass to three digits
+        with torch.autocast("cuda", enabled=False):
             mass = (formula.double() * self.element_mass).sum(-1)
         return self.formula(torch.cat([count_features(formula.float()), self.mass(mass)], -1))
 
@@ -520,7 +511,7 @@ class Writer(nn.Module):
         peak = p_slot != ABSENT
         slot = torch.where(peak, p_slot, 0).long()
         fits = p_n.long() if (c.annotated and blind_mass is None) else torch.zeros_like(p_n, dtype=torch.long)
-        present = torch.arange(c.alts, device=p_n.device) < fits[..., None]  # (B, T, A)
+        present = torch.arange(c.alts, device=p_n.device) < fits[..., None]
         ion = p_alt.float()
         loss = total[:, None, None, :] - ion
         kind_dim = ISO_KINDS if c.lossless else 2
@@ -617,7 +608,7 @@ class Writer(nn.Module):
         c = self.config
         B_ctx, K, L_a = c_tok.shape
         c_tok_l = c_tok.long()
-        present = (c_tok_l != c.pad).any(-1)  # (B_ctx, K)
+        present = (c_tok_l != c.pad).any(-1)
         if blind_mass is not None:
             delta_f = torch.zeros_like(c_formula, dtype=torch.float32)
             with torch.autocast(c_formula.device.type, enabled=False):
@@ -626,13 +617,13 @@ class Writer(nn.Module):
         else:
             delta_f = (formula_q[:, None, :] - c_formula).float()
             with torch.autocast(formula_q.device.type, enabled=False):
-                delta_m = (delta_f.double() * self.element_mass).sum(-1)  # (B_ctx, K)
+                delta_m = (delta_f.double() * self.element_mass).sum(-1)
         dm_abs = delta_m.abs()
         dm_sign = delta_m.sign().float()[..., None]
         dm_feat = self.mass(dm_abs)
 
-        dw = p_analog[..., 0].float()  # (B_ctx, T, K)
-        sw = p_analog[..., 2].float()  # (B_ctx, T, K)
+        dw = p_analog[..., 0].float()
+        sw = p_analog[..., 2].float()
         dw_norm = dw.transpose(1, 2) / dw.sum(1).clamp(min=1e-6)[..., None]
         sw_norm = sw.transpose(1, 2) / sw.sum(1).clamp(min=1e-6)[..., None]
         cons_pool = self.ctx_conserved(torch.bmm(dw_norm.to(memory_peaks.dtype), memory_peaks))
@@ -655,8 +646,8 @@ class Writer(nn.Module):
         if c.context_v2:
             if p_w is None:
                 raise ValueError("context_v2 requires query peak weights `p_w` in encode_context")
-            uw = p_w.float()[:, :, None] * ((dw <= 0.0) & (sw <= 0.0)).float()  # (B_ctx, T, K)
-            uw_sum = uw.sum(1)  # (B_ctx, K)
+            uw = p_w.float()[:, :, None] * ((dw <= 0.0) & (sw <= 0.0)).float()
+            uw_sum = uw.sum(1)
             uw_norm = uw.transpose(1, 2) / uw_sum.clamp(min=1e-6)[..., None]
             unexp_mask = ((uw_sum > 1e-6) & present)[..., None].to(hdr.dtype)
             unexp_pool = self.ctx_unexplained(torch.bmm(uw_norm.to(memory_peaks.dtype), memory_peaks)) * unexp_mask
@@ -664,7 +655,7 @@ class Writer(nn.Module):
             kind_e = self.ctx_kind(kind_id) * present[..., None].to(hdr.dtype)
             hdr = hdr + unexp_pool + kind_e
             tok_e = tok_e + kind_e[:, :, None, :]
-        seq = torch.cat([hdr[:, :, None, :], tok_e], dim=2)  # (B_ctx, K, 1 + L_a, d_ctx)
+        seq = torch.cat([hdr[:, :, None, :], tok_e], dim=2)
         seq_mask = torch.cat([present[:, :, None], c_tok_l != c.pad], dim=2)
         flat = seq.reshape(B_ctx * K, 1 + L_a, self.d_ctx)
         fmask = seq_mask.reshape(B_ctx * K, 1 + L_a)
@@ -781,8 +772,7 @@ class Writer(nn.Module):
             c_feat = evidence["c_feat"]
             p_analog = evidence["p_analog"].clone()
             if drop_sim_slots and c.context_v2:
-                # Never leak same-formula `slot_kind=1` isomer seeds into blind formula prediction!
-                is_sim = c_feat[..., 5] > 0.5  # (B, K)
+                is_sim = c_feat[..., 5] > 0.5
                 c_tok = torch.where(is_sim[..., None], c.pad, c_tok)
                 p_analog = torch.where(is_sim[:, None, :, None], 0.0, p_analog)
             c_present = (c_tok != c.pad).any(-1)
@@ -813,7 +803,6 @@ class Writer(nn.Module):
             sub_ev = {k: evidence[k][ev_pick] for k in evidence_fields(c)}
             sub_c_tok = evidence["c_tok"][ctx_pick].clone()
             sub_pa = evidence["p_analog"][ctx_pick].clone()
-            # Drop analogs on odd rows so FormulaHead trains both spectrum-only and spectrum+clean_lib-analog!
             spec_only = (torch.arange(n_sub, device=formula.device) & 1) == 1
             sub_c_tok = torch.where(spec_only[:, None, None], c.pad, sub_c_tok)
             sub_pa = torch.where(spec_only[:, None, None, None], 0.0, sub_pa)
@@ -889,7 +878,6 @@ class Guess(nn.Module):
     def __init__(self, model: Writer):
         super().__init__()
         self.model = model
-        # turn_cdf[j]: the unnormalised share of turns 0..j, turn j's being 1 / (j + 1).
         self.register_buffer("turn_cdf", (1.0 / torch.arange(1, model.config.board + 2)).cumsum(0), persistent=False)
 
     def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor], turn: torch.Tensor,
@@ -907,8 +895,7 @@ class Guess(nn.Module):
         top = score.argsort(dim=1, descending=True, stable=True)[:, :m.config.board]
         held = real.gather(1, top)
         rival = held & (top != 0)
-        reached = torch.minimum(above, rival.sum(1))  # the last turn the game reaches with this board
-        # The minimum: a draw times a share can round up to the share itself.
+        reached = torch.minimum(above, rival.sum(1))
         ruled = torch.searchsorted(self.turn_cdf, (turn.float() * self.turn_cdf[reached])[:, None], right=True)
         ruled = torch.minimum(ruled, reached[:, None])
         out = rival & (rival.long().cumsum(1) <= ruled)

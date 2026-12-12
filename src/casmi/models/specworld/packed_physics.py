@@ -19,7 +19,6 @@ class PackedConditionEncoder(ConditionEncoder):
 
     def __init__(self, cfg: ForwardConfig):
         super().__init__(cfg)
-        # Preserve the native initialization stream for its existing modules.
         with torch.random.fork_rng(devices=[]):
             self.ce_ordinals = nn.Linear(2 * MAX_CE_VALUES, cfg.d_model, bias=False)
         nn.init.zeros_(self.ce_ordinals.weight)
@@ -52,7 +51,6 @@ class PackedMolTrunk(MoleculeEncoder):
         rows = b * k
         length = a + 1
         dev = flat_valid.device
-        # Independently pad each graph; these are gpumatch's native pair codes.
         masked = SPD_MASKED * N_BOND_CODES + NO_BOND
         diagonal = SPD_SELF * N_BOND_CODES + NO_BOND
         code = batch.bond_type.flatten(0, 1).masked_fill(
@@ -63,7 +61,6 @@ class PackedMolTrunk(MoleculeEncoder):
         code = torch.cat((to_global[..., None], code), -1)
         origin = torch.full((rows, 1), diagonal, device=dev, dtype=code.dtype)
         code = torch.cat((torch.cat((origin, to_atom), -1)[:, None], code), -2)
-        # Padded query tokens get a self edge as in gpumatch. Real tokens read only real keys.
         padded_diag = F.pad(~flat_valid, (1, 0), value=False).diag_embed()
         code = code.masked_fill(padded_diag, diagonal)
         features = F.pad(batch.atom_feat.flatten(0, 1).masked_fill(~flat_valid[..., None], 0).long(), (0, 0, 1, 0))

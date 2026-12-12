@@ -87,7 +87,6 @@ def _distance_job(task: tuple) -> tuple[list[dict], list[dict], dict]:
                        "same_formula": seed["formula"] == truth["formula"], "edit_distance": None})
     compared, routes = {}, {}
     if td is not None:
-        # The same drawing may occur in more than one independently ranked lane.
         representatives = {}
         for seed in rows:
             representatives.setdefault(seed["smiles"], seed)

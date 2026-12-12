@@ -23,8 +23,6 @@ def grouped():
 
 
 def sample():
-    # A and B share a spelling, but B has a different formula. A and C share
-    # both fields. A uses a second spelling on another owner.
     tokens = np.array(
         [[1, 3, 2, 0], [1, 3, 2, 0], [1, 3, 2, 0], [0] * 4, [1, 4, 2, 0], [0] * 4, [0] * 4],
         np.uint8,

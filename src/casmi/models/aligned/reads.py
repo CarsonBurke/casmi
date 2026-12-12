@@ -30,7 +30,7 @@ from casmi.aligned.reach import KS
 
 POOL = PACK.parent / "w1pool.parquet"
 FLAGS = PACK.parents[1] / "eval_v2g/pool.parquet"
-BANDS = (0.0, 0.6, 0.7, 0.85, 1.01)  # under .5 holds under 1.5% of any cell's truths
+BANDS = (0.0, 0.6, 0.7, 0.85, 1.01)
 
 
 def pool(out: Path) -> None:
@@ -84,7 +84,7 @@ def board(tb: Path, tables: dict[str, pl.DataFrame], step: int, formula_only: bo
     for name, section in (("cells", arm), ("outside_w1_pool", f"{arm}_outside_w1"), ("by_novelty", f"{arm}_novelty")):
         for row in tables[name].iter_rows(named=True):
             cell = "_".join(str(row[k]) for k in ("pool", "cls") if k in row)
-            if "nn_band" in row:  # "[0.6, 0.7)": the band's lower edge names it
+            if "nn_band" in row:
                 cell += "_nn_from_" + str(row["nn_band"]).strip("[(").split(",")[0].replace("-inf", "0")
             for k, x in row.items():
                 if k.startswith("reach@") or (k.startswith("w1_made@") and name == "cells" and not formula_only):

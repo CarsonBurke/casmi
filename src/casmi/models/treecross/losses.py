@@ -121,24 +121,23 @@ class TreeCrossLossOut(NamedTuple):
 
 
 def _shared_peak_margin(
-    y_own: torch.Tensor,  # (U, P)
-    y_riv: torch.Tensor,  # (U, P)
-    shared: torch.Tensor,  # (U, P) bool
-    scan_idx: torch.Tensor,  # (U, P) long
-    p_obs: torch.Tensor,  # (U, P) float32
+    y_own: torch.Tensor,
+    y_riv: torch.Tensor,
+    shared: torch.Tensor,
+    scan_idx: torch.Tensor,
+    p_obs: torch.Tensor,
     s_cap: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-group conditional shared-peak log-likelihood margin `ll_shared(own) - ll_shared(riv)`."""
     dev = y_own.device
     si_c = scan_idx.clamp(0, s_cap - 1)
     ar_s = torch.arange(s_cap, device=dev)
-    in_sh = shared[:, :, None] & (si_c[:, :, None] == ar_s[None, None, :])  # (U, P, S)
-    n_sh = in_sh.sum(dim=1)  # (U, S)
-    tic_sh = (p_obs[:, :, None] * in_sh.float()).sum(dim=1)  # (U, S)
-    sc_ok = (n_sh >= 2) & (tic_sh >= 0.05)  # (U, S)
+    in_sh = shared[:, :, None] & (si_c[:, :, None] == ar_s[None, None, :])
+    n_sh = in_sh.sum(dim=1)
+    tic_sh = (p_obs[:, :, None] * in_sh.float()).sum(dim=1)
+    sc_ok = (n_sh >= 2) & (tic_sh >= 0.05)
 
-    # Masked logsumexp over ONLY shared peaks of each scan (safe even when in_sh is empty)
-    has_any = in_sh.any(dim=1)  # (U, S)
+    has_any = in_sh.any(dim=1)
     y_o_m = y_own[:, :, None].masked_fill(~in_sh, -1e9)
     y_r_m = y_riv[:, :, None].masked_fill(~in_sh, -1e9)
     lse_o = torch.where(has_any, torch.logsumexp(y_o_m, dim=1), 0.0)
@@ -146,7 +145,7 @@ def _shared_peak_margin(
     lq_o = torch.where(in_sh, y_own[:, :, None] - lse_o[:, None, :], 0.0).clamp(min=-20.0)
     lq_r = torch.where(in_sh, y_riv[:, :, None] - lse_r[:, None, :], 0.0).clamp(min=-20.0)
     p_sh = torch.where(in_sh, p_obs[:, :, None] / tic_sh.clamp(min=1e-6)[:, None, :], 0.0)
-    m_s = (p_sh * (lq_o - lq_r)).sum(dim=1).clamp(-10.0, 10.0)  # (U, S)
+    m_s = (p_sh * (lq_o - lq_r)).sum(dim=1).clamp(-10.0, 10.0)
     has_u = sc_ok.any(dim=1)
     m_u = torch.where(sc_ok, m_s, 0.0).sum(dim=1) / sc_ok.float().sum(dim=1).clamp(min=1.0)
     return m_u, has_u
@@ -189,8 +188,8 @@ def compute_treecross_loss(
     """Compute full TreeCrossFormer v6.1 loss (MO donor-centered + SO ce_adj+anti-prior + MO-only bi_iso + closest-pmz bi_perm) in fp32."""
     dev = out.score.device
     with torch.autocast(dev.type, enabled=False):
-        score = out.score.float()  # (B_q, C)
-        poe = out.poe_bias.float()  # (B_q, C)
+        score = out.score.float()
+        poe = out.poe_bias.float()
         B_q, C = score.shape
         cand_valid = batch["cand_valid"].bool()
         truth_slot = batch["truth_slot"].long()
@@ -211,16 +210,11 @@ def compute_treecross_loss(
             cand_fid = None
             same_formula = cand_valid
 
-        # Per-query detached real-score scale (floor 0.20 keeps heavy >=550 Da NPs un-muted & scale-invariant!)
         r_cnt_q = cand_valid.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
         r_mean_q = torch.where(cand_valid, score, 0.0).sum(dim=-1, keepdim=True) / r_cnt_q
         r_var_q = (torch.where(cand_valid, (score - r_mean_q).square(), 0.0).sum(dim=-1, keepdim=True) / r_cnt_q).clamp(min=0.0)
-        row_scale = torch.sqrt(r_var_q + 1e-6).detach().clamp(min=0.20)  # (B_q, 1)
+        row_scale = torch.sqrt(r_var_q + 1e-6).detach().clamp(min=0.20)
 
-        # 1. Upgraded detached PoE logit adjustment (ZERO uncentered raw CE into `score`!)
-        # Optional exact Bayes formula-size prior `-log(f_size)` (strictly inside loss, never in model features):
-        # under exchangeable mixed slates P(Y=c | s) = 1/(F*s_f) = softmax(-log(s_f)), so subtracting log(f_size)
-        # makes a chemistry-only model score*(c) = L(x, c) exact Bayes-optimal with ZERO singleton-formula bias.
         s_mask = score.masked_fill(~elig, -1e9)
         if ce_adj_formula_size_prior and cand_fid is not None:
             f_size = ((cand_fid[:, :, None] == cand_fid[:, None, :]) & elig[:, None, :]).sum(dim=-1).clamp(min=1)
@@ -236,7 +230,6 @@ def compute_treecross_loss(
         ce_adj = (ce_poe_adj_q * valid_q.float()).sum() / denom_q
         top1_raw = ((s_mask.argmax(dim=1) == truth_slot).float() * valid_q.float()).sum() / denom_q
 
-        # Group partition: multi-owner (`is_mo=True`) vs single-owner (`is_mo=False`)
         has_group_struct = (u_groups * k_mem == B_q) and (k_mem >= 2)
         if has_group_struct:
             if "group_is_mo" in batch:
@@ -248,7 +241,6 @@ def compute_treecross_loss(
             is_mo = None
             is_mo_q = None
 
-        # Precompute `S_perm` row mean (NEVER subtracted inside CE on SO groups -> zero negative-prior push!)
         sp_has = out.score_perm is not None
         sp_raw = out.score_perm.float() if sp_has else None
         B_p = int(sp_raw.shape[0]) if sp_raw is not None else 0
@@ -259,7 +251,6 @@ def compute_treecross_loss(
             vc = vp.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
             sp_mean = torch.where(vp, sp_raw, 0.0).sum(dim=-1, keepdim=True) / vc
 
-        # 2. Donor-centered MO matching + clean detached-PoE `ce_adj` on SO groups (zero CE grad into `score_perm`!)
         grp_scale: torch.Tensor | None = None
         S_norm: torch.Tensor | None = None
         S_mo_cent_ref: torch.Tensor | None = None
@@ -272,8 +263,6 @@ def compute_treecross_loss(
             T3 = truth_slot.view(u_groups, k_mem)
             VQ3 = valid_q.view(u_groups, k_mem)
 
-            # Row-center & donor-center strictly within same-formula candidates so mixed-formula slates
-            # preserve exact algebraic cancellation of b(c) on isomers while `ce_adj` supervises cross-formula!
             r_cnt = V3_sf.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
             r_mean = torch.where(V3_sf, S3, 0.0).sum(dim=-1, keepdim=True) / r_cnt
             S_rc = torch.where(V3_sf, S3 - r_mean, 0.0)
@@ -286,7 +275,6 @@ def compute_treecross_loss(
             S_mo_cent = torch.where(has_peer, S_rc - col_loo, S_rc)
             S_mo_cent_ref = S_mo_cent
 
-            # MO groups get `0.50*ce_cent(same_formula) + 0.50*ce_adj(all_formulas)`; SO groups get `ce_adj(all_formulas)`.
             sc_mask = S_mo_cent.masked_fill(~E3_sf, -1e9).reshape(B_q, C)
             ce_cent_q = F.cross_entropy(sc_mask, truth_slot, reduction="none")
             has_sf2 = (E3_sf.reshape(B_q, C).sum(dim=1) >= 2)
@@ -314,10 +302,8 @@ def compute_treecross_loss(
             else:
                 qce = score.new_zeros(())
 
-            # Shared detached group scale for gauge, unbiased anti-prior, and xform margin!
-            grp_scale = row_scale.view(u_groups, k_mem, 1).mean(dim=1, keepdim=True)  # (U, 1, 1)
+            grp_scale = row_scale.view(u_groups, k_mem, 1).mean(dim=1, keepdim=True)
             S_norm = S_rc / grp_scale
-            # Full-slate normalized real scores for perm_cov over ALL candidates (same + cross formula)
             r_cnt_all = V3.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
             r_mean_all = torch.where(V3, S3, 0.0).sum(dim=-1, keepdim=True) / r_cnt_all
             S_norm_all = torch.where(V3, (S3 - r_mean_all) / grp_scale, 0.0)
@@ -346,7 +332,6 @@ def compute_treecross_loss(
             gauge = score.new_zeros(())
             S_norm_all = None
 
-        # 3. Unbiased Anti-Prior (`L_perm_pair` + `L_perm_cov` + mild `L_perm_var`) & Cross-Formula Margin (`L_xform`)
         perm_var = score.new_zeros(())
         perm_pair = score.new_zeros(())
         perm_cov = score.new_zeros(())
@@ -365,12 +350,11 @@ def compute_treecross_loss(
                 p_row_ok = p_row_ok & (~has_coll)
 
             if grp_scale is not None and S_norm is not None and U_p > 0:
-                gs_p = grp_scale[:U_p]  # (U_p, 1, 1) — SAME shared scale across r1, r2, p1, p2!
+                gs_p = grp_scale[:U_p]
                 gs_flat = gs_p.expand(U_p, k_mem, 1).reshape(B_p, 1)
                 sp_dev = torch.where(vp, (sp_raw - sp_mean) / gs_flat, 0.0)
                 vp_cnt = vp.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
                 if perm_var_cap > 0.0:
-                    # Deadband variance cap prevents crushing sd_p into 1e-5 tie-dust while bounding OOD spread!
                     sp_sd_norm = torch.sqrt(
                         (sp_dev.square().sum(dim=-1, keepdim=True) / vp_cnt).clamp(min=0.0) + 1e-8
                     )
@@ -381,7 +365,6 @@ def compute_treecross_loss(
                     perm_var = (sp_dev.square() * vp_eff.float()).sum() / vp_eff.float().sum().clamp(min=1.0)
 
                 if perm_scale_norm:
-                    # Keep legacy 1e-8 eps for uncapped runs so TC-v2/v3 training parity is 0.0 ULP exact.
                     sp_eps = 1e-10 if (perm_var_cap > 0.0 or float(perm_sd_floor) < 1e-3) else 1e-8
                     sp_var = (torch.where(vp, (sp_raw - sp_mean).square(), 0.0).sum(dim=-1, keepdim=True) / vp_cnt).clamp(min=0.0)
                     sp_sd = torch.sqrt(sp_var + sp_eps).detach().clamp(min=float(perm_sd_floor))
@@ -404,10 +387,8 @@ def compute_treecross_loss(
                     p_idx_u = batch["perm_q_idx"].long().to(dev)[:B_p].view(U_p, k_mem)
                     ok_pair = ok_pair & (p_idx_u[:, 0] != p_idx_u[:, 1])
 
-                # ReLU OUTSIDE mean_c, inside mean_u -> bounded >= 0, exact O(f) grad, 10:1 Signal:Bias!
                 pair_u = F.relu((p1 * p2 * v_u.float()).sum(dim=-1) / vc_u)
                 perm_pair = (pair_u * ok_pair.float()).sum() / ok_pair.float().sum().clamp(min=1.0)
-                # Squared covariance against DETACHED real scores -> zero L1 mute derivative, 16x less Var(g) bias!
                 cov1 = (r1 * p1 * v_u.float()).sum(dim=-1) / vc_u
                 cov2 = (r2 * p2 * v_u.float()).sum(dim=-1) / vc_u
                 cov_num = (cov1.square() * ok_p0.float() + cov2.square() * ok_p1.float()).sum()
@@ -427,19 +408,17 @@ def compute_treecross_loss(
                     vp_eff = vp & p_row_ok[:, None]
                     perm_var = (sp_dev.square() * vp_eff.float()).sum() / vp_eff.float().sum().clamp(min=1.0)
 
-            # Cross-formula mean margin: lift true-formula truth above wrong-formula mean (fixes W1/H1 wrong-formula blockers!)
             if xform_weight > 0.0:
                 t_sc_p = score[:B_p].gather(1, truth_slot[:B_p, None]).squeeze(1)
                 vq_p = (valid_q[:B_p] & p_row_ok).float()
                 xf_gap = (sp_mean.squeeze(-1) - t_sc_p) / gs_flat.squeeze(-1) + float(xform_margin)
                 xform = (F.relu(xf_gap).square() * vq_p).sum() / vq_p.sum().clamp(min=1.0)
 
-        # 4. Dual Fresh In-Batch `bi` (MO + SO perm-centered!) + Closest-pmz Unbiased `bi_perm` across ALL `U` groups!
         tau = torch.exp(out.log_tau_bi.float().clamp(0.0, float(max_log_tau)))
         bi_perm = score.new_zeros(())
         if bi_weight > 0.0:
-            zs = out.z_spec.float()  # (B_q, d_e)
-            zm = out.z_mol.float()  # (N_mol, d_e)
+            zs = out.z_spec.float()
+            zm = out.z_mol.float()
             cand_mol_l = batch["cand_mol"].long().clamp(0, zm.shape[0] - 1)
             pos_mol = cand_mol_l.gather(1, truth_slot[:, None]).squeeze(1)
             zm_own = zm[pos_mol]
@@ -463,8 +442,8 @@ def compute_treecross_loss(
             bi_cross = (0.5 * (bi_s2m + bi_m2s) * valid_q.float()).sum() / denom_q
 
             if bi_iso_frac > 0.0 and has_group_struct and is_mo is not None:
-                zm_cand = zm[cand_mol_l]  # (B_q, C, d_e)
-                cos_bi = (zs[:, None, :] * zm_cand).sum(dim=-1)  # (B_q, C) raw cosine (NO tau!)
+                zm_cand = zm[cand_mol_l]
+                cos_bi = (zs[:, None, :] * zm_cand).sum(dim=-1)
                 s_bi = tau * cos_bi
                 B3 = s_bi.view(u_groups, k_mem, C)
                 V3 = cand_valid.view(u_groups, k_mem, C)
@@ -481,15 +460,13 @@ def compute_treecross_loss(
                 b_loo = (bk_sum - B_rc) / (bk_cnt - V3_sf.float()).clamp(min=1.0)
                 B_mo_cent = torch.where(bk_cnt >= 2.0, B_rc - b_loo, B_rc)
 
-                # Closest-pmz + random distinct wrong-formula anti-prior across ALL `U` groups!
-                # NEVER run un-centered `bi_iso_ce` on SO groups (no `poe_bias` on `z_mol` -> caused `perm_bi=0.1395`!).
                 if bi_perm_weight > 0.0 and u_groups >= 2:
                     C3 = cos_bi.view(u_groups, k_mem, C)
                     br_cnt_all = V3.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
                     cr_mean = torch.where(V3, C3, 0.0).sum(dim=-1, keepdim=True) / br_cnt_all
                     C_rc = torch.where(V3, C3 - cr_mean, 0.0)
                     c_var = (torch.where(V3, C_rc.square(), 0.0).sum(dim=-1, keepdim=True) / br_cnt_all).clamp(min=0.0)
-                    grp_sc_cos = torch.sqrt(c_var + 1e-8).detach().mean(dim=1, keepdim=True).clamp(min=0.02)  # (U, 1, 1)
+                    grp_sc_cos = torch.sqrt(c_var + 1e-8).detach().mean(dim=1, keepdim=True).clamp(min=0.02)
                     C_norm = C_rc / grp_sc_cos
 
                     u_ar = torch.arange(u_groups, device=dev)
@@ -499,13 +476,12 @@ def compute_treecross_loss(
                     q_pmz = (batch["pmz"].float() * pv_f).sum(dim=1) / pv_f.sum(dim=1).clamp(min=1.0)
                     g_pmz = q_pmz.view(u_groups, k_mem).mean(dim=1)
 
-                    zm_u = zm_cand.view(u_groups, k_mem, C, -1)[:, 0]  # (U, C, d_e) shared slate!
+                    zm_u = zm_cand.view(u_groups, k_mem, C, -1)[:, 0]
                     v_u = V3[:, 0] & V3[:, 1]
                     vc_u = v_u.float().sum(dim=-1).clamp(min=1.0)
                     H_u = cand_hash.view(u_groups, k_mem, C)[:, 0]
-                    # Exclude any donor whose truth key occurs ANYWHERE in recipient slate `u` (SwapGuard zero-collision!)
                     coll_q = ((H_u[:, None, :] == truth_hash[None, :, None]) & v_u[:, None, :]).any(dim=-1)
-                    elig_q = (u_ar[:, None] != q_grp[None, :]) & (~coll_q)  # (U, B_q)
+                    elig_q = (u_ar[:, None] != q_grp[None, :]) & (~coll_q)
                     has_s1 = elig_q.any(dim=1)
                     q_diffs = (g_pmz[:, None] - q_pmz[None, :]).abs().masked_fill(~elig_q, 1e9)
                     s1_idx = q_diffs.argmin(dim=1)
@@ -540,7 +516,6 @@ def compute_treecross_loss(
                     bi_p_var = bi_var_num / bi_var_den
                     bi_perm = bi_p_pair + 0.5 * bi_p_cov + 0.25 * bi_p_var
 
-                # Donor-centered `bi_iso` strictly on MO groups (`is_mo_q`); SO groups train `bi` cleanly via `bi_cross` + `bi_perm`!
                 if is_mo.any():
                     mo_vq = valid_q & is_mo_q & (E3_sf.reshape(B_q, C).sum(dim=1) >= 2)
                     bi_iso_ce = (
@@ -563,27 +538,25 @@ def compute_treecross_loss(
         else:
             bi = score.new_zeros(())
 
-        # 5. Intensity-Free YieldHead Supervision: Truth per-scan KL (MO + SO!) + (U_mo, K=2) Shared-Peak Quartet!
         yield_kl = score.new_zeros(())
         yield_quartet = score.new_zeros(())
         if out.yield_logits is not None and (yield_kl_weight > 0.0 or yield_quartet_weight > 0.0):
-            y_all = out.yield_logits.float()  # (B_q, C, P)
-            pv = batch["peak_valid"].bool()  # (B_q, P)
-            si = batch["scan_idx"].long()  # (B_q, P)
+            y_all = out.yield_logits.float()
+            pv = batch["peak_valid"].bool()
+            si = batch["scan_idx"].long()
             S_cap = max(1, int(batch["s_valid"].shape[1]))
             si_c = si.clamp(0, S_cap - 1)
             ar_s = torch.arange(S_cap, device=dev)
             keep_y = valid_q & (~out.frag_dropped if out.frag_dropped is not None else torch.ones_like(valid_q))
 
-            # True linear TIC per scan: p_obs = w^2 / sum_{p in s} w^2
             w2 = batch["w"].float().clamp(min=0.0).square() * pv.float()
             sc_w2 = torch.zeros((B_q, S_cap), dtype=torch.float32, device=dev).scatter_add_(1, si_c, w2)
             p_obs = torch.where(pv, w2 / sc_w2.gather(1, si_c).clamp(min=1e-8), 0.0)
 
             if yield_kl_weight > 0.0:
-                y_t = y_all[torch.arange(B_q, device=dev), truth_slot]  # (B_q, P)
+                y_t = y_all[torch.arange(B_q, device=dev), truth_slot]
                 in_s = pv[:, :, None] & (si_c[:, :, None] == ar_s[None, None, :])
-                n_pk_s = in_s.sum(dim=1)  # (B_q, S)
+                n_pk_s = in_s.sum(dim=1)
                 sc_ok = (n_pk_s >= 2) & (sc_w2 > 1e-8) & keep_y[:, None]
                 lse_s = torch.where(in_s.any(dim=1), torch.logsumexp(y_t[:, :, None].masked_fill(~in_s, -1e9), dim=1), 0.0)
                 log_q_t = torch.where(pv, y_t - lse_s.gather(1, si_c), 0.0).clamp(min=-20.0)
@@ -612,7 +585,6 @@ def compute_treecross_loss(
                 l_dd = (F.softplus(-1.0 * (m_a + m_b)) * ok_both.float()).sum() / ok_both.float().sum().clamp(min=1.0) if ok_both.any() else score.new_zeros(())
                 yield_quartet = 0.25 * (l_a + l_b) + 0.50 * l_dd
 
-        # 6. Truth-only cut-free peak intensity & subformula presence anchor
         if aux_peak_weight > 0.0 and out.aux_peak_pred is not None:
             pv = batch["peak_valid"].bool() & valid_q[:, None]
             p_cnt = pv.float().sum().clamp(min=1.0)
@@ -626,7 +598,6 @@ def compute_treecross_loss(
         else:
             aux_peak = score.new_zeros(())
 
-        # 7. DualPol-Bridge: Cross-Instrument & Cross-Polarity Spectrum View Alignment + f(c)-Free Cross-View Consistency!
         view_bridge = score.new_zeros(())
         cv_ce = score.new_zeros(())
         cv_kl = score.new_zeros(())
@@ -739,7 +710,6 @@ def compute_treecross_loss(
             if kl_terms:
                 cv_kl = torch.cat(kl_terms, dim=0).clamp(min=0.0).mean()
 
-        # 8. Candidate-independent LatentCE auxiliary SmoothL1 loss on scans with known pre-dropout CE > 0
         ce_aux = score.new_zeros(())
         if ce_aux_weight > 0.0 and out.ce_hat is not None:
             s_ce_tgt = batch.get("s_ce_true", batch["s_ce"]).float()

@@ -8,8 +8,6 @@ from math import ceil, isclose, isfinite
 
 from scripts.discovery import system_shift
 
-# From 36313 (far-panel). Match any reported acquisition centre within
-# max(15 ppm, 5 mDa). Neither grade includes this field for the other panel.
 FAR_IN_WINDOW = {"all": 733, "natural": 156, "deleted": 323, "controls": 254}
 HISTORICAL_GROUPS = {
     "mass": ("mass_lt300", "mass_300_550", "mass_ge550"),
@@ -24,7 +22,6 @@ def possible(n, mean, hits, heads):
     if not (0 <= mean <= 1 and isfinite(mean) and n > 0 and 0 <= heads <= hits):
         raise ValueError("invalid aggregate")
     rr = n * mean
-    # Any non-head hit contributes between 1/25 and 1/2 inclusive.
     return {
         (h, b)
         for h in range(min(hits, n) + 1)
@@ -84,7 +81,6 @@ def compare(system, rank):
         access_tables = {}
         by_name = {name: [] for name in names}
         for access in ACCESS:
-            # A cell absent from the released tables has no owners on this axis.
             sub = table([k + "/" + access for k in names if k + "/" + access in paired["counts"]])
             splits = partition(sub, historical[access])
             access_tables.update(report(sub, splits))
@@ -111,8 +107,6 @@ def compare(system, rank):
         )
 
     window = FAR_IN_WINDOW["all"]
-    # Conditional arithmetic for a window-only explanation. Hold all other
-    # nominations and paid decisions fixed, and credit each new owner once.
     required = ceil(n * hf / nf)
     potential = ppm[PPM[1]][0] - limits[PPM[1]][0]
     return dict(

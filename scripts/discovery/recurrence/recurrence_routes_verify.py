@@ -70,7 +70,6 @@ def verify(role, pin):
         counts.tolist() == receipt["stats"]["windows"] and seen.tolist() == receipt["stats"]["support"],
         "changed window totals",
     )
-    # Decode a noncontiguous set of heavy, average and empty slots.
     slots = np.unique(np.r_[np.arange(0, len(x.off) - 1, 509), np.argmax(np.diff(x.off))])
     sample = x.decode(slots)
     require(

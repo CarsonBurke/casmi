@@ -132,7 +132,6 @@ def verify(x, live, ions, targets, weights, z, miss, training, *, block=2048):
         outside_logit = miss[r].double()
         partition = actual.logsumexp(1)
         null_odds = outside_logit - partition
-        # The missing outcome has no molecule index, even for one-item menus.
         value = actual.gather(1, target.masked_fill(~hit, 0)[:, None]).squeeze(1)
         order = (partition - value).masked_fill(~hit, 0.0)
         null = torch.nn.functional.softplus(torch.where(hit, null_odds, -null_odds))
@@ -220,8 +219,6 @@ def issue(scope):
     targets = rel_reader_data.upload(expected.astype(np.int64))
     torch.cuda.synchronize()
     prep = perf_counter() - start
-    # Reconstruct fold-specific memories only. The saved full memory never
-    # contributes to an energy here. Equality checks detect changed statistics.
     all_rows, used, features, blocks = transfer_fit.build(table, targets, f, profile=False)
     require(
         torch.equal(active, used)

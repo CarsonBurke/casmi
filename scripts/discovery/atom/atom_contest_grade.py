@@ -61,8 +61,6 @@ def measure(role, tape, pos, target, before, family, cells, anchor, expected):
             require(np.array_equal(rank, label.ravel() + 1), "base mismatch")
             return
         out = before.copy()
-        # A baseline tie straddling the cutoff retains its exact original credit
-        # whenever this deterministic permutation leaves its slot unchanged.
         out[keep] = np.where(rank == label.ravel() + 1, before[keep], 1.0 / rank)
         values[name] = out
 

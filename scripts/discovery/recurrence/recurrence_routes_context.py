@@ -116,9 +116,6 @@ def _curves(data, source, measured, pmz, ce):
                     cxx, cyy, cxy = cxx + z * z, cyy + f * f, cxy + z * f
                     cweight += power * z
                     ctotal += power
-            # Union of precursor opportunities over all members of a
-            # component. Compatible precursor intervals overlap on each
-            # measured edge, so this union is contiguous for one adduct.
             opportunities = 0
             for s in range(first, stop):
                 if source.adduct[s] == source.adduct[scan] and (
@@ -173,8 +170,6 @@ def annotate(source, data, groups, position, off, events):
     support = np.zeros((data.axis[-1], 3), np.uint8)
     width = groups.shape[1]
     physical = np.full(width, -1, np.int32)
-    # Reuse a small dense counter by component and window. Clear only
-    # occupied cells for each formula to avoid work on alternative branches.
     counts = np.zeros((np.diff(data.axis).max(), 3), np.uint8)
     last = np.full(counts.shape, -1, np.int32)
     row = 0

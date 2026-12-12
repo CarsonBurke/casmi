@@ -34,9 +34,9 @@ from scripts.posterior import domains
 RESOLUTION = "21bffec33ea0d78295dc5bbba14d3dc0afca25ebac8cde42c10d812aeb150a5a"
 OUT = Path("data/tmp/discovery_free_pricing_20261211/receipt.json")
 SOURCES = {
-    free_resolve: "2dff3b517dab87848617f43435ceb4052748dc65452d7d8caa49b1cd80c81c55",
-    free_grade: "e080c9a72e8ecfb480f60eb2ae6eff06794fabcafea207698f3f884bef317051",
-    c3_survival: "38ce75fb0f84c072fab4bf028c4154a520956fa30984761a7b52b6eb29a58e6e",
+    free_resolve: "cb7559389f1750f4ac28877dac4951ff02b11e4f16b49767bc2786c039329b90",
+    free_grade: "4f62703f3d15183f1694ecfa618ec9660c4128982bc725698d6678a815df7921",
+    c3_survival: "4ae26fb2f5b450241c9c0a472742d3558a9e3acffeb8c49f927dbb70584259d3",
 }
 PAIRS = [("both", "direct"), ("native", "direct"), ("free", "direct"), ("both", "native"), ("both", "free")]
 INTERACTIONS = (("both", "native", "free", "direct"),)
@@ -248,7 +248,6 @@ def run(sha):
     evidence = features.observations(ids.to_numpy(), keys, baseline.start, free_resolve.load(sha))
     menu = features.augment(baseline, **evidence)
     del baseline
-    # Only after both numerical treatments are fixed can the judge open the controls and ledger.
     prior, _ = anchor.controls()
     uid, _, retained, _ = c3_survival.incumbent()
     _, roster_uid, rankings = system_grade.read_release(system_reach.POLICY)

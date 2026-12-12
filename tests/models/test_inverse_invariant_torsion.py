@@ -61,14 +61,12 @@ def test_all_orders_and_all_three_non_torsion_families_preserved(source, monkeyp
         assert packet.triangle_rows == packet.triangles == 24
         assert packet.changed_rows > 0
         assert np.unique(raw[:, 1024:], axis=0).shape[0] > 1
-        # C with degree two has the smallest torsion atom code on the ring.
         np.testing.assert_array_equal(trusted[0], legacy(Chem.RenumberAtoms(mol, [0, 2, 1, 3])))
     if source in ("C1CC1", "CC1CCC1", "CCO"):
         assert packet.changed_rows == 0
 
 
 def test_triangle_hash_shared_with_a_simple_path_survives(monkeypatch):
-    # Both components contain the same C3-C2-O2-C3 torsion code.
     mol = Chem.MolFromSmiles("CC1CO1.CC(C)COC(C)C")
     alternate = Chem.RenumberAtoms(mol, [0, 2, 1, *range(3, mol.GetNumAtoms())])
     raw, ids, _ = fixture(monkeypatch, [mol, alternate])

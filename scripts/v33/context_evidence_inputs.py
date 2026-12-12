@@ -55,7 +55,6 @@ def _features(base, group):
     gen = torch.from_numpy(base["gen"])
     cell = torch.from_numpy(group["group"]).long()
     x = torch.from_numpy(base["x"])
-    # Recover Forward differences before compressing them in the same way as E.
     fwd = x[..., 0].sinh() - x[..., 1].sinh()
     fwd = fwd - fwd.masked_fill(~valid, -torch.inf).amax(1, keepdim=True)
     evidence = torch.stack((x[..., 0], fwd.asinh(), x[..., 2]), -1).masked_fill(~valid[..., None], 0.0)
@@ -79,8 +78,6 @@ def _training_release():
         f"{prep.SCORE}/oof_{prep.TRAIN}.parquet",
     ):
         checked(SOURCE / name, prep.INPUTS[name])
-    # The earlier panel enters solely as a forbidden-identity list for reproducing
-    # the original 219 training exclusions. Never open any of its score arrays.
     panel = pl.read_parquet(SOURCE / prep.PANEL, columns=["truth_key", "truth_ik14", "family", "smiles"])
     audit = {}
     raw = prep.train_rows(SOURCE, panel, audit)
@@ -98,7 +95,6 @@ def _training_release():
     keep = np.ones(len(uids), dtype=bool)
     keep[plan["dropped"]] = False
     require(keep.sum() == 1802 and (base["target"][keep] < data.valid.shape[1]).sum() == 1575, "bad roster")
-    # Include canonical aliases, retained raw keys and alternate precursor candidates.
     key_cols = ["metric_key", "ik14"]
     full = pl.read_parquet(
         SOURCE / prep.SPLIT / prep.TRAIN / "assembled_candidates.parquet", columns=["query_id", *key_cols]
@@ -126,8 +122,6 @@ def _roster(uids, rivals):
     synthetic = set(distill["ik14"]) | {k.decode() for k in canon if k}
     direct = rows["truth_key"].is_in(list(synthetic)).to_numpy()
     require(direct.sum() == 37, "unexpected synthetic match census")
-    # Pretraining exclusion is by identity alone. Do not open the pretraining
-    # slates, acquisition files, score packs or the confirmation split.
     pre = pl.read_parquet(checked(PRETRAIN, PRETRAIN_SHA), columns=["key", "train_ik14s"])
     trained = set(pre["key"]) | set(pre["train_ik14s"].explode(empty_as_null=False))
     records = rows.select("truth_key", "truth_ik14", "formula", "generic_murcko", "spectra")

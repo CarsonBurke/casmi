@@ -21,8 +21,6 @@ from scripts.discovery import ion_bridge_match as match
 from scripts.discovery import observed_sites, rel_sites
 from scripts.discovery.observed_sites import require
 
-# The signed order is part of rel_ions_encode.FIELDS. Serving does not
-# access a training corpus to reconstruct the 22 physical formula deltas.
 ADDUCTS = (
     "[M+2Na-H]+",
     "[M+C2H4N]+",
@@ -108,8 +106,6 @@ def axes(sid):
     index = np.searchsorted(physical, sid).astype(np.int32)
     p, n, k = index.shape
     horizontal = index.transpose(1, 0, 2).reshape(n, p * k)
-    # A single entry for each (owner,physical) pair. Every row includes
-    # leading zero padding, even if no policy on that owner was padded.
     key = horizontal.astype(np.int64) + np.arange(n, dtype=np.int64)[:, None] * len(physical)
     which, back = np.unique(key, return_inverse=True)
     owner, slot = np.divmod(which, len(physical))
@@ -147,8 +143,6 @@ def drawings(root, physical, pin, *, cached=None):
         whole[a:b] = part.whole
         require(int(off[a]) + len(part.cuts) < 2**31, "observed cut offset overflow")
         off[a + 1 : b + 1] = off[a] + part.cut_off[1:]
-        # The native pack allocates a one-bridge-per-atom upper bound. Keep
-        # just realized rows while other selected tiles are being decoded.
         chunks.append(part.cuts.copy())
         words.append(part.mask.copy())
     require(np.all(whole[1:, 5] > 0), "uncovered raw physical address")

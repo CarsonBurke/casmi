@@ -54,7 +54,6 @@ class IsotopeEnvelope(nn.Module):
 
     def forward(self, ion_counts: torch.Tensor) -> torch.Tensor:
         counts = ion_counts.detach()[..., self.columns].float()
-        # Falling factorial per element. Unused terms contribute one.
         n = (counts[..., :, None] - self.steps).clamp_min(0.)
         n0, n1, n2, n3 = n.unbind(-1)
         falling = torch.stack((torch.ones_like(n0), n0, n0 * n1, n0 * n1 * n2, n0 * n1 * n2 * n3), dim=-1)

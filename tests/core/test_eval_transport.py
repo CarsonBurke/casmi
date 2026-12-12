@@ -25,7 +25,6 @@ def test_archive_condition_registration_cannot_be_guessed(monkeypatch, tmp_path,
     elif attack == "unknown":
         monkeypatch.setitem(transfer.CONDITIONS, "guess", ())
     else:
-        # Each release name exists, but the modern conditioned rows are absent.
         payload = json.dumps({"system_metrics": metrics}).encode()
         path = tmp_path / transfer.TABLE
         path.parent.mkdir(parents=True)
@@ -55,7 +54,6 @@ def solve_directly(x, y, q, family=None):
     k = 0 if family is None else max(family) + 2
     eye = np.eye(n + m + k + 1)
     bounds = [(0, 1)] * (n + m) + [(None, None)] * k + [(0, 1)]
-    # [latent scores, future measured scores, optional free intercepts, uniform error]
     lhs, rhs = [], []
     for i, row in enumerate(design):
         for j, other in enumerate(design):
@@ -124,7 +122,6 @@ def test_exclusion_includes_all_models_in_family_for_point_and_selector():
     assert before["minimax"]["chosen"] == after["minimax"]["chosen"] == ["f"]
     assert before["minimax"]["regret"] < after["minimax"]["regret"]
     assert before["pairs"] == 6
-    # The three below both training points may tie under a flat extension.
     assert before["forced"] == 3
     assert before["wrong"] == 0 < after["wrong"]
     for group in ("I", "II"):
@@ -157,8 +154,6 @@ def test_invalid_coordinates_fail():
 
 @pytest.mark.parametrize("y", [[0, 1, 0.27, 0.86], [0.1, 0.4, 0.4, 0.7], [0, 0, 0.5, 1]])
 def test_family_intercepts_match_independent_lp(y):
-    # The third example has no within-family violation. It requires positive
-    # slack because the two families disagree on the same pair of inputs.
     x = np.array([[0.1], [0.7], [0.1], [0.7]])
     q = np.array([[0.0], [0.93], [0.5]])
     labels = [0, 0, 1, 1]

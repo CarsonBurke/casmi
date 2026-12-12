@@ -157,8 +157,6 @@ def acquisition(ids):
 
 def products(grid, chemistry, summary):
     """Cross candidate variation with measured summary without reading peers' scans."""
-    # Stored paths, distinct formulas, branching, heteroatoms, unsaturated
-    # bonds, fingerprint bits and nearest-neighbor similarity.
     z = chemistry[grid.candidate][:, [0, 1, 2, 4, 13, 16, 20, 21]]
     centered = z - np.repeat(
         np.add.reduceat(z, grid.start[:-1], axis=0) / grid.width[:, None], grid.width, axis=0
@@ -185,8 +183,6 @@ def numeric(obs, g, off):
     def total(z):
         return np.bincount(bins, weights=z, minlength=len(g))
 
-    # Preserve only least-significant mantissa bits. Zero-fill on missing
-    # predictions is itself revealing, so smooth toward a uniform null.
     columns = [(g.view(np.uint32) & mask).astype(float) / mask for mask in (7, 255)]
     for j in PROBE_CHANNELS:
         columns.append(mantissa(obs[:, j], bins, len(g)))

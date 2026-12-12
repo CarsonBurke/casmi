@@ -8,7 +8,6 @@ from scripts.discovery import anchor_model as model
 
 
 def fixture(n=6, extra=False):
-    # Two existing keys, two distinct new keys and an optional weak new tail.
     rows = [
         [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         [0.0, 0.0, 0.0, 0.0, 1.0, 0.0],

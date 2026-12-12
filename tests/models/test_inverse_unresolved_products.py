@@ -87,7 +87,6 @@ def test_limits_and_monotone_pair_preference(policy):
     z = computed(groups, v.requires_grad_(), gain, e, policy)
     grad = torch.autograd.grad(z[0, 0] - z[0, 2], v)[0]
     assert (grad[0, 0] > 0).all() and (grad[0, 2] < 0).all()
-    # A single shared peak cannot acquire unlimited isomer odds.
     markers = torch.tensor([[[-15.0], [29.0], [-22.0]]])
     mixture = computed(torch.zeros(1, 3), markers, torch.zeros(1, 3), torch.tensor([[0.2]]), policy)
     assert (mixture.max() - mixture.min()) <= torch.log(torch.tensor(13.0)) + 1e-5

@@ -134,12 +134,12 @@ def transport(menu, delta, *, arms=ARMS):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Union:
-    sid: np.ndarray  # one row per physical graph
-    graph: np.ndarray  # compressed physical row for each owner and candidate
+    sid: np.ndarray
+    graph: np.ndarray
     owner: np.ndarray
     column: np.ndarray
     native: np.ndarray
-    index: np.ndarray  # original [policy, owner, slot] -> compressed owner-candidate
+    index: np.ndarray
 
 
 def union(menus):
@@ -171,7 +171,6 @@ def union(menus):
 
 def _table(bank, cells):
     if cells.device.type == "cuda" and torch.cuda.get_device_capability(cells.device)[0] < 8:
-        # Preserve both BF16-rounded operands on architectures without native BF16 GEMM.
         norm = F.normalize(cells, dim=1).bfloat16().float()
         signal = (norm @ bank.interaction.float()).reshape(len(cells), -1, 3)
         return torch.cat((bank.graph.expand(len(cells), -1, -1), signal), dim=-1).contiguous()

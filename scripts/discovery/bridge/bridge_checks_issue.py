@@ -67,7 +67,6 @@ def peak_overlap(query, fit, width=8):
 
     def segments(peaks):
         if len(peaks) >= width:
-            # Adjacent sorted peaks, at 0.1 mDa and 1e-6 normalized intensity resolution.
             for run in np.lib.stride_tricks.sliding_window_view(peaks, width, axis=0):
                 yield run.tobytes()
 

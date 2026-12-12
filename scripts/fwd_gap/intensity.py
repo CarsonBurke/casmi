@@ -143,8 +143,6 @@ def partition(mz, w, a, b, marginal, product, prefix):
 
 
 def logit_mean(g, h):
-    # Average the probabilities, not the logits. This gives both sides
-    # the same gate without substituting a magnitude from another model.
     return np.logaddexp(-np.logaddexp(0, -g), -np.logaddexp(0, -h)) - np.logaddexp(
         -np.logaddexp(0, g), -np.logaddexp(0, h),
     )

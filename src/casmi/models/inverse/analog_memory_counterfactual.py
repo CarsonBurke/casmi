@@ -130,8 +130,6 @@ def branch(mask, cut, move):
         return 3
     if op == law.REDUCE or op == law.OXIDIZE:
         return 2
-    # Closure eliminates the bridge. A cycle edge cannot itself span
-    # an old bridge, so an OPEN with split endpoints is inconsistent.
     return -1
 
 

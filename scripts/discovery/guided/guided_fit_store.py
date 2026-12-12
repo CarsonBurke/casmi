@@ -41,7 +41,6 @@ class Bank(original.Bank):
 
     def view(self, intervention=0):
         v = original.Bank.view(self, intervention)
-        # Every proposal is guided by the leading visible listed structure.
         return replace(v, parent=np.where(v.valid & ~v.listed, 0, -1).astype(np.int8))
 
     def provenance(self, intervention=0):

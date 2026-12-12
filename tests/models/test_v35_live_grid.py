@@ -13,7 +13,6 @@ from casmi.v35.grid import means, project
 
 
 def _fixture(groups=([9, 2, 5], [], [8, 1]), lengths=(0, 1, 0, 3, 3, 48, 1, 1, 7, 3)):
-    # Interleaved owners, sparse acquisition IDs and two spellings of row 7.
     owners = np.array([2, 0, 1, 0, 2, 0, 2])
     rows = np.array([9, 7, 3, 1, 1, 7, 0])
     (block,) = blocks([np.array(g, dtype=np.int64) for g in groups], owners, rows)
@@ -35,7 +34,6 @@ def test_project_reorders_ions_exactly_and_restores_repeated_votes(empty):
     data, order = project(block, grid, 10)
     assert set(data) == {"start", "ion_off", "obs", "global"}
     assert all(x.flags.c_contiguous for x in data.values())
-    # Reconstruct each requested vote by key, including its original peak order.
     source = dict(zip(zip(grid.scan_ids, grid.rows, strict=True), range(len(grid.rows)), strict=True))
     keys = sorted(source)
     sizes = [sum(key[0] == i for key in keys) for i in sorted(set(block.ids))]
@@ -48,7 +46,6 @@ def test_project_reorders_ions_exactly_and_restores_repeated_votes(empty):
         np.testing.assert_array_equal(data["obs"][a:b], grid.obs[grid.off[i] : grid.off[i + 1]].numpy())
         np.testing.assert_array_equal(data["global"][k], grid.global_scores[i].numpy())
     assert [keys[i] for i in order] == list(zip(block.ids, block.rows, strict=True))
-    # Cancellation distinguishes caller scan order from ascending scan order.
     values = np.array([{9: 1e17, 2: -1e17, 5: 1.0}.get(i, i + r) for i, r in keys])
     scores = {arm: values * (k + 1) for k, arm in enumerate(ARMS)}
     result = means(scores, block.off, order)

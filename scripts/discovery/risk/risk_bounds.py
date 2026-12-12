@@ -19,7 +19,6 @@ def bounds(target, rival, rest, n, *, draws=32):
     if n <= draws:
         return full, full, full, full, full, 1.0
     w = n / draws
-    # Jensen applied to 1/s and exp(-.5*(log s + log d)), both convex.
     s_min = target + w * rival
     s_mean = s_min + w * (draws - 1) * rest / (n - 1)
     d_min, d_mean = target + rival, target + rival + rest

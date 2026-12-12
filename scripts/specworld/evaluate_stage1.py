@@ -71,8 +71,6 @@ class FormulaCatalogue:
         inputs.bind(self.store.path / "meta.json")
 
     def identities(self, group):
-        # Representatives are first, then alternate drawings. The store's
-        # separately cached canonical keys also merge residual identity pairs.
         store, lo, hi = self.store, group.start, group.stop
         ident = np.asarray(store.ident[lo:hi], dtype=np.int64) - lo
         k0, k1 = np.searchsorted(store.key_rows, (lo, hi))
@@ -247,8 +245,6 @@ class Scorer:
         self.encode = torch.compile(encode, dynamic=True, fullgraph=True)
         self.encode_atoms = torch.compile(encode_atoms, dynamic=True, fullgraph=True)
         self.analogs = None
-        # The joint read interleaves optional donor inputs and many small acquisition
-        # shapes. Keep those calls eager while compiling the catalogue hot path.
         self.spectrum = spectrum if self.shortest_path or centered else torch.compile(
             spectrum, dynamic=True, fullgraph=True,
         )
@@ -405,7 +401,6 @@ def result_row(bag, count, better, tied, rr, control=None):
     return row
 
 
-
 def fixed_scores(model, panel, *acquisitions):
     """Reuse graph slots when the same physical drawings are read under a different acquisition."""
     views = [
@@ -420,7 +415,6 @@ def fixed_scores(model, panel, *acquisitions):
     unique = rows["row"].unique().to_numpy()
     widths = graph.atom_off[unique + 1] - graph.atom_off[unique]
     ordered = unique[np.argsort(widths, kind="stable")]
-    # K64 is small enough to retain one slot tensor per distinct graph.
     slots = torch.empty((len(unique), model.cfg.k_slots, model.cfg.d_slot), device="cuda", dtype=torch.float16)
     for start in range(0, len(unique), 192):
         ids = ordered[start:start + 192]

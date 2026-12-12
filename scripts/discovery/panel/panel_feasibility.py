@@ -229,7 +229,6 @@ def report():
         for scope in ("np_like", "all"):
             plans[scope + "/natural/exclude_" + name] = allocate(frame, scopes[scope] & clean, True, extra)
         plans["np_like/masked/exclude_" + name] = allocate(frame, np_like & clean, False, extra)
-    # Choose from supported recordings, but partition() retains the whole owner bag.
     supported = frame["supported"].to_numpy()
     for scope in ("np_like", "all"):
         ok = scopes[scope] & supported

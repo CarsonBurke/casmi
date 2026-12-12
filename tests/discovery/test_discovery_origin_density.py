@@ -55,7 +55,6 @@ def example(n):
 def test_grouped_diagnostics_charge_absent_and_compute_nll_and_gross():
     menu, d, keys = example(4)
     score = np.tile(np.array([2.0, 0.0, 1.0, -1.0]), 4)
-    # Exactly swap C and D within generated, retaining both group masses.
     scores = {k: score.copy() for k in ("direct", *d.x)}
     scores["route_lift"][[2, 3]] = score[[3, 2]]
     assert max(o.preservation(menu.owner, d, scores).values()) < 1e-14

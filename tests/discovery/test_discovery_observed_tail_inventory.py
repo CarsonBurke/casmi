@@ -44,7 +44,6 @@ def test_support_needs_an_identical_route_on_one_drawing():
     carrier = np.zeros((1, 10), np.int32)
     carrier[0, 9] = 1
     base = (incidence([(0, 2, 1, 4, 0)]), incidence([]), np.arange(10)[None, :], carrier)
-    # K1 with a retained anchor, K1 isotope and declared species near misses.
     first = incidence(
         [
             (1, 2, 1, 4, 0),

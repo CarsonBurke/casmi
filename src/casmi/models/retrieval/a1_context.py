@@ -17,9 +17,6 @@ _COLUMNS = [
     "coconut_organisms",
     "lotus_organisms",
 ]
-# Both the original index and the staged Kaggle assets were checked in job
-# 36384. The shipped prior has no embedded keys or sidecar on Kaggle. Bind the
-# array and its exact row identities together, even when a sidecar is present.
 _N_ROWS = 90_821_723
 _SHA256 = {
     "a1_priors_u8.npy": "73064c7aea8e9291409d22864a5db14a91890a9eba92dd1bd1b6df6babea6cfc",
@@ -27,7 +24,6 @@ _SHA256 = {
     "ik14.npy": "d9d07a5bb8f6f3d26c253647f7ab7405618e12509df278008e81fbf2d8568741",
     "np_likeness.npy": "d3a623ff3ffa50987734db902ab4a418b1b1f4463a01438d21034b21994ac562",
 }
-# casmi.e2s.isomers source bits. Keep its offline store builder out of the serving bundle.
 _PUBCHEM, _COCONUT, _LOTUS = 1, 2, 4
 
 
@@ -66,8 +62,6 @@ def populate(rows: list[dict], db) -> None:
     npl = db.np_likeness[ids]
     if np.isinf(npl).any():
         raise ValueError("Infinite NP likeness")
-    # The archives contain no cross-source organism identifiers. This is
-    # summed abundance support, as in build_v31_full_slates, not unique taxa.
     literature, synonyms, patents, cids, coconut, lotus = db._u8_to_count[db.a1_u8[ids]].T
     for i, row in enumerate(rows):
         sources = int(flags[i])

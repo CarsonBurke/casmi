@@ -75,7 +75,6 @@ def test_no_credit_for_uniform_marks_or_edge_multiplicity():
     with torch.no_grad():
         for p in head.parameters():
             p.zero_()
-    # Three real edges for peak 0, two for peak 4, and one for peak 5. First candidate has only one reached peak.
     table = table._replace(peak=torch.tensor([0, 0, 0, 4, 4, 5, 88, 99]))
     out = head(rows, table, batch)
     torch.testing.assert_close(out.reached, torch.tensor([1.0, 2.0, 0.0]))

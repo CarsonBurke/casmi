@@ -126,8 +126,6 @@ class FragmentReader(nn.Module):
         matched_key, matched_value = matched.chunk(2, -1)
         whole_key, whole_value = whole.chunk(2, -1)
 
-        # A variant is observed once regardless of how many peaks its
-        # tolerance window overlaps. Spread dummy writes, whose value is zero.
         n_items = shape.item_rows * ITEMS
         dummy = torch.arange(shape.edges, device=edge_item.device).remainder(n_items)
         visible = edge_weight.new_zeros(n_items).scatter_reduce(
@@ -154,8 +152,6 @@ class FragmentReader(nn.Module):
         local_share = matched_key / total_key[instance].clamp_min(1e-6)
         local_value = hard * matched_value / matched_key.clamp_min(1e-6)
         global_value = whole_value[peak_mol] / whole_key[peak_mol].clamp_min(1e-6)
-        # A centered soft read responds to the peak-dependent change in
-        # attention, even when none of the fragments lie in its mass window.
         global_contrast = (soft - 1 / self.heads) * global_value
         observed = (matched_key.sum(-1) > 0).float()
         weight = graph["peak_w"].float()
@@ -213,7 +209,6 @@ def reciprocal_ranks(scores, positive, valid):
     truth = scores.masked_fill(~(positive & valid), -torch.inf).amax(-1, keepdim=True)
     better = (rival & (scores > truth)).sum(-1).float()
     tied = (rival & (scores == truth)).sum(-1).float()
-    # Mean of 1/r over r = better+1 .. better+tied+1.
     rr = (torch.digamma(better + tied + 2) - torch.digamma(better + 1)) / (tied + 1)
     return rr.masked_fill(~competitive, 0.), competitive
 

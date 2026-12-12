@@ -70,8 +70,6 @@ def protect_copies(inputs, panel, test, teacher):
     scans = teacher.explode("spectra", empty_as_null=False)
     ids = scans["spectra"].to_numpy()
     check(np.array_equal(meta["mol_id"].to_numpy()[ids], scans["mol_id"].to_numpy()), "foreign simulator row")
-    # Source IDs may be reindexed across releases. Same source and ID are a
-    # conservative exclusion even if an acquisition no longer matches.
     linked = (
         meta.select("lib", "spec_id")
         .with_row_index("row")

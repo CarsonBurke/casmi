@@ -51,7 +51,6 @@ def test_isolated_runner_can_reuse_only_declared_training_cache(tmp_path, monkey
     assert export("training", shared) == reference
     fallback.assert_not_called()
     assert _snapshot(cache.root) == before
-    # Even after a training export in the same process, replay remains isolated.
     assert export("again", None) == reference
     assert {c.args[0] for c in fallback.call_args_list} == set(drawings)
 

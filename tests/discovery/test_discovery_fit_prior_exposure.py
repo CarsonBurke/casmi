@@ -35,9 +35,6 @@ def test_epoch_counts_match_literal_schedule_after_reordering():
 
 
 def example():
-    # Formula zero has one direct answer, one scoring answer, a missing scoring
-    # answer and two other candidates. Formula one lacks training support.
-    # Formula two has no sampled negative under the global rule.
     b = bank([4, 3, 2], [0, 0, 0, 1, 2, 2])
     slots = np.array([0, 1, -1, 5, 7, 8])
     train = np.array([True, False, False, False, True, False])

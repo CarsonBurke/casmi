@@ -7,8 +7,6 @@ from scripts.discovery import cooperative_cleavage_grade as audit
 
 
 def test_exact_span_differs_from_multiplicity_and_peak_sets():
-    # Three cuts. The sorted pairs (1,0), (2,0), (2,1) carry states 0,7,9.
-    # Ring events have no central segment and may refer to other addresses.
     hits = np.array(
         [
             [0, 0, 0, 1],

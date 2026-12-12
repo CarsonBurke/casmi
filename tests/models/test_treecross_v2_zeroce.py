@@ -95,7 +95,6 @@ def test_zero_ce_sentinel_bit_exact_invariance_model_and_tta():
     assert torch.equal(o_nan.score, o_neg.score)
     assert torch.equal(o_nan.ce_hat, o_zero.ce_hat)
 
-    # TTA _transform_ce_tensor must also treat CE<=0.0 identically to NaN
     t_nan = _transform_ce_tensor(b_nan["s_ce"], b_nan["s_valid"], ce_mode="fill_nan", ce_value=30.0)
     t_zero = _transform_ce_tensor(b_zero["s_ce"], b_zero["s_valid"], ce_mode="fill_nan", ce_value=30.0)
     t_neg = _transform_ce_tensor(b_neg["s_ce"], b_neg["s_valid"], ce_mode="fill_nan", ce_value=30.0)
@@ -128,7 +127,6 @@ def test_gradients_through_nl_pair_bias_latent_ce_and_perm_sd_floor():
     torch.manual_seed(42)
     model = TreeCrossFormer(_v2_cfg(dropout=0.0)).train()
     batch = _batch(cands=4, p_max=12)
-    # Dropped input CE with known pre-dropout s_ce_true supervises LatentCEEstimator
     batch["s_ce_true"] = batch["s_ce"].clone()
     batch["s_ce_true"][..., 0] = 35.0
     batch["ce"].fill_(float("nan"))
@@ -168,7 +166,6 @@ def test_specdenoise_abc_filters_ringing_above_pmz_and_mass_defect():
     mz = np.array([150.08, 200.10, 299.85, 300.15, 301.15, 180.50], dtype=np.float64)
     w = np.array([0.3, 0.25, 0.15, 0.15, 0.10, 0.05], dtype=np.float32)
     mz_k, w_k, keep = denoise_scan(mz, w, pmz, cfg, charge=1)
-    # 299.85 (ringing 0.30 Da), 301.15 (above pmz+0.45), 180.50 (forbidden mass defect) removed
     assert keep.tolist() == [0, 1, 3]
     assert np.isclose(float(w_k.sum()), 1.0, atol=1e-6)
     assert np.allclose(mz_k, [150.08, 200.10, 300.15])

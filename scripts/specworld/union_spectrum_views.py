@@ -188,7 +188,6 @@ def _pack_slots(base: PackedSpectra, features: PeakFeatureSidecar, slots: pl.Dat
     native = np.empty((total, N_PEAK_FEATURES), dtype=np.float32)
     for target, physical in ((mz, base.mz), (w, base.w)):
         _copy_rows(target, physical, base.off, donor, 1)
-    # The sidecar can omit unrelated packed acquisitions, so its offsets are local to its feature array.
     _copy_rows(native.reshape(-1), features.features.reshape(-1), features.off, donor, N_PEAK_FEATURES)
     _condition_features(native, mz, offsets, precursor)
     packed = replace(base, mz=mz, w=w, feat=None, off=offsets, kept=np.ones(len(donor), dtype=bool),

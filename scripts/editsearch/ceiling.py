@@ -178,7 +178,7 @@ def grammar(t: pl.DataFrame, store: IsomerStore, workers: int, family: float | N
         fwd = pool.map(_forward_task, tasks, 8)
     prods = pl.DataFrame([(q, i, s, p) for q, i, s, ps in fwd for p in ps],
                          schema={"qid": pl.UInt32, "edit": pl.Int32, "seed": pl.String, "product": pl.String}, orient="row")
-    products = prods["product"].unique().to_list()  # one ordering for the keys and their names
+    products = prods["product"].unique().to_list()
     keys = metric_keys_of(products, workers)
     km = pl.DataFrame({"product": products, "pkey": [k.decode() for k in keys]})
     ok = (prods.join(km, on="product").join(t.select(pl.col("qid"), pl.col("key")), on="qid")

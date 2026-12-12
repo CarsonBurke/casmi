@@ -64,7 +64,6 @@ def baseline(tmp_path, monkeypatch):
     split = dict(inputs_sha256={str(path): train._sha(path) for path in (spec, forward, owners, epoch)})
     monkeypatch.setattr(train, "_split", lambda: split)
     monkeypatch.setattr(train, "_source", lambda _: (panel, spec))
-    # This test only has training examples. Consume all of their keys.
     monkeypatch.setattr(train, "_confirm_overlap", lambda split, keys: sum(key is None for key in keys))
     plan = dict(
         split_sha256=train.ARM_A_SHA256,
@@ -168,7 +167,6 @@ def test_bound_acquisitions_through_pack_quarantine_and_trainer(baseline):
         coverage.check_ledger(table, swapped)
     with pytest.raises(ValueError, match="lineage"):
         acq.verify_fit(manifest, dict(table, base_plan_sha256="other"))
-    # Identical parent mass on scans 0 and 1 cannot authenticate a CE swap.
     data = PackedSpectra.load(root / "export/spectra")
     shifted = data.ce.copy()
     shifted[[0, 2]] = shifted[[2, 0]]

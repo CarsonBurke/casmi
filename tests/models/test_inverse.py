@@ -76,12 +76,12 @@ def _same(a: FingerprintRows, b: FingerprintRows) -> bool:
 
 def test_gather_and_concat_match_rowwise(store):
     assert len(store) == len(SMILES)
-    rows = np.array([4, 0, 5, 2, 2])  # 5 has no entries
+    rows = np.array([4, 0, 5, 2, 2])
     assert _same(store.gather(rows), collate_fingerprints([store.get(int(r)) for r in rows]))
     a, b = np.array([3, 5]), np.array([0, 4, 4])
     got = FingerprintRows.concat(store.gather(a), store.gather(b))
     assert _same(got, collate_fingerprints([store.get(int(r)) for r in np.r_[a, b]]))
-    assert got.n == 5 and set(got.row.tolist()) == {0, 2, 3, 4}  # the empty row 1 survives concatenation
+    assert got.n == 5 and set(got.row.tolist()) == {0, 2, 3, 4}
 
 
 def test_dense_first_layer_matches_embedding_bag(store):
@@ -104,7 +104,7 @@ def test_pack_first_fit_decreasing():
     row, off = pack_first_fit(np.array([5, 3, 8, 2, 7, 1]), 10, 3)
     assert row.tolist() == [2, 1, 0, 0, 1, 2] and off.tolist() == [0, 7, 0, 8, 0, 5]
     row, _ = pack_first_fit(np.array([5, 3, 8, 2, 7, 1]), 10, 1)
-    assert row.tolist() == [-1, -1, 0, 0, -1, -1]  # the largest first; the rest fit no row
+    assert row.tolist() == [-1, -1, 0, 0, -1, -1]
 
 
 def test_collate_packs_spectra_and_pads_onto_the_dummy(store):
@@ -179,7 +179,7 @@ def test_spectrum_embeddings_do_not_depend_on_packing():
     ids = list(range(9))
     with torch.no_grad():
         dense = model.spec(collate_spectra(spectra, ids, 32, 64))
-        assert collate_spectra(spectra, ids, 32, 64)["tok_spec"].shape[0] < 9  # really packed
+        assert collate_spectra(spectra, ids, 32, 64)["tok_spec"].shape[0] < 9
         tight = model.spec(collate_spectra(spectra, ids, 32, 33))
         perm = np.random.default_rng(4).permutation(9)
         shuffled = model.spec(collate_spectra(spectra, perm.tolist(), 32, 128))
@@ -194,7 +194,6 @@ def test_residual_stream_stays_float32_under_autocast():
     with torch.autocast("cpu", dtype=torch.bfloat16):
         model.spec(collate_spectra(ToySpectra(3, np.random.default_rng(0)), [0, 1, 2], 32, 64))
     assert seen == [torch.float32] * 2
-
 
 
 def test_unseen_libraries_are_conditioned_as_unknown_or_a_proxy():
@@ -215,8 +214,8 @@ def test_unseen_libraries_are_conditioned_as_unknown_or_a_proxy():
     assert torch.equal(embed("enveda-np-examples"), embed("enveda-180"))
     assert torch.equal(embed("pluskal_ms2"), embed("pluskal_ms2"))
     with pytest.raises(AssertionError):
-        model.spec.condition_unseen_as("riken")  # no training spectra: not a usable proxy
-    model.spec.condition_all_as_unseen()  # as at test: a training library's spectra too
+        model.spec.condition_unseen_as("riken")
+    model.spec.condition_all_as_unseen()
     assert torch.equal(embed("pluskal_ms2"), embed("enveda-180"))
     assert torch.equal(embed("enveda-np-examples"), embed("enveda-180"))
 
@@ -242,10 +241,10 @@ def test_physics_conditioning_cannot_read_the_library_or_domain():
                  lambda: model.spec.condition_unseen_as("unknown")):
         with pytest.raises(ValueError, match="physics"):
             call()
-    model.spec.condition_all_as_unseen()  # every spectrum is conditioned so already: a no-op (scoring, e2s trunks)
+    model.spec.condition_all_as_unseen()
     assert torch.equal(embed(), base)
     with pytest.raises(AssertionError, match="physics"):
-        InverseConfig(**TOY, condition="physics")  # lib_dropout left on
+        InverseConfig(**TOY, condition="physics")
 
 
 TOY = dict(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3)
@@ -264,7 +263,7 @@ def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0
                          fragment_cuts=fragment_cuts, fragment_alternatives=fragment_alternatives)
     bufs = []
     for _ in range(n):
-        mols = rng.choice([0, 1, 2, 3, 4, 6], 6, replace=False)  # 3 positives, then 3 decoys
+        mols = rng.choice([0, 1, 2, 3, 4, 6], 6, replace=False)
         hashes = mols.astype(np.int64) * 11
         slots = np.array([0, 2, 4, 1, 3, 5])
         batch = MolBatch(store.gather(mols), slots, hashes, graphs if joint else None, mols if joint else None)
@@ -294,7 +293,7 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
     cfg = InverseTrainConfig(model=model_cfg, optimizer=optimizer)
     names = stats_names(joint)
     results = []
-    for warmup in (1, 100):  # graph from the second step on; never
+    for warmup in (1, 100):
         torch.manual_seed(0)
         model = InverseModel(cfg.model).cuda()
         opts = make_optimizers(model, hidden_matrices(model), cfg)
@@ -313,7 +312,7 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
         assert (step.graph is not None) == (warmup == 1)
         forward = GraphedForward(model, compiled, step.batch, torch.bfloat16, warmup=1 if warmup == 1 else 100,
                                  pool=step.graph_pool)
-        outs = [forward(bufs[0]) for _ in range(2)]  # eager, then captured (warmup 1)
+        outs = [forward(bufs[0]) for _ in range(2)]
         results.append([p.detach().clone() for p in model.parameters()] + [a.clone() for a in ema.avg] + norms
                        + gradients + [step.totals.clone()] + [v.clone() for v in outs[-1].values()])
     for a, b in zip(*results, strict=True):
@@ -358,14 +357,13 @@ def test_graphs_pack_as_the_forward_model_lays_them_out(graphs):
     """Packed graphs: each molecule a global token then its atoms, pair codes from RDKit's topological
     distances and bond types, global-token codes both ways, everything across molecules masked; slots
     that do not fit are reported and keep the empty layout."""
-    rows = np.array([4, 0, 1, 2, 6, 5])  # 5: unparsable (an empty graph: the global token alone)
+    rows = np.array([4, 0, 1, 2, 6, 5])
     shape = InverseShape(spectra=1, rows=1, row_len=8, peaks=4, mols=8, entries=64, ce_values=MAX_CE_VALUES,
                          graph_rows=2, graph_row_len=16)
     v = shape.views(np.zeros(shape.layout()[1], np.uint8))
     reset_graphs(v, shape.mols - 1)
     slots = np.array([3, 0, 1, 2, 4, 5])
     fit = pack_graphs(graphs, rows, slots, v, pack_first_fit)
-    # 10, 4, 8, 5, 7 and 1 tokens, first-fit decreasing into two rows of 16: ethanol fits neither.
     assert fit.tolist() == [True, False, True, True, True, True]
     L = shape.graph_row_len
     pairs = graph_pairs({k: torch.from_numpy(v[k]) for k in ("g_kind", "g_mol", "g_bond_pos", "g_bond")}).numpy()
@@ -395,7 +393,6 @@ def test_graphs_pack_as_the_forward_model_lays_them_out(graphs):
         own = np.zeros(L, bool)
         own[o : o + 1 + n] = True
         assert (code[np.ix_(own, ~own)] == SPD_MASKED * N_BOND_CODES + NO_BOND).all()
-    # Everything not owned by a packed molecule is the dummy's padding, attending to itself only.
     owned = np.zeros(shape.graph_rows * L, bool)
     for s, ok in zip(slots, fit, strict=True):
         if ok:
@@ -407,7 +404,7 @@ def test_graph_rows_overflow_leaves_molecules_out(graphs, store):
     spectra = ToySpectra(1, np.random.default_rng(0))
     shape = InverseShape(spectra=1, rows=1, row_len=40, peaks=32, mols=8, entries=512, ce_values=MAX_CE_VALUES,
                          graph_rows=1, graph_row_len=12)
-    rows = np.array([4, 6, 1])  # 9 + 1, 6 + 1 and 7 + 1 tokens: only the largest fits one row of 12
+    rows = np.array([4, 6, 1])
     buf, dropped = shape.collate(spectra, [0], MolBatch(store.gather(rows), np.arange(3), None, graphs, rows))
     v = shape.views(buf.numpy())
     assert dropped == 2 and v["mol_valid"][:3].tolist() == [True, False, False]
@@ -436,7 +433,7 @@ def test_annotation_equals_brute_force():
     def ion(counts: dict, delta: float) -> float:
         return sum(MONOISOTOPIC[e] * c for e, c in counts.items()) + delta
 
-    deltas = ion_deltas(1, 22.98977)  # [M+Na]+: protonation and the sodium carrier
+    deltas = ion_deltas(1, 22.98977)
     mz = np.array([ion({"C": 2, "H": 4, "N": 1}, PROTON), ion({"C": 3, "H": 5, "O": 2}, deltas[1]),
                    ion({"C": 5, "H": 9, "N": 1, "O": 2, "S": 1}, PROTON) + 0.01, 77.5, ion({"C": 1, "H": 3, "S": 1}, PROTON)])
     out = np.zeros((len(mz), N_ANN), np.int16)
@@ -465,9 +462,9 @@ def test_joint_loss_layout():
     out = {"spec": F.normalize(torch.randn(B, 8), dim=-1), "mol": F.normalize(torch.randn(M, 8), dim=-1),
            "cross": torch.randn(B, C)}
     mol_valid = torch.ones(M, dtype=torch.bool)
-    mol_valid[[2, 7, M - 1]] = False  # a decoy of spectrum 0, a decoy of 1, the dummy
+    mol_valid[[2, 7, M - 1]] = False
     mol_hash = torch.arange(M)
-    mol_hash[5] = 4  # spectrum 1's decoy shares its key
+    mol_hash[5] = 4
     batch = {"mol_valid": mol_valid, "spec_valid": torch.tensor([True, True, False]), "mol_hash": mol_hash,
              "target_hash": torch.tensor([0, 4, 8])}
     scale = torch.tensor(10.0)
@@ -503,7 +500,6 @@ def test_joint_scores_do_not_depend_on_the_batch(store, graphs, fragment_cuts):
 
     a = run([0, 1], np.array([1, 4, 0, 2, 3, 6]), np.arange(6))
     b = run([3, 0], np.array([6, 2, 3, 4, 1]), np.array([0, 1, 2, 3, 5]))
-    # spectrum 0: slots 0 (row 1), 1 (row 4) in a; slots 5 (row 1), 3 (row 4) of spectrum 1 in b
     assert torch.allclose(a["cross"][0, 0], b["cross"][1, 2], atol=1e-5)
     assert torch.allclose(a["cross"][0, 1], b["cross"][1, 0], atol=1e-5)
     assert torch.allclose(a["mol"][0], b["mol"][5], atol=1e-5) and torch.allclose(a["mol"][1], b["mol"][3], atol=1e-5)
@@ -552,7 +548,7 @@ def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragmen
                           "formula": formulas})
     queries = pl.DataFrame({"qid": [0, 1], "spectra": [[0, 1], [2]]})
     monkeypatch.setattr(score, "amp_dtype", lambda *_: torch.float32)
-    monkeypatch.setattr(score, "BLOCK_CANDS", 3)  # several blocks, each a stretch of the cache order
+    monkeypatch.setattr(score, "BLOCK_CANDS", 3)
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     got = score_candidates(model, {"max_peaks": 32}, cands, queries, spectra, torch.device("cuda"))
@@ -575,7 +571,6 @@ def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragmen
         row = got.row(i, named=True)
         assert row["inv_mean"] == pytest.approx(np.mean(inv), abs=1e-3) and row["inv_max"] == pytest.approx(max(inv), abs=1e-3)
         assert row["xe_mean"] == pytest.approx(np.mean(xe), abs=1e-3) and row["xe_max"] == pytest.approx(max(xe), abs=1e-3)
-
 
 
 def test_batched_annotation_equals_per_spectrum():
@@ -610,7 +605,7 @@ def test_cross_annotations_follow_each_slot_formula(store):
     from casmi.inverse.annotate import KIND_PRECURSOR, annotate_spectrum
 
     spectra = ToySpectra(1, np.random.default_rng(3))
-    spectra.adduct_id[:] = 0  # [M+H]+
+    spectra.adduct_id[:] = 0
     benzoic = SMILES_FORMULAS[4].astype(np.int64)
     spectra.precursor_mz[0] = (benzoic * np.array([MONOISOTOPIC[e] for e in ELEMENTS])).sum() + PROTON
     shape = InverseShape(spectra=1, rows=1, row_len=40, peaks=32, mols=5, entries=512, ce_values=MAX_CE_VALUES,
@@ -630,7 +625,7 @@ def test_cross_annotations_follow_each_slot_formula(store):
     assert (v["x_ann"][0, 0] == v["x_ann"][0, 2]).all()
     assert v["x_ann"][0, 0, 0, A_MATCHED] and (v["x_ann"][0, 0, 0, : len(ELEMENTS)] == benzoic).all()
     assert v["x_ann"][0, 0, 0, A_KIND] == KIND_PRECURSOR and abs(v["x_ann"][0, 0, 0, A_ERR]) <= 1
-    assert not v["x_ann"][0, 1, 0, A_MATCHED]  # ethanol: the precursor is no ion of it
+    assert not v["x_ann"][0, 1, 0, A_MATCHED]
 
 
 def test_foreign_windows_sample_other_formulas_within_the_window():
@@ -642,7 +637,7 @@ def test_foreign_windows_sample_other_formulas_within_the_window():
     mass = np.array([100.2, 100.7, 150.0])
     own = np.array([1, 3, 0])
     q, rows = sample_windows(mono, formula, mass, own, 10.0, 8, np.random.default_rng(1))
-    assert np.bincount(q, minlength=3).tolist() == [8, 8, 0]  # nothing within 10 ppm of 150
+    assert np.bincount(q, minlength=3).tolist() == [8, 8, 0]
     assert (np.abs(mono[rows] - mass[q]) <= mass[q] * 1e-5).all() and (formula[rows] != own[q]).all()
     assert all(len(np.unique(rows[q == i])) == 8 for i in range(2))
 
@@ -650,19 +645,16 @@ def test_foreign_windows_sample_other_formulas_within_the_window():
 def test_batches_put_hard_decoys_first_and_downsample_e180():
     from casmi.inverse.train import DECOY, HARD, OWNER, ContrastiveBatches, InverseTrainConfig
 
-    # Six molecules (4 and 5 e180-only), each with 20 same-formula decoys (hashes 1000 m + row) and 10
-    # hard decoys, the first three of which are also among its same-formula decoys.
     hashes = [np.arange(6), 1000 * np.repeat(np.arange(6), 20) + np.tile(np.arange(20), 6), np.zeros(0, np.int64),
               1000 * np.repeat(np.arange(6), 10) + np.tile(np.r_[0:3, 500:507], 6)]
     mols = SimpleNamespace(hashes=hashes, decoy_rows=lambda m: np.arange(20 * m, 20 * m + 20),
                            hard_rows=lambda m: np.arange(10 * m, 10 * m + 10), foreign_rows=lambda m: np.zeros(0, np.int64))
     cfg = InverseTrainConfig(batch_mols=2, decoys=6, hard=4, foreign=0, e180_share=0.5)
     ds = ContrastiveBatches({m: np.array([m]) for m in range(6)}, mols, cfg, seed=0, downsampled=np.array([4, 5]))
-    assert len(ds) == 6 // 2  # as many steps as without downsampling
+    assert len(ds) == 6 // 2
     for epoch in range(4):
         ds.epoch = epoch
         order = ds.order()
-        # A pass of 0-3 and one of 4, 5, then the start of the next pass.
         assert len(order) == 6 and set(order[:5].tolist()) >= {0, 1, 2, 3} and len(set(order[:5].tolist()) & {4, 5}) == 1
         for b in range(len(ds)):
             chunk, _, src, rows, slots, _ = ds.plan(b)
@@ -679,9 +671,6 @@ def test_batches_put_hard_decoys_first_and_downsample_e180():
 def test_matched_negatives_share_formula_and_acquisition_domain():
     from casmi.inverse.train import DECOY, OWNER, ContrastiveBatches, InverseTrainConfig, MatchedPools
 
-    # Eight structures: 0-3 of formula A, 4-7 of formula B. Spectra 2m and 2m + 1 are structure m's; domains by
-    # spectrum make structures 0, 1, 4, 5 domain 0 only, 2 and 6 domain 1 only, 3 and 7 both. Structure 1 shares
-    # structure 0's metric key.
     formula = np.repeat(np.array([[6, 12], [7, 14]], np.int16), 4, 0)
     groups = {m: np.array([2 * m, 2 * m + 1]) for m in range(8)}
     domain = np.array([0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1])
@@ -705,7 +694,7 @@ def test_matched_negatives_share_formula_and_acquisition_domain():
             matched = r[1:][s[1:] == OWNER]
             expected = {o for o in pools.pool(m, domain[spec[i]]).tolist() if hashes[0][o] != hashes[0][m]}
             assert set(matched.tolist()) <= expected and len(matched) == min(2, len(expected))
-            assert (s[1:] == DECOY).sum() == cfg.decoys - len(matched)  # the short pool falls back to decoys
+            assert (s[1:] == DECOY).sum() == cfg.decoys - len(matched)
 
 
 FRAGMENT_SMILES = ["CCO", "c1ccccc1O", "O=C(O)c1ccccc1", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "C1CC2CCC1C2", "C" * 70 + "O"]
@@ -753,7 +742,6 @@ def test_fragment_matches_equal_brute_force():
     off, masses, cuts, masks = molecule_fragments(*store.gather(np.arange(len(FRAGMENT_SMILES))), 2)
     deltas = np.stack([ion_deltas(1, np.nan), ion_deltas(1, 22.98977), ion_deltas(-1, np.nan)])
     pair_mol, pair_spec = np.repeat(np.arange(len(FRAGMENT_SMILES)), 3), np.tile(np.arange(3), len(FRAGMENT_SMILES))
-    # Per pair: fragment ions (shifted by -3..3 H, jittered within and beyond tolerance) and random m/z.
     mz = np.zeros((len(pair_mol), 40))
     for p, (i, s) in enumerate(zip(pair_mol, pair_spec, strict=True)):
         f = rng.integers(off[i], off[i + 1], 30)
@@ -853,15 +841,13 @@ def test_collated_fragment_evidence_is_each_slot_molecules(store, graphs):
         match_fragments(*frags, np.array([0]), np.array([0]), mz, np.array([mz.shape[1]]), delta[None], code, mask, stat)
         assert (v["x_frag"][s, slot % 3] == code[0]).all() and (v["x_fatoms"][s, slot % 3] == unpack_atoms(mask[0])).all()
         assert (v["x_fstat"][s, slot % 3] == stat[0]).all()
-    assert (v["x_frag"][0, 0, 1:] > 0).sum() >= 5  # benzoic acid explains its planted ions
-    assert v["x_frag"][1, 0, 0] > 0 and v["x_frag"][1, 1, 0] == 0  # spectrum 1: the precursor is phenol, no acetic acid
+    assert (v["x_frag"][0, 0, 1:] > 0).sum() >= 5
+    assert v["x_frag"][1, 0, 0] > 0 and v["x_frag"][1, 1, 0] == 0
 
 
 def test_batches_draw_switch_decoys_into_decoy_slots_and_only_when_configured():
     from casmi.inverse.train import DECOY, HARD, OWNER, SWITCH, ContrastiveBatches, InverseTrainConfig
 
-    # Four molecules, each with 20 same-formula decoys (hashes 1000 m + row), 6 hard decoys and 6 switch decoys; the
-    # first two switch decoys share keys with hard decoys 0 and 1 and the third with same-formula decoy 2.
     n = 4
     empty = np.zeros(0, np.int64)
     hashes = [np.arange(n), 1000 * np.repeat(np.arange(n), 20) + np.tile(np.arange(20), n), empty,
@@ -888,12 +874,11 @@ def test_batches_draw_switch_decoys_into_decoy_slots_and_only_when_configured():
                 mine = (slots >= i * C) & (slots < (i + 1) * C)
                 s, r = src[mine], rows[mine]
                 assert s[0] == OWNER and (s == HARD).sum() == 2 and (s == SWITCH).sum() == 4 and (s == DECOY).sum() == 4
-                assert (s[1:3] == HARD).all() and (s[3:7] == SWITCH).all()  # hard, then switch, then same-formula
+                assert (s[1:3] == HARD).all() and (s[3:7] == SWITCH).all()
                 keys = [int(hashes[k][j]) for k, j in zip(s[1:], r[1:], strict=True)]
                 assert len(set(keys)) == cfg.decoys and all(k // 1000 == m for k in keys)
                 assert sorted(slots[mine].tolist()) == list(range(i * C, (i + 1) * C))
     assert set(calls) == {SWITCH}
-    # Off: the switch table is never read, so no draw is made from it and the plan's random stream is the old one.
     calls.clear()
     off = ContrastiveBatches(groups, mols, InverseTrainConfig(batch_mols=2, decoys=10, hard=2, foreign=0), seed=0)
     off.plan(0)
@@ -925,11 +910,9 @@ def test_bit_head_reads_each_spectrum_structures_bits_and_starts_at_the_prior():
     y, found = head.targets(torch.tensor([10, 5, -7, 40, 99]))
     assert found.tolist() == [True, False, True, True, False]
     assert torch.equal(y[[0, 2, 3]], torch.from_numpy(bits[[2, 0, 4]]).float())
-    # At the start the logits are the table's bit log-odds whatever the embedding.
     spec = torch.randn(4, 8, requires_grad=True)
     p = torch.from_numpy(bits.mean(0)).float().clamp(1e-4, 1 - 1e-4)
     assert torch.allclose(torch.sigmoid(head.net(spec)), p.expand(4, -1), atol=1e-5)
-    # The loss: mean over bits and over counted spectra with bits; uncounted or unknown spectra add nothing.
     h = torch.tensor([3, 11, 99, 40])
     counted = torch.tensor([True, True, True, False])
     loss = head(spec, h, counted)
@@ -966,5 +949,5 @@ def test_with_bit_head_adds_the_weighted_head_loss_on_counted_spectra():
 
     head.forward = fake
     loss, stats = with_bit_head(out, torch.tensor(1.0), batch, loss_fn=base, head=head, weight=2.0)
-    assert seen["counted"].tolist() == [True, False, False]  # spectrum 1's positive (slot C) is invalid, 2 is invalid
+    assert seen["counted"].tolist() == [True, False, False]
     assert loss.item() == 2.5 and stats.tolist() == [1.5, 0.25, 0.5]

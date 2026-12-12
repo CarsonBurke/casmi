@@ -72,8 +72,6 @@ def test_required_columns_are_observed_and_disallow_arbitrary_panels():
 def test_interleaved_owner_scoring_matches_individual_calls():
     from casmi.v8_unify import decision
 
-    # One qid has four E2E and two other observations. The second has
-    # only other observations. Batch-wide coverage would incorrectly tie.
     other = [-1.0, 1.0, 1.0, 2.0, None, None]
     frame = pl.DataFrame(
         {

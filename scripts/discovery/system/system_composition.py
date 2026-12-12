@@ -11,9 +11,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import ceil, floor
 
-# Multi-scan owners per source stratum, in the frozen far-panel record.
 MULTI = {"natural": 40, "deleted": 167, "controls": 139}
-NEW_MASKS = 502  # 37395, system-donors. An alternative to the instrument split.
+NEW_MASKS = 502
 
 
 @dataclass(frozen=True)
@@ -97,8 +96,6 @@ def reverse(source, later):
     n = source.single + source.multiple
     size = later.single + later.multiple
     envelope = later.standardize(source.single, n)
-    # At fixed later rates the single-scan decline increases with h while
-    # the multi-scan decline decreases. Only the crossing's neighbors matter.
     lo, hi = source.feasible
     best = None
     for z in range(later.feasible[0], later.feasible[1] + 1):
@@ -206,7 +203,6 @@ def analyze(system, rank):
 
     def with_free(n, fixed=None):
         fixed = fixed or Count(0, 0)
-        # If using the known masked result, count those owners inside the free group.
         return decompose(
             source,
             target,
@@ -233,7 +229,6 @@ def analyze(system, rank):
         free_instrument_masked_fixed=with_free(tims, masked),
         scan=decompose(source, target, tuple(r for r, _ in endpoints)),
         reverse=reverse(scan, ScanTotals(single, target.n - single, target.hits, (0, target.hits))),
-        # Member and masked singleton hit ranges [3,7] and [4,9] in 37517.
         reverse_37517=reverse(scan, ScanTotals(single, target.n - single, target.hits, (7, 16))),
         source_single_hits_at_scan_endpoints=[h for _, h in endpoints],
         member_single=member_single,
@@ -243,7 +238,6 @@ def analyze(system, rank):
             min(member_single, members.n - member_tims),
         ),
         joint=compatible(scan, members, member_single, member_tims),
-        # 37517 published marginal count bounds only. They are necessary conditions.
         joint_37517=compatible(
             scan, members, member_single, member_tims, new_hits=(8, 11), single_hits=(3, 7)
         ),

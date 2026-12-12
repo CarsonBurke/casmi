@@ -15,19 +15,19 @@ from numba import njit, prange
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES
 from casmi.inverse.annotate import I_H, M_H, MAX_MATCHES, RDBE_WEIGHT, TOL_ABS, TOL_PPM
 
-ALTS = 4  # alternatives kept per peak
-ERR_UNIT = 1e-7  # mass errors are stored in 0.1 ppm
-ISO_KINDS = 6  # ion kind (0 proton, 1 carrier) + 2 * iso_order (0 mono, 1 M+1, 2 M+2)
+ALTS = 4
+ERR_UNIT = 1e-7
+ISO_KINDS = 6
 I_C = ELEMENT_INDEX["C"]
 I_S = ELEMENT_INDEX["S"]
 I_Cl = ELEMENT_INDEX["Cl"]
 I_Br = ELEMENT_INDEX["Br"]
-DM_13C = 1.003354835  # 13C - 12C
+DM_13C = 1.003354835
 DM_2C13 = 2.0 * DM_13C
-DM_34S = 1.9957959  # 34S - 32S
-DM_37CL = 1.9970499  # 37Cl - 35Cl
-DM_81BR = 1.9979535  # 81Br - 79Br
-_ISO_PRIORITY = 1e3  # Da offset per iso_order so monoisotopic always outranks M+1 which outranks M+2
+DM_34S = 1.9957959
+DM_37CL = 1.9970499
+DM_81BR = 1.9979535
+_ISO_PRIORITY = 1e3
 
 
 @njit(cache=True)
@@ -74,7 +74,7 @@ def annotate_top(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, alt: n
                         n[q] += 1
                     if e_abs >= best[q, A - 1]:
                         continue
-                    a = A - 1  # insert, keeping the alternatives nearest first
+                    a = A - 1
                     while a > 0 and best[q, a - 1] > e_abs:
                         best[q, a] = best[q, a - 1]
                         err[q, a] = err[q, a - 1]
@@ -195,14 +195,12 @@ def annotate_top_iso(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, al
                     if np.isnan(deltas[k]):
                         continue
                     r0 = mz_q - deltas[k] - m
-                    # iso = 0 (monoisotopic)
                     h = int(np.round(r0 / M_H))
                     if 0 <= h <= h_max and rdbe0 - 0.5 * h >= -1.0:
                         resid = r0 - h * M_H
                         e_abs = abs(resid)
                         if e_abs <= tol:
                             _insert_alt(q, e_abs, resid, mz_q, k, heavy, counts, nh, h, best, alt, err, kind, n)
-                    # iso = 1 (13C)
                     if has_c1:
                         r1 = r0 - DM_13C
                         h = int(np.round(r1 / M_H))
@@ -211,7 +209,6 @@ def annotate_top_iso(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, al
                             e_abs = abs(resid)
                             if e_abs <= tol:
                                 _insert_alt(q, _ISO_PRIORITY + e_abs, resid, mz_q, k + 2, heavy, counts, nh, h, best, alt, err, kind, n)
-                    # iso = 2 (best valid M+2 channel for this subformula)
                     if nm2 > 0:
                         best_e2 = np.inf
                         best_res2 = 0.0

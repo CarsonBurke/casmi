@@ -213,7 +213,6 @@ def main() -> None:
         h1_fams = h1_p.owners["family"].to_numpy()
         np_fams = np_p.owners["family"].to_numpy()
 
-        # Arm 0: Exact deployed v8-release (0.526 LB)
         v8_bundle = load_bundle(check_unsealed(V8_E0_DIR / "model_bundle.json"))
         w1_v8_arch = pl.read_parquet(check_unsealed(V8_E0_DIR / "w1_paired_rr.parquet")).sort("qid")
         rr_w1_v8 = (
@@ -259,7 +258,6 @@ def main() -> None:
             w1_rr=rr_w1_v8, w1_owners=w1_p.owners, h1_rr=rr_h1_v8, np500_rr=rr_np_v8, protocol_meta=proto, cfg=bcfg
         )["bmg"]
 
-        # Attach upgraded engines ALONGSIDE v8 clean-corpus engines
         ev_ep1 = check_unsealed(ISODIFF_DIR / "eval_ep1_full")
         w1_sl = _attach_extra_upgraded(
             w1_p.slots,
@@ -289,7 +287,6 @@ def main() -> None:
             iso_path=ev_ep1 / "np500_isodiff.parquet",
         )
 
-        # SpecUni 5m NoRAG ONLY (100% RAG-free, NEVER specuni_p_absent!)
         w1_keys, w1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "w1")
         h1_keys, h1_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "h1")
         np_keys, np_pm = _load_per_model_with_v29(V11_CACHE, V12_CACHE, "np500")
@@ -323,7 +320,6 @@ def main() -> None:
         h1_u64_su = _mask_scores_to_union64(h1_sl_su, stage_b_cols)
         np_u64_su = _mask_scores_to_union64(np_sl_su, stage_b_cols)
 
-        # Canonical SwapGuard tables
         e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
         e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
         sg_r, sg_p, sg_q = load_swapguard_tables(
@@ -369,9 +365,7 @@ def main() -> None:
             flush=True,
         )
 
-        # Focused Round-3 arms (ALL verified SwapGuard PASS + centered_hyp_phys=True!)
         arms: list[R3ArmSpec] = [
-            # 1. ZeroSU Ultra-Lean (v8 clean-corpus + Dual-Forward ONLY — fastest 16m 2xT4 serving!)
             R3ArmSpec(
                 name="r3_1_zerosu_ultralean_bal",
                 desc="ZeroSU Ultra-Lean: v8 clean E2E-v10.2 + TC-v7b + Dual-Fwd (50/50 Fwd5+Fwd6b + Fwd4.5) @ 35/15/50, additive+centered_hyp",
@@ -379,7 +373,6 @@ def main() -> None:
                 fixed_weights=(0.35, 0.15, 0.50),
                 use_u64_slate=True,
             ),
-            # 2. ZeroSU Dual-E2E + TC-v7b + Dual-Forward (4 clean engines, balanced 22/18/15/45)
             R3ArmSpec(
                 name="r3_2_zerosu_duale2e_bal_u64",
                 desc="ZeroSU Dual-E2E: E2E-v10.2 + E2E-v2 stepped + TC-v7b + Dual-Fwd @ 22/18/15/45, additive+centered_hyp (U64)",
@@ -394,7 +387,6 @@ def main() -> None:
                 fixed_weights=(0.22, 0.18, 0.15, 0.45),
                 use_u64_slate=False,
             ),
-            # 3. ZeroSU Full-PurePhys: Dual-E2E + TC-v7b + TC-v3 NoRAG + Dual-Forward (balanced 22/18/12/12/36)
             R3ArmSpec(
                 name="r3_3_zerosu_full_bal_u64",
                 desc="ZeroSU Full-PurePhys: E2E-v10.2 + E2E-v2 stepped + TC-v7b + TC-v3 NoRAG + Dual-Fwd @ 22/18/12/12/36 (U64)",
@@ -409,7 +401,6 @@ def main() -> None:
                 fixed_weights=(0.22, 0.18, 0.12, 0.12, 0.36),
                 use_u64_slate=False,
             ),
-            # 4. ZeroSU Full-PurePhys with OOF-fitted PurePhysics on common-coverage rows (requiring fwd5+fwd6 finite!)
             R3ArmSpec(
                 name="r3_4_zerosu_full_oof_u64",
                 desc="ZeroSU Full-PurePhys: E2E-v10.2 + E2E-v2 stepped + TC-v7b + TC-v3 NoRAG + Dual-Fwd (common-cov OOF phys, U64)",
@@ -418,7 +409,6 @@ def main() -> None:
                 use_u64_slate=True,
                 min_weight_share=0.10,
             ),
-            # 5. CleanLib + SpecUni 5m NoRAG (100% RAG-free SpecUni!) + Dual-E2E + TC-v3 NoRAG + Dual-Forward
             R3ArmSpec(
                 name="r3_5_su5nr_duale2e_tcv3nr_u64",
                 desc="CleanLib + SpecUni 5m NoRAG: SU5m-NoRAG + E2E-v10.2 + E2E-v2 + TC-v3 NoRAG + Dual-Fwd @ 25/15/12/10/38 (U64)",
@@ -658,7 +648,6 @@ def main() -> None:
             bundles[spec.name] = bnd
             gc.collect()
 
-        # Cross-slate parity check: evaluate best ZeroSU (U64) on full K=96 AND vice versa
         dom_arms = [n for n, r in results.items() if r["dominates_v8"]]
         print(f"\n[3/4] Cross-slate parity check (dominating_arms={dom_arms})...", flush=True)
         best_overall = max(dom_arms, key=lambda n: results[n]["bmg"]) if dom_arms else max(results, key=lambda n: results[n]["bmg"])
@@ -673,7 +662,6 @@ def main() -> None:
         rec_alt, _ = _eval_arm(win_sp, alt_w1, alt_h1, alt_np, tag=alt_tag, pretrained=bundles[best_overall])
         results[alt_tag] = rec_alt
 
-        # Save all bundles + export winner
         print("\n[4/4] Saving bundles, exporting winner & writing Round-3 report...", flush=True)
         bnd_dir = args.out_dir / "bundles"
         bnd_dir.mkdir(parents=True, exist_ok=True)

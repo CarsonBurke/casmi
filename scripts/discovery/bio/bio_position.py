@@ -39,8 +39,6 @@ def cuts(i, blocked):
 
 
 def support(frame):
-    # The candidate's own branch composition and every positional isomer of it
-    # are removed together. A marked core fixes its own formula.
     return frame.with_columns((C("sub_formula").n_unique().over("core") - 1).alias("other"))
 
 

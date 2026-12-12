@@ -10,7 +10,6 @@ from scripts.v34 import nomination_hold_judge as comparison
 from scripts.v35 import hold, hold_hard, hold_judge, nested_grade, provenance
 from scripts.v35.hold_judge import digest
 
-# The V34 reference header and the 37333 source inventory independently recorded this SHA.
 LEGACY_JUDGE = "ecf14fcabacc3260cef80d9a8367eaa8bbb7d2a57be725cc7358461109a5372a"
 
 
@@ -69,7 +68,6 @@ def issued(tmp_path, monkeypatch):
 
 def test_authenticated_old_reference_stops_before_opening_v34_tape(issued, monkeypatch):
     issue = issued[0]
-    # Pin a synthetic report, with valid seal and audit but the historical judge.
     reference = _header(
         comparison.REPORT, judge=LEGACY_JUDGE, sealed=comparison.SEALED, audit=comparison.AUDIT
     )
@@ -100,7 +98,6 @@ def test_hard_issue_rejects_one_changed_dependency_before_scores(tmp_path, monke
     old = _header(hold_hard.ISSUED, sources=legacy, **fields)
     with pytest.raises(ValueError, match="wrong prediction lineage"):
         hold_hard.grade(old)
-    # A matching inventory gets to the synthetic tape and still enforces its digest.
     hold_hard.TAPE.write_bytes(b"untrusted synthetic tape")
     live = _header(hold_hard.ISSUED, sources=current, **fields)
     with pytest.raises(ValueError, match="protocol input changed"):
@@ -118,7 +115,6 @@ def test_nested_teacher_reads_issue_independently_of_historical_grade(issued, mo
         monkeypatch.setattr(nested_grade, key, value)
     start = np.arange(0, len(values) + 1, 4)
     assert nested_grade.compare_teacher(start, values) == 0.0
-    # This is below the numerical tolerance. It still reverses an exact comparison.
     changed = values.copy()
     changed[1], changed[2] = values[2], values[1]
     with pytest.raises(ValueError, match="teacher logits or ranks differ"):

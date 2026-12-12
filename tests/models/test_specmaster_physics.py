@@ -121,11 +121,11 @@ def test_big_endian_morgan_tanimoto_mining():
     rng = np.random.default_rng(123)
     bits_own = rng.integers(0, 2, size=(2, 2048), dtype=np.uint8)
     bits_cand = np.zeros((4, 2048), dtype=np.uint8)
-    bits_cand[0] = bits_own[0]  # identical to owner 0 (different key -> tan=1.0)
+    bits_cand[0] = bits_own[0]
     bits_cand[1] = bits_own[0].copy()
-    bits_cand[1, :500] = 0  # partial overlap
-    bits_cand[2] = 1 - bits_own[0]  # disjoint -> tan=0.0
-    bits_cand[3] = bits_own[1]  # identical to owner 1
+    bits_cand[1, :500] = 0
+    bits_cand[2] = 1 - bits_own[0]
+    bits_cand[3] = bits_own[1]
 
     fp_own = pack_morgan_bits_big_endian(bits_own)
     fp_cand = pack_morgan_bits_big_endian(bits_cand)
@@ -134,7 +134,6 @@ def test_big_endian_morgan_tanimoto_mining():
     assert np.array_equal(pop_own, bits_own.sum(axis=1))
     assert np.array_equal(pop_cand, bits_cand.sum(axis=1))
 
-    # Verify big-endian MSB matches bit 0
     one_bit = np.zeros((1, 2048), dtype=np.uint8)
     one_bit[0, 0] = 1
     assert int(pack_morgan_bits_big_endian(one_bit)[0, 0]) == (1 << 63)
@@ -158,7 +157,6 @@ def test_big_endian_morgan_tanimoto_mining():
 
 
 def test_skipped_swap_preserves_orig_target_idx():
-    # Case 1: all same formula -> swaps must be skipped, carrying exact orig_target_idx
     same_bags = [
         {"formula": "C10H12O2", "precursor_mz": 165.09, "spectra": [1], "mol_rows": [10, 11], "truth_idx": 1},
         {"formula": "C10H12O2", "precursor_mz": 165.09, "spectra": [2], "mol_rows": [12, 13], "truth_idx": 0},
@@ -170,7 +168,6 @@ def test_skipped_swap_preserves_orig_target_idx():
         assert p["orig_target_idx"] == p["truth_idx"]
         assert p["is_swapped"] is False
 
-    # Case 2: distinct formulas -> genuinely swapped, carrying exact orig_target_idx
     diff_bags = [
         {"formula": "C10H12O2", "precursor_mz": 165.09, "spectra": [1], "mol_rows": [10, 11], "truth_idx": 1},
         {"formula": "C15H20O4", "precursor_mz": 265.14, "spectra": [2], "mol_rows": [12, 13], "truth_idx": 0},
@@ -185,7 +182,6 @@ def test_skipped_swap_preserves_orig_target_idx():
 def test_s_null_exact_zero_vanishing():
     cfg = _tiny_cfg()
     model = SpecMasterPhysicsV1(cfg).eval()
-    # Give non-zero weights to score_out so any un-gated bias would show up!
     with torch.no_grad():
         model.slate_duel.score_out.weight.fill_(0.25)
 
@@ -215,7 +211,6 @@ def test_zero_ce_bit_exact_parity_and_q_e_slate_invariance():
     assert float((out_zero.ce_latent - out_nan.ce_latent).abs().max()) == 0.0
     assert float((out_zero.log_pi_latent - out_nan.log_pi_latent).abs().max()) == 0.0
 
-    # Slate invariance of q(e | S): replace candidate tensors with completely different random tensors
     spec_bag, a, av, cv, ll, ep, gp, pp, ps = in_zero
     in_diff_slate = (spec_bag, a * -2.0 + 1.0, av, cv, ll * 0.1, ep * 0.5, gp * -1.0, pp * 0.3, ps * 2.0)
     with torch.no_grad():
@@ -234,14 +229,13 @@ def test_reciprocal_flip_detach_and_loss_gradients():
     ll = ll.clone().requires_grad_(True)
     out = model.forward_from_precomputed_physics(spec_bag, a, av, cv, ll, ep, gp, pp, ps, chunk_k=6)
 
-    # Check reciprocal flip detaches ll_fwd before beta_fwd
     grad_ll_from_flip = torch.autograd.grad(out.s_flip.sum(), ll, retain_graph=True, allow_unused=True)[0]
     assert grad_ll_from_flip is None or float(grad_ll_from_flip.abs().max()) == 0.0
 
     meta = {
         "bag_c_valid": cv,
         "bag_is_perm": torch.tensor([False, False, True, True]),
-        "bag_is_swapped": torch.tensor([False, False, True, False]),  # 1 swapped, 1 skipped!
+        "bag_is_swapped": torch.tensor([False, False, True, False]),
         "bag_truth": torch.tensor([0, 1, 2, 3]),
         "bag_orig_target": torch.tensor([0, 1, 2, 3]),
         "bag_recip_pid": torch.tensor([0, 0, -1, -1]),
@@ -251,7 +245,6 @@ def test_reciprocal_flip_detach_and_loss_gradients():
     assert torch.isfinite(losses["loss"])
     losses["loss"].backward()
 
-    # Check freeze/unfreeze + L2-SP
     snap = model.head1_snapshot()
     assert float(model.l2_sp_loss(snap).detach()) == 0.0
     model.freeze_head1()
@@ -271,7 +264,6 @@ def test_chunked_inference_parity_and_full_param_count():
         o_chunk = model.forward_from_precomputed_physics(*inputs, chunk_k=4)
     assert torch.allclose(o_full.s_total, o_chunk.s_total, atol=1e-5, rtol=1e-4)
 
-    # Full default config parameter count in 35-55M range
     full_cfg = SpecMasterPhysicsConfig()
     full_model = SpecMasterPhysicsV1(full_cfg)
     n_p = full_model.param_count()
@@ -316,13 +308,11 @@ def test_head1_matches_native_forward_v6b_and_edge_cap_invariance():
 
     packed = pack_specmaster_bags(bags, ms, sp, c_max=3, s_max=2, p_max=64, hits=8, b_perm=0, denoise_mode="ABC")
 
-    # Warm-start SpecMasterPhysicsV1 from Forward-v6b
     cfg = SpecMasterPhysicsConfig(d_spec=64, spec_layers=1, spec_heads=4, d_cross=64, cross_layers=1, cross_heads=4, d_slate=64, slate_layers=1, slate_heads=4, s_max=2, p_max=64, dropout=0.0, grad_checkpoint=False)
     model = SpecMasterPhysicsV1(cfg).eval()
     model.load_forward_v6b_warm_start(ckpt)
     model.freeze_head1()
 
-    # 1. Compare SpecMasterPhysicsV1 Head-1 ll_fwd vs native ForwardPhysicsV5.forward_matched
     with torch.no_grad():
         spec_out = model.spec_enc(packed.spec_bag, apply_ce_dropout=False)
         meta_ext = dict(packed.meta)
@@ -331,7 +321,6 @@ def test_head1_matches_native_forward_v6b_and_edge_cap_invariance():
             packed.raw, packed.shape, spec_out, meta_ext, n_real_pairs=packed.n_real_pairs
         )
 
-        # Native ForwardPhysicsV5.forward_matched on identical expanded batch
         batch_d, match_d = expand(packed.raw, packed.shape)
         s_peaks = packed.raw["s_peaks"].long()
         up_spec, _, up_valid, _ = segments(s_peaks, int(packed.shape.upeaks))
@@ -354,7 +343,6 @@ def test_head1_matches_native_forward_v6b_and_edge_cap_invariance():
     max_diff = float((ll_sm - nat_ll_bk).abs().max())
     assert max_diff <= 1e-4, f"Head-1 ll_fwd diverged from native Forward-v6b: max_diff={max_diff}"
 
-    # 2. Edge-capacity invariance (edges vs edges * 2) AND Stage-1 frag_to_peak gradient check!
     shape_2x = replace(packed.shape, edges=packed.shape.edges * 2)
     model.train()
     model.freeze_head1()

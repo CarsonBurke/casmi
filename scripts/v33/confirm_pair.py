@@ -373,9 +373,6 @@ def _models(binding: dict):
             and meta["effective_k_total"] == 128,
             "unexpected model",
         )
-        # The only permitted config difference is training-time requires_grad.
-        # Both models use the same static host pack in eval and run their own
-        # Forward discovery, absent peak selection and candidate scoring.
         model.joint_cfg = replace(model.joint_cfg, freeze_forward=True)
         models.append(model)
     return models
@@ -397,15 +394,12 @@ def _paired_forward(bags, models, ms, spectra, stream) -> np.ndarray:
             out = model(sub, ms, spectra, prepacked_all=packed)
             score, valid = out["ll_total"], out["cand_valid"]
             _require(score.shape == valid.shape == (len(sub), max(sizes)), "unexpected output shape")
-            # Keep all masks, including padded slots, until one device-to-host transfer.
             parts.extend((score.float(), valid.float()))
             del out
         blocks.append(torch.stack(parts, dim=-1).flatten(0, 1))
     _require(seen == len(bags) and len(models) == 2, "incomplete replay")
     raw = torch.cat(blocks).cpu().numpy()
     _require(np.array_equal(raw[:, 1], raw[:, 3]), "pair scored different slates")
-    # Reconstruct the exact expected mask from the batch boundaries, never
-    # drop a candidate because the model failed to produce a score.
     mask = np.concatenate(expected)
     _require(np.array_equal(mask, raw[:, 1]), "scored candidate mask differs from the packed slate")
     return raw[mask, ::2]
@@ -453,8 +447,6 @@ def _aggregate(families: dict[int, int], retained: set[int], meta: list[dict], s
         rr[rows, j] = grouped_rr(starts, truth, scores[:, j], keys=keys)
     _require(np.isfinite(rr).all(), "missing truth in a retained bag")
 
-    # Shared draws of connected families. Sum paired owner deltas, then
-    # normalize by the number of owners drawn, including all retrieval misses.
     delta = rr[:, 0] - rr[:, 1]
     _, cluster = np.unique([families[i] for i in order], return_inverse=True)
     counts = np.bincount(cluster)
@@ -497,7 +489,6 @@ def _compare(plan: dict, *, dev: bool) -> dict:
 
 
 def replay() -> dict:
-    # The fixed shared declaration inode also serializes retry after an interruption.
     with DECLARATION.open("rb") as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         _require(not RECEIPT.exists(), "confirmation already spent")

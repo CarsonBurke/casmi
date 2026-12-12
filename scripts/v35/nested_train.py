@@ -80,8 +80,6 @@ def _double(batch):
 
 @torch.no_grad()
 def _target(teacher_model, full, device):
-    # Separate lifetime from the small view. Only one scalar per training
-    # question crosses the full-to-visible boundary.
     rows, values = [], []
     for batch in train.prepare(full, device, training=False):
         rows.append(_indices(batch.slots, full["start"]))

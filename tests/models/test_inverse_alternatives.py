@@ -152,7 +152,7 @@ def test_alternative_head_permutations_masks_gradients_and_compile():
            "mask": torch.zeros(2, 8, 1, dtype=torch.uint8, device=device)}
     atoms = torch.zeros(2, 8, 5, dtype=torch.bool, device=device)
     atoms[:, :4, :2] = True
-    atoms[:, 0] = True  # whole molecule: complement must be exactly empty in BF16 too
+    atoms[:, 0] = True
     atoms[:, 2, :2] = False
     atoms[:, 2, 2:4] = True
 
@@ -190,9 +190,6 @@ def test_alternative_head_permutations_masks_gradients_and_compile():
     for name in ("frag_states.weight", "alt_error.weight", "alt_attention.q.weight"):
         gradient = dict(head.named_parameters())[name].grad
         assert gradient is not None and torch.isfinite(gradient).all() and gradient.abs().sum() > 0
-    # The deployed recipe zeroes both fragment projection and attention output.
-    # Verify that its error embedding gives this branch a route to learn, rather
-    # than relying only on a nonzero-initialized test head.
     from dataclasses import replace
     fresh = CrossHead(replace(cfg, zero_init=True)).to(device)
     optimizer = torch.optim.SGD(fresh.parameters(), lr=.02)

@@ -128,11 +128,9 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
     right_df.write_parquet(sd_dir / "sg_right.parquet")
     perm_df.write_parquet(sd_dir / "sg_perm.parquet")
 
-    # 1. Missing sdelta_provenance.json MUST fail closed (never fail open).
     with pytest.raises(RuntimeError, match="missing sdelta provenance sidecar"):
         mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
-    # 2. Sidecar missing sg_perm_parquet_sha256 MUST fail closed.
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps({"sg_perm_donor_sha256": mod._sha256_file(reg_queries)})
     )
@@ -147,7 +145,6 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
     mod._write_sdelta_packed_provenance(packed_dir, reg_queries)
     valid_packed_prov = json.loads((packed_dir / "packed_provenance.json").read_text())
 
-    # 3. Mismatched sidecar donor SHA-256 MUST fail closed.
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps(
             {
@@ -160,7 +157,6 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="sg_perm_donor_sha256"):
         mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
-    # 4. Matching sidecar + distinct permuted scores passes with sidecar_verified=True.
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps(
             {
@@ -174,7 +170,6 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
     assert prov_ok["sidecar_verified"] is True
     assert prov_ok["sdelta_perm_vs_right_diff_frac"] == 1.0
 
-    # 5. Silent substitution of sg_right into sg_perm MUST fail closed even if sidecar matches.
     right_df.write_parquet(sd_dir / "sg_perm.parquet")
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps(
@@ -199,16 +194,13 @@ def test_rescore_heavy_duel_ckpt_sha256_fail_closed(tmp_path: Path) -> None:
     ckpt_a.write_bytes(b"checkpoint-A-bytes")
     ckpt_b.write_bytes(b"checkpoint-B-bytes")
 
-    # 1. Missing sidecar MUST fail closed before loading any model.
     with pytest.raises(RuntimeError, match="missing provenance sidecar"):
         mod.run_rescore_heavy_duel(out_dir, ckpt_path=ckpt_a, prefix="su33_")
 
-    # 2. Write sidecar bound to ckpt_a + all 5 parquets.
     sha_a = mod._sha256_file(ckpt_a)
     mod._write_specuni_provenance(out_dir, "su33", ckpt_a, sha_a)
     assert mod._verify_specuni_ckpt_provenance(out_dir, "su33", ckpt_a) == sha_a
 
-    # 3. Calling rescore_heavy_duel with a different checkpoint MUST fail closed.
     with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):
         mod.run_rescore_heavy_duel(out_dir, ckpt_path=ckpt_b, prefix="su33_")
 
@@ -224,7 +216,6 @@ def test_rescore_heavy_duel_parquet_sha256_fail_closed(tmp_path: Path) -> None:
     sha_a = mod._sha256_file(ckpt_a)
     mod._write_specuni_provenance(out_dir, "su33", ckpt_a, sha_a)
 
-    # Mutate one scored parquet after provenance was written -> MUST fail closed!
     pl.DataFrame(
         {
             "qid": [1],
@@ -248,11 +239,9 @@ def test_merge_fails_closed_on_missing_or_stale_specuni_sidecar(tmp_path: Path) 
     ckpt = tmp_path / "su33.pt"
     ckpt.write_bytes(b"su33-bytes")
 
-    # 1. Missing su33_provenance.json MUST fail closed before reading/publishing scores.
     with pytest.raises(RuntimeError, match="missing provenance sidecar"):
         mod.run_merge_and_verify(out_dir, prefix="su33_")
 
-    # 2. Write valid sidecar, then mutate w1.parquet -> MUST fail closed on stale hash.
     mod._write_specuni_provenance(out_dir, "su33", ckpt, mod._sha256_file(ckpt))
     pl.DataFrame(
         {
@@ -283,21 +272,17 @@ def test_score_sdelta_verifies_packed_provenance_fail_closed(tmp_path: Path, mon
     np.save(p_dir / "valid.npy", np.ones((2, 8), dtype=np.bool_))
     pl.DataFrame({"qid": [1, 2], "ik14": ["A", "B"]}).write_parquet(p_dir / "meta.parquet")
 
-    # 1. Missing packed_provenance.json MUST fail closed in run_score_sdelta before loading model.
     with pytest.raises(RuntimeError, match="missing packed provenance sidecar"):
         mod.run_score_sdelta(out_dir, ckpt_path=tmp_path / "unused.pt")
 
-    # 2. Writing packed_provenance.json passes verification.
     mod._write_sdelta_packed_provenance(p_dir, reg_queries)
     prov = mod._verify_sdelta_packed_provenance(p_dir, reg_queries)
     assert prov["sg_perm_donor_sha256"] == mod._sha256_file(reg_queries)
 
-    # 3. Mutating x.npy MUST fail closed in run_score_sdelta.
     np.save(p_dir / "x.npy", np.ones((2, 8, 44), dtype=np.float16))
     with pytest.raises(RuntimeError, match="packed file SHA-256 mismatch for x.npy"):
         mod.run_score_sdelta(out_dir, ckpt_path=tmp_path / "unused.pt")
 
-    # 4. Re-writing packed_provenance.json then changing table_perm/queries.parquet MUST fail closed.
     mod._write_sdelta_packed_provenance(p_dir, reg_queries)
     pl.DataFrame({"qid": [99, 100]}).write_parquet(reg_queries)
     with pytest.raises(RuntimeError, match="packed_provenance sg_perm_donor_sha256"):
@@ -322,7 +307,6 @@ def test_sdelta_sg_perm_requires_packed_provenance_fail_closed(tmp_path: Path) -
     right_df.write_parquet(sd_dir / "sg_right.parquet")
     perm_df.write_parquet(sd_dir / "sg_perm.parquet")
 
-    # 1. Missing sg_perm_packed_provenance in sdelta_provenance.json MUST fail closed.
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps(
             {
@@ -334,7 +318,6 @@ def test_sdelta_sg_perm_requires_packed_provenance_fail_closed(tmp_path: Path) -
     with pytest.raises(RuntimeError, match="missing required `sg_perm_packed_provenance`"):
         mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
-    # 2. Missing x_npy_sha256 inside sg_perm_packed_provenance MUST fail closed.
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps(
             {
@@ -400,7 +383,6 @@ def test_sdelta_sg_perm_missing_packed_dir_fails_closed(tmp_path: Path) -> None:
     right_df.write_parquet(sd_dir / "sg_right.parquet")
     perm_df.write_parquet(sd_dir / "sg_perm.parquet")
 
-    # Even with a structurally valid sdelta_provenance.json, missing sdelta_packed/sg_perm/ MUST fail closed!
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps(
             {

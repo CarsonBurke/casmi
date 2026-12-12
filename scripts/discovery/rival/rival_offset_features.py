@@ -150,7 +150,6 @@ def observe(b, x):
     formula = b._groups[owner, db]
     agree = formula[:, :1] == formula[:, 1:2]
     group_count = (formula == formula[:, :1]).sum(1)
-    # All selected paths, even those that lose within-slate alias merging, remain observable.
     path = topology()[owner, h]
     site = np.column_stack((np.arange(8) % 4,))[..., 0]
     more = [

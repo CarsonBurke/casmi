@@ -67,7 +67,6 @@ def transitive(physical, owner, pmz, source, held, multi, peaks):
     off, mz, power = compact(peaks, physical[ix])
     order = np.lexsort((pmz[ix], owner[ix]))
     copied = (source[ix] == held[owner[ix]]).astype(np.uint8)
-    # Ignoring polarity is conservative on physical mirror and processed vetoes.
     checks = prospective_c1_scans.components(
         order, owner[ix], pmz[ix], np.ones(len(ix), np.int8), off, mz, power, copied
     )
@@ -125,7 +124,6 @@ def extract(profile):
     copied, visits = transitive(physical, owner, pmz, src, held, active, peaks)
     flags, measured = pairs.pair_blocks(q, pmz[donors], physical[donors], peaks, qi, reverse)
     flags[copied[ri] & self_row] |= 16
-    # Integer coding of (query, donor identity, source) avoids record-array joins.
     compound = q.owner[qi] * len(owners) + owner[ri]
     key_source = compound * len(names) + src[ri]
     veto = np.isin(key_source, np.unique(key_source[flags > 0]), kind="sort")

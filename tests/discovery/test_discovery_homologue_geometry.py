@@ -26,7 +26,6 @@ def test_nearest_unexposed_formula_and_spanning_positions(monkeypatch):
 
 
 def test_strict_65_percent_threshold_and_formula_cap():
-    # Three fragments of a 20-bit pattern, including an exact 13/20 match.
     fp = np.array([[2**20 - 1], [2**13 - 1], [2**12 - 1], [0]], np.uint64)
     pairs = audit.close_pairs(fp)
     assert pairs.tolist() == [[0, 1], [1, 2]]

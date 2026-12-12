@@ -61,7 +61,6 @@ def finalists():
     pair = np.repeat(np.arange(len(keep)), np.diff(off))
     require(np.array_equal(query[ids], fixed["pairs"][pair, 0]), "scan order")
     select = keep[pair]
-    # Only public-control measurements in signed scan order. Raw owner IDs are absent from the voter.
     observed = md[ids[select]].select("row", "mode", "domain")
     challenge = fixed["pairs"][keep, 1:]
     keys = rows["mk"].to_numpy()[challenge]

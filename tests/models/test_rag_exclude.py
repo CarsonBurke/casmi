@@ -32,15 +32,13 @@ def reference(neighbours: Neighbours, candidates: pl.DataFrame, pool_keys: pl.Da
 def synthetic(seed: int, subset: bool, qid_str: bool):
     rng = np.random.default_rng(seed)
     pool, store, k, nkeys = 300, 120, 12, 60
-    # Several pool molecules share a structure; some pool molecules have no key row at all.
     mol_ids = np.sort(rng.choice(pool, 260, replace=False)).astype(np.uint32)
     pool_keys = pl.DataFrame({"mol_id": mol_ids, "metric_key": [f"K{v}" for v in rng.integers(0, nkeys, 260)]})
     rows = np.sort(rng.choice(store, 70, replace=False)).astype(np.int64) if subset else None
     n = 70 if subset else store
-    mol = rng.integers(0, pool + 20, (n, k)).astype(np.int32)  # ids past the key table occur too
-    mol[rng.random((n, k)) < 0.15] = -1  # padding, also mid-row
+    mol = rng.integers(0, pool + 20, (n, k)).astype(np.int32)
+    mol[rng.random((n, k)) < 0.15] = -1
     sim = rng.random((n, k)).astype(np.float32)
-    # Queries list store rows (rows shared across queries, rows outside the table) with keys, some null.
     q, r, key = [], [], []
     for qi in range(40):
         for _ in range(rng.integers(1, 9)):
@@ -60,7 +58,7 @@ def synthetic(seed: int, subset: bool, qid_str: bool):
 def test_exclude_listed_matches_join_reference(seed, subset, qid_str, chunk):
     nb, cand, keys = synthetic(seed, subset, qid_str)
     mol, sim = reference(nb, cand, keys)
-    assert (mol != nb.mol).any()  # the case is not vacuous
+    assert (mol != nb.mol).any()
     out = exclude_listed(nb, cand, keys, chunk=chunk)
     assert out.mol.dtype == nb.mol.dtype and out.sim.dtype == nb.sim.dtype
     np.testing.assert_array_equal(out.mol, mol)

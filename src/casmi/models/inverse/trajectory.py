@@ -30,7 +30,6 @@ def reliability(x, batch: int, *, horizon: int = 10) -> np.ndarray:
         sq = np.square(x.values[where], dtype=np.float64)
         second += np.bincount(key, weights=sq, minlength=x.width)
         fourth += np.bincount(key, weights=sq**2, minlength=x.width)
-    # k/(k+c) = second²/(second²+c*fourth) avoids two small denominators.
     live = fourth > 0
     second **= 2
     return np.sqrt(
@@ -55,7 +54,6 @@ class Support:
         if not len(observed):
             raise ValueError("empty observation bank")
         size = math.ceil(len(observed) / alignment) * alignment
-        # The last index is a distinct padding column, beyond all real weights.
         remap = np.full(len(confidence) + 1, size, np.int32)
         remap[observed] = np.arange(len(observed))
         return cls(
@@ -158,7 +156,6 @@ class Bank:
             v = polar(direction).contiguous()
             _apply[grid](self.weight, v, rate, n, self.scale, decay, 1024)
         else:
-            # Independent CPU fixture, never a training or issuance path.
             self.fast.lerp_(self.grad, 0.15)
             self.slow.lerp_(self.grad, self.slow_rate)
             direction = 0.1 * self.grad + 0.45 * (self.fast + self.slow)

@@ -37,7 +37,6 @@ def _fixture(tmp_path):
     cut_off = np.array([0, 0, 1], np.int32)
     for name in ("whole", "cuts", "mask", "cut_off"):
         locals()[name].tofile(tmp_path / name)
-    # A C2H6 parent with two isobaric methyl fragments, positive mode.
     h = bridge.match.H
     values[0, 0, :3] = 12 + 4 * h - bridge.match.ELECTRON, 12 + 3 * h, 24 + 7 * h - bridge.match.ELECTRON
     values[0, 0, 6:8] = 6, 1

@@ -35,7 +35,6 @@ from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape
 from casmi.spectra import CORPUS
 
-# `PlanStore`'s default root: beside the other cross-run caches (the suite points CASMI_CACHE_ROOT at its own).
 PLANS = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / "omni-plans"
 
 
@@ -58,16 +57,7 @@ def file_tree(path: Path) -> list[Path]:
     return files
 
 
-PACKAGE = Path(__file__).resolve().parents[2]  # src/casmi
-# What makes a plan and its steps: the plan builder and the collators (`casmi.omni.data`) and this module (the steps'
-# packing and codec), each with every casmi module it imports (`source_closure`); and, of the trainer, only the code
-# between the configuration and those (`GLUE`, by source). Not the model, the trainer's loop, the reads or the
-# evaluation, which lines edit all the time: an edit there no longer re-prepares every arm (8 min each). What a
-# dependency missing here would cost is a stale store, and no test can show none is: the byte-for-byte test of stored
-# steps against live collation (`tests/models/test_omni_data.py`) runs both from the same code. The closure is read off the
-# imports; the glue is every trainer object between the configuration and the stored bytes (reviewed by hand: the
-# rest of what `GLUE`'s code names only validates or holds configuration).
-# `casmi.omni.acquire`: the collators apply it (`training_collates` hands them an `Acquire`) with no import of it.
+PACKAGE = Path(__file__).resolve().parents[2]
 SEEDS = ("casmi.omni.data", "casmi.omni.startup", "casmi.omni.acquire")
 GLUE = ("casmi.omni.train:OConfig", "casmi.omni.train:inputs", "casmi.omni.train:training_lists",
         "casmi.omni.train:training_collates", "casmi.omni.train:prepare_startup")
@@ -140,8 +130,6 @@ def package_source() -> dict[str, str]:
 
 
 def binding(cfg, setting_files: bool = True) -> dict:
-    # Model and data files are immutable input snapshots. Inode and ctime also detect a replacement
-    # or rewrite with matching size and mtime, without scanning multi-GB inputs inside a lease.
     paths = [Path(cfg.groups), cfg.edges_path(), Path(cfg.fwd)]
     if getattr(cfg, "sealed_fit", ""):
         paths += [Path(cfg.sel) / "s2.parquet", Path(cfg.sealed_fit)]
@@ -151,7 +139,7 @@ def binding(cfg, setting_files: bool = True) -> dict:
         paths.append(Path(cfg.mined))
     if cfg.pin_shapes:
         paths.append(Path(cfg.pin_shapes))
-    if cfg.acquire:  # stored steps hold its variants: its curves and the target's file, by content
+    if cfg.acquire:
         paths.append(Path(cfg.acquire))
         if cfg.acquire_target:
             paths.append(Path(cfg.acquire_target.partition(":")[0]))
@@ -180,19 +168,11 @@ def binding(cfg, setting_files: bool = True) -> dict:
         if not path.exists():
             raise FileNotFoundError(f"missing bound Omni startup input: {path}")
     config = asdict(cfg)
-    # What no staged input depends on: where and how long a run goes, its loader, the full reads' fp32 agreement
-    # pass (the staged reader batches hold both precisions' buffers: `train.prepare_startup`) and which steps the cull
-    # reads at (`cull_reads`: the read sets and their batches are the same).
     for key in (
         "resume", "stop_after", "run_dir", "workers", "checkpoint_every", "fp32_reads", "cull_reads",
         "ce_missing", "frag_layers", "frag_cascade",
     ):
         config.pop(key, None)
-    # Any other setting naming a file by a path is an input too (a table of members to hold or boost, say): bound by
-    # its identity, not only its path, so a rewrite in place serves a fresh plan without each such option listed
-    # here. Path-like values alone (a separator in them): a bare word ("default", "mle") is a choice, whatever file
-    # of that name the working directory holds. A setting naming a directory is listed above, or bound by path.
-    # (`setting_files` False: left to the caller, `PlanStore`, which binds those of the fields its build read.)
     if setting_files:
         paths += [Path(v) for v in config.values() if isinstance(v, str) and os.sep in v and Path(v).is_file()]
     data = {str(path.resolve()): file_identity(path) for root in paths for path in file_tree(root)}
@@ -264,7 +244,7 @@ def recording(cfg):
                 seen.add(name)
             return super().__getattribute__(name)
 
-        def __reduce__(self):  # another process (a loader worker) gets the plain config: its reads are not this build's
+        def __reduce__(self):
             return _plain, (type(cfg), dict(object.__getattribute__(self, "__dict__")))
 
     view = object.__new__(Recorded)
@@ -278,7 +258,7 @@ def _plain(cls, state: dict):
     return cfg
 
 
-_ABSENT = object()  # a field an entry lists that this config no longer has: never equal to its value
+_ABSENT = object()
 
 
 def _jsonable(value):
@@ -346,7 +326,7 @@ class PlanStore:
                 stage = Path(temp)
                 meta = save_plan(plan, stage)
                 receipt.write(stage / "manifest.json", {"binding": self.binding, "fields": got} | meta)
-                if (self.path / key).exists():  # the same fields' entry (a NaN field never matches): replaced
+                if (self.path / key).exists():
                     shutil.rmtree(self.path / key)
                 stage.rename(self.path / key)
             self.prune()
@@ -429,7 +409,7 @@ class Cache:
         (`OConfig.sized`, which `Steps.check` reads). A short explicit stop stages a profile window on the full plan.
         """
         path = self.path / (f"steps-{cursor}" if stop is None else f"steps-{cursor}-{stop}")
-        with locked(self.path / "steps.lock"):  # one packer a plan: the staging it finds is a dead one's
+        with locked(self.path / "steps.lock"):
             try:
                 held = self.open_steps(cursor, stop=stop)
                 held.check(plan, sized, stop=stop)
@@ -517,9 +497,6 @@ class Warmup:
         return torch.from_numpy(data)
 
 
-# zstd at level 1 over LZ4: on npchem's control steps (24 MB buffers, a host at load ~110, one thread at nice 19),
-# 2.0 MB a step against 3.8 MB and 11 ms (p90 26) decompressed against 5 ms (p90 14), at 85 ms a training step: half
-# the disk and page cache for a cost one loader worker hides (data/tmp/omni2_20261121/loader/codec.json).
 STEP_CODEC = ("zstd", 1)
 
 
@@ -554,7 +531,7 @@ class Steps:
         self.offsets, self.bucket, self.nbytes = offsets, bucket, nbytes
         self._map = None
 
-    def __getstate__(self):  # a loader worker maps the file itself
+    def __getstate__(self):
         return self.__dict__ | {"_map": None}
 
     def check(self, plan, cfg, *, stop: int | None = None) -> None:

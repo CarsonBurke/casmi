@@ -12,8 +12,6 @@ from torch.nn import functional as F
 
 from casmi.inverse import isomer, pair_objective, refit
 
-# The signed uniform schedule admits a complete census or 32 distinct
-# draws per formula. Check overflow before gathering into this static shape.
 DRAWS = 32
 
 
@@ -24,7 +22,6 @@ def _terms(other, composition, negative_group, log_weight):
     groups, order = torch.sort(negative_group)
     first = torch.searchsorted(groups, composition)
     size = torch.searchsorted(groups, composition, right=True) - first
-    # Negative group IDs denote padding, including when the recipient is padded.
     size = size.masked_fill(composition < 0, 0)
     if len(groups) > DRAWS:
         torch._assert_async((size <= DRAWS).all(), "more than 32 catalogue draws per formula")
@@ -46,9 +43,6 @@ class _Conditional(torch.autograd.Function):
         log_z = logits.logsumexp(1)
         grad = (logits - log_z[:, None]).exp()
         sampled = grad[:, n:]
-        # A + x_i + (N-1)/(m-1) sum_{j != i} x_j relative to Z.
-        # The positive sums avoid cancellation of the one included copy
-        # when a single candidate exhausts the sampled softmax in FP32.
         m = torch.isfinite(logits[:, n:]).sum(1, keepdim=True)
         others = sampled.sum(1, keepdim=True) - sampled
         redistribution = (1 - inclusion) / torch.where(m > 1, m - 1, 1)

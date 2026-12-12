@@ -192,8 +192,6 @@ def run(args: argparse.Namespace, scope: usage.Scope) -> dict:
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("a CUDA device supporting BF16 is required")
     torch.set_float32_matmul_precision("high")
-    # Stable group order and eval-mode deterministic teacher scoring make a
-    # resume consume the same terms and optimizer steps as an uninterrupted fit.
     device = torch.device("cuda")
     args.out.mkdir(parents=True, exist_ok=True)
     last = args.out / "last.pt"

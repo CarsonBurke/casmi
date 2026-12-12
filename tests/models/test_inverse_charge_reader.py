@@ -11,7 +11,6 @@ from casmi.inverse import charge_flux, charge_reader, charge_tree, conditional_i
 
 def measurement():
     one, peaks, env, two, neighbors, counts = _args()
-    # Endpoint, ring and padding occupy disjoint global address ranges.
     pairs = np.array([[5, 1], [6, 5], [7, 4], [0, 1], [1, 2], [2, 3], [3, 4], [4, 0]])
     records, n = charge_tree.drawing(words(pairs))
     assert n == 8

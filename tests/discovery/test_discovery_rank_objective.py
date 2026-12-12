@@ -35,7 +35,6 @@ def test_discount_limit_and_two_way_scale():
     value, g = obj._discount(z, np.array([0, 2]), np.array([1]))
     assert value == 0.75
     np.testing.assert_array_equal(4 * g, [-0.5, 0.5])
-    # Rank 25 is priced. Rank 26 is outside the paid list.
     for n in (25, 26):
         z = np.full(n, 1000.0)
         z[0] = -1000

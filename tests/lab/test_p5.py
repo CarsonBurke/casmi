@@ -22,7 +22,6 @@ def _reference(L: np.ndarray, w: np.ndarray) -> np.ndarray:
 def test_group_features_match_definition():
     rng = np.random.default_rng(0)
     eps = 0.3
-    # Two queries; query 0 has groups of 3 and 1 rows, query 1 one group of 4 with a tie and unreached peaks.
     peaks = [5, 7]
     w = rng.random(sum(peaks))
     qoffs = np.r_[0, peaks[0]]
@@ -37,7 +36,7 @@ def test_group_features_match_definition():
             qoff.append(qoffs[q])
             npk.append(peaks[q])
         starts.append(starts[-1] + size)
-    dens[-1][:] = dens[-2]  # an exact tie
+    dens[-1][:] = dens[-2]
     flat = np.concatenate(dens).astype(np.float32)
     args = (flat, w, np.array(starts), np.array(poff), np.array(qoff), np.array(npk), eps)
     got = group_features(*args)

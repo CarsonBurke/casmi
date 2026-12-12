@@ -14,9 +14,9 @@ from torch.nn import functional as F
 
 
 class Response(NamedTuple):
-    margin: Tensor  # [scan], X minus Y
-    direction: Tensor  # [scan, ion], conditional sign of detection
-    intensity: Tensor  # [scan, ion], log relative intensity X minus Y
+    margin: Tensor
+    direction: Tensor
+    intensity: Tensor
     contributions: Tensor
 
 
@@ -70,7 +70,6 @@ class ResponseReader(nn.Module):
         features = evidence.masked_fill(~valid[..., None, None], 0)
         q = query.masked_fill(~valid[..., None], 0)
         x = features.transpose(1, 2)
-        # Under graph swap the two branches exchange places, including all context.
         z = torch.cat((x, x - x.flip(1), q[:, None].expand(-1, 2, -1, -1)), dim=-1)
         h = self.embed(z.flatten(0, 1))
         mask = valid[:, None, :].expand(-1, 2, -1).reshape(2 * b, 1, 1, p)
@@ -80,7 +79,6 @@ class ResponseReader(nn.Module):
         left, right = raw.masked_fill(~valid[:, None, :, None], 0).unbind(1)
         evidence_delta, direction, ratio, _ = (left - right).unbind(-1)
         confidence = torch.sigmoid((left[..., 3] + right[..., 3]) * 0.5)
-        # A shared reliability gate can discount ambiguous or poorly matched ions.
         weight = confidence / valid.sum(-1, keepdim=True).float().clamp_min(1).sqrt()
         contributions = weight * evidence_delta
         return Response(contributions.sum(-1), direction, ratio, contributions)

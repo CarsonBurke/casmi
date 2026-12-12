@@ -110,8 +110,6 @@ def applied(base, groups, correction):
         and not base[groups < 0].any(),
         "invalid retained inventory",
     )
-    # Here the pre-cleavage joint energy is already a measure over this menu.
-    # No additional formula offset remains. Only the group labels define partitions.
     menu = SimpleNamespace(groups=groups, sid=groups, native=base, scores=base)
     return observed_transfer.transport(menu, correction, arms=READERS)
 

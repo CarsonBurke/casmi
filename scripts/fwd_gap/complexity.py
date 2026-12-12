@@ -85,8 +85,6 @@ def _metadata(data, panel, inputs):
     for file in (pack, evidence):
         if receipt.file_digest(file) != meta["bindings"][str(file)]:
             raise ValueError(f"{panel}: packed graph or evidence changed")
-    # The read-view pack shares the original graph arrays. Check exactly the
-    # stamped arrays consumed below, preserving the historical row ordinals.
     graph = json.loads(evidence.read_text())
     graph_path = Path(graph["table"]) / "packed"
     graph_names = ("frag_off.npy", "formula_off.npy", "formula_mass.npy", "formulas.npy",

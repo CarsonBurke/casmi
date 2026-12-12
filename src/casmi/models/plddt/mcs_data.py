@@ -44,7 +44,6 @@ _BT_MAP = {
     4: Chem.BondType.AROMATIC,
 }
 
-# Global worker-process memmap handles (opened once per worker via initializer)
 _WORKER_STORE: PackedStore | None = None
 
 
@@ -255,14 +254,12 @@ def assign_mass_matched_shuffles(
         for pos in range(m):
             my_pmz = s_pmz[pos]
             my_mid = s_mid[pos]
-            # Search window of neighbors within max_delta_da
             lo = int(np.searchsorted(s_pmz, my_pmz - max_delta_da, side="left"))
             hi = int(np.searchsorted(s_pmz, my_pmz + max_delta_da, side="right"))
             cands = [k for k in range(lo, hi) if s_mid[k] != my_mid]
             if cands:
                 pick = cands[int(rng.integers(0, len(cands)))]
             else:
-                # Nearest neighbor with different owner_mol_id
                 pick = -1
                 for step in range(1, m):
                     if pos - step >= 0 and s_mid[pos - step] != my_mid:
@@ -305,7 +302,6 @@ def build_v4_mcs_dataset(
     spectra_dir = check_unsealed(root / "data/e2s/kmine2/spectra")
     hard_dir = check_unsealed(root / DEFAULT_TANIMOTO_HARD_DIR)
 
-    # 1. Re-verify strict V4 zero-exposure closure (ZERO eval/V4/H2 keys, ZERO copy scans, ZERO NIST)
     blocked_keys, blocked_owners, cs_spec_mask, v4_copy_scans, blk_receipt = _build_strict_v4_blocked(root)
     spectra = PackedSpectra.load(spectra_dir)
     n_spec = len(spectra.kept)
@@ -317,12 +313,10 @@ def build_v4_mcs_dataset(
         vc = v4_copy_scans[(v4_copy_scans >= 0) & (v4_copy_scans < n_spec)]
         scan_ok[vc] = False
 
-    # Load corpus mol_id -> key (for V4 verification + zero-leak train/val split by key!)
     mols_pq = pq.read_table(check_unsealed(root / "data/corpus/structures.parquet"), columns=["mol_id", "key"])
     mid_to_key = dict(zip(mols_pq["mol_id"].to_numpy().tolist(), mols_pq["key"].to_pylist(), strict=True))
     del mols_pq
 
-    # Load clean scans per owner from corpus/members.parquet
     v4_members = pq.read_table(
         check_unsealed(root / "data/tmp/omni_np_v4_20261125/corpus/members.parquet"),
         columns=["mol_id", "row", "spectra"],
@@ -342,16 +336,14 @@ def build_v4_mcs_dataset(
             continue
         ss = [int(s) for s in (mem_sps[i] or ()) if 0 <= int(s) < n_spec and scan_ok[int(s)]]
         if ss:
-            mid_to_scans[mid] = ss[:16]  # keep up to 16 clean scans per owner
+            mid_to_scans[mid] = ss[:16]
     del mem_mids, mem_rows, mem_sps
 
-    # Load pre-mined V4-clean top-24 Tanimoto same-formula hard rivals
     owner_mol_id = np.load(hard_dir / "owner_mol_id.npy")
     owner_row = np.load(hard_dir / "owner_row.npy")
     hard_rows = np.load(hard_dir / "hard_rows.npy")
     hard_tan = np.load(hard_dir / "hard_tan.npy").astype(np.float32)
 
-    # Also verify candidate rows are not V4-blocked via kmine2/pool.parquet
     pool_pq = pq.read_table(check_unsealed(root / "data/e2s/kmine2/pool.parquet"), columns=["row", "key"])
     p_rows = pool_pq["row"].to_numpy()
     p_keys = pool_pq["key"].to_pylist()
@@ -361,17 +353,14 @@ def build_v4_mcs_dataset(
             blocked_cand_rows.add(int(r))
     del pool_pq, p_rows, p_keys
 
-    # Check store heavy-atom counts quickly via atom_off
     store = PackedStore(packed_dir)
     n_atoms_store = np.diff(store.atom_off).astype(np.int32)
     status_store = np.asarray(store.status, dtype=np.int8)
 
-    # Build candidate task list, aiming for ~1.6x target_pairs before frac_wrong filter
     rng = np.random.default_rng(seed)
     n_owners = len(owner_mol_id)
     perm_owners = rng.permutation(n_owners)
 
-    # Oversample factor ~1.45x (~72% keep rate inside 0.15 < fw < 0.85)
     max_tasks = int(target_pairs * 1.45)
     t_oi: list[int] = []
     t_or: list[int] = []
@@ -392,7 +381,6 @@ def build_v4_mcs_dataset(
             continue
 
         picked = 0
-        # Shuffle top-12 rivals slightly or walk descending Tanimoto inside [tan_min, tan_max]
         for j in range(hard_rows.shape[1]):
             r_c = int(hard_rows[oi, j])
             if r_c < 0 or r_c == r_t or r_c in blocked_cand_rows:
@@ -416,7 +404,6 @@ def build_v4_mcs_dataset(
     n_tasks = len(t_oi)
     print(f"[build_mcs] queued {n_tasks} candidate pairs across V4-clean owners (workers={workers})", flush=True)
 
-    # Parallel FindMCS over chunks
     n_workers = max(1, min(int(workers), grant()))
     chunk_size = 512
     tasks = []
@@ -466,7 +453,6 @@ def build_v4_mcs_dataset(
     n_fail = sum(int(p["n_timeout_or_fail"]) for p in parts)
     n_filt = sum(int(p["n_filtered_fw"]) for p in parts)
 
-    # Cap at target_pairs if we overshot
     if len(k_or) > target_pairs:
         k_oi = k_oi[:target_pairs]
         k_or = k_or[:target_pairs]
@@ -477,7 +463,6 @@ def build_v4_mcs_dataset(
         k_nm = k_nm[:target_pairs]
         k_y = k_y[:target_pairs]
 
-    # Attach owner_mol_id, key, clean spectra list, primary domain & median pmz
     n_kept = len(k_or)
     k_mid = owner_mol_id[k_oi].astype(np.int64)
     k_keys = [mid_to_key[int(m)] for m in k_mid.tolist()]
@@ -488,7 +473,6 @@ def build_v4_mcs_dataset(
     )
     k_dom = np.asarray([int(spectra.domain_id[ss[0]]) for ss in k_scans], dtype=np.int16)
 
-    # Deterministic owner-key split (0 = train, 1 = val) -> ZERO key overlap between train and val!
     k_split = np.asarray(
         [1 if (int(hashlib.blake2b(k.encode(), digest_size=4).hexdigest(), 16) % 1000) < int(val_frac * 1000) else 0 for k in k_keys],
         dtype=np.int8,
@@ -498,7 +482,6 @@ def build_v4_mcs_dataset(
     assert len(train_keys & val_keys) == 0, "Train/val key overlap!"
     assert len((train_keys | val_keys) & blocked_keys) == 0, "V4 blocked key leak!"
 
-    # Precompute mass-matched foreign shuffled pair index per pair
     k_shuf_idx = assign_mass_matched_shuffles(k_pmz, k_mid, k_split, max_delta_da=1.5, seed=seed)
     shuf_dm = np.abs(k_pmz - k_pmz[k_shuf_idx])
 

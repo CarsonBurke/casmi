@@ -98,7 +98,6 @@ def load_inputs(device, raw, sim, fit, held):
         and torch.isfinite(obs.query).all(),
         "invalid observations",
     )
-    # Never read an ignored or diagnostic label into a training tensor.
     y = np.full(len(take), 2, np.int64)
     ratio = np.zeros(len(take), np.float32)
     valid = np.zeros(len(take), bool)

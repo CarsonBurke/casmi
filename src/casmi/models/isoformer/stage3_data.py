@@ -47,14 +47,14 @@ EV_CHANNELS: tuple[str, ...] = ("ana_wmean", "lib_sim_max", "writer_pmi", "s1p_x
 class Stage3MetaBatch(NamedTuple):
     """Per-batch Stage 3 metadata aligned 1:1 with the `(B_q, C)` candidate grid."""
 
-    cand_formula_id: torch.Tensor  # (B_q, C) int64 (-1 where invalid)
-    cand_ev: torch.Tensor  # (B_q, C, E_ev) float32
-    cand_ev_valid: torch.Tensor  # (B_q, C, E_ev) bool
-    truth_idx: torch.Tensor  # (B_q,) int64 (-1 when absent/padding)
-    bag_has_truth: torch.Tensor  # (B_q,) bool
-    active: torch.Tensor  # (B_q,) bool
-    cand_is_edit: torch.Tensor  # (B_q, C) bool (for anti-edit bias audit)
-    cand_is_wrong_formula: torch.Tensor  # (B_q, C) bool (for cross-formula audit)
+    cand_formula_id: torch.Tensor
+    cand_ev: torch.Tensor
+    cand_ev_valid: torch.Tensor
+    truth_idx: torch.Tensor
+    bag_has_truth: torch.Tensor
+    active: torch.Tensor
+    cand_is_edit: torch.Tensor
+    cand_is_wrong_formula: torch.Tensor
     library_features: LibraryEvidence | None = None
 
 
@@ -68,14 +68,14 @@ class Stage3Pack:
     rs: odata.QueryReadSet
     shapes: tuple[OmniShape, ...]
     bucket: np.ndarray
-    cell_fid: np.ndarray  # (n_cells,) int64
-    cell_ev: np.ndarray  # (n_cells, E_ev) float32
-    cell_ev_valid: np.ndarray  # (n_cells, E_ev) bool
-    cell_is_true: np.ndarray  # (n_cells,) bool
-    cell_is_edit: np.ndarray  # (n_cells,) bool
-    cell_is_wf: np.ndarray  # (n_cells,) bool
-    unit_has_truth: np.ndarray  # (n_units,) bool
-    query_to_bag: np.ndarray  # (n_queries,) original signed bag id
+    cell_fid: np.ndarray
+    cell_ev: np.ndarray
+    cell_ev_valid: np.ndarray
+    cell_is_true: np.ndarray
+    cell_is_edit: np.ndarray
+    cell_is_wf: np.ndarray
+    unit_has_truth: np.ndarray
+    query_to_bag: np.ndarray
     enabled_ev_channels: tuple[str, ...]
     n_bags: int
     n_present: int
@@ -129,12 +129,10 @@ def build_stage3_pack(
     """Pack Stage 3 `bags_df` + `lists_df` into a bucketed `QueryReadSet` with per-cell metadata arrays."""
     b_live = bags_df.filter(pl.col("spectra").list.len() > 0)
     l_live = lists_df.join(b_live.select("bag_id", "bag_has_truth"), on="bag_id", how="inner")
-    # Cap width to `cands` cleanly (keep truth + lowest-rank rivals if any bag ever exceeds `cands`)
     ties = [name for name in ("rank", "row", "ik14", "key") if name in l_live]
     l_live = l_live.sort(["bag_id", "is_true", *ties], descending=[False, True, *([False] * len(ties))])
     l_live = l_live.with_columns(pl.cum_count("row").over("bag_id").alias("_pos")).filter(pl.col("_pos") <= cands).drop("_pos")
 
-    # Compact bag_id ordering (sorted by scan count + width for tight bucket packing, or shuffled within buckets later)
     b_stats = (
         l_live.group_by("bag_id")
         .agg(pl.len().alias("_nc"), pl.col("bag_has_truth").first().alias("_ht"))
@@ -261,7 +259,6 @@ def load_stage3_splits(
     bags = pl.read_parquet(s3_dir / "bags.parquet")
     lists = pl.read_parquet(s3_dir / "lists_s3.parquet")
 
-    # Sanity-check all candidate rows are in-bounds of the receipt's PackedStore (catches prefix-store mismatch!)
     max_row = int(lists["row"].max()) if lists.height else -1
     n_mols_store = len(store.atom_off) - 1
     if max_row >= n_mols_store:
@@ -270,7 +267,6 @@ def load_stage3_splits(
     val_list = val_groups.tolist()
     b_val = bags.filter(pl.col("group").is_in(val_list))
     b_tr = bags.filter(~pl.col("group").is_in(val_list))
-    # Fallback: if val_groups has < 200 bags in lists_s3, carve a deterministic 10% group holdout from bags
     if require_inherited_val and (b_val.is_empty() or b_tr.is_empty()):
         raise ValueError("the inherited group holdout must retain Stage 3 fit and selection bags")
     if not require_inherited_val and b_val.height < 200:
@@ -294,8 +290,6 @@ def load_stage3_splits(
     if require_inherited_val:
         if b_tr["truth_key"].is_in(selection_keys.implode()).any():
             raise ValueError("an inherited selection identity still owns a Stage 3 fit bag")
-        # Formula-window rivals and certified edits can cross the inherited
-        # query-group split even when query identities are disjoint.
         l_tr = l_tr.filter(~pl.col("key").is_in(selection_keys.implode()))
     en_ch = audit_ev_channels(l_tr, EV_CHANNELS[:n_ev_channels])
 

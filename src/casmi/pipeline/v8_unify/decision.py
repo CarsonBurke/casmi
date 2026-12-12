@@ -162,7 +162,6 @@ def add_bilat_forward_column(
     work = df
     grp = list(group) if group is not None else (["qid", "formula"] if "formula" in work.columns else ["qid"])
 
-    # Zero-bias centered TTA upgrades for E2E and TreeCross (no-op when *_tta_* columns absent)
     for base_c, tta_c, st_c in (
         ("e2e_score", "e2e_tta_score", "e2e_tta_stock"),
         ("tc_rag", "tc_tta_rag", "tc_tta_stock"),
@@ -172,7 +171,6 @@ def add_bilat_forward_column(
             if expr_u is not None:
                 work = work.with_columns(expr_u.cast(pl.Float64).alias(base_c))
 
-    # Zero-bias centered z-upgrade / blend for TreeCross-v8-phys and E2E v11.1 (no-op when weight == 0)
     if tc_v8_phys_weight > 0.0 and "tc_v8_phys_rag" in work.columns:
         expr_tc8 = _centered_z_upgrade_expr(work, "tc_rag", "tc_v8_phys_rag", grp, tc_v8_phys_weight)
         if expr_tc8 is not None:
@@ -182,11 +180,9 @@ def add_bilat_forward_column(
         if expr_e11 is not None:
             work = work.with_columns(expr_e11.cast(pl.Float64).alias("e2e_score"))
 
-    # Derive SpecDuel comparative physics residual on SwapGuard tables if raw (specduel, specduel_ll) provided
     if "sd_phys_resid" not in work.columns and "sd_sg_specduel" in work.columns and "sd_sg_ll" in work.columns:
         work = work.with_columns((pl.col("sd_sg_specduel") - pl.col("sd_sg_ll")).cast(pl.Float64).alias("sd_phys_resid"))
 
-    # Resolve effective v4.0 base (centered TTA delta over stock when fwd40_stock_ll present)
     v40_expr: pl.Expr | None = None
     if "fwd40_tta_ll" in work.columns:
         v40_expr = _centered_tta_upgrade_expr(work, "fwd40_ll", "fwd40_tta_ll", "fwd40_stock_ll", grp)
@@ -200,7 +196,6 @@ def add_bilat_forward_column(
         if "fwd40_unm_sum" in work.columns and alpha_bilat != 0.0:
             unm_fin = pl.col("fwd40_unm_sum").is_finite()
             log_seen = pl.when(unm_fin).then((1.0 - pl.col("fwd40_unm_sum")).clip(eps, 1.0).log()).otherwise(None)
-            # Zero-bias centered bilateral shift: identical under 100% group coverage, 0-sigma bias under partial coverage
             log_seen_c = log_seen - log_seen.mean().over(grp)
             expr = pl.when(unm_fin & v40_expr.is_finite()).then(
                 v40_expr + alpha_bilat * log_seen_c.fill_null(0.0)
@@ -209,14 +204,12 @@ def add_bilat_forward_column(
             expr = v40_expr
         work = work.with_columns(expr.cast(pl.Float64).alias("fwd40_bilat"))
 
-    # Resolve effective v4.5 base (centered TTA delta over stock when fwd45_stock_ll present)
     v45_col = "__fwd45_eff"
     if "fwd45_tta_ll" in work.columns or "fwd45_ll" in work.columns:
         v45_expr = _centered_tta_upgrade_expr(work, "fwd45_ll", "fwd45_tta_ll", "fwd45_stock_ll", grp)
         if v45_expr is not None:
             work = work.with_columns(v45_expr.cast(pl.Float64).alias(v45_col))
 
-    # Expose canonical v11/v12 engine aliases (coalescing live RAG -> NoRAG cleanly for SwapGuard parity)
     extra_aliases: list[pl.Expr] = []
     if v45_col in work.columns and "fwd45_eff" not in work.columns:
         extra_aliases.append(pl.col(v45_col).cast(pl.Float64).alias("fwd45_eff"))
@@ -267,7 +260,6 @@ def add_bilat_forward_column(
     if extra_aliases:
         work = work.with_columns(extra_aliases)
 
-    # ZeroCE-native v11 Forward family: Forward-v5-10xData-ZeroCE (0.65) + Forward-v4.5 (0.35, [M+Na]+ coverage)
     v11_fwd_avail = [(c, w) for c, w in (("fwd5_eff", 0.65), (v45_col, 0.35)) if c in work.columns]
     if v11_fwd_avail and "fwd_v11_family" not in work.columns:
         num_v11 = []
@@ -283,7 +275,6 @@ def add_bilat_forward_column(
             pl.when(den_s > 0.0).then(sum(num_v11) / den_s).otherwise(None).cast(pl.Float64).alias("fwd_v11_family")
         )
 
-    # ZeroCE-native v13 Dual-Forward family: 50/50 (Fwd5-LCE + Fwd6b-LCE) at 0.65 + Forward-v4.5 at 0.35 ([M+Na]+ coverage)
     v13_fwd_avail = [
         (c, w) for c, w in (("fwd5_eff", 0.325), ("fwd6_eff", 0.325), (v45_col, 0.35)) if c in work.columns
     ]
@@ -301,7 +292,6 @@ def add_bilat_forward_column(
             pl.when(den_13 > 0.0).then(sum(num_v13) / den_13).otherwise(None).cast(pl.Float64).alias("fwd_v13_family")
         )
 
-    # Quad-Forward family: Fwd4.0+bilat (0.25) + Fwd5-LCE (0.25) + Fwd6b-LCE (0.25) + Fwd4.5 (0.25)
     v13_all4_avail = [
         (c, w) for c, w in (("fwd40_bilat", 0.25), ("fwd5_eff", 0.25), ("fwd6_eff", 0.25), (v45_col, 0.25)) if c in work.columns
     ]
@@ -319,7 +309,6 @@ def add_bilat_forward_column(
             pl.when(den_4 > 0.0).then(sum(num_a4) / den_4).otherwise(None).cast(pl.Float64).alias("fwd_v13_all4_family")
         )
 
-    # Combine collinear Forward-v4/v5 family into one clean consensus with per-row finite weight renorm
     if include_fwd5_in_family and "fwd5_ll" in work.columns:
         candidates = [("fwd40_bilat", 0.45), ("fwd44_ll", 0.15), (v45_col, 0.15), ("fwd5_ll", 0.25)]
     else:
@@ -599,10 +588,6 @@ def _group_softmax_nll_and_grad(
     return loss / total_w, grad
 
 
-# ==============================================================================
-# Pillar 1: Pure-Physics Consensus (SwapGuard-verified, zero provenance)
-# ==============================================================================
-
 REGIME_ACQ_COLS: tuple[str, ...] = (
     "q_has_na",
     "q_has_neg",
@@ -802,7 +787,6 @@ def extract_regime_features(
     need = set(feature_names)
     q_cols: dict[str, pl.DataFrame] = {}
 
-    # 1. Acquisition / ion-chemistry features (query-only, NaN-safe finite masking)
     for fname, col in (
         ("has_na", "q_has_na"),
         ("has_neg", "q_has_neg"),
@@ -856,7 +840,6 @@ def extract_regime_features(
             .alias("log_n_peaks")
         )
 
-    # 2. C1 exact-match reliability
     if ("max_c1_prob" in need or "c1_strong" in need) and "c1_prob" in work.columns:
         c1_q = work.group_by(pl.col("qid").cast(pl.Int64)).agg(
             pl.when(pl.col("c1_prob").is_finite())
@@ -874,7 +857,6 @@ def extract_regime_features(
                 "qid", ((pl.col("__c1m") - 0.65) / 0.25).clip(0.0, 1.0).alias("c1_strong")
             )
 
-    # 3. RAG analog-donor activity (shift-invariant max - median)
     need_su_rag = ("su_rag_span" in need) or ("rag_activity" in need)
     need_tc_rag = ("tc_rag_span" in need) or ("rag_activity" in need)
     su_span_df: pl.DataFrame | None = None
@@ -924,7 +906,6 @@ def extract_regime_features(
             (0.5 * (pl.col("su_rag_span").fill_null(0.0) + pl.col("tc_rag_span").fill_null(0.0))).alias("rag_activity"),
         )
 
-    # 4. Forward-v5 explained fragmentation mass (inside vs outside 2-cut grammar)
     if "fwd5_expl_mean" in need or "fwd5_expl_top10" in need:
         expl_expr: pl.Expr | None = None
         if "fwd5_explained" in work.columns:
@@ -962,7 +943,6 @@ def extract_regime_features(
                     )
                 )
 
-    # 5. Forward-v5 Anchored Latent-CE rank shift activity
     if "fwd5_lce_shift" in need and "fwd5_lce_bilat" in work.columns and "fwd5_stock_bilat" in work.columns:
         z_lce = z_within_group(work, "fwd5_lce_bilat", group=("qid",), clip_val=4.5)
         z_st = z_within_group(work, "fwd5_stock_bilat", group=("qid",), clip_val=4.5)
@@ -979,7 +959,6 @@ def extract_regime_features(
             .agg((pl.col("__df5").std() / 0.30).clip(0.0, 2.5).fill_null(0.0).fill_nan(0.0).alias("fwd5_lce_shift"))
         )
 
-    # 6. SpecUni 3-basin epistemic disagreement (median ~0.15 across W1/H1/NP500, zero domain shift)
     if "su_basin_std" in need and "su_basin_std" in work.columns:
         q_cols["su_basin_std"] = work.group_by(pl.col("qid").cast(pl.Int64)).agg(
             (
@@ -998,7 +977,6 @@ def extract_regime_features(
             .alias("su_basin_std")
         )
 
-    # 7. Unsupervised cross-family agreement & per-family peakedness (strictly candidate-symmetric)
     fam_map = {
         "su": "specuni_eff" if "specuni_eff" in work.columns else ("specuni_norag" if "specuni_norag" in work.columns else None),
         "e2e": "e2e_score" if "e2e_score" in work.columns else None,
@@ -1179,8 +1157,6 @@ class PurePhysicsModel:
         use_regime = self.has_regime_gating()
         W_reg: np.ndarray | None = None
         if use_regime:
-            # Always extract query-level regime features under group=("qid",) so agree_*/peak_fwd
-            # match fit_regime identically even when score() is called with group=("qid", "formula").
             work_q = (
                 work
                 if tuple(group) == ("qid",)
@@ -1230,9 +1206,6 @@ class PurePhysicsModel:
             active_engines.append((col, w_eff, col_grp, fin, val))
 
         if self.align_partial_coverage and len(active_engines) >= 2:
-            # Find highest-coverage reference engine; align partial-coverage engines' (mean, std)
-            # on their finite subset to the reference engine so uncovered rows have 0.000-sigma
-            # boundary shift. Identical to raw weighted average when all engines share coverage!
             counts = [int(e[3].sum()) for e in active_engines]
             max_cnt = max(counts)
             ref_idx = counts.index(max_cnt)
@@ -1272,16 +1245,12 @@ class PurePhysicsModel:
             z_inv = compute_su_inv_ortho(work, group=group, clip_val=4.5)
             base = np.where(np.isfinite(base), base + self.w_su_inv_ortho * z_inv, base)
         if self.w_specduel_resid > 0.0 and "sd_phys_resid" in work.columns:
-            # Native bag_spec_gate-gated comparative residual: center on finite rows (0-sigma partial-coverage bias)
-            # without dividing by std so bag_spec_gate cleanly suppresses foreign/SwapGuard-perm spectra.
             grp = list(group)
             x = pl.when(pl.col("sd_phys_resid").is_finite()).then(pl.col("sd_phys_resid").cast(pl.Float64)).otherwise(None)
             sd_c = (x - x.mean().over(grp)).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0)
             sd_arr = work.select(sd_c).to_series().to_numpy()
             base = np.where(np.isfinite(base), base + self.w_specduel_resid * sd_arr, base)
         if self.specuni_blend_weight > 0.0 and "specuni_score" in work.columns:
-            # Zero-bias centered z-blend of SpecUni with the PurePhysics consensus base:
-            # exact (1 - w)*z(base) + w*z(specuni) at 100% overlap, 0.000-sigma bias on uncovered rows.
             w_tmp = work.with_columns(pl.Series("__pp_base", base, dtype=pl.Float64))
             expr_su = _centered_z_upgrade_expr(w_tmp, "__pp_base", "specuni_score", list(group), self.specuni_blend_weight)
             if expr_su is not None:
@@ -1325,7 +1294,6 @@ class PurePhysicsModel:
         if not present:
             raise ValueError("no physics columns present to fit PurePhysicsModel")
 
-        # Require finite values on core engines (not optional partial-coverage plugins) so partial plugins never drop rows
         core_req = [c for c in engine_cols if c in work.columns] or list(present)
         all_fin = np.ones(work.height, dtype=bool)
         for c in core_req:
@@ -1371,7 +1339,6 @@ class PurePhysicsModel:
         t_a = np.asarray(t_idx, dtype=np.int64)
         w_a = np.asarray(g_w, dtype=np.float64)
 
-        # Principled family-balanced prior: Forward family carries strong share, alongside SpecUni / TreeCross / E2E.
         prior_map = {
             "e2e_score": 0.34,
             "tc_rag": 0.16,
@@ -1389,7 +1356,6 @@ class PurePhysicsModel:
         prior_w = np.array([prior_map.get(c, 0.20) for c in present], dtype=np.float64)
         prior_w = prior_w / prior_w.sum()
 
-        # Single-engine shortcut (e.g., standalone SpecUni replacing the legacy multi-engine stack)
         if len(present) == 1:
             return cls(
                 engine_cols=present,
@@ -1406,12 +1372,9 @@ class PurePhysicsModel:
                 formula_local_cols=tuple(formula_local_cols),
             )
 
-        # Optimize on the exact simplex around the family-balanced prior with explicit bounds per engine
-        # so W1's missing bilat_log never collapses the Forward family's share.
         k_eng = len(present)
         min_share = min(min_weight_share, 0.85 / k_eng)
         free_mass = 1.0 - k_eng * min_share
-        # Prior logits matching prior_w under min_share + free_mass * softmax(u_prior)
         p_excess = np.clip((prior_w - min_share) / max(free_mass, 1e-6), 1e-3, 1.0)
         u_prior = np.log(p_excess)
         u_prior = u_prior - u_prior.mean()
@@ -1437,7 +1400,6 @@ class PurePhysicsModel:
             return loss, grad
 
         x0 = np.concatenate([[1.5], u_prior])
-        # Keep each engine within +/-0.6 log-odds of its family-balanced prior
         bounds = [(0.2, 5.0)] + [(float(up - 0.6), float(up + 0.6)) for up in u_prior]
         res = minimize(obj, x0, method="L-BFGS-B", jac=True, bounds=bounds)
         w_fit = _simplex(res.x[1:])
@@ -1521,10 +1483,8 @@ class PurePhysicsModel:
         a_prior = np.log(p_ex)
         a_prior = a_prior - float(a_prior.mean())
 
-        # Extract query-level regime features ONCE (strictly over qid)
         F_full = extract_regime_features(work_base, r_names)
 
-        # Build ranking tasks for each requested grouping
         if group_loss_weights is None:
             glw = [1.0 / len(groups)] * len(groups)
         else:
@@ -1537,7 +1497,6 @@ class PurePhysicsModel:
             if not g_cols or task_w <= 0.0:
                 continue
             wk = add_bilat_forward_column(df, group=g_cols, alpha_bilat=alpha_bilat)
-            # Keep rows where at least 2 configured engines are finite (covers partial-coverage slates too)
             fin_mat = np.column_stack(
                 [wk.select(pl.col(c).is_finite().fill_null(False)).to_series().to_numpy() for c in present]
             )
@@ -1549,7 +1508,6 @@ class PurePhysicsModel:
             F_f = F_full[row_ok]
             fin_f = fin_mat[row_ok]
 
-            # Build standardized engine matrix (with optional partial-coverage alignment to highest-cov ref)
             z_cols = [z_within_group(wk_f, c, group=g_cols, clip_val=4.5) for c in present]
             if align_partial_coverage:
                 cnts = [int(fin_f[:, idx].sum()) for idx in range(m_eng)]
@@ -1641,7 +1599,6 @@ class PurePhysicsModel:
 
             for task_w, Z_ord, fin_ord, starts_a, ends_a, t_a, w_a, F_grp in tasks:
                 n_g = len(starts_a)
-                # Compute per-group weights W_grp (G, M)
                 raw = F_grp @ B.T if d_reg > 0 else np.zeros((n_g, m_eng), dtype=np.float64)
                 if d_clip > 0.0:
                     th = np.tanh(raw / d_clip)
@@ -1654,9 +1611,8 @@ class PurePhysicsModel:
                 u = u - u.max(axis=1, keepdims=True)
                 ex = np.exp(u)
                 sm = ex / ex.sum(axis=1, keepdims=True)
-                W_grp = min_s + free_m * sm  # (G, M)
+                W_grp = min_s + free_m * sm
 
-                # Forward pass per group (handles partial finite masks cleanly)
                 total_w = float(w_a.sum())
                 g_u_grp = np.zeros((n_g, m_eng), dtype=np.float64)
                 task_loss = 0.0
@@ -1664,12 +1620,12 @@ class PurePhysicsModel:
                     s, e = int(starts_a[g]), int(ends_a[g])
                     t_i = int(t_a[g])
                     wq = float(w_a[g]) / total_w
-                    wg = W_grp[g]  # (M,)
-                    Zg = Z_ord[s:e]  # (K, M)
-                    Fg = fin_ord[s:e]  # (K, M)
-                    num_k = Zg @ wg  # (K,)
-                    den_k = np.maximum(Fg @ wg, 1e-12)  # (K,)
-                    sc_k = num_k / den_k  # (K,)
+                    wg = W_grp[g]
+                    Zg = Z_ord[s:e]
+                    Fg = fin_ord[s:e]
+                    num_k = Zg @ wg
+                    den_k = np.maximum(Fg @ wg, 1e-12)
+                    sc_k = num_k / den_k
                     seg = temp * sc_k
                     mx = float(seg.max())
                     ex_k = np.exp(seg - mx)
@@ -1677,21 +1633,19 @@ class PurePhysicsModel:
                     p_k = ex_k / z_k
                     task_loss -= wq * (seg[t_i] - mx - np.log(z_k))
                     p_k[t_i] -= 1.0
-                    g_seg = wq * p_k  # (K,)
+                    g_seg = wq * p_k
                     g_temp_tot += task_w * float(np.dot(g_seg, sc_k))
-                    # d(sc_k)/d(wg) = (Zg - sc_k[:, None] * Fg) / den_k[:, None]
-                    g_sc = (task_w * temp) * (g_seg / den_k)  # (K,)
-                    g_wg = Zg.T @ g_sc - Fg.T @ (g_sc * sc_k)  # (M,)
+                    g_sc = (task_w * temp) * (g_seg / den_k)
+                    g_wg = Zg.T @ g_sc - Fg.T @ (g_sc * sc_k)
                     sm_g = sm[g]
                     g_u_grp[g] = free_m * sm_g * (g_wg - float(np.dot(sm_g, g_wg)))
 
                 loss_tot += task_w * task_loss
                 g_a_tot += g_u_grp.sum(axis=0)
                 if d_reg > 0:
-                    g_raw = g_u_grp * d_delta_draw  # (G, M)
-                    g_B_tot += g_raw.T @ F_grp  # (M, D)
+                    g_raw = g_u_grp * d_delta_draw
+                    g_B_tot += g_raw.T @ F_grp
 
-            # L2 priors
             loss_tot += 0.5 * 0.05 * float((temp - 1.5) ** 2)
             g_temp_tot += 0.05 * (temp - 1.5)
             if not fix_bias:
@@ -1721,7 +1675,6 @@ class PurePhysicsModel:
 
         res = minimize(obj, x0, method="L-BFGS-B", jac=True, bounds=bounds)
         _, a_fit, B_fit = _unpack(res.x)
-        # Center a_fit (exact under softmax); preserve B_fit bit-exact because tanh is non-linear.
         a_fit = a_fit - float(a_fit.mean())
         ex_a = np.exp(a_fit - a_fit.max())
         w_base = min_s + free_m * (ex_a / ex_a.sum())
@@ -1737,11 +1690,6 @@ class PurePhysicsModel:
             regime_min_share=min_s,
             regime_delta_clip=d_clip,
         )
-
-
-# ==============================================================================
-# Pillar 2: Arm 1 — Scale-Invariant, Reliability-Gated Within-Formula + Hypothesis Model
-# ==============================================================================
 
 
 @dataclass(frozen=True)
@@ -1891,7 +1839,6 @@ class Arm1WithinFormulaModel:
         anchor_grp: tuple[str, ...] = ("qid",) if self.cross_formula_member else ("qid", "formula")
         use_cf12 = bool(self.cf_v12_mode and self.cross_formula_member and not use_su_anchor)
         if use_su_anchor:
-            # Pure SpecUni anchor on scored rows with exact 0.000-sigma tail fallback to base_col
             expr_a = _centered_z_upgrade_expr(work, base_col, "specuni_score", list(anchor_grp), 1.0, clip_val=6.0)
             assert expr_a is not None
             z_s2 = work.select(expr_a.fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
@@ -1902,8 +1849,6 @@ class Arm1WithinFormulaModel:
         else:
             z_s2 = z_within_group(work, base_col, group=anchor_grp, clip_val=6.0)
             anchor_col = base_col
-        # Top-1-only normalized margin: positive ONLY on the anchor leader of each group
-        # (protects clear C1/easy-C2 heads WITHOUT double-counting z_s2 across the rest of the list!).
         s2_clean = (
             pl.when(pl.col(anchor_col).is_finite()).then(pl.col(anchor_col).cast(pl.Float64)).otherwise(None)
             if anchor_col in work.columns
@@ -1939,16 +1884,12 @@ class Arm1WithinFormulaModel:
         s2_gap_z = np.where(is_first, np.clip(lead / np.maximum(s2_sd, 1e-6), 0.0, 4.0), 0.0)
         grp_margin = (t2["__s2_first"] - t2["__s2_second"]).clip(0.0, None).fill_null(0.0).fill_nan(0.0).to_numpy()
         s2_grp_margin_z = np.clip(grp_margin / np.maximum(s2_sd, 1e-6), 0.0, 4.0)
-        # c2 (q, pmi) is strictly formula-conditioned, so ALWAYS standardize within ("qid", "formula")!
         s2_is_null = (
             (work[base_col].cast(pl.Float64).is_null() | work[base_col].cast(pl.Float64).is_nan()).to_numpy()
             if base_col in work.columns
             else np.ones(work.height, dtype=bool)
         )
         if use_cf12:
-            # Neutralize z_s2 & s_q on live FormulaHead-rescued DB rows (s2 is NULL; all offline W1/H1/NP500
-            # Stage-A members have finite s2, so masking s before top-25 std is bit-exact offline and prevents
-            # synthetic rescue s from distorting real Stage-A members' s_q!).
             z_s2 = np.where(s2_is_null, 0.0, z_s2)
             z_q = self._within_formula_neg_gap(work, "q", clip_lo=-6.0)
             z_pmi = self._within_formula_neg_gap(work, "pmi", clip_lo=-6.0)
@@ -1980,8 +1921,6 @@ class Arm1WithinFormulaModel:
             resid_phys = np.zeros(work.height, dtype=np.float64)
             resid_phys_q = np.zeros(work.height, dtype=np.float64)
         elif self.additive_phys:
-            # Pure zero-mean unit-SD physics score on covered rows (0 on uncovered) WITHOUT subtracting z_s2_cov:
-            # prevents net-negative s2 inversion under partial coverage when w_phys / w_phys_q >= 0.5!
             resid_phys = z_within_group(work, "__p_phys", group=("qid", "formula"), clip_val=4.0)
             resid_phys_q = (
                 z_within_group(work, "__p_phys_q", group=("qid",), clip_val=4.0)
@@ -2001,7 +1940,6 @@ class Arm1WithinFormulaModel:
             else np.zeros(work.height, dtype=np.float64)
         )
         if use_cf12 and bool(s2_is_null.any()) and "fh_logp" in work.columns:
-            # Live >10ppm FormulaHead-rescued DB rows lack Stage-A f0; neutralize f0_gap_m when fh_logp is finite.
             fh_ok = work["fh_logp"].cast(pl.Float64).is_finite().fill_null(False).to_numpy()
             f0_gap_m = np.where(s2_is_null & fh_ok, 0.0, f0_gap_m)
         fh_gap_m = (
@@ -2018,8 +1956,6 @@ class Arm1WithinFormulaModel:
         extra_vecs = []
         for c in self.extra_plugin_cols:
             if c.startswith("ionize_"):
-                # Orthogonal weak Bayes factor: use pure zero-mean z_within_group (never subtract z_s2!)
-                # gated on active multi-view variance and optional low incumbent margin.
                 if c in work.columns:
                     z_c = z_within_group(work, c, clip_val=3.0)
                     c_std = (
@@ -2039,9 +1975,6 @@ class Arm1WithinFormulaModel:
                 else:
                     r_c = np.zeros(work.height, dtype=np.float64)
             elif c == "sd_neural_resid":
-                # Native bag_spec_gate-gated comparative residual: center to exact zero mean on finite
-                # rows within (qid, formula) (0.000-sigma partial-coverage bias, zero on unscored rows)
-                # WITHOUT subtracting z_s2 and WITHOUT dividing by std (preserving bag_spec_gate!).
                 if c in work.columns:
                     x = pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None)
                     r_c = (
@@ -2052,14 +1985,11 @@ class Arm1WithinFormulaModel:
                 else:
                     r_c = np.zeros(work.height, dtype=np.float64)
             elif c == "sd_copeland":
-                # Comparative pairwise Copeland score: zero-mean within-formula standardized on finite rows
-                # WITHOUT subtracting z_s2 so continuous s2 + s2_gap_z + c2 margins stay intact.
                 if c in work.columns:
                     r_c = z_within_group(work, c, clip_val=3.5)
                 else:
                     r_c = np.zeros(work.height, dtype=np.float64)
             elif c == "c1_prob":
-                # C1PeakFormer v3 exact library match gated strictly at c1_min_prob=0.80 (Root Cause #2 fix)
                 if c in work.columns:
                     c1v = work[c].cast(pl.Float64).fill_null(0.0).fill_nan(0.0).to_numpy()
                     r_c = np.where(c1v >= 0.80, np.clip(c1v, 0.0, 1.0), 0.0)
@@ -2148,7 +2078,6 @@ class Arm1WithinFormulaModel:
             )
             return mod_empty, empty_arr, empty_arr, {"w_c2_p10": 0.0, "w_c2_p50": 0.0, "w_c2_p90": 0.0, "w_c2_mean": 0.0}
         if self.cross_formula_member and member_only_within_formula:
-            # Score strictly on member rows so cross-formula z-stats and max(f0/fh) match member fit!
             score_mask = ((~slots["written"]) & slots["member"]).to_numpy()
         else:
             score_mask = (~slots["written"]).to_numpy()
@@ -2160,7 +2089,6 @@ class Arm1WithinFormulaModel:
             g_scored = np.zeros(0, dtype=np.float64)
         else:
             u_scored, w_c2_listed, _, g_scored = self.score_listed_with_gate(scored_sub)
-        # Cross-formula query-level physics score for hypothesis ranking & cross-channel Arm2 features
         if self.score_written_hyp_phys:
             full_p_phys_q = self.physics_model.score(slots, group=("qid",))
         else:
@@ -2176,8 +2104,6 @@ class Arm1WithinFormulaModel:
         full_g_c2 = np.full(slots.height, 0.5, dtype=np.float64)
         full_g_c2[score_mask] = g_scored
 
-        # Optional v12 WF+CF OOD-adaptive blend: preserves exact WF precision on in-domain W1 C1 / NP500
-        # while delegating smoothly to CF on OOD queries & FormulaHead rescues.
         if self.wf_anchor_model is not None and self.cross_formula_member and bool(score_mask.any()):
             wf_anc = Arm1WithinFormulaModel.from_dict(self.wf_anchor_model)
             wf_mask = (~slots["written"]).to_numpy()
@@ -2201,7 +2127,6 @@ class Arm1WithinFormulaModel:
             wf_z = self._top25_neg_gap(mem_sub, "__wf", clip_lo=-8.0)
             cf_z = self._top25_neg_gap(mem_sub, "__cf", clip_lo=-8.0)
             w_cf = np.clip(float(self.cf_blend_base) + float(self.cf_blend_ood) * (1.0 - g_scored), 0.0, 1.0)
-            # Live FormulaHead-rescued DB rows (s2 is NULL) lack a valid Stage-A release rank; delegate 100% to CF.
             base_c = self.base_anchor_col if (self.base_anchor_col in scored_sub.columns) else "s2"
             if base_c in scored_sub.columns:
                 resc_s2_null = (
@@ -2281,7 +2206,6 @@ class Arm1WithinFormulaModel:
                 fh_gap_all = compute_formula_gap(feat, "fh_logp", scale=5.0, clip_lo=-4.0, null_when_covered=self.fh_null_gap)
                 m = m + self.hyp_fh_weight * fh_gap_all
             if (self.hyp_phys_weight != 0.0 or self.hyp_specuni_weight != 0.0) and hyp.any():
-                # Compute strictly on hypothesis rows using query-level physics (exact train/serve parity!)
                 hf = feat.filter(pl.Series(hyp))
                 is_lh = (~hf["written"]).to_numpy()
                 h_ref = self.base_anchor_col if (self.base_anchor_col in hf.columns) else "s2"
@@ -2396,7 +2320,6 @@ class Arm1WithinFormulaModel:
         )
         d = dummy._design_listed(listed)
 
-        # Group contiguous blocks: ("qid",) for cross-formula member scoring, ("qid", "formula") for strict within-formula
         if cross_formula_member:
             order = listed.select("qid").with_row_index("__pos").sort(["qid"])["__pos"].to_numpy()
             qid_o = listed["qid"].to_numpy()[order]
@@ -2481,13 +2404,6 @@ class Arm1WithinFormulaModel:
         use_pq_ood = bool(fit_pq_ood and not specuni_anchor)
         pq_ood_vec = r_phys_q_a if cross_formula_member else r_phys_a
 
-        # Parameter layout:
-        # [0]=temp_scale, [1]=w_s2_gap_z, [2]=w_c2_lo, [3]=w_c2_span, [4]=alpha_q,
-        # [5]=gate_bias, [6..6+n_gate]=gate_w(4 or 5),
-        # [g_end+0]=w_phys, [g_end+1]=w_w5, [g_end+2]=w_specuni,
-        # [g_end+3]=w_phys_q, [g_end+4]=w_f0_m, [g_end+5]=w_fh_m,
-        # [g_end+6]=w_pq_ood, [g_end+7]=w_s2_f, [g_end+8]=w_s_q,
-        # [g_end+9..]=extra_plugin_weights
         g_end = 6 + n_gate
         i_phys = g_end
         i_w5 = g_end + 1
@@ -2553,7 +2469,6 @@ class Arm1WithinFormulaModel:
             if n_ext:
                 grad[i_ext:] = P_ext_a.T @ dU
 
-            # Mild L2 prior centered on natural uninformative monotone anchor (zero H1/NP500 constants)
             w5_prior = 0.1 if float(np.max(np.abs(r_w5_a))) > 0.0 else 0.0
             phys_prior = 0.0 if specuni_anchor else (0.2 if use_cf12_fit else 0.4)
             su_prior = 0.4 if use_direct_su else 0.0
@@ -2600,24 +2515,24 @@ class Arm1WithinFormulaModel:
         )
         bounds = (
             [
-                (0.2, 5.0),   # temp
-                (0.0, 1.0),   # w_s2_top_margin (top-1 only)
-                (0.0, 2.0),   # w_c2_lo (unclamped OOD floor)
-                (0.0, 3.5 if use_cf12_fit else 2.5),   # w_c2_span >= 0
-                (0.5, 1.0),   # alpha_q
-                (-4.0, 4.0),  # gate_bias
+                (0.2, 5.0),
+                (0.0, 1.0),
+                (0.0, 2.0),
+                (0.0, 3.5 if use_cf12_fit else 2.5),
+                (0.5, 1.0),
+                (-4.0, 4.0),
             ]
             + [(0.0, 2.5)] * n_gate
             + [
-                (0.0, 0.0) if specuni_anchor else (0.0, 2.5),   # w_phys >= 0
-                (0.0, 1.0),   # w_w5 >= 0
-                (0.0, 2.5) if use_direct_su else (0.0, 0.0),    # w_specuni >= 0
-                (0.0, 3.5) if (cross_formula_member and not specuni_anchor) else (0.0, 0.0),  # w_phys_q >= 0
-                (0.0, 1.5) if cross_formula_member else (0.0, 0.0),                           # w_f0_m >= 0
-                (0.0, 2.0 if use_cf12_fit else 1.5) if has_fh_col else (0.0, 0.0),            # w_fh_m >= 0
-                (0.0, 2.5) if use_pq_ood else (0.0, 0.0),                                     # w_pq_ood >= 0
-                (0.0, 2.0) if use_cf12_fit else (0.0, 0.0),                                   # w_s2_f >= 0
-                (0.0, 2.0) if use_cf12_fit else (0.0, 0.0),                                   # w_s_q >= 0
+                (0.0, 0.0) if specuni_anchor else (0.0, 2.5),
+                (0.0, 1.0),
+                (0.0, 2.5) if use_direct_su else (0.0, 0.0),
+                (0.0, 3.5) if (cross_formula_member and not specuni_anchor) else (0.0, 0.0),
+                (0.0, 1.5) if cross_formula_member else (0.0, 0.0),
+                (0.0, 2.0 if use_cf12_fit else 1.5) if has_fh_col else (0.0, 0.0),
+                (0.0, 2.5) if use_pq_ood else (0.0, 0.0),
+                (0.0, 2.0) if use_cf12_fit else (0.0, 0.0),
+                (0.0, 2.0) if use_cf12_fit else (0.0, 0.0),
             ]
             + [(0.0, 3.0 if use_cf12_fit else 2.0)] * n_ext
         )
@@ -2661,7 +2576,6 @@ class Arm1WithinFormulaModel:
         if not fit_hyp_upgrade:
             return model_1a
 
-        # Arm 1b: mask-robust hypothesis upgrade (F0 + FormulaHead + PurePhysics residual on hypotheses)
         mod, _, _, _ = model_1a.apply_to_slots(
             slots, slotfill_weights, upgrade_hypotheses=False, member_only_within_formula=True
         )
@@ -2822,11 +2736,6 @@ class Arm1WithinFormulaModel:
         )
 
 
-# ==============================================================================
-# Pillar 3: Arm 2 — Cross-Channel Absence-Posterior Interleave
-# ==============================================================================
-
-
 class ChannelArrays(TypedDict):
     qid: np.ndarray
     hyp: np.ndarray
@@ -2879,8 +2788,6 @@ class Arm2CrossChannelInterleave:
     @classmethod
     def from_dict(cls, d: dict) -> Arm2CrossChannelInterleave:
         values = {k: tuple(v) if isinstance(v, list) else v for k, v in d.items()}
-        # Older bundles encoded both decisions in one flag. Resolve it once so
-        # changing the release policy on a loaded model keeps its absence read.
         values.setdefault("first_non_null_p_absent", values.get("use_post_slotfill_h1_rel", False))
         return cls(**values)
 
@@ -2990,7 +2897,6 @@ class Arm2CrossChannelInterleave:
             __idx=pl.int_range(n),
         )
 
-        # Within-channel 1-based ranks & strictly monotone scale-invariant gaps following Arm 1
         m_df = (
             df.filter(~pl.col("hyp"))
             .sort(["qid", "__arm1", "ik14"], descending=[False, True, False], nulls_last=True)
@@ -3029,7 +2935,6 @@ class Arm2CrossChannelInterleave:
         )
         h_gap_mono = cls._monotone_envelope(h_df, "m_gap_ch")
 
-        # Zero-library, scale-invariant query-level genuine-absence-safe features
         m_top = m_df.group_by("qid").agg(
             m1_rel=pl.col("release").max() if use_post_slotfill_h1_rel else pl.col("release").first(),
             m1_f0=pl.col("f0").first(),
@@ -3101,7 +3006,6 @@ class Arm2CrossChannelInterleave:
                 top1_phys_pos=(
                     0.5 * (pl.col("h1_pq") - pl.col("m1_pq")) + 0.5 * ((pl.col("h1_su") - pl.col("m1_su")) / 2.0)
                 ).clip(0.0, 3.0).fill_null(0.0).fill_nan(0.0),
-                # Centered at 0.5 so missing e2e_p_absent is neutral (0.0), never falsely "0% absent"
                 e2e_p_absent_c=(pl.col("m1_e2e_abs").clip(0.0, 1.0) - 0.5).fill_null(0.0).fill_nan(0.0),
                 s2_m1_margin_z=((pl.col("m1_s2") - pl.col("m2_s2")) / pl.col("m_s2_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
                 u_m1_margin_z=((pl.col("m1_um") - pl.col("m2_um")) / pl.col("m_um_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
@@ -3327,7 +3231,6 @@ class Arm2CrossChannelInterleave:
             i = j
 
         total_w = sum(g[3] for g in groups)
-        # Pre-extract per-query arrays for exact analytic gradient (15x faster than finite diff, identical optimum!)
         q_X = np.stack([X_o[s] for s, _, _, _ in groups], axis=0) if groups else np.zeros((0, len(fnames)), dtype=np.float64)
         q_w = np.asarray([wq for _, _, _, wq in groups], dtype=np.float64) / max(total_w, 1e-12)
         q_is_h = np.asarray([bool(hyp_o[s + tl]) for s, _, tl, _ in groups], dtype=bool)
@@ -3624,9 +3527,7 @@ _ENGINE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
     "fwd_family": ("fwd40_bilat", "fwd40_tta_ll", "fwd40_ll", "fwd44_ll", "fwd45_ll", "fwd45_tta_ll"),
 }
 _ENGINE_REQUIRED_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
-    # Require BOTH Forward-v5 AND Forward-v4.5 when fwd_v11_family is configured (never silently drop [M+Na]+ Fwd-v4.5!)
     "fwd_v11_family": (("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll"), ("fwd45_tta_ll", "fwd45_ll")),
-    # Require ALL THREE Forward-v5, Forward-v6b, AND Forward-v4.5 when fwd_v13_family is configured!
     "fwd_v13_family": (
         ("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll"),
         ("fwd6_lce_bilat", "fwd6_stock_bilat", "fwd6_bilat", "fwd6_ll"),
@@ -3719,10 +3620,6 @@ def _append_rescued_slate_rows(
     n_wr = 0
 
     if not resc_db.is_empty():
-        # Anchor rescued DB members at bottom of each query's Stage-A member release/s for within_formula_reorder_slots,
-        # while leaving s2 = NULL so rescued >10ppm DB truths get neutral z_s2 = 0.0 (never crushed at -2..-8 sigma!).
-        # Never copy another structure's same-formula f0 (f0 is a per-structure forward log-likelihood!): keep None
-        # unless this exact structure already carries its own finite f0 score.
         min_s_expr = (
             pl.col("s").cast(pl.Float64).min().alias("__min_s")
             if "s" in work.columns
@@ -3770,8 +3667,6 @@ def _append_rescued_slate_rows(
         n_db = int(db_aug.height)
 
     if not resc_wr.is_empty():
-        # Anchor SpecGen v4 written hypotheses cleanly below each query's Stage-A min release ordered by w_rank.
-        # Keep f0 as None unless this written structure itself was scored by F0 (never fabricate from same-formula max!).
         q_mins = (
             work.group_by("qid").agg(__min_rel=pl.col("release").cast(pl.Float64).min())
             if "release" in work.columns
@@ -3846,7 +3741,6 @@ def _append_rescued_slate_rows(
         aligned_parts.append(part.select(cast_exprs).with_columns(missing_exprs).select(work.columns))
     resc_aligned = pl.concat(aligned_parts, how="vertical_relaxed")
 
-    # Guarantee unique (qid, ik14) across work + resc_aligned for slotfill validate="1:1" joins (never copy metric_key!)
     existing_ik = work.select("qid", "ik14").unique().with_columns(pl.lit(True).alias("__dup_ik"))
     resc_aligned = (
         resc_aligned.join(existing_ik, on=["qid", "ik14"], how="left", maintain_order="left")
@@ -3942,7 +3836,6 @@ def prepare_slot_fill_with_scored_slate(
     assert_no_forbidden_features(scored_slate.columns, context=f"{context}-slate")
 
     if full_slots.is_empty():
-        # Empty-DB / all-written SpecGen v4 fallback: materialize empty Stage-A schema so scored_slate rows flow cleanly.
         work = pl.DataFrame(
             {
                 "qid": pl.Series([], dtype=pl.Int64),
@@ -3997,11 +3890,6 @@ def prepare_slot_fill_with_scored_slate(
         )
     )
 
-    # Strip any "~<hash>" certified-singleton surrogate keys from key_map so exact 14-char metric_keys
-    # are ALWAYS used whenever two distinct SMILES on the same query can collide (same composition, rings,
-    # and heavy_skeleton). Guaranteed non-colliding singletons across `work ∪ slate` receive a deterministic
-    # `"~" + blake2b_64(smiles)` key: identical SMILES in `work` and `slate` join 1:1, colliding tautomers /
-    # stereoisomers get their exact 14-char metric_key, and TautomerEnumerator skips ~93% of non-colliding rows!
     km: dict[str, str] = {
         str(s): str(k)
         for s, k in (key_map or {}).items()
@@ -4031,8 +3919,6 @@ def prepare_slot_fill_with_scored_slate(
             if "metric_key" in work.columns:
                 tilde_w = work.filter(pl.col("metric_key").cast(pl.String).str.starts_with("~"))
                 if not tilde_w.is_empty():
-                    # Include all sibling rows on any non-slate qid that has a "~" row so tautomers
-                    # of already-resolved siblings are never mistaken for singletons.
                     tilde_qids = tilde_w["qid"].unique().implode()
                     union_parts.append(
                         work.filter(pl.col("qid").is_in(tilde_qids)).select(
@@ -4061,7 +3947,6 @@ def prepare_slot_fill_with_scored_slate(
                     )
                     near_df = tagged.filter(partner)
                     need_exact_set: set[str] = set()
-                    # Always resolve any unknown-composition (`_c == 0`) smiles directly
                     loose_sm = cr_df.filter(pl.col("_c").is_null() | (pl.col("_c") == 0))["smiles"].to_list()
                     need_exact_set.update(s for s in loose_sm if s not in km)
                     if not near_df.is_empty():
@@ -4082,7 +3967,6 @@ def prepare_slot_fill_with_scored_slate(
                         if s not in km:
                             surr_map[s] = "~" + hashlib.blake2b(s.encode("utf-8"), digest_size=8).hexdigest()
         else:
-            # When slate lacks `smiles` and only has exact 14-char `metric_key`s, resolve exact keys directly.
             need_sm: set[str] = set()
             if slate_qids:
                 work_on_slate_q = work.filter(pl.col("qid").is_in(slate_qids))
@@ -4145,10 +4029,8 @@ def prepare_slot_fill_with_scored_slate(
     else:
         join_key = "ik14"
 
-    # Preserve FormulaHead ±20ppm live DB-rescued rows AND SpecGen v4 written hypotheses present in scored_slate
     work, n_rescued, n_written_added = _append_rescued_slate_rows(work, slate, join_key, return_split=True)
 
-    # Sanitize ALL nonfinite incoming f0 values (+inf, -inf, NaN) -> null before f0_rank / f0_gap computation
     if "f0" in work.columns:
         work = work.with_columns(
             pl.when(pl.col("f0").cast(pl.Float64).is_finite())
@@ -4157,7 +4039,6 @@ def prepare_slot_fill_with_scored_slate(
             .alias("f0")
         )
 
-    # Attach FormulaHead ±20ppm by (qid, formula) across the ENTIRE slot_fill table (members + edits + writes)
     if "fh_logp" in slate.columns and "formula" in slate.columns and "formula" in work.columns:
         fh_cols = [c for c in ("fh_logp", "fh_prob", "fh_rank") if c in slate.columns]
         fh_tbl = (
@@ -4171,7 +4052,6 @@ def prepare_slot_fill_with_scored_slate(
             work = work.drop(drop_fh)
         work = work.join(fh_tbl, on=["qid", "formula"], how="left", maintain_order="left")
 
-    # Join query-level acquisition features strictly on `qid` (never drop onto NULL non-slate rows!)
     present_acq = [c for c in REGIME_ACQ_COLS if c in slate.columns]
     if present_acq:
         acq_tbl = (
@@ -4190,7 +4070,6 @@ def prepare_slot_fill_with_scored_slate(
             work = work.drop(drop_acq)
         work = work.join(acq_tbl, on="qid", how="left", maintain_order="left")
 
-    # Join harmonized canonical physics columns by (qid, metric_key) [or (qid, ik14) fallback]
     canon_score_cols = tuple(_V11_CANONICAL_ALIASES.keys())
     present_scores = [c for c in canon_score_cols if c in slate.columns]
     if present_scores:
@@ -4214,7 +4093,6 @@ def prepare_slot_fill_with_scored_slate(
         else:
             work = work.join(sc_tbl, on=["qid", join_key], how="left", validate="m:1", maintain_order="left")
 
-    # Fail loudly if any configured PurePhysicsModel engine (or required sub-engine / regime feature) is missing
     if strict_required_engines:
         validate_required_physics_engines(work, pure_physics, available_cols=slate.columns, context=context)
 
@@ -4276,7 +4154,6 @@ def score_v11_unify_on_slot_fill(
         context="v11-unify-serve",
     )
 
-    # Auto-detect whether bundle uses e2e_p_absent
     if use_e2e_p_absent is None:
         use_e2e_p_absent = "e2e_p_absent_c" in bundle.arm2_cross_channel.pi_feature_names
     mod, sc1b, hyp_m, diag = bundle.arm1_within_formula.apply_to_slots(
@@ -4289,8 +4166,6 @@ def score_v11_unify_on_slot_fill(
         raise RuntimeError(f"v11-Unify decision layer emitted {n_bad} non-finite scores")
     top25, km = issue_top25_from_scores(work, sc2, key_map=km, k=k, workers=workers)
 
-    # Hard invariant: zero duplicate metric_keys within any emitted query's top-k list
-    # Also compute aggregate hyp@1 / hyp@5 / hyp@25 channel share (strictly aggregate-only)
     hyp_mk_by_q: dict[int, set[str]] = {}
     if "hyp" in work.columns and join_key in work.columns:
         for q_val, hk in (

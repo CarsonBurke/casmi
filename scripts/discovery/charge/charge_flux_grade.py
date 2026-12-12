@@ -66,8 +66,6 @@ def grade(role, pin):
         p: matched.objective.intervals(labels.family, data["scalar"]["match"], losses[p], issued.PAIRS)
         for p, data in rows.items()
     }
-    # The formula is supplied only to the grader. Include every live candidate
-    # with identical physical support in the answer's inventory, excluding self.
     m = menus["products"]
     t = slots["products"]
     clear = labels.cells["outside" if role == "history" else "train_and_v13_clear"]

@@ -38,8 +38,6 @@ def posterior(key: Tensor, mass: Tensor, total: Tensor, count=None):
     """Allocation per physical measurement, including all independent alternatives."""
     if count is None:
         return mass / (1 + read(total, key))
-    # Fixed-weight intervention. Preserve aggregate foreground and background
-    # odds, but spread foreground uniformly across all alternative assignments.
     return read(total / ((1 + total) * count.clamp_min(1)), key)
 
 
@@ -86,7 +84,6 @@ class Reader(cooperative_cleavage.Reader):
         loss = self.reaction(flow.marks)
         chemistry = path_kernels.gather(self.new_bond(state), flow.bond)
         raw = self.effect(F.silu((source + target) + (loss + chemistry)))
-        # 1 + ELU is positive with value and derivative one at zero.
         return F.elu(raw.flatten().float())
 
     def forward(
@@ -126,9 +123,6 @@ class Reader(cooperative_cleavage.Reader):
         result = score(revised)
         if not controls:
             return result
-        # Version of the chain where assignments are unidentified within
-        # each measured peak. Keep every original link, lost neutral, new
-        # bond, peak mass, total foreground and instrumental observation.
         live = torch.cat((b.hit_live, second.batch.hit_live)).float()
         size = pool(key, live, len(total))
         shared = path_kernels.pool(key, signals, len(total), live) / size.clamp_min(1)[:, None]

@@ -148,7 +148,6 @@ def build(raw_path: Path, packed_path: Path, scans: np.ndarray, inputs: dict, ou
         def chunk(start):
             stop = min(start + CHUNK, len(scans))
             ids = scans[start:stop]
-            # NumPy chooses the original ties at the retention boundary. All rows enter the same native feature law.
             truncated = np.flatnonzero(n_raw[start:stop] != n[start:stop])
             selection = np.empty(int(n[start + truncated].sum()), dtype=np.int64)
             cursor = 0
@@ -166,7 +165,7 @@ def build(raw_path: Path, packed_path: Path, scans: np.ndarray, inputs: dict, ou
                 features[off[s]:off[s+1]] = scan_features(raw, packed, s)
             return len(retry)
 
-        rerounded = chunk(0)  # Compile before the worker pool starts.
+        rerounded = chunk(0)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             rerounded += sum(pool.map(chunk, range(CHUNK, len(scans), CHUNK)))
         features.flush()

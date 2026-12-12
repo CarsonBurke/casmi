@@ -49,7 +49,7 @@ from casmi.receipt import differences, file_digest
 ROOT = Path(__file__).resolve().parents[3]
 STRUCTURES = ROOT / "data/corpus/structures.parquet"
 SPLIT_FILES = ("train_excluded_mols.npy", "train_excluded_spectra.npy", "val_spectra.npy", "queries.parquet")
-IDENTITY = ("splits", "held_out", "queries")  # what a binding must equal; negatives and selection compare apart
+IDENTITY = ("splits", "held_out", "queries")
 
 
 def key_digest(keys: Iterable[str | None]) -> str:
@@ -138,7 +138,6 @@ def require_kept_from(ckpt: Path, state: Mapping[str, Any], run: Mapping[str, An
             raise ValueError(f"{ckpt} was kept from other held-out data; differs in {', '.join(changed)}")
         seen = bound["negatives"]
     if selection:
-        # Bindings of 2026-10-24 did not record `selected_on`; neither did checkpoints before them.
         selected_on = bound["selected_on"] if bound is not None and "selected_on" in bound else \
             recorded_selection(ckpt, state["config"])
         if selected_on is not None and selected_on != run["selected_on"]:

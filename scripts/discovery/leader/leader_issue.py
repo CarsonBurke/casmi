@@ -20,7 +20,7 @@ import numpy as np
 
 if __package__:
     from ..direct import direct_issue as direct
-else:  # run as a file: direct_issue is in another group, beside this one's (`casmi.lab.layout`)
+else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "direct"))
     import direct_issue as direct
 
@@ -91,8 +91,6 @@ def _read(package, variant, fold):
         raise ValueError("invalid leader package")
     if data.pop("digest") != hashlib.sha256(_wire(data)).hexdigest():
         raise ValueError("changed receiver or price")
-    # Let the Direct decoder check both receiver matrices, its basis, the
-    # variant and the requested fold once, independent of ensemble size.
     receiver = DirectIssuer(_wire(data["receiver"]), variant=variant, fold=fold)
     count = len(data["receiver"][variant])
     for name in ("direct", "global"):
@@ -135,7 +133,6 @@ class Menu:
             for hit in search:
                 if type(hit) is not SearchHit or type(hit.generated) is not bool:
                     raise ValueError("expected SearchHit rows with Boolean provenance")
-                # A lower-scoring retrieved alias still proves membership.
                 if not hit.generated:
                     members.add(hit.key)
                 yield hit.key, hit.score
@@ -160,8 +157,6 @@ class Menu:
             inverse = _retrieval(slate, evidence) if evidence or self.mixed else None
         if not self.mixed:
             return x, None
-        # The archived inverse ranks and gap use float32 before concatenation
-        # with float64 features. Direct's own basis stays in float64.
         return x, _contrasts(slate, self.generated, np.asarray(inverse, dtype=np.float32))
 
 

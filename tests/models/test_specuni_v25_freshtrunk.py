@@ -129,14 +129,12 @@ def test_cross_dcross_head1_and_latent_ce_transfer_and_freeze(tmp_path):
         {"bag_id": 2, "qid": 2, "rows": rows[1:4], "formula_ids": [0, 0, 0], "spectra": [1], "truth_idx": 1, "bag_has_truth": True},
     ]
 
-    # Source d_cross=48 model (like v23_scale384_stage1)
     m_src = SpecUni(_tiny_cfg(d_cross=48))
     ckpt_src = tmp_path / "src_d48.pt"
     torch.save({"model": m_src.state_dict()}, ckpt_src)
     snap_fwd = {k: v.detach().clone() for k, v in m_src.forward_v5.state_dict().items()}
     snap_lce = {k: v.detach().clone() for k, v in m_src.latent_ce_est.state_dict().items()}
 
-    # Target d_cross=32 model (like v25 d_cross=256)
     cfg_tgt = _tiny_cfg(d_cross=32)
     m_tgt = SpecUni(cfg_tgt)
     n_loaded = m_tgt.load_head1_from_specuni_ckpt(ckpt_src, include_latent_ce=True)
@@ -184,7 +182,6 @@ def test_cross_dcross_head1_and_latent_ce_transfer_and_freeze(tmp_path):
     assert any(p.grad is not None and p.grad.abs().sum().item() > 0 for p in m_tgt.latent_ce_est.parameters())
     assert m_tgt.atom_peak.res_gate.grad is not None and m_tgt.atom_peak.res_gate.grad.abs().sum().item() > 0
 
-    # Zero-CE <= 0.0 vs NaN parity
     m_tgt.eval()
     with torch.no_grad():
         raw_nan = dict(raw)

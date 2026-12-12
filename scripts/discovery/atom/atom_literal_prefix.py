@@ -24,7 +24,6 @@ from scripts.v13_gate.fit_eval_v13_v8contract_cleanlib import _attach_fwd_lce_co
 
 ROOT = issued.ROOT
 EXCHANGE = "fac5ed6058fc85849613c61975bec53a9cf8cccb5a257f5976dcc0aca58f5646"
-# Ordered input hashes from 41475/76 before outcomes.
 EXPECTED = {
     "h1": (
         "0019a568fde2e3e4e8a2771ca844e1b2f6223c8e90f22173b2766b8c2b02d7d8",
@@ -41,7 +40,7 @@ EXPECTED = {
 
 def features(name):
     """Reproduce replay.load_h1_panel/load_np500_panel slot path without reading the registry."""
-    checked(Path(d1.__file__), "4096e2d240457baae359fce69702ab49a7c5247893e4f87fb0c3e466c4fe7440")
+    checked(Path(d1.__file__), "3e4c53b0b0aed75b7a7282e784f0defd882d715b39ee4fd04ab027b84a1dd159")
     path = checked(*literal.PANELS[name][2])
     plan = json.loads(d1.check_unsealed(path.parent.parent / "plan.json").read_text())
     slots = pl.read_parquet(path).with_columns(pl.col("qid").cast(pl.Int64))

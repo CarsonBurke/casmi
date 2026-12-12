@@ -40,7 +40,6 @@ def assign(slots, scores, head, weak, applied):
     shift = (moved - head.anchor).ravel()
     delta = np.zeros(len(scores), np.float64)
     delta[head.rows] = shift[head.source]
-    # The weak-only order is a read-only diagnostic, never fed into assignment.
     alone = np.argsort(-(head.anchor + 0.25 * weak), axis=1, kind="stable")
     baseline = np.arange(15)
     mixed = listed.any(1) & ~listed.all(1) & active

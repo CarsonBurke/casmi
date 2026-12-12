@@ -27,7 +27,6 @@ def _bin_ids(mz: np.ndarray) -> np.ndarray:
     masses = mz[order]
     anchor = 0
     right = np.maximum(TOL_DA, TOL_PPM * 1e-6 * masses) + masses
-    # Skip ordinary isolated peaks. Only neighboring tolerance intervals need resolution.
     joins = np.flatnonzero(masses[1:] <= right[:-1]) + 1
     separate = np.ones(len(masses), dtype=bool)
     for i in joins:
@@ -163,9 +162,6 @@ def select_scans(
         if visible.shape != (profiles.shape[1],) or visible.dtype.kind != "b":
             raise ValueError("visible must be a boolean mask of aligned masses")
         profiles = _normalize_rows(profiles[:, visible])
-    # Observe a channel only through its own ions. Across distinct adducts an
-    # identical m/z may have a different origin. Stable physical tie-breaks
-    # preserve the result under input permutations and adding exact clones.
     candidates: dict[tuple, int] = {}
     for i in np.flatnonzero(valid):
         key = (ev.adduct[i], ev.domain[i], ev.precursor_mz[i], ev.ce[i], profiles[i].tobytes())
@@ -177,8 +173,6 @@ def select_scans(
     seen = np.zeros(len(profiles), dtype=bool)
     richness = np.count_nonzero(profiles, axis=1)
     while remaining and len(selected) < cap:
-        # The complement of shared TIC avoids subtracting nearly equal totals
-        # when all disjoint choices are mathematically tied at 1.
         shared = np.minimum(envelope, profiles).sum(axis=1)
         if not selected and primary is not None:
             pick = primary
@@ -321,8 +315,6 @@ def build_scan_plan(ev: ScanEvidence) -> ScanPlan:
         retained = share * residual
         effective = p * retained
         weights[members] = effective.sum()
-        # For r in [0,1], r + t*r*(1-r) stays in [0,1] for |t| <= 1.
-        # Keep 0 and 1 fixed so a learned correction cannot reintroduce a copy.
         elasticity[members] = effective @ (1 - residual)
         features[members] = (1.0, ev.fragment_fraction[i], p @ residual)
         for j in members:

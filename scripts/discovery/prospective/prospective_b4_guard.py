@@ -146,8 +146,6 @@ def _audit(rows, q, r, order, sorted_mass, shifts, bits, out, brute):
                         native._mask(bits[t], low, high, anchor_l, anchor_h, hard_bits)
                 for w in range(low, high):
                     begin = t * bitmap.WIDTH + w * 64
-                    # Short physical spectra need not contain all anchors of
-                    # a longer source. Always check the entire subset range.
                     if brute or (d == 0 and begin < right and begin + 64 > left):
                         candidates = bitmap.ALL
                     else:
@@ -220,8 +218,6 @@ def raw_views(recordings, pmz, mode):
     yield False, obs.verify(obs.Peaks(pmz, mode, *clean))
     if not smaller.any():
         return
-    # The corpus clip can erase all low-abundance or above-precursor evidence.
-    # Retain the original positive list as well wherever the cardinality differs.
     adjusted = recordings.take(np.flatnonzero(smaller))
     x, y = adjusted.columns
     pick = x.offsets.to_numpy().astype(np.int64)
@@ -251,7 +247,6 @@ def stream(keep, pmz, mode):
 
 
 def contacts(denied):
-    # Bound Arrow's native allocator during the single row-group scan.
     pa.set_memory_pool(pa.system_memory_pool())
     pmz, mode = obs.raw_axis()
     take = missing()

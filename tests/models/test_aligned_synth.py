@@ -62,11 +62,10 @@ def reference_ions(logp, mz, top_items, k, ppm, tol_abs):
 def test_select_ions_merges_and_keeps_the_heaviest(top_items, k):
     rng = np.random.default_rng(0)
     rows, items, n_spec = 40, 6, 5
-    row_spec = np.sort(rng.integers(0, n_spec + 1, rows))  # spectrum n_spec is padding
-    row_spec[row_spec == 3] = 4  # spectrum 3 has no rows
+    row_spec = np.sort(rng.integers(0, n_spec + 1, rows))
+    row_spec[row_spec == 3] = 4
     logp = rng.normal(0, 3, (rows, items))
     logp[rng.random((rows, items)) < 0.3] = -np.inf
-    # Masses on a coarse grid with sub-tolerance jitter: many items coincide, some chain.
     mz = 100 + rng.integers(0, 12, (rows, items)) * 0.5 + rng.integers(0, 3, (rows, items)) * 0.0006
     got_mz, got_lp, held, cum = select_ions(torch.from_numpy(logp).float(), torch.from_numpy(mz), torch.from_numpy(row_spec),
                                        n_spec, top_items, k, 10.0, 0.001)
@@ -89,7 +88,7 @@ def test_select_ions_merges_and_keeps_the_heaviest(top_items, k):
 
 
 def test_select_ions_normalises_over_valid_items():
-    logp = torch.tensor([[0.0, -torch.inf], [0.0, 0.0]]) + 7.0  # a shift, e.g. the noise gate's share
+    logp = torch.tensor([[0.0, -torch.inf], [0.0, 0.0]]) + 7.0
     mz = torch.tensor([[100.0, 0.0], [200.0, 300.0]], dtype=torch.float64)
     ion_mz, ion_lp, held, _ = select_ions(logp, mz, torch.tensor([0, 0]), 1, 8, 4)
     assert torch.exp(ion_lp[0, :3]).tolist() == pytest.approx([1 / 3] * 3)
@@ -119,13 +118,12 @@ def test_precursor_mz_is_the_adducts():
 
 
 def test_draw_conditions_respects_water_and_shares():
-    # Reference spectra 0..9: pool A (0..5) holds a water-loss adduct at 4, 5; pool B (6..9) one at 9 (two waters).
     water = np.array([0, 0, 0, 0, 1, 1, 0, 0, 0, 2])
     pools = [np.arange(6), np.arange(6, 10)]
     n_o = np.array([0, 1, 2, 5] * 5000)
     pick = draw_conditions(pools, [0.25, 0.75], water, n_o, 3, np.random.default_rng(0))
     assert pick.shape == (20000, 3) and (water[pick] <= n_o[:, None]).all()
-    assert (pick >= 6).mean() == pytest.approx(0.75, abs=0.02)  # rejection moves a little mass between pools
+    assert (pick >= 6).mean() == pytest.approx(0.75, abs=0.02)
     rich = pick[n_o == 5]
     assert np.bincount(rich.ravel(), minlength=10)[9] / rich.size == pytest.approx(0.75 / 4, abs=0.02)
     assert not np.isin(pick[n_o == 0], [4, 5, 9]).any() and np.isin(pick[n_o == 1], [4, 5]).any()
@@ -159,7 +157,7 @@ class Records:
 
 
 def conditions(n_units: int, per: int, masses: np.ndarray) -> Conditions:
-    adduct = np.tile(np.arange(per) % 3, n_units).astype(np.int16)  # [M+H]+, [M+Na]+, [M-H]-
+    adduct = np.tile(np.arange(per) % 3, n_units).astype(np.int16)
     pmz = precursor_mz(adduct_lines(ADDUCTS), adduct, np.repeat(masses, per))
     ce = np.full((n_units * per, MAX_CE_VALUES), np.nan, np.float32)
     ce[:, 0] = 20.0
@@ -231,7 +229,7 @@ def test_packed_records_cover_every_spectrum_with_its_item_masses(per, pair_budg
 def test_packed_records_drop_a_structure_no_batch_holds():
     records, conds, ds = packed(2, 100_000)
     small = ds.collator.shape
-    ds.collator.shape = type(small)(**(vars(small) | {"row_len": 12, "rows": 8}))  # aspirin's 13 atoms + 1 do not fit a row
+    ds.collator.shape = type(small)(**(vars(small) | {"row_len": 12, "rows": 8}))
     seen, failed = [], []
     for batch in ds:
         failed += np.asarray(batch["failed"]).tolist()
@@ -272,13 +270,12 @@ def test_prior_graph_rows_follow_the_packs_prior_keys(tmp_path, monkeypatch):
     (tmp_path / "corpus").mkdir()
     pl.DataFrame({"ik14": ["BBBB", "ZZZZ", "AAAA", "CCCC", "DDDD"], "excluded": [False, True, False, False, False]}
                  ).write_parquet(tmp_path / "corpus/corpus.parquet")
-    pl.DataFrame({"key": ["YYYY"]}).write_parquet(tmp_path / "prior_added.parquet")  # a catalogued truth: the last row
+    pl.DataFrame({"key": ["YYYY"]}).write_parquet(tmp_path / "prior_added.parquet")
     pl.DataFrame({"ik14": ["AAAA", "BBBB", "CCCC", "ZZZZ", "YYYY"]}).write_parquet(tmp_path / "db.parquet")
-    np.save(tmp_path / "db_to_row.npy", np.array([40, 10, -1, 30, 20], np.int32))  # CCCC: dropped from the isomer store
+    np.save(tmp_path / "db_to_row.npy", np.array([40, 10, -1, 30, 20], np.int32))
     monkeypatch.setattr(pack, "PRIOR", tmp_path / "corpus")
     monkeypatch.setattr(synth, "DATABASE", tmp_path / "db.parquet")
     monkeypatch.setattr(synth, "DB_TO_ROW", tmp_path / "db_to_row.npy")
-    # BBBB, AAAA, CCCC (no store row), DDDD (no db row), then YYYY
     assert synth.prior_graph_rows(tmp_path).tolist() == [10, 40, -1, -1, 20]
 
 
@@ -307,7 +304,6 @@ def test_coverage_counts_annotated_peaks_near_an_ion():
     ion_mz = np.array([[100.001, 0.0, 400.02, 300.0], [0.0, 0.0, 0.0, 0.0], [50.0, 0.0, 0.0, 0.0]])
     ion_p = np.array([[0.5, 0.0, 0.2, 0.1], [0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]])
     got = synth.coverage(peak_mz, peak_w, annotated, off, ion_mz, ion_p)
-    # Spectrum 0: annotated 100 (10 ppm: hit), 200 (miss), 400 (50 ppm: miss); the ions at 100.001 and 300 sit on peaks.
     assert got["annotated"].tolist() == [3, 0, 0]
     assert got["count"][0] == pytest.approx(1 / 3) and got["weight"][0] == pytest.approx(1.0 / 1.75)
     assert got["ion_mass"][0] == pytest.approx(0.6 / 0.8)
@@ -316,7 +312,7 @@ def test_coverage_counts_annotated_peaks_near_an_ion():
 
 def test_ion_statistics():
     logp = np.log(np.array([[0.5, 0.25, 0.05, 0.0], [1.0, 0.0, 0.0, 0.0]])).astype(np.float32)
-    got = synth.ion_statistics(np.repeat(logp, 2, 1), 8)  # ranks 8 exist; each ion twice
+    got = synth.ion_statistics(np.repeat(logp, 2, 1), 8)
     assert got["ions_present_hist"] == [0, 0, 1, 0, 0, 0, 1, 0, 0] and got["spectra"] == 2
     assert got["mass_at_rank"]["8"]["mean"] == pytest.approx((1.6 + 2.0) / 2)
     assert got["ions_at_least"]["0.3_of_heaviest"]["mean"] == pytest.approx((4 + 2) / 2)
@@ -329,8 +325,7 @@ def test_results_write_whole_rows_in_one_pass(tmp_path):
     lp = lambda n: np.tile(np.array([-0.5, -1.5, -np.inf], np.float32), (n, 1))  # noqa: E731
     none = np.zeros((0, 2), np.int64)
     results.add(np.array([9, 8, 2]), np.array([OK, OK, synth.TRUNCATED], np.uint8), ions(9, 8, 2), lp(3), none)
-    assert (arrays["state"] == 0).all() and results.held == 3  # nothing reaches the files before the flush
-    # Row 1 complete (conditions 2, 3), row 0 only its first condition, row 5 simulated and then failed, row 3 failed.
+    assert (arrays["state"] == 0).all() and results.held == 3
     results.add(np.array([3, 0, 10, 11]), np.array([synth.TRUNCATED, OK, OK, OK], np.uint8), ions(3, 0, 10, 11), lp(4),
                 np.array([[10, SHAPE], [6, UNUSABLE]]))
     results.flush()

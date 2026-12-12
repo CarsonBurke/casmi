@@ -118,7 +118,6 @@ def load(role, pin):
             order: gate.menu({k: getattr(x, k)[i] for k in gate.FIELDS}) for i, order in enumerate(ORDERS)
         }
         out[name]["late"].scores = x.gate[0]
-    # Recover the late selection prices, not the later re-scoring of that menu.
     baseline = io.load(
         previous.ROOT / role / "gate.npz",
         json.loads(checked(previous.ROOT / "receipt.json", DUPLEX).read_bytes())["reports"][role]["payload"],

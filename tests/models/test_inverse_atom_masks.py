@@ -96,7 +96,6 @@ def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradie
     sys.modules[spec.name] = reference
     spec.loader.exec_module(reference)
     torch.manual_seed(43)
-    # Production operator geometry; dropout is disabled only for deterministic parity.
     pairs = 64
     cfg = InverseConfig(d_model=384, graph_d=256, graph_heads=8, cross_heads=8, cross_layers=2,
                         cross_peaks=64, mol_tower='graph', fragment_cuts=2, fragment_alternatives=256,
@@ -114,7 +113,7 @@ def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradie
     legacy = torch.zeros(pairs, 65, 128, device='cuda', dtype=torch.bool)
     valid = torch.ones(pairs, 129, device='cuda', dtype=torch.bool)
     valid[1, 90:] = False
-    valid[2, 1:] = False  # production fingerprint-only fallback: no atom evidence
+    valid[2, 1:] = False
     x_valid = torch.ones(pairs, 65, device='cuda', dtype=torch.bool)
     q, kv = torch.randn(pairs, 65, cfg.graph_d, device='cuda'), torch.randn(pairs, 129, cfg.graph_d, device='cuda')
     q_old, kv_old = q.clone().requires_grad_(), kv.clone().requires_grad_()
@@ -186,11 +185,8 @@ def test_collated_logical_fields_equal_preserved_boolean_source(monkeypatch):
     reference = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, reference)
     for name in ("FP_MORGAN", "FP_MORGAN_RADIUS", "FP_PAIR", "FP_TORSION", "fingerprint"):
-        # the snapshot imports these from casmi.inverse.model, where they lived until casmi.inverse.fingerprint
         monkeypatch.setattr(model, name, getattr(fingerprints, name), raising=False)
     spec.loader.exec_module(reference)
-    # The reference collates graphs with its own molgraph, whose host build wrote the pair codes (`g_pair`) that the
-    # current batch replaces by bonds the device builds them from (`casmi.molgraph.graph_pairs`).
     spec = importlib.util.spec_from_file_location('inverse_mask_reference_molgraph', frozen.parents[1]/'molgraph.py')
     reference_graphs = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, reference_graphs)

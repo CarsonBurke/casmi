@@ -61,7 +61,6 @@ def scorer(roles, pin):
             expected = projection.observed > 0
             missing = expected & ~part.any(1).cpu().numpy()
             if missing.any():
-                # The raw DB receiver only encoded owners with an admitted position.
                 layout = SimpleNamespace(offsets=np.r_[0, missing.cumsum()])
                 extra = observed_issue.encode(model.model, projection.sparse, layout)
                 where = torch.from_numpy(missing).to(part.device)

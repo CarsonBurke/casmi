@@ -123,8 +123,6 @@ def interventions(net, inputs, peaks):
     repeat = weight[:, None, :].expand(-1, width, -1).reshape(size, npeak)
     effective = scale.repeat_interleave(width)
     has_h = ((b.hit[:, 3] & 7) != 4) & b.hit_live
-    # Direct and complement indices 25 and 27 are var/(var+error²).
-    # This threshold means within one release scale on either dimension.
     precise = ((marks[:, 25] >= 0.5) | (marks[:, 27] >= 0.5)) & b.hit_live
 
     def states(x):
@@ -190,7 +188,6 @@ def interventions(net, inputs, peaks):
             ctx, obs, (integral / (2 * cut_count.clamp_min(1)))[candidate] * b.hit_live, integral
         ),
     )
-    # Swapping both sides should agree with exchanging the incidence direction.
     for name, begin, end in (("exchange_root", 0, 15), ("exchange_inventory", 16, 32), ("reverse", 0, 32)):
         changed = sides.clone()
         changed[:, :, begin:end] = sides[:, :, begin:end].flip(1)
@@ -299,9 +296,7 @@ def verify(scores, table, trial, ids):
         "wrong menu or masked scores",
     )
     diff = ((raw + trial[0])[live] - scores.logits[top, ids][live]).astype(float)
-    # FP32 segmented reductions can differ by accumulation order.
     error = float(np.abs(diff).max(initial=0.0))
-    # 38923 measured this tail on repeated calls to the unmodified net.
     fraction = np.mean(np.abs(diff) > 5e-5)
     print("Precision", error, fraction, flush=True)
     require(error < 0.025 and fraction < 0.001, "counterfactual decoder disagrees with the signed reader")

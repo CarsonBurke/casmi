@@ -24,13 +24,9 @@ def coverage(full: Tensor, a: Tensor, b: Tensor, live: Tensor) -> tuple[Tensor, 
     union = full - full.diagonal()[:, None]
     best = torch.minimum(a - a.diagonal()[:, None], b - b.diagonal()[:, None])
     support = live[:, None] & live[None, :]
-    # Include each row's self-comparison even for padding. Its error is
-    # exactly zero, so logsumexp and softmax have finite normalizers.
     support.fill_diagonal_(True)
     target = best.detach()
     above = (union - target).relu()
-    # Bernoulli KL in natural parameters, with zero value and derivative
-    # wherever the full observation is already at least as discriminative.
     divergence = F.softplus(target + above) - F.softplus(target) - target.sigmoid() * above
     full_row = union.masked_fill(~support, -torch.inf)
     cover_row = best.masked_fill(~support, -torch.inf)

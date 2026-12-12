@@ -39,7 +39,7 @@ VISIBLE = M / "raw/competition"
 LIBS = ["enveda-np-examples", "enveda-180"]
 TEN = ["[M+H]+", "[M+NH4]+", "[M-H2O+H]+", "[M-2H2O+H]+", "[M+Na]+", "[M+K]+", "[M-H]-", "[M-H2O-H]-",
        "[M+CH2O2-H]-", "[M+Cl]-"]
-UNSEEN = ["[M-H2O+H]+", "[M-2H2O+H]+", "[M-H2O-H]-"]  # in the ten, absent from the visible placeholder
+UNSEEN = ["[M-H2O+H]+", "[M-2H2O+H]+", "[M-H2O-H]-"]
 OPTIONAL = ["base_peak_intensity", "collision_energy_orig", "collision_energy_orig_units"]
 
 
@@ -85,9 +85,9 @@ def ood(src: pl.DataFrame, visible: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
     one = src.group_by("molecule_id").len().filter(pl.col("len") == 1)["molecule_id"]
     singles = src.filter(pl.col("molecule_id").is_in(one.implode()))
     base = []
-    for adduct in TEN:  # every adduct, 4 molecules each where the pool has them (the unseen three: all it has, up to 8)
+    for adduct in TEN:
         base += pick(src, 8 if adduct in UNSEEN else 4, adduct, pl.col("adduct") == adduct)
-    base += pick(visible, 24, "visible")  # real placeholder molecules beside them
+    base += pick(visible, 24, "visible")
     df = pl.concat([src.filter(pl.col("molecule_id").is_in(base)), visible.filter(pl.col("molecule_id").is_in(base))])
     edge = [m for m in pick(singles, 200, "edge") if m not in base]
     cases: dict[str, dict] = {}
@@ -146,7 +146,6 @@ def ood(src: pl.DataFrame, visible: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
         cases[case(name, f"molecule id {mol_id!r}")]["molecule_id"] = mol_id
         df = df.with_columns(molecule_id=pl.when(pl.col("molecule_id") == f"e_{name}").then(pl.lit(mol_id))
                              .otherwise("molecule_id"))
-    # No pool molecule has 30 spectra (the most is 9), so one molecule's spectra are repeated to 30 under new ids.
     many = pick(src.group_by("molecule_id").len().filter(pl.col("len") >= 5), 1, "many")[0]
     rows = src.filter(pl.col("molecule_id") == many)
     rows = pl.concat([rows] * -(-30 // rows.height)).head(30).with_columns(

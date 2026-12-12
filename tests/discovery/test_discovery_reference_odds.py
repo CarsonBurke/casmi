@@ -24,7 +24,6 @@ def test_encoding_set_and_answer_deletion():
     assert features.shape == (2, 36)
     np.testing.assert_allclose(encoded([2, 3, 0, 1]), features)
     np.testing.assert_array_equal(encoded([0, 1, 2]), features[:1])
-    # Best two disjoint edges may both contact the overall winner.
     assert features[0, 30] == pytest.approx(0.6 * np.log(6))
     assert features[1, 30] == 0
 
@@ -46,7 +45,6 @@ def test_natural_no_match_and_deleted_answer_gradient():
     fn = model.grouped_objective(x, who, truth, 0.0)
     b = np.array([0.7, -0.3])
     p = x @ b
-    # Two positives at full weight, one natural null and one deleted-positive rival view.
     expected = (
         np.log1p(np.exp(p[:3]).mean())
         - p[0]

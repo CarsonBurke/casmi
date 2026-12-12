@@ -87,7 +87,6 @@ def replay(model: str, protocol: str, out: Path) -> dict:
         raise ValueError("ensemble is restricted to the frozen A3 shortlist")
     t = pl.read_parquet(shortlist).sort("qid", "ik14")
     extras = [Path(p) for p in meta.get("extra", [])]
-    # Preserve the original input tables; where receipts exist, verify their bytes too.
     receipt_path = directory / f"{tag}_paired.json"
     if receipt_path.exists():
         receipt = json.loads(receipt_path.read_text())

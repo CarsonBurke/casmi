@@ -53,7 +53,6 @@ def check(d, anchors, initial, goal):
     scope = np.r_[anchors, goal]
     ids = np.r_[scope, d.extra]
     selected = np.r_[initial, goal, d.extra]
-    # No duplicate rows by index. 'initial' is one tough rival per protected winner.
     a = d.search[ids]
     for _ in range(16):
         fit = cap._lp(
@@ -197,13 +196,11 @@ def run():
     active = p["active"][owner]
     result = dict(cross_role_aliases=collisions(x[active], truth[active]))
     result["witness"] = witness.seek(p, plus, np.pad(p["seeds"], ((0, 0), (0, 1))))
-    # Strict feasibility of all single owners transfers by setting the new slope to zero.
     require(parent["bounds"]["signed"]["feasible"] == len(np.unique(q)), "primary feasibility")
     local = np.isin(np.arange(len(y)), q).astype(np.int8)
     proofs, count = read.search(plus, p, q, local > 0)
     stats = read.summarize(p, plus, q, dict(free=local, signed=local), proofs, count)
     result.update(search=count, bounds=stats["bounds"])
-    # The reused search's product residual diagnostic is irrelevant after augmentation.
     for item in stats["conflicts"].values():
         del item["product_breaks"]
     result["conflicts"] = stats["conflicts"]

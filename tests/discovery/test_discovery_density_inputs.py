@@ -15,7 +15,6 @@ from scripts.discovery import density_inputs as density
 
 
 def offers():
-    # C is independently proposed using an alternate spelling on one shared key.
     tab = pl.DataFrame(
         dict(
             slot=[0, 1, 2],

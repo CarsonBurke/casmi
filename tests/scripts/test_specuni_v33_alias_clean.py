@@ -104,7 +104,6 @@ def test_gate_and_resume_provenance_binding_fail_closed(tmp_path: Path) -> None:
     sha = hashlib.sha256(bb_ckpt.read_bytes()).hexdigest()
     rec = verify_v33_alias_clean_inputs(v5_dir, "ema_best.pt", tan_dir, expected_ckpt_sha256=sha)
 
-    # Matching checkpoint passes provenance binding
     s1_dir = tmp_path / "s1_ok"
     s1_dir.mkdir()
     good_ckpt = s1_dir / "ema_stage2a.pt"
@@ -113,13 +112,11 @@ def test_gate_and_resume_provenance_binding_fail_closed(tmp_path: Path) -> None:
     assert bind["verified"] is True
     assert bind["forward_v5_tensors_matched"] == 1
 
-    # Mismatched checkpoint (e.g., old/unclean backbone weights) fails closed
     bad_ckpt = tmp_path / "ema_wrong_backbone.pt"
     torch.save({"model": {"forward_v5.mol.global_tok": torch.tensor([9.0, 9.0, 9.0])}}, bad_ckpt)
     with pytest.raises(ValueError, match="do NOT match verified clean backbone"):
         verify_ckpt_provenance_binding(bad_ckpt, rec)
 
-    # Unverified ckpt_last.pt resume fails closed when v33_provenance.json is missing
     unverified_dir = tmp_path / "s1_unverified"
     unverified_dir.mkdir()
     torch.save({"model": {"forward_v5.mol.global_tok": bb_w["mol.global_tok"].clone()}}, unverified_dir / "ckpt_last.pt")

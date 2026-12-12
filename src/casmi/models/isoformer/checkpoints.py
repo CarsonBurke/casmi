@@ -8,8 +8,6 @@ import torch
 from casmi import receipt
 from casmi.isoformer import backbone
 
-# Every distinct weight file from runs/isoformer/stage2-full. Checking the
-# bytes also catches renamed copies and weights staged in serving bundles.
 RETRACTED_STAGE2 = frozenset({
     "36ce108fb9a32924543163682c7a593eb512014ac9be71bcfb70f9fa4f7418b1",
     "5cec0e14f8b8ad4db8347b86ec2b26309ba0484cfd8d12e2b9eeb39d52178d47",

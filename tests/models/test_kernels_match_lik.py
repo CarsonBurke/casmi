@@ -51,7 +51,6 @@ def fixture(device="cuda"):
     masses = torch.cat(
         [torch.sort(torch.rand(n, generator=gen, dtype=torch.float64) * 300 + 60)[0] for n in counts]
     )
-    # Repeated masses test row order and the first-hits cap, not merely isolated hits.
     masses[2:5] = masses[2]
     masses[-counts[-1] :] = 0
     h = torch.full((R,), 12, dtype=torch.int64)
@@ -70,9 +69,9 @@ def fixture(device="cuda"):
         elif len(values):
             ix = torch.randint(len(values), (n,), generator=gen)
             p = values[ix] + torch.randn(n, dtype=torch.float64, generator=gen) * 0.0003
-            p[-1] = 650.0  # a peak with no explanation
+            p[-1] = 650.0
             if s == 0:
-                p[:2] = m[2, 18]  # duplicate observed peaks
+                p[:2] = m[2, 18]
             mz.append(p.sort().values)
         else:
             mz.append(torch.linspace(70, 400, n, dtype=torch.float64))
@@ -154,18 +153,16 @@ def test_row_shift_cap_columns_and_per_domain_absolute_accuracy(per_peak):
     and one absolute accuracy per domain. Values, counts and gradients against the CPU reference (`gpumatch.match`
     and `mixture_likelihood`)."""
     b = fixture()
-    b["spec_pmz"] = torch.full_like(b["spec_pmz"], 200.0)  # rows above it are capped ...
+    b["spec_pmz"] = torch.full_like(b["spec_pmz"], 200.0)
     r = torch.arange(len(b["row_mass"]), device="cuda")
-    # ... unless shifted below it. Only rows above 190 are shifted: a shift also lowers the capped mass under the cap's
-    # 1 Da floor, which would invalidate light rows and confound the count below.
     shift = torch.where((r % 3 == 0) & (b["row_mass"] > 190.0), 180.0, 0.0).double()
     b["row_shift"] = shift.contiguous()
     every_col = torch.full_like(r, -1, dtype=torch.int8)
-    some_col = (r % 4 - 2).clamp(min=-1).to(torch.int8)  # -1, -1, 0 (proton columns), 1 (carrier columns), ...
+    some_col = (r % 4 - 2).clamp(min=-1).to(torch.int8)
     bits = lambda cols: match(b | {"row_cols": cols}, 10000, 8)[0]["item_valid"]  # noqa: E731
     every, kept = bits(every_col), bits(some_col)
     odd = sum(1 << j for j in range(1, ITEMS, 2))
-    real = r < len(r) - 1  # the dummy row keeps its one valid item
+    real = r < len(r) - 1
     assert torch.equal(kept[(r % 4 < 2) & real], every[(r % 4 < 2) & real])
     assert torch.equal(kept[(r % 4 == 2) & real], every[(r % 4 == 2) & real] & ~odd)
     assert torch.equal(kept[(r % 4 == 3) & real], every[(r % 4 == 3) & real] & odd)
@@ -190,9 +187,7 @@ def test_row_shift_cap_columns_and_per_domain_absolute_accuracy(per_peak):
         gg = torch.autograd.grad((weights * got["spec_ll"]).sum(), x)
         for a, g in zip(gg, rg, strict=True):
             torch.testing.assert_close(a, g, atol=2e-4, rtol=3e-4)
-    assert n_edges[0] > n_edges[1] > 0 and n_edges[0] > int(plain["edges"]) > 0  # the shift admits rows the cap removed
-    # Per-domain absolute accuracies on the uncapped fixture, whose matched spectra span two domains (0 and 2; the
-    # cap above leaves domain 2's spectrum without edges).
+    assert n_edges[0] > n_edges[1] > 0 and n_edges[0] > int(plain["edges"]) > 0
     b = fixture() | {"row_shift": torch.zeros_like(shift), "row_cols": every_col}
     x = inputs(b, per_peak)
     x[4] = torch.tensor([math.log(0.001), math.log(0.0004), math.log(0.002)], device="cuda").requires_grad_()
@@ -203,7 +198,7 @@ def test_row_shift_cap_columns_and_per_domain_absolute_accuracy(per_peak):
     rg = torch.autograd.grad((weights * ref["spec_ll"]).sum(), x[4])[0]
     gg = torch.autograd.grad((weights * got["spec_ll"]).sum(), x[4])[0]
     torch.testing.assert_close(gg, rg, atol=2e-4, rtol=3e-4)
-    assert (gg != 0).sum() >= 2  # two domains' absolute accuracies
+    assert (gg != 0).sum() >= 2
 
 
 def test_plain_item_columns():
@@ -251,7 +246,7 @@ def test_extra_normaliser_mass(per_peak):
     S = len(b["spec_valid"])
     gen = torch.Generator(device="cuda").manual_seed(7)
     extra = torch.randn(S, generator=gen, device="cuda")
-    extra[1] = -torch.inf  # a spectrum without one
+    extra[1] = -torch.inf
     extra.requires_grad_()
     weights = torch.linspace(-0.7, 0.9, S, device="cuda")
     fields, info = match(b, 10000, 8)
@@ -262,9 +257,9 @@ def test_extra_normaliser_mass(per_peak):
     rg = torch.autograd.grad((weights * ref["spec_ll"]).sum(), [*x, extra])
     gg = torch.autograd.grad((weights * got["spec_ll"]).sum(), [*x, extra])
     for a, g in zip(gg, rg, strict=True):
-        assert torch.isfinite(a).all() and torch.isfinite(g).all()  # the reference too: spectrum 1 has no rows, no extra
+        assert torch.isfinite(a).all() and torch.isfinite(g).all()
         torch.testing.assert_close(a, g, atol=2e-4, rtol=3e-4)
-    assert (gg[-1][:-1] != 0).sum() >= 2 and gg[-1][1] == 0 and gg[-1][-1] == 0  # the dummy spectrum ignores it
+    assert (gg[-1][:-1] != 0).sum() >= 2 and gg[-1][1] == 0 and gg[-1][-1] == 0
     none = match_likelihood(b, *x, per_peak=per_peak, edges=10000, hits=8,
                             log_extra=torch.full((S,), -torch.inf, device="cuda"))
     assert torch.equal(none["spec_ll"], match_likelihood(b, *x, per_peak=per_peak, edges=10000, hits=8)["spec_ll"])
@@ -308,7 +303,6 @@ def test_compile_capture(per_peak):
     with torch.cuda.graph(g):
         captured = fn(*x)
         captured[0].backward()
-    # Capture records kernels; its output storage becomes meaningful on replay.
     g.replay()
     torch.cuda.synchronize()
     ref = reference(b, x, per_peak=per_peak)
@@ -331,8 +325,6 @@ def test_batch_position():
     b = fixture()
     x = inputs(b, True)
     original = match_likelihood(b, *x, edges=10000, hits=8, per_peak=True)
-    # Insert a real empty spectrum before everything; local reductions and noise
-    # arithmetic must not acquire a batch-position-dependent rounding term.
     shifted = dict(b)
     shifted["row_spec"], shifted["peak_spec"] = b["row_spec"] + 1, b["peak_spec"] + 1
     for k in (
@@ -356,8 +348,6 @@ def test_float64_tolerance_and_precursor_boundaries(column):
     b = fixture("cpu")
     b["row_h"].fill_(40)
     b["row_o"].fill_(6)
-    # Low/high masses exercise the absolute and ppm branches. Selected columns
-    # include water loss and carrier shifts, where fp32 constants lose precision.
     b["row_mass"][:13] = torch.linspace(70.0, 620.0, 13, dtype=torch.float64)
     rs = b["row_spec"]
     ion, _ = item_table(
@@ -378,8 +368,6 @@ def test_float64_tolerance_and_precursor_boundaries(column):
                 [torch.nextafter(x, torch.tensor(-math.inf)), x, torch.nextafter(x, torch.tensor(math.inf))]
             )
     b["peak_mz"][:13] = torch.stack(values + [torch.tensor(699.0, dtype=torch.float64)]).sort().values
-    # One item's precursor cap is exactly adjacent to an ion m/z. Another
-    # spectrum already tests no valid items and the fixture includes padding.
     target = ion[9, 18]
     b["spec_pmz"][0] = target / (1.0 + 30e-6)
     b["log_range"] = (b["spec_pmz"] + 2).log().float()
@@ -434,8 +422,6 @@ def test_repacking_spectrum_blocks_is_bitwise_invariant():
     for k in ("spec_ll", "explained"):
         assert torch.equal(original[k][order], moved[k])
     assert torch.equal(original["noise_gate"][peaks], moved["noise_gate"])
-    # Row/peak gradients are independently owned. Parameter gradients aggregate
-    # across reordered spectra, so only those local gradients must be bitwise equal.
     og = torch.autograd.grad(original["spec_ll"].sum(), x[:2])
     mg = torch.autograd.grad(moved["spec_ll"].sum(), rx[:2])
     assert torch.equal(og[0][rows], mg[0])
@@ -535,7 +521,6 @@ def compact_args(b):
 
 
 def assert_bits_equal(got, ref):
-    # Byte views include signed zero and fp32 residual bit patterns.
     for label, a, b in zip(("iv", "ep", "ei", "dm", "emz", "info"), got, ref, strict=True):
         assert a.dtype == b.dtype and a.shape == b.shape, label
         assert torch.equal(a.contiguous().view(torch.uint8), b.contiguous().view(torch.uint8)), label
@@ -560,7 +545,6 @@ def test_compact_adversarial(hits):
     _compact_op = compact_candidate
 
     S = 4099
-    # Empty/invalid spectrum prefixes make the fp64 spectrum-stride rounding material.
     rs = torch.tensor([0] * 73 + [1] * 5 + [4097] * 77 + [4098] * 9, dtype=torch.int32)
     ps = torch.tensor([0] * 73 + [1] * 5 + [4097] * 77 + [4098] * 9, dtype=torch.int32)
     gen = torch.Generator().manual_seed(170)
@@ -581,14 +565,11 @@ def test_compact_adversarial(hits):
     ch[4097] = -1
     h = torch.randint(0, 3, (len(rs),), generator=gen)
     o = torch.randint(0, 3, (len(rs),), generator=gen)
-    # First candidates are invalid but MUST consume window slots.
     h[:hits] = 0
     o[:hits] = 0
     pmz = torch.full((S,), 700.0, dtype=torch.float64)
     valid = torch.ones(S, dtype=torch.bool)
     valid[1] = valid[-1] = False
-    # Generate the exact original expression without fusion, then observe values
-    # at raw final tolerance and widened-stride endpoints and their neighboring ULPs.
     mz = torch.zeros(len(ps), dtype=torch.float64)
     for spectrum, start, n in ((0, 0, 73), (4097, 78, 77)):
         sign = 1 if spectrum == 0 else -1
@@ -602,7 +583,7 @@ def test_compact_adversarial(hits):
         v = torch.tensor(ions[:n], dtype=torch.float64)
         v[::3] = torch.nextafter(v[::3], torch.full_like(v[::3], math.inf))
         v[1::3] = torch.nextafter(v[1::3], torch.full_like(v[1::3], -math.inf))
-        mz[start : start + n] = v  # deliberately unsorted peaks
+        mz[start : start + n] = v
     mz[73:78] = 100.0
     b = dict(
         row_mass=mass,
@@ -622,7 +603,7 @@ def test_compact_adversarial(hits):
         ref = compact_reference()(*args, edges, hits)
         got = _compact_op(*args, edges, hits)
         assert_bits_equal(got, ref)
-        assert int(got[-1][2]) > 0  # crowded windows exercise hit overflow
+        assert int(got[-1][2]) > 0
 
 
 def test_compact_inverse_rounding_certificate():
@@ -643,7 +624,7 @@ def test_compact_inverse_rounding_certificate():
         ion = before + (j // 6 - 3) * M_H - (j // 2 % 3) * M_H2O + delta - ELECTRON
         failed += int(not stride + ion < lower)
         masses.extend((before, hint, math.nextafter(hint, math.inf)))
-    assert failed > 0  # force the exact correction branch, not just its neighbors
+    assert failed > 0
     mass = torch.tensor(sorted(masses) + [0.0, 0.0], dtype=torch.float64)
     rs = torch.tensor([spectrum] * len(masses) + [S - 1] * 2, dtype=torch.int32)
     ps = torch.tensor([spectrum] * 11 + [S - 1] * 3, dtype=torch.int32)
@@ -715,7 +696,6 @@ def test_compact_extreme_window_domains(neutral):
             assert_bits_equal(compact_candidate(*args, edges, hits), compact_reference()(*args, edges, hits))
 
 
-# Frozen old matcher is deliberately independent of the optimized compaction.
 @tr.jit
 def _reference_keys(
     M,

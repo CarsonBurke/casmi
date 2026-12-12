@@ -25,13 +25,12 @@ from scripts.discovery import mass_issue as issuer
 from scripts.discovery import round_grade as lab
 from scripts.discovery.refit_model_data import require
 
-JUDGE = "b18862665ded42672c8d7ac5c607506b84997312953ce7f72bde44e7c81deca4"
+JUDGE = "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
 CONTROL = "structure"
 NEW = ("mass", "anchor", "joint")
 ARMS = (CONTROL, *NEW)
 SLOTS = (challenge_grade.CONTROL, *NEW)
 PROJECTIONS = dict(mass="mass", anchor="original", joint="mass")
-# Linear contrasts of already-judged owner credit in ARMS order, never prices.
 EFFECTS = {
     "mass - structure": (-1, 1, 0, 0),
     "anchor - structure": (-1, 0, 1, 0),

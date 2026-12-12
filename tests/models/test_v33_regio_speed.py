@@ -44,7 +44,6 @@ def test_regio_cache_contains_all_possible_reattachments(monkeypatch):
     cache = {}
     for seed in ["Cc1ccccc1C", "Cc1ccc(C)cc1"]:
         assert c3._regio_moves(seed, cache) == _oracle(seed)
-    # Two symmetry-equivalent cuts on two seeds all give the same stripped toluene.
     assert call.call_count == 1
     assert {"Cc1ccccc1C", "Cc1ccc(C)cc1"} <= cache["methyl", "Cc1ccccc1"]
 

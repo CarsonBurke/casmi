@@ -43,7 +43,6 @@ def analog():
         .group_by("mol_id")
         .agg("ref")
     )
-    # Reuse per-scan keys while comparing, never publish donor or query identifiers.
     keys = {i: measure(ref, i) for rows in refs["ref"].to_list() for i in rows}
     index = {m: {keys[i] for i in rows} for m, rows in refs.iter_rows()}
     hist = []

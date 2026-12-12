@@ -46,8 +46,6 @@ def summarize(keys, info, price, offset, start, ptr, donor, user, groups, physic
     for j in donor:
         if j >= 0:
             n += offset[j + 1] - offset[j] - 1
-    # The input order selects one representative per root witness, avoiding
-    # a second opportunity for a duplicate precursor.
     root = np.zeros(len(donor), np.uint64)
     tags = np.empty(n, np.uint64)
     src = np.empty(n, np.int32)
@@ -74,8 +72,6 @@ def summarize(keys, info, price, offset, start, ptr, donor, user, groups, physic
             address[m] = pos
             strength[m] = price[u + (pos - a) * span]
             m += 1
-    # Stable within a witness so every parent's repeated symmetric actions
-    # become a single contribution. Volume counts only distinct products.
     idx = np.argsort(tags[:m], kind="mergesort")
     volume = np.zeros(len(donor), np.int32)
     for t in range(m):
@@ -168,7 +164,6 @@ def select(x, density, known, width):
             threshold = np.partition(values, -room)[-room]
             stricter = live[values > threshold]
             tied = live[values == threshold]
-            # Keep the most compatible products when count and volume tie.
             if len(tied) > room - len(stricter):
                 tied = tied[np.argsort(-x[tied, 6], kind="stable")[: room - len(stricter)]]
             pick = np.r_[stricter, tied]

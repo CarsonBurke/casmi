@@ -44,8 +44,6 @@ def decompose(model, q, bits, a, b):
     stem_scale = inverse_sd(d.linear, ln) * final_scale
     bit_scale = d.count[:, None].rsqrt()
 
-    # Centering and learned gains are linear. Both additive offsets are constant
-    # before candidate-dependent scaling, so they cancel under equal scales.
     def project(x):
         return centered(centered(x) * ln.weight) * last.weight
 
@@ -66,7 +64,6 @@ def decompose(model, q, bits, a, b):
         explicit_shape += e
         learned_shape += h
         start += width
-    # Signed difference between the exact original and the common-scale term.
     parts.update(
         learned_scale=stem - learned_shape,
         explicit_scale=explicit - explicit_shape,

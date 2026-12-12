@@ -31,7 +31,6 @@ def check_parity():
             continue
         z, h, q, g = item
         atoms, pairs, features = grammar.graph_arrays(columns, r)
-        # Only use connected single-bond cuts with both sides eligible.
         parts = grammar.pieces(atoms, pairs, features)
         truth = source.key(z, g, h, q)
         for (a, fa), (b, fb) in zip(parts, parts[1:], strict=False):

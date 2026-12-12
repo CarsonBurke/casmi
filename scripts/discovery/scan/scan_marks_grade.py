@@ -86,7 +86,6 @@ def context(role, history):
     names = doc["binding"]["fields"]
 
     def field(name):
-        # These fields are nonnegative, so BF16 bit patterns preserve zero.
         return features[..., names.index(name)] != 0
 
     require(

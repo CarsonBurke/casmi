@@ -14,7 +14,7 @@ import polars as pl
 from casmi.chem import metric_key
 
 MAX_RANK = 25
-TIE_RTOL = 1e-5  # scores this close, relative to max(1, |truth's score|), are a tie (`place`)
+TIE_RTOL = 1e-5
 
 
 def reciprocal_rank(guesses: Sequence[str], answer_key: str, keys: Mapping[str, str | None] | None = None) -> float:
@@ -33,7 +33,7 @@ def rank_of_key(guess_keys: Sequence[str | None], answer_key: str) -> int | None
     return None
 
 
-_H = np.concatenate([[0.0], np.cumsum(1.0 / np.arange(1, MAX_RANK + 1))])  # _H[k] = sum_{r<=k} 1/r
+_H = np.concatenate([[0.0], np.cumsum(1.0 / np.arange(1, MAX_RANK + 1))])
 
 
 def expected_rr(better: np.ndarray, tied: np.ndarray) -> np.ndarray:
@@ -55,7 +55,7 @@ def place(s: np.ndarray, st: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     s, st = np.asarray(s, np.float64), np.asarray(st, np.float64)
     finite = np.isfinite(st)
     tol = np.where(finite, TIE_RTOL * np.maximum(1.0, np.abs(np.where(finite, st, 0.0))), 0.0)
-    with np.errstate(invalid="ignore"):  # inf - inf: an unscored row level with an unscored truth, caught by ==
+    with np.errstate(invalid="ignore"):
         tied = (s == st) | (np.abs(s - st) <= tol)
         return (s > st) & ~tied, tied
 
@@ -81,7 +81,7 @@ def key_representatives(starts: np.ndarray, keys: Sequence[str | None], scores: 
     k = np.asarray(keys, dtype=object)
     null = np.equal(k, None)
     _, code = np.unique(np.where(null, "", k).astype(str), return_inverse=True)
-    code = np.where(null, -1 - np.arange(n), code)  # a keyless row is a key of its own
+    code = np.where(null, -1 - np.arange(n), code)
     group = np.repeat(np.arange(len(starts)), np.diff(np.r_[starts, n]))
     s = np.asarray(scores, dtype=np.float64)
     order = np.lexsort((np.arange(n), -np.where(np.isnan(s), -np.inf, s), code, group))

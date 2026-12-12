@@ -57,11 +57,11 @@ def test_clean_tree_records_head_and_no_patch(snap):
 
 def test_dirty_patch_rebuilds_the_snapshot_exactly(snap, tmp_path):
     tree = snap.TREE
-    (tree / "src/pkg/a.py").write_text("A = 2\n")  # modified
-    (tree / "src/pkg/gone.py").unlink()  # deleted
-    (tree / "src/pkg/new.py").write_bytes(b"N = '\xc3\xa9'\n\x00binary tail")  # untracked, not text
+    (tree / "src/pkg/a.py").write_text("A = 2\n")
+    (tree / "src/pkg/gone.py").unlink()
+    (tree / "src/pkg/new.py").write_bytes(b"N = '\xc3\xa9'\n\x00binary tail")
     (tree / "src/pkg/__pycache__").mkdir()
-    (tree / "src/pkg/__pycache__/a.cpython-312.pyc").write_bytes(b"cache")  # ignored: never frozen or patched
+    (tree / "src/pkg/__pycache__/a.cpython-312.pyc").write_bytes(b"cache")
     index = run(tree, "rev-parse", "--git-path", "index").strip()
     before = (tree / index).read_bytes()
     out = snap.snapshot()
@@ -71,7 +71,7 @@ def test_dirty_patch_rebuilds_the_snapshot_exactly(snap, tmp_path):
     assert record["head"] == run(tree, "rev-parse", "HEAD").strip() and record["dirty"] is True
     assert record["diff_sha256"] == hashlib.sha256(patch).hexdigest()
     assert record["untracked"] == ["src/pkg/new.py"]
-    assert (tree / index).read_bytes() == before  # the worktree's own index is untouched
+    assert (tree / index).read_bytes() == before
     assert not (out / "src/pkg/__pycache__").exists()
 
     clone = tmp_path / "clone"
@@ -107,7 +107,7 @@ def test_moving_tree_is_retried_and_then_refused(snap, monkeypatch):
     monkeypatch.setattr(snap, "provenance", drifting)
     with pytest.raises(SystemExit, match="kept changing"):
         snap.snapshot(tries=2)
-    assert not [p for p in (snap.TREE / ".snap").iterdir() if p.is_dir()]  # nothing half-stamped is left
+    assert not [p for p in (snap.TREE / ".snap").iterdir() if p.is_dir()]
 
 
 def test_jobs_record_carries_the_stamp(snap, monkeypatch, capsys):
@@ -158,7 +158,7 @@ def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, ca
     calls = []
 
     def fake(args, **kw):
-        if args[0] == "mlq" and args[1] != "submit":  # prune's `mlq show`: no such job
+        if args[0] == "mlq" and args[1] != "submit":
             return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
         calls.append((args, kw))
         if args[0] == "mlq":
@@ -196,7 +196,7 @@ def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, ca
     assert snap.is_score(["python", "-m", "casmi.omni.evaluate", "--table", "t", "score"])
     assert snap.is_score(["python", "-m", "casmi.omni.evaluate", "report"]) is False
     calls.clear()
-    (snap.TREE / "src/casmi/models/omni/evaluate.py").write_text("ARGS = []\n")  # a new snapshot, from before the check
+    (snap.TREE / "src/casmi/models/omni/evaluate.py").write_text("ARGS = []\n")
     snap.submit(["n", "1m", "--memory-max", "3G", "--vram", "1", "--", *score])
     assert [c[0][0] for c in calls] == ["mlq"] and "queued unchecked" in capsys.readouterr().err
 
@@ -242,7 +242,7 @@ def test_declarations_reach_gpuscope_through_the_environment_and_stay_out_of_the
     for limit, mem in (("35m", "8G"), ("30m", "9G")):
         snap.submit(["w1", limit, "--memory-max", mem, "--vram", "7", "--", "python", "support.py"])
     jobs = [args[args.index("--") + 1:] for args in seen]
-    assert jobs[0][jobs[0].index("--") + 1:] == jobs[1][jobs[1].index("--") + 1:]  # the gpuscope call, unchanged
+    assert jobs[0][jobs[0].index("--") + 1:] == jobs[1][jobs[1].index("--") + 1:]
     scope = jobs[0][jobs[0].index("--") + 1:]
     assert scope[0].endswith("scripts/host/gpuscope") and scope[1:] == ["--", "python", "support.py"]
     env = dict(a.split("=", 1) for a, flag in zip(seen[1][1:], seen[1]) if flag == "--env")

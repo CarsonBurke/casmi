@@ -112,7 +112,6 @@ def _mine_tanimoto_hard_neighbors(
         stride = 1 if win <= max_scan else (win + max_scan - 1) // max_scan
         start_off = (t * 2654435761) % stride
 
-        # Keep top-3 distinct high-Tanimoto neighbors for diversity
         best_g = np.full(3, -1, dtype=np.int32)
         best_t = np.zeros(3, dtype=np.float32)
         n_found = 0
@@ -126,7 +125,6 @@ def _mine_tanimoto_hard_neighbors(
             p2 = group_pop[g2]
             if p2 <= 0:
                 continue
-            # Cheap popcount upper bound before scanning 32 words: min(p1, p2) / max(p1, p2) < tan_lo
             pmin = p1 if p1 < p2 else p2
             pmax = p2 if p1 < p2 else p1
             if float(pmin) < tan_lo * float(pmax):
@@ -145,7 +143,6 @@ def _mine_tanimoto_hard_neighbors(
                     best_t[n_found] = tan
                     n_found += 1
                 else:
-                    # Replace smallest of top-3 if better
                     min_i = 0
                     if best_t[1] < best_t[min_i]:
                         min_i = 1
@@ -176,7 +173,6 @@ def _build_group_morgan_fps(
     if n_g == 0:
         return group_fp, group_pop
 
-    # Map unique keys -> smiles -> morgan cache row
     uniq_keys = list(dict.fromkeys(str(k) for k in group_key))
     key_smiles = [(k, key_to_smiles[k]) for k in uniq_keys if k in key_to_smiles and key_to_smiles[k]]
     if not key_smiles:
@@ -198,7 +194,6 @@ def _build_group_morgan_fps(
     idx_arr, _, off_arr = mc.arrays()
     u_rows = matched["row"].to_numpy().astype(np.int64)
     u_keys = matched["key"].to_list()
-    # Pack in chunks of 32,768 to keep peak RAM < 80 MB
     n_u = len(u_rows)
     u_fp = np.zeros((n_u, 32), dtype=np.uint64)
     u_pop = (off_arr[u_rows + 1] - off_arr[u_rows]).astype(np.int32)
@@ -224,7 +219,6 @@ def _load_v4_guard_and_components(
     atlas = pl.read_parquet(DATA / census.ATLAS, columns=["mol_id", "metric_key"])
     meta = meta.join(atlas, on="mol_id", how="left").rename({"metric_key": "key"})
 
-    # key -> smiles mapping from library/structures.parquet joined via mol_id (for cached Morgan2 lookup)
     structs = pl.read_parquet(DATA / "library/structures.parquet", columns=["mol_id", "smiles"])
     ks = atlas.join(structs, on="mol_id", how="inner").drop_nulls().unique(subset=["metric_key"], keep="first")
     key_to_smiles = dict(zip(ks["metric_key"].to_list(), ks["smiles"].to_list(), strict=True))
@@ -344,7 +338,6 @@ def _sample_bags_from_pool(
             if np.any(libs[s:e] != libs[s]):
                 xlib_groups.append((int(s), int(e)))
 
-    # Integer key IDs for Numba equality check
     uniq_key_map = {str(k): i for i, k in enumerate(dict.fromkeys(str(x) for x in group_key))}
     group_key_id = np.array([uniq_key_map[str(k)] for k in group_key], dtype=np.int32)
 
@@ -365,7 +358,6 @@ def _sample_bags_from_pool(
             qa, rb = qa[sel], rb[sel]
         return qa.astype(np.int64), rb.astype(np.int64)
 
-    # 1. Positives: 65% cross-library, 35% cross-adduct/CE
     n_pos_xlib = int(0.65 * n_pos)
     n_pos_xce = n_pos - n_pos_xlib
 
@@ -426,8 +418,6 @@ def _sample_bags_from_pool(
             raw_kinds.append(2)
             got += 1
 
-    # 2. Tanimoto-high structural isomer hard negatives (0.55 <= Tan <= 0.98, |dM| <= 0.02 Da, key_q != key_r)
-    #    AND general 20-mDa isobaric hard negatives
     cand_tan: list[tuple[np.ndarray, np.ndarray]] = []
     cand_tan_vals: list[float] = []
     cand_iso: list[tuple[np.ndarray, np.ndarray]] = []
@@ -448,9 +438,7 @@ def _sample_bags_from_pool(
 
         share = len(g_sub) / max(1, len(all_groups))
 
-        # 2a. Tanimoto-high structural isomer mining in Numba
         if n_tan_neg > 0:
-            # Oversample anchors by 3.5x since not every 20-mDa window has a Tan>=0.55 neighbor
             n_anchors = int(n_tan_neg * 3.5 * share) + 200
             anchors = rng.choice(has_nbr, size=n_anchors, replace=True).astype(np.int32)
             mg1, mg2, mtan = _mine_tanimoto_hard_neighbors(
@@ -467,7 +455,6 @@ def _sample_bags_from_pool(
                 cand_tan.append(_make_pairs(spec_rows[q_pick], spec_rows[r_pick]))
                 cand_tan_vals.append(float(mtan[idx]))
 
-        # 2b. Random 20-mDa isobaric hard negatives
         target_p = int(n_cand_iso * share) + 100
         picks = rng.choice(has_nbr, size=target_p, replace=True)
         for pos in picks:
@@ -499,7 +486,6 @@ def _sample_bags_from_pool(
         easy_idx = np.flatnonzero(bag_max_nm < 2)
         n_take_hard = min(len(hard_idx), int(hard_frac * target))
         n_take_easy = min(len(easy_idx), target - n_take_hard)
-        # If easy_idx is short, top up from remaining hard_idx
         if n_take_hard + n_take_easy < target and len(hard_idx) > n_take_hard:
             n_take_hard = min(len(hard_idx), target - n_take_easy)
         return np.concatenate([
@@ -514,7 +500,6 @@ def _sample_bags_from_pool(
         raw_labels.append(0.0)
         raw_kinds.append(3)
 
-    # Top up iso_neg if tan_neg came in slightly below target
     iso_target = n_iso_neg + max(0, n_tan_neg - len(chosen_tan))
     chosen_iso = _filter_by_peaks(cand_iso, iso_target, hard_frac=0.75)
     for idx in chosen_iso:
@@ -522,7 +507,6 @@ def _sample_bags_from_pool(
         raw_labels.append(0.0)
         raw_kinds.append(0)
 
-    # 3. SwapGuard permuted-spectrum negatives (unrelated random pairs)
     n_g = len(all_groups)
     g1s = rng.integers(0, n_g, size=n_sg_neg)
     g2s = rng.integers(0, n_g, size=n_sg_neg)
@@ -570,7 +554,6 @@ class _PackedBagDataset:
         for i, b in enumerate(bags):
             raw_off[i + 1] = raw_off[i] + len(b[0])
 
-        # Deduplicate scan pairs before Numba extraction
         pair_df = pl.DataFrame({"q": all_qa, "r": all_rb})
         uniq = pair_df.unique().sort("q", "r").with_row_index("_pid")
         raw_pids = pair_df.join(uniq, on=["q", "r"], how="left", validate="m:1")["_pid"].to_numpy().astype(np.int32)
@@ -580,8 +563,6 @@ class _PackedBagDataset:
         pf, pm, pc, nm = extract_scan_pair_features(u_qa, u_rb, store, store, t_max=t_max)
         pre = pre_rank_score(pc)
 
-        # Exact train/eval parity: compute pre-truncation compatible-scan consistency fractions,
-        # then keep top `m_max` by `pre_rank_score`
         self.compat_pol_match_frac = np.zeros(self.n_bags, dtype=np.float32)
         self.compat_add_match_frac = np.zeros(self.n_bags, dtype=np.float32)
         self.bag_off = np.zeros(self.n_bags + 1, dtype=np.int64)
@@ -833,7 +814,6 @@ def main() -> None:
     args.ckpt_dir.mkdir(parents=True, exist_ok=True)
     print(f"[c1_matcher v3] device={device} threads={n_threads}", flush=True)
 
-    # 1. Load V4-clean pools
     store = SpectrumStore(DATA / census.LIBRARY)
     meta, components, fit_scans, sel_scans, held_owners, (fit_blocked, eval_blocked), key_to_smiles = (
         _load_v4_guard_and_components(store)
@@ -864,7 +844,6 @@ def main() -> None:
     assert len(fit_keys & val_keys) == 0, "LEAK: fit overlaps val!"
     print(f"[v4-clean] fit: {fit_df.height} scans ({len(fit_keys)} keys) | val: {val_df.height} scans ({len(val_keys)} keys)", flush=True)
 
-    # 2. Sample & extract train/val datasets (with Tanimoto-high isomer mining + exact top-m_max parity)
     t_data = time.monotonic()
     cfg = C1MatcherConfig(d_model=128, n_heads=4, n_layers=2, d_ff=256, dropout=0.10, t_max=32, m_max=DEFAULT_M_MAX)
     tr_bags, tr_y, tr_k, tr_stats = _sample_bags_from_pool(
@@ -900,7 +879,6 @@ def main() -> None:
         flush=True,
     )
 
-    # 3. Train C1NeuralMatcher v2 with EMA + kind-aware hard-FP penalty
     model = C1NeuralMatcher(cfg).to(device)
     ema = copy.deepcopy(model).eval()
     n_params = sum(p.numel() for p in model.parameters())
@@ -935,7 +913,6 @@ def main() -> None:
                     compat_add_match_frac=add_mf,
                 )
                 bce_bag = F.binary_cross_entropy_with_logits(bl, y, reduction="none")
-                # Kind-aware asymmetric hard-FP penalty: stronger on Tanimoto-high isomers & SwapGuard
                 fp_w = torch.where(
                     kind == 3,
                     torch.full_like(bl, 0.75),
@@ -973,7 +950,6 @@ def main() -> None:
     ema.load_state_dict(best_state)
     ema.to(device).eval()
 
-    # 3b. Fit V4-clean selection Platt/temperature calibration on `va_ds`
     cal_info = _fit_temperature_calibration(ema, va_ds, device)
     best_state = {k: v.cpu().clone() for k, v in ema.state_dict().items()}
 
@@ -992,7 +968,6 @@ def main() -> None:
 
     del tr_ds, va_ds, tr_bags, va_bags
 
-    # 4. W1 Evaluation (exact V4-clean c1-w1-cross-adduct pairs + SwapGuard control)
     w1_pairs = pl.read_parquet(DATA / "tmp/iso_rag_20261124/c1-w1-cross-adduct/pairs.parquet")
     cont_path = DATA / "tmp/iso_rag_20261124/c1-w1-cross-adduct/contained-copy-witnesses.parquet"
     if cont_path.exists():
@@ -1009,7 +984,6 @@ def main() -> None:
     w1_lists = pl.read_parquet(DATA / "tmp/iso_unified_20261124/eval/w1/lists_s3.parquet", columns=["bag_id", "row", "ik14", "key"])
     w1_c1_ik = w1_c1.join(w1_lists.select("bag_id", "row", "ik14").unique(), on=["bag_id", "row"], how="left")
 
-    # Exact SwapGuard permuted-spectrum control
     from scripts.iso_rag.reference_guard import c1_pairs as _c1_pairs
     w1_bags_df = pl.read_parquet(DATA / "tmp/iso_unified_20261124/eval/w1/bags.parquet", columns=["bag_id", "spectra"])
     bag_ids_sorted = w1_bags_df["bag_id"].sort().to_list()
@@ -1032,7 +1006,6 @@ def main() -> None:
     strict_bag_set = set(strict_q["bag_id"].to_list())
     sg_strict = sg_c1.filter(pl.col("bag_id").is_in(list(strict_bag_set)))
 
-    # Standalone W1 discrimination on strict candidate bags
     w1_strict_cands = w1_c1_ik.filter(pl.col("bag_id").is_in(list(strict_bag_set))).join(
         strict_q.select("bag_id", "truth_key"), on="bag_id", how="left"
     ).with_columns((pl.col("key") == pl.col("truth_key")).alias("is_true"))
@@ -1055,7 +1028,6 @@ def main() -> None:
         flush=True,
     )
 
-    # Evaluate on SpecUni v7-arch, SpecUni v8-recycle, and v9_clean (v8_unify)
     v7_w1 = pl.read_parquet(DATA / "tmp/specuni_v7_arch_20261130/eval_full/w1.parquet")
     v8_w1 = pl.read_parquet(DATA / "tmp/specuni_v8_recycle_20261130/eval_full/w1.parquet")
 
@@ -1072,14 +1044,11 @@ def main() -> None:
         }
     )
 
-    # (name, prob_thresh, weight, min_peaks, margin_mode, margin_thresh, margin_scale)
     sweeps = [
-        # Additive v2-compatible baselines
         ("add_p0.25_w15", 0.25, 15.0, 2, "none", 0.0, 0.20),
         ("add_p0.50_w20", 0.50, 20.0, 2, "none", 0.0, 0.20),
         ("add_p0.65_w25", 0.65, 25.0, 2, "none", 0.0, 0.20),
         ("add_p0.80_w35", 0.80, 35.0, 2, "none", 0.0, 0.20),
-        # Hard within-bag relative-margin gated fusion
         ("gate_p0.35_m0.10_w25", 0.35, 25.0, 2, "gate", 0.10, 0.20),
         ("gate_p0.45_m0.10_w30", 0.45, 30.0, 2, "gate", 0.10, 0.20),
         ("gate_p0.50_m0.10_w30", 0.50, 30.0, 2, "gate", 0.10, 0.20),
@@ -1088,12 +1057,10 @@ def main() -> None:
         ("gate_p0.60_m0.15_w35", 0.60, 35.0, 2, "gate", 0.15, 0.20),
         ("gate_p0.65_m0.15_w40", 0.65, 40.0, 2, "gate", 0.15, 0.20),
         ("gate_p0.70_m0.15_w45", 0.70, 45.0, 2, "gate", 0.15, 0.20),
-        # Soft within-bag relative-margin weighted fusion
         ("soft_p0.30_s0.20_w25", 0.30, 25.0, 2, "soft", 0.0, 0.20),
         ("soft_p0.40_s0.20_w30", 0.40, 30.0, 2, "soft", 0.0, 0.20),
         ("soft_p0.50_s0.20_w35", 0.50, 35.0, 2, "soft", 0.0, 0.20),
         ("soft_p0.60_s0.25_w40", 0.60, 40.0, 2, "soft", 0.0, 0.25),
-        # Pure margin-excess fusion
         ("exc_p0.50_m0.10_w30", 0.50, 30.0, 2, "excess", 0.10, 0.20),
         ("exc_p0.60_m0.15_w40", 0.60, 40.0, 2, "excess", 0.15, 0.20),
     ]
@@ -1128,7 +1095,6 @@ def main() -> None:
         fp_bags = sg_boost.filter(pl.col("_boost") > 0.0)["bag_id"].n_unique() if not sg_boost.is_empty() else 0
         sg_results[name] = {"fp_bags": int(fp_bags), "fp_pct": round(100.0 * fp_bags / strict_q.height, 4)}
 
-    # 5. NP500-k128 zero-degradation check (V4-clean: eval_blocked keys excluded from reference library)
     np_qstore = SpectrumStore(DATA / "bench/np-series/input-v1/input/spectra_store")
     np_bags = pl.read_parquet(DATA / "tmp/iso_unified_20261124/eval/np500-k128/bags.parquet")
     np_lists = pl.read_parquet(DATA / "tmp/iso_unified_20261124/eval/np500-k128/lists_s3.parquet")

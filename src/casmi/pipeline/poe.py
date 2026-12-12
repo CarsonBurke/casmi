@@ -30,7 +30,6 @@ FLAGS = ["in_pubchem", "in_coconut", "in_lotus", "in_library", "generated", "gui
          "in_hmdb", "in_chebi", "in_lipidmaps", "in_npatlas"]
 KINDS = ["edit_kind", "guided_kind"]
 DB_FLAGS = ["in_pubchem", "in_coconut", "in_lotus"]
-# Evidence reads: query-relative (z, fgap, pct), missingness, gap to the best database row, and own-scale (raw, top).
 SUFFIXES = ("z", "fgap", "pct", "missing", "dbgap", "raw", "top")
 PPM_CLIP = 20.0
 
@@ -113,8 +112,6 @@ def feature_frame(t: pl.DataFrame, continuous: list[str], flags: list[str], evid
         if name in required:
             expressions[name] = pl.col(name).cast(pl.Float64)
     if required & {"ppm", "abs_ppm", "dppm", "abs_dppm"}:
-        # The trained mass columns are Float64. Normalize other accepted numeric
-        # inputs before subtraction, so unsigned inputs cannot wrap around.
         mono, mass = pl.col("mono").cast(pl.Float64), pl.col("query_mass").cast(pl.Float64)
         ppm = (mono - mass) / mass * 1e6
         dppm = ppm.clip(-PPM_CLIP, PPM_CLIP)
@@ -344,7 +341,6 @@ def export_artifact(fit_dir: Path, tag: str, training_candidates: Path, query_fo
     dbgap = meta.get("dbgap", [])
     curated_sha256 = None
     if consumed := sorted(set(flags) & curated.COLUMNS):
-        # Training flags must be the serving join, except simulated-C3 truths (absent from every database).
         served = curated.flags(t).select(consumed)
         c3_truth = t.join(canonical.select("qid", "cls"), on="qid", how="left", maintain_order="left").select(
             pl.col("is_true") & (pl.col("cls") == "C3")).to_series()
@@ -352,7 +348,6 @@ def export_artifact(fit_dir: Path, tag: str, training_candidates: Path, query_fo
             raise ValueError("training curated flags differ from the serving membership table")
         curated_sha256 = file_hash(curated.TABLE)
     oracle_features, oracle_cleared = oracle.designs(t, evidence, dbgap, meta.get("absolute", []))
-    # Class and pool come from the canonical query table, equal to `q` on qid/fold/wh (checked above).
     weights = oracle.training_weights(canonical, meta.get("train_mix", "headline"), meta.get("e180", 0.0))
     shares = oracle.cleared_shares(canonical, meta.get("clear", "all"), readout=True)
     manifest = {"format": FORMAT, "version": VERSION, "runtime_source_sha256": file_hash(Path(__file__)),
@@ -390,7 +385,6 @@ def export_artifact(fit_dir: Path, tag: str, training_candidates: Path, query_fo
         expected_clear[held.true_flat] = oracle.score_rows(theta, c.idx, c.frac, c.flags, held.true_flat, c.flag_off)
         got = ranker.score_candidates(t.filter(rows), fold=k)["poe_score"].to_numpy()
         got_clear = ranker.score_candidates(as_non_np(t.filter(rows)), fold=k)["poe_score"].to_numpy()
-        # Clearing changes truth rows only. Its query-relative inputs obey the original guard.
         if not np.array_equal(got, expected) or not np.array_equal(got_clear, expected_clear):
             raise ValueError(f"fold {k}: exact candidate-score parity failed")
         share = shares[np.searchsorted(qids, held.qids)]

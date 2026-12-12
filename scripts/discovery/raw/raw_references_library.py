@@ -161,7 +161,6 @@ def library():
     ].to_numpy()
     cover = _transport()
     excluded = quarantine(owner, pairs, withheld, pretrain, cover) | h2[owner]
-    # Block every staged spelling of a barred key before reading any peaks.
     aliases = (s.mol_ik14, s.mol_metric_key)
     deny = s.mol_h2_embargo.copy()
     deny[s.spec_mol[known][excluded]] = True

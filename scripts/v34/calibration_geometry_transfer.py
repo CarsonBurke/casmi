@@ -77,7 +77,6 @@ def measure(reader, arrays):
     b = edges.boundaries
     sizes = np.diff(b)
     use = np.ones(b[-1], bool)
-    # Removing one row only where two alternatives remain keeps the comparison meaningful.
     use[b[1:][sizes >= 3] - 1] = False
     fewer = edges.project(use)
     new_sizes = sizes - (sizes >= 3)

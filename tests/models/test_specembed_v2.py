@@ -58,7 +58,6 @@ def test_specembed_v2_precursor_peak_masking_invariance() -> None:
     cfg = SpecEmbedV2Config(d_model=64, n_layers=2, n_heads=4, max_peaks=16, n_freq=8, prec_mask_da=1.5)
     model = SpecEmbedEncoderV2(cfg).eval()
     inp = _sample_inputs()
-    # Slot 0 is an unfragmented precursor peak (p_nl = 0.0)
     inp["p_nl"][:, 0] = 0.0
     inp["p_mz"][:, 0] = 500.0
     inp["p_int"][:, 0] = 0.80
@@ -79,13 +78,10 @@ def test_specembed_v2_fallback_on_sparse_and_empty_spectra() -> None:
     cfg = SpecEmbedV2Config(d_model=64, n_layers=2, n_heads=4, max_peaks=16, n_freq=8)
     model = SpecEmbedEncoderV2(cfg).eval()
     inp = _sample_inputs(batch=3, peaks=16)
-    # Row 0: empty spectrum
     inp["p_mask"][0] = False
-    # Row 1: single peak (precursor only)
     inp["p_mask"][1] = False
     inp["p_mask"][1, 0] = True
     inp["p_nl"][1, 0] = 0.0
-    # Row 2: 2 precursor-only peaks (triggers fallback to p_mask)
     inp["p_mask"][2] = False
     inp["p_mask"][2, :2] = True
     inp["p_nl"][2, :2] = 0.2

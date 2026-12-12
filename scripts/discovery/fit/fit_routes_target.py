@@ -109,8 +109,6 @@ def load(pin):
 
 
 def addresses(owners):
-    # Source the FIT-only role explicitly. The full TRAIN axis includes a separate
-    # role and its molecular keys are not needed here.
     require(
         data.digest(panel_targets_issue.__file__) == isomer_support_issue.SOURCES["panel_targets_issue.py"],
         "foreign physical source",

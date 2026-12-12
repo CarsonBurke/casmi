@@ -12,7 +12,7 @@ from casmi.roster import GUARD, LEGACY, MEASURED, Sampler, window_masses, window
 def test_windows_include_both_ends_and_empty_for_nan():
     mass = np.array([100.0, 100.001, 100.002, 200.0])
     lo, hi = windows(mass, np.array([100.001, 300.0, np.nan]), ppm=10.0)
-    assert (lo[0], hi[0]) == (0, 3)  # 100.001 +- 1.0e-3 covers 100.000 .. 100.002 inclusive
+    assert (lo[0], hi[0]) == (0, 3)
     assert lo[1] == hi[1] == 4
     assert lo[2] == hi[2] == 0
 
@@ -24,11 +24,11 @@ def test_window_masses_replace_flagged_bags_deterministically_per_epoch():
     ids = np.array([1, 2, 3], np.uint64)
     errors = np.linspace(-3.0, 3.0, 61)
     m1, swap = window_masses(q, truth, replace, ids, errors)
-    m2, _ = window_masses(q, truth, replace, ids, errors[::-1])  # order of the errors does not matter
-    assert swap.tolist() == [True, False, False]  # no truth mass: kept
+    m2, _ = window_masses(q, truth, replace, ids, errors[::-1])
+    assert swap.tolist() == [True, False, False]
     assert m1[1] == m1[2] == 300.0 and m1[0] == m2[0]
     far, swap_far = window_masses(np.array([300.1]), np.array([300.0]), np.array([True]), ids[:1], errors)
-    assert not swap_far[0] and far[0] == 300.1  # 333 ppm off: a wrong precursor, which serving would miss too
+    assert not swap_far[0] and far[0] == 300.1
     shifts = {window_masses(q, truth, replace, ids, errors, epoch=e)[0][0] for e in range(20)}
     assert len(shifts) > 5 and all(abs(m - 300.0) <= 300.0 * 3e-6 + 1e-12 for m in shifts)
 
@@ -44,7 +44,6 @@ def test_prior_mask_matches_key_ids():
 
 
 def _roster(roles, truth_row, tgroup, win):
-    # Three groups: rows 0-3 (reps 0-2, row 3 a duplicate of 0), rows 4-5 (reps 4-5), rows 6-9 (reps 6-9).
     group_off = np.array([0, 4, 6, 10])
     group_rep = np.array([3, 2, 4])
     store = SimpleNamespace(group_off=group_off, group_rep=group_rep,
@@ -58,12 +57,12 @@ def _roster(roles, truth_row, tgroup, win):
 def test_formula_sampler_excludes_truth_and_masked_rows_with_exact_q():
     roles = np.zeros(10, np.uint16)
     roles[[7, 8]] = GUARD
-    roles[6] = MEASURED  # a label, not an exclusion
+    roles[6] = MEASURED
     r = _roster(roles, truth_row=[9, -1], tgroup=[2, 0], win=[(2, 3), (0, 1)])
     s = Sampler(r, "formula", exclude=GUARD | LEGACY)
-    assert s.allowed.tolist() == [1, 3]  # group 2: 4 reps - 2 guarded - the truth; group 0: 3 reps
+    assert s.allowed.tolist() == [1, 3]
     rows, logq = s.draw(np.array([0, 1]), 5, np.random.default_rng(0))
-    assert set(rows[0]) == {6}  # with replacement: the one allowed row, every time
+    assert set(rows[0]) == {6}
     assert set(rows[1]) <= {0, 1, 2}
     assert np.allclose(logq, -np.log([1, 3]))
 
@@ -76,7 +75,7 @@ def test_window_sampler_spans_groups_uniformly_over_representatives():
     assert s.allowed.tolist() == [3 + 2 + 4 - 1 - 1]
     rows, _ = s.draw(np.array([0] * 20000), 1, np.random.default_rng(1))
     got, n = np.unique(rows, return_counts=True)
-    assert set(got.tolist()) == {1, 2, 5, 6, 7, 8, 9}  # never the truth 0, its duplicate 3, or the masked 4
+    assert set(got.tolist()) == {1, 2, 5, 6, 7, 8, 9}
     assert n.min() / n.max() > 0.9
 
 
@@ -89,8 +88,8 @@ def test_catalogue_in_library_follows_the_bag_not_the_row():
     from casmi.roster import LIBRARY, LIBRARY_PANEL, LIBRARY_TRAIN, Roster
 
     roles = np.zeros(10, np.uint16)
-    roles[[0, 1]] = LIBRARY | LIBRARY_TRAIN  # the truth 0 and a rival 1, both with trainable library scans
-    roles[2] = LIBRARY  # a rival whose library scans training may not read
+    roles[[0, 1]] = LIBRARY | LIBRARY_TRAIN
+    roles[2] = LIBRARY
     fake = _roster(roles, truth_row=[0, 0], tgroup=[0, 0], win=[(0, 1), (0, 1)])
     r = Roster.__new__(Roster)
     r.store, r.roles = fake.store, fake.roles
@@ -98,29 +97,28 @@ def test_catalogue_in_library_follows_the_bag_not_the_row():
                                       truth_in_library=pl.Series([False, True]))
     train = r.catalogue(0, exclude=0)
     assert train.rows.tolist() == [0, 1, 2]
-    assert train.in_library.tolist() == [False, True, False]  # no other acquisition: the truth is C2/C3 here
+    assert train.in_library.tolist() == [False, True, False]
     panel = r.catalogue(1, exclude=0)
-    assert panel.in_library.tolist() == [True, False, False]  # panels read bench's serving reference only
+    assert panel.in_library.tolist() == [True, False, False]
     r.roles[1] |= LIBRARY_PANEL
     assert r.catalogue(1, exclude=0).in_library.tolist() == [True, True, False]
     r.table = r.table.with_columns(pop=pl.Series(["train", "test"]))
-    assert r.catalogue(1, exclude=0).in_library.tolist() == [True, True, True]  # the rehearsal reads LIBRARY
+    assert r.catalogue(1, exclude=0).in_library.tolist() == [True, True, True]
     r.table = r.table.with_columns(pop=pl.Series(["train", "eval"]))
-    assert r.catalogue(1, exclude=0).in_library.tolist() == [True, False, False]  # eval reads LIBRARY_EVAL
+    assert r.catalogue(1, exclude=0).in_library.tolist() == [True, False, False]
 
 
 def test_default_negatives_allow_held_structures_but_not_the_embargo():
     from casmi.roster import C3_ABSENT, EMBARGO, HELD_EXCLUDE, TRAIN_EXCLUDE
 
-    assert TRAIN_EXCLUDE & (GUARD | LEGACY) == 0  # a held structure is a negative, as a hidden truth is
+    assert TRAIN_EXCLUDE & (GUARD | LEGACY) == 0
     assert TRAIN_EXCLUDE & EMBARGO and TRAIN_EXCLUDE & C3_ABSENT
-    assert HELD_EXCLUDE & GUARD and HELD_EXCLUDE & LEGACY  # the old rule, kept for reproduction
+    assert HELD_EXCLUDE & GUARD and HELD_EXCLUDE & LEGACY
 
 
 def test_seed_ranges_match_served_find_seeds_tolerance():
     from casmi.roster import seed_ranges
 
-    # |seed + 14 - 114| <= 10 ppm of 114 (.00114): seeds in [99.99886, 100.00114]
     seeds = np.array([90.0, 99.9988, 99.999, 100.0, 100.0011, 100.0012, 110.0])
     lo, hi = seed_ranges(seeds, np.array([114.0, np.nan]), 14.0)
     assert (lo[0], hi[0]) == (2, 5)
@@ -133,21 +131,20 @@ def test_edit_routes_read_the_seed_csr_and_drop_c3_seeds(tmp_path):
     from casmi.roster.build import _heap
 
     n_e = len(EDITS)
-    e0 = 0  # products of seed s under edit e: route_product[off[e * n + s] : off[e * n + s + 1]]
+    e0 = 0
     target = EDITS[e0].mass
     seeds = pl.DataFrame({"seed": np.arange(3, dtype=np.uint32), "seed_ik14": ["S0", "S1", "S2"],
                           "seed_smiles": ["C", "CC", "CCC"], "mono": [50.0, 100.0, 100.0005],
                           "seed_coconut": True, "seed_lotus": False, "seed_np_likeness": 0.0,
                           "seed_organisms": [1, 5, 5], "seed_literature": [0, 1, 2], "seed_row": [-1, -1, -1]})
     counts = np.zeros((n_e, 3), np.int64)
-    counts[e0, 1], counts[e0, 2] = 3, 1  # seed 1 -> products 0, 1, 3; seed 2 -> product 1
-    counts[1, 1] = 1  # another edit's route of seed 1, at another mass: never in range for edit 0's window
+    counts[e0, 1], counts[e0, 2] = 3, 1
+    counts[1, 1] = 1
     d = tmp_path / "edits"
     d.mkdir()
     seeds.write_parquet(d / "seeds.parquet")
     np.save(d / "route_off.npy", np.concatenate([[0], np.cumsum(counts.ravel())]))
     np.save(d / "route_product.npy", np.array([0, 1, 3, 1, 2], np.uint32))
-    # products 0..3: 0 catalogued at row 7, 1 uncatalogued (key K1), 2 another edit's, 3 no InChIKey (dropped)
     np.save(d / "product_ik14.npy", np.array([b"K0", b"K1", b"K2", b""], "S14"))
     np.save(d / "product_mono.npy", np.zeros(4))
     np.save(d / "product_group.npy", np.zeros(4, np.int32))
@@ -170,17 +167,16 @@ def test_edit_routes_read_the_seed_csr_and_drop_c3_seeds(tmp_path):
     assert routes.sort("product")["smiles"].to_list() == ["P0", "P1", "P1"]
     prod = r.edit_products(0).sort("product")
     assert prod["n_routes"].to_list() == [1, 2]
-    assert prod.filter(pl.col("product") == 1)["seed_ik14"].item() == "S2"  # organisms tie, more literature wins
+    assert prod.filter(pl.col("product") == 1)["seed_ik14"].item() == "S2"
     assert r.generated(0).sort("ik14")["n_routes"].to_list() == [1, 2]
-    c3 = r.edit_routes(1)  # seed 2 implied by the C3 truth is gone; the uncatalogued truth matches by key
+    c3 = r.edit_routes(1)
     assert sorted(c3["seed"].to_list()) == [1, 1]
     assert c3.filter(pl.col("is_truth"))["product"].to_list() == [1]
     assert not c3["in_catalogue"].any()
-    r.roles[7] = C3_ABSENT  # a C3 truth an edit regenerates is a new row: served eval removed its record
+    r.roles[7] = C3_ABSENT
     withheld = r.edit_routes(2)
     assert withheld.filter(pl.col("product") == 0)["is_truth"].item()
     assert not withheld["in_catalogue"].any()
-    # `group`: a bag's routes into its own isomer group only, the same rows as filtering the full table after
     np.save(d / "product_group.npy", np.array([0, 1, 0, 0], np.int32))
     del r._edits
     full = r.edit_routes_many([0, 2], smiles=False)
@@ -208,7 +204,7 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
                           "seed_np_likeness": 0.0, "seed_organisms": 0, "seed_literature": 0}).with_row_index(
         "seed").with_columns(seed_row=pl.lit(-1, pl.Int64))
     monkeypatch.setattr(build, "edit_seeds", lambda: seeds)
-    monkeypatch.setattr(build, "EDIT_SLICE", 1)  # every task its own slice: the edit's part streams from several
+    monkeypatch.setattr(build, "EDIT_SLICE", 1)
     monkeypatch.setattr("casmi.generate.pipeline.EDIT_CACHE", tmp_path / "cache/edits")
     monkeypatch.setattr("casmi.generate.pipeline.IDENTITY_CACHE", tmp_path / "cache/identities")
     monkeypatch.setattr(build, "c3_exclusions", lambda out, s, w: pl.DataFrame(
@@ -218,11 +214,9 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
         rows_by_key=lambda keys, formulas: np.full(len(keys), 5), groups_of=lambda v: np.full(len(v), 2))))
     (tmp_path / "data/db").mkdir(parents=True)
     monkeypatch.setattr(build, "DATA", tmp_path / "data")
-    # the database holds one product of the phenol methylation, cresol, under its key
     pl.DataFrame({"ik14": ["IWDCLRJOBJJRNH"], "formula": ["C7H8O"]}).write_parquet(tmp_path / "data/db/structures.parquet")
     methyl = next(e for e in EDITS if e.name == "attach:methyl")
     phenol = mono[1]
-    # bag 0: phenol + methyl; bag 1: phenol itself (same-mass edits: moves and none else); bag 2: no seed at all
     pl.DataFrame({"mass": [phenol + methyl.mass, phenol, 1000.0]}).write_parquet(tmp_path / "queries.parquet")
     report = build.build_edits(tmp_path, workers=1)
     assert report["seeds"] == 3 and report["routes"] > 0
@@ -240,19 +234,16 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
     expect1 = set().union(*(apply_edit("c1ccccc1O", e) for e in EDITS if abs(e.mass) < 1e-6))
     assert set(r.edit_products(1)["smiles"].to_list()) == expect1
     assert r.edit_products(2).height == 0
-    many = r.edit_products_many([2, 0, 1])  # one sweep for several bags: each bag's rows as served alone
+    many = r.edit_products_many([2, 0, 1])
     for qid in (0, 1, 2):
         assert many.filter(pl.col("qid") == qid).drop("qid").sort("product").equals(r.edit_products(qid).sort("product"))
     gen = r.generated_many([0, 1])
     assert gen.filter(pl.col("qid") == 0).drop("qid").sort("ik14").equals(r.generated(0).sort("ik14"))
     assert gen.select("qid", "ik14").is_unique().all()
     assert r.edit_routes_many([0, 1]).height == r.edit_routes(0).height + r.edit_routes(1).height
-    # Same-formula pairs: every product of bag 0 is in group 2 (the fixture store's), none of bag 1's when its
-    # truth formula is another group.
     r.table = r.table.with_columns(tgroup=pl.Series([2, 1, 2]))
     pairs = build.same_formula_pairs(r, [0, 1, 2])
     assert set(pairs["product"].to_list()) == set(got["product"].to_list()) and pairs["qid"].unique().to_list() == [0]
-    # A metric label from the truths stage marks the product the truth, whatever its catalogue row says.
     m_cresol = got.filter(pl.col("smiles") == "Cc1cccc(O)c1")["product"].item()
     pl.DataFrame({"qid": pl.Series([0], dtype=pl.UInt32), "product": pl.Series([m_cresol], dtype=pl.UInt32)}).write_parquet(
         tmp_path / "edits/truth_products.parquet")
@@ -269,7 +260,7 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
 
     roles = np.zeros(10, np.uint16)
     roles[5] = LIBRARY_PANEL
-    fake = _roster(roles, truth_row=[4], tgroup=[1], win=[(1, 2)])  # window: group 1, reps 4 and 5
+    fake = _roster(roles, truth_row=[4], tgroup=[1], win=[(1, 2)])
     r = Roster.__new__(Roster)
     r.roles = fake.roles
     r.store = SimpleNamespace(**vars(fake.store), ik14=np.array([b"K%013d" % i for i in range(10)], "S14"),
@@ -277,7 +268,6 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     r.table = fake.table.with_columns(qid=pl.Series([0], dtype=pl.UInt32), pop=pl.Series(["np"]),
                                       local=pl.Series(["np-7"]), truth_in_library=pl.Series([False]),
                                       mass=pl.Series([100.0]), key=pl.Series(["K0000000000004"]))
-    # The library keys structures by metric key; outside the catalogue identity is the standard InChIKey14 (`ik14`).
     library = pl.DataFrame({
         "lib_mol_id": [1, 2, 3, 4], "key": ["METRICKEYFIVE5", "LIBMETRICAAAAA", "WITHHELDAAAAAA", "NOFORMULAAAAAA"],
         "smiles": ["C5", "CCO", "CCN", "[Xx]"], "mono": [100.0] * 4, "group": pl.Series([1, 1, 1, -1], dtype=pl.Int32),
@@ -303,13 +293,11 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     monkeypatch.setattr("casmi.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
     p = bag_provenance(r, 0, library, writes, generated, "deadbeef0000")
     got = {(row["cat_row"], row["ik14"] or row["smiles"]): row for row in p.iter_rows(named=True)}
-    # rows 4, 5; the library-only key (an edit product and a write too); the tautomer product; the no-formula library
-    # entry; benzene; two unparseable writes, one row each
     assert len(p) == 8, got.keys()
     truth = got[(4, "K0000000000004")]
     assert truth["origins"] == ORIGIN_CATALOGUE | ORIGIN_EDIT and truth["is_truth"] and truth["origin"] == "catalogue"
     assert (truth["edit_name"], truth["n_routes"], truth["edit_generator"]) == ("attach:hexose", 3, "edits@deadbeef0000")
-    assert truth["smiles"] is None and truth["sid"] is None  # a catalogue row's structure is the store's
+    assert truth["smiles"] is None and truth["sid"] is None
     five = got[(5, "K0000000000005")]
     assert five["origins"] == ORIGIN_CATALOGUE | ORIGIN_LIBRARY | ORIGIN_WRITE
     assert (five["metric_key"], five["write_rank"], five["write_generator"]) == ("METRICKEYFIVE5", 4, "w@abc")
@@ -319,14 +307,14 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     assert (lib_only["edit_generator"], lib_only["write_generator"], lib_only["write_rank"]) == (
         "edits@deadbeef0000", "w@abc", 1)
     tautomer = got[(-1, "TAUTOMERAAAAAA")]
-    assert not tautomer["is_truth"] and tautomer["metric_key"] is None  # labels are the reader's, not recomputed
+    assert not tautomer["is_truth"] and tautomer["metric_key"] is None
     no_formula = got[(-1, "NOFORMULASTDAA")]
     assert no_formula["origin"] == "library_only" and no_formula["in_window"] and not no_formula["in_truth_formula"]
     benzene = got[(-1, "UHOVQNZJYSORNB")]
     assert benzene["origin"] == "served_write" and benzene["write_logp"] == -2.0 and benzene["in_window"]
     assert {(-1, "not a smiles"), (-1, "also not one")} <= got.keys()
-    assert not got[(-1, "not a smiles")]["in_window"]  # a write the store has no formula for
-    assert "WITHHELDSTDAAA" not in p["ik14"].to_list()  # bench's serving reference withholds it
+    assert not got[(-1, "not a smiles")]["in_window"]
+    assert "WITHHELDSTDAAA" not in p["ik14"].to_list()
     assert p["qid"].unique().to_list() == [0] and p["is_truth"].sum() == 1
     bare = bag_provenance(r, 0, library, None, None, None)
     assert len(bare) == 4 and bare["edit_name"].null_count() == 4 and bare["write_generator"].null_count() == 4
@@ -351,4 +339,4 @@ def test_panel_writes_keep_only_guard_clean_bags_of_the_panels(tmp_path):
     by_qid, dropped = panel_writes(r)
     assert list(by_qid) == [0] and by_qid[0]["smiles"].to_list() == ["A", "B"]
     assert by_qid[0]["generator"].unique().to_list() == ["c2@0123456789ab"]
-    assert dropped == {"c2": {"rows": 2, "bags": 2}}  # qid 1 trained on its scans; qid 3's exposure is unknown
+    assert dropped == {"c2": {"rows": 2, "bags": 2}}

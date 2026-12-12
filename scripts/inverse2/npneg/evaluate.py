@@ -308,7 +308,6 @@ def write_pair_tape(path: Path, blocks, spec_ids: np.ndarray, inputs: dict, work
             writer.save("spec_ids", spec_ids)
             for name in blocks.PLAN_ARRAYS:
                 writer.save(name, getattr(blocks, name))
-            # Seal the NPY headers before taking the output stamps.
             for column in columns:
                 column.close()
             writer.streams.clear()
@@ -343,7 +342,7 @@ def pack_pairs(out: Path, checkpoint: Path, only: str | None) -> None:
         rows = pl.read_parquet(root / "rows.parquet")
         query = pl.read_parquet(root / "queries.parquet")
         blocks, spec_ids = inverse.joint_inputs(rows, query, SpectrumStore(source), **recipe, mapped=read_molecules(root))
-        blocks._warm(blocks._plan(0))  # load the native collators before workers first call them
+        blocks._warm(blocks._plan(0))
         write_pair_tape(path, blocks, spec_ids, inputs, grant())
         print(f"{panel}: ready {path}", flush=True)
 
@@ -366,7 +365,7 @@ def score(out: Path, name: str, checkpoint: Path) -> None:
         packs.append((panel, root, store, manifest))
     inverse.use_expandable_segments()
     inverse.use_blocking_sync()
-    inverse.BLOCK_CANDS = BLOCK_CANDIDATES  # bounded molecule-token slab beside the desktop
+    inverse.BLOCK_CANDS = BLOCK_CANDIDATES
     device = torch.device("cuda")
     model, cfg = inverse.load_inverse(checkpoint, device)
     if model.spec.redirectable:
@@ -507,8 +506,6 @@ def np500_report(out: Path) -> tuple[pl.DataFrame, dict]:
     if (index < 0).any() or (index >= len(ik14)).any() or not np.array_equal(
             ik14[index], rows["ik14"].to_numpy().astype("S14")):
         raise ValueError("np500 rows no longer address the catalogue identity store")
-    # The frozen pool is one truth formula per query. The store's representatives collapse
-    # metric-equivalent rows within that formula, including the truth's catalogue drawing.
     identities = np.load(store / "ident.npy", mmap_mode="r")[index]
     rows = rows.with_columns(mkey=pl.Series(identities).cast(pl.String))
     if rows.select(pl.struct("qid", "mkey").is_duplicated().any()).item():
@@ -563,7 +560,6 @@ def w1_report(out: Path) -> tuple[pl.DataFrame, dict]:
     )
     if not np.array_equal(np.sort(index), np.arange(rows.height)):
         raise ValueError("bench-to-shortlist map is not a permutation of the frozen shortlist")
-    # Fusion uses the same per-formula ranking and score arithmetic as lab.R.fuse_q.
     fusion_rows = pl.DataFrame({"qid": rows["qid"].gather(index), "formula": b.rows["formula_code"][listed],
                                 "q": b.rows["q"][listed]}).with_columns(pl.col("q").fill_nan(None))
     archived_lab = lab.LAB

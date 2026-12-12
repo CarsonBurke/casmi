@@ -33,7 +33,6 @@ SOURCES = {
     "riken",
     "spectraverse",
 }
-# Literal values in the registered spectra.parquet source release.
 LICENSES = {
     "CC0-1.0",
     "https://creativecommons.org/licenses/by/4.0/",
@@ -102,8 +101,6 @@ def guard():
 
 
 def source_check(rows):
-    # The authoritative library release excludes proprietary and restricted
-    # origins before deposition. Bind the original approval and allowed names.
     source = census.cap.multiplex
     require(
         set(rows["lib"].unique()) <= SOURCES

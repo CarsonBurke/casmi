@@ -227,7 +227,6 @@ def relabel(start, end, graph, bridge, ring, cuts, keys):
                 code |= (ordinal[m] | ((((x >> 8) & 1) ^ rev[m]) << 8)) << (t * 9)
             path[k] = cubic.geometry._path(code & 511, (code >> 9) & 511, (code >> 18) & 511, w >> 27)
 
-        # Deterministic randomized-ordinal tie order removes all trace of the input mask traversal.
         j = po[d]
         while j < po[d + 1]:
             k = j + 1

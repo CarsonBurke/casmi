@@ -40,8 +40,6 @@ def features(x):
             )
         )
     summaries.extend((native[:, 0], average(native), products[:, 0], average(products)))
-    # Public membership bits describe a surviving parent. They never
-    # describe the omitted structure or its peers across other owners.
     for k in range(6):
         flag = ((flags.long() >> k) & 1).float()
         columns.append(flag)
@@ -77,7 +75,6 @@ def design(x, live, binary):
     if binary:
         shift, scale = x.mean(0), x.std(0, unbiased=False)
     else:
-        # Common translation cancels under conditional normalization.
         shift = torch.zeros(x.shape[-1], device=x.device)
         scale = (x.square().sum((0, 1)) / live.sum()).sqrt()
     return shift, torch.where(scale > 0, scale, 1.0)

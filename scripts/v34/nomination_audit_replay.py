@@ -69,7 +69,6 @@ def physical(data, old, off, original, ids, rows, extra):
     counts = np.diff(off)[src]
     dst = data["ion_off"]
     require(np.array_equal(dst, np.r_[0, counts.cumsum()]), "peak counts drift")
-    # Classify by physical row identity, not a local slot or a supplied provenance bit.
     pair = rows.reshape(-1, 2)[owner // 2]
     x, y = (rows[candidate, None] == pair).T
     prior = np.flatnonzero(x | y)
@@ -97,7 +96,6 @@ def physical(data, old, off, original, ids, rows, extra):
                 else extra["obs"][cursor : cursor + len(target)]
             )
             require(np.array_equal(data["obs"][target], truth), "displaced ion evidence")
-            # Distinguish every byte change from differences outside the model contract.
             maximum = max(maximum, float(np.abs(truth[:, 7] - old["obs"][base, 0, 7]).max(initial=0)))
             close &= np.allclose(truth[:, 7], old["obs"][base, 0, 7], rtol=1e-5, atol=1e-6)
             count_drift += int(np.count_nonzero(truth[:, 7] != old["obs"][base, 0, 7]))
@@ -142,7 +140,6 @@ def projection(role, census, pairs, parent, old, off):
     for arr in (original, ids, rows, data["start"], data["candidate"]):
         h.update(np.ascontiguousarray(arr, dtype=np.int64))
     require(h.hexdigest() == census["axes"][role]["axis"], "audit axis mismatch")
-    # Both public loaders have already checked the signed tensors. Read back their storage order separately.
     extra = {k: np.load(root / f"{k}.npy", mmap_mode="r") for k in ("position", "obs", "global")}
     out = physical(data, old, off, original, ids, rows, extra)
     print("weight diagnostic", role, out, flush=True)
@@ -244,7 +241,6 @@ def reconcile(data, census, p):
     truth = p.select("owner_x", "owner_y").to_numpy().ravel()
     target = truth[owner] == truth[data["candidate"]]
     raw = data["global"][:, 0].astype(float)
-    # Canonical row order here, independent linear readout from trained coefficients.
     x = model.features(start, data["ion_off"], data["obs"], data["global"])
     max_error = 0.0
     pay = {}

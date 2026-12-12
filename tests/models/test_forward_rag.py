@@ -34,10 +34,10 @@ from casmi.forward.reference import (
 from casmi.molstore import MolStore, build_store
 
 SMILES = [
-    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",  # quercetin
-    "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12",  # kaempferol: quercetin less one OH
-    "CC(=O)Oc1ccccc1C(=O)O",  # aspirin
-    "COC(=O)c1ccccc1O",  # methyl salicylate
+    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+    "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12",
+    "CC(=O)Oc1ccccc1C(=O)O",
+    "COC(=O)c1ccccc1O",
 ]
 QUERCETIN, KAEMPFEROL, ASPIRIN, METHYL_SALICYLATE = range(4)
 
@@ -97,8 +97,6 @@ def test_correspondence_maps_the_shared_part(toy):
     assert (correspondence(q, q) == WL_RADIUS + 1).all()
     level = correspondence(q, k)
     assert level.min() < WL_RADIUS + 1 < level.max() + 1
-    # The flavone A/C core lies beyond the extra hydroxyl's radius-3 reach and matches whole; the B-ring
-    # carbons beside the extra hydroxyl differ already at radius 1 (their neighbours' hydrogens differ).
     assert (level == WL_RADIUS + 1).sum() >= 12 and (level == 1).sum() >= 2
     assert correspondence(molecule_hashes(store, ASPIRIN), q).max() <= WL_RADIUS
 
@@ -135,9 +133,9 @@ def test_self_reference_reproduces_the_spectrum(toy):
     e_item, w = batch["e_item"].numpy(), batch["peak_w"].numpy()[batch["e_peak"].numpy()]
     np.maximum.at(expect, e_item, w)
     expect = expect.reshape(shape.item_rows, ITEMS)
-    rows = batch["row_spec"].numpy() < 3  # quercetin's spectra
+    rows = batch["row_spec"].numpy() < 3
     np.testing.assert_allclose(dense[rows, :ITEMS], expect[rows], rtol=2e-3, atol=1e-4)
-    assert dense[~rows].sum() == 0 and dense[:, ITEMS:].sum() == 0  # no shift for an identical reference
+    assert dense[~rows].sum() == 0 and dense[:, ITEMS:].sum() == 0
     assert ((batch["row_ref_bits"].numpy()[rows] & 1) == 1).all()
     tok = batch["tok_ref"].numpy()[batch["tok_kind"].numpy() == 2]
     atoms = int(batch["mol_atoms"][0])
@@ -160,7 +158,6 @@ def test_analog_reference_uses_the_shifted_formula(toy):
     assert (bits & 1).any() and (bits & 2).any()
     dense = dense_reference(batch, shape)
     assert dense[:U, ITEMS:].sum() > 0 and dense[U:].sum() == 0
-    # Channel weights only where the reference has the channel's formula.
     assert (dense[:U, :ITEMS].sum(1)[(bits & 1) == 0] == 0).all()
     assert (dense[:U, ITEMS:].sum(1)[(bits & 2) == 0] == 0).all()
     unm, size = batch["frag_unm"].numpy(), batch["frag_size"].numpy()
@@ -192,7 +189,6 @@ def test_initialised_model_is_fwd_v2(toy):
         torch.testing.assert_close(p, q, msg=name)
     a, b = base(batch), rag(batch)
     torch.testing.assert_close(a["spec_ll"][:n], b["spec_ll"][:n])
-    # Every reference input carries gradient into its (zero) entry layer.
     (-b["spec_ll"].sum()).backward()
     for module in (rag.copy, rag.ref_in, rag.ref_cond, rag.atom_ref, rag.frag_ref):
         assert module.weight.grad.abs().sum() > 0, module
@@ -269,7 +265,6 @@ def test_exclude_listed_drops_references_listed_with_the_candidate():
     from casmi.forward.rag_eval import exclude_listed
 
     keys = pl.DataFrame({"mol_id": np.arange(6), "metric_key": [f"K{i}" for i in range(6)]})
-    # Store rows 10 and 20; row 10 is listed in query 0 with K1 (the truth, a pool molecule) and in query 1.
     nb = Neighbours(np.array([[1, 2, 3], [1, 4, -1]], np.int32), np.array([[.9, .8, .7], [.6, .5, 0]], np.float32),
                     np.array([10, 20]))
     cands = pl.DataFrame({"qid": [0, 0, 1, 1], "store_row": [10, 30, 10, 20], "metric_key": ["KA", "K1", "KA", "K4"]})

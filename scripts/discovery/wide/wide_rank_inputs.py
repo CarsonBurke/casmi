@@ -18,7 +18,7 @@ from scripts.discovery import shortlist as sl
 DEST = sl.ROOT / "wide_rank_20261211"
 ARRAY = DEST / "tail.npy"
 RECEIPT = DEST / "projection.json"
-SHORTLIST = "aafa460fcd3762d904daa6c65281f39280c46605fdc0126285e4403b2f67628b"
+SHORTLIST = "f84bc577fe4a24a416f276126dc20c00163af3b9cbfbc9e8f09d242831e0dfda"
 
 
 def binding(data):

@@ -159,28 +159,25 @@ from casmi.usage import Scope, Workers, process
 
 RDLogger.DisableLog("rdApp.*")
 ROOT = Path(__file__).resolve().parents[4]
-TABLES = ROOT / "data/tmp/reach_20261111/generator"  # `vocab_eval.py`'s tables of wide_cond_lift, frozen (`Generator.load`)
-# Nearest pre-2017 natural product (Morgan-2 Tanimoto) of 3,000 natural products first published after 2017, at
-# the quantiles 0, .05, ..., 1 (`data/tmp/mmp_20261109/sample.parquet`, group "target").
+TABLES = ROOT / "data/tmp/reach_20261111/generator"
 NOVELTY = (.262, .379, .426, .461, .5, .529, .558, .582, .608, .634, .66, .683, .705, .731, .75, .772, .797, .823,
            .853, .901, 1.)
-KNOWN = .25  # share of owners whose world is left whole
-NEAR, FAR, POOL = 64, 8, 64  # seeds per owner; near seeds are the first NEAR of POOL that can be cut (v7: all of it)
-SIZE = 2  # a far seed's heavy atoms are within this of the owner's (widened until there are 64 to draw from)
-ROWS, DECOY_ROWS, SELF_ROWS = BUDGET[0], BUDGET[1], 16  # rows kept: serving's budgets, a smaller one is a prefix (`order`)
-VERSION = 7  # of the rows' making (`_owner`, `products.Generator.products`, `build_order`): raise it when one changes what a part holds
-DECOY_FORMULAS = 2  # wrong formulas an owner is given rows in: the first of `slices.decoy_groups`' 
-SOURCES = ("np", "library")  # of a seed-world structure
-PART = 4096  # owners per part file
-CUT_PART = 16384  # structures per part file of the cuts
+KNOWN = .25
+NEAR, FAR, POOL = 64, 8, 64
+SIZE = 2
+ROWS, DECOY_ROWS, SELF_ROWS = BUDGET[0], BUDGET[1], 16
+VERSION = 7
+DECOY_FORMULAS = 2
+SOURCES = ("np", "library")
+PART = 4096
+CUT_PART = 16384
 CUT_SCHEMA = {"smiles": pl.String, "key": pl.String, "core": pl.List(pl.String), "sub": pl.List(pl.String),
               "atoms": pl.List(pl.UInt16), "formula": pl.List(pl.String)}
 ROW_SCHEMA = {"mol_id": pl.UInt32, "order": pl.UInt16, "key": pl.String, "skel": pl.UInt64, "ident": pl.UInt64, "seed": pl.Int16,
               "site": pl.Int16, "depth": pl.UInt32, "sub": pl.String, "cores": pl.UInt32, "rate": pl.Float32, "db_row": pl.Int64, "deleted": pl.Boolean}
-# What a worker makes of a product (`_owner`): the row before its database match, with the group it is of.
 PRODUCT_SCHEMA = {**{k: v for k, v in ROW_SCHEMA.items() if k not in ("db_row", "deleted")}, "group": pl.Int32}
-OWNER_CHUNK = 16  # owners per worker task
-ROW_CHUNK = 256  # store rows per task of `_row_digests`
+OWNER_CHUNK = 16
+ROW_CHUNK = 256
 SEED_SCHEMA = {"mol_id": pl.UInt32, "seed": pl.Int16, "kind": pl.String, "key": pl.String, "smiles": pl.String,
                "sim": pl.Float32, "source": pl.String, "store_row": pl.Int64, "lib_mol_id": pl.Int64,
                "products": pl.UInt16}
@@ -189,8 +186,6 @@ DECOY_OWNER_SCHEMA = {"mol_id": pl.UInt32, "group": pl.Int32, "rows": pl.UInt16,
 OWNER_SCHEMA = {"mol_id": pl.UInt32, "seeds": pl.UInt16, "rows": pl.UInt16, "self_rows": pl.UInt16, "made": pl.UInt16,
                 "made_smiles": pl.String, "short": pl.Boolean, "unblocked": pl.Boolean, "status": pl.String}
 
-
-# --- nearest seeds -------------------------------------------------------------------------------------------
 
 @njit(inline="always")
 def _popcount(x):
@@ -226,12 +221,12 @@ def _nearest(w_fp, w_bits, w_id, a_fp, a_id, a_max, top, sims):
         bits = 0
         for w in range(words):
             bits += _popcount(a[w])
-        heap_s, heap_j, n = np.empty(k, np.float32), np.empty(k, np.int64), 0  # a min-heap: the worst kept on top
+        heap_s, heap_j, n = np.empty(k, np.float32), np.empty(k, np.int64), 0
         for j in range(len(w_fp)):
             if w_id[j] == a_id[i]:
                 continue
             other = w_bits[j]
-            if n == k and min(bits, other) < heap_s[0] * max(bits, other):  # Tanimoto <= min / max
+            if n == k and min(bits, other) < heap_s[0] * max(bits, other):
                 continue
             inter = 0
             for w in range(words):
@@ -243,7 +238,7 @@ def _nearest(w_fp, w_bits, w_id, a_fp, a_id, a_max, top, sims):
             if n < k:
                 c = n
                 n += 1
-                while c > 0:  # sift up
+                while c > 0:
                     p = (c - 1) // 2
                     if not _worse(s, j, heap_s[p], heap_j[p]):
                         break
@@ -252,7 +247,7 @@ def _nearest(w_fp, w_bits, w_id, a_fp, a_id, a_max, top, sims):
                 heap_s[c], heap_j[c] = s, j
             elif _worse(heap_s[0], heap_j[0], s, j):
                 c = 0
-                while True:  # sift down
+                while True:
                     m = 2 * c + 1
                     if m >= k:
                         break
@@ -263,7 +258,7 @@ def _nearest(w_fp, w_bits, w_id, a_fp, a_id, a_max, top, sims):
                     heap_s[c], heap_j[c] = heap_s[m], heap_j[m]
                     c = m
                 heap_s[c], heap_j[c] = s, j
-        order = np.argsort(-heap_s[:n].astype(np.float64) + heap_j[:n] * 1e-12)  # sims differ by > 1e-5, j < 1e6
+        order = np.argsort(-heap_s[:n].astype(np.float64) + heap_j[:n] * 1e-12)
         for c in range(n):
             top[i, c], sims[i, c] = heap_j[order[c]], heap_s[order[c]]
 
@@ -324,7 +319,7 @@ def seed_world(store: IsomerStore, corpus: pl.DataFrame, held: np.ndarray) -> pl
                    atoms=pl.col("n_heavy").cast(pl.Int64))])
 
 
-FAR_SIM = "far_sim.npy"  # per owner the Tanimoto of each far seed to it (`_far_sims`)
+FAR_SIM = "far_sim.npy"
 
 
 def _far_sims(store: IsomerStore, world: pl.DataFrame, far: np.ndarray, chunk: int = 1 << 16) -> np.ndarray:
@@ -380,7 +375,6 @@ def build_seeds(out: Path, splits: Path, pool: int = POOL) -> None:
     _nearest(w_fp, w_bits, w_id, a_fp, a_id, np.where(ok, 2.0, -1.0).astype(np.float32), top, sims)
     nearest = sims[:, 0]
     _log(start, f"nearest seed-world structure: quartiles {np.round(np.quantile(nearest[ok], [.25, .5, .75]), 3).tolist()}")
-    # Quantile to quantile onto NOVELTY: an owner's rank among the owners by its nearest neighbour.
     rank = np.zeros(len(ok))
     rank[ok] = (np.argsort(np.argsort(nearest[ok], kind="stable"), kind="stable") + .5) / ok.sum()
     r = np.interp(rank, np.linspace(0, 1, len(NOVELTY)), NOVELTY).astype(np.float32)
@@ -390,7 +384,6 @@ def build_seeds(out: Path, splits: Path, pool: int = POOL) -> None:
     _nearest(w_fp, w_bits, w_id, a_fp, a_id, np.where(ok, r, -1.0).astype(np.float32), top, sims)
     _log(start, f"pools: first seed's Tanimoto quartiles {np.round(np.nanquantile(sims[ok, 0], [.25, .5, .75]), 3).tolist()}; "
                 f"owners with a full pool {int((top[ok, -1] >= 0).sum())}")
-    # Far seeds: uniform over the world structures of the owner's size.
     by_size = np.argsort(world["atoms"].to_numpy(), kind="stable")
     sizes = world["atoms"].to_numpy()[by_size]
     far = np.full((len(a_fp), FAR), -1, np.int64)
@@ -416,8 +409,6 @@ def build_seeds(out: Path, splits: Path, pool: int = POOL) -> None:
                   ).write_parquet(out / "owners_r.parquet")
     _log(start, f"saved to {out}")
 
-
-# --- cuts ----------------------------------------------------------------------------------------------------
 
 def _world_smiles(store: IsomerStore, corpus: pl.DataFrame, world: pl.DataFrame, used: np.ndarray) -> dict[int, str]:
     """The stored SMILES of the seed-world structures `used` (indices into `world`)."""
@@ -460,7 +451,7 @@ def _add_cut_part(out: Path, table: pl.DataFrame) -> Path:
     path = parts / f"cuts_{len(_cut_parts(out)):04d}.parquet"
     table.write_parquet(path.with_suffix(".tmp"))
     path.with_suffix(".tmp").rename(path)
-    (parts / "count").write_text(str(len(_cut_parts(out))))  # `graphs` checks that the parts are all there
+    (parts / "count").write_text(str(len(_cut_parts(out))))
     return path
 
 
@@ -477,8 +468,6 @@ def build_cuts(out: Path, splits: Path, workers: int) -> None:
     wanted = {*world.values(), *corpus["smiles"].filter(pl.Series(ok)).to_list()}
     todo = sorted(wanted - _cut_structures(out))
     _log(start, f"{len(wanted)} structures ({len(used)} seeds, {int(ok.sum())} owners), {len(todo)} not cut yet")
-    # An executor, not `multiprocessing.Pool`: a worker the kernel kills ends the stage (a rerun resumes it)
-    # where a pool would wait for its result for ever.
     with ProcessPoolExecutor(workers, mp.get_context("forkserver"), _quiet) as pool:
         for lo in range(0, len(todo), CUT_PART):
             table = list(pool.map(_cut, todo[lo:lo + CUT_PART], chunksize=32))
@@ -492,14 +481,12 @@ def _cuts_of(out: Path, smiles: list[str]) -> dict[str, tuple[str | None, SeedCu
     return {s: (key, tuple(zip(core, sub, atoms, formula, strict=True))) for s, key, core, sub, atoms, formula in table.iter_rows()}
 
 
-# --- seed graphs -------------------------------------------------------------------------------------------
-
-GRAPHS = "graphs"  # `out`/graphs/: structures.arrow, manifest.json (`build_graphs`)
+GRAPHS = "graphs"
 GRAPH_SCHEMA = pa.schema([("hash", pa.uint64()), ("smiles", pa.string()), ("key", pa.string()), ("std", pa.string()),
                           ("label", pa.list_(pa.int32())), ("ends", pa.list_(pa.int16())), ("bond", pa.list_(pa.int8())),
                           ("core", pa.list_(pa.string())), ("sub", pa.list_(pa.string())), ("atoms", pa.list_(pa.uint16())),
                           ("formula", pa.list_(pa.string())), ("attach", pa.list_(pa.int16())), ("lost", pa.list_(pa.int16()))])
-GRAPH_CHUNK = 1024  # structures per task
+GRAPH_CHUNK = 1024
 
 
 def _graph_row(cut: tuple) -> tuple:
@@ -562,7 +549,7 @@ def write_structures(directory: Path, batches: list[pa.RecordBatch]) -> int:
         raise ValueError("two stored SMILES share a hash")
     table = encode_structures(table)
     with pa.OSFile(str(directory / "structures.tmp"), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
-        writer.write_table(table)  # one batch: a reader maps it without copying
+        writer.write_table(table)
     (directory / "structures.tmp").rename(directory / "structures.arrow")
     return table.num_rows
 
@@ -616,7 +603,7 @@ def build_graphs(out: Path, workers: int) -> None:
 
 def _read_structures(directory: Path) -> pa.Table:
     """structures.arrow, its cut columns decoded to strings (`GRAPH_SCHEMA`): what `write_structures` takes."""
-    table = pa.ipc.open_file(pa.memory_map(str(directory / "structures.arrow"))).read_all()  # mapped while the table lives
+    table = pa.ipc.open_file(pa.memory_map(str(directory / "structures.arrow"))).read_all()
     return table.cast(GRAPH_SCHEMA)
 
 
@@ -651,12 +638,8 @@ def extend_graphs(out: Path, precut: Path, workers: int) -> None:
     _log(start, f"saved: structures.arrow holds {n} structures")
 
 
-# --- skeletons ---------------------------------------------------------------------------------------------
+SKELETONS = "skeletons"
 
-SKELETONS = "skeletons"  # `out`/skeletons/: the store rows' identities (`IDENTITIES`); skeletons are the store's own
-
-
-# --- rows ----------------------------------------------------------------------------------------------------
 
 _G: dict = {}
 
@@ -737,51 +720,37 @@ def _owner(mol: int) -> tuple[list, list[tuple], tuple, list, list[tuple], int]:
     store, generator, held = (_G[k] for k in ("store", "generator", "held"))
     key, smiles, formula = _G["keys"][mol], _G["smiles"][mol], _G["formulas"][mol]
     r, group = float(_G["r"][mol]), int(store.anchors.group[mol])
-    # A held-out owner is never trained on: its lists are what serving would write for it, nothing left out.
-    # The masks keep evaluation candidates out of the lists of the owners that are: a product with a blocked
-    # skeleton is left out whatever its key (exact: every drawing and tautomer of one key shares its skeleton
-    # digest, and the blocked set is the masks' own, of the same definition), and one of the owner's skeleton
-    # with a held-out key. The owner is met before them: it
-    # can be an evaluation query's listed candidate.
     unblocked = key in held
     masks = {} if unblocked else {"skip": held, "blocked": _G["blocked"]}
-    # A product is compared by key with the owner alone: only those of its skeleton are keyed.
     own_skel = skeleton_digest(smiles)
     own_seed = _seed(smiles)
     named = _names(own_seed)
     near, far = ([(at, sim) for at, sim in zip(_G[name][mol].tolist(), _G[f"{name}_sim"][mol].tolist(), strict=True) if at >= 0]
                  for name in ("pool", "far"))
-    seeds, taken = [], {key}  # (kind, world index, Seed, SMILES, sim): the first of each pool that can be seeds
+    seeds, taken = [], {key}
     for kind, pool, want in (("near", near, NEAR), ("far", far, FAR)):
         stop = len(seeds) + want
         for at, sim in pool:
             if len(seeds) == stop:
                 break
-            if kind == "far" and sim > r:  # a draw can land inside what the owner's world has lost
+            if kind == "far" and sim > r:
                 continue
             seed, seed_smiles = _world_seed(at)
             if seed is not None and seed.key not in taken and seed.key not in held:
                 taken.add(seed.key)
                 seeds.append((kind, at, seed, seed_smiles, sim))
-    # A spectrum's list has a related seed or two near the top and mostly unrelated ones after (eval C3: the
-    # truth's seed is rank 0 for .37-.55 of the truths made, rank 6 or later for a quarter): the nearest stays
-    # first, the others take the following ranks in a random order.
     rest = np.random.default_rng(mol).permutation(np.arange(1, len(seeds))).tolist()
     seeds = [seeds[i] for i in [0, *rest][:len(seeds)]]
     source, store_row, lib_mol_id = _G["world"]
     coded = generator.seeds([s[2] for s in seeds], [_library(bool(source[at]), int(store_row[at])) for _, at, _, _, _ in seeds])
     main = generator.products(coded, normal(formula), ROWS, known=(own_skel,), named=named, truth=key, **masks)
     lists = [(mol, group, False, main)]
-    # The owner as a database row (no flag), alone: a one-seed list's shares are 1 for all it carries, so these
-    # are ordered by the rates alone (`_G["self"]`: no excess term). A list of its own, with its own budget.
     if own_seed is not None and own_seed.key == key:
         lists.append((mol, group, True, _G["self"].products([own_seed], normal(formula), SELF_ROWS, known=(own_skel,), named=named, truth=key, **masks)))
     given = np.bincount(main.seed, minlength=len(seeds))
     seed_rows = [(mol, n, kind, seed.key, seed_smiles, sim, SOURCES[source[at]], int(store_row[at]), int(lib_mol_id[at]), int(given[n]))
                  for n, (kind, at, seed, seed_smiles, sim) in enumerate(seeds)]
     summary = (mol, len(seeds), len(main), len(lists[1][3]) if len(lists) > 1 else 0, main.made, main.drawing, main.short, unblocked, None)
-    # The same seeds at the formulas a list holds beside the owner's (`slices.decoy_groups`), under the same
-    # rules; no product there shares the owner's skeleton (another formula has other heavy atoms).
     wrong, per = [], []
     if group >= 0:
         for other in [g for g in decoy_groups(store, np.array([group]), DECOYS, DECOY_PPM)[0].tolist() if g >= 0][:DECOY_FORMULAS]:
@@ -799,7 +768,7 @@ def _library(from_library: bool, store_row: int) -> bool:
     return from_library or (store_row >= 0 and bool(rows[min(np.searchsorted(rows, store_row), len(rows) - 1)] == store_row))
 
 
-COUNTS = ("checked", "dropped", "examined", "rdkit")  # summed over every list (`products.Products`)
+COUNTS = ("checked", "dropped", "examined", "rdkit")
 
 
 def _owners(mols: list[int]) -> tuple[dict[str, pl.DataFrame], dict[str, float], dict]:
@@ -866,7 +835,7 @@ def _matches(group: np.ndarray, skel: np.ndarray, off: np.ndarray, perm: np.ndar
             continue
         lo, hi = off[g], off[g + 1]
         a, b = lo, hi
-        while a < b:  # the first place in the group whose digest is not below skel[i]
+        while a < b:
             mid = (a + b) // 2
             if digest[perm[mid]] < skel[i]:
                 a = mid + 1
@@ -889,7 +858,7 @@ def _touched(store: IsomerStore, out: Path, splits: Path) -> np.ndarray:
     return np.unique(np.r_[group, np.array(wrong, np.int64)]).astype(np.int64)
 
 
-IDENTITIES = "identities_v1"  # `out`/skeletons/identities_v1/*.parquet: store rows' `database_identities`
+IDENTITIES = "identities_v1"
 
 
 IDENTITY_SCHEMA = {"row": pl.Int64, "drawn": pl.UInt64, "canonical": pl.UInt64}
@@ -1056,7 +1025,7 @@ def build_rows(out: Path, splits: Path, workers: int, limit: int | None = None, 
     mols = build_order(out, splits)[:limit]
     owners_r = pl.read_parquet(out / "owners_r.parquet")
     r = owners_r["r"].to_numpy()
-    if not (out / FAR_SIM).exists():  # seeds made before `build_seeds` wrote it
+    if not (out / FAR_SIM).exists():
         _save_array(out / FAR_SIM, _far_sims(store, pl.read_parquet(out / "world.parquet"), np.load(out / "far.npy")))
         _log(start, f"far seeds' similarities saved ({FAR_SIM})")
     w_graph = _world_graphs(store, pl.read_parquet(STRUCTURES, columns=["smiles"])["smiles"],
@@ -1077,15 +1046,13 @@ def build_rows(out: Path, splits: Path, workers: int, limit: int | None = None, 
     _log(start, f"{len(blocked)} blocked skeleton digests; {len(todo)} parts to make; store rows of {len(groups)} groups sorted; "
                 f"{int((w_graph >= 0).sum())} of {len(w_graph)} seed-world structures in structures.arrow")
     totals: dict[str, float] = {}
-    workers_used = Workers()  # per worker its last `process()` reading
-    scope = Scope()  # the job's cgroup: workers included
+    workers_used = Workers()
+    scope = Scope()
 
     def submit(pool: ProcessPoolExecutor, lo: int) -> list:
         chunk = mols[lo:lo + PART].tolist()
         return [pool.submit(_owners, chunk[i:i + OWNER_CHUNK]) for i in range(0, len(chunk), OWNER_CHUNK)]
 
-    # An executor: a killed worker ends the stage instead of hanging it. One for the build: the workers hold
-    # nothing an owner leaves behind but the generator's small caches.
     with ProcessPoolExecutor(workers, mp.get_context("forkserver"), _init, (splits, out, held, w_graph)) as pool:
         pending = submit(pool, todo[0][1]) if todo else []
         for k, (n, lo) in enumerate(todo):
@@ -1099,7 +1066,7 @@ def build_rows(out: Path, splits: Path, workers: int, limit: int | None = None, 
             both = pl.concat([frames["rows"], frames["wrong"]])
             need = database.missing(database.pairs(both["group"].to_numpy(), both["skel"].to_numpy())[1])
             asked = [pool.submit(_row_digests, need[i:i + ROW_CHUNK]) for i in range(0, len(need), ROW_CHUNK)]
-            pending = submit(pool, todo[k + 1][1]) if k + 1 < len(todo) else []  # the next part, behind the digests
+            pending = submit(pool, todo[k + 1][1]) if k + 1 < len(todo) else []
             digested = [f.result() for f in asked]
             for *_, reading in digested:
                 workers_used.add(reading)
@@ -1174,12 +1141,12 @@ def seal(out: Path, splits: Path, limit: int | None = None, into: str | None = N
         raise ValueError("the parts were made from other inputs")
     owners = pl.read_parquet(out / "owners_r.parquet")
     summary = pl.read_parquet(sorted(parts.glob("owners_*.parquet")))
-    expected = np.load(parts / "order.npy")[:limit]  # with `rows --parts N`, `--limit N * PART` seals the parts made
+    expected = np.load(parts / "order.npy")[:limit]
     if limit is None and len(expected) != int(owners["status"].is_null().sum()):
         raise ValueError("the parts are not of every owner")
     if summary.height != len(expected) or not np.array_equal(np.sort(summary["mol_id"].to_numpy()), np.sort(expected)):
         raise ValueError(f"{summary.height} owners in the parts, {len(expected)} expected: run `rows` to the end")
-    rows = pl.scan_parquet(sorted(parts.glob("rows_*.parquet")))  # in part order: an owner's rows are contiguous and by `order`
+    rows = pl.scan_parquet(sorted(parts.glob("rows_*.parquet")))
     rows.filter(pl.col("seed") >= 0).sink_parquet(dest / "rows.parquet", maintain_order=True)
     rows.filter(pl.col("seed") < 0).sink_parquet(dest / "self.parquet", maintain_order=True)
     pl.scan_parquet(sorted(parts.glob("seeds_*.parquet"))).sink_parquet(dest / "seeds.parquet", maintain_order=True)
@@ -1216,11 +1183,8 @@ def seal(out: Path, splits: Path, limit: int | None = None, into: str | None = N
                   "formulas_without_rows": int((per_formula["rows"] == 0).sum()), "in_database": count("rows_decoy", (pl.col("db_row") >= 0).sum())},
         "rows_per_owner": {str(q): float(summary["rows"].drop_nulls().quantile(q)) for q in (.05, .25, .5, .75, .95)},
         "made": int(summary["made"].is_not_null().sum()), "short": int(summary["short"].fill_null(False).sum()),
-        # Products the masks were asked about (every product of a training owner's lists the generator kept
-        # but the owner's own key) and those they left out; store rows whose identity digests were read.
         "masks": {"checked": int(counts.get("checked", 0)), "dropped": int(counts.get("dropped", 0))},
         "store_rows_read": int(counts.get("rows_read", 0)), "claimed_twice": int(counts.get("claimed_twice", 0)),
-        # Exchanges the lists examined (their work budget's measure), and products made through RDKit.
         "exchanges_examined": int(counts.get("examined", 0)), "rdkit_products": int(counts.get("rdkit", 0)),
         "seeds_made_from_smiles": int(counts.get("seeds_made", 0)), "owner_cpu_seconds": float(counts.get("seconds", 0.0)),
         "digest_cpu_seconds": float(counts.get("digest_seconds", 0.0)),
@@ -1233,22 +1197,9 @@ def seal(out: Path, splits: Path, limit: int | None = None, into: str | None = N
     print(json.dumps({k: v for k, v in manifest.items() if k not in ("inputs", "tables")}, indent=1), flush=True)
 
 
-# --- serving -------------------------------------------------------------------------------------------------
-# The serving cascade's generation stage: a query's rows made the way an owner's are, so a model is served the
-# lists it was trained on. Per query its best formulas (database groups, best first: the cascade's scorer
-# chooses them) and its seeds (`seeds_of`: analog structures, `casmi.e2s.seeds.analog_seeds`, and its best
-# database rows, in turn); per formula `BUDGET[i]` products under the work budget (`products.EXCHANGES`
-# exchanges examined a product: the same list on any machine), no masks (a test query has none to keep out).
-# A product that is a database row of its formula is marked with that row (`db_row`: the database already
-# scores it), by graph exactly as the training rows' db_row is (`_Database.resolve`): among all the formula's
-# rows of the product's skeleton digest, those whose identity digest as drawn or as the canonical tautomer
-# (`products.database_identities`: as drawn the database's per-row array; as the canonical tautomer read from
-# the tautomer-digest store, or made by RDKit for a row it lacks) is the product's, as their identity's
-# representative row (`ident`), the lowest if two.
-
-SERVE_SEEDS = 50  # seeds a query
-SERVE_POOL = 25  # of them, at most this many of its best database rows
-SERVE_WALL = 1800.0  # seconds all queries' generation may take: those not made by then have no generated rows
+SERVE_SEEDS = 50
+SERVE_POOL = 25
+SERVE_WALL = 1800.0
 SERVE_SCHEMA = {"query": pl.Int64, "group": pl.Int32, "order": pl.UInt16,
                 **{k: ROW_SCHEMA[k] for k in ("skel", "ident", "seed", "site", "depth", "sub", "cores", "rate", "db_row")}}
 _S: dict = {}
@@ -1257,9 +1208,9 @@ _S: dict = {}
 @dataclasses.dataclass
 class Query:
     query: int
-    groups: list[int]  # the database's formula groups, best first
-    seeds: list[str | Seed | None]  # a SMILES, or its `Seed` read from structures.arrow (`stored_seeds`)
-    library: list[bool]  # per seed: a library structure (an analog, or a database row the library holds: `seeds_of`)
+    groups: list[int]
+    seeds: list[str | Seed | None]
+    library: list[bool]
 
 
 class ServedRows:
@@ -1278,8 +1229,8 @@ class ServedRows:
         self.groups: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         stored = pl.DataFrame(schema=IDENTITY_SCHEMA) if identities is None else read_identities(identities, database.meta["build"])
         stored = stored.select("row", "canonical").unique("row").sort("row")
-        self.stored_rows, self.stored = stored["row"].to_numpy(), stored["canonical"].to_numpy()  # ~16 bytes a row
-        self.made: dict[int, int] = {}  # rows the store lacks, made here
+        self.stored_rows, self.stored = stored["row"].to_numpy(), stored["canonical"].to_numpy()
+        self.made: dict[int, int] = {}
 
     def _tautomer(self, rows: np.ndarray) -> np.ndarray:
         at = np.searchsorted(self.stored_rows, rows)
@@ -1307,11 +1258,11 @@ class ServedRows:
         """Per product (its skeleton and identity digests) the representative row of the group's rows that
         are it, as drawn or as their canonical tautomer (the lowest if two); -1 where none is."""
         digests, rows = self._group(group)
-        skel = np.asarray(skel, np.uint64)  # searchsorted compares uint64 with int64 as signed
+        skel = np.asarray(skel, np.uint64)
         lo, hi = np.searchsorted(digests, skel, "left"), np.searchsorted(digests, skel, "right")
         count = hi - lo
         at = np.repeat(np.arange(len(skel)), count)
-        row = rows[np.arange(len(at)) - np.repeat(np.cumsum(count) - count - lo, count)]  # each product's lo:hi
+        row = rows[np.arange(len(at)) - np.repeat(np.cumsum(count) - count - lo, count)]
         want = np.asarray(ident, np.uint64)[at]
         hit = np.asarray(self.database.identity[row]) == want
         ask = np.flatnonzero(~hit)
@@ -1359,7 +1310,7 @@ def _served(query: int) -> dict:
 def _serve_one(task: Query) -> dict:
     start, out = time.process_time(), _served(task.query)
     generator, database, rows = _S["generator"], _S["database"], _S["rows"]
-    coded = generator.seeds(task.seeds, task.library)  # coded once for every formula
+    coded = generator.seeds(task.seeds, task.library)
     for group, count in zip(task.groups, _S["budget"], strict=False):
         made = generator.products(coded, normal(database.formula(group)), count)
         db_row = rows.match(group, made.skel, made.ident)
@@ -1392,12 +1343,12 @@ def serve(database, queries: list[Query], tables: Path = TABLES, workers: int = 
 
         if isinstance(database, Pack):
             raise ValueError("workers open a pack themselves: give its path")
-        with mp.get_context("forkserver").Pool(workers, _serve_init, init) as pool:  # leaving it terminates the workers
+        with mp.get_context("forkserver").Pool(workers, _serve_init, init) as pool:
             pending = [pool.apply_async(_serve_one, (task,)) for task in queries]
             for task, result in zip(queries, pending, strict=True):
                 try:
                     parts.append(result.get(max(0.0, start + wall - time.monotonic())))
-                except mp.TimeoutError:  # not made in time, or its worker died: the pool never completes it
+                except mp.TimeoutError:
                     abandoned += 1
                     parts.append(_served(task.query))
                 except Exception as error:  # noqa: BLE001 - whatever a seed raises costs that query its rows only

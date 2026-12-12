@@ -88,7 +88,6 @@ class LiveRelation(live_reader.LiveReader):
         data, order = grid.project(block, evidence, stride)
         del evidence
         for arm, values in score(self.models, data, raw.device).items():
-            # The V34 aggregate also preserves repeated drawings and zero-scan NaNs.
             out["relation_" + arm][block.slots] = raw._projection.aggregate(values, block.off, order)
 
     def score_packed(

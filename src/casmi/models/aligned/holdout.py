@@ -71,14 +71,14 @@ from casmi.aligned.pack import PRIOR, ROLE_TRAIN, STRUCTURES, key_ids
 ROOT = Path(__file__).resolve().parents[4]
 HOLDOUTS = ROOT / "data/aligned/holdouts"
 NOVEL_Z = HOLDOUTS / "novel_z.parquet"
-CELLS = ROOT / "data/tmp/aligned_20261116/agents/novel-eval/cells"  # novel-eval's cell R (`cells.py`, `lookups.py`)
-ANCHOR_FP = ROOT / "data/e2s/isomers/anchors/fp.npy"  # Morgan r2/2048 of every corpus molecule, by mol_id
+CELLS = ROOT / "data/tmp/aligned_20261116/agents/novel-eval/cells"
+ANCHOR_FP = ROOT / "data/e2s/isomers/anchors/fp.npy"
 SYNTH_NEAR = 0.6
-SERIES_NN = 0.9  # nn_train at or above it: a training molecule is a series member (homologue, isomer) of the structure
-SPECTRAL_TWIN = {"cosine": 0.99, "precursor_da": 0.01, "peak_da": 0.01}  # and the same peak count
+SERIES_NN = 0.9
+SPECTRAL_TWIN = {"cosine": 0.99, "precursor_da": 0.01, "peak_da": 0.01}
 KINDS = ("structure", "twin", "prior_variant", "synth_near")
 POOLS = ("z_np", "z_other", "z_series", "z_mate")
-MAX_SPECTRA = 9  # `WriterConfig.spectra`: a read takes a query's first that many
+MAX_SPECTRA = 9
 SCHEMA = {"key": pl.String, "kind": pl.String, "mol_id": pl.Int64, "cell": pl.String, "np_like": pl.Boolean,
           "lib": pl.String, "absent": pl.Boolean, "db_skel": pl.Int64, "acyclic": pl.Boolean, "nn_train": pl.Float64,
           "train_skel": pl.Boolean, "series_train": pl.Boolean, "nn_prior": pl.Float64, "of": pl.String,
@@ -195,9 +195,9 @@ def _nearest(rows: np.ndarray, held: np.ndarray, floors: np.ndarray) -> np.ndarr
             nr += _popcount(rows[i, w])
         best = 0.0
         for k in range(len(held)):
-            bound = max(best, floors[k])  # a pair matters only above its floor and the best so far
+            bound = max(best, floors[k])
             lo, hi = min(nr, hb[k]), max(nr, hb[k])
-            if hi == 0 or lo <= bound * hi:  # the bit counts alone bound its Tanimoto at or below that
+            if hi == 0 or lo <= bound * hi:
                 continue
             inter = 0
             for w in range(W):
@@ -311,7 +311,7 @@ def hold_out(s: pl.DataFrame, pack, corpus: pl.DataFrame, prior: pl.DataFrame, p
     s_mol = np.asarray(pack.s_mol)
     off, mz, w, pmz = (np.asarray(x) for x in (pack.peak_off, pack.p_mz, pack.p_w, pack.s_pmz))
     inner = np.ones(len(mz) - 1, bool)
-    inner[off[1:-1][off[1:-1] < len(mz)] - 1] = False  # consecutive peaks of one spectrum
+    inner[off[1:-1][off[1:-1] < len(mz)] - 1] = False
     assert (np.diff(mz)[inner] >= 0).all(), "a spectrum's peaks are not in m/z order"
     held_spec = np.flatnonzero(is_held[s_mol])
     train = np.flatnonzero(((np.asarray(pack.s_role) & ROLE_TRAIN) > 0) & ~is_held[s_mol])
@@ -332,7 +332,7 @@ def hold_out(s: pl.DataFrame, pack, corpus: pl.DataFrame, prior: pl.DataFrame, p
     held_fp = np.ascontiguousarray(anchor_fp[s["mol_id"].to_numpy()], np.uint64)
     train_ids = np.sort(trains["mol_id"].to_numpy())
     nn = np.zeros(s.height)
-    for lo in range(0, len(train_ids), 1 << 18):  # the training molecules a chunk at a time against every structure
+    for lo in range(0, len(train_ids), 1 << 18):
         nn = np.maximum(nn, nearest_of(held_fp, anchor_fp[train_ids[lo:lo + (1 << 18)]], 0.0))
     near_skel = skeleton_matches(trains, s.select("key", "formula", "skel"), workers, heavy=True)["of"].unique()
     s = s.with_columns(nn_train=pl.Series(nn), train_skel=pl.col("key").is_in(near_skel.implode()))
@@ -416,7 +416,7 @@ def build(column: str, out: Path, pack_path: Path, workers: int) -> None:
         fps, anchor = np.load(PRIOR / "fps.npy", mmap_mode="r"), np.load(ANCHOR_FP, mmap_mode="r")
         corpus_rows, added_ids = rows["row"].to_numpy().astype(np.int64), added["mol_id"].to_numpy()
 
-        def prior_fp(lo: int, hi: int) -> np.ndarray:  # the usable corpus rows' own, then the catalogued truths' by mol_id
+        def prior_fp(lo: int, hi: int) -> np.ndarray:
             parts = [fps[corpus_rows[lo:hi]]] if lo < len(corpus_rows) else []
             if hi > len(corpus_rows):
                 parts.append(anchor[added_ids[max(lo - len(corpus_rows), 0):hi - len(corpus_rows)]])
@@ -561,7 +561,7 @@ def read_rows(runs: list[Path], holdout: Path, pack, table: pl.DataFrame | None 
     return pl.concat(per)
 
 
-REACH_AT = (1, 5, 10, 25)  # reach@K: the truth among the first K structures written
+REACH_AT = (1, 5, 10, 25)
 MEASURES = ("reach_rr", *(f"reach_at{k}" for k in REACH_AT), "written", "bucket_rr", "bucket_top1", "bucket_np_rr")
 
 
@@ -588,7 +588,6 @@ def read(runs: list[Path], holdout: Path, out: Path | None, pack_path: Path) -> 
     rows = read_rows(runs, holdout, WriterPack(pack_path))
     if out:
         rows.write_parquet(out)
-    # coverage beside the ranks: the rivals the writer cannot spell, level with the truth in bucket_rr (`bucket_ranks`)
     agg = [pl.len().alias("n")] + [pl.col(m).cast(pl.Float64).mean().round(3).alias(m) for m in MEASURES] + [
         pl.col("unscored").sum().alias("unscored_rivals"), (pl.col("unscored") > 0).sum().alias("unscored_queries"),
         (pl.col("unscored").sum() / pl.col("rivals").sum()).alias("unspellable_rate")]

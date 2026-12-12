@@ -20,8 +20,6 @@ BOND = (None, Chem.BondType.SINGLE, Chem.BondType.DOUBLE, Chem.BondType.TRIPLE, 
 
 
 def _literal(code):
-    # Same sanitization and canonical spelling as completion_raw_export.spell.
-    # Keep the final parsed molecule. Verify its certificate in batch from the native columns.
     n = int(code[0])
     if n < 1 or n + 1 > len(code):
         raise ValueError("invalid certificate")
@@ -89,7 +87,6 @@ def read(raw, off, selected, workers):
     lookup = {k: row for k, *row in records.iter_rows()}
     rows = [lookup[k] for k in keys]
     del lookup, keys, records
-    # Geometry on an empty graph is undefined. Compare only successful parses.
     valid = np.array([bool(row[0]) for row in rows])
     cols = _columns(rows if valid.all() else [row for row in rows if row[0]])
     verified = local_contacts.verify(

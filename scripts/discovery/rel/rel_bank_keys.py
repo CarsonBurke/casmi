@@ -16,13 +16,11 @@ def ambiguous(sid, skeletons):
         sid.dtype.kind == "i" and sid.ndim == 2 and np.all((sid >= -1) & (sid < len(skeletons))),
         "invalid physical ids",
     )
-    # Ignore padding in both directions. Digest zero is a possible real value.
     keys = skeletons[np.maximum(sid, 0)]
     order = np.argsort(keys, axis=1, kind="stable")
     ordered = np.take_along_axis(keys, order, axis=1)
     rows = np.take_along_axis(sid, order, axis=1)
     same = (ordered[:, :-1] == ordered[:, 1:]) & (rows[:, :-1] >= 0) & (rows[:, 1:] >= 0)
-    # For digest collisions with row zero, interspersed padding must not split a class.
     if np.any((sid[:, :-1] == -1) & (sid[:, 1:] != -1)):
         raise ValueError("non-suffix padding")
     mask = np.zeros_like(sid, dtype=bool)

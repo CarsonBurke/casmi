@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-import torch.utils._triton  # load the shared CUDA availability cache before test setup
+import torch.utils._triton
 
 from casmi.inverse import cleavage_environment as env
 
@@ -19,8 +19,6 @@ def fixture():
             site[4 + int(site[2] & 7)] = 1 + b + 64 * (order - 1)
             site[2] += 1
 
-    # u0 to v1. Left branches lead to O and protonated N via planar C,
-    # and the same oxygen via a saturated branch. The right branch is sulfur.
     atom(1, 0)
     atom(1, 1, elem=3, q=1)
     atom(1, 2, hyb=2)
@@ -38,7 +36,6 @@ def fixture():
     bond(2, 0, 1, 4)
     bond(2, 1, 2, 4)
     bond(2, 0, 2, 4)
-    # Maximum fanout and hydrogen count exercise independent packed bytes.
     for i in range(17):
         atom(3, i, elem=8 if i > 4 else 5, h=7, q=-1, rings=3, hyb=1)
     for i in range(4):
@@ -94,7 +91,6 @@ def test_invariant_to_atom_slot_and_row_numbering():
     cut[live, :2] = 47 - cut[live, :2]
     cut[:, 2:] = 255
     assert torch.equal(env.environment(sites.flip(0), 3 - index, cut, candidate, live), expected)
-    # Switching to saturated C changes only the via-center interaction at radius 2.
     sites[1, 45, 3] = 48
     actual = env.environment(sites, index, cut, candidate, live)
     assert actual[0, 0, env.FIELDS.index("next_polar_via_pi")] == 0

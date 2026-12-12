@@ -62,7 +62,6 @@ from casmi.rank import (
 from casmi.ranker_artifact import MANIFEST, RankerArtifact
 from casmi.receipt import frame_digest, receipt, require
 
-# The forward model's per-candidate scores, where re-scoring jitter enters (`comb_readout` reads its densities too).
 JITTERED = ("fwd_ll", "fwd_readout", "comb_readout")
 
 
@@ -154,7 +153,7 @@ def main() -> None:
     for spec in args.scores:
         cands = aligned(cands, load_scores(spec, full.select(KEYS), rows))
     popularity = truth_popularity(full)
-    view, view_short, bounds = shortlist_view(full, short)  # what each fit's headline reads
+    view, view_short, bounds = shortlist_view(full, short)
     pools = {p: float(w) for p, w in (s.split("=") for s in args.train_pools)}
     mix = parse_mix(args.class_mix)
     deltas = rescoring_deltas(*args.jitter_from)
@@ -187,7 +186,6 @@ def main() -> None:
     rng = np.random.default_rng(0)
     sums, sums_non_np, heads = np.zeros(cands.height), np.zeros(cands.height), []
     for k in range(args.fits):
-        # Every fit after the first draws its jitter, in order, whether fitted here or not.
         jitter = [pl.Series(rng.choice(deltas, cands.height)) for _ in cols] if k else []
         saved = None if args.fits_dir is None else args.fits_dir / f"fit{k}.npz"
         model_dir = None if args.fits_dir is None else args.fits_dir / "models" / f"fit{k}"
@@ -197,8 +195,6 @@ def main() -> None:
                 print(f"fit {k}: cached OOF reused; inference weights unavailable (no refit)", flush=True)
         elif k in todo:
             fit = cands.with_columns(pl.col(c) + j for c, j in zip(cols, jitter, strict=True)) if k else cands
-            # A Polars join's delta order is not a provenance guarantee. Bind the realized draws
-            # without changing their historical assignment or allowing partial retries to mix them.
             fit_made = None if made is None else {
                 **made, "config": {**made["config"], "fit_index": k},
                 "tables": {**made["tables"], "jitter": frame_digest(pl.DataFrame(dict(zip(cols, jitter, strict=True))))

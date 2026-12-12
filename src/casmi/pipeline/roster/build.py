@@ -53,8 +53,6 @@ DATA = ROOT / "data"
 CORPUS = DATA / "corpus"
 META = CORPUS / "spectra_store/meta.parquet"
 OWNERS = CORPUS / "structures.parquet"
-# Bench's confirmation embargo (`casmi.bench.build.CONFIRMATION`): the Enveda-180 Zenodo panel and H1, keys and
-# formulas, from all training including as negatives.
 CONFIRMATION = (DATA / "splits/panel_enveda_ext_frozen.parquet", DATA / "splits/panel_policy_fresh.parquet")
 LEGACY_MOLS = DATA / "splits/train_excluded_mols.npy"
 LEGACY_SPECTRA = DATA / "splits/train_excluded_spectra.npy"
@@ -68,18 +66,11 @@ WPACK = DATA / "aligned/wpack2"
 SERVED_C2 = ROOT / "runs/aligned/c2/best.pt"
 C2_OWN = DATA / "aligned/hardneg/c2_own/v1"
 PILOT = DATA / "tmp/bench_20261120/incumbent/enveda-series/00000-00128"
-# The served c2's writes on the local rehearsal (mlq 22433): the Kaggle writer release (`kaggle/casmi-writer-c2-insert`
-# src and run, c2 step 3000) over the W1 ranking of the visible test (`kaggle/casmi-writer-check-pipefast`), at its
-# served top-1 formula, policy interleave, 512 draws; `written.parquet` qid is the row of `test/queries.parquet`.
 TEST_C2 = DATA / "roster/sources/test-c2-served-v1"
-# Bench's panel serving reference (`scripts/bench/refit_reference.py prepare_serving`): the W1 corpus store's scans
-# served to a panel query (`usable.npy`, corpus store rows: the frozen W1 mask less CLEAN_SERIES and the Zenodo
-# embargo) and the owners left with none (`exclude-mols.npy`, dropped from served library structures). The W1
-# release serves the corpus store only, so the library store's massbank_ext rows are not a panel's library.
 SERVING_REFERENCE = DATA / "tmp/bench_20261120/refit/whole-source-v2/serving-reference"
 STATUS = ("catalogued", "formula_absent", "not_catalogued", "unstorable", "withheld_c3")
 EXPOSURE = ("scan", "spectra", "structure", "analogue", "unseen")
-ANALOGUE = 0.70  # the series guard's analogue threshold (Morgan r2 2,048-bit Tanimoto)
+ANALOGUE = 0.70
 
 
 def serving_reference() -> tuple[np.ndarray, np.ndarray]:
@@ -261,7 +252,6 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     corpus_pop = (q["pop"] != "test").to_numpy()
     is_test = ~corpus_pop
 
-    # Acquisition: one lib and domain per bag (else the first scan's, counted), the polarity or "mixed".
     acq = [pl.col("lib").first(), pl.col("domain").first(), pl.col("lib").n_unique().alias("n_libs"),
            pl.when(pl.col("mode").n_unique() > 1).then(pl.lit("mixed")).otherwise(pl.col("mode").first()).alias("mode")]
     a = pl.concat([_per_bag(q.filter(pl.Series(corpus_pop)), meta, acq + [pl.col("ppm").abs().median().alias("ppm")]),
@@ -270,8 +260,6 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
                        acq + [pl.col("ppm").first()])], how="vertical_relaxed").sort("qid")
     q = q.join(a.select("qid", "lib", "domain", "mode", "n_libs"), on="qid", how="left").sort("qid")
 
-    # Masses: the served function over each bag's own store; a training bag of a computed-precursor library gets
-    # truth x (1 + e); eval copies its served pool's mass.
     query_mass = np.full(q.height, np.nan)
     query_mass[corpus_pop] = _masses(q.filter(pl.Series(corpus_pop)), meta)
     query_mass[is_test] = _masses(q.filter(pl.Series(is_test)), test_meta)
@@ -281,14 +269,12 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     err = (query_mass - truth_mass) / truth_mass * 1e6
     measured = ((q["pop"] == "train") & (q["lib"] == "enveda-180")).to_numpy() & np.isfinite(err)
     errors = err[measured]
-    # Only a training bag is re-centred: a panel is served as the Kaggle notebook serves the test, on its recorded
-    # precursors (bench's serving, agreed 2026-11-20), and eval keeps its served pool's mass.
     replace = (q["pop"] == "train").to_numpy() & ~q["lib"].is_in(MEASURED_LIBS).to_numpy()
     mass, swapped = window_masses(query_mass, truth_mass, replace, _stable_ids(q["local"]), errors)
     is_eval = (q["pop"] == "eval").to_numpy()
     eval_mass = q.select("local").join(ev.select("local", "served_mass"), on="local", how="left",
                                        maintain_order="left")["served_mass"].to_numpy()
-    pooled = is_eval & np.isfinite(eval_mass)  # a query the served pool lacks keeps its own mass
+    pooled = is_eval & np.isfinite(eval_mass)
     mass = np.where(pooled, eval_mass, mass)
     swapped = np.where(pooled, ~np.isclose(eval_mass, query_mass, rtol=1e-12, atol=0), swapped)
 
@@ -297,7 +283,6 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     own = np.where(has_mol, anchors.own[mol], -1).astype(np.int64)
     status = np.where(has_mol, anchors.status[mol].astype(np.int16), -1)
 
-    # Panels bind their truth's catalogue row; it must be the anchor's.
     for arm in ("enveda", "np"):
         panel = pl.read_parquet(PANELS[arm] / "v1/queries.parquet", columns=["qid", "catalogue_row"]).sort("qid")
         at = (q["pop"] == arm).to_numpy()
@@ -312,7 +297,6 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     c3 = is_eval & (cls == "C3").fill_null(False).to_numpy()
     status_name = np.where(c3 & (own >= 0), "withheld_c3", status_name)
 
-    # Library presence: serving's C1, per bag.
     lib_meta = pl.read_parquet(LIBRARY_STORE_META, columns=["mol_id"])
     n_lib = lib_meta.height
     blocked = np.zeros(n_lib, bool)
@@ -327,13 +311,10 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     panel_lib[:meta.height] = usable
     lib_other, lib_any = library_presence(
         q, {"train": ~blocked, "eval": ~eval_blocked, "enveda": panel_lib, "np": panel_lib}, copies)
-    # Panels and the rehearsal carry no class of their own: C1 the truth in the served library, C2 catalogued, else
-    # C3. Eval keeps its pool's.
     derived = np.select([lib_other > 0, own >= 0], ["C1", "C2"], "C3")
     cls = pl.Series(np.where(is_eval, cls.fill_null("").to_numpy(),
                              np.where((q["pop"] == "train").to_numpy(), "", derived))).replace("", None)
 
-    # kgroups (omni's lists): the owner's group, and whether kgroups holds it out (S2).
     from casmi.e2s.ktrain import GROUPS, held_groups
 
     members = pl.read_parquet(GROUPS / "members.parquet", columns=["mol_id", "group"]).rename({"group": "kgroup"})
@@ -363,7 +344,6 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
         members, on="mol_id", how="left", maintain_order="left").with_columns(
         kgroup=pl.col("kgroup").fill_null(-1).cast(pl.Int32)).with_columns(
         kgroup_held=pl.col("kgroup").is_in(s2.tolist()))
-    # The test's truth key where no corpus owner carries it.
     tkeys = test.select(pl.col("local"), pl.col("key").alias("test_key"))
     q = q.join(tkeys, on="local", how="left", maintain_order="left").with_columns(
         key=pl.when(pl.col("pop") == "test").then(pl.coalesce("key", "test_key")).otherwise("key")).drop("test_key")
@@ -478,7 +458,6 @@ def build_roles(q: pl.DataFrame, served: dict[str, np.ndarray], workers: int) ->
     report["legacy_rows"] = int(np.count_nonzero(roles & LEGACY))
     c3 = q.filter((pl.col("pop") == "eval") & (pl.col("truth_status") == "withheld_c3"))
     mark(c3["truth_row"].to_numpy(), C3_ABSENT, "c3_absent_identities")
-    # The reference library's structures: corpus owners by anchor, the structures it adds by metric identity.
     lib = pl.read_parquet(LIBRARY_STORE_META, columns=["mol_id"]).with_columns(
         trainable=pl.Series(served["train"]), eval_ok=pl.Series(served["eval"]), panel_ok=pl.Series(served["panel"]))
     per = lib.group_by("mol_id").agg(pl.col("trainable").any(), pl.col("eval_ok").any(),
@@ -546,7 +525,6 @@ def build_library(q: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, dict]:
         group=pl.Series(group, dtype=pl.Int32), ident_row=pl.Series(ident),
         sid=pl.Series(sids(smiles, workers), dtype=pl.Int64),
         guard=pl.col("key").is_in(held.keys.implode()), legacy=pl.col("key").is_in(legacy_keys.implode()),
-        # Not a panel's library: an owner bench's serving reference withholds, or a structure only massbank_ext adds.
         panel_withheld=pl.col("mol_id").is_in(withheld) | (pl.col("mol_id") >= n_owners),
         in_prior=pl.Series(_prior_mask(only["key"].fill_null("").to_numpy().astype("S14"),
                                        np.unique(np.load(WPACK / "prior_key.npy")))),
@@ -574,9 +552,6 @@ def build_core(out: Path, workers: int) -> dict:
     return report
 
 
-# --- edits (stage E) -------------------------------------------------------------------------------------------
-
-
 def edit_seeds() -> pl.DataFrame:
     """Served generation's seeds (`generate.pipeline.find_seeds`): COCONUT/LOTUS database rows, with their provenance
     and catalogue identity (`IsomerStore.rows_by_key`), sorted by mass; `seed` is the row index."""
@@ -596,8 +571,8 @@ def edit_seeds() -> pl.DataFrame:
     return seeds.drop("formula").with_row_index("seed").with_columns(seed_row=pl.Series(row))
 
 
-EDIT_SLICE = 50_000  # tasks per cache part: a crash loses at most this much
-PRODUCT_CHUNK = 2_000_000  # product identities per part
+EDIT_SLICE = 50_000
+PRODUCT_CHUNK = 2_000_000
 
 
 def _stamp(directory: Path, inputs: dict) -> None:
@@ -657,15 +632,13 @@ def build_edits(out: Path, workers: int) -> dict:
         np.add.at(cover, hi, -1)
         used = np.flatnonzero(np.cumsum(cover)[:-1] > 0)
         routes_total += int((hi - lo).sum())
-        if not part.exists():  # a part is whole (written by rename): a rerun resumes at the first missing edit
+        if not part.exists():
             reached = seeds[used].select("seed", "seed_smiles")
             tasks = reached.select("seed_smiles").unique().sort("seed_smiles").with_columns(
                 task=pl.concat_str(pl.lit(str(e)), pl.col("seed_smiles"), separator="\t"))
-            # One slice's products in memory at a time (a move edit's whole output is several GB of strings): each
-            # slice's routes go to their own file, streamed into the edit's part at the end.
             slices = tmp / f"edit_{e:02d}.slices"
             slices.mkdir(exist_ok=True)
-            for i in range(0, max(tasks.height, 1), EDIT_SLICE):  # an edit no bag reaches: one empty call
+            for i in range(0, max(tasks.height, 1), EDIT_SLICE):
                 piece = slices / f"{i:09d}.parquet"
                 if piece.exists():
                     continue
@@ -688,8 +661,6 @@ def build_edits(out: Path, workers: int) -> dict:
         print(f"edit {e} {edit.name}: {len(used)} seeds, {n[0]} rows", flush=True)
     report["bag_seed_edit_routes"] = routes_total
 
-    # Products: distinct SMILES in order (the row number is the product id); duckdb sorts and joins on disk, so no
-    # step holds every product's SMILES.
     con = duckdb.connect()
     con.execute(f"SET threads={workers}")
     con.execute("SET memory_limit='3GB'")
@@ -730,7 +701,6 @@ def build_edits(out: Path, workers: int) -> dict:
             group=pl.Series(group, dtype=pl.Int32), cat_row=pl.Series(row), in_db=pl.Series(known)), part)
         print(f"product identities: {min(lo + PRODUCT_CHUNK, n_products)} of {n_products}", flush=True)
 
-    # Assemble the per-product arrays, one part at a time.
     arrays = {"product_ik14": ("S14", ""), "product_mono": (np.float64, np.nan), "product_group": (np.int32, -1),
               "product_cat_row": (np.int64, -1), "product_in_db": (np.bool_, False)}
     mm = {k: open_memmap(d / f"{k}.npy", "w+", dtype, (n_products,)) for k, (dtype, _) in arrays.items()}
@@ -754,9 +724,6 @@ def build_edits(out: Path, workers: int) -> dict:
     con.execute(f"""COPY (SELECT r.edit, r.seed, p.product FROM read_parquet('{parts}') r
                  JOIN read_parquet('{names}') p USING (smiles) ORDER BY r.edit, r.seed, p.product)
                  TO '{tmp / "routes.parquet"}' (FORMAT parquet)""")
-    # The route table as CSR over (edit, seed): seed s's products under edit e are
-    # route_product[off[e * n_seeds + s] : off[e * n_seeds + s + 1]]. Offsets from per-(edit, seed) counts, products
-    # copied a record batch at a time: no step holds the table.
     counts = con.execute(f"SELECT edit, seed, count(*) AS n FROM read_parquet('{tmp / 'routes.parquet'}') "
                          "GROUP BY edit, seed").pl()
     flat = counts["edit"].to_numpy().astype(np.int64) * seeds.height + counts["seed"].to_numpy().astype(np.int64)
@@ -815,9 +782,6 @@ def c3_exclusions(out: Path, seeds: pl.DataFrame, workers: int) -> int:
     return excluded.height
 
 
-# --- writers ---------------------------------------------------------------------------------------------------
-
-
 def _key_ids(keys: pl.Series) -> np.ndarray:
     from casmi.aligned.pack import key_ids
 
@@ -860,7 +824,6 @@ def c2_exposure(q: pl.DataFrame, out: Path) -> pl.DataFrame:
     kid[ok] = key_ids(keyed["key"].filter(pl.Series(ok)))
     in_prior = ok & np.isin(kid, prior)
     saw = keyed["key"].is_in(list(trained)).to_numpy()
-    # Nearest training molecule of another key, for the queries whose truth's own spectra did not train c2.
     owners = pl.read_parquet(OWNERS, columns=["mol_id", "key", "smiles"])
     anchors = IsomerStore.open(unmasked=True).anchors
     train_fp = np.asarray(anchors.fp[train_mols["mol_id"].to_numpy()])
@@ -897,7 +860,7 @@ def _max_tanimoto_kernel(a, b, out):
             for w in range(a.shape[1]):
                 inter += _popcount(a[i, w] & b[j, w])
             union = pa[i] + pb[j] - inter
-            if union > 0:  # an identical fingerprint is another key here (a stereoisomer): count it
+            if union > 0:
                 s = inter / union
                 if s > best:
                     best = s
@@ -933,7 +896,6 @@ def write_sources(q: pl.DataFrame, out: Path) -> list[tuple[str, pl.DataFrame, d
         d = C2_OWN / part
         attempted = pl.read_parquet(d / "attempted.parquet", columns=["bag_id", "spectra"]).with_columns(
             cond_scans=pl.col("spectra").cast(pl.List(pl.UInt32)))
-        # The roster bag holding the first of its scans that a roster bag holds (guard or eval may remove some).
         home = (attempted.select("bag_id", pl.col("cond_scans").alias("row")).explode("row").with_row_index("i")
                 .join(by_scan, on="row").sort("i").unique("bag_id", keep="first").select("bag_id", "qid"))
         rows = (pl.read_parquet(d / "emitted.parquet", columns=["bag_id", "smiles", "metric_key", "sampled", "rank"])
@@ -973,7 +935,6 @@ def build_writes(out: Path, workers: int) -> dict:
     store = IsomerStore.open(unmasked=True)
     frames, found = [], write_sources(q, out)
     for name, rows, _ in found:
-        # `sampled` is the writer's log-probability of the written drawing in every source; `rank` its place.
         frames.append(rows.with_columns(source=pl.lit(name), write_logp=pl.col("sampled").cast(pl.Float32),
                                         rank=pl.col("rank").cast(pl.UInt32))
                       .with_columns(cond_scans=pl.col("cond_scans") if "cond_scans" in rows.columns
@@ -992,7 +953,6 @@ def build_writes(out: Path, workers: int) -> dict:
                         "key_now": metric_keys_of(smiles.to_list(), workers).astype(str)})
     need = rows.filter(pl.col("sid").is_null())["smiles"].unique()
     sid = pl.DataFrame({"smiles": need, "sid_now": sids(need.to_list(), workers)})
-    # The truth's metric key (the corpus key is a standard InChIKey14, which the metric's tautomer rule can merge).
     owners = pl.read_parquet(OWNERS, columns=["mol_id", "smiles"])
     tq = q.filter(pl.col("qid").is_in(rows["qid"].unique().implode())).select(
         "qid", "mol_id", pl.col("key").alias("truth_key"), "truth_row", "win_lo", "win_hi", "tgroup").join(
@@ -1047,10 +1007,8 @@ def build_writes(out: Path, workers: int) -> dict:
     return report
 
 
-# --- edit truths (stage T) -------------------------------------------------------------------------------------
-
-TRUTH_BAGS = 2_000  # bags per same-formula pairs part
-SKELETON_CHUNK = 1_000_000  # products per skeleton part
+TRUTH_BAGS = 2_000
+SKELETON_CHUNK = 1_000_000
 
 
 def same_formula_pairs(r, qids) -> pl.DataFrame:
@@ -1142,7 +1100,6 @@ def build_truths(out: Path, workers: int) -> dict:
            .join(truth_key, on="qid").filter((pl.col("key") == pl.col("true_key")) & (pl.col("key") != ""))
            .select("qid", "product").sort("qid", "product"))
     hit.write_parquet(d / "truth_products.parquet")
-    # What the catalogue row alone missed: products that are the truth but not its catalogue identity.
     x = r._edits
     cat = np.asarray(x.product_cat_row[hit["product"].to_numpy().astype(np.int64)])
     new = hit.with_columns(cat_row=pl.Series(cat)).join(
@@ -1162,18 +1119,13 @@ def build_truths(out: Path, workers: int) -> dict:
     return report
 
 
-# --- provenance (stage P) --------------------------------------------------------------------------------------
-
 PANEL_POPS = ("enveda", "np")
-# `origins` bits: what puts an identity among a bag's served candidates. LIBRARY marks an identity the served library
-# holds (a catalogue row with a served library scan, or a library-only structure); `origin` names the first origin by
-# precedence, "library_only" where the library is the only one.
 ORIGIN_CATALOGUE, ORIGIN_EDIT, ORIGIN_WRITE, ORIGIN_LIBRARY = 1, 2, 4, 8
 ORIGIN_BITS = {"catalogue": ORIGIN_CATALOGUE, "edit": ORIGIN_EDIT, "write": ORIGIN_WRITE, "library": ORIGIN_LIBRARY}
 ORIGINS = ("catalogue", "edit_product", "served_write", "library_only")
-CLEAN_EXPOSURE = ("structure", "analogue", "unseen")  # a writer that never trained on the bag's truth's spectra
-PROVENANCE_SWEEP = 250  # bags per sweep of the edit products' memory maps
-PROVENANCE_BATCH = 50  # bags per row group
+CLEAN_EXPOSURE = ("structure", "analogue", "unseen")
+PROVENANCE_SWEEP = 250
+PROVENANCE_BATCH = 50
 PROVENANCE_SCHEMA = {
     "qid": pl.UInt32, "local": pl.String, "cat_row": pl.Int64, "ik14": pl.String, "metric_key": pl.String,
     "sid": pl.Int64, "smiles": pl.String, "group": pl.Int32, "origins": pl.UInt8, "edit_name": pl.String,
@@ -1254,8 +1206,6 @@ def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | No
     ident = (pl.when(pl.col("cat_row") >= 0).then(pl.format("r{}", "cat_row"))
              .when(pl.col("ik14").is_not_null()).then(pl.format("k{}", "ik14"))
              .otherwise(pl.format("s{}", "smiles")))
-    # Rows run catalogue, library, edits, writes: a catalogue row's key and group win, a library entry's drawing
-    # before an edit product's. Each origin's fields come together from its own (best) row.
     edit_row = pl.col("edit_generator").is_not_null()
     write_row = pl.col("write_generator").is_not_null()
     out = full.filter(pl.col("ik14").is_not_null() | pl.col("smiles").is_not_null() | (pl.col("cat_row") >= 0)).group_by(
@@ -1269,7 +1219,6 @@ def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | No
     o = pl.col("origins")
     return out.with_columns(
         qid=pl.lit(qid, pl.UInt32), local=pl.lit(q["local"], pl.String),
-        # A catalogue row's structure is the store's: no drawing of another source stands for it.
         smiles=pl.when(pl.col("cat_row") >= 0).then(None).otherwise("smiles"),
         sid=pl.when(pl.col("cat_row") >= 0).then(None).otherwise("sid"),
     ).select(*PROVENANCE_SCHEMA).with_columns(
@@ -1277,7 +1226,6 @@ def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | No
         .when((o & ORIGIN_EDIT) > 0).then(pl.lit("edit_product"))
         .when((o & ORIGIN_WRITE) > 0).then(pl.lit("served_write"))
         .otherwise(pl.lit("library_only")).cast(pl.Enum(ORIGINS)),
-        # Served lists library-only structures and edit products by mass, whether or not the store has their formula.
         in_window=((pl.col("group") >= q["win_lo"]) & (pl.col("group") < q["win_hi"]))
         | ((pl.col("group") < 0) & ((o & (ORIGIN_LIBRARY | ORIGIN_EDIT)) > 0)),
         in_truth_formula=(pl.col("group") == q["tgroup"]) & (q["tgroup"] >= 0))
@@ -1428,8 +1376,6 @@ def main() -> None:
     args = ap.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    # One run per stage at a time; stages write disjoint files, so writes and edits may run together, and only the
-    # manifest's rewrite is serialised across them.
     with locked(out.with_name(f".{out.name}.{args.stage}.lock")), usage.Scope(whole=False, interval=0.5) as scope:
         report = {"core": build_core, "writes": build_writes, "edits": build_edits,
                   "truths": build_truths, "provenance": build_provenance}[args.stage](out, args.workers)

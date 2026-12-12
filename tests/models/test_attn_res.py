@@ -66,7 +66,6 @@ def test_queries_change_the_stream_and_learn():
     res(blocks, x, bias).square().sum().backward()
     g = res.query.grad
     assert g is not None and g.shape == (2 * LAYERS + 1, D)
-    # every reader past the first sees more than one source, so its query has a gradient; the first reads x alone
     assert not g[0].any() and (g[1:].norm(dim=-1) > 0).all()
     with torch.no_grad():
         res.query.normal_(generator=torch.Generator().manual_seed(4))
@@ -97,7 +96,7 @@ def test_depth_entropy_is_one_at_uniform_and_traces_every_reader():
     ent = depth_entropy(holder, lambda: holder.res(blocks, x, bias))
     assert list(ent) == ["res"] and len(ent["res"]) == 2 * LAYERS + 1
     assert all(math.isclose(e, 1.0, abs_tol=1e-9) for e in ent["res"])
-    assert holder.res.trace is None  # off again after the call
+    assert holder.res.trace is None
     with torch.no_grad():
         holder.res.query.normal_(generator=torch.Generator().manual_seed(5)).mul_(10)
     ent = depth_entropy(holder, lambda: holder.res(blocks, x, bias))["res"]
@@ -127,8 +126,8 @@ def test_under_autocast_zero_queries_are_the_sum_residual_to_float32(dtype):
 def _encoder_inputs(rows: int = 2, L: int = 8):
     g = torch.Generator().manual_seed(6)
     tok_feat = torch.stack([torch.randint(v, (rows * L,), generator=g) for v in ATOM_VOCAB], -1)
-    tok_kind = torch.full((rows * L,), 2, dtype=torch.long)  # atoms
-    tok_kind[::L] = 1  # one global token a row
+    tok_kind = torch.full((rows * L,), 2, dtype=torch.long)
+    tok_kind[::L] = 1
     spd = torch.randint(N_SPD_CODES, (rows, L, L), generator=g)
     bond = torch.randint(N_BOND_CODES, (rows, L, L), generator=g)
     return tok_feat, tok_kind, spd * N_BOND_CODES + bond, torch.arange(0, rows * L, L)
@@ -156,7 +155,7 @@ def test_a_record_older_than_attn_res_compares_equal_to_its_config_today():
     rec = asdict(ForwardConfig())
     del rec["attn_res"]
     assert recorded_model(rec) == asdict(ForwardConfig())
-    assert recorded_model(rec | {"gone": 1}) != asdict(ForwardConfig())  # a removed field still differs
+    assert recorded_model(rec | {"gone": 1}) != asdict(ForwardConfig())
     assert recorded_model(rec | {"attn_res": True}) != asdict(ForwardConfig())
 
 
@@ -169,7 +168,7 @@ def test_the_encoder_traces_atoms_and_global_tokens_not_padding():
     tok_feat, tok_kind, pair_code, mol_tok = _encoder_inputs()
     full = depth_entropy(enc, lambda: enc(tok_feat, tok_kind, pair_code, mol_tok))["attn_res"]
     padded = tok_kind.clone()
-    padded[5:8] = 0  # three padding tokens in the first row
+    padded[5:8] = 0
     part = depth_entropy(enc, lambda: enc(tok_feat, padded, pair_code, mol_tok))["attn_res"]
     assert part != full and len(part) == 2 * LAYERS + 1
 
@@ -182,7 +181,7 @@ def test_depth_entropy_stops_the_call_once_every_attn_res_has_run():
 
     def run():
         holder.res(blocks, x, bias)
-        after.append(1)  # the rest of a loss: never reached
+        after.append(1)
         holder.res(blocks, x, bias)
 
     ent = depth_entropy(holder, run)["res"]

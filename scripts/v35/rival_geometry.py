@@ -181,7 +181,6 @@ def process_choice(name, menu, q, anchor, weight, mask):
     weight = weight / total
     group = menu.group[q]
     gap = menu.score[q, anchor, None] - menu.score[q]
-    # Both inputs were rounded to millinats. Compare as integer differences.
     gap = np.rint(gap * 1000) / 1000
     safe = gap > 1
     nearest = np.where(mask, gap, np.inf).min(1)
@@ -327,7 +326,6 @@ def observed(menu, distant):
         sl = slice(i, i + 512)
         profile.append(nearest_energy(t[sl], use[sl], menu.t[menu.group[q[sl]]] ** 2))
     geom = np.vstack(profile)
-    # Categorical coordinates must agree exactly at distance <= 1.
     exact = 2 * np.column_stack((menu.domain[keep], menu.charge[keep], cond[:, 0]))
     scale = np.array([np.log(1.1), 5, 8, 0.10, 0.10, 0.10, 0.35, np.log(1.5)])
     values = np.column_stack((cond[:, 1:], geom))
@@ -343,12 +341,10 @@ def distinct_matches(x, y, fit_cluster, owner):
     u, a = np.unique(owner[query], return_inverse=True)
     v, b = np.unique(fit_cluster[ref], return_inverse=True)
     key = a * len(v) + b
-    # Keep the nearest scan pair per eligible owner/component edge.
     order = np.lexsort((ref, query, edge.data, key))
     keys, first = np.unique(key[order], return_index=True)
     i = order[first]
     dummy = np.arange(len(u))
-    # Even one more real match beats any possible change in summed distances.
     cost = np.r_[edge.data[i] + 1e-8, np.full(len(u), len(u) + 2.0)]
     graph = csr_matrix(
         (cost, (np.r_[a[i], dummy], np.r_[b[i], dummy + len(v)])), shape=(len(u), len(u) + len(v))

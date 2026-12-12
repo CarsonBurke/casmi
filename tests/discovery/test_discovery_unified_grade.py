@@ -118,7 +118,6 @@ def test_bad_routing_and_duplicated_graphs_are_rejected():
 
 
 def test_comparison_separates_arrivals_and_displacement(monkeypatch, tmp_path):
-    # A new first, a lost first and a hit retained at half credit.
     import json
 
     mono = np.arange(3)

@@ -62,7 +62,6 @@ def main() -> None:
     print(f"window seeds: {seeds.height}; per (truth, edit) median {size['len'].median()}, "
           f"90th percentile {size['len'].quantile(0.9)}", flush=True)
 
-    # The query's top stage-1 candidates (the truth is absent from these pools).
     ranked = pl.read_parquet(args.ranked).with_columns(pl.col("qid").cast(pl.Int64)).filter(
         pl.col("qid").is_in(pairs["qid"].unique().implode()))
     top = (ranked.sort("rank_score", descending=True).group_by("qid", maintain_order=True).head(max(TOPS))
@@ -85,7 +84,6 @@ def main() -> None:
         for k in TOPS:
             ref = np.flatnonzero((t_qid == q) & (t_r < k))
             sim = tanimoto(seed_fp[sel], top_fp[ref]).max(1)
-            # The best-placed true seed; ties counted against.
             row[f"rank_top{k}"] = int((sim >= sim[is_true].max()).sum())
         rows.append(row)
     res = pl.DataFrame(rows)

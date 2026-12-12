@@ -47,7 +47,7 @@ def test_shared_lists_score_each_pair_as_the_training_layout(store, graphs):
     formulas = slot_formulas(np.r_[rows, rows], np.arange(6), 2, 3)
     buf, _ = own.collate(spectra, [0, 2], MolBatch(store.gather(np.r_[rows, rows]), np.arange(6), None, graphs,
                                                    np.r_[rows, rows]), formulas=formulas)
-    pair_mol = np.array([[0, 1, 2], [2, 0, -1]])  # spectrum 2's list: molecules 6, 1 and an empty slot
+    pair_mol = np.array([[0, 1, 2], [2, 0, -1]])
     buf2, _ = shared.collate(spectra, [0, 2], MolBatch(store.gather(rows), np.arange(3), None, graphs, rows),
                              formulas=formulas, pair_mol=pair_mol, pair_pos=np.array([0, 1]))
     with torch.no_grad():
@@ -57,7 +57,7 @@ def test_shared_lists_score_each_pair_as_the_training_layout(store, graphs):
     assert torch.allclose(a["cross"][1, 0], b["cross"][1, 1], atol=1e-5)
     assert torch.allclose(a["mol"][:3], b["mol"][:3], atol=1e-5)
     v = shared.views(buf2.numpy())
-    assert (v["pair_mol"][1] == [2, 0, 3]).all() and (v["pair_pos"][:2] == [0, 1]).all()  # empty: the dummy
+    assert (v["pair_mol"][1] == [2, 0, 3]).all() and (v["pair_pos"][:2] == [0, 1]).all()
     assert (v["x_frag"][0, 0] == own.views(buf.numpy())["x_frag"][0, 0]).all()
 
 
@@ -74,13 +74,13 @@ def test_list_loss_matches_brute_force():
     pair_mol = torch.tensor([[0, 1, 2], [0, 1, 2], [3, 4, 6], [5, 6, 6]])
     pair_pos = torch.tensor([0, 1, 0, 0])
     mol_valid = torch.tensor([True, True, True, True, True, True, False])
-    mol_hash = torch.tensor([10, 11, 12, 13, 13, 15, 0])  # molecule 4 shares spectrum 2's key
+    mol_hash = torch.tensor([10, 11, 12, 13, 13, 15, 0])
     batch = {"pair_mol": pair_mol, "pair_pos": pair_pos, "mol_valid": mol_valid, "mol_hash": mol_hash,
              "target_hash": torch.tensor([10, 11, 13, 15]), "spec_valid": torch.tensor([True, True, True, True])}
     scale = torch.tensor(10.0)
     loss, stats = list_loss(out, scale, batch, inv_weight=0.5, cross_weight=0.25, batch_weight=0.1)
     joint, inv, cross, full = [], [], [], []
-    for i in range(2):  # spectrum 2's only rival shares its key, spectrum 3's list has no valid rival
+    for i in range(2):
         keep = [c for c in range(C) if mol_valid[pair_mol[i, c]] and
                 (c == pair_pos[i] or mol_hash[pair_mol[i, c]] != batch["target_hash"][i])]
         bi = scale * out["mol"][pair_mol[i, keep]] @ out["spec"][i]
@@ -108,8 +108,6 @@ def test_list_batches_hold_group_structures_then_distinct_rivals():
     cfg = InverseTrainConfig(objective="lists", batch_mols=8, list_groups=2, group_spectra=4, list_size=12,
                              list_hard=0.5, list_generated=0.6)
     ds = ListBatches(groups, mols, None, cfg, seed=0, weights=np.full(12, 1 / 12))
-    # Mined rivals: four generated rows of each structure's own (row 5 m ..), the first of them held out, as in a
-    # round mined under other masks: lists must never train it.
     lo = np.arange(12) * 4
     ds.rivals = Rivals(lo, lo + 4, np.full(48, GENERATED, np.int8), (5 * np.arange(12)[:, None] + np.arange(4)).ravel(), 0)
     for b in range(len(ds)):
@@ -119,16 +117,15 @@ def test_list_batches_hold_group_structures_then_distinct_rivals():
             mine = (p["slots"] >= a * 12) & (p["slots"] < (a + 1) * 12)
             src, rows = p["src"][mine], p["rows"][mine]
             members = rows[src == OWNER][:4]
-            assert (src[:4] == OWNER).all() and len(set((members // 4).tolist())) == 1  # one formula
+            assert (src[:4] == OWNER).all() and len(set((members // 4).tolist())) == 1
             keys = mols._per_source(mols.hashes, src, rows)
-            assert len(set(keys.tolist())) == len(keys) == 12  # full list, one entry per metric key
+            assert len(set(keys.tolist())) == len(keys) == 12
             assert not (src == GENERATED).any() or mols.ok[5][rows[src == GENERATED]].all()
         for i in range(8):
             target_slot = p["pair_mol"][i, p["pair_pos"][i]]
             k = np.flatnonzero(p["slots"] == target_slot)[0]
             assert p["src"][k] == OWNER and mols.hashes[0][p["rows"][k]] == p["target"][i]
-            assert groups[int(p["rows"][k])].tolist().count(p["spec"][i]) == 1  # its own structure's spectrum
-    # The input proof's key of a batch is its plan's: the same for the same seed, other for another seed or epoch.
+            assert groups[int(p["rows"][k])].tolist().count(p["spec"][i]) == 1
     again = ListBatches(groups, mols, None, cfg, seed=0, weights=np.full(12, 1 / 12))
     again.rivals = ds.rivals
     assert ds.plan_key(0, ds.plan(0)) == again.plan_key(0, again.plan(0))
@@ -178,13 +175,13 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, 
     mols = Mols(store=store)
     mols.enabled_sources = frozenset({0, 1, 3})
     spectra = ToySpectra(30, np.random.default_rng(3))
-    mol_id = np.repeat(np.arange(10), 3)  # three spectra per structure
+    mol_id = np.repeat(np.arange(10), 3)
     shapes = {"own": InverseShape(spectra=8, rows=8, row_len=40, peaks=32, mols=8 * 5 + 1, entries=4096,
                                   ce_values=MAX_CE_VALUES),
               "shared": InverseShape(spectra=8, rows=8, row_len=40, peaks=32, mols=2 * 5 + 1, entries=4096,
                                      ce_values=MAX_CE_VALUES, pairs=5)}
 
-    def forward(buf):  # spectrum embedding from its precursor m/z, molecule embedding from its key, as one-hots
+    def forward(buf):
         v = shape.views(buf)
         spec = torch.stack([torch.cos(v["precursor_mz"]), torch.sin(v["precursor_mz"])], 1)
         mol = torch.stack([torch.cos(v["mol_hash"].double() * 0.37), torch.sin(v["mol_hash"].double() * 0.37)], 1)
@@ -203,7 +200,6 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, 
         assert np.allclose(bi.numpy(), expect, atol=1e-4)
         assert (ev.cand_src[ev.first] == OWNER).all() and (ev.cand_src == DECOY).sum() == 30 * 40
         results[name] = bi
-        # the per-spectrum reciprocal ranks a paired read between runs takes: their mean is the logged MRR
         metrics = ev(forward, 1.0, "cpu")
         ev.save_ranks(tmp_path / f"{name}.npz")
         per = np.load(tmp_path / f"{name}.npz")
@@ -226,13 +222,13 @@ def test_domain_dropout_and_serving_domain():
         with torch.no_grad():
             return model.spec(collate_spectra(spectra, [0, 1, 2, 3], 32, 64))
 
-    dropped = embed()  # training mode, every spectrum dropped to unknown library and domain
+    dropped = embed()
     model.eval()
     model.spec.condition_all_as_unseen()
     model.spec.condition_domain_as("unknown")
     assert torch.allclose(dropped, embed())
     native = InverseModel(cfg).eval()
-    native.load_state_dict(model.state_dict())  # strict: domain_as is no tensor of the checkpoint
+    native.load_state_dict(model.state_dict())
     assert "spec.domain_as" not in model.state_dict()
     model.spec.condition_domain_as("")
     assert not torch.allclose(dropped, embed())
@@ -248,7 +244,7 @@ def test_run_from_a_whole_model_records_its_weaker_exclusions(tmp_path):
     assert initialised_binding(tmp_path / "x.pt", masks, run, "data/splits", "")["negatives"] == ""
     same = {"split_binding": dict(run), "config": {"splits": "data/splits"}}
     assert initialised_binding(tmp_path / "x.pt", same, run, "data/splits", "")["negatives"] == "manifest"
-    legacy = {"config": {"splits": "data/splits"}}  # before bindings: its trainer's held-out-key masks
+    legacy = {"config": {"splits": "data/splits"}}
     assert initialised_binding(tmp_path / "x.pt", legacy, run, "data/splits", "")["negatives"] == ""
     other = {"split_binding": run | {"negatives": "another"}, "config": {"splits": "data/splits"}}
     with pytest.raises(ValueError):
@@ -284,12 +280,12 @@ def test_run_under_a_containing_manifest_records_the_initialisers_exclusions(tmp
     state = {"split_binding": identity | {"negatives": seen},
              "config": {"splits": "data/splits", "negative_exclusions": str(initial)}}
 
-    run = identity | {"negatives": wider_digest}  # a source only the run masks is its own, never the initialiser's
+    run = identity | {"negatives": wider_digest}
     assert initialised_binding(tmp_path / "x.pt", state, run, "data/splits", None, wider)["negatives"] == seen
     with pytest.raises(ValueError, match="hard/corrected_exclusion_mask: 1 rows"):
         initialised_binding(tmp_path / "x.pt", state, identity | {"negatives": narrower_digest}, "data/splits",
                             None, narrower)
-    initial.write_text(initial.read_text() + " ")  # no longer the manifest the initialiser trained under
+    initial.write_text(initial.read_text() + " ")
     with pytest.raises(ValueError, match="cannot be checked"):
         initialised_binding(tmp_path / "x.pt", state, run, "data/splits", None, wider)
 
@@ -320,7 +316,6 @@ def test_list_recipes_need_a_manifest_and_never_select_on_evaluation_queries():
 def test_every_training_run_needs_a_manifest():
     from casmi.inverse import train
 
-    # The contrastive default trains same-formula decoys as wrong answers too; refused before any GPU work.
     with pytest.raises(ValueError, match="negative-exclusion manifest"):
         train.main(["--set", "objective=contrastive"])
 
@@ -331,7 +326,7 @@ def test_rival_rounds_belong_to_their_attempt(tmp_path):
     lo = np.arange(3)
     for step in (0, 1500):
         Rivals(lo, lo + 1, np.full(3, GENERATED, np.int8), lo + step, step).save(Rivals.path(tmp_path, "a", step))
-    assert Rivals.latest(tmp_path, "b", 3000) is None  # a fresh start never reads an earlier attempt's rounds
+    assert Rivals.latest(tmp_path, "b", 3000) is None
     assert Rivals.latest(tmp_path, "a", 1499).step == 0
     latest = Rivals.latest(tmp_path, "a", 3000)
     assert latest.step == 1500 and latest.of(2)[1].tolist() == [1502]
@@ -344,9 +339,9 @@ def test_mined_rivals_are_trainable_distinct_and_best_first(store, graphs):
     from casmi.inverse.lists import ListBatches, Rivals, _MiningBlocks, mine_rivals
     from casmi.inverse.train import InverseTrainConfig, MoleculeData
 
-    valid = np.array([0, 1, 2, 3, 4, 6])  # SMILES rows with a graph
+    valid = np.array([0, 1, 2, 3, 4, 6])
 
-    class Fingerprints:  # a source's rows, as the SMILES of their graph rows (one molecule per graph row)
+    class Fingerprints:
         def __init__(self, graph_rows):
             self.graph_rows = graph_rows
 
@@ -376,7 +371,6 @@ def test_mined_rivals_are_trainable_distinct_and_best_first(store, graphs):
     rivals = mine_rivals(model, ds, cfg, device, step=0, workers=2)
     assert isinstance(rivals, Rivals) and rivals.step == 0 and model.training
 
-    # The reference: fp32 eager scores of every pool molecule against the same query spectra.
     model.eval()
     rng = np.random.default_rng((cfg.seed, 0))
     chosen = {m: rng.choice(groups[m], 2, replace=False) for m in ds.by_class.tolist()}
@@ -399,5 +393,5 @@ def test_mined_rivals_are_trainable_distinct_and_best_first(store, graphs):
         with torch.no_grad():
             emb = model.molecules(shape.views(buf.to(device)))[0][: len(src)]
         score = (emb @ query[m]).cpu().numpy()
-        assert (np.diff(score) <= 2e-2).all(), score  # best first, up to bf16
+        assert (np.diff(score) <= 2e-2).all(), score
     model.train()

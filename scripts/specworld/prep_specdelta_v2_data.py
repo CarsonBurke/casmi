@@ -601,7 +601,6 @@ def prepack_training_corpus_v2(
     n_sel = len(keep)
     print(f"[Prep v2 Train] Selected {n_sel:,} clean owners (val={int(sel_is_val.sum()):,})", flush=True)
 
-    # Exact same-polarity HR scan lists (`store_row`) per owner
     owner_is_neg = np.array([se_pos_row[i] < 0 for i in sel_se_idx], dtype=np.bool_)
     owner_fallback = np.where(owner_is_neg, se_neg_row[sel_se_idx], se_pos_row[sel_se_idx])
     owner_fallback = np.where(owner_fallback >= 0, owner_fallback, se_rep_row[sel_se_idx])
@@ -625,7 +624,6 @@ def prepack_training_corpus_v2(
     del se_model_tr, z_owners_t, pack_q
     print(f"[Prep v2 Train] SpecEmbed-v3 exact-scan encoding done in {time.monotonic()-t0:.1f}s", flush=True)
 
-    # Query-only top-(M*3) retrieval
     emb = np.load(check_unsealed(LIB_SE3_DIR / "embeddings.npy"), mmap_mode="r")
     top_n = max(24, top_m * 3)
     top_v = np.empty((n_sel, top_n), dtype=np.float32)
@@ -651,7 +649,6 @@ def prepack_training_corpus_v2(
         owner_analogs.append(sel_a)
     del top_v, top_i
 
-    # Resolve unique analogs to mol_cache rows (ZERO RDKit!)
     uniq_ana_smis = list({se_smiles[li] for li in uniq_ana_se if se_smiles[li]})
     found_ana = mc.found(pl.Series("smiles", uniq_ana_smis, dtype=pl.String))
     ana_smi_to_mc: dict[str, int] = dict(zip(found_ana["smiles"].to_list(), found_ana["row"].to_list(), strict=True))
@@ -661,7 +658,6 @@ def prepack_training_corpus_v2(
         flush=True,
     )
 
-    # Precompute WL hashes ONCE per unique analog mc_row (huge speedup: avoids ~10-20x recompute!)
     uniq_ana_mcs = sorted({amr for amr in ana_se_to_mc.values() if amr >= 0 and mc_status[amr] != 2})
     ana_wl_cache: dict[int, np.ndarray] = {}
 
@@ -680,7 +676,6 @@ def prepack_training_corpus_v2(
                 ana_wl_cache[amr] = ha
     print(f"[Prep v2 Train] Precomputed {len(ana_wl_cache):,} unique analog WL hashes in {time.monotonic()-t0:.1f}s", flush=True)
 
-    # Live canonical metric_keys embargo verification on ALL selected hard rivals
     raw_rival_mc = np.asarray(hard_mc[cand_owner_indices, : k_cands - 1], dtype=np.int64)
     uniq_rival_rows = np.unique(raw_rival_mc[raw_rival_mc >= 0])
     mc_idx_df = (
@@ -704,7 +699,6 @@ def prepack_training_corpus_v2(
         flush=True,
     )
 
-    # Strict within-split acquisition-matched SwapGuard permutation (ZERO train<->val crossover)
     perm_idx = np.full(n_sel, -1, dtype=np.int64)
     for split_flag in (False, True):
         split_pos = np.flatnonzero(sel_is_val == split_flag)
@@ -749,7 +743,6 @@ def prepack_training_corpus_v2(
         mz_c, w_c = merge_peaks_sorted(np.concatenate(mzs_l), np.concatenate(ws_l), max_peaks=64)
         return mz_c, w_c, pmz, c_mass
 
-    # Precompute unique analog peak lists ONCE
     uniq_pol_list = list(uniq_ana_pol)
     ana_peak_cache: dict[tuple[int, bool], tuple[np.ndarray, np.ndarray, float]] = {}
 
@@ -770,7 +763,6 @@ def prepack_training_corpus_v2(
                 ana_peak_cache[ck] = val
     print(f"[Prep v2 Train] Precomputed {len(ana_peak_cache):,} unique analog peak lists in {time.monotonic()-t0:.1f}s", flush=True)
 
-    # Disk-backed memmap outputs (keeps peak host RSS low!)
     t_dir = out_dir / "train"
     t_dir.mkdir(parents=True, exist_ok=True)
     x_real = np.lib.format.open_memmap(
@@ -827,7 +819,6 @@ def prepack_training_corpus_v2(
                     c_mcs.append(rmr)
                     c_mkeys.append(rival_mc_to_mkey.get(rmr, ""))
 
-            # Load real & perm query spectra + analog packs once per owner
             mz_qr, w_qr, pmz_qr, cm_r = _get_peaks_from_rows(owner_scan_lists[qi], bool(owner_is_neg[qi]))
             p_qi = int(perm_idx[qi])
             mz_qp, w_qp, pmz_qp, cm_p = _get_peaks_from_rows(owner_scan_lists[p_qi], bool(owner_is_neg[p_qi]))
@@ -846,7 +837,6 @@ def prepack_training_corpus_v2(
                 b0, b1 = int(mc_bond_off[cmr]), int(mc_bond_off[cmr + 1])
                 f0, f1 = int(mc_frag_off[cmr]), int(mc_frag_off[cmr + 1])
                 u0, u1 = int(mc_formula_off[cmr]), int(mc_formula_off[cmr + 1])
-                # Compute candidate WL hashes & sorted formulas ONCE for BOTH real and perm!
                 f_form, f_mass, cand_mass = prepare_sorted_cand_formulas(
                     mc_frag_formula[f0:f1], mc_formula_mass[u0:u1]
                 )
@@ -885,7 +875,6 @@ def prepack_training_corpus_v2(
                     x_perm[qi, ci, :m_cnt] = feats_p.astype(np.float16)
                     v_perm[qi, ci, :m_cnt] = av.astype(np.bool_)
 
-    # Process in 16,384-owner waves with progress logging and periodic memmap flush
     wave = 16_384
     sub_chunk = 512
     for w0 in range(0, n_sel, wave):
@@ -984,8 +973,6 @@ def main() -> None:
                         args.out_dir, top_m=args.top_m, n_threads=n_threads,
                     )
                 if args.only_panel in (None, "np500_perm"):
-                    # Filter strictly to primary unmasked bags (`variant == "primary"`, 500 queries) BEFORE
-                    # closed-Kuhn matching so all retained primary targets receive distinct primary donors!
                     np_lbl_prim = (
                         np_lbl.filter(pl.col("variant") == "primary")
                         if "variant" in np_lbl.columns

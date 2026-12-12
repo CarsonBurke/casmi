@@ -77,7 +77,6 @@ def test_draws_cluster_families_and_reverse_under_swapping_arms(cohort):
         np.testing.assert_allclose(x, -g["cells"][k][:, [0, 2, 1]])
     np.testing.assert_allclose(f["paired_range"], -g["paired_range"][:, ::-1])
     np.testing.assert_allclose(f["persistent"], -g["persistent"])
-    # Reconstruct every nominal draw by repeating the rows of entire molecular families.
     repeats = np.random.default_rng(20261211).multinomial(10, np.full(10, 0.1), size=128)
     diff = values[:, 0] - values[:, 1]
 

@@ -226,12 +226,10 @@ def close(owners, pmz, mode, data, size):
         t = process_time()
         brute = roots[0].copy()
         _pass(sample, *args)
-        # Independent sample reference begins from the previously completed sign.
         count = exhaustive(sample, order, mass, brute, owners, pmz, *data)
         require(np.array_equal(combine(roots), combine(brute[None])), "physical copy parity")
         info.update(parity=len(sample), exhaustive=count, parity_cpu=process_time() - t)
         print("Profile", info, flush=True)
-        # The first 1/128th of each polarity is an actual cost measurement.
         mask = np.arange(len(order)) % 128 == 0
         mask[::4096] = False
         done = mask.copy()

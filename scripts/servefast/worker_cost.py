@@ -81,7 +81,6 @@ def main() -> None:
     from casmi import chem
     from casmi.inverse import data
 
-    # (the shared molgraph store's workers run `casmi.structure.featurise._task`: tests/scripts/test_worker_imports.py)
     tasks = {"fp": (data._fp_chunk, {}), "morgan": (chem._morgan_bits_chunk, {"val_dtype": None})}
     for name in a.caches:
         fn, kw = tasks[name]

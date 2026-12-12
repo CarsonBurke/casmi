@@ -15,7 +15,6 @@ from casmi.eval.replay import require
 from scripts.discovery.v13_ko_rank_inputs import build, load, readers, without_f5
 from scripts.kaggle.v13_replay import support_signature
 
-# Endpoints from the repaired owner-local read in discovery_v13-ko-rank.
 ENDPOINTS = {"h1": (0.554422, 0.554566), "np500": (0.834846, 0.835312)}
 TERMS = ("anchor", "lead", "inverse", "physics", "w5")
 
@@ -33,7 +32,6 @@ def gate_limits(old, new):
     box = np.array(list(product((-3, 3), (-2, 3), (-3, 4), (-4, 2))))
     z = gate_logit(new, box)
     w = q_weight(new, z)
-    # Sigmoid is 1/4-Lipschitz, and interpolating the endpoints is convex.
     endpoints = max(abs(new.w_c2_lo - old.w_c2_lo), abs(new.w_c2_hi - old.w_c2_hi))
     change = endpoints + (new.w_c2_hi - new.w_c2_lo) * np.max(abs(z - gate_logit(old, box))) / 4
     return dict(lo=w.min(), hi=w.max(), change_bound=change)
@@ -71,8 +69,6 @@ def batches(module, slots, owner, phys):
 
 
 def replay(module, slots, owner, sf, *, dual):
-    # Load both parameter sets into THIS reader. Reusing an Arm1 object from the
-    # other module would silently carry its engine menu across the intervention.
     models = [module.load_bundle(path) for path in (build.DATA / "model_bundle.json", build.MODEL)]
     phys = models[0].pure_physics
     require(phys.align_partial_coverage and phys == models[1].pure_physics, "changed physics reducer")
@@ -184,7 +180,6 @@ def best_mix(delta):
     from scipy.optimize import linprog
 
     n, k = delta.shape
-    # Maximize t with delta @ weights >= t and weights on the simplex.
     result = linprog(
         np.r_[np.zeros(k), -1.0],
         A_ub=np.column_stack((-delta, np.ones(n))),
@@ -217,7 +212,6 @@ def geometry(counts, peers, correct, terms, coef, gate):
         return
     require(delta.sum(axis=1).min() < -1e-8, "tied current leader")
     anchor = delta[:, 0] + delta[:, 1]
-    # The entire fixed-input gate response is the segment joining these two endpoint scores.
     gate_delta = np.column_stack(
         [anchor + delta[:, 3] + w * delta[:, 2] / coef[correct] for w in (gate["lo"], gate["hi"])]
     )

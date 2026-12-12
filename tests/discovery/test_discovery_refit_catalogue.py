@@ -110,7 +110,6 @@ def test_certificate_binds_files_and_answer_in_separate_pass(tmp_path, monkeypat
     monkeypatch.setattr(c, "RECEIPT_SHA", pin)
     bank = c.load(verify_bits=True)
     assert not bank.bits.flags.writeable and not bank.group.flags.writeable
-    # The scoring bank opened before the answer files existed.
     np.array([3, 1, -1], "<i8").tofile(root / "answers.i64le")
     ans = issue._record(
         root / "answers.json",

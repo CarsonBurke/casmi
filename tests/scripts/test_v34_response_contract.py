@@ -51,7 +51,6 @@ def frozen(tmp_path, monkeypatch):
         np.save(direct / (key + ".npy"), value)
         files[key + ".npy"] = _sha(direct / (key + ".npy"))
 
-    # The judge also includes an object array which the handoff must never access.
     np.savez(direct / "judge.npz", sign=[-1, 1, -1], strict=[True, False, True], truth=np.array([{}], object))
     pin("JUDGE", _sha(direct / "judge.npz"))
     pin(
@@ -184,8 +183,6 @@ def test_issuance_is_blind_and_judge_restores_orientation_only_after_verificatio
     with monkeypatch.context() as m:
         m.setattr(Path, "read_bytes", no_judgment)
         token = rec.issue(root, out, "shared-consensus")
-        # Mean independently before taking signs. No rule on a per-scan agreement
-        # basis would produce this first vote because neither individual agrees.
         np.testing.assert_array_equal(rec.verify(root, out, token, "shared-consensus"), [1.0, 0.0, 0.0])
     with pytest.raises(FileExistsError):
         rec.issue(root, out, "shared-consensus")

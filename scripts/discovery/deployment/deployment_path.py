@@ -33,8 +33,8 @@ from scripts.discovery.refit_model_data import require
 
 def capacity(n, width, distinct, cuts, rings, hits, events):
     """Exact static device payload in Physical, including both stores and training prior."""
-    fixed = 24 * n * width + 16  # four CSR vectors, the position gather and the prior
-    geometry = 424 * distinct + 8  # site, inventory, exposure and raw offsets
+    fixed = 24 * n * width + 16
+    geometry = 424 * distinct + 8
     return fixed + geometry + 6144 * n + 32 * cuts + 33 * rings + 8 * (hits + events)
 
 

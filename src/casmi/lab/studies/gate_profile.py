@@ -213,8 +213,6 @@ def main() -> None:
     out.write_parquet(args.out)
     strict, _ = neutralize(raw, supported, strict=True)
     strict.write_parquet(args.out.with_stem(args.out.stem + "_strict"))
-    # A swap retaining the residual can reconstruct fwd_ll = gf_ll_25 + residual.
-    # Keep a separate gate-free arm to measure a genuine removal of fitted gates.
     out.drop("fwd_gate_resid", "neg_fwd_gate_resid").write_parquet(
         args.out.with_name("fwd_gate_free.parquet"))
     raw.write_parquet(args.out.with_stem(args.out.stem + "_raw"))

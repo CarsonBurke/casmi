@@ -87,7 +87,6 @@ def _release(root, support, guesses, checkpoint, *, writer=None):
 
 @pytest.fixture
 def releases(tmp_path, monkeypatch):
-    # The compare() reader cannot reach a real data tree even by accident.
     monkeypatch.chdir(tmp_path)
     keto, enol, unreached, added, hit = "CC(=O)C", "C=C(C)O", "CCO", "CCN", "COC"
     padding = ["C" * i for i in range(1, 26)]
@@ -96,8 +95,6 @@ def releases(tmp_path, monkeypatch):
     keys = dict(zip(smiles, metric_keys(smiles).astype("U14").tolist(), strict=True))
     assert keys[keto] == keys[enol] and len(set(keys.values())) == len(smiles) - 1
 
-    # Real panel order and opaque serving order disagree. The last owner has
-    # historical C3 status but is excluded from the exact raw comparison.
     uids = sorted(["owner1", "owner2", "owner3", "owner4"], key=replay.opaque, reverse=True)
     ids = [replay.opaque(u) for u in uids]
     m, empty, c, d = ids
@@ -132,7 +129,6 @@ def releases(tmp_path, monkeypatch):
         return (keys[smiles], keys[smiles], generated)
 
     def row(*first):
-        # Include the truth even in padding on the empty and unreached bags.
         return ";".join(([*first] + [s for s in padding if s not in first])[:25])
 
     support = {
@@ -146,8 +142,6 @@ def releases(tmp_path, monkeypatch):
     control = _release(tmp_path / "control", support, guesses, _hash("control"))
     weights = _release(tmp_path / "weights", support, {**guesses, m: row(enol, x)}, _hash("weights"))
 
-    # The duplicate offer already exists in base. Only the unseen one adds
-    # support, and both guesses must be present in the signed writer file.
     offers = tmp_path / "offers"
     offers.mkdir()
     pl.DataFrame(dict(molecule_id=[c, c], metric_key=[keys[x], keys[added]])).write_parquet(
@@ -210,7 +204,6 @@ def test_csv_rejects_stale_bytes_and_rehashed_alias_duplicates(releases):
     control, weights, _ = releases
     csv = weights / "submission.csv"
     rows = pl.read_csv(csv, infer_schema=False)
-    # Two different SMILES at the top of one CSV row have the same metric key.
     rows.with_columns(pl.col("smiles").str.replace("^C=C[(]C[)]O;C;", "C=C(C)O;CC(=O)C;")).write_csv(csv)
     with pytest.raises(ValueError, match="protocol input changed"):
         replay.compare(control, weights)
@@ -223,8 +216,6 @@ def test_writer_rejects_rebound_base_order_and_stale_support(releases):
     control, _, writer = releases
     path = writer / "digests.support.parquet"
     table = pl.read_parquet(path)
-    # Exchange two scored base candidates within one group. Counts, proposal
-    # sets, empty roster and canonical issued keys still agree.
     changed = pl.concat([table[1:2], table[:1], table[2:]])
     assert changed["id"].equals(table["id"])
     changed.write_parquet(path)

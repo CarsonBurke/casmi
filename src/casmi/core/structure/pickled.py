@@ -36,23 +36,18 @@ from casmi.inverse.fingerprint import FP_MORGAN, FP_MORGAN_RADIUS, FP_PAIR, FP_T
 from casmi.molstore import _HYB, N_ATOM_FEAT, N_BOND_FEAT
 from casmi.structure.graph import _BOND, EMPTY, MAX_ATOMS, drawn_graph
 
-OK, FALLBACK = 0, 1  # a record's status: read from the pickle; to be made by RDKit's API
-# The RDKit whose pickle format, invariants and hashing this reader repeats (gated on it): under any other, every
-# record is made by RDKit's API, until the gate is rerun and these are moved
+OK, FALLBACK = 0, 1
 RDKIT_VERSION = "2026.03.3"
-PICKLE_VERSION = (16, 3)  # MolPickler's major and minor version, the format this reader is written against
+PICKLE_VERSION = (16, 3)
 
-# Tables by RDKit's enum values, as literals so that numba's cache key (the source of this module and the casmi
-# modules it imports, `casmi.numba_cache`) covers them; `_check_tables` holds them to RDKit's and the Python
-# features' own tables at import
-ATOMIC_NUMBERS = (6, 1, 7, 8, 15, 16, 9, 17, 35, 53, 14, 5, 34, 11, 19, 33)  # of `casmi.chem.ELEMENTS`
-ELEMENT_OF = np.full(256, -1, np.int8)  # atomic number -> `casmi.chem.ELEMENTS` index
+ATOMIC_NUMBERS = (6, 1, 7, 8, 15, 16, 9, 17, 35, 53, 14, 5, 34, 11, 19, 33)
+ELEMENT_OF = np.full(256, -1, np.int8)
 ELEMENT_OF[list(ATOMIC_NUMBERS)] = np.arange(len(ATOMIC_NUMBERS))
-SP3 = 4  # Atom::HybridizationType::SP3
-HYB_OF = np.zeros(16, np.int8)  # Atom::HybridizationType -> the drawn feature (`casmi.molstore._HYB`)
-HYB_OF[[2, 3, 4, 6, 7]] = (1, 2, 3, 4, 4)  # SP, SP2, SP3, SP3D, SP3D2
-BOND_OF = np.zeros(32, np.int8)  # Bond::BondType -> the drawn feature (`graph._BOND`); 0 where the reader falls back
-BOND_OF[[1, 2, 3, 12]] = (1, 2, 3, 4)  # SINGLE, DOUBLE, TRIPLE, AROMATIC
+SP3 = 4
+HYB_OF = np.zeros(16, np.int8)
+HYB_OF[[2, 3, 4, 6, 7]] = (1, 2, 3, 4, 4)
+BOND_OF = np.zeros(32, np.int8)
+BOND_OF[[1, 2, 3, 12]] = (1, 2, 3, 4)
 
 
 def _check_tables() -> None:
@@ -70,17 +65,15 @@ def _check_tables() -> None:
 
 
 _check_tables()
-# AtomPairs::atomNumberTypes (FingerprintUtil.h): an element's type index, else the last (15)
 AP_TYPE = np.full(256, 15, np.int64)
 for _i, _z in enumerate((5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 51, 52, 53)):
     AP_TYPE[_z] = _i
 FP_DIM = FP_MORGAN + FP_PAIR + FP_TORSION
-CODE_LIMIT = (1 << 9) - 1  # (1 << codeSize) - 1: atom codes are taken modulo 511
-MAX_DISTANCE = 30  # the atom-pair generator's maxDistance
+CODE_LIMIT = (1 << 9) - 1
+MAX_DISTANCE = 30
 
-# MolPickler::Tags
 BEGINATOM, BEGINBOND = 1, 11
-RING_TAGS = (20, 66, 67, 68)  # BEGINSSSR, BEGINSYMMSSSR, BEGINFASTFIND, BEGINFINDOTHERORUNKNOWN
+RING_TAGS = (20, 66, 67, 68)
 
 M32 = np.uint64(0xFFFFFFFF)
 GOLDEN = np.uint64(0x9E3779B9)
@@ -138,12 +131,12 @@ def _parse(b, p, q):
             return fail
         anum[a] = b[p]
         flags = b[p + 1]
-        if flags & 0x1E or anum[a] == 0:  # query, map number, dummy label, monomer info; a dummy atom
+        if flags & 0x1E or anum[a] == 0:
             return fail
         arom[a] = (flags >> 6) & 1
         noimp[a] = (flags >> 5) & 1
         prop = _i32(b, p + 2)
-        if prop & ~0xFE:  # an isotope (bit 8), a mass delta (bit 0) or a field this reader does not know
+        if prop & ~0xFE:
             return fail
         p += 6
         fields = 0
@@ -154,7 +147,7 @@ def _parse(b, p, q):
         if prop & 2:
             charge[a] = np.int64(b[p]) - 256 if b[p] >= 128 else np.int64(b[p])
             p += 1
-        if prop & 4:  # chiral tag: no feature reads it
+        if prop & 4:
             p += 1
         if prop & 8:
             hyb[a] = b[p]
@@ -168,7 +161,7 @@ def _parse(b, p, q):
         if prop & 64:
             impv[a] = b[p]
             p += 1
-        if prop & 128:  # radical electrons: no feature reads them
+        if prop & 128:
             p += 1
     if p >= q or b[p] != BEGINBOND:
         return fail
@@ -185,7 +178,7 @@ def _parse(b, p, q):
         bv[e], p = _index(b, p, wide)
         flags = b[p]
         p += 1
-        if flags & 0x11:  # query, end points
+        if flags & 0x11:
             return fail
         bconj[e] = (flags >> 5) & 1
         if p + ((flags >> 3) & 1) + ((flags >> 2) & 1) + 2 * ((flags >> 1) & 1) > q:
@@ -193,9 +186,9 @@ def _parse(b, p, q):
         if flags & 8:
             btype[e] = b[p]
             p += 1
-        if flags & 4:  # direction
+        if flags & 4:
             p += 1
-        if flags & 2:  # stereo, then its atoms
+        if flags & 2:
             p += 2 + np.int64(b[p + 1]) * width
             if p > q:
                 return fail
@@ -211,7 +204,6 @@ def _parse(b, p, q):
         return fail
     nrings = _i32(b, p + 1)
     p += 5
-    # adjacency, to find a ring's bonds
     deg = np.zeros(n, np.int64)
     for e in range(m):
         deg[bu[e]] += 1
@@ -281,7 +273,7 @@ def _morgan(n, m, anum, charge, toths, deg, nring, nb_off, nb_atom, nb_bond, bty
     size = np.uint64(FP_MORGAN)
     cur = np.zeros(n, np.uint64)
     for a in range(n):
-        hn = toths[a]  # getTotalNumHs(true): its hydrogens and its hydrogen neighbours
+        hn = toths[a]
         for k in range(nb_off[a], nb_off[a + 1]):
             if anum[nb_atom[k]] == 1:
                 hn += 1
@@ -289,7 +281,7 @@ def _morgan(n, m, anum, charge, toths, deg, nring, nb_off, nb_atom, nb_bond, bty
         h = _combine(h, np.uint64(deg[a] + toths[a]))
         h = _combine(h, np.uint64(hn))
         h = _combine(h, _u32(charge[a]))
-        h = _combine(h, np.uint64(0))  # the mass delta (no isotopes here)
+        h = _combine(h, np.uint64(0))
         if nring[a]:
             h = _combine(h, ONE)
         cur[a] = h
@@ -332,9 +324,6 @@ def _morgan(n, m, anum, charge, toths, deg, nring, nb_off, nb_atom, nb_bond, bty
             nk += 1
         order = np.sort(keys[:nk])
         for key in order:
-            # the environments of a round in RDKit's order of (neighbourhood, code, atom): of those with one
-            # neighbourhood, the least (code, atom) is counted and the rest die, as do all whose neighbourhood an
-            # earlier round counted
             a = np.int64(key & M32)
             h = _set_hash(round_nbhd[a])
             s = np.int64(h & np.uint64(slots - 1))
@@ -369,7 +358,7 @@ def _atom_code(a, anum, arom, hyb, nexh, expv, deg):
     if arom[a]:
         npi = 1
     elif hyb[a] != SP3:
-        npi = expv[a] - (nexh[a] + deg[a])  # every bond covered contributes valence
+        npi = expv[a] - (nexh[a] + deg[a])
         if npi < 0:
             return -1
     else:
@@ -430,8 +419,6 @@ def _pairs_torsions(n, m, anum, code, bu, bv, nb_off, nb_atom, counts, touched, 
                 for t in range(4):
                     h = _combine(h, path[3 - t] if rev else path[t])
                 nt = _add(counts, touched, nt, FP_MORGAN + FP_PAIR + np.int64(h % tt_size))
-    # Subgraphs::pathFinderHelper lets a path's last step close a ring, so every 3-ring is a path [a, b, c, a]
-    # too; of its six atom orders (one bond set) the lexicographically first is kept: a < b < c
     for a in range(n):
         if anum[a] == 1:
             continue

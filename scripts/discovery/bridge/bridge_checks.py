@@ -37,7 +37,6 @@ def merged_groups(family, repeated):
 
     first = {}
     for i, (member, tokens) in enumerate(zip(family, repeated, strict=True)):
-        # Distinguish existing group IDs and extra tokens even when both are integers.
         for token in [(0, member), *((1, t) for t in tokens)]:
             a, b = root(i), root(first.setdefault(token, i))
             parent[max(a, b)] = min(a, b)

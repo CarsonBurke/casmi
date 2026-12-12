@@ -69,7 +69,6 @@ def _geometry(panel, data: Path) -> tuple[Path, Path, list[Path]]:
         candidates = pl.scan_parquet(root / "table.parquet").select("qid", "ik14", "row", "formula", "ok")
         bags = pl.read_parquet(root / "queries.parquet", columns=["qid", "spectra"])
         pack, spectra = root / "packed", root / "spectra"
-        # The native count receipt locks the build and adduct vocabulary.
         basis = json.loads((root / "count.json").read_text())["basis"]
         if (receipt.file_digest(root / "build.json")["sha256"] != basis["build"]
                 or (panel.spectra / "adducts.txt").read_text().splitlines() != basis["adducts"]):
@@ -239,7 +238,6 @@ def physics(panel, cases: pl.DataFrame, data: Path) -> tuple[pl.DataFrame, dict,
             key = row, scan
             if key not in cache:
                 mz = scans[scan][0]
-                # Group lattice by carrier chemistry shared by scans of this bag.
                 carrier = conditions[int(packed.adduct_id[scan])]
                 ions = lattice(row, carrier)
                 precursor = packed.precursor_mz[scan]

@@ -85,8 +85,6 @@ def evaluate(plans, y, physical, group, active, cells, axis, controls, previous,
         for arm in ARMS:
             score = raw
             if arm != "base":
-                # Utility saved the coefficient map directly. Pooled saved
-                # training support alongside it under the fold's weights key.
                 source = (
                     pooled["fits"][recipient]
                     if arm == "pooled"

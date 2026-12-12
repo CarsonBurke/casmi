@@ -48,7 +48,6 @@ def summarize(c, contrasts):
     masked = c.cells["c3"]
     full = c.weight @ values
     leave = deletions(group, masked, values)
-    # Independent owner-level check, including families spanning both classes.
     for i, row in enumerate(leave):
         keep = group != i
         literal = 0.85 * values[keep & ~masked].mean(0) + 0.15 * values[keep & masked].mean(0)

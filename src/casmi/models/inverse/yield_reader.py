@@ -32,7 +32,6 @@ def coincidences(peaks: Tensor) -> Tensor:
     other = live & differs
     mode = pol[:, :, None] == pol[:, None, :]
     same_adduct = adduct[:, :, None] == adduct[:, None, :]
-    # Variance of two independent measurements, each with 1 mDa and 5 ppm components.
     var = 1e-6 + (5e-6 * mz).square()
     pair = var[:, :, None] + var[:, None, :]
     pvar = 1e-6 + (5e-6 * parent).square()
@@ -44,8 +43,6 @@ def coincidences(peaks: Tensor) -> Tensor:
     neutral = mz - charge
     drift = neutral[:, :, None] - neutral[:, None, :]
     crossed = pair / (pair + drift.square()) * (other & ~mode)
-    # Detect complementary charge retention, and isotope companions inside
-    # the original scan. Preserve both directions and the measured power.
     complement = loss[:, :, None] - neutral[:, None, :]
     v = pair + pvar[:, :, None]
     echo = v / (v + complement.square()) * live
@@ -94,7 +91,6 @@ def integrate(mass: Tensor, area: Tensor, weight: Tensor, scans: Tensor, alpha: 
     if alpha.shape != (*area.shape, 3):
         raise ValueError("one yield distribution per graph")
     signal = mass.reshape(*area.shape, -1)
-    # Do not materialize a batch x candidates x peaks x latent state tensor.
     counts = weight.sum(-1, keepdim=True)
 
     def score(a):
@@ -102,8 +98,6 @@ def integrate(mass: Tensor, area: Tensor, weight: Tensor, scans: Tensor, alpha: 
         return measured - counts * torch.log1p(area * a)
 
     low, mid, high = alpha.unbind(-1)
-    # Weights 1/6, 2/3 and 1/6. Center relative to the middle response
-    # to avoid subtraction errors for graphs with entirely zero evidence.
     middle = score(mid)
     below, above = score(low) - middle, score(high) - middle
     marginal = torch.logaddexp(torch.logaddexp(below, above), torch.zeros_like(below) + math.log(4))
@@ -124,8 +118,6 @@ class Yield(nn.Module):
         mask = (peaks[:, :, 2:3] > 0).float()
         latent = (self.read(x).float() * mask).sum(1) / mask.sum(1).clamp_min(1)
         center, scale, compensation = latent.unbind(-1)
-        # For fixed acquisition, total foreground odds R / (1+R)^t
-        # are increasing for every t in (-1, 1), even as t approaches 1.
         mean = 2 * (center[:, None] / 2).tanh() - compensation[:, None].tanh() * area.log1p()
         spread = math.sqrt(3.0) * torch.sigmoid(scale[:, None])
         return torch.stack((mean - spread, mean, mean + spread), -1).exp()

@@ -80,7 +80,6 @@ def build_run_tile_plan(
     key_first = torch.searchsorted(run, tile_run, out_int32=True)
     key_end = torch.searchsorted(run, tile_run, out_int32=True, right=True)
     real_tile = valid[safe_start] & (q_end > q_start)
-    # Encode non-real (padding) tiles with k_end = 0 so the kernel zeros out[q_start:q_end] cleanly.
     k_start = torch.where(real_tile, key_first, torch.zeros_like(key_first))
     k_end = torch.where(real_tile, key_end, torch.zeros_like(key_end))
     return RunTilePlan(q_start.contiguous(), q_end.contiguous(), k_start.contiguous(), k_end.contiguous(), query_tile)
@@ -107,7 +106,7 @@ def _dag_run_flash_fwd_kernel(
     stride_on,
     stride_oh,
     qk_scale,
-    DAG_MODE: tl.constexpr,  # 0 = same_run, 1 = exact_dag (4-head), 2 = hybrid (2+2)
+    DAG_MODE: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     HEAD_DIM: tl.constexpr,
@@ -129,7 +128,6 @@ def _dag_run_flash_fwd_kernel(
     m64 = m_offs.to(tl.int64)
     h64 = h.to(tl.int64)
 
-    # Padding tile: zero output directly without touching K/V
     if ks >= ke:
         zeros = tl.zeros((BLOCK_M, HEAD_DIM), dtype=out_ptr.dtype.element_ty)
         tl.store(
@@ -152,7 +150,6 @@ def _dag_run_flash_fwd_kernel(
     neg_inf = float("-inf")
 
     if DAG_MODE == 0:
-        # Pure same_run FlashAttention (zero DAG mask overhead!)
         for k0 in range(ks, ke, BLOCK_N):
             n_offs = k0 + n_arange
             n_mask = n_offs < ke
@@ -221,7 +218,6 @@ def _dag_run_flash_fwd_kernel(
                 acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v, out_dtype=tl.float32)
                 m_i = m_new
         else:
-            # Hybrid ht>=2 or exact_dag ht==3: pure same_run FlashAttention (zero DAG bitmask!)
             for k0 in range(ks, ke, BLOCK_N):
                 n_offs = k0 + n_arange
                 n_mask = n_offs < ke
@@ -299,7 +295,6 @@ def triton_dag_run_attention(
         lo_c = lo.contiguous()
         hi_c = hi.contiguous()
     else:
-        # Unused by kernel when DAG_MODE == 0; pass valid int64 tensor for pointer typing
         lo_c = torch.empty(1, dtype=torch.int64, device=q.device)
         hi_c = lo_c
 
@@ -313,10 +308,8 @@ def triton_dag_run_attention(
         k_c = k_c.contiguous()
     if v_c.stride(-1) != 1:
         v_c = v_c.contiguous()
-    # Allocate in (H, N, HD) layout so sequence-contiguous stores align with (1, H, N, HD) callers without a copy!
     out = torch.empty((H, N, HD), device=v.device, dtype=work_dtype).transpose(0, 1)
 
-    # Tile sizing tuned for SM75 T4 (48 KiB default smem) through SM120 5090
     if HD <= 32:
         block_m, block_n, num_warps, num_stages = 64, 64, 4, 2
     elif HD == 64:

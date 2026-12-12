@@ -43,8 +43,6 @@ def test_correct_opportunities_and_candidate_removal():
     assert np.isclose(values[0, 1, 0], -1.0)
     assert np.isclose(values[0, 1, 4], -3.0)
     assert values[0, 2, 4] == 0
-    # Changing own assignments, marks and evidence leaves the estimates
-    # dependent only on candidate's own opportunity count and held rate.
     args[5][2:5, 0] = 3
     args[-1][0, 1, [0, 2, 3]] += 20
     varied, _ = o.compute(*args)

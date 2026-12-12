@@ -7,7 +7,6 @@ from scripts.discovery import atom_three_graph as tree
 from scripts.discovery.masked_partners_build import _mix
 
 WIDTH = 8
-# Removing a single bond lowers the heavy degree by one and adds one H.
 CAP = (1 << 7) - (1 << 4)
 
 
@@ -116,7 +115,6 @@ def placements(atom, bond, side, inc, i, s, sites, mult, sign, rich):
             rich[k] = detail
             used += 1
         elif rich[k] != detail:
-            # Ignore the entire orbit when coarse and detailed equivalence disagree.
             return 0
         else:
             mult[k] += 1
@@ -162,7 +160,6 @@ def choose(atom, bond, out, keys):
                 keys[r] = sign[r]
     if best > 2:
         return
-    # Every unordered bridge pair has a unique central side on each edge.
     for i in range(len(bond)):
         if not ok[i]:
             continue

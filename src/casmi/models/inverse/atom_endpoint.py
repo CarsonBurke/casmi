@@ -25,7 +25,6 @@ def witness(mz, loss, carrier, charge, a, b):
 
 @triton.jit
 def _bits(dp, dl, tol, tight, HYDROGEN: tl.constexpr):
-    # Only one integer shift per measurement can fit the instrument tolerance.
     hp = tl.maximum(-3.0, tl.minimum(3.0, tl.floor(dp / HYDROGEN + 0.5)))
     hl = tl.maximum(-3.0, tl.minimum(3.0, tl.floor(-dl / HYDROGEN + 0.5)))
     er = tl.abs(dp - hp * HYDROGEN)
@@ -116,7 +115,6 @@ def marks(table, ids, query, length, swap=False):
 
 @triton.jit
 def _apply(X, M, Y, N: tl.constexpr, B: tl.constexpr, SCALE: tl.constexpr):
-    # Four heads share a single packed witness per ion and atom.
     b = tl.program_id(1)
     j = tl.program_id(0) * B + tl.arange(0, B)
     mask = j < N

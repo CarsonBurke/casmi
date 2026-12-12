@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-import torch.utils._triton  # Shared GPU fixture registration.
+import torch.utils._triton
 
 from casmi.inverse import cleavage_pack as k1
 from casmi.inverse import cleavage_two_features as features

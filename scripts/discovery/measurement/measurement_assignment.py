@@ -51,7 +51,6 @@ def loss(logits: torch.Tensor) -> Loss:
     batch, n, _ = logits.shape
     if logits.element_size() < 4:
         logits = logits.float()
-    # Moving the diagonal to zero eliminates large constants from each complete permutation.
     z = logits - logits.diagonal(dim1=1, dim2=2).unsqueeze(-1)
     independent = z.logsumexp(-1).mean(-1)
     log_mass = z.new_zeros((batch, 1))
@@ -96,7 +95,6 @@ def _intersects(a, b, starts, sorted_codes):
     for i in range(len(a)):
         x, y = a[i], b[i]
         u, v = starts[x], starts[y]
-        # Negative codes are ineligible, including matching missing settings.
         while u < starts[x + 1] and v < starts[y + 1]:
             left, right = sorted_codes[u], sorted_codes[v]
             if left < right or left < 0:

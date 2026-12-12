@@ -49,7 +49,6 @@ def response(table, channel, weights):
     xy = (values.clamp_min(2**-16).log2() * 0.5 + 8).clamp_max(8)
     k = xy.long().clamp_max(7)
     index = k if table.size(2) == 1 else k + KNOTS * channel
-    # Bound backward scatter contention to a single owner's 640 contributions.
     fields = coeff.flatten(2).expand(-1, len(values), -1)
     pos = index[None].expand(2, -1, -1)
     y = torch.lerp(fields.gather(2, pos), fields.gather(2, pos + 1), (xy - k)[None])
@@ -87,7 +86,6 @@ def make(arm):
 
 class Update(adaptive_fit.Update):
     def __init__(self, arm, table, extra):
-        # Preserve the original random stream, replacing only the constructor.
         torch.manual_seed(37883)
         self.net = make(arm).cuda()
         self.net.prior.copy_(table.prior)

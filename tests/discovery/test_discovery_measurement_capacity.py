@@ -6,8 +6,6 @@ from scripts.discovery import measurement_capacity as survey
 
 
 def synthetic():
-    # Two actual assignments get perfect component matching even though the
-    # first drawing is mistakenly preferred by both. The final owner is absent.
     return survey.Cells(
         offsets=np.array([0, 3, 6, 9]),
         identity=np.array([13, 14, 15, -1]),

@@ -52,7 +52,6 @@ def contract():
 
 
 def topology(unique):
-    # Retain only the two disjoint, typed radii at each endpoint.
     codes = torch.empty((*unique.shape[:2], 2), device="cuda", dtype=torch.int16)
     for i in range(0, len(codes), 65536):
         end = min(len(codes), i + 65536)

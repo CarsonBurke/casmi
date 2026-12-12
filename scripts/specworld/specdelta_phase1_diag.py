@@ -160,7 +160,6 @@ class LibraryAnalogBank:
             [(k in self.forbid) or (not s) or (m <= 0.0) for k, s, m in zip(self.keys, self.smiles, self.masses, strict=True)],
             dtype=np.bool_,
         )
-        # Hard invariant: 0 forbidden keys unblocked
         assert not bool(np.any(~self.blocked & np.array([k in self.forbid for k in self.keys], dtype=np.bool_)))
         self.emb = np.load(check_unsealed(LIB_SE3_DIR / "embeddings.npy"), mmap_mode="r")
         self.lib_store = SpectrumStore(check_unsealed(data_root / "library_open_v2/spectra_store"))
@@ -211,7 +210,6 @@ def score_panel_phase1(
     mol_store = PackedStore(check_unsealed(packed_dir), sort_formulas=True)
     spectra = PackedSpectra.load(check_unsealed(spectra_dir))
 
-    # Group candidates by bag_id (strict canonical metric_key, NEVER raw ik14 fallback)
     row_col = "mol_row" if "mol_row" in cands_df.columns else "row"
     cands_with_mkey = cands_df.with_columns(pl.Series("_mkey", canonical_keys_for_candidates(cands_df)))
     has_true = "is_true" in cands_with_mkey.columns
@@ -253,16 +251,13 @@ def score_panel_phase1(
         active_bids.append(bid)
         scan_lists.append(scans)
 
-    # 1. Encode query bags with SpecEmbed-v3 (query spectrum ONLY!)
     z_q_t, q_is_neg = encode_packed_spectra_specembed(
         se_model, scan_lists, spectra, torch.device("cpu"), batch_size=2048, use_fp16=False
     )
     z_q = z_q_t.numpy()
 
-    # 2. Retrieve top-24 V4+H2-clean library_open_v2 analogs (query spectrum ONLY!)
     top_v, top_i = _topk_cpu(z_q, bank.emb, bank.blocked, top_n=max(16, top_m * 3))
 
-    # 3. Pre-warm WL hashes & peaks for all unique retrieved analogs (single-threaded RDKit once per unique analog)
     q_analogs: list[list[tuple[int, float, str]]] = []
     uniq_analogs: set[tuple[int, bool]] = set()
     for qi in range(len(active_bids)):
@@ -277,7 +272,6 @@ def score_panel_phase1(
             ak = bank.keys[li]
             if ak in seen_k:
                 continue
-            # Prefer polarity-matched analog when available
             r_pol = int(bank.neg_row[li] if is_neg else bank.pos_row[li])
             if r_pol < 0:
                 continue
@@ -292,7 +286,6 @@ def score_panel_phase1(
         bank.get_wl(li)
         bank.get_peaks(li, is_neg)
 
-    # 4. Score every bag's candidates against its top-M analogs in parallel (Numba nogil)
     def _process_bag(qi: int) -> tuple[list, dict]:
         bid = active_bids[qi]
         mrows, iks, keys, trs, qids, forms = cand_groups[bid]
@@ -301,7 +294,6 @@ def score_panel_phase1(
         analogs = q_analogs[qi]
         m_cnt = len(analogs)
 
-        # Pack the M analogs once per bag
         ana_sim = np.zeros(m_cnt, dtype=np.float32)
         ana_mass = np.zeros(m_cnt, dtype=np.float64)
         ana_keys: list[str] = []
@@ -333,13 +325,11 @@ def score_panel_phase1(
         ana_h_cat = np.concatenate(a_hs, axis=0) if (a_hs and a_off[-1] > 0) else np.empty((0, 4), dtype=np.uint64)
 
         rows_out = []
-        # Bag-level coverage stats on truth (or top candidate if no truth)
         bag_cov = {"has_narrow": False, "has_broad": False, "max_sim": float(ana_sim[0]) if m_cnt > 0 else 0.0}
 
         for ci in range(len(mrows)):
             mr = mrows[ci]
             ckey = keys[ci]
-            # STRICT exact-match masking: NEVER allow metric_key(A) == metric_key(C)!
             ana_valid = np.array([0 if ana_keys[m] == ckey else 1 for m in range(m_cnt)], dtype=np.uint8)
 
             if mr < 0 or mr >= len(mol_store.status) or mol_store.status[mr] == 2 or m_cnt == 0:
@@ -384,9 +374,8 @@ def score_panel_phase1(
                     mirror_shift,
                     shuffle_atoms_seed,
                 )
-                # Similarity-weighted aggregation across valid non-exact analogs (softmax-like weights)
                 w_m = np.maximum(feats[:, 0], 0.0) * ana_valid.astype(np.float32)
-                w_m = w_m * w_m  # emphasize closer spectral analogs
+                w_m = w_m * w_m
                 w_sum = float(w_m.sum()) + 1e-6
                 s_raw = float((w_m * feats[:, 25]).sum() / w_sum)
                 s_expl = float((w_m * (feats[:, 25] + 0.15 * (feats[:, 8] + feats[:, 9]))).sum() / w_sum)
@@ -395,7 +384,6 @@ def score_panel_phase1(
                 s_van = float((w_m * (-feats[:, 24])).sum() / w_sum)
                 s_mu = float((w_m * feats[:, 3]).sum() / w_sum)
 
-                # Coverage checks
                 valid_b = ana_valid.astype(np.bool_)
                 has_narrow = bool(np.any(valid_b & (feats[:, 2] > 0.5) & (feats[:, 4] >= 2.0) & (feats[:, 5] >= 1.0)))
                 has_broad = bool(np.any(valid_b & ((feats[:, 8] + feats[:, 9] + feats[:, 23]) >= 0.02)))
@@ -461,14 +449,12 @@ def eval_orthogonal_vs_fwd6(
     if j.height == 0:
         return {"joined_rows": 0}
 
-    # Z-score both scores per bag_id
     j = j.with_columns(
         ((pl.col("fwd6") - pl.col("fwd6").mean().over(id_col)) / pl.col("fwd6").std().over(id_col).fill_null(1.0).clip(lower_bound=1e-4)).alias("_zf6"),
         ((pl.col("sdelta_raw") - pl.col("sdelta_raw").mean().over(id_col)) / pl.col("sdelta_raw").std().over(id_col).fill_null(1.0).clip(lower_bound=1e-4)).alias("_zsd"),
         ((pl.col("sdelta_with_expl") - pl.col("sdelta_with_expl").mean().over(id_col)) / pl.col("sdelta_with_expl").std().over(id_col).fill_null(1.0).clip(lower_bound=1e-4)).alias("_zsde"),
     )
 
-    # Identify Fwd6b errors (truth present in joined bag AND fwd6 rank > 1)
     agg = j.group_by([id_col, "ik14"]).agg(
         pl.col("fwd6").max().alias("fwd6"),
         pl.col("sdelta_raw").max().alias("sdelta_raw"),
@@ -545,7 +531,6 @@ def main() -> None:
         bank = LibraryAnalogBank(DATA)
         report: dict = {"top_m": args.top_m, "embargo_sha": bank.sha_info}
 
-        # 1. H1-k128 + causal controls (mirror_shift, shuffle_atoms)
         h1_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/h1-k128-input")
         h1_ev = check_unsealed(DATA / "tmp/iso_unified_20261124/eval/h1-k128")
         h1_b = pl.read_parquet(h1_in / "bags.parquet")
@@ -591,7 +576,6 @@ def main() -> None:
         }
         print("[H1]", json.dumps(report["h1_k128"], indent=2), flush=True)
 
-        # 2. NP500-k128 + SwapGuard k128 & k64 + causal controls
         np_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/np500-k128-input")
         np_ev = check_unsealed(DATA / "tmp/iso_unified_20261124/eval/np500-k128")
         np_b = pl.read_parquet(np_in / "bags.parquet")
@@ -630,7 +614,6 @@ def main() -> None:
         np_auc_m, _ = within_formula_auc(np_mir, "bag_id", "is_true", "sdelta_raw")
         np_auc_s, _ = within_formula_auc(np_shf, "bag_id", "is_true", "sdelta_raw")
 
-        # k64 slice for SwapGuard
         np_c64 = np_c.group_by("bag_id", maintain_order=True).head(64)
         k64_keys = np_c64.select("bag_id", "ik14").unique()
         sg64_r = np_df.join(k64_keys, on=["bag_id", "ik14"], how="semi")
@@ -655,7 +638,6 @@ def main() -> None:
         }
         print("[NP500]", json.dumps(report["np500_k128"], indent=2), flush=True)
 
-        # 3. W1 Strict (2,736q)
         if not args.skip_w1:
             w1_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/w1-input")
             w1_pk = check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed")
@@ -666,7 +648,6 @@ def main() -> None:
             from scripts.w1_autopsy.report import rank as w1_rank
 
             pack = w1_load(DATA, include_v3=True)
-            # Attach truth flags for coverage & AUC diagnostics
             truth_keys = pack.rows.filter(pl.col("is_true")).select("bag_id", "ik14").unique().with_columns(pl.lit(True).alias("is_true"))
             w1_c = w1_c.join(truth_keys, on=["bag_id", "ik14"], how="left").with_columns(pl.col("is_true").fill_null(False))
 

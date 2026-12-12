@@ -83,8 +83,6 @@ def _donor_sides(targets: list[tuple[Signature, Signature]], records: list[_Reco
             hits = slots.get(_signature(record, cut))
             if hits is None or len(hits) == 2 or any(keys[piece.owner] == keys[owner] for piece in hits):
                 continue
-            # Two keys per exact piece suffice to answer distinct-parent
-            # existence for a single join, including two copies of one piece.
             outside = int(record.graph.element[cut.outside])
             hits.append(_Piece(owner, cut.mask, (cut.root,), (outside,), 0.0))
     return slots
@@ -92,8 +90,6 @@ def _donor_sides(targets: list[tuple[Signature, Signature]], records: list[_Reco
 
 @lru_cache(maxsize=32)
 def _truth_bridge_target(truth: str) -> tuple[_Record, list[tuple[Signature, Signature]]] | None:
-    # A query can be audited against several fixed parent lanes. Keep its
-    # truth-side bridge decomposition local to the evaluation process.
     wire = _build_wire(truth)
     if wire is None:
         return None

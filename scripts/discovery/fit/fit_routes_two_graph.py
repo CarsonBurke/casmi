@@ -35,10 +35,7 @@ def native(cols, whole, cut_off, *, prefix: Prefix | None = None):
         and prefix.low.dtype == prefix.high.dtype == np.uint64,
         "K2 cache address",
     )
-    # The signed graph implementation reserves slot zero as a dummy.
     seq = np.arange(n, dtype=np.int32)
-    # Match the readonly catalogue signatures even for private corrected
-    # buffers. Views keep the original arrays available to the K1 owner.
     columns = [cols[key].view() for key in ARGS]
     for col in columns:
         col.setflags(write=False)

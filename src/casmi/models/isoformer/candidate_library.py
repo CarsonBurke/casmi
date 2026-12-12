@@ -74,7 +74,6 @@ def _cross_instrument_pair_metrics(
         mb_raw = mz_r[off_r[b] : off_r[b + 1]]
         ib_raw = in_r[off_r[b] : off_r[b + 1]]
 
-        # Fragment region (< precursor - 1.6 Da), positive finite peaks
         ka = 0
         for i in range(len(ma_raw)):
             if ma_raw[i] < pq - 1.6 and ia_raw[i] > 0.0:
@@ -113,7 +112,6 @@ def _cross_instrument_pair_metrics(
         ent_fine[t] = entropy_similarity(ma, ia, mb, ib, 0.01, 10.0, 1e9)
         ent_wide[t] = entropy_similarity(ma, ia, mb, ib, 0.03, 25.0, 1e9)
 
-        # Denoise at 0.5% base peak for peak-count & sqrt-cosine robustness
         thr_a = 0.005 * max_ia
         thr_b = 0.005 * max_ib
         fa = 0
@@ -167,7 +165,6 @@ def _cross_instrument_pair_metrics(
         matched_i = 0.0
         cnt = 0
 
-        # Greedy best-intensity match per query peak (direct or precursor-shifted)
         for i in range(fa):
             best_j = -1
             best_w = -1.0
@@ -297,7 +294,6 @@ def score_candidate_anchored_pairs(
     )
     flash = _batch_flash_hybrid(np.unique(qa), np.unique(rb), qa, rb, qstore, rstore)
 
-    # Same-ion flag: same adduct_id name + precursor within 20 mDa
     qnames = np.asarray(qstore.adducts.names)
     rnames = np.asarray(rstore.adducts.names)
     qad = qstore.adduct_id[qa]

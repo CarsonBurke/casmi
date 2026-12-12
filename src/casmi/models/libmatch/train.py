@@ -34,12 +34,12 @@ from casmi.libmatch.model import Peaks, Reader, align, query_features
 
 P = 64
 CELLS = 16384
-ROWS = 2048   # unit x candidate rows (incl. null) per batch: the axial blocks' size, 64 peaks each
+ROWS = 2048
 EDGES = (1, 2, 4, 8, 12, 16, 24, 32, 48, 80, 128, 256, 512)
 S_CHOICES = (1, 2, 3, 4, 5, 6)
 K_CHOICES = (1, 2, 4, 8)
 S_EVAL, K_EVAL = 12, 8
-S_MAX = max(S_EVAL, *S_CHOICES)  # scan slots of the pooled logits, fixed so no shape depends on the batch's S
+S_MAX = max(S_EVAL, *S_CHOICES)
 CKPT_S = 240
 EVAL = ("bench_rivals_v2", "bench_drop_v2", "np-series_drop_v2", "np-series_rivals_v2", "np-series_rivals_served_v2",
         "enveda-series_rivals_served_v2")
@@ -139,9 +139,6 @@ def compiled(model, enabled: bool):
     under TORCHINDUCTOR_CACHE_DIR, so a resumed slice reloads instead of recompiling)."""
     if not enabled:
         return model, align
-    # One dynamic graph each over the EDGES / S_CHOICES / K_CHOICES ladder (sizes forced >= 2, so no 0/1
-    # specialisation). The model runs in training and in evaluation (a grad-mode guard each), each with room for a
-    # divisibility guard: 8; align 4. Past them an error, not a silent eager step.
     return compile_fn(model, variants=8, dynamic=True), compile_fn(align, variants=4, dynamic=True)
 
 
@@ -149,7 +146,6 @@ def epoch_lists(meta: pl.DataFrame, label: np.ndarray, n_c: np.ndarray, train_ma
     c1 = np.flatnonzero(train_mask & (label >= 0))
     c2 = np.flatnonzero(train_mask & (label < 0) & (n_c > 0))
     half = len(c1) // 2
-    # twins of lists with a rival only: a single-candidate twin leaves the null alone (zero loss, no signal)
     tw = rng.choice(c1[n_c[c1] >= 2], size=half, replace=False)
     nat = rng.choice(c2, size=min(half, len(c2)), replace=False)
     ids = np.concatenate([c1, tw, nat])

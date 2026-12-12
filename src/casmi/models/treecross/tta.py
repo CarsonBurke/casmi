@@ -38,9 +38,9 @@ class TreeCrossViewSpec:
     """One physical test-time nuisance view for TreeCross-TTA."""
 
     name: str
-    ce_mode: str = "stock"  # stock | nan | fill_nan | shift | step_idx | step_nan
+    ce_mode: str = "stock"
     ce_value: float = 0.0
-    grass_mode: str = "none"  # none | soft | clip | power
+    grass_mode: str = "none"
     grass_param: float = 0.01
     grass_min_peaks: int = 8
     veto_dead_scans: bool = False
@@ -208,7 +208,6 @@ def _transform_treecross_grass(
             w_new = torch.where(peak_valid & (wv > 0), (wv / denom).clamp(min=0.0).pow(2.0 * float(grass_param)), 0.0)
             keep = peak_valid.clone()
         elif grass_mode == "clip":
-            # Deterministic per-(batch, scan) rank by descending weight
             key = torch.where(peak_valid, si.double() * 4.0 + (1.0 - (wv / denom).double()), 4.0 * S + 4.0)
             order = torch.argsort(key, dim=1, stable=True)
             inv = torch.empty_like(order)
@@ -218,7 +217,6 @@ def _transform_treecross_grass(
             s_start = torch.cumsum(s_cnt, dim=1) - s_cnt
             rank = inv - s_start.gather(1, si)
             keep = peak_valid & ((rel_i >= float(grass_param)) | (rank < int(grass_min_peaks)))
-            # Never empty an active bag
             any_k = keep.any(dim=1, keepdim=True)
             keep = torch.where(any_k, keep, peak_valid)
             w_new = torch.where(keep, wv, 0.0)
@@ -249,8 +247,8 @@ def compute_treecross_dead_scan_mask(
     si = batch["scan_idx"].long()
     sv = batch["s_valid"].bool()
     cv = batch["cand_valid"].bool()
-    fc = batch["frag_code"]  # (B_q, C, P)
-    ann = batch["ann"]  # (B_q, P, N_ANN) or (B_q, C, P, N_ANN)
+    fc = batch["frag_code"]
+    ann = batch["ann"]
     bag_f_ann = batch.get("bag_f_ann")
     if cand_formula_id is None:
         cand_formula_id = batch.get("cand_formula_id")
@@ -264,18 +262,18 @@ def compute_treecross_dead_scan_mask(
         if bag_f_ann is not None and cand_formula_id is not None:
             F_max = bag_f_ann.shape[1]
             fid_c = cand_formula_id.long().clamp(0, F_max - 1)
-            ann_m_f = bag_f_ann[..., A_MATCHED] > 0  # (B_q, F_max, P)
+            ann_m_f = bag_f_ann[..., A_MATCHED] > 0
             ann_m = ann_m_f.gather(1, fid_c[:, :, None].expand(B_q, C, P))
         else:
             ann_m = (ann[..., A_MATCHED] > 0)[:, None, :] if ann.dim() == 3 else (ann[..., A_MATCHED] > 0)
-        matched = ((fc > 0) | ann_m) & pv[:, None, :]  # (B_q, C, P)
+        matched = ((fc > 0) | ann_m) & pv[:, None, :]
         wv = torch.where(pv, w.clamp(min=0.0), 0.0)
-        s_onehot = torch.nn.functional.one_hot(si_c, S).float() * pv[..., None].float()  # (B_q, P, S)
-        scan_w = (wv[..., None] * s_onehot).sum(dim=1)  # (B_q, S)
-        expl_ks = torch.bmm(matched.float() * wv[:, None, :], s_onehot)  # (B_q, C, S)
+        s_onehot = torch.nn.functional.one_hot(si_c, S).float() * pv[..., None].float()
+        scan_w = (wv[..., None] * s_onehot).sum(dim=1)
+        expl_ks = torch.bmm(matched.float() * wv[:, None, :], s_onehot)
         expl_frac = expl_ks / scan_w[:, None, :].clamp(min=1e-8)
         expl_frac = torch.where(cv[:, :, None], expl_frac, torch.full_like(expl_frac, -1.0))
-        max_expl = expl_frac.amax(dim=1)  # (B_q, S), symmetric in candidate order!
+        max_expl = expl_frac.amax(dim=1)
         max_expl = torch.where(sv & (scan_w > 0), max_expl, torch.full_like(max_expl, -1.0))
         best = max_expl.amax(dim=1, keepdim=True)
         n_sv = sv.sum(dim=1, keepdim=True)
@@ -315,12 +313,10 @@ def evaluate_treecross_view(
     s_ce = batch["s_ce"]
     s_energy = batch["s_energy"]
 
-    # 1. CE transform
     if view.ce_mode != "stock":
         ce = _transform_ce_tensor(ce, pv, ce_mode=view.ce_mode, ce_value=view.ce_value)
         s_ce = _transform_ce_tensor(s_ce, s_valid, ce_mode=view.ce_mode, ce_value=view.ce_value)
 
-    # 2. Grass transform (apply native model grass_tau when view doesn't override)
     recompute_e = False
     if view.grass_mode != "none":
         w, pv = _transform_treecross_grass(
@@ -338,7 +334,6 @@ def evaluate_treecross_view(
     bag_f_ann = batch.get("bag_f_ann")
     cand_valid = batch["cand_valid"].bool()
 
-    # 3. Dead/ringing scan veto (apply native model dead-scan veto when view doesn't override)
     if view.veto_dead_scans:
         b_tmp = dict(batch)
         b_tmp["w"] = w
@@ -373,7 +368,6 @@ def evaluate_treecross_view(
             mz, pmz, w, pv, si, s_valid, grass_schema=bool(getattr(model.cfg, "grass_tau", 0.0) > 0.0)
         )
 
-    # 4. Lightweight SpectrumEncoder + Cross-Attention (reusing mcache!)
     ce_hat = model.spec.estimate_latent_ce(pmz, pv, si, s_valid, s_pol, s_energy)
     qp, z_spec, _, _, _ = model.spec(
         mz, pmz, w, pv, si, add, pol, ce, s_valid, s_add, s_pol, s_ce, s_energy, ce_hat=ce_hat
@@ -422,13 +416,11 @@ def default_treecross_tta_views() -> tuple[TreeCrossViewSpec, ...]:
     """Comprehensive diagnostic + production view grid for TreeCross-TTA."""
     return (
         TreeCrossViewSpec(name="stock"),
-        # Grass filtering / intensity reweighting
         TreeCrossViewSpec(name="grass_soft_01", grass_mode="soft", grass_param=0.01),
         TreeCrossViewSpec(name="grass_clip_005", grass_mode="clip", grass_param=0.005, grass_min_peaks=8),
         TreeCrossViewSpec(name="grass_clip_01", grass_mode="clip", grass_param=0.01, grass_min_peaks=8),
         TreeCrossViewSpec(name="grass_clip_02", grass_mode="clip", grass_param=0.02, grass_min_peaks=8),
         TreeCrossViewSpec(name="grass_pow_075", grass_mode="power", grass_param=0.75),
-        # Collision energy views
         TreeCrossViewSpec(name="ce_15", ce_mode="fill_nan", ce_value=15.0),
         TreeCrossViewSpec(name="ce_30", ce_mode="fill_nan", ce_value=30.0),
         TreeCrossViewSpec(name="ce_50", ce_mode="fill_nan", ce_value=50.0),
@@ -437,9 +429,7 @@ def default_treecross_tta_views() -> tuple[TreeCrossViewSpec, ...]:
         TreeCrossViewSpec(name="step_e2", ce_mode="step_idx", ce_value=2.0),
         TreeCrossViewSpec(name="step_nan", ce_mode="step_nan"),
         TreeCrossViewSpec(name="ce_nan_all", ce_mode="nan"),
-        # Dead / ringing scan veto
         TreeCrossViewSpec(name="veto_dead", veto_dead_scans=True),
-        # Combined
         TreeCrossViewSpec(name="grass_clip_01_veto", grass_mode="clip", grass_param=0.01, grass_min_peaks=8, veto_dead_scans=True),
     )
 

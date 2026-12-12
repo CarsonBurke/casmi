@@ -94,9 +94,6 @@ def strongest(mz, weight, start, stop, parent):
     return where[:n]
 
 
-# One guard bit per element makes all nine heavy-element comparisons exact
-# by a single subtraction, with H stored separately. The binding makes the
-# remaining zero-element columns explicit and refuses a wider inventory.
 WIDTHS = (7, 7, 7, 6, 6, 6, 6, 5, 4)
 GUARDS = np.uint64(sum(1 << (sum(WIDTHS[: j + 1]) + j) for j in range(len(WIDTHS))))
 

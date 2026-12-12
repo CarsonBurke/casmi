@@ -43,8 +43,6 @@ def test_projection_precedes_prior_and_all_schedules():
     np.testing.assert_array_equal(held.groups, [1, 5])
     np.testing.assert_array_equal(held.spectra.owners, [1, 9])
     np.testing.assert_array_equal(held.spectra.indices, [10, 40])
-    # Recompute independently from local rows. This test would catch a
-    # full-population prior leaking information about unseen molecules.
     device = data.Device(held, device="cpu")
     counts = np.unpackbits(held.bits, axis=1).sum(0)
     np.testing.assert_allclose(device.prior().sigmoid().numpy(), (counts + 0.5) / 3, rtol=1e-6)

@@ -31,7 +31,6 @@ def fit_sources(audit, epoch_path, features, admission):
     return epoch, steps, scans, sidecar, binding
 
 
-
 def projected_fit_sources(audit, epoch_path, features, admission):
     """Bind the stored projection to its signed peak manifest and physical inventory."""
     epoch, steps, scans = open_fit(audit, epoch_path)
@@ -90,7 +89,6 @@ def stage_held_profile(out, panel, sidecar, binding, workers):
     match = MatchCache(panel.adducts)
 
     def project(i, _):
-        # Use the same repeated-formula/scan reuse as the complete held tape.
         shape = panel.shapes[int(panel.bucket[i])]
         raw = panel.steps.load(i, int(panel.steps.nbytes[i]))
         a, b = panel.inst_off[i:i + 2]

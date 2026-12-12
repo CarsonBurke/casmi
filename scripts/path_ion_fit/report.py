@@ -21,8 +21,6 @@ SLATE = (*SLOT, "key", "formula")
 PANELS = ("w1", "h1-k128", "np500-k128")
 PERM = "np500-table_perm"
 RIGHT_K64 = "np500-table"
-# The historical archived K64 scorer predates bundle receipts for table
-# outputs. Bind each score tape, drawing table and acquisitions explicitly.
 K64_DIGESTS = {
     RIGHT_K64: (
         "958d36e4b53d7c6ccdd750965c49bb276eab796c0498039f38320867e1b7493e",
@@ -287,8 +285,6 @@ def score_k64(
     rows = pl.read_parquet(table).filter(pool="db").with_columns(bag_id=pl.col("qid"))
     reference = pl.read_parquet(archive).with_columns(bag_id=pl.col("qid"))
     exact_identity(rows, reference, SLOT, f"{panel} DB membership")
-    # The permutation archive itself has only drawing IDs. Bind the metric
-    # keys and truth flags from the same frozen unpermuted DB candidate list.
     _, keyed_path = signed_compact(data, "np500-native")
     keys = pl.read_parquet(inputs.bind(keyed_path), columns=["qid", "ik14", "mkey", "is_true"])
     canonical = ("qid", "ik14", "is_true")
@@ -301,8 +297,6 @@ def score_k64(
     if nominated.height != 24787:
         raise ValueError(f"{panel} K64 nominations changed")
     rows = rows.join(nominated.select(*PHYSICAL, "pathion", "pathion_ll"), on=PHYSICAL, how="left", validate="1:1")
-    # E2E archives retain permuted Kin2 order below the last read candidate
-    # and apply a gap of ten. Preserve this comparator's rank tail policy.
     path_min = pl.col("pathion").min().over("bag_id")
     tail_max = pl.when(~pl.col("scored_by_iso")).then(pl.col("e2e_v9")).max().over("bag_id")
     tail_score = path_min - 10. + pl.col("e2e_v9") - tail_max

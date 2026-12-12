@@ -5,7 +5,6 @@ from casmi.inverse import novel_absolute as absolute
 
 
 def cases():
-    # Three ways to draw graph zero, from two parents. Graph one is specific to one source.
     carry = np.log(3.0)
     return [
         np.array([0, 2, 4]),

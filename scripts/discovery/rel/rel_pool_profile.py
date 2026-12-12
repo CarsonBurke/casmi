@@ -77,8 +77,6 @@ def report():
     fused_gb = torch.cuda.max_memory_allocated() / 2**30
     torch_graph, expected = capture(reference, inputs)
     baseline = compare(actual, expected)
-    # Change both the address stream and the score table in place after capture.
-    # The same static replay must reflect both changes.
     with torch.no_grad():
         inputs[0].normal_()
         inputs[1].copy_(inputs[1].flip(-2))

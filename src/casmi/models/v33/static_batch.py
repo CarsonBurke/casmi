@@ -55,7 +55,6 @@ def candidate_labels(inputs: JointBatchInputs, width: int, device: torch.device)
         host["valid"][i, :n] = True
     data = fields.upload(device)
     f, valid = data["formula"], data["valid"]
-    # Avoid quadratic host transfer and keep all padding out of rival groups.
     same = (f[:, :, None] == f[:, None, :]) & valid[:, :, None] & valid[:, None, :]
     return data["target"], valid, same, torch.from_numpy(host["valid"])
 
@@ -132,8 +131,6 @@ def judge_inputs(
             host["extra_phys"][i, :k, :9], host["ctx_feat"][i, :k] = fresh[i]
             continue
         if pc.cand_phys_dim > 4 and bag.cand_phys_extra is not None:
-            # Only mass and isotope errors share the inference observation
-            # contract. C1 metadata belongs in the isolated context stream.
             src = np.asarray(bag.cand_phys_extra, dtype=np.float32)
             size = min(2, pc.cand_phys_dim - 4, src.shape[-1])
             host["extra_phys"][i, :k, :size] = src[:k, :size]
@@ -142,8 +139,6 @@ def judge_inputs(
             size = min(pc.ctx_dim, src.shape[-1])
             host["ctx_feat"][i, :k, :size] = src[:k, :size]
     if "ctx_feat" in host and fresh is None:
-        # The pinned C1 scalars predate the acquisition-copy repair. Other
-        # absent training channels are isorefine and alternate hypotheses.
         host["ctx_feat"][..., 12:19] = 0
         host["ctx_feat"][..., 23:24] = 0
     return fields.upload(device)

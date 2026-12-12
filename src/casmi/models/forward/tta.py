@@ -395,7 +395,6 @@ def extract_stepped_components(ce: torch.Tensor) -> tuple[torch.Tensor, torch.Te
     finite = torch.isfinite(ce) & (ce > 0.0)
     counts = finite.sum(dim=1)
     max_m = max(1, int(counts.max().item())) if ce.numel() else 1
-    # Stable sort placing finite entries first, preserving original order.
     order = torch.argsort((~finite).to(torch.int8), dim=1, stable=True)
     sorted_ce = torch.gather(ce, 1, order)[:, :max_m]
     sorted_valid = torch.gather(finite, 1, order)[:, :max_m]
@@ -435,13 +434,12 @@ def peak_level_superposition(
     """
     S = spec_valid.shape[0]
     ps = peak_spec.long()
-    w_p = weights.float()[:, ps]  # (M, Q)
+    w_p = weights.float()[:, ps]
     active = w_p > 0
     log_w = torch.where(active, torch.log(w_p.clamp(min=1e-30)), torch.full_like(w_p, -torch.inf))
 
     if mix_mode == "signal":
         terms = torch.where(active, log_w + u_stack.float(), torch.full_like(u_stack, -torch.inf))
-        # Handle peaks where every active component has u == -inf (no matched fragment edge) without NaN.
         has_any = torch.isfinite(terms).any(dim=0)
         safe_terms = torch.where(has_any[None, :], terms, torch.zeros_like(terms))
         u_mix = torch.where(has_any, torch.logsumexp(safe_terms, dim=0), torch.full_like(u_stack[0], -torch.inf))
@@ -491,10 +489,9 @@ def stepped_ce_superposition(
     S = ce.shape[0]
     dev = ce.device
     comp_ce, comp_valid, max_m = extract_stepped_components(ce)
-    n_ce = comp_valid.sum(dim=1)  # (S,)
+    n_ce = comp_valid.sum(dim=1)
     is_stepped = n_ce >= 2
 
-    # Base stock evaluation (covers m <= 1 spectra, provides t_stock, and optionally joins mixture).
     base = decode_condition(
         model,
         trunk,
@@ -520,12 +517,10 @@ def stepped_ce_superposition(
     else:
         u_list.append(base["peak_signal"])
         t_list.append(base["noise_gate"])
-        # For non-stepped spectra, put weight 1.0 on slot 0 (base); for stepped, 0.0 on slot 0.
         w_list.append(torch.where(is_stepped, torch.zeros(S, device=dev), torch.ones(S, device=dev)))
 
     for j in range(max_m):
         ce_j = single_ce_tensor(torch.where(comp_valid[:, j], comp_ce[:, j], torch.full_like(comp_ce[:, j], math.nan)))
-        # Keep non-stepped spectra's original CE in slot j (weight is 0 anyway, avoids NaN surprises).
         ce_j = torch.where(is_stepped[:, None], ce_j, ce)
         out_j = decode_condition(
             model,
@@ -589,13 +584,11 @@ def grass_reweight_peak_w(
     rel_i = (w / denom) ** 2
 
     if mode == "clip":
-        # Always retain the base peak(s) so no non-empty spectrum collapses to zero weight.
         keep = (rel_i >= threshold) | (w >= denom * (1.0 - 1e-6))
         w_new = torch.where(keep, w, torch.zeros_like(w))
     elif mode == "soft":
         w_new = w * (rel_i / (rel_i + threshold))
     elif mode == "power":
-        # w ~ I^0.5 => (w / denom)^(2 * power) ~ (I / I_max)^power.
         w_new = (w / denom).clamp(min=0.0).pow(2.0 * power)
         w_new = torch.where(w > 0, w_new, torch.zeros_like(w_new))
     else:
@@ -604,11 +597,6 @@ def grass_reweight_peak_w(
     sum_w = torch.zeros(n_spectra, dtype=torch.float32, device=w.device).index_add_(0, ps, w_new)
     norm = sum_w[ps]
     return torch.where(norm > 0, w_new / norm.clamp(min=1e-12), w)
-
-
-# ---------------------------------------------------------------------------
-# Candidate-permutation-invariant query-shared EM & marginalization (FP64 NumPy)
-# ---------------------------------------------------------------------------
 
 
 def _logsumexp_np(x: np.ndarray, axis: int = -1, keepdims: bool = False) -> np.ndarray:
@@ -653,11 +641,11 @@ def fit_stepped_ce_em_np(
     w = np.full(M, 1.0 / M, dtype=np.float64)
     for _ in range(n_iters):
         log_w = np.log(np.clip(w, 1e-30, 1.0))
-        terms = arr + log_w[None, :, None]  # (K, M, P)
-        mix_kp = _logsumexp_np(terms, axis=1)  # (K, P)
-        ll_k = np.sum(mix_kp * pw[None, :], axis=1)  # (K,)
-        r_k = _softmax_np(cand_temp * ll_k, axis=0)  # (K,)
-        gamma = np.exp(terms - mix_kp[:, None, :])  # (K, M, P)
+        terms = arr + log_w[None, :, None]
+        mix_kp = _logsumexp_np(terms, axis=1)
+        ll_k = np.sum(mix_kp * pw[None, :], axis=1)
+        r_k = _softmax_np(cand_temp * ll_k, axis=0)
+        gamma = np.exp(terms - mix_kp[:, None, :])
         eff = np.einsum("k,p,kmp->m", r_k, pw, gamma)
         w = (eff + prior_alpha / M) / (np.sum(eff) + prior_alpha)
     log_w = np.log(np.clip(w, 1e-30, 1.0))
@@ -704,8 +692,7 @@ def infer_scan_shared_em(
         p0 = np.where(v, p0, 0.0)
         p0 /= np.maximum(p0.sum(axis=1, keepdims=True), 1e-30)
 
-    # Z[s, g] = log( (1/K) sum_k exp(beta * L[k, s, g]) ) -- strictly symmetric in k!
-    Z = _logsumexp_np(beta * L, axis=0) - math.log(max(K, 1))  # (S, G)
+    Z = _logsumexp_np(beta * L, axis=0) - math.log(max(K, 1))
     Z = np.where(v, Z, -np.inf)
 
     pi = p0.copy()
@@ -743,7 +730,7 @@ def infer_query_shared_em(
     Returns:
         (cand_scores (K,), pi_q (G,)).
     """
-    L_sum = np.sum(np.asarray(scores, dtype=np.float64), axis=1, keepdims=True)  # (K, 1, G)
+    L_sum = np.sum(np.asarray(scores, dtype=np.float64), axis=1, keepdims=True)
     cand, pi = infer_scan_shared_em(
         L_sum,
         prior=None if prior is None else np.asarray(prior, dtype=np.float64)[None, :],
@@ -803,16 +790,14 @@ def infer_hierarchical_em(
 
     for _ in range(n_iters):
         ll_k = np.einsum("d,sc,ksdc->k", alpha_q, pi_s, L_safe)
-        r_k = _softmax_np(cand_temp * ll_k, axis=0)  # strictly symmetric in k!
-        M = np.einsum("k,ksdc->sdc", r_k, L_safe)  # (S, D, C)
+        r_k = _softmax_np(cand_temp * ll_k, axis=0)
+        M = np.einsum("k,ksdc->sdc", r_k, L_safe)
 
-        # Update query-shared domain posterior pooled across all S scans.
         ev_d = beta_d * np.einsum("sc,sdc->d", pi_s, M)
         gamma_d = _softmax_np(np.log(np.clip(alpha_q, 1e-30, 1.0)) + ev_d, axis=0)
         alpha_q = (gamma_d + alpha_d * pd) / (1.0 + alpha_d)
         alpha_q /= np.maximum(alpha_q.sum(), 1e-30)
 
-        # Update per-scan CE posterior.
         ev_sc = beta_c * np.einsum("d,sdc->sc", alpha_q, M)
         log_pi = np.where(v & (pi_s > 0), np.log(np.clip(pi_s, 1e-30, 1.0)), -np.inf)
         gamma_sc = _softmax_np(np.where(v, log_pi + ev_sc, -np.inf), axis=1)
@@ -823,7 +808,7 @@ def infer_hierarchical_em(
     if score_mode == "expected":
         cand = np.einsum("d,sc,ksdc->k", alpha_q, pi_s, L_safe)
     elif score_mode == "lse":
-        w_sdc = alpha_q[None, :, None] * pi_s[:, None, :]  # (S, D, C)
+        w_sdc = alpha_q[None, :, None] * pi_s[:, None, :]
         mask = v[:, None, :] & (w_sdc > 0)
         log_w = np.where(mask, np.log(np.clip(w_sdc, 1e-30, 1.0)), -np.inf)
         flat_log_w = log_w.reshape(1, S, D * C)
@@ -865,11 +850,10 @@ def instrument_domain_prior(major_tta_domain: int) -> tuple[np.ndarray, float]:
     QTOF (1) uses mild cross-domain regularization.
     timsTOF (0) adapts between synthetic E180 (timstof) and natural-product (qtof/orbitrap) heads.
     """
-    if major_tta_domain == 2:  # orbitrap / itft
+    if major_tta_domain == 2:
         return np.array([0.0, 0.0, 1.0], dtype=np.float64), 1e6
-    if major_tta_domain == 1:  # qtof
+    if major_tta_domain == 1:
         return np.array([0.20, 0.60, 0.20], dtype=np.float64), 0.5
-    # timstof
     return np.array([0.50, 0.25, 0.25], dtype=np.float64), 0.5
 
 
@@ -927,7 +911,6 @@ def score_bag_unified_tta(
                 valid_sc[s_i, : min(nc + 1, C)] = True
 
     if maj_dom == 2:
-        # Orbitrap / ITFT: true domain, per-scan CE EM+LSE with sharper beta=8 on CE=NaN scans.
         L_ce = L_work[:, np.arange(S), tta_d_s, :]
         cand = np.zeros(K, dtype=np.float64)
         pi_all = np.zeros((S, C), dtype=np.float64)
@@ -944,7 +927,6 @@ def score_bag_unified_tta(
             cand += sc_s
             pi_all[s_i] = pi_s[0]
         alpha_q = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-        # Apply ppm_em only when scans have reported CE (matching stock CE where L_ppm was evaluated).
         if use_ppm and bool((n_ce_s > 0).any()):
             known = n_ce_s > 0
             ppm_prior = np.exp(-0.5 * (np.asarray(DELTA_PPM_GRID) / 3.0) ** 2)

@@ -365,17 +365,16 @@ class _GatherPlan(torch.autograd.Function):
         keys, perm, offsets = ctx.saved_tensors
         return _segment_sum_plan(grad, keys, perm, offsets, ctx.rows), None, None, None, None
 
-# Positive signed int64 mixing constants (< 2**63) for deterministic 128-bit mask hashing.
 _C1 = 0x517CC1B727220A95
 _C2 = 0x2545F4914F6CDD1D
 _C3 = 0x4CF5AD432745937F
 
 GEO_PROJ_DIM = 32
-STRUCT_DIM = 8  # Aligned so 3*d + STRUCT_DIM (392) and 2*GEO_PROJ_DIM + STRUCT_DIM (72) are % 8 == 0
+STRUCT_DIM = 8
 GEO_FEAT_DIM = 2 * GEO_PROJ_DIM + STRUCT_DIM
-ION_MODES = 3  # 0: pos_protic ([M+H]+/[M+NH4]+/solvent), 1: pos_metal ([M+Na]+/[M+K]+), 2: neg_anion ([M-H]-/[M+Cl]-/formate)
+ION_MODES = 3
 _SSMAX_REF_LOG_N = math.log(256.0)
-_SSMAX_INIT_ALPHA = math.log(math.e - 1.0)  # softplus(alpha) == 1.0 at init
+_SSMAX_INIT_ALPHA = math.log(math.e - 1.0)
 
 
 def adduct_ion_modes(adducts: tuple[str, ...] | list[str]) -> list[int]:
@@ -441,9 +440,9 @@ def _build_byte_table(dim: int = GEO_PROJ_DIM) -> torch.Tensor:
     for _ in range(4):
         q, _ = torch.linalg.qr(torch.randn(dim, dim, generator=gen))
         blocks.append(q)
-    P = torch.cat(blocks, dim=0)  # (128, dim)
+    P = torch.cat(blocks, dim=0)
     byte_vals = torch.arange(256, dtype=torch.int64)[:, None]
-    bits = ((byte_vals >> torch.arange(8, dtype=torch.int64)) & 1).float()  # (256, 8)
+    bits = ((byte_vals >> torch.arange(8, dtype=torch.int64)) & 1).float()
     return torch.einsum("vj,bjd->bvd", bits, P.view(16, 8, dim)).contiguous()
 
 
@@ -532,7 +531,6 @@ class CascadeContext:
         valid_f = valid.float()
         run = runs(frag_mol, n_in, chunk_len, n_mols)
 
-        # 1. Exact cleavage-complement pairing (M \ f) inside each molecule.
         n_mol = mol_atoms[frag_mol]
         full_lo, full_hi = _full_mol_masks(n_mol)
         comp_lo = full_lo ^ lo
@@ -551,12 +549,9 @@ class CascadeContext:
             & (n_in[cand] > 0)
             & (cand != arange)
         )
-        # Enforce strict self-inverse involution so injective_gather backward needs zero sort.
         has_comp = has_comp & has_comp[cand] & (cand[cand] == arange)
         comp_idx = torch.where(has_comp, cand, arange)
 
-        # 2. Exact isomer-formula group counts (competing structural subgraphs for the same formula).
-        # Precompute (keys, perm, offsets) once per batch so all cascade layers skip redundant torch.sort().
         formula = frag_formula.long()
         f_keys, f_perm = torch.sort(formula, stable=True)
         f_offsets = torch.searchsorted(f_keys, torch.arange(n_formulas + 1, device=dev, dtype=f_keys.dtype))
@@ -566,14 +561,12 @@ class CascadeContext:
         has_iso = valid & (other_cnt > 0.5)
         iso_denom = other_cnt.clamp(min=1.0)
 
-        # 3. Structural cascade coordinates (8-dim, aligned) + exact 128-bit atom-mask containment geometry.
         n_in_f = n_in.float()
         n_mol_f = n_mol.float().clamp(min=1.0)
         cuts = frag_cuts.long()
         log_n_ratio = None
         geo_feat: torch.Tensor | None = None
         if exact_dag is True:
-            # v4.4 exact-DAG: exact v4.0 absolute structural features, no geo_feat projection needed.
             struct_feat = torch.stack(
                 (
                     n_in_f / n_mol_f,
@@ -617,7 +610,6 @@ class CascadeContext:
             geo_feat = torch.cat((u * inv_sqrt_in, u * second_scale, struct_feat), dim=-1) * valid_f[:, None]
             log_n_ratio = (torch.log(n_frags_mol.clamp(min=2.0)) / _SSMAX_REF_LOG_N).clamp(min=0.25)
         else:
-            # v4.0 (exact_dag=False) AND v4.5 hybrid (exact_dag="hybrid"): exact v4.0 absolute struct8 + geo_feat.
             assert byte_table is not None
             u = project_masks(lo, hi, byte_table)
             struct_feat = torch.stack(
@@ -705,7 +697,6 @@ def supports_triton_run_attn(device: torch.device, head_dim: int | None, dtype: 
     ):
         return False
     cap = torch.cuda.get_device_capability(device)
-    # SM75 (T4) supports FP16 Tensor Cores; BF16 requires Ampere+ (SM80+).
     return cap >= ((8, 0) if dtype == torch.bfloat16 else (7, 5))
 
 
@@ -725,8 +716,8 @@ def _can_ragged_fp16(device: torch.device, head_dim: int | None) -> bool:
             and torch.cuda.get_device_capability(device) >= (7, 5))
 
 
-_PACKED_SDPA_MAX_ELEMS = 4_194_304  # 16 MiB FP32 attention matrix cap (safe on 15 GiB Kaggle T4 SM75!)
-_PACKED_DAG_MAX_ELEMS = 16_777_216  # 16M elems attention mask cap for SM75 T4 DAG fallback
+_PACKED_SDPA_MAX_ELEMS = 4_194_304
+_PACKED_DAG_MAX_ELEMS = 16_777_216
 
 
 @torch.compiler.disable
@@ -776,7 +767,7 @@ def _build_packed_sdpa_plan(
             src_idx = sub_starts[run_id] + local_pos
             flat_idx = run_id * l_max + local_pos
             pos = torch.arange(l_max, device=dev)[None, :]
-            attn_mask = (pos < sub_counts[:, None])[:, None, None, :]  # (R, 1, 1, L_max)
+            attn_mask = (pos < sub_counts[:, None])[:, None, None, :]
             plan.append((n_sub, l_max, src_idx, flat_idx, attn_mask))
     return tuple(plan)
 
@@ -807,7 +798,7 @@ def _packed_run_sdpa(
         return torch.zeros(q.shape, device=dev, dtype=v.dtype)
 
     work_dtype = v.dtype
-    q_nhd = q[0].to(work_dtype).transpose(0, 1)  # (N, H, hd)
+    q_nhd = q[0].to(work_dtype).transpose(0, 1)
     k_nhd = k[0].to(work_dtype).transpose(0, 1)
     v_nhd = v[0].transpose(0, 1)
     out_nhd = torch.zeros((N, H, hd), device=dev, dtype=work_dtype)
@@ -862,7 +853,7 @@ def _packed_dag_sdpa(
     _, counts = torch.unique_consecutive(ctx.run, return_counts=True)
     starts = torch.cumsum(counts, 0) - counts
     out_flat = v.new_zeros((N, H, hd))
-    ht = torch.arange(H, device=dev, dtype=torch.long) & 3  # (H,)
+    ht = torch.arange(H, device=dev, dtype=torch.long) & 3
     valid = getattr(ctx, "valid", None)
     if valid is not None:
         keep = valid[starts]
@@ -870,7 +861,6 @@ def _packed_dag_sdpa(
         counts = counts[keep]
 
     def _run_mask(lo_b: torch.Tensor, hi_b: torch.Tensor, valid_k: torch.Tensor) -> torch.Tensor:
-        # lo_b, hi_b: (R, L); valid_k: (R, L) -> returns (R, H, L, L) bool
         R, L = lo_b.shape
         lq, hq = lo_b[:, :, None], hi_b[:, :, None]
         lk, hk = lo_b[:, None, :], hi_b[:, None, :]
@@ -883,7 +873,6 @@ def _packed_dag_sdpa(
         else:
             is_d = ((lq & lk) == 0) & ((hq & hk) == 0)
             ok = ((hs == 0) & is_c[:, None]) | ((hs == 1) & is_p[:, None]) | ((hs == 2) & is_d[:, None]) | (hs == 3) | eye[:, None]
-        # Mask out padded keys while keeping column 0 open for padded query rows (discarded on unpack) -> zero NaNs.
         vk = valid_k[:, None, None, :]
         pad_q = ~valid_k[:, None, :, None]
         col0 = torch.zeros(L, device=dev, dtype=torch.bool)
@@ -896,10 +885,8 @@ def _packed_dag_sdpa(
     large = [(s, c) for s, c in zip(starts_list, counts_list, strict=True) if c > 512]
 
     if small:
-        # Length-bucket and chunk along r_cnt so (r_chunk * H * l_max^2) <= 16M elems (~256 MiB peak)
-        # under SM75 T4 FP16 Math-SDPA fallback — eliminating any O(R * H * 512^2) OOM risk!
         max_elems = 16_777_216
-        q_t = q[0].transpose(0, 1)  # (N, H, hd)
+        q_t = q[0].transpose(0, 1)
         k_t = k[0].transpose(0, 1)
         v_t = v[0].transpose(0, 1)
         buckets: dict[int, list[tuple[int, int]]] = {}
@@ -923,7 +910,7 @@ def _packed_dag_sdpa(
                 r_cnt = len(sub)
                 c_t = torch.tensor([c for _, c in sub], device=dev, dtype=torch.long)
                 s_t = torch.tensor([s for s, _ in sub], device=dev, dtype=torch.long)
-                valid_k = pos < c_t[:, None]  # (R, L)
+                valid_k = pos < c_t[:, None]
                 src_idx = (s_t[:, None] + pos.clamp(max=l_max - 1)).clamp(max=N - 1)
                 flat_src = src_idx[valid_k]
                 q_b = q.new_zeros((r_cnt, l_max, H, hd))
@@ -1049,16 +1036,12 @@ class FragmentCascadeBlock(nn.Module):
         if exact_dag == "hybrid" and (heads < 4 or heads % 4 != 0):
             raise ValueError(f"exact_dag='hybrid' requires heads divisible by 4, got {heads}")
         self.heads, self.qk_norm, self.ssmax, self.exact_dag = heads, qk_norm, ssmax, exact_dag
-        # 1. Local exact complement + isomer-group competition
         self.ln1 = nn.LayerNorm(d)
         self.local_in = nn.Linear(3 * d + STRUCT_DIM, d)
         self.local_out = nn.Linear(d, d)
-        # 2. Global intra-molecule BF16 cascade self-attention
         self.ln2 = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
         if exact_dag == "hybrid":
-            # Continuous v4.0 geometry ONLY on the full-molecule heads (H // 2 heads: h & 3 in {2, 3}),
-            # leaving exact DAG Heads 0 & 1 completely free of u*0.25 sqrt(n_in) blowup!
             self.geo_q = nn.Linear(GEO_FEAT_DIM, d // 2, bias=False)
             self.geo_k = nn.Linear(GEO_FEAT_DIM, d // 2, bias=False)
             nn.init.zeros_(self.geo_q.weight)
@@ -1071,7 +1054,6 @@ class FragmentCascadeBlock(nn.Module):
             if ssmax:
                 self.ssmax_alpha = nn.Parameter(torch.full((heads,), _SSMAX_INIT_ALPHA))
         self.out = nn.Linear(d, d)
-        # 3. FFN
         self.ln3 = nn.LayerNorm(d)
         self.ffn = nn.Sequential(
             nn.Linear(d, ffn_mult * d),
@@ -1089,13 +1071,11 @@ class FragmentCascadeBlock(nn.Module):
         dev = x.device.type
         act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else x.dtype
 
-        # 1. Exact cleavage-complement & isomer-formula competition (O(N), zero atomics; FP32 residual add)
         h = self.ln1(x).to(act)
         local_feat = _local_competition(h, ctx, dev, act)
         x = x + self.local_out(F.gelu(self.local_in(local_feat))).float()
         del h, local_feat
 
-        # 2. Pure BF16 intra-molecule cascade self-attention
         h2 = self.ln2(x).to(act)
         q, k, v = self.qkv(h2).view(N, 3, H, hd).permute(1, 2, 0, 3)[:, None].unbind(0)
         del h2
@@ -1143,7 +1123,6 @@ class FragmentCascadeBlock(nn.Module):
                 geo = ctx.geo_feat.to(act)
                 dq = self.geo_q(geo).view(N, H // 2, hd).transpose(0, 1)[None]
                 dk = self.geo_k(geo).view(N, H // 2, hd).transpose(0, 1)[None]
-                # Inject continuous geo ONLY into global heads (h & 3 in {2, 3}); DAG heads (0, 1) stay pure!
                 if H == 4:
                     q = torch.cat((q[:, :2], q[:, 2:] + dq), dim=1)
                     k = torch.cat((k[:, :2], k[:, 2:] + dk), dim=1)
@@ -1210,7 +1189,6 @@ class FragmentCascadeBlock(nn.Module):
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
         del a
 
-        # 3. Pre-norm FFN (FP32 residual add; chunk-checkpoint huge padded batches outside compile to cap FFN VRAM)
         if not torch.compiler.is_compiling() and N > 262144:
             if not torch.is_grad_enabled():
                 for xs in x.split(262144):

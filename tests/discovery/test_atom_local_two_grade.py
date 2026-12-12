@@ -7,7 +7,6 @@ from scripts.discovery import atom_local_two_grade as grade
 
 def test_rerank_keeps_tail_absences_and_incumbent_ties():
     before = np.array([0, 1, 2, 3, 4, 25, 26, 530])
-    # Move runner up to first, incumbent and third tied. Ties preserve incumbent order.
     scores = np.tile([1.0, 2.0, 1.0], (len(before), 1))
     np.testing.assert_array_equal(grade.rerank(before, scores), [0, 2, 1, 3, 4, 25, 26, 530])
 

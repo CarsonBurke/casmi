@@ -192,7 +192,6 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
     L = model.config.max_len
     fields = evidence_fields(model.config)
 
-    # Pre-encode all query memories once (shared across all w values!).
     t0 = time.monotonic()
     mem_cond_all, mask_cond_all, mem_prior_all, mask_prior_all = [], [], [], []
     ctx_mem_all, ctx_mask_all = [], []
@@ -274,7 +273,6 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
             cmk_b = ctx_mask[idx] if has_ctx else None
             hv_b = heavy[idx]
             if gws is None:
-                # Close any other cached decode workspace first so VRAM stays minimal.
                 for old_k in [k for k in list(ws_cache) if isinstance(k, tuple) and k[0] == "gws"]:
                     ws_cache.pop(old_k).close()
                 if device.type == "cuda":
@@ -306,7 +304,6 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
             if done_q % 128 < q_batch or done_q == n:
                 print(f"[{tag}] {done_q}/{n} queries, {time.monotonic() - tw:.1f}s", flush=True)
         ids_out, sc_out, sp_out, done_out = (x[restore] for x in (ids_out, sc_out, sp_out, done_out))
-        # Charge gathering, cross-KV staging and restoration to every serving prefix.
         other_s = max(0., time.monotonic() - tw - float(timings.sum()))
         np.savez(out_path, qids=qids, ids=ids_out, score_cond=sc_out, score_prior=sp_out, done=done_out)
         stats["arms"][tag] = {"seconds": time.monotonic() - tw, "complete_share": float(done_out.mean()), "use_prior": use_prior}

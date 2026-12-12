@@ -32,7 +32,7 @@ PAIRS = tuple((name, CONTROL) for name in NEW)
 PROJECTIONS = {k: "recurrence" if k in ("recurrence", "adaptive") else "original" for k in NEW}
 LATENT = {k: 1024 if k in ("structure", "adaptive") else 256 for k in NEW}
 REFERENCE = "138cfb968b4b0a8c81efad0b43373eab776f394aa2980e1fa96436f577a97f28"
-GRADER = "4e4607d2bd33a1c1380e265e449ef3c02d89a68bcbdecdee7359a07d4ca14a94"
+GRADER = "0879615b772fd3ad0a5c63f9bf0744ac8f563e043102ead4fb64982b7c43536f"
 
 
 def check_issue(fit, current, previous, inputs):
@@ -101,7 +101,6 @@ def scores(pin, fit):
 
 
 def verify_control(root, reference, order, counts):
-    # The control has a different row number in the issuer and the prior judge.
     column = tuple(reference["arms"]).index(CONTROL)
     for name, block, axis in (("order", order, 0), ("counts", counts, 2)):
         path = root / f"{name}.i32"

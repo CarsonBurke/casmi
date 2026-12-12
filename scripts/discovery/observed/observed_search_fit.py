@@ -46,7 +46,6 @@ def matrix(x, grid):
     context = upload(x.features.context, torch.float32)
     visible = upload(x.visible, torch.float32)
     design = torch.empty((len(x.visible), len(model.COLUMNS)), device="cuda")
-    # Stream once. Chunking keeps transient descriptor expansions small.
     for start in range(0, len(x.visible), 262144):
         s = slice(start, start + 262144)
         design[s] = model.build(

@@ -21,8 +21,6 @@ def history_checks():
     keys = live.keys[order.clip(min=0)].astype("S14")
     require(not present[order < 0].any(), "padding with evidence")
     missing = np.unique(keys[~present & (order >= 0)])
-    # A direct raw-key hit is only a reason to investigate a missing witness.
-    # It does not attest the normalized key under the contest's metric.
     source = lookup.index(masked=True)
     bins, rows = history.matches(missing, source.keys)
     allowed = ~np.isin(rows, source.blocked)

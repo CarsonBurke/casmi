@@ -16,8 +16,6 @@ import numpy as np
 from casmi.chem import ELEMENT_INDEX, parse_adduct
 from casmi.physics import precursor_iso_ppm as isotope
 
-# The isomer index contains four historical two-representative aliases.
-# Each pair describes one answer key. See docs/data.md, isomers / job 19925.
 ALIASES = np.array(
     [[32661968, 32662086], [32662088, 32662240], [37652557, 37652610], [37652676, 37653091]], dtype=np.int64
 )
@@ -135,7 +133,6 @@ class Channel:
         if not self.required:
             return np.ones(len(formula), bool)
         ad = parse_adduct(self.adduct)
-        # Isotope choices require atoms in the ion, including any carrier.
         return (
             formula[:, ELEMENT_INDEX[self.element]].astype(np.int32) * ad.n_mol
             + dict(ad.delta).get(self.element, 0)

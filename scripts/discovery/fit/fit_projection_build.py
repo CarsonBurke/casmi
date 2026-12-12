@@ -48,8 +48,6 @@ def _publish(root, rows, inputs):
             with (stage / key).open("xb") as f:
                 f.write(value)
         (stage / "receipt.json").write_bytes(raw)
-        # Reopen before publication and compare every token, observation,
-        # ownership axis and bit against the legacy in-process join.
         copy = fit._open(stage, pin)
         read = _arrays(fit._pairs(stage, copy.binding), copy)
         data.require(

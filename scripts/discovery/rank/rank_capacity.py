@@ -23,7 +23,6 @@ def require(ok, why):
 
 
 def _lp(c, **kw):
-    # Thread count is a native HiGHS option. SciPy forwards it after warning.
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="Unrecognized options.*", category=OptimizeWarning)
         return linprog(
@@ -139,9 +138,6 @@ class Differences:
         fit = _lp(np.zeros(self.p), A_ub=-a, b_ub=-np.ones(len(ids)), bounds=(None, None))
         if not fit.success:
             return False
-        # Convert the proposed coefficients to the scaled row coordinates.
-        # Converting exact products by a common positive power of two
-        # preserves their signs even on numerically marginal cases.
         ratios = [float(t).as_integer_ratio() for t in fit.x]
         den = [b << int(p) for (_, b), p in zip(ratios, self.powers, strict=True)]
         common = max(den)
@@ -186,7 +182,6 @@ def min_failures(sets, owner, deadline=float("inf")):
     sol = _lp(-np.ones(len(sets)), A_ub=m, b_ub=np.ones(m.shape[0]))
     if not sol.success:
         return 0
-    # Any nonnegative integer loads certify the ratio, including suboptimal ones.
     units = np.floor(np.maximum(sol.x, 0) * 10**7).astype(np.int64)
     high = int((m.astype(np.int64) @ units).max())
     return (int(units.sum()) + high - 1) // high if high else 0
@@ -211,8 +206,6 @@ def packed_loss(sets, owner, weights, steps=6, deadline=float("inf")):
     edges = incidence([np.searchsorted(ids, s) for s in sets], len(ids)).tocsr()
     kmax = max(map(len, slices))
     loss = [tie_loss(i) for i in range(kmax + 1)]
-    # Unit-normalized objective for HiGHS. Final verification below uses
-    # exact rational capacities and does not trust the LP tolerance.
     base = max(weight)
     caps = [[float(w / base * x) for x in loss] for w in weight]
     constraints = edges

@@ -25,13 +25,13 @@ from casmi.compile_cache import grant
 
 if __package__:
     from ..issue.issue_blind import BUNDLE, OUTPUT, REVISION, ROOT, bound, check, runtime
-else:  # run as a file: issue_blind is in another group, beside this one's (`casmi.lab.layout`)
+else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "issue"))
     from issue_blind import BUNDLE, OUTPUT, REVISION, ROOT, bound, check, runtime
 
 TARGET = ROOT / "raw-v5-offers"
 MANIFEST = "54727b31aa5a339bc1a372526a6482d998121e543257db9f3ddee8568bfeb51f"
-DECODER = "fc480f39d36dd9aa88b1ccf998a1a9970b68ce3b994463fed7f09d8c2abcd978"
+DECODER = "f2d0afd15d04ca08a8ed72f13a8188f13a9d61e268024cbec6de0a4469c7385d"
 DRAWS = (320, 128, 64)
 LIMIT = 16
 COLUMNS = {
@@ -78,7 +78,6 @@ def rank(tokens, done, scores, routes, formulas, resolve, cap=LIMIT):
     while active:
         work = []
         for q in active:
-            # A small overfetch at the tail amortizes a batched cache lookup.
             stop = cursor[q] + max(cap - len(candidates[q]), 8)
             part = orders[q][cursor[q] : stop]
             work.extend((q, j) for j in part)

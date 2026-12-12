@@ -105,7 +105,6 @@ class AutoCullHook:
 
         self._evaluations += 1
         if self._evaluations <= self.warmup_evaluations:
-            # Anchor patience at the end of warmup, not at an early noisy extreme.
             self._best.update(observed)
             return self._decision(())
 

@@ -24,8 +24,6 @@ def test_marks_start_at_physical_reader_and_can_be_erased(arm):
         return
     actual.sum().backward()
     if net.quality:
-        # Equal reliability is the initial constraint. Only the readout
-        # learns on the first step in this branch.
         readout = net.exposure.rule[-1]
         with torch.no_grad():
             assert readout.weight.grad.abs().sum() > 0

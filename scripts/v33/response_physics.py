@@ -84,7 +84,6 @@ def extract(result, n_queries, index, local):
         -1,
     )
     obs = torch.cat((raw, attrib, g[owner, :, 1:2], g[owner, :, :1]), -1)
-    # One device-to-host synchronization per inference. Never transfer padded rows.
     values = torch.cat((obs.reshape(-1), g.reshape(-1))).float().cpu().numpy()
     require(np.isfinite(values).all(), "nonfinite observed or global evidence")
     return values[: obs.numel()].reshape(len(index), 2, len(OBS_CHANNELS)), values[obs.numel() :].reshape(
@@ -171,8 +170,6 @@ def _score(model, ms, sp, ids, rows, off, slots, device, *, paired):
             if queries is first:
                 pack = async_pack.materialize_host_batch_to_device(host, device)
             else:
-                # Only molecule columns are copied. The new scan header and all
-                # peaks are filled from the requested sids, independently.
                 pack = async_pack.pack_subset_from_host_batch(
                     host, rows[sl], np.repeat(ids[queries], 2), sp, device
                 )

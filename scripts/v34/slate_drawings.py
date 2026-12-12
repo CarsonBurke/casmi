@@ -139,7 +139,6 @@ def _columns(store):
 
 
 def _read(store, names):
-    # A large binary search touches most pages in a memory mapped hash index.
     hits = pl.concat([store.found(chunk.to_series()) for chunk in names.to_frame().iter_slices(4096)]).sort(
         "row"
     )
@@ -420,7 +419,6 @@ def neighborhoods(owner, old, fixed, obs, flags):
     require(not (before & ~after).any(), "repair split a known formula")
 
     def tally(mask=None):
-        # A dense bit per slot avoids sorting two endpoint vectors per pair category.
         touched = np.zeros(len(owner), bool)
         select = slice(None) if mask is None else mask
         touched[left[select]] = touched[right[select]] = True
@@ -449,8 +447,6 @@ def neighborhoods(owner, old, fixed, obs, flags):
 
 def collisions(physical, graphs, direct, owner, left, right):
     """Can the graph presented to Forward distinguish the inverse's exact mask collisions?"""
-    # Compare the clipped features actually stored. Distinguish a different
-    # element skeleton from changed bonds on the same skeleton.
     ix = np.unique(np.r_[left, right])
     certs = {}
     for i in ix:

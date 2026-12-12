@@ -70,7 +70,6 @@ def fit(net):
         cap == t.sentinel and np.array_equal(np.sort(ids[0][valid[0]]), np.arange(len(t))), "bad schedule"
     )
     order = train.path_device._upload(ids[0])
-    # Masked copies of one cheap owner write an identical row. Redirect to a dummy row.
     dest = train.path_device._upload(np.where(valid[0], ids[0], len(t)).astype(np.int64))
     batch, where = torch.empty_like(order[0]), torch.empty_like(dest[0])
     bad = torch.zeros((), device="cuda", dtype=torch.bool)

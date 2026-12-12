@@ -79,7 +79,6 @@ def choose_rewrites(candidates: pl.DataFrame, writer: pl.DataFrame, draws: int =
     chosen = []
     for part in rows.partition_by(QUERY, maintain_order=True):
         logits = part["logit"].to_numpy()
-        # Gumbel ranking draws without replacement while avoiding zero-probability underflow.
         order = np.argsort(-(logits + rng.gumbel(size=len(part))), kind="stable")[:draws]
         chosen.append(part[order].select(KEY))
     return pl.concat(chosen) if chosen else rows.select(KEY)

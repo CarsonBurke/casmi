@@ -19,8 +19,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def fixtures():
-    # Exercise both rails and the gap between separated windows. Include
-    # values close to both extremes of the representable residual.
     d = torch.tensor([-32768, 32767, -70, 56, -32768, 100, -120, -31101, 30978, 0])
     lost = torch.tensor([62, -12, 32767, -32768, 32767, -30124, 30988, -200, -60, 0])
     n = len(d)

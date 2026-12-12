@@ -19,7 +19,6 @@ def test_empty_and_disjoint():
 
 
 def test_rational_tie_preserves_incumbent():
-    # 1/3 + 1/15 equals 1/5 + 1/5, but is smaller in binary64.
     old = list(range(1, 6))
     new = list(range(11, 26))
     new[4], new[14] = 5, 3

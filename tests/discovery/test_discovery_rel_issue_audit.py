@@ -32,7 +32,6 @@ def test_validate_identity_and_exception_ledger(monkeypatch):
 
 
 def test_temperature_identifies_known_binary_condition_and_ignores_miss():
-    # An exact 3:1 winner rate. Padding and an unreached answer carry no conditional likelihood.
     z = np.tile([1.0, 0.0, 99.0], (5, 1))
     live = np.tile([True, True, False], (5, 1))
     result = audit.conditional(z, live, np.array([0, 0, 0, 1, 3]))

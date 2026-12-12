@@ -74,8 +74,6 @@ def test_prior_matches_shape_and_precision():
 
 def test_paired_endpoint_preserves_displacement_and_reach(monkeypatch):
     monkeypatch.setattr(trial.grade, "DRAWS", 64)
-    # All families span both strata. The model loses some indexed quality
-    # itself, so attributing every raw gain to fewer false positives is wrong.
     n = 12
     missing = np.arange(n) >= n // 2
     family = np.arange(n) % 6

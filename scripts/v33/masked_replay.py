@@ -181,8 +181,6 @@ def _score_validated(panel, support, emitted, empty):
         ~pl.col("is_c3") & (pl.col("mk").is_in(blocked) | pl.col("source_key").is_in(blocked))
     )
     require(leaked.is_empty(), "withheld identity surfaced as a database candidate")
-    # Group by query before materializing Python strings. Tautomer aliases
-    # collapse by canonical key, even when separate source keys were scored.
     groups = dict(support.group_by("id").agg(pl.col("mk").unique()).iter_rows())
     rr, reach, padding = [], [], 0
     for uid, truth, row in zip(ids, panel["truth_key"], emitted.tolist(), strict=True):
@@ -232,9 +230,7 @@ def read_release(root: Path, panel: pl.DataFrame) -> dict:
 def check_expansion(base: pl.DataFrame, trial: pl.DataFrame, offers: pl.DataFrame, added: int) -> None:
     """The only allowed change to support is appending unseen canonical writer keys."""
     cols = ["id", "mk"]
-    # Keep the exact original order within each query, including aliases.
     extra = offers.join(base, on=cols, how="anti", maintain_order="left")
-    # Number before filtering so interleaved additions cannot change tie order.
     slot = pl.int_range(pl.len()).over("id").alias("_slot")
     prefix = trial.with_columns(slot).join(extra, on=cols, how="anti", maintain_order="left")
     require(prefix.equals(base.with_columns(slot)), "writer displaced or changed a base candidate")
@@ -344,7 +340,6 @@ def compare(
     for key in ("rr", "reach"):
         scores = {arm: v[key][order] for arm, v in releases.items()}
         entry = paired(families, masks, scores, [("trial", "control")], draws=8192)
-        # The broad historical condition is undefined on this restricted roster.
         entry["counts"].pop("v13_C3")
         for block in [entry["scores"], *entry["contrasts"].values()]:
             for name in ("v13_C3", "v13cond"):

@@ -33,7 +33,7 @@ def _make_synthetic_slate(*, seed: int = 7, include_poison: bool = True) -> pl.D
             rows.append(
                 {
                     "qid": qid,
-                    "metric_key": f"MK_{qid}_{j // 2 if j == 5 else j}",  # intentional duplicate at j=5 == j=2
+                    "metric_key": f"MK_{qid}_{j // 2 if j == 5 else j}",
                     "ik14": f"IK{qid:03d}00000000{j:02d}",
                     "smiles": "CCO" if j % 2 == 0 else "CCC",
                     "formula": "C10H14O2" if j < 4 else "C10H16O",
@@ -77,7 +77,6 @@ def _make_synthetic_slate(*, seed: int = 7, include_poison: bool = True) -> pl.D
                     "np_likeness": float(rng.normal(0.5, 1.0)),
                     "n_routes": float(1 + (j % 2)),
                     "guided_flag": 0.0,
-                    # Scrapped / poison columns that MUST NEVER enter slim features!
                     **(
                         {
                             "s2": float(rng.normal(0.0, 5.0)),
@@ -152,9 +151,9 @@ def test_morgan_big_endian_parity_with_pack_morgan() -> None:
     from rdkit.Chem import rdFingerprintGenerator
 
     smis = [
-        "CC(=O)Oc1ccccc1C(=O)O",  # aspirin
-        "CN1C=NC2=C1C(=O)N(C(=O)N2C)C",  # caffeine
-        "CC(C)Cc1ccc(C(C)C(=O)O)cc1",  # ibuprofen
+        "CC(=O)Oc1ccccc1C(=O)O",
+        "CN1C=NC2=C1C(=O)N(C(=O)N2C)C",
+        "CC(C)Cc1ccc(C(C)C(=O)O)cc1",
     ]
     gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     for s in smis:
@@ -191,17 +190,14 @@ def test_hard_eligibility_mask_canonical_dedupe_and_c1_promotion() -> None:
     )
     torch.manual_seed(0)
     issuer = SpecMasterZeroLGBMIssuer(cfg, [SpecMasterZeroLGBMIssuerNet(cfg)])
-    # Strict threshold: block Pass-2 everywhere when open-support & margin thresholds are impossible
     iss_strict, qs_strict, _, aud_strict = issuer.issue_top25(
         df, k=25, device="cpu", enforce_no_lightgbm=False, p2_open_thr=1.1, p2_phys_margin_thr=99.0
     )
     assert aud_strict["p2_eligible_queries"] == 0
     assert aud_strict["p2_entered_top25_rows"] == 0
     assert not iss_strict["is_pass2"].any()
-    # qid 101 has verified C1 >= 0.85 with 4 peaks -> MUST be promoted to Rank 1
     q101_r1 = iss_strict.filter((pl.col("qid") == 101) & (pl.col("rank") == 1))
     assert q101_r1.height == 1 and bool(q101_r1["c1_promoted"][0]) is True
-    # Canonical dedupe: every (qid, metric_key) appears at most once!
     assert iss_strict.height == iss_strict.unique(["qid", "metric_key"]).height
     assert qs_strict.height == 3
 

@@ -28,7 +28,6 @@ class _Bytes:
     def write(self, offset, block):
         require(self.cursor == offset, "noncontiguous physical input")
         self.cursor += len(block)
-        # The worker may reuse its host bytes as soon as the copy returns.
         self.data[offset : self.cursor].copy_(torch.from_numpy(block), non_blocking=False)
 
 
@@ -125,8 +124,6 @@ class Table(path_reader_fit.Table):
         started = perf_counter()
         device = torch.device("cuda", torch.cuda.current_device())
         data = path_archive.load(role, stage=partial(_stage, device=device), stats=stats)
-        # The only call site that interprets staged bytes is after load()
-        # has returned a completely validated archive.
         self.offsets = data.offsets
         self.sites = _opened(data, "sites", "unique")
         error = torch.zeros((), dtype=torch.int32, device=device)

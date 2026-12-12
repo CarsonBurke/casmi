@@ -36,7 +36,6 @@ class Measurement:
 class ExchangePair:
     x: Measurement
     y: Measurement
-    # Position of x's structure in the common, randomly ordered slate.
     x_col: int
 
 
@@ -66,8 +65,6 @@ class ExchangePool:
         n = len(bag.cand_mc_rows)
         if not 0 <= t < n or not bag.owner_id or bag.cand_ik14 is None or bag.cand_mc_rows[t] < 0:
             raise ValueError("Invalid owner, identity or target for measured exchange")
-        # The serving export's bag_formula can be the mode of the slate.
-        # Formula ids are local to each query. Neither identifies the molecule.
         fields = [bag.cand_ik14, meta.get("formulas"), meta.get("metric_keys"), meta.get("is_true")]
         if "issued_keys" in meta:
             fields.append(meta["issued_keys"])
@@ -270,8 +267,6 @@ class ExchangeEpoch:
         if self.used == stop:
             return
         dev = next(model.parameters()).device
-        # Preserve the ordinary trajectory's candidate sampling and dropout
-        # streams for the no-auxiliary and paired-only ablations.
         devices = [dev.index] if dev.type == "cuda" else []
         seed = self.seed + self.used
         generator = torch.Generator().manual_seed(seed)

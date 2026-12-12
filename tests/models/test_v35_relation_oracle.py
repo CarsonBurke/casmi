@@ -35,7 +35,6 @@ def _walks(a, b, v, valid, live, weights, paired):
 @pytest.mark.parametrize("paired", [True, False])
 @pytest.mark.parametrize("more_keys", [True, False])
 def test_exchange_and_jacobian_against_walks(paired, more_keys):
-    # Uneven supports, internal holes, empty supports, and one single-cell scan.
     valid = np.array([[1, 0, 1], [1, 1, 1], [0, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=bool)
     live = np.array([[0, 1, 1, 1], [1, 0, 0, 1], [1, 1, 1, 1], [0, 0, 0, 0], [0, 1, 0, 0]], dtype=bool)
     if more_keys:
@@ -45,7 +44,6 @@ def test_exchange_and_jacobian_against_walks(paired, more_keys):
     arrays = rng.standard_normal((3, *shape))
     keep = valid[:, None, :, None] & live[:, None, None, :]
     arrays *= np.where(keep, 1.0, 1000.0)
-    # Signed upstream gradients deliberately include every padded destination.
     weights = rng.standard_normal(shape)
     values, *expected = _walks(*arrays, valid, live, weights, paired)
     inputs = [torch.tensor(x, requires_grad=True) for x in arrays]
@@ -57,8 +55,6 @@ def test_exchange_and_jacobian_against_walks(paired, more_keys):
 
 
 def test_joint_relation_survives_identical_row_and_column_statistics():
-    # Two disconnected squares and one eight-cycle have the same degree at every
-    # vertex. Even the full incident edges of candidate 0 and ion 3 are unchanged.
     x = torch.tensor(
         [
             [[1, 1, 0, 0], [1, 1, 0, 0], [0, 0, 1, 1], [0, 0, 1, 1]],
@@ -77,18 +73,12 @@ def test_joint_relation_survives_identical_row_and_column_statistics():
     independent = exchange(x, x, x, valid, live, paired=False)
     joint = exchange(x, x, x, valid, live, paired=True)
     assert torch.equal(independent, torch.full_like(x, 1 / 8))
-    # Edge (0,3) is absent in both. Only the cycle connects candidate 0 to
-    # ion 3 in three steps, via ion 1 and candidate 2.
     assert joint[:, 0, 0, 3].tolist() == [0, 1 / 16]
-    # Uniform pooling would discard the distinction. Conditioning on the
-    # original cell before pooling retains it.
     assert torch.equal(joint[0].mean(-1), joint[1].mean(-1))
     assert (joint * x).sum(-1)[:, 0, 0].tolist() == [8 / 16, 6 / 16]
 
 
 def test_joint_can_distinguish_competitors_within_one_regular_slate():
-    # A square and an eight-cycle in a single contest. Every row and column
-    # has two positives, but only the first two candidates share both ions.
     square = torch.ones((2, 2), dtype=torch.double)
     cycle = torch.eye(4, dtype=torch.double)
     x = torch.block_diag(square, cycle + cycle.roll(1, 1))[None, None]

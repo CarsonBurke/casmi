@@ -21,7 +21,7 @@ from casmi.forward.data import N_PEAK_FEATURES
 from casmi.forward.rag import shape_from
 
 ROOT = Path(__file__).resolve().parents[4]
-CELLS = ("npC2", "npC3", "pubC2", "pubC3")  # a manifest's default cells; it may list its own (`"cells"`)
+CELLS = ("npC2", "npC3", "pubC2", "pubC3")
 
 
 def sha256(path: Path) -> str:
@@ -110,7 +110,6 @@ class RankingEvaluator:
         for name, frozen in self.manifest["collation_config"].items():
             if getattr(train_cfg, name) != frozen:
                 raise ValueError(f"ranking collation mismatch: {name}")
-        # Verify prepared inputs, not multi-GB immutable source files at every session.
         for name in ("dev_queries", "dev_candidates", "batches_index", "metric_implementation"):
             entry = self.manifest["inputs"][name]
             if sha256(resolve(entry["path"])) != entry["sha256"]:
@@ -124,9 +123,8 @@ class RankingEvaluator:
                     raise ValueError(f"frozen replay file changed: {record[name]}")
         self.shape = shape_from(self.prepared["shape"])
         per_peak = getattr(getattr(train_cfg, "model", None), "noise_gate", "molecule") == "peak"
-        if per_peak and self.shape.peak_feats != N_PEAK_FEATURES:  # models without the gate ignore the field
+        if per_peak and self.shape.peak_feats != N_PEAK_FEATURES:
             raise ValueError("ranking batches were collated without the per-peak spectrum features the model reads")
-        # Batches collated with references hold one reference recipe; only the training-time dropout may differ.
         reference = self.manifest.get("reference")
         if (reference is not None) != (getattr(train_cfg, "architecture", "graph") == "rag"):
             raise ValueError("ranking manifest and model disagree on reference conditioning")
@@ -135,7 +133,7 @@ class RankingEvaluator:
             current = {k: v for k, v in asdict(train_cfg.rag).items() if k != "ref_dropout"}
             if frozen != current:
                 raise ValueError(f"ranking reference recipe mismatch: {frozen} != {current}")
-            for path, digest in reference["files"].items():  # neighbours, pool, structure keys
+            for path, digest in reference["files"].items():
                 if sha256(resolve(path)) != digest:
                     raise ValueError(f"frozen reference input changed: {path}")
         self.forward = None
@@ -162,7 +160,6 @@ class RankingEvaluator:
                     raise ValueError("ranking graph's model/parameter storage changed")
                 ll = torch.zeros(self.prepared["n_items"], device=self.device, dtype=torch.float64)
                 for record in self.prepared["batches"]:
-                    # mmap is disk-backed; copy to writable pageable tensor before the staged CUDA copy.
                     batch = torch.from_numpy(np.load(resolve(record["buffer"])).copy())
                     owner = torch.from_numpy(np.load(resolve(record["owner"]))).to(self.device)
                     out = self.forward(batch)
@@ -202,7 +199,6 @@ def main() -> None:
         args.out / "scores.parquet")
     query_ranks(evaluator.queries, evaluator.candidates, evaluator.last_scores).write_parquet(
         args.out / "query_ranks.parquet")
-    # Metadata is read on CPU; the model itself was scored only on CUDA above.
     checkpoint = torch.load(resolve(args.ckpt), map_location="cpu", weights_only=False)
     history_path = resolve(args.ckpt).parent / "evaluations.json"
     history = json.loads(history_path.read_text()) if history_path.exists() else []

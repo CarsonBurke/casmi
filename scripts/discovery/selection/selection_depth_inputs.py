@@ -295,7 +295,6 @@ def drawings(sid, sources):
         hit = source.sid[row] == sid[left]
         report[name] = int(hit.sum())
         if hit.any():
-            # Retain just the referenced subdictionary rather than entire carrier inventories.
             narrowed = np.r_[np.int32(-1), sid[left[hit]]]
             primary.append(resolve.ext.inventory(narrowed, [source]))
             covered.append((left[hit], witness.reuse._take(k, row[hit])))

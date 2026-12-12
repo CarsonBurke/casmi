@@ -62,8 +62,6 @@ def _reduce(counts, power, i, target, count, weights, c, n):
 
 @njit(cache=True)
 def _trace(take, start, scans, off, mz, intensity, pmz, z, p, ids, q, cols, edges):
-    # Lookup tables reset only on the occupied slots. The first two
-    # channels aggregate across scans. The last two reset every scan.
     first = np.full(SIZE, -1, np.int32)
     second = np.full(SIZE, -1, np.int32)
     target = np.empty((4, CAP), np.int32)

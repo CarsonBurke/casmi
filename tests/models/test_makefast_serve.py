@@ -102,7 +102,6 @@ def tiny_packed_panel(tmp_path_factory: pytest.TempPathFactory):
     packed_dir = tmp_path / "packed"
     pack_store(refs, packed_dir)
 
-    # 3 synthetic spectra (scan 0: single CE, scan 1: missing CE, scan 2: stepped CE)
     mz = np.array([45.0335, 61.0284, 73.0284, 95.0491, 43.0178, 59.0491, 75.0441, 31.0178, 46.0651], dtype=np.float64)
     w = np.array([0.5, 0.3, 0.2, 0.4, 0.35, 0.25, 0.6, 0.2, 0.2], dtype=np.float32)
     off = np.array([0, 3, 6, 9], dtype=np.int64)
@@ -167,7 +166,6 @@ def test_combine_energies_dual_observe_exact_parity(censored_floor: bool, live_m
     live = torch.zeros((S, K), dtype=torch.bool)
     if live_mode == "single_k":
         live[:, 0] = True
-        # Also inject a non-finite log_pi on one live row to verify K==1 matches safe_dim_lse's isfinite guard
         log_pi_vals = torch.where(live, torch.full((S, K), -0.5), torch.full((S, K), -torch.inf))
         log_pi_vals[S - 1, 0] = float("nan")
     elif live_mode == "all_k":
@@ -284,7 +282,6 @@ def test_head1_chunked_aligned_matches_unchunked_and_precomputed_match(
     ]
     raw, shape, meta = packer.pack(bags, c_max=3, s_max=2, perm_b=0)
 
-    # Force multi-chunk aligned execution (pair_chunk=5) + trailing R-1 compression against unchunked enable_grad!
     monkeypatch.setattr(SpecUni, "_INFER_PAIR_CHUNK", 5)
     with torch.no_grad():
         sctx = prepare_shared_chunk_gpu(raw, shape, meta, a_max=cfg.a_max, p_max=cfg.p_max, s_max=cfg.s_max)
@@ -297,7 +294,6 @@ def test_head1_chunked_aligned_matches_unchunked_and_precomputed_match(
         rf = getattr(out_ref, fld).detach()
         assert torch.allclose(gf, rf, atol=1e-5, rtol=1e-5), f"{fld} diff={(gf - rf).abs().max()}"
 
-    # Also exercise use_zeroce_multice_head1=True (scan 1 has missing CE) + use_attn_pooling=False (dead-k skip)
     cfg_mc = _tiny_specuni_cfg()
     cfg_mc.use_zeroce_multice_head1 = True
     cfg_mc.use_attn_pooling = False
@@ -312,7 +308,6 @@ def test_head1_chunked_aligned_matches_unchunked_and_precomputed_match(
         rf = getattr(out_mc_unchunked, fld)
         assert torch.allclose(gf, rf, atol=1e-6, rtol=1e-6), f"multice {fld} diff={(gf - rf).abs().max()}"
 
-    # Verify compact_match + match_likelihood precomputed_match is 0.0 ULP bit-identical on compact synthetic slice
     R_sm, Q_sm, S_sm = 32, 8, 2
     full_sm = {
         "row_mass": torch.linspace(45.0, 200.0, R_sm, dtype=torch.float64),
@@ -352,14 +347,13 @@ def test_c1_peakformer_prefilter_exact_parity() -> None:
     torch.manual_seed(3)
     from types import SimpleNamespace
 
-    # Minimal mock SpectrumStore with 6 scans (some matching peaks, some completely disjoint)
     adducts = SimpleNamespace(names=["[M+H]+"])
     mzs = [
         np.array([100.05, 150.07, 200.10], dtype=np.float32),
         np.array([100.0501, 150.0702, 210.0], dtype=np.float32),
         np.array([100.0502, 150.0699, 200.1001], dtype=np.float32),
-        np.array([500.2, 600.3], dtype=np.float32),  # zero peak match with scan 0
-        np.array([510.2, 610.3], dtype=np.float32),  # zero peak match with scan 0
+        np.array([500.2, 600.3], dtype=np.float32),
+        np.array([510.2, 610.3], dtype=np.float32),
         np.array([100.0503, 200.0998], dtype=np.float32),
     ]
     ints = [np.ones_like(a) for a in mzs]
@@ -382,12 +376,11 @@ def test_c1_peakformer_prefilter_exact_parity() -> None:
             "row": [10, 10, 10, 11, 11, 20, 20],
             "key": ["A", "A", "A", "B", "B", "C", "C"],
             "query_row": [0, 0, 0, 0, 0, 3, 3],
-            "lib_row": [1, 2, 5, 3, 4, 4, 0],  # A: 3 matching pairs (m_max=2 truncates!), B & C: 0 matches!
+            "lib_row": [1, 2, 5, 3, 4, 4, 0],
         }
     )
     model = C1PeakFormer(C1PeakFormerConfig(d_model=32, n_heads=2, n_self_layers=1, n_cross_layers=1, d_ff=64, p_max=8)).eval()
 
-    # Count how many pairs `encode_scan_pairs` actually processes
     seen_pairs = [0]
     orig_enc = model.encode_scan_pairs
 
@@ -398,7 +391,6 @@ def test_c1_peakformer_prefilter_exact_parity() -> None:
     model.encode_scan_pairs = _counting_enc  # type: ignore[method-assign]
     out = score_candidate_pairs_peakformer(pairs, store, store, model, torch.device("cpu"), m_max=2, use_fp16=False)
 
-    # Candidate A kept top-2 of 3 pairs; B (0 matches) and C (0 matches) skipped completely!
     assert seen_pairs[0] == 2, f"Expected only 2 active pairs encoded (not 7), got {seen_pairs[0]}"
     b_row = out.filter(pl.col("key") == "B")
     c_row = out.filter(pl.col("key") == "C")
@@ -423,7 +415,6 @@ def test_panel_cache_digest_invalidation_on_payload_and_metadata(tiny_packed_pan
     d0 = _compute_panel_cache_digests(
         packed_dir=p_copy, spectra_dir=s_copy, mat_cands=cdf, pack_queries=qdf, id_col="qid", library_sidecar=None, c1_store=None
     )
-    # 1. Mutating spectra domain_id.npy invalidates slate_digest
     dom = np.load(s_copy / "domain_id.npy")
     dom[0] = 7
     np.save(s_copy / "domain_id.npy", dom)
@@ -432,7 +423,6 @@ def test_panel_cache_digest_invalidation_on_payload_and_metadata(tiny_packed_pan
     )
     assert d1[0] != d0[0]
 
-    # 2. Mutating packed_dir payload file invalidates slate_digest even with identical offsets
     (p_copy / "packed.json").write_text('{"mutated": true}\n')
     d2 = _compute_panel_cache_digests(
         packed_dir=p_copy, spectra_dir=s_copy, mat_cands=cdf, pack_queries=qdf, id_col="qid", library_sidecar=None, c1_store=None
@@ -448,15 +438,12 @@ def test_cache_worktree_default_resolution(tmp_path: Path, monkeypatch: pytest.M
     (wt_dir / ".git").write_text(f"gitdir: {main_repo}/.git/worktrees/wt1\n")
 
     monkeypatch.delenv("CASMI_CACHE_ROOT", raising=False)
-    # Without data symlink -> shares main_repo/data/cache
     assert _default_cache_root(wt_dir) == main_repo / "data/cache"
 
-    # CASMI_CACHE_ROOT always overrides
     custom = tmp_path / "custom_cache"
     monkeypatch.setenv("CASMI_CACHE_ROOT", str(custom))
     assert _default_cache_root(wt_dir) == custom
 
-    # With data symlink -> keeps wt_dir/data/cache (symlink preserved)
     monkeypatch.delenv("CASMI_CACHE_ROOT", raising=False)
     (wt_dir / "data").symlink_to(main_repo / "data")
     assert _default_cache_root(wt_dir) == wt_dir / "data/cache"
@@ -483,16 +470,13 @@ def test_specuni_per_model_score_cache_hit_and_invalidation(tiny_packed_panel, t
     torch.save({"config": asdict(cfg_a), "model": m_b.state_dict()}, ckpt_b)
 
     cache_dir = tmp_path / "score_cache"
-    # Uncached reference
     ref_r, ref_nr, ref_f, ref_p, _ = score_v10_native_specuni(
         [ckpt_a, ckpt_b], packed_dir, spec_dir, cdf, qdf, None, dev, batch_queries=2, s_max=2, model_cache_dir=None
     )
-    # 1. Populate cache with ckpt_a only
     _, _, _, _, tel1 = score_v10_native_specuni(
         [ckpt_a], packed_dir, spec_dir, cdf, qdf, None, dev, batch_queries=2, s_max=2, model_cache_dir=cache_dir
     )
     assert tel1["cache_hits"] == 0
-    # 2. Score [ckpt_a, ckpt_b] -> ckpt_a hits cache, ckpt_b computes fresh -> exact match!
     got_r, got_nr, got_f, got_p, tel2 = score_v10_native_specuni(
         [ckpt_a, ckpt_b], packed_dir, spec_dir, cdf, qdf, None, dev, batch_queries=2, s_max=2, model_cache_dir=cache_dir
     )
@@ -500,20 +484,17 @@ def test_specuni_per_model_score_cache_hit_and_invalidation(tiny_packed_panel, t
     for g, r in ((got_r, ref_r), (got_nr, ref_nr), (got_f, ref_f), (got_p, ref_p)):
         assert np.array_equal(g, r), f"cache mismatch: max={np.max(np.abs(g - r))}"
 
-    # 3. Third run hits both models!
     _, _, _, _, tel3 = score_v10_native_specuni(
         [ckpt_a, ckpt_b], packed_dir, spec_dir, cdf, qdf, None, dev, batch_queries=2, s_max=2, model_cache_dir=cache_dir
     )
     assert tel3["cache_hits"] == 2
 
-    # 4. Mutating cands invalidates cache automatically
     cdf_mod = cdf.head(3)
     _, _, _, _, tel4 = score_v10_native_specuni(
         [ckpt_a], packed_dir, spec_dir, cdf_mod, qdf, None, dev, batch_queries=2, s_max=2, model_cache_dir=cache_dir
     )
     assert tel4["cache_hits"] == 0
 
-    # 5. Passing a C1CandidateStore on a non-C1 model still hits cache cleanly, while C1 model invalidates
     c1_st = C1CandidateStore(np.array([[1, 0]], dtype=np.int64), np.ones((1, 5), dtype=np.float32))
     _, _, _, _, tel5 = score_v10_native_specuni(
         [ckpt_a], packed_dir, spec_dir, cdf, qdf, None, dev, c1_store=c1_st, batch_queries=2, s_max=2, model_cache_dir=cache_dir

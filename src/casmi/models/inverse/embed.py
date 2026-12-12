@@ -57,9 +57,9 @@ from casmi.usage import Scope
 
 ROOT = Path(__file__).resolve().parents[4]
 EXPORT = ROOT / "data/kaggle/casmi-inverse-catalogue-v1"
-BLOCK = 1 << 14  # molecules a chunk plan is made over (a tower chunk never spans two)
-COMMIT = 256  # catalogue chunks between progress commits (~1M molecules)
-IN_FLIGHT = 16  # embedded chunks queued for the writer (~4 MB each) before the loop waits on it
+BLOCK = 1 << 14
+COMMIT = 256
+IN_FLIGHT = 16
 
 
 def offsets(lengths: np.ndarray) -> np.ndarray:
@@ -119,7 +119,7 @@ class Dense:
     def __init__(self, store: IsomerStore):
         self.group_off = np.asarray(store.group_off, np.int64)
         self.rep_cum = offsets(np.asarray(store.group_rep, np.int64))
-        self.db_row = store.db_row  # memory-mapped
+        self.db_row = store.db_row
 
     def __len__(self) -> int:
         return int(self.rep_cum[-1])
@@ -274,7 +274,7 @@ class Embedder:
         start = self._event()
         emb, _, _ = self.molecules(buf)
         host = torch.empty(n, self.d, dtype=torch.float16, pin_memory=start is not None)
-        host.copy_(emb[:n], non_blocking=True)  # cast on the device, then out of the graph's buffer before its next replay
+        host.copy_(emb[:n], non_blocking=True)
         ready = self._event()
         if start is not None:
             self.spans.append((start, ready))
@@ -316,7 +316,7 @@ class RowWriter:
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="row-writer")
         self.pending: deque[Future] = deque()
         self.write_seconds = self.blocked_seconds = 0.0
-        self.failed = False  # set by a failed write: no later item is written or committed past it
+        self.failed = False
 
     def __enter__(self) -> RowWriter:
         return self
@@ -376,7 +376,7 @@ def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np
     if path.exists() and not progress.exists():
         raise ValueError(f"{path} exists without its progress record")
     emb = np.lib.format.open_memmap(path, mode="r+" if progress.exists() else "w+", dtype=np.float16,
-                                    shape=(total, embedder.d))  # creates the file, or checks its header
+                                    shape=(total, embedder.d))
     if emb.shape != (total, embedder.d) or emb.dtype != np.float16:
         raise ValueError(f"{path} has shape {emb.shape} {emb.dtype}")
     header = emb.offset
@@ -519,9 +519,9 @@ def embed(d: Path, ckpt: Path, device: torch.device, workers: int, export_root: 
 
 
 KS = (25, 100, 500, 1000, 2000, 3000, 5000, 10000, 20000)
-ORIGIN_BITS = {"catalogue": 1, "edit": 2, "write": 4, "library": 8}  # roster provenance `origin_bits`
+ORIGIN_BITS = {"catalogue": 1, "edit": 2, "write": 4, "library": 8}
 BANDS = ("<.4", ".4-.6", ".6-.8", ">=.8")
-CHUNK_QIDS = 100  # provenance row groups hold 100 bags
+CHUNK_QIDS = 100
 
 
 def familiarity(bags: pl.DataFrame, splits: Path, workers: int) -> np.ndarray:
@@ -633,7 +633,7 @@ def read(args) -> None:
         catalogue = np.load(d / "catalogue.npy", mmap_mode="r")
         other = pl.read_parquet(d / "other.parquet", columns=["other", "smiles"])
         other_emb = np.load(d / "other.npy")
-        base = len(catalogue)  # table position of other row 0
+        base = len(catalogue)
         spectra = np.load(d / "spectra.npy")
         bags = pl.read_parquet(d / "bags.parquet")
         if (bags["truth_row"] < 0).any():
@@ -657,7 +657,6 @@ def read(args) -> None:
                 pos = np.empty(len(cat), np.int64)
                 pos[inside] = out_rows(ranges, dense.of_rows(cat[inside]))
                 pos[~inside] = base + rows["other"].to_numpy()[~inside]
-                # One gather per chunk: its catalogue rows are a few contiguous windows (plus truth formulas).
                 need = np.unique(np.concatenate([pos, chunk["truth_pos"].to_numpy()]))
                 table = np.concatenate([np.asarray(catalogue[need[need < base]]), other_emb[need[need >= base] - base]])
                 rows = rows.drop("smiles", "other").with_columns(emb=pl.Series(np.searchsorted(need, pos)))

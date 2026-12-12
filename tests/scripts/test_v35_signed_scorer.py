@@ -144,7 +144,6 @@ def test_realistic_fp32_division_roundoff_does_not_change_support():
 
 
 def test_reversal_on_identical_physical_candidates_can_be_missed_by_scalar_error():
-    # Two duplicate all-global rows are enough. Both pass a small absolute tolerance.
     state = {"global": np.zeros((2, 4)), "obs": np.empty((0, 16)), "ion_off": np.zeros(3, np.int64)}
     off = np.arange(3)
     instance = np.arange(2)
@@ -211,7 +210,6 @@ def test_at_risk_bound_covers_every_legal_order_and_skips_the_other_owners():
 
 def test_restricted_tape_keeps_all_rivals_and_empty_acquisitions():
     data = tape()
-    # Widths 3,2,3,4. Owner 0 has measurements 0 and 2. Owner 1 has no selected peaks.
     off = np.array([0, 2, 4, 6, 7, 8, 9, 10, 11, 12])
     slots = np.array([0, 5, 1, 6, 2, 7, 3, 4, 8, 9, 10, 11])
     values = np.array([0.3, 0.3, 0.5, 0.2, 0.2, 1.0, 2.0, 3.0, 4.0])

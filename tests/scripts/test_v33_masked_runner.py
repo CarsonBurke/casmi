@@ -356,7 +356,6 @@ def test_catalogue_requires_matching_template_rows_and_ema(sources, monkeypatch,
     with pytest.raises(ValueError, match="trained joint"):
         invoke(options)
     assert not calls
-    # A verified OOF Forward can seed a training export wrapped at joint step zero.
     options.pop("--slate-digests")
     report = tmp_path / "report.json"
     assert invoke(options | {"--export-slates": tmp_path / "training", "--report-json": report}) == 0
@@ -381,7 +380,6 @@ def _mixed_masked_inputs(*, all_empty=False):
         scans=(second.scans[0], replace(second.scans[1], precursor_mz=123.044)),
         neutral_mass_clusters=(138.0317, 122.03678),
     )
-    # Multi-precursor retrieval adds the second mass group even above the nominal budget.
     extra = "O=C(O)c1ccccc1"
     extra_row = dict(
         smiles=extra,
@@ -456,7 +454,6 @@ def test_masked_miss_and_multi_precursor_union_roundtrip(tmp_path, monkeypatch, 
     assert submission["molecule_id"].to_list() == list(raw["digests"])
     assert submission["smiles"].str.split(";").list.len().to_list() == [25] * len(kwargs["bags"])
 
-    # Force the score-only path through a genuinely over-cap shard, too.
     loader = scorer.load_joint_v33_checkpoint
     monkeypatch.setattr(scorer, "load_joint_v33_checkpoint", lambda *a, **kw: loader(*a, **kw, min_k_total=1))
     dst = tmp_path / "offline"

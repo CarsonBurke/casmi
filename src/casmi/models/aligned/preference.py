@@ -156,8 +156,6 @@ class BatchPlan:
         if sizes.max() > max_candidates:
             raise ValueError("batch candidate capacity is below the largest intact query")
         starts = np.r_[0, sizes.cumsum()]
-        # Largest groups first, with stable query-order ties. Closing each batch
-        # preserves group integrity and bounds every compiled call by one shape.
         order = np.lexsort((np.arange(len(sizes)), -sizes, pack.fit_dev))
         batches = []
         group = []
@@ -211,8 +209,6 @@ class QueryEncoder(nn.Module):
         context_tokens, alignment = evidence["c_tok"], evidence["p_analog"]
         present = (context_tokens != model.config.pad).any(-1)
         if self.measured_slots is not None:
-            # An unmeasured scaffold reaches the context encoder only. The
-            # peak encoder adds a learned slot embedding even to zero inputs.
             measured = torch.arange(context_tokens.shape[1], device=formula.device) < self.measured_slots
             present = present & measured[None]
         memory, mask = model.encode(formula, **ordinary, p_analog=alignment, c_present=present)

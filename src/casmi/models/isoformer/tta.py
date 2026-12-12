@@ -76,9 +76,9 @@ class E2EViewSpec:
     name: str
     delta_ppm: float = 0.0
     sigma_scale: float = 1.0
-    ce_mode: str = "stock"  # stock | nan | fill_nan | shift | step_idx | step_nan | step_low_pi | step_high_pi
+    ce_mode: str = "stock"
     ce_value: float = 0.0
-    grass_mode: str = "none"  # none | soft | clip | power
+    grass_mode: str = "none"
     grass_param: float = 0.01
     grass_min_peaks: int = 8
     veto_dead_scans: bool = False
@@ -100,14 +100,12 @@ class E2EStructureCache(NamedTuple):
     tok_h: torch.Tensor
     mol_fvec: torch.Tensor
     adduct_carrier: torch.Tensor
-    # IsoFormer molecule-side caches (independent of spectrum view!)
     tok_adapt: torch.Tensor
     mol_tokens: torch.Tensor
     mol_valid: torch.Tensor
     mol_n_tok: torch.Tensor
     row_h_dtype: torch.dtype
     row_h: torch.Tensor
-    # Base unit topology
     cand_mol: torch.Tensor
     cand_valid: torch.Tensor
     struct_bias: torch.Tensor | None
@@ -157,7 +155,6 @@ def encode_e2e_structure(
         carrier = torch.as_tensor(c_arr, dtype=torch.float64)
         net._iso_adduct_carrier = carrier
 
-    # Minimal dummy BackboneOut for IsoFormer molecule unpack & row states (purely structure-side!)
     max_atoms_hint = pre.max_atoms if pre is not None else None
     dummy_bb = BackboneOut(
         tok_h=tok_h,
@@ -293,7 +290,6 @@ def transform_grass_peaks(
     w_max = torch.zeros(n_slots, dtype=torch.float32, device=dev)
     w_max.scatter_reduce_(0, sp, w, reduce="amax", include_self=True)
     denom = w_max[sp].clamp(min=1e-12)
-    # p_w is proportional to I^0.5 (PEAK_POWER=0.5), so rel_I = (w / w_max)^2.
     rel_i = (w / denom).square()
 
     if grass_mode == "soft":
@@ -303,8 +299,6 @@ def transform_grass_peaks(
         w_new = torch.where(up_valid & (w > 0), (w / denom).clamp(min=0.0).pow(2.0 * float(grass_param)), 0.0)
         keep = up_valid.clone()
     elif grass_mode == "clip":
-        # Always retain at least top `grass_min_peaks` peaks per non-empty scan so sparse scans never collapse.
-        # Compute per-slot rank by descending weight deterministically.
         key = torch.where(up_valid, sp.double() * 4.0 + (1.0 - (w / denom).double()), 4.0 * n_slots + 4.0)
         order = torch.argsort(key, stable=True)
         inv = torch.empty_like(order)
@@ -341,7 +335,6 @@ def _run_query_with_peak_mask(
     dev = keep_mask.device
     Su, Pu = shape.uspectra, shape.upeaks
     sp = q_index["up_spec"].long().clamp(0, Su - 1)
-    # Compact kept peaks in original order (which is already slot-major, m/z-sorted).
     kept_idx = torch.nonzero(keep_mask, as_tuple=False).squeeze(-1)
     n_kept = kept_idx.shape[0]
     if n_kept == 0:
@@ -374,7 +367,6 @@ def _run_query_with_peak_mask(
     }
     q_comp = net.query(v_comp, shape, q_idx_comp)
 
-    # Scatter per-peak outputs (gate, state, peak_h) back to the original peak positions!
     gate_full = torch.zeros_like(q_comp.gate)
     gate_full[kept_idx] = q_comp.gate[:n_kept]
     state_full = None
@@ -414,8 +406,6 @@ def _override_stepped_log_pi(
     k = torch.arange(N_ENERGIES, device=dev)[None, :].expand(Su, N_ENERGIES)
     n_eff = n_ce.clamp(min=1, max=N_ENERGIES)[:, None]
     live = k < n_eff
-    # Weights proportional to (n_eff - k) for low-energy tilt (3:2:1 = [0.50, 0.333, 0.167] for n=3),
-    # or (k + 1) for high-energy tilt ([0.167, 0.333, 0.50]).
     raw_w = torch.where(live, (n_eff - k).float() if mode == "step_low_pi" else (k + 1).float(), 0.0)
     w = raw_w / raw_w.sum(dim=1, keepdim=True).clamp(min=1.0)
     new_lpi = torch.where(live, torch.log(w.clamp(min=1e-30)), spec.log_pi)
@@ -531,21 +521,18 @@ def compute_dead_scan_mask(
     with torch.autocast(dev.type, enabled=False):
         ann_m_tbl = (bag.ann_table[:, A_MATCHED : A_MATCHED + 1] > 0).float()
         ann_idx = bag.cand_ann_idx.clamp(0, bag.ann_table.shape[0] - 1)
-        matched = F.embedding(ann_idx, ann_m_tbl).squeeze(-1)  # (B_q, K, P)
-        w = bag.w.float() * bag.valid.float()  # (B_q, P)
-        s_onehot = F.one_hot(bag.scan_idx.clamp(0, S_bag - 1), S_bag).float() * bag.valid[..., None].float()  # (B_q, P, S)
-        scan_w_tot = (w[..., None] * s_onehot).sum(dim=1)  # (B_q, S)
-        # (B_q, K, P) * (B_q, 1, P) -> matmul with (B_q, P, S) -> (B_q, K, S)
-        expl_ks = torch.bmm(matched * w[:, None, :], s_onehot)  # (B_q, K, S)
-        expl_frac = expl_ks / scan_w_tot[:, None, :].clamp(min=1e-8)  # (B_q, K, S)
+        matched = F.embedding(ann_idx, ann_m_tbl).squeeze(-1)
+        w = bag.w.float() * bag.valid.float()
+        s_onehot = F.one_hot(bag.scan_idx.clamp(0, S_bag - 1), S_bag).float() * bag.valid[..., None].float()
+        scan_w_tot = (w[..., None] * s_onehot).sum(dim=1)
+        expl_ks = torch.bmm(matched * w[:, None, :], s_onehot)
+        expl_frac = expl_ks / scan_w_tot[:, None, :].clamp(min=1e-8)
         expl_frac = torch.where(bag.cand_valid[:, :, None], expl_frac, torch.full_like(expl_frac, -1.0))
-        # Candidate-permutation-invariant max across K!
-        max_expl_s = expl_frac.amax(dim=1)  # (B_q, S)
+        max_expl_s = expl_frac.amax(dim=1)
         max_expl_s = torch.where(bag.scan_valid & (scan_w_tot > 0), max_expl_s, torch.full_like(max_expl_s, -1.0))
-        best_in_bag = max_expl_s.amax(dim=1, keepdim=True)  # (B_q, 1)
+        best_in_bag = max_expl_s.amax(dim=1, keepdim=True)
         n_valid_scans = bag.scan_valid.sum(dim=1, keepdim=True)
         is_dead = bag.scan_valid & (n_valid_scans >= 2) & (best_in_bag >= good_thresh) & (max_expl_s < min_expl)
-        # Safety: never drop ALL scans of a bag
         surviving = (bag.scan_valid & ~is_dead).sum(dim=1, keepdim=True)
         keep = torch.where(surviving > 0, bag.scan_valid & ~is_dead, bag.scan_valid)
     return keep
@@ -662,12 +649,10 @@ def _forward_active_cached(
     mol_valid = scache.mol_valid
     mol_n_tok = scache.mol_n_tok
 
-    # 2. Candidate-independent multi-scan Q_bag
     q_peak, q_sum, q_peak_q, q_sum_q, cos, sin, scan_bias, rho_all, w_ll = model._encode_query_bag(bag)
     if capture_rho_out is not None:
         capture_rho_out.append(rho_all.float())
 
-    # 3. Dual-grounded (B_q, K, P, d) cell binding (reuse row_h!)
     row_h = scache.row_h if scache.row_h.dtype == q_peak.dtype else scache.row_h.to(q_peak.dtype)
     stream_a, has_grid, lm_grid, ok, carrier_delta, phys_ctx, t_live, rp = model._stream_a_edges(
         bb, bag, q_peak, row_h, edge_limit
@@ -904,7 +889,6 @@ def evaluate_e2e_view(
     batch_view = dict(scache.batch_base)
     q_index_view = dict(scache.q_index)
 
-    # 1. Collision energy transform
     new_s_ce = transform_ce_slots(
         scache.v_base["s_ce"],
         scache.q_index["u_valid"],
@@ -917,7 +901,6 @@ def evaluate_e2e_view(
         batch_view["u_ce"] = new_s_ce
         batch_view["ce"] = new_s_ce[batch_view["inst_spec"]]
 
-    # 2. Grass peak reweighting / clipping (preserves peak indices for 100% RAG/topology alignment!)
     w_new, keep_up = transform_grass_peaks(
         scache.v_base["p_w"],
         scache.q_index["up_spec"],
@@ -934,7 +917,6 @@ def evaluate_e2e_view(
         batch_view["up_valid"] = keep_up
         batch_view["peak_w"] = w_new[batch_view["peak_u"]]
 
-    # 3. Lightweight Query + Emission + Readout (Structure trunk NOT re-run!)
     q = _run_query_with_peak_mask(net, v_view, shape, q_index_view, keep_up)
     e = _run_emission_view(
         net,
@@ -964,7 +946,6 @@ def evaluate_e2e_view(
         )
         b_ro = batch_view
         if is_grass_modified and view.grass_mode == "clip":
-            # Mask clipped grass peaks out of OmniReadout's softmax via padding instance index
             keep_inst_pk = keep_up[batch_view["peak_u"]]
             b_ro = dict(batch_view)
             b_ro["peak_spec"] = torch.where(keep_inst_pk, batch_view["peak_spec"], v_view["n"][1].to(batch_view["peak_spec"].dtype))
@@ -1041,15 +1022,12 @@ def evaluate_e2e_view(
     if ctx_mask_override is not None:
         bag = bag._replace(ctx_mask=ctx_mask_override)
 
-    # Mask clipped grass peaks out of PeakBag while keeping indices aligned with ann/RAG/topology!
     if is_grass_modified and view.grass_mode == "clip" and pre is not None:
         bag_keep = keep_up[pre.bag_up] & bag.valid
-        # Never zero out an entire active bag
         any_kept = bag_keep.any(dim=1, keepdim=True)
         bag_keep = torch.where(any_kept, bag_keep, bag.valid)
         bag = bag._replace(valid=bag_keep, w=torch.where(bag_keep, bag.w, 0.0))
 
-    # Candidate-permutation-invariant dead/ringing scan veto
     if view.veto_dead_scans and pre is not None:
         keep_scan = compute_dead_scan_mask(bag, min_expl=view.veto_min_expl, good_thresh=view.veto_good_thresh)
         if not bool(torch.equal(keep_scan, bag.scan_valid)):
@@ -1057,9 +1035,7 @@ def evaluate_e2e_view(
             new_valid = bag.valid & pk_scan_ok
             any_v = new_valid.any(dim=1, keepdim=True)
             new_valid = torch.where(any_v, new_valid, bag.valid)
-            # Also drop those dead slots from `all_scan_valid`!
-            # Map scan_slot -> dead flag per bag
-            dead_bag_slots = bag.scan_valid & ~keep_scan  # (B_q, S_bag)
+            dead_bag_slots = bag.scan_valid & ~keep_scan
             all_valid = bag.all_scan_valid.clone()
             for b_i in range(bag.all_scan_valid.shape[0]):
                 if dead_bag_slots[b_i].any():
@@ -1119,12 +1095,12 @@ class E2EStockAnchor(NamedTuple):
     zero OmniReadout, zero IsoFormer!) keeps `r_iso` 100% in-distribution while running at ~5% the cost of a stock pass.
     """
 
-    w_eff: torch.Tensor          # (B_q, K) float32
-    rho_all: torch.Tensor        # (B_q, S_all) float32
-    r_iso: torch.Tensor          # (B_q, K) float32
-    inst_for_all: torch.Tensor   # (B_q, K, S_all) int64
-    has_all: torch.Tensor        # (B_q, K, S_all) bool
-    cand_valid: torch.Tensor     # (B_q, K) bool
+    w_eff: torch.Tensor
+    rho_all: torch.Tensor
+    r_iso: torch.Tensor
+    inst_for_all: torch.Tensor
+    has_all: torch.Tensor
+    cand_valid: torch.Tensor
     z_absent: torch.Tensor | None
 
 
@@ -1235,7 +1211,6 @@ def capture_stock_anchor(
     B_q, K = bag.cand_valid.shape
     S_all = bag.all_scan_valid.shape[1]
     dev = bag.cand_valid.device
-    # Recompute exact rho_all via _encode_query_bag (only active rows if padded!)
     active_rows = pre.active_rows if (pre is not None and pre.active_rows is not None) else None
     if active_rows is not None and active_rows.numel() < B_q:
         rho_all = torch.zeros((B_q, S_all), dtype=torch.float32, device=dev)
@@ -1331,7 +1306,6 @@ def infer_per_scan_ce_em_e2e(
     cand_valid = u.live.reshape(B_q, C)
     cell_grid = torch.arange(B_q * C, device=dev).view(B_q, C)
 
-    # Map (cell, slot) -> instance index once
     n_inst = pre.n_inst
     cell_slot_inst = pre.cell_slot_inst
     if cell_slot_inst is None:
@@ -1345,10 +1319,9 @@ def infer_per_scan_ce_em_e2e(
     S_all = pre.all_slot.shape[1]
     inst_for_all = cell_slot_inst[
         cell_grid[:, :, None], pre.all_slot[:, None, :].expand(B_q, C, S_all)
-    ]  # (B_q, C, S_all)
+    ]
     has_all = (inst_for_all >= 0) & pre.all_valid[:, None, :] & cand_valid[:, :, None]
 
-    # Collect per-grid-point spec_ll (B_q, C, S_all, G)
     ll_grid = torch.zeros((B_q, C, S_all, G), dtype=torch.float32, device=dev)
     for g_idx, ce_val in enumerate(ce_grid):
         v_g = dict(scache.v_base)
@@ -1361,7 +1334,6 @@ def infer_per_scan_ce_em_e2e(
         e_g = _run_emission_view(net, scache.structure, q_g, b_g, v_g, shape, scache.s_index, hits)
         ll_grid[..., g_idx] = torch.where(has_all, e_g.spec_ll.float()[inst_for_all.clamp(min=0)], 0.0)
 
-    # Candidate-permutation-invariant EM per bag on CPU (float64)
     ll_np = ll_grid.cpu().numpy()
     cv_np = cand_valid.cpu().numpy()
     av_np = pre.all_valid.cpu().numpy()
@@ -1378,7 +1350,7 @@ def infer_per_scan_ce_em_e2e(
         nan_vs = [si for si in vs if is_nan_np[int(slots_np[b_i, si])]]
         if not nan_vs:
             continue
-        sub = ll_np[b_i][np.ix_(vc, nan_vs, np.arange(G))]  # (K_live, S_nan, G)
+        sub = ll_np[b_i][np.ix_(vc, nan_vs, np.arange(G))]
         _, pi = infer_scan_shared_em(
             sub,
             beta=beta,
@@ -1386,18 +1358,13 @@ def infer_per_scan_ce_em_e2e(
             n_iters=n_iters,
             score_mode="expected",
         )
-        ce_star = pi @ ce_arr  # (S_nan,)
+        ce_star = pi @ ce_arr
         for idx_s, si in enumerate(nan_vs):
             slot = int(slots_np[b_i, si])
             out_ce[slot, :] = np.nan
             out_ce[slot, 0] = float(ce_star[idx_s])
 
     return torch.from_numpy(out_ce).to(device=dev, dtype=s_ce.dtype), ll_grid
-
-
-# ---------------------------------------------------------------------------
-# Candidate-permutation-invariant view pooling (FP64 NumPy)
-# ---------------------------------------------------------------------------
 
 
 def z_standardize_bag(scores: np.ndarray, valid: np.ndarray | None = None) -> np.ndarray:
@@ -1465,20 +1432,17 @@ def default_e2e_tta_views() -> tuple[E2EViewSpec, ...]:
     """Comprehensive diagnostic + production view grid for E2E-TTA evaluation."""
     return (
         E2EViewSpec(name="stock"),
-        # Axis 1: Mass calibration (neutral_domain E180 offset/sigma correction)
         E2EViewSpec(name="ppm_m2", delta_ppm=-2.0),
         E2EViewSpec(name="ppm_m4", delta_ppm=-4.0),
         E2EViewSpec(name="ppm_p2", delta_ppm=2.0),
         E2EViewSpec(name="sig_1p5", sigma_scale=1.5),
         E2EViewSpec(name="sig_2p0", sigma_scale=2.0),
         E2EViewSpec(name="sig2_ppmm2", delta_ppm=-2.0, sigma_scale=2.0),
-        # Axis 2: Grass filtering / intensity reweighting
         E2EViewSpec(name="grass_soft_01", grass_mode="soft", grass_param=0.01),
         E2EViewSpec(name="grass_clip_005", grass_mode="clip", grass_param=0.005, grass_min_peaks=8),
         E2EViewSpec(name="grass_clip_01", grass_mode="clip", grass_param=0.01, grass_min_peaks=8),
         E2EViewSpec(name="grass_clip_02", grass_mode="clip", grass_param=0.02, grass_min_peaks=8),
         E2EViewSpec(name="grass_pow_075", grass_mode="power", grass_param=0.75),
-        # Axis 3: Collision energy (NaN CE grid + stepped-CE decomposition & low-E tilt + CE-drop)
         E2EViewSpec(name="ce_15", ce_mode="fill_nan", ce_value=15.0),
         E2EViewSpec(name="ce_30", ce_mode="fill_nan", ce_value=30.0),
         E2EViewSpec(name="ce_50", ce_mode="fill_nan", ce_value=50.0),
@@ -1488,9 +1452,7 @@ def default_e2e_tta_views() -> tuple[E2EViewSpec, ...]:
         E2EViewSpec(name="step_e1", ce_mode="step_idx", ce_value=1.0),
         E2EViewSpec(name="step_e2", ce_mode="step_idx", ce_value=2.0),
         E2EViewSpec(name="ce_nan_all", ce_mode="nan"),
-        # Axis 4: Dead / ringing scan veto
         E2EViewSpec(name="veto_dead", veto_dead_scans=True),
-        # Combined physical candidates
         E2EViewSpec(name="grass_clip_01_step_low", ce_mode="step_low_pi", grass_mode="clip", grass_param=0.01, grass_min_peaks=8),
         E2EViewSpec(name="grass_soft_01_sig2_ppmm2", delta_ppm=-2.0, sigma_scale=2.0, grass_mode="soft", grass_param=0.01),
     )
@@ -1509,7 +1471,7 @@ def score_e2e_tta_prod_v1(
     pre: PrecomputedBagCPU | None,
     *,
     enabled: bool = True,
-    mode: str = "prod_v1",  # prod_v1 | fast_v1 | fast_v2_step_e3 | fast_v2_step_e3_nan
+    mode: str = "prod_v1",
     p_max: int | None = None,
     library_features: LibraryEvidence | None = None,
     route_plan: NativeRoutePlan | None = None,
@@ -1564,9 +1526,8 @@ def score_e2e_tta_prod_v1(
         )
     del bb_stock
 
-    # Determine per-query CE regime strictly from query-only `s_ce` (zero candidate dependence!)
     s_ce = scache.v_base["s_ce"]
-    n_ce_slot = (torch.isfinite(s_ce) & (s_ce > 0.0)).sum(dim=1)  # (Su,)
+    n_ce_slot = (torch.isfinite(s_ce) & (s_ce > 0.0)).sum(dim=1)
     B_q, K = res_stock.score.shape
     dev = res_stock.score.device
     active_rows = getattr(pre, "active_rows", None) if pre is not None else None
@@ -1606,7 +1567,6 @@ def score_e2e_tta_prod_v1(
     is_fast_family = mode in ("fast_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan")
     is_step_e3_mode = mode in ("fast_v2_step_e3", "fast_v2_step_e3_nan")
 
-    # Run decoupled-LL mass calibration whenever needed (always for prod_v1/fast_v1, or any non-stepped query in v2)
     need_sig3 = (not is_step_e3_mode) or bool((is_single_q | is_nan_q).any().item())
     if need_sig3:
         s_sig3, ll_sig3 = evaluate_e2e_ll_only_view(
@@ -1735,8 +1695,6 @@ def score_e2e_tta_prod_v1(
         if is_step_q.any():
             m = is_step_q[:, None]
             if is_step_e3_mode and len(res_step_e) >= 2:
-                # 2-energy stepped queries ([e0, e1]) average only distinct energies (never double e1!);
-                # >=3-energy stepped queries ([e0, e1, e2]) average all 3 (+ step_nan if fast_v2_step_e3_nan).
                 views_2 = res_step_e[:2] + ([res_snan] if (mode == "fast_v2_step_e3_nan" and res_snan is not None) else [])
                 inv_2 = 1.0 / float(len(views_2))
                 s_step = sum(rv.score.float() for rv in views_2) * inv_2

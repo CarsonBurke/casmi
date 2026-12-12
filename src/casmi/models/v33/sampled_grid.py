@@ -27,7 +27,6 @@ class _SampledValue(torch.autograd.Function):
         if weight is not None:
             selected = selected * weight.view(-1, *([1] * (selected.ndim - 1)))
         if compact is not None:
-            # Unequal bag lengths. Never backpropagate through a padding slot.
             selected = selected.new_zeros(ctx.shape).flatten(0, 1).index_copy_(0, compact, selected)
         return None, selected.view(ctx.shape), None, None, None
 
@@ -81,5 +80,4 @@ class SampledGrid:
             return _SampledValue.apply(exact, sampled, self.rows, self.compact, self.weight)
         if self.weight is not None:
             return exact
-        # Legacy subset mode uses the sampled values for discrete fields.
         return exact.flatten(0, 1).index_copy(0, self.rows, self.active(sampled)).view_as(exact)

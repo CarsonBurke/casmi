@@ -62,8 +62,6 @@ def _load_profile(profile: Path, gate: Path, stage: Path, predicted: pl.DataFram
             .join(bags.select("qid", "bag_id"), on="qid", validate="m:1")
             .with_columns(ik14=pl.col("mkey"), key=pl.col("mkey"), rank=pl.col("rank").cast(pl.UInt32),
                           row=pl.lit(-1, pl.Int64), ok=pl.lit(True)))
-    # Physical drawing IDs address geometry, whose formula and key govern candidate identity.
-    # Leave the common alias unchanged so prior exact whole-bag renders can be reused.
     collision = control.select(*ID, registry_collision=pl.lit(True))
     draw = (draw.join(collision, on=ID, how="left", validate="1:1").with_columns(
         ik14=pl.when(pl.col("registry_collision").fill_null(False)).then(pl.lit("@live:") + pl.col("mkey"))
@@ -123,7 +121,6 @@ def _previous(data: Path, source: dict, bags: pl.DataFrame, mixed: pl.DataFrame,
     old = pl.read_parquet(require_digest(geometry / "injected/lists_s3.parquet", proof["outputs"]["injected/lists_s3.parquet"]))
     old_bags = pl.read_parquet(require_digest(geometry / "injected/bags.parquet", proof["outputs"]["injected/bags.parquet"]))
     score_file = open_scores(run, stem / "stage", bags, mixed, added)
-    # Retain the original drawing strings before attempting any reuse of a prior graph row.
     draw_root = Path(source["config"]["paths"]["graph"]).parent
     draw_check = read_json(draw_root / "stage.json")
     if draw_check["stores"]["packed"] != snapshot(draw_root / "packed"):
@@ -142,8 +139,6 @@ def _previous(data: Path, source: dict, bags: pl.DataFrame, mixed: pl.DataFrame,
               .join(donor.rename({"qid": "native_qid"}), on=["native_qid", "ik14"], validate="1:1"))
     if len(cached) != len(raw_draws):
         raise ValueError("older packed donor rows do not cover their entire signed drawing ledger")
-    # The old GPU-issued count suffix has no embedded output digest. Use the signed
-    # W1 count prefix from the CPU geometry and prepare any remaining pairs again.
     counts_file = "inherited.npz"
     counts = require_digest(geometry / counts_file, proof["outputs"][counts_file])
     with np.load(counts, allow_pickle=False) as c:
@@ -515,7 +510,6 @@ def read(data: Path, root: Path, scores: Path, out: Path) -> dict:
         scored = _score_exact(pl.read_parquet(root / "native/lists_s3.parquet"), pl.read_parquet(result_path),
                               pl.read_parquet(root / "native/bags.parquet"))
         new = _score_exact(rows, pl.concat([scored, pl.read_parquet(root / "reused.parquet")]), changed)
-        # Labels open only after the full issuance and both scorer outputs have been authenticated.
         stamp, _, control, q, base_score = _control(data, paths)
         request = pl.read_parquet(root / "cost.parquet", columns=["qid"])
         touched = changed["bag_id"].implode()

@@ -70,8 +70,6 @@ def fit(model, net, train, flags, batches, group_loss=None):
         opt.step()
         return loss.detach()
 
-    # First three real updates warm compilation and allocator. Capturing records the
-    # fourth step without executing it. Replay once for each remaining batch.
     graph = torch.cuda.CUDAGraph()
     times = [torch.cuda.Event(enable_timing=True) for _ in range(EPOCHS + 1)]
     steps = len(batches)
@@ -123,7 +121,6 @@ def main(root: Path, out: Path, study: str):
         train["weight"] = member_weights(train["x"], train["gen"], train["target"])
         group_loss = torch.compile(grouped_objective, dynamic=False, fullgraph=True)
     torch.manual_seed(2026)
-    # Last batch is padded with ignored rows. The fixed-size graph always sees BATCH rows.
     batches = []
     for _ in range(EPOCHS):
         perm = torch.randperm(n, device="cuda")
@@ -154,7 +151,6 @@ def main(root: Path, out: Path, study: str):
         "n_train": n,
         "steps": len(batches),
     }
-    # Evaluate all frozen checkpoints after every arm has finished fitting.
     for name, flags in STUDIES[study].items():
         model.load_state_dict(initial)
         model.train()

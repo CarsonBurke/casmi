@@ -233,7 +233,6 @@ def pair_report(scores, family, left, right, draws):
             max_margin_change=float(np.max(np.abs(after - before))),
         )
     if draws:
-        # Restrict bootstrap endpoints to the registered order/likelihood contrasts.
         out["matched"] = stats.paired(family[active], names, samples[:, :, :2], PAIR_METRICS[:2], draws=draws)
     return out
 

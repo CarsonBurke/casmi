@@ -47,8 +47,6 @@ def select(index, targets, scale, weights, include_inactive):
 
 
 def _draw(rng, weights):
-    # Each owner appears floor(w) or ceil(w) times. The expected fractional
-    # excess is proportional to the remainder, up to rounding per-role volume.
     fixed = weights.astype(np.int64)
     rows = np.repeat(np.arange(len(weights)), fixed)
     rest = weights - fixed
@@ -56,8 +54,6 @@ def _draw(rng, weights):
     if count:
         seq = rng.permutation(len(weights))
         cumulative = rest[seq].cumsum()
-        # Condition on the rounded volume without allowing any fractional
-        # draw to occupy two ranks of the unit-spaced systematic grid.
         edge = cumulative[-1] - count
         shift = rng.uniform(max(0.0, edge), min(1.0, 1.0 + edge))
         pos = np.searchsorted(cumulative, np.arange(count) + shift, side="right")
@@ -85,8 +81,6 @@ def _one(rng, cost, split, rates, batch):
         amount = (len(ids) // groups) * groups
         bands.extend(ids[:amount].reshape(-1, groups))
         ends.append(ids[amount:])
-    # Full homogeneous stripes give identical per-role count to every
-    # batch. The remainder claims at most one additional slot per role.
     suffix = np.concatenate(ends)
     if len(suffix) > groups:
         for tail in ends:

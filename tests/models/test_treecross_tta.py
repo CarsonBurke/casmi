@@ -62,14 +62,12 @@ def _make_tiny_tc(seed: int = 0):
     )
     model = TreeCrossFormer(cfg).eval()
     batch = _synthetic_batch(u_groups=1, k_mem=2, cands=4, p_max=16, s_max=2, a_max=10, seed=seed)
-    # Give bag 0 a CE=NaN scan 0 and stepped-CE [20, 40, 60] scan 1, with grass peaks
     batch["s_ce"][0, 0, :] = math.nan
     batch["s_ce"][0, 1, :] = math.nan
     batch["s_ce"][0, 1, :3] = torch.tensor([20.0, 40.0, 60.0])
     for p in range(16):
         si = int(batch["scan_idx"][0, p].item())
         batch["ce"][0, p, :] = batch["s_ce"][0, si, :]
-    # Put low-intensity grass peaks in positions 4..7 of scan 0
     batch["w"][0, 0] = 0.5
     batch["w"][0, 1] = 0.4
     batch["w"][0, 2:8] = 0.01
@@ -110,11 +108,10 @@ def test_treecross_stock_parity_and_single_mol_reuse():
 def test_treecross_candidate_permutation_invariance_and_dead_veto():
     """Permuting candidates must give exact permuted scores (atol <= 1e-6) and identical dead-scan masks."""
     model, batch = _make_tiny_tc(seed=5)
-    # Make scan 1 dead (no frag hits, no ann matches) on bag 0 while scan 0 has hits
     s1_mask = batch["scan_idx"][0] == 1
     batch["frag_code"][0, :, s1_mask] = 0
     batch["ann"][0, s1_mask, A_MATCHED] = 0
-    batch["frag_code"][0, 1, ~s1_mask] = 1  # candidate 1 explains scan 0
+    batch["frag_code"][0, 1, ~s1_mask] = 1
 
     keep = compute_treecross_dead_scan_mask(batch, min_expl=0.10, good_thresh=0.25)
     assert keep[0].tolist() == [True, False]

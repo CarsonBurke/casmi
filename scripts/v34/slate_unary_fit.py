@@ -82,7 +82,6 @@ def diagnostic(controls, components, mask):
 
 
 def run():
-    # Check the original objective, signed controls and underlying reducers.
     fit.frozen()
     pairs, obs, g, off = base.read()
     p, idx = base.split(pairs, False)

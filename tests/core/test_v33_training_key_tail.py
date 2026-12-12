@@ -66,7 +66,6 @@ def test_batch_index_built_once_even_for_simultaneous_resolvers(tmp_path, monkey
     assert old("recent") == new("recent") == "B" * 14
     assert new("next") == "C" * 14
     fallback.assert_not_called()
-    # An existing capture stays bound to the rows that were committed at open.
     assert old("next") == "C" * 14
     fallback.assert_called_once_with("next")
 

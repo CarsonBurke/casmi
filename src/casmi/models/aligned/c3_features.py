@@ -25,8 +25,6 @@ def feature_table(
     request: pl.DataFrame,
     incumbent: pl.DataFrame,
 ) -> pl.DataFrame:
-    # Highest-scoring draw in the earliest available formula is the frozen policy's key representative.
-    # Distinct draws, including repeated spellings and incumbent copies, determine empirical mass.
     keyed = draws.filter(pl.col("key").str.len_chars() == 14)
     keyed = (
         keyed.rename({"q": "seq_logp"})

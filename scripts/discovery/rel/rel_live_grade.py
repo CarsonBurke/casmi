@@ -205,7 +205,6 @@ def evaluate(history, new, miss):
     scores = {CONTROL: native, **new}
     order = {k: judge.order(start, keys, x) for k, x in scores.items()}
 
-    # Only after issuing every rank. The judge sees the same labels as the signed predecessor.
     data = inputs.source.base.DATA
     panel, masks = roster(data)
     exact = masks["v13_C1C2"] | masks["c3"]
@@ -226,7 +225,6 @@ def evaluate(history, new, miss):
     outside = previous.origin.untouched(pop, family)
     supported = previous.nearest(owner, keys, truth)
     fail, blockers = errors(owner, hit, (learned, explicit), scores, rr)
-    # The final two flags measure the finite-width graph bottleneck.
     reduced = ((history.sites[:, :, 2] & 192) != 0).any(1)
     limited = np.bincount(owner[reduced], minlength=inputs.N) > 0
     truth_limited = np.bincount(owner[reduced & hit], minlength=inputs.N) > 0

@@ -29,7 +29,6 @@ class PeakCompetition(nn.Module):
         self.summary = nn.Sequential(
             nn.Linear(2 * width + 4, width), nn.SiLU(), nn.Linear(width, 1, bias=False)
         )
-        # Start close to the physical scale, with a nonzero path to upstream layers.
         with torch.no_grad():
             self.summary[-1].weight.mul_(0.1)
 
@@ -48,8 +47,6 @@ class PeakCompetition(nn.Module):
                 weight = logit.masked_fill(~keep, -torch.inf).softmax(dim=1)
             reference = (h * weight.to(h.dtype)).sum(dim=1, keepdim=True)
             y = y + self.relative(h - reference)
-        # Use two unit-norm channels so many small ions can contribute without
-        # rewarding a candidate simply for having a long fragment list.
         live = (w > 0).to(w.dtype)
         count = live * torch.rsqrt(live.sum(-1, keepdim=True).clamp_min(1))
         intensity = w * torch.rsqrt(w.square().sum(-1, keepdim=True).clamp_min(1e-16))

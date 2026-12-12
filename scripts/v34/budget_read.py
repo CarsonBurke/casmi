@@ -77,7 +77,6 @@ def exposure(groups, merged, member):
     pairs = np.unique(np.column_stack((groups, merged)), axis=0)
     split = np.bincount(pairs[:, 1]) > 1
     hit = split[merged]
-    # Count each linked family once per block, then remove the block itself.
     removed = np.bincount(pairs[:, 0], weights=np.bincount(merged)[pairs[:, 1]]) - np.bincount(groups)
     return dict(
         split_families=int(split.sum()),

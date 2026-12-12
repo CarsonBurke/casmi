@@ -66,7 +66,6 @@ def fingerprint(*values) -> str:
     for value in values:
         if isinstance(value, torch.Tensor):
             tensor = value.detach()
-            # numpy lacks a native BF16 dtype. Keep the storage bits and dtype.
             _hash_value(h, str(tensor.dtype))
             value = (tensor.view(torch.int16) if tensor.dtype == torch.bfloat16 else tensor).cpu().numpy()
         _hash_value(h, value)
@@ -93,7 +92,6 @@ def _drawings(candidates):
 
 
 def mask_digest(rows):
-    # None (absence of the expected mask) differs from an explicit empty list.
     return fingerprint(None if rows is None else np.asarray(rows, dtype=np.int64))
 
 
@@ -202,7 +200,6 @@ def trace_model(model, bags, uids, output):
             raise ValueError(f"{uid}: unexpected nonzero masked features at Pairformer input")
         axis = (cfg.absent_min_p_pred, cfg.absent_rank_mode, cfg.max_absent_peaks)
         if cfg.measured_first:
-            # Record the policy even when this sparse query leaves both axes unchanged.
             axis += ("measured_first", cfg.peak_limits(_pf.cfg))
         output[uid] = {
             "precision": str(torch.get_autocast_dtype(kind)) if torch.is_autocast_enabled(kind) else "none",

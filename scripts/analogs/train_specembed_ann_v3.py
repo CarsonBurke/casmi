@@ -107,7 +107,6 @@ def _pick_real_scan_idx(
         return lo, state
     best_p = -1
     if prefer_cross:
-        # First prefer opposite polarity
         n_xp = 0
         for pos in range(lo, hi):
             if pos != avoid_pos and scan_pol[pos] != avoid_pol:
@@ -125,7 +124,6 @@ def _pick_real_scan_idx(
                         break
                     seen += 1
         else:
-            # Else prefer different adduct
             n_xa = 0
             for pos in range(lo, hi):
                 if pos != avoid_pos and scan_add[pos] != avoid_add:
@@ -206,7 +204,7 @@ def _sample_v3_batch_plan(
     n_owners = len(cdf)
     n_two = b_anchor // 2
     n_bags = 4 * b_anchor
-    n_scans_total = 5 * b_anchor  # 1.5 + 1.5 + 1.0 + 1.0
+    n_scans_total = 5 * b_anchor
 
     scan_src = np.zeros(n_scans_total, dtype=np.int8)
     scan_row = np.zeros(n_scans_total, dtype=np.int64)
@@ -221,14 +219,12 @@ def _sample_v3_batch_plan(
     s_ptr = 0
 
     anchors = np.empty(b_anchor, dtype=np.int64)
-    # Track first scan info of each anchor to force cross-pol / cross-CE / cross-domain in View V
     a_first_src = np.zeros(b_anchor, dtype=np.int8)
     a_first_pos = np.full(b_anchor, -1, dtype=np.int64)
     a_first_pol = np.zeros(b_anchor, dtype=np.int64)
     a_first_add = np.zeros(b_anchor, dtype=np.int64)
     a_first_ch = np.full(b_anchor, -1, dtype=np.int8)
 
-    # 1. Sample Anchors A (`bag_id = 0 .. b_anchor - 1`)
     for i in range(b_anchor):
         state, u = _xorshift64(state)
         oi = int(np.searchsorted(cdf, u, side="right"))
@@ -249,11 +245,9 @@ def _sample_v3_batch_plan(
 
         k_scans = 2 if i < n_two else 1
         for k in range(k_scans):
-            # Choose real vs distilled for this scan
             use_dist = False
             if has_real and has_dist:
                 state, u_br = _xorshift64(state)
-                # For bridge owners, anchor mostly uses real (70%) so V can bridge real <-> distill
                 use_dist = u_br < 0.30
             elif has_dist:
                 use_dist = True
@@ -272,11 +266,9 @@ def _sample_v3_batch_plan(
                     a_first_ch[i] = ch
                     a_first_pol[i] = 1 if ch < 3 else 2
                 else:
-                    # Second scan in anchor bag: pick different polarity or different CE
                     prev_ch = int(a_first_ch[i]) if a_first_src[i] == 1 else -1
                     state, u_ch = _xorshift64(state)
                     if prev_ch >= 0:
-                        # Opposite polarity 60%, else different CE same polarity
                         state, u_op = _xorshift64(state)
                         if u_op < 0.60:
                             base = 3 if prev_ch < 3 else 0
@@ -315,7 +307,6 @@ def _sample_v3_batch_plan(
                 scan_ch[s_ptr] = -1
             s_ptr += 1
 
-    # 2. Sample Same-Molecule Positive Views V (`bag_id = b_anchor .. 2*b_anchor - 1`)
     for i in range(b_anchor):
         oi = anchors[i]
         bag_id = b_anchor + i
@@ -337,7 +328,6 @@ def _sample_v3_batch_plan(
         for _k in range(k_scans):
             use_dist = False
             if has_real and has_dist:
-                # Bridge owner: strongly cross-domain (if A was real -> 65% distilled; if A was distill -> 85% real)
                 state, u_br = _xorshift64(state)
                 use_dist = u_br < 0.65 if a_first_src[i] == 0 else u_br >= 0.85
             elif has_dist:
@@ -348,7 +338,6 @@ def _sample_v3_batch_plan(
             if use_dist:
                 scan_src[s_ptr] = 1
                 scan_row[s_ptr] = d_row
-                # Strongly prefer opposite polarity (80%) or different CE from anchor
                 state, u_op = _xorshift64(state)
                 state, u_ch = _xorshift64(state)
                 want_opp = u_op < 0.80
@@ -378,7 +367,6 @@ def _sample_v3_batch_plan(
                 scan_aug[s_ptr] = (pos == a_first_pos[i]) or (u_aug < 0.35)
             s_ptr += 1
 
-    # 3. Sample Cross-Mass Structural Analogs X (`bag_id = 2*b_anchor .. 3*b_anchor - 1`)
     for i in range(b_anchor):
         ai = anchors[i]
         bag_id = 2 * b_anchor + i
@@ -437,8 +425,6 @@ def _sample_v3_batch_plan(
             scan_aug[s_ptr] = u_aug < 0.25
         s_ptr += 1
 
-    # 4. Sample Hard Negatives H (`bag_id = 3*b_anchor .. 4*b_anchor - 1`)
-    # 50% tight-mass / same-formula C1 isomers (`|Δm| <= 0.02 Da`), 50% same-mass low-Tan (`|Δm| <= 2.0 Da`, `Tan < 0.25`)
     for i in range(b_anchor):
         ai = anchors[i]
         bag_id = 3 * b_anchor + i
@@ -543,7 +529,6 @@ def _tokenize_mixed_v3_batch(
     scan_ch: np.ndarray,
     scan_aug: np.ndarray,
     scan_ce_drop: np.ndarray,
-    # Real library_open_v2 CSR arrays
     r_off: np.ndarray,
     r_mz: np.ndarray,
     r_w: np.ndarray,
@@ -553,7 +538,6 @@ def _tokenize_mixed_v3_batch(
     r_ce: np.ndarray,
     add_offset_lut: np.ndarray,
     add_pol_lut: np.ndarray,
-    # Distilled COCONUT+LOTUS per-batch gathered arrays (float32, shape `(B, 64)`)
     d_mz_b: np.ndarray,
     d_prob_b: np.ndarray,
     d_mono: np.ndarray,
@@ -593,7 +577,6 @@ def _tokenize_mixed_v3_batch(
         rng_state = np.uint64(aug_seed) ^ np.uint64((i + 1) * 0x9E3779B97F4A7C15)
 
         if src == 0:
-            # Real library_open_v2 scan
             lo = r_off[row]
             hi = r_off[row + 1]
             pmz = float(r_pmz[row])
@@ -686,7 +669,6 @@ def _tokenize_mixed_v3_batch(
                 p_int[i, t] = wt
                 p_mask[i, t] = True
         else:
-            # Distilled COCONUT+LOTUS timsTOF scan (64 peaks, 6 channels)
             ch = int(scan_ch[i])
             mono = float(d_mono[row])
             is_pos = ch < 3
@@ -704,24 +686,21 @@ def _tokenize_mixed_v3_batch(
             if not np.isfinite(pmz) or pmz <= 0.0:
                 continue
 
-            # Realism sparsification so distilled 64-peak spectra match real timsTOF/Orbitrap peak counts (10..64)
             n_src = d_mz_b.shape[1]
             rng_state, u_sp = _xorshift64(rng_state)
             if do_aug and u_sp < 0.75:
                 rng_state, u_k = _xorshift64(rng_state)
-                # Log-uniform k_cap in [10, 64]
                 k_cap = int(10.0 * math.pow(6.4, u_k))
                 if k_cap < 10:
                     k_cap = 10
                 elif k_cap > n_src:
                     k_cap = n_src
                 rng_state, u_fl = _xorshift64(rng_state)
-                rel_floor = 0.001 * math.pow(25.0, u_fl)  # [0.001, 0.025]
+                rel_floor = 0.001 * math.pow(25.0, u_fl)
             else:
                 k_cap = n_src
                 rel_floor = 0.0
 
-            # First find max prob for relative floor & collect filtered peaks
             max_p = 0.0
             for j in range(n_src):
                 pv = float(d_prob_b[i, j])
@@ -740,7 +719,6 @@ def _tokenize_mixed_v3_batch(
                     continue
                 if cnt >= 4 and w < rel_floor * max_p:
                     continue
-                # SpecDenoise ABC filter pass
                 d_prec = abs(m - pmz)
                 if d_prec > RINGING_MIN_DA and d_prec < RINGING_MAX_DA:
                     continue
@@ -756,13 +734,11 @@ def _tokenize_mixed_v3_batch(
                     rng_state, u_d = _xorshift64(rng_state)
                     if cnt >= 4 and u_d < 0.12:
                         continue
-                    # Fast approximate log-normal jitter (sum of 3 uniforms - 1.5 ~ N(0, 0.25))
                     rng_state, u1 = _xorshift64(rng_state)
                     rng_state, u2 = _xorshift64(rng_state)
                     rng_state, u3 = _xorshift64(rng_state)
                     z_n = (u1 + u2 + u3 - 1.5) * 0.70
                     w *= math.exp(z_n)
-                    # Tiny m/z jitter ±0.003 Da so exact theoretical masses don't watermark distilled scans
                     rng_state, u_mz = _xorshift64(rng_state)
                     m += (u_mz - 0.5) * 0.006
 
@@ -770,7 +746,6 @@ def _tokenize_mixed_v3_batch(
                 buf_w[cnt] = np.float32(w)
                 cnt += 1
 
-            # Fallback to unfiltered top-8 if augmentation pruned too heavily
             if cnt < 2:
                 cnt = 0
                 lim_fb = 8 if n_src >= 8 else n_src
@@ -824,17 +799,14 @@ class _V4UnifiedCoTrainData:
         self.mh_aid = adducts.index("[M+H]+")
         self.mmh_aid = adducts.index("[M-H]-")
 
-        # Precompute charge + mean CE arrays for real library_open_v2 scans
         mode_arr = self.store.meta["mode"].to_numpy()
         self.store_chg = np.where(mode_arr == "positive", 1, np.where(mode_arr == "negative", -1, 0)).astype(np.int32)
         self.store_add = self.store.meta["adduct_id"].to_numpy().astype(np.int32)
         self.store_ce = extract_mean_ce_ev(self.store.ce)
 
-        # Memory-mapped distilled COCONUT+LOTUS arrays (0 anon!)
         self.d_mz = np.asarray(np.load(dist_dir / "top_mz.npy", mmap_mode="r"))
         self.d_prob = np.asarray(np.load(dist_dir / "top_prob.npy", mmap_mode="r"))
 
-        # Strict V4 zero-exposure embargo (ALL evaluation panels; NEVER touches sealed H2!)
         blocked_keys, _, _, _, _ = _build_strict_v4_blocked(repo_root)
         v4_bk = set(
             pl.read_parquet(
@@ -862,7 +834,6 @@ class _V4UnifiedCoTrainData:
         all_blocked = blocked_keys | v4_bk | znp_k | h1_k | np500_k | w1_k
         blocked_list = sorted(all_blocked)
 
-        # 1. Load real V4-clean library_open_v2 owners (up to 16 diverse HR scans/key)
         struct = (
             pl.read_parquet(lib_dir / "structures.parquet", columns=["mol_id", "key", "smiles", "mass"])
             .with_columns(
@@ -911,7 +882,6 @@ class _V4UnifiedCoTrainData:
         )
         del meta_sel, meta, struct
 
-        # 2. Load distilled V4-clean COCONUT+LOTUS owners (re-verified against all_blocked!)
         d_meta = (
             pl.read_parquet(dist_dir / "meta.parquet", columns=["ik14", "smiles", "mono"])
             .with_row_index("d_row")
@@ -934,7 +904,6 @@ class _V4UnifiedCoTrainData:
         )
         self.d_mono = pl.read_parquet(dist_dir / "meta.parquet", columns=["mono"])["mono"].to_numpy().astype(np.float32)
 
-        # 3. Unify by 14-char InChIKey (preserving real-only, bridge, and distilled-only owners!)
         joined = (
             real_df.join(
                 d_meta.select("key", "d_row", pl.col("smiles").alias("d_smiles"), pl.col("mono").alias("d_mass")),
@@ -951,7 +920,6 @@ class _V4UnifiedCoTrainData:
         )
         del real_df, d_meta
 
-        # Hard V4 zero-exposure invariant assertion
         train_keys = joined["key"].to_list()
         v4_leaks = sum(1 for k in train_keys if k in all_blocked)
         if v4_leaks > 0:
@@ -965,7 +933,6 @@ class _V4UnifiedCoTrainData:
         self.distill_row = joined["d_row"].to_numpy().astype(np.int64)
         o_smis = joined["u_smiles"].to_list()
 
-        # Flatten real CSR scans per unified owner
         scans_lists = joined["scans"].to_list()
         aids_lists = joined["aids"].to_list()
         modes_lists = joined["modes"].to_list()
@@ -1017,7 +984,7 @@ class _V4UnifiedCoTrainData:
                     wi *= 1.5
                     n_heavy_real += 1
                 if has_d:
-                    wi *= 2.5  # Strongly upweight bridge molecules aligning real <-> distilled!
+                    wi *= 2.5
                     n_bridge += 1
                 else:
                     n_real_only += 1
@@ -1032,7 +999,6 @@ class _V4UnifiedCoTrainData:
 
         del scans_lists, aids_lists, modes_lists
 
-        # Combine real (55%) + distilled-only (45%) sampling CDF
         p_real = float(real_mix_prob)
         w_real = (w_real / max(w_real.sum(), 1e-12)) * p_real
         w_dist_only = (w_dist_only / max(w_dist_only.sum(), 1e-12)) * (1.0 - p_real)
@@ -1041,7 +1007,6 @@ class _V4UnifiedCoTrainData:
         self.sample_cdf = np.cumsum(probs, dtype=np.float64)
         self.sample_cdf[-1] = 1.0
 
-        # Load precomputed Morgan2-2048 fingerprints (ZERO RDKit)
         mc = FingerprintCache(data_root / "cache/rdkit-2026.03.3/morgan2-2048", _morgan_chunk, val_dtype=None)
         idx_arr, _, off_arr = mc.arrays()
         found = mc.found(pl.Series("smiles", o_smis, dtype=pl.String))
@@ -1062,11 +1027,9 @@ class _V4UnifiedCoTrainData:
                 self.owner_pop[i] = u_pop[ui]
         del o_smis, f_smis, s2u, u_fp, u_pop, found
 
-        # Mass-sorted index for O(log N) tight-mass (<=0.02 Da) & same-mass (<=2.0 Da) hard neg sampling
         self.mass_order = np.argsort(self.owner_mass).astype(np.int64)
         self.mass_sorted = self.owner_mass[self.mass_order].astype(np.float32)
 
-        # Populated by mine_cross_mass_analogs_gpu()
         self.xmass_oidx = np.full((self.n_owners, 16), -1, dtype=np.int32)
         self.xmass_cnt = np.zeros(self.n_owners, dtype=np.int32)
 
@@ -1127,7 +1090,7 @@ class _V4UnifiedCoTrainData:
             fp_all[c0:c1] = ((u64.unsqueeze(-1) & bit_masks) != 0).reshape(c1 - c0, 2048).to(torch.float16)
         pop_all = torch.from_numpy(self.owner_pop.astype(np.float32)).to(device).clamp_min(1.0)
         mass_all = torch.from_numpy(self.owner_mass).to(device)
-        is_real_col = torch.from_numpy(self.owner_has_real).to(device)  # (N,) bool
+        is_real_col = torch.from_numpy(self.owner_has_real).to(device)
 
         out_idx = np.full((n, k), -1, dtype=np.int32)
         out_cnt = np.zeros(n, dtype=np.int32)
@@ -1142,12 +1105,10 @@ class _V4UnifiedCoTrainData:
             dm = torch.abs(mass_all[c0:c1].unsqueeze(1) - mass_all.unsqueeze(0))
             tan.masked_fill_(dm <= float(min_delta_mass), -1.0)
 
-            # Unified top-k
             v_u, i_u = torch.topk(tan, k=k, dim=-1, largest=True, sorted=True)
             v_u_np = v_u.cpu().numpy()
             i_u_np = i_u.cpu().numpy().astype(np.int32)
 
-            # Real-only top-(k/2) for real anchors in this chunk
             tan_r = tan.masked_fill(~is_real_col.unsqueeze(0), -1.0)
             v_r, i_r = torch.topk(tan_r, k=k_real, dim=-1, largest=True, sorted=True)
             v_r_np = v_r.cpu().numpy()
@@ -1222,7 +1183,6 @@ class _V4UnifiedCoTrainData:
             ce_drop_prob,
             np.uint64(rng.integers(1, 2**62)),
         )
-        # Gather only the distilled rows in this batch as float32 (~0.3 MB) so Numba never touches float16
         n_m = len(scan_src)
         k_d = self.d_mz.shape[2]
         d_mz_b = np.zeros((n_m, k_d), dtype=np.float32)
@@ -1291,7 +1251,7 @@ def _compute_v3_loss(
     Bag layout: `[0..B): A | [B..2B): V (same-mol pos) | [2B..3B): X (cross-mass analog) | [3B..4B): H (hard neg)]`.
     """
     n = z_bags.shape[0]
-    sim = z_bags @ z_bags.T  # (N, N) float32 in [-1, 1]
+    sim = z_bags @ z_bags.T
     eye = torch.eye(n, device=z_bags.device, dtype=torch.bool)
     same_key = key_id.unsqueeze(1) == key_id.unsqueeze(0)
     dm = torch.abs(mass.unsqueeze(1) - mass.unsqueeze(0))
@@ -1299,37 +1259,31 @@ def _compute_v3_loss(
     err = F.smooth_l1_loss(sim, tan, beta=0.05, reduction="none")
     not_self_key = (~eye) & (~same_key)
 
-    # Stratum A: Background calibration + anti-hubness upper hinge
     m_bg = (not_self_key & (dm > 2.0) & (tan < 0.45)).float()
     c_bg = m_bg.sum().clamp_min(1.0)
     hinge_bg = F.relu(sim - (tan + 0.08)).pow(2)
     l_bg = ((err + 1.5 * hinge_bg) * m_bg).sum() / c_bg
 
-    # Stratum B1: Same-mass low-Tanimoto hard negatives (|Δm| <= 2.0 Da, Tan < 0.25)
     m_hneg = (not_self_key & (dm <= 2.0) & (tan < 0.25)).float()
     c_hneg = m_hneg.sum().clamp_min(1.0)
     hinge_hneg = F.relu(sim - (tan + 0.05)).pow(2)
     l_hneg = ((err + 3.0 * hinge_hneg) * m_hneg).sum() / c_hneg
 
-    # Stratum B2: Tight-mass / same-formula C1 isomers (|Δm| <= 0.02 Da, any non-identical molecule)
     m_iso = (not_self_key & (dm <= 0.02) & (tan < 0.99)).float()
     c_iso = m_iso.sum().clamp_min(1.0)
     hinge_iso = F.relu(sim - (tan + 0.05)).pow(2)
     l_iso = ((err + 2.5 * hinge_iso) * m_iso).sum() / c_iso
 
-    # Stratum C: Cross-mass structural analogs (|Δm| > 5.0 Da, Tan >= 0.45) + high-Tan pull-up margin
     m_xpos = (not_self_key & (dm > 5.0) & (tan >= 0.45)).float()
     c_xpos = m_xpos.sum().clamp_min(1.0)
     w_xp = (1.0 + 2.0 * (tan >= 0.65).float() + 2.0 * (tan >= 0.80).float()) * m_xpos
     margin_xp = F.relu((tan - 0.05) - sim).pow(2) * (tan >= 0.65).float()
     l_xpos = ((err + 1.5 * margin_xp) * w_xp).sum() / w_xp.sum().clamp_min(1.0)
 
-    # Stratum D: Same-molecule cross-ion / cross-CE / CE-dropout / real-vs-distill alignment
     m_same = ((~eye) & same_key).float()
     c_same = m_same.sum().clamp_min(1.0)
     l_same = (err * m_same).sum() / c_same
 
-    # Same-Molecule C1 Contrastive InfoNCE (symmetric A <-> V against all non-same-key bags incl. tight isomers H!)
     ar = torch.arange(b_anchor, device=z_bags.device)
     v_idx = ar + b_anchor
     logits_av = sim[:b_anchor] * logit_scale_c1
@@ -1345,7 +1299,6 @@ def _compute_v3_loss(
     l_c1_v = F.cross_entropy(logits_va, ar)
     l_c1nce = 0.5 * (l_c1_a + l_c1_v)
 
-    # Cross-Mass Analog InfoNCE (A -> X where |Δm| > 5 Da and Tan >= 0.45)
     x_idx = ar + 2 * b_anchor
     valid_x = ((dm[ar, x_idx] > 5.0) & (tan[ar, x_idx] >= 0.45) & (~same_key[ar, x_idx])).float()
     logits_ax = sim[:b_anchor] * logit_scale
@@ -1356,7 +1309,6 @@ def _compute_v3_loss(
     c_vx = valid_x.sum().clamp_min(1.0)
     l_xnce = (ce_per * valid_x).sum() / c_vx
 
-    # Analog-Only Listwise Tanimoto-KL
     s_ana = sim.masked_fill(same_key, -1e4)
     t_ana = tan.masked_fill(same_key, -1e4)
     p_tgt = F.softmax(t_ana / 0.08, dim=-1)
@@ -1459,7 +1411,6 @@ def main() -> None:
         )
         bit_masks = torch.ones(64, device=device, dtype=torch.int64) << torch.arange(64, device=device, dtype=torch.int64)
 
-        # Warm up Numba kernels before starting background prefetch
         t_nb0 = time.monotonic()
         rng_warm = np.random.default_rng(args.seed + 1)
         _ = train_data.sample_batch(

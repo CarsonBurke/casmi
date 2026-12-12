@@ -69,7 +69,6 @@ def jacobian(positions, n, tree, bonds, query, peak, left, right, width):
     contribution = d.cumsum(0, dtype=np.int32) - d[post].cumsum(0, dtype=np.int32)[end]
     del d, use
     total = np.add.reduceat(contribution, first)
-    # Center before normalization so the one-dimensional zero test is exact.
     gradient = contribution * n[ids, None].astype(float) - total[ids]
     gradient /= (n[:, None].astype(float) ** 2 * count.clip(min=1))[ids]
     return ids, edge, gradient
@@ -82,7 +81,6 @@ def states(model, words, ptr, width, edge):
     stars = np.column_stack((edge, table[:, edge].T ^ 1))
     live = stars >= 0
     degree = live.sum(1)
-    # Each vertex appears exactly once, including both directions across a bond.
     require(np.array_equal(np.sort(stars[live]), np.arange(len(words))), "crossed chemical sites")
     labels = code
     for step, features in enumerate(history):
@@ -101,7 +99,6 @@ def discrete(ids, classes, gradient, owners):
     _, first, row = np.unique(key, axis=0, return_index=True, return_inverse=True)
     delta = np.zeros((len(first), gradient.shape[1]), np.float64)
     np.add.at(delta, row, gradient * (1 - 2 * (ids & 1))[:, None])
-    # The L1 norm is the maximal change over componentwise class-logit changes <=1.
     q = ids[first] >> 1
     require(q[0] == 0 and q[-1] + 1 == owners and (np.diff(q) >= 0).all(), "missing class")
     return np.add.reduceat(np.abs(delta), np.r_[0, 1 + np.flatnonzero(np.diff(q))], axis=0).max(1)

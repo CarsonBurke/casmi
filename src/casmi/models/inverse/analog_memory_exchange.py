@@ -41,8 +41,6 @@ def _events(slot, peaks, channel, offset, hits, isotopes, second, best):
         shift = (np.int32(hit[1]) & 15) - 6 if second else (np.int32(hit[3]) & 7) - 4
         nonproton = bool((hit[1] & 16) if second else (hit[3] & 8))
         strength = _calibrated(hit, ion[0], ion[2])
-        # Unadjusted product residual and complement residual. The latter
-        # includes both peak and precursor measurement variances.
         direct = _signed(hit, 4)
         loss = _signed(hit, 6)
         sigma = 10000 + 0.25 * ion[0] * ion[0]

@@ -192,7 +192,6 @@ def run(root, previous):
         rows = profile
     ordered = rows[np.argsort(plan["target"][rows], kind="stable")]
     groups = np.split(ordered, np.flatnonzero(np.diff(plan["target"][ordered])) + 1)
-    # Longest groups first. No physical identity crosses a composition boundary.
     groups.sort(key=len, reverse=True)
     threads = grant()
     ready = perf_counter()

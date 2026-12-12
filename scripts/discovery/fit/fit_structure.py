@@ -41,8 +41,6 @@ _plan = rel_oof._plan
 _routes = rel_oof._routes
 _axes = rel_oof._axes
 
-# Exact positive-only prior and minibatch bindings verified on 38515 and 38524.
-# No original model weights, negative draws or scores are opened.
 PRIOR = (
     "fc553004fbfbe5ea67fca54ebf0da8cf3fc5dc0ab76ecad168c07aff3e2e8d65",
     "52d7af9913f57c1a4b4fadafa7cbf58fe1265c3c0c33fcf2f034c46980a13f8c",
@@ -67,8 +65,6 @@ def _contract(plan):
             proof["pairs"] == data.sha(role) and proof["files"]["owners"] == data.sha(np.unique(role[:, 1])),
             "wrong donor support",
         )
-    # Bind the actual Structure paths. Remove unrelated input declarations
-    # from the general five-arm recipe, including the old shared exclusions.
     old = adaptive_fit.contract()
     recipe = dict(
         projection=old["base"]["projection"],

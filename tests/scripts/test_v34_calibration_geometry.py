@@ -13,7 +13,6 @@ from scripts.v34 import slate_model as fast
 
 def tape():
     obs, g, off = fixture_arrays()
-    # One two-key observation, a three-key observation and a singleton.
     stacked = np.concatenate((obs[:2].transpose(1, 0, 2), obs[2:4].transpose(1, 0, 2), obs[2:4, 0][None]))
     second = stacked.reshape(-1, 16).copy()
     ids = np.array([0, 0, 4, 4, 4, 9])
@@ -44,7 +43,6 @@ def test_projection_is_centered_normal_equation_solution_and_cycle_energy_identi
 
 
 def test_stale_node_projection_cannot_be_reused_for_new_edge_set():
-    # A beats B by one, B beats C by two, C beats A by four.
     starts = np.array([0, 3])
     i, j = geometry._edges(starts)
     cache = geometry.EdgeCache(b"", starts, i, j, {"cycle": np.array([1.0, -4.0, 2.0])})

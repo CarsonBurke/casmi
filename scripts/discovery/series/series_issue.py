@@ -89,7 +89,6 @@ def precursors():
         centers.extend(c)
         base += len(raw.ids)
         axes[role] = raw.sha256
-    # Index each interval by every overlapped 10 mDa bucket.
     centers = np.asarray(centers)
     width = np.maximum(0.004, centers * 2e-5)
     start = np.floor(100 * (centers - width)).astype(int)
@@ -113,7 +112,6 @@ def search(low, high, core, prec, trans, law):
     sub, sid, left, right, amass, na = core
     cand, weight, witness, common, mass, nb, pop = trans
     n, ptr, owners, centers, width = prec
-    # Typed min heaps with deterministic ties. Duplicate precursor votes collapse before emission.
     heaps = [[(0.0, 0, 0)] for _ in range(n)]
     for h in heaps:
         h.clear()
@@ -141,7 +139,6 @@ def search(low, high, core, prec, trans, law):
                     j = witness[c, t]
                     if sid[j] == sid[i]:
                         continue
-                    # C and B are known on the same D. Check its C donor differs from i.
                     valid = False
                     for x in range(left[j], right[j]):
                         if sub[x] == c and sid[x] != sid[i] and sid[x] != sid[j]:
@@ -163,7 +160,6 @@ def search(low, high, core, prec, trans, law):
             m = amass[lo] + mass[b]
             bucket = int(100 * m)
             if bucket + 1 < len(ptr) and ptr[bucket] < ptr[bucket + 1]:
-                # Reinforce recurring sites. Shrink extra evidence on high-degree cores.
                 prior = accum[b] / np.sqrt(hi - lo) if law else accum[b] * np.sqrt(hi - lo)
                 for j in range(ptr[bucket], ptr[bucket + 1]):
                     err = abs(m - centers[j])

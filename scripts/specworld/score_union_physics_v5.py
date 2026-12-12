@@ -285,8 +285,6 @@ def _open_h1_peak_sidecar(path: Path, spectra_path: Path):
     current_law = receipt.file_digest(peak.PEAK_LAW_SOURCE)
     if current_law == spec["peak_law"]:
         return peak.PeakFeatureSidecar.open(path.parent, spectra_path)
-    # eef453b1 changed Collator code after the feature kernel. The complete
-    # archived and current law digests pin this exact compatible pair.
     archived_sha = "bf6ef382a044f0cdab425aef267301ac7348ee15b1d6f6471b1982104e18d91a"
     current_sha = "5fe107ae0c2ec59a04f8a3a8876cd8789b296a7024ab589804fecc710f3324c8"
     if (spec["peak_law"]["sha256"] != archived_sha or current_law["sha256"] != current_sha
@@ -505,7 +503,6 @@ def count_h1(data: Path, prepared: Path, out: Path) -> dict:
                                rows=isotope_counter(torch.device("cuda"), vocab))
         with np.load(count_path, allow_pickle=False) as native:
             values = native["edges"]
-        # Fit in the same candidate-first stream order consumed by the native likelihood.
         order = []
         for block in bounded_chunks(slate_path, bridge, views):
             mol, scan, _, _ = pair_instances(block)
@@ -576,7 +573,6 @@ def _native_kernel(model, shape, hits, vocab, device, *, isotope_matching=True):
     isotope = IsotopeLikelihood(vocab).to(device).eval() if isotope_matching else None
     tile = LikelihoodTile(model, augmented, hits, isotope=isotope).eval()
     runner = GraphedForward(tile, compile_static(tile, variants=1, fullgraph=True), batch, torch.bfloat16)
-    # Leave one cpuset core for uploads and the device consumer when available.
     workers = max(1, min(2, grant() - 1))
 
     @torch.inference_mode()

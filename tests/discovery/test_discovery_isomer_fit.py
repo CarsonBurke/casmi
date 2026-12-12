@@ -30,7 +30,6 @@ def test_unequal_groups_and_padding_covered_once_without_replacement():
     fit.check_support(inputs, bank)
     groups = inputs.groups
     ids, live = fit.data.grouped_batches(groups, 23, size=3, chunk=2)
-    # A padded row referencing another formula must never insert its alternatives.
     ids[:, -1, -1] = 1
     negative, stats = fit.alternative_schedule(groups, ids, live, bank.off)
     count = 0

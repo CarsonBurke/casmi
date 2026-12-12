@@ -66,8 +66,6 @@ def _labels(
     U: tl.constexpr,
     WIDTH: tl.constexpr,
 ):
-    # One independent series for all bridges. Rings are consecutive runs of
-    # equal group with two complementary directed products per unordered pair.
     d = tl.program_id(0)
     draw = tl.load(INDEX + d)
     offset = tl.load(OFFSETS + draw, (draw > 0) & (draw < U), 0)
@@ -95,7 +93,6 @@ def _labels(
         start_g = tl.associative_scan(first, 0, _max)
         end_g = tl.associative_scan(last, 0, _min, reverse=True)
         local = i - start_g
-        # A row with local index t contributes 2t directed products.
         group_offset = tl.cumsum(2 * local, 0) - local * (local + 1)
         cursor = offset + 2 * nc + (nc * (nc - 1)) // 2
         tl.store(BASE + C + row, cursor + group_offset, active)
@@ -136,8 +133,6 @@ def _partials(
     ROWS: tl.constexpr,
     COLS: tl.constexpr,
 ):
-    # Analytic derivative of the symmetric quadratic form for one endpoint i.
-    # At every partner j the two arcs of a ring have independent counts.
     row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     good = row < SIZE
     meta = tl.load(META + row, good, 0)
@@ -179,7 +174,6 @@ def _reduce(SPAN, RATE1, RATE2, DR, DA, AREA, SLOPE, C: tl.constexpr, N: tl.cons
         rate = tl.load(RATE1 + row, active, 0.0) if ring == 0 else tl.load(RATE2 + row, active, 0.0)
         total += rate * tl.load(DR + ring * C + row, active, 0.0)
         slope += rate * tl.load(DA + ring * C + row, active, 0.0)
-    # Both products of the quadratic derivative were visited.
     tl.store(AREA + d, 0.5 * tl.sum(total, 0))
     tl.store(SLOPE + d, 0.5 * tl.sum(slope, 0))
 
@@ -344,8 +338,6 @@ class Store:
         dev = self.device
         with torch.cuda.device(dev):
             span = torch.zeros((4, n), device=dev, dtype=torch.int32)
-            # Either peer can independently exhaust its observed-event quota.
-            # A surviving hit cannot reference the rejected peer's empty rows.
             for j, cand, live, error in (
                 (0, b.candidate, b.cut_live, k.overflow),
                 (2, k.ring_candidate, k.ring_live, b.overflow),

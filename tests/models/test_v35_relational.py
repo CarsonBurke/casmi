@@ -34,11 +34,9 @@ def test_complete_grid_axes_can_be_permuted_and_padded(arm):
     p = [6, 3, 1, 2, 5, 0, 4, 7, 8]
     actual = model(x[:, k][:, :, p], g[:, k], w[:, p], valid[:, k])
     torch.testing.assert_close(actual, expected[:, k], rtol=1e-12, atol=1e-12)
-    # A zero-ion observation must still vote, with no information from padding.
     torch.testing.assert_close(
         model(x[1:, :, :0], g[1:], w[1:, :0], valid[1:]), expected[1:], rtol=1e-12, atol=1e-12
     )
-    # Removing padded candidates and peaks leaves the same answer.
     ids = valid[0]
     actual = model(x[:1, ids, :6], g[:1, ids], w[:1, :6], valid[:1, ids])
     torch.testing.assert_close(actual, expected[:1, ids], rtol=1e-12, atol=1e-12)
@@ -70,8 +68,6 @@ def test_real_ion_has_a_gradient_but_padding_does_not():
     x, g, w, valid = grid()
     x.requires_grad_()
     model(x, g, w, valid)[0, 0].backward()
-    # A rival can change this candidate's rank via its evidence, even
-    # without a direct loss or a separate truth label on that rival.
     assert x.grad[0, 1].abs().sum() > 0
     assert x.grad[~valid].count_nonzero() == 0
     assert x.grad[:, :, 6:].count_nonzero() == 0

@@ -74,7 +74,7 @@ class TransformerBlock(nn.Module):
 
     @staticmethod
     def _drop(x: torch.Tensor, p: float) -> torch.Tensor:
-        return F.dropout(x, p) if p > 0 else x  # no mask kernel when dropout is off
+        return F.dropout(x, p) if p > 0 else x
 
 
 class AttnRes(nn.Module):
@@ -131,7 +131,7 @@ class AttnRes(nn.Module):
             valid: torch.Tensor | None = None) -> torch.Tensor:
         """Reader `reader`'s input: the weighted sum of its sources `values` (logits by source, `logits`); `valid`:
         `forward`'s."""
-        a = torch.softmax(torch.stack([g[..., reader] for g in logits]), 0)  # (n, ...)
+        a = torch.softmax(torch.stack([g[..., reader] for g in logits]), 0)
         if isinstance(self.trace, list):
             n = len(values)
             ent = -(a * torch.log(a.clamp_min(1e-30))).sum(0) / math.log(n) if n > 1 else torch.ones_like(a[0])
@@ -157,7 +157,7 @@ def depth_entropy(module: nn.Module, run) -> dict[str, list[float]]:
     def done(name):
         def hook(m, args, out):
             if m.trace is not None:
-                m.trace = tuple(m.trace)  # frozen: a later forward in the same call traces nothing more
+                m.trace = tuple(m.trace)
             pending.discard(name)
             if not pending:
                 raise _Traced

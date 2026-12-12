@@ -172,7 +172,6 @@ def _pack(d, archive, extra):
     )
     g[dest[stored]] = archive["global"][d["original"]].reshape(-1, 4)
     g[dest[extra["position"]]] = extra["global"]
-    # Each contiguous source block visits the destination once, in original ion order.
     for lo in range(0, len(d["original"]), 2048):
         src = d["original"][lo : lo + 2048]
         lengths = d["off"][src + 1] - d["off"][src]

@@ -82,7 +82,6 @@ def within_molecule_auroc(scores_wrong: np.ndarray, y_correct: np.ndarray) -> fl
         return None
     sw = scores_wrong[is_wrong]
     sr = scores_wrong[is_right]
-    # Exact Mann-Whitney U (with 0.5 credit for ties)
     diff = sw[:, None] - sr[None, :]
     u = float((diff > 0).sum()) + 0.5 * float((diff == 0).sum())
     return u / float(n_w * n_r)
@@ -103,8 +102,8 @@ def top_k_wrong_hit_rate(scores_wrong: np.ndarray, y_correct: np.ndarray, k: int
 
 def compute_plddt_loss(
     out: dict[str, torch.Tensor],
-    atom_valid: torch.Tensor,  # (2*B, 2, A)
-    y_mcs: torch.Tensor,  # (B, A) float32 in [0, 1]
+    atom_valid: torch.Tensor,
+    y_mcs: torch.Tensor,
     *,
     w_rank: float = 0.30,
     w_true: float = 0.30,
@@ -114,8 +113,8 @@ def compute_plddt_loss(
     shuf_target: float = 0.15,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute supervised MCS BCE + within-molecule ranking + anti-shortcut shuffled-spectrum loss."""
-    atom_logit = out["atom_logit"]  # (2*B, 2, A)
-    mol_score = out["mol_score"]  # (2*B, 2)
+    atom_logit = out["atom_logit"]
+    mol_score = out["mol_score"]
     B = y_mcs.shape[0]
 
     z_true_r = atom_logit[:B, 0, :]
@@ -123,16 +122,14 @@ def compute_plddt_loss(
     av_true_r = atom_valid[:B, 0, :]
     av_cand_r = atom_valid[:B, 1, :]
 
-    # 1. Per-atom MCS BCE on near-miss candidate (mean per molecule, then across batch)
     bce_cand_raw = F.binary_cross_entropy_with_logits(z_cand_r, y_mcs, reduction="none")
     av_cf = av_cand_r.float()
     n_ca = av_cf.sum(dim=-1).clamp_min(1.0)
     l_mcs = ((bce_cand_raw * av_cf).sum(dim=-1) / n_ca).mean()
 
-    # 2. Within-molecule pairwise ranking loss (differentiable AUROC surrogate: right atoms > wrong atoms)
     is_r = (y_mcs >= 0.5) & av_cand_r
     is_w = (y_mcs < 0.5) & av_cand_r
-    pair_mask = is_r[:, :, None] & is_w[:, None, :]  # (B, A, A)
+    pair_mask = is_r[:, :, None] & is_w[:, None, :]
     diff_rw = z_cand_r[:, :, None] - z_cand_r[:, None, :]
     pair_loss = F.softplus(-diff_rw) * pair_mask.float()
     pair_cnt = pair_mask.float().sum(dim=(1, 2))
@@ -140,23 +137,18 @@ def compute_plddt_loss(
     l_rank_per = torch.where(has_pair, pair_loss.sum(dim=(1, 2)) / pair_cnt.clamp_min(1.0), torch.zeros_like(pair_cnt))
     l_rank = l_rank_per.sum() / has_pair.float().sum().clamp_min(1.0)
 
-    # 3. Per-atom BCE=1 on G_true under real spectrum (calibrates truths for Gate 3)
     bce_true_raw = F.binary_cross_entropy_with_logits(z_true_r, torch.ones_like(z_true_r), reduction="none")
     av_tf = av_true_r.float()
     l_true = ((bce_true_raw * av_tf).sum(dim=-1) / av_tf.sum(dim=-1).clamp_min(1.0)).mean()
 
-    # 4. Molecule-level pair contrast on real spectrum: mol_score(G_true) > mol_score(G_cand)
     margin_real = mol_score[:B, 0] - mol_score[:B, 1]
     l_pair = F.softplus(-4.0 * margin_real).mean()
 
-    # 5. Anti-Shortcut Shuffled-Spectrum Controls on mass-matched foreign spectra (bags B..2B-1)
-    z_shuf = atom_logit[B:, :, :]  # (B, 2, A)
+    z_shuf = atom_logit[B:, :, :]
     av_shuf = atom_valid[B:, :, :].float()
     n_sa = av_shuf.sum(dim=-1, keepdim=True).clamp_min(1.0)
     z_shuf_mean = (z_shuf * av_shuf).sum(dim=-1, keepdim=True) / n_sa
-    # 5a. Within-molecule variance -> 0 (destroys graph-topology prior!)
     l_shuf_var = (((z_shuf - z_shuf_mean).square() * av_shuf).sum(dim=-1) / n_sa.squeeze(-1)).mean()
-    # 5b. Uniform low probability target on foreign spectra (guarantees SwapGuard perm & med_rho PASS!)
     tgt_null = torch.full_like(z_shuf, float(shuf_target))
     bce_null = F.binary_cross_entropy_with_logits(z_shuf, tgt_null, reduction="none")
     l_shuf_null = ((bce_null * av_shuf).sum(dim=-1) / n_sa.squeeze(-1)).mean()
@@ -304,14 +296,13 @@ def evaluate_plddt_val(
                 feats["atom_peak_bias"],
                 feats["bond_adj"],
             )
-        p_np = out["p_atom"].float().cpu().numpy()  # (2*B, 2, A)
-        ms_np = out["mol_score"].float().cpu().numpy()  # (2*B, 2)
+        p_np = out["p_atom"].float().cpu().numpy()
+        ms_np = out["mol_score"].float().cpu().numpy()
         v1_err_np = (feats["e_abs_v1"] - feats["e_supp_v1"]).float().cpu().numpy()
 
         for b_i, pid in enumerate(sub_idx.tolist()):
             na = int(n_atoms_arr[pid])
             y_gt = y_atom_all[pid, :na].astype(np.float32)
-            # Wrong-atom scores = 1 - p_atom
             wr_r = 1.0 - p_np[b_i, 1, :na]
             wr_s = 1.0 - p_np[B + b_i, 1, :na]
             v1_r = v1_err_np[b_i, 1, :na]
@@ -382,13 +373,11 @@ def train_atom_plddt(
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
-    # 1. Load frozen SpecUni v29 backbone
     ckpt_p = Path(tcfg.specuni_ckpt)
     if not ckpt_p.is_absolute():
         ckpt_p = root / ckpt_p
     specuni = load_frozen_specuni(ckpt_p, device)
 
-    # 2. Load V4-clean MCS dataset & shared PackedStore / PackedSpectra
     ds_dir = Path(tcfg.dataset_dir)
     if not ds_dir.is_absolute():
         ds_dir = root / ds_dir
@@ -413,7 +402,6 @@ def train_atom_plddt(
     val_idx = np.flatnonzero(split_arr == 1)[: tcfg.val_max_pairs]
     print(f"[train_plddt] loaded {len(train_idx)} train pairs, {len(val_idx)} val pairs", flush=True)
 
-    # 3. Build trainable AtomPLDDTHead + EMA + optimizer
     if hcfg is None:
         hcfg = AtomPLDDTConfig(
             d_mol=int(specuni.cfg.d_mol),
@@ -450,7 +438,6 @@ def train_atom_plddt(
         rng = np.random.default_rng(tcfg.seed + ep * 1009)
         order = rng.permutation(train_idx)
 
-        # Background packing prefetch thread so GPU never stalls waiting on CPU FastBagPacker
         q: queue.Queue = queue.Queue(maxsize=6)
         stop_evt = threading.Event()
 
@@ -531,7 +518,6 @@ def train_atom_plddt(
                 torch.nn.utils.clip_grad_norm_(head.parameters(), tcfg.grad_clip)
                 opt.step()
 
-                # Update EMA weights
                 with torch.no_grad():
                     d_ema = tcfg.ema_decay
                     for pe, p in zip(ema_head.parameters(), head.parameters(), strict=True):
@@ -575,7 +561,6 @@ def train_atom_plddt(
             flush=True,
         )
 
-        # Save best checkpoint by val_auroc_gap (requires positive gap & clean shuf)
         if val_m["auroc_gap"] > best_gap:
             best_gap = val_m["auroc_gap"]
             best_val = val_m

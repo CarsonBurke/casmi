@@ -44,7 +44,7 @@ def test_noise_is_candidate_independent(setup):  # noqa: F811 -- pytest fixture 
     store, spectra = setup
     torch.manual_seed(0)
     model = ForwardModel(replace(CFG, noise_gate="peak")).eval()
-    with torch.no_grad():  # make the gate depend on its inputs
+    with torch.no_grad():
         model.peak_noise.out.weight.normal_()
         for mlp in model.peak_noise.mlps:
             mlp[-1].weight.normal_(std=0.1)
@@ -72,7 +72,6 @@ def test_noise_ignores_batch_position_and_neighbours(setup, autocast):  # noqa: 
         model.peak_noise.out.weight.normal_()
         for mlp in model.peak_noise.mlps:
             mlp[-1].weight.normal_(std=0.1)
-    # (items, index of spectrum 0 among the batch's spectra)
     layouts = [([(0, [0])], 0), ([(1, [3, 4]), (2, [0])], 2), ([(2, [5]), (0, [1, 0]), (1, [6])], 2)]
     gates = []
     for items, position in layouts:
@@ -95,16 +94,14 @@ def test_starts_at_constant_gate_and_is_a_proper_mixture(setup):  # noqa: F811 -
         out = model(batch)
     real = batch["peak_w"] > 0
     torch.testing.assert_close(out["noise_gate"][real], torch.full((int(real.sum()),), PEAK_NOISE_INIT))
-    # The item distribution is gate-free and normalised per spectrum.
     valid = ((batch["item_valid"][:, None] >> torch.arange(ITEMS)) & 1) == 1
     per_row = torch.logsumexp(out["log_item"].masked_fill(~valid, -torch.inf), -1)
     mass = torch.zeros(len(batch["spec_valid"])).index_add_(0, batch["row_spec"].long(), per_row.exp())
     torch.testing.assert_close(mass[:n], torch.ones(n))
-    # spec_ll = sum_p w_p log(sigmoid(t_p) / range + sigmoid(-t_p) * item density), item density from the export.
     model.eval()
     with torch.no_grad():
         out = model(batch)
-        dens = gate_free_density(out, batch, model)  # log(item density * range)
+        dens = gate_free_density(out, batch, model)
     t = out["noise_gate"]
     log_range = batch["log_range"][batch["peak_spec"].long()]
     peak = torch.logaddexp(torch.nn.functional.logsigmoid(t), torch.nn.functional.logsigmoid(-t) + dens) - log_range
@@ -143,7 +140,7 @@ def test_initialise_replaces_the_gate(setup, tmp_path, monkeypatch):  # noqa: F8
             torch.testing.assert_close(state[k], v)
     for k, v in fresh.items():
         torch.testing.assert_close(state[k], v)
-    with pytest.raises(ValueError):  # any other recipe difference still fails
+    with pytest.raises(ValueError):
         initialise(ForwardModel(replace(regated.model, d_pair=8)), ckpt,
                    TrainConfig(model=replace(regated.model, d_pair=8)), {})
     initialise(ForwardModel(CFG), ckpt, cfg, {})

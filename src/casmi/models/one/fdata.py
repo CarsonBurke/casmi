@@ -53,11 +53,11 @@ from casmi.forward.data import (
 
 H = ELEMENT_INDEX["H"]
 OX = ELEMENT_INDEX["O"]
-N_EL = 16  # formula vector length (`casmi.chem.ELEMENTS`)
+N_EL = 16
 MAX_WATER = 2
 PEAKS = 128
-CE_SLOTS = 6  # `casmi.spectra.MAX_CE_VALUES`
-MAX_HS = 4  # `casmi.one.graphs.MAX_HS`: the trunk's node classes (hydrogens 0..4, charge -1..+1)
+CE_SLOTS = 6
+MAX_HS = 4
 
 
 @dataclass(frozen=True)
@@ -71,10 +71,6 @@ class Shape:
     peaks: int = PEAKS
 
 
-# Per atom bucket: rows and fragment slots. Per bucket of kgroups / ksel records, fragments p50/p95/p99 and
-# distinct formulas p99/max: 0: 423/609/691, 345/511; 1: 632/1307/2021, 727/1398; 2: 2592/7728/8107, 2313/2939;
-# 3: 2211/7104/7979, 2309/3082. `frags` holds every formula of buckets 0 and 2 and the p99 of 1 and 3. A record's
-# distinct kept formulas never outnumber its kept fragments, so `formulas` = `frags` never refuses a structure.
 SHAPES = (
     Shape(24, 128, 640, 640, 512, 512 * 220),
     Shape(40, 96, 1280, 1280, 384, 384 * 260),
@@ -101,22 +97,22 @@ def bucket_of(n_atoms: int) -> int:
 @dataclass
 class Record:
     """One structure's arrays as the batch needs them (`record`)."""
-    element: np.ndarray  # (n,)
-    node: np.ndarray  # (n,) node class (`casmi.one.graphs.node_class`)
-    bonds: np.ndarray  # (m, 2)
-    order: np.ndarray  # (m,) bond class 1..4
-    formula: np.ndarray  # (16,) with H
+    element: np.ndarray
+    node: np.ndarray
+    bonds: np.ndarray
+    order: np.ndarray
+    formula: np.ndarray
     charge: int
-    lo: np.ndarray  # (F,) uint64 atom masks of the kept fragments
+    lo: np.ndarray
     hi: np.ndarray
-    cuts: np.ndarray  # (F,) cut count
-    cut_in: np.ndarray  # (F, 3) atom inside the fragment of each cut bond (-1 none)
-    cut_out: np.ndarray  # (F, 3) the bond's other atom
-    frag_u: np.ndarray  # (F,) index into `u_formula`
-    u_mass: np.ndarray  # (U,) the kept formulas' masses
-    u_h: np.ndarray  # (U,) hydrogens
-    u_o: np.ndarray  # (U,) oxygens
-    u_formula: np.ndarray  # (U, 16) element counts with H
+    cuts: np.ndarray
+    cut_in: np.ndarray
+    cut_out: np.ndarray
+    frag_u: np.ndarray
+    u_mass: np.ndarray
+    u_h: np.ndarray
+    u_o: np.ndarray
+    u_formula: np.ndarray
 
 
 @njit(cache=True)
@@ -208,7 +204,7 @@ def match_peaks(peak_mz, item_mz, item_ok, base, order, tol_ppm, tol_abs, out_pe
         for q in range(P):
             p = by_mz[q]
             x = peak_mz[p]
-            if not np.isfinite(x):  # no item is within any tolerance of it (the old sort's searchsorted gave none)
+            if not np.isfinite(x):
                 continue
             tol = max(tol_ppm * 1e-6 * x, tol_abs)
             while a < U and sb[a] < x - tol - off - 1e-6:
@@ -229,7 +225,6 @@ def match_peaks(peak_mz, item_mz, item_ok, base, order, tol_ppm, tol_abs, out_pe
                     h_mz = np.concatenate((h_mz, np.empty(cap - n, np.float64)))
                 h_peak[n], h_item[n], h_mz[n] = p, u * J + j, m
                 n += 1
-    # Group by peak (counting sort), then each peak's few hits by (m/z, item) (insertion sort).
     first = np.zeros(P + 1, np.int64)
     for i in range(n):
         first[h_peak[i] + 1] += 1
@@ -300,19 +295,13 @@ class Spectra:
 def spectrum(spectra: Spectra, s: int) -> Spectrum:
     a, b = spectra.off[s], spectra.off[s + 1]
     mz, w = np.asarray(spectra.mz[a:b], np.float64)[:PEAKS], np.asarray(spectra.w[a:b], np.float32)[:PEAKS]
-    feat = peak_features(mz, w.astype(np.float64) ** 2, float(spectra.precursor_mz[s]))  # intensity up to a scale
+    feat = peak_features(mz, w.astype(np.float64) ** 2, float(spectra.precursor_mz[s]))
     return Spectrum(mz=mz, w=w, feat=feat, lib=int(spectra.lib_id[s]), domain=int(spectra.domain_id[s]),
                     adduct=int(spectra.adduct_id[s]), ce=spectra.ce[s].astype(np.float32),
                     pmz=float(spectra.precursor_mz[s]), charge=int(spectra.charge[s]),
                     carrier_mass=float(spectra.carrier_mass[s]), carrier_h=int(spectra.carrier_h[s]))
 
 
-# Wire batches (`Batch.empty(shape, wire=True)`): the same batch in fewer bytes to collate, share, pin and copy, made
-# whole on the device by `on_device` into tensors equal to a plain batch's. Integer fields travel in the narrowest
-# dtype their values fit (bounded by the shape: `wire_bounds`, checked at `Batch.empty`); u_mass travels in float64
-# (the device casts it as the plain batch's float32); `item_valid` (S, U, ITEMS) bool, half of a plain batch's
-# bytes, is not sent: the device recomputes it from the formulas' masses, hydrogens and oxygens and the spectra's
-# charge, carrier and precursor (`device_item_valid`, the same float64 arithmetic as `item_table`).
 WIRE = {"element": np.int8, "node": np.int8, "edge": np.int8, "formula": np.int16, "charge": np.int16,
         "frag_cuts": np.int8, "cut_in": np.int8, "cut_out": np.int8, "frag_u": np.int16, "u_mass": np.float64,
         "spec_row": np.int16, "lib": np.int16, "domain": np.int16, "adduct": np.int16, "mode": np.int8,
@@ -392,8 +381,8 @@ class Batch:
     rows: int = 0
     spectra: int = 0
     edges: int = 0
-    keys: list = field(default_factory=list)  # per row the caller's key
-    buf: np.ndarray | None = None  # a wire batch's flat buffer (`Wire`), whose views `v` are
+    keys: list = field(default_factory=list)
+    buf: np.ndarray | None = None
 
     @property
     def wire(self) -> bool:
@@ -425,12 +414,11 @@ class Batch:
         if n > sh.atoms:
             raise ValueError(f"{n} atoms in a {sh} batch")
         if self.wire:
-            for sp in specs:  # before anything is written: the wire dtypes of the spectrum-side fields
+            for sp in specs:
                 if not (max(abs(sp.lib), abs(sp.domain), abs(sp.adduct)) < 2**15 and abs(sp.charge) < 2**7
                         and abs(sp.carrier_h) < 2**7):
                     raise OverflowError(f"a spectrum overflows the wire dtypes: lib {sp.lib}, domain {sp.domain}, "
                                         f"adduct {sp.adduct}, charge {sp.charge}, carrier_h {sp.carrier_h}")
-        # Edges first (the only capacity that needs the matching to know).
         S0, E0 = self.spectra, self.edges
         e = E0
         valid = []
@@ -444,7 +432,7 @@ class Batch:
                 v["e_valid"][E0:sh.edges] = False
                 return False
             v["e_peak"][e:end] += (S0 + j) * sh.peaks
-            v["e_item"][e:end] += (S0 + j) * sh.formulas * ITEMS  # (U, ITEMS) of the record -> (S, U_cap, ITEMS)
+            v["e_item"][e:end] += (S0 + j) * sh.formulas * ITEMS
             e = end
             valid.append((ok, item_deltas(mz, ok, rec.u_mass)))
         v["e_valid"][E0:e] = True
@@ -502,12 +490,12 @@ def device_item_valid(t: dict) -> torch.Tensor:
     dev = t["u_mass"].device
     row = t["spec_row"].long()
     U = t["u_mass"].shape[1]
-    j = torch.arange(N_H * N_LOSS * N_CARRIER, device=dev)  # item j = (hi * N_LOSS + loss) * N_CARRIER + k
+    j = torch.arange(N_H * N_LOSS * N_CARRIER, device=dev)
     k, loss, h = j % N_CARRIER, (j // N_CARRIER) % N_LOSS, j // (N_CARRIER * N_LOSS) - 3
     charge, carrier = t["s_charge"].long(), t["s_carrier_mass"]
-    sign = torch.where(charge > 0, 1, -1)  # protonation's hydrogen, and its mass's sign
+    sign = torch.where(charge > 0, 1, -1)
     proton = k[None] == 0
-    delta = torch.where(proton, (sign.double() * M_H)[:, None], carrier[:, None])  # (S, ITEMS)
+    delta = torch.where(proton, (sign.double() * M_H)[:, None], carrier[:, None])
     dh = torch.where(proton, sign[:, None], t["s_carrier_h"].long()[:, None])
     m = t["u_mass"][row][:, :, None] + (h.double() * M_H)
     m = m - loss.double() * M_H2O
@@ -515,12 +503,12 @@ def device_item_valid(t: dict) -> torch.Tensor:
     m = m - (charge.double() * ELECTRON)[:, None, None]
     pmz = t["s_pmz"]
     bound = pmz + torch.clamp(MATCH_PPM * 1e-6 * pmz, min=MATCH_ABS)
-    u_h, u_o = t["u_h"][row].long(), t["u_o"][row].long()  # (S, U)
+    u_h, u_o = t["u_h"][row].long(), t["u_o"][row].long()
     ok = (m > 1.0) & (m <= bound[:, None, None])
     ok &= (u_h[:, :, None] + h + dh[:, None] - 2 * loss) >= 0
     ok &= (loss <= MAX_WATER) & (u_o[:, :, None] >= loss)
     ok &= (proton | ~torch.isnan(carrier)[:, None])[:, None]
-    present = torch.arange(U, device=dev) < t["u_n"][row].long()[:, None]  # (S, U)
+    present = torch.arange(U, device=dev) < t["u_n"][row].long()[:, None]
     return ok & (present & t["spec_valid"][:, None])[:, :, None]
 
 

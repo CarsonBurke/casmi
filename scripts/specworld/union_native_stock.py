@@ -164,7 +164,6 @@ def _external(data: Path, scope: str, release: Path, stock: dict, vocab: tuple[s
         raise ValueError("stock held physical archives disagree on spectra or adduct vocabulary")
     _physical_stamps(path, stage_data["spectra_stamps"], {p.name for p in path.glob("*.npy")})
     _physical_stamps(stage.parent, {"bags.parquet": stage_data["outputs"]["bags.parquet"]}, {"bags.parquet"})
-    # Both receipts identify the same physical bytes. Use the signed array stamps and boot rebind.
     _physical_stamps(raw, peak_data["raw"], {"intensity.npy", "meta.parquet", "mz.npy", "peak_off.npy"})
     _query_stamps(raw, recipient["physical"])
     fields = ["qid", "bag_id", "spectra"]

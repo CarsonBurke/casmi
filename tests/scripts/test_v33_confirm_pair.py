@@ -253,8 +253,6 @@ def test_family_graph_keeps_excluded_bridges_and_denies_overlap():
 
 
 def test_cluster_mrr_all_owners_and_ties():
-    # IDs 10 and 20 share one family and have opposite effects. Sampling them
-    # independently would give a different interval. IDs 40 and 50 are absent.
     families = {10: 1, 20: 1, 30: 2, 40: 2, 50: 2}
     meta = [dict(owner_id=str(i), metric_keys=["t", "r"], is_true=[1, 0]) for i in (20, 30, 10)]
     scores = np.array([[0, 1], [1, 0], [1, 0], [1, 1], [1, 0], [0, 1]], float)

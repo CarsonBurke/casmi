@@ -29,15 +29,15 @@ def test_fit_recovers_the_rule_its_truths_are_drawn_from():
     pick = np.array([rng.choice(per, p=r / r.sum()) for r in p])
     true = np.zeros(len(q), bool)
     true[np.arange(nq) * per + pick] = True
-    held = {"generated_one": -2.5, "generated_deep": -2.5}  # no rows of either class: held where they are told
+    held = {"generated_one": -2.5, "generated_deep": -2.5}
     f = ScalarPrior.fit(cls_, lit, u, q, true, np.ones(nq), ridge=0.0, held=held)
     assert f["queries"] == nq and f["ce"] < f["ce_start"] and f["held"] == held
     assert f["tau"] == pytest.approx(tau, rel=0.1) and f["gamma"] == pytest.approx(gamma, abs=0.1)
     nat = f["beta"]["natural"]
-    assert nat == f["beta_start"]["natural"]  # the shift
+    assert nat == f["beta_start"]["natural"]
     for c, off in held.items():
         assert f["beta"][c] == pytest.approx(nat + off)
-    for c, b in beta.items():  # identified relative to natural
+    for c, b in beta.items():
         assert f["beta"][c] - nat == pytest.approx(b - beta["natural"], abs=0.15), c
     m = ScalarPrior()
     m.load_fit(f)
@@ -47,8 +47,8 @@ def test_fit_recovers_the_rule_its_truths_are_drawn_from():
 
 def test_fit_leaves_out_queries_without_a_truth_score():
     q = np.array([0, 0, 1, 1, 2, 2])
-    true = np.array([1, 0, 1, 0, 0, 0], bool)  # query 2 has no truth row
-    u = np.array([1.0, 0.0, np.nan, 0.0, 0.0, 1.0])  # query 1's truth unread
+    true = np.array([1, 0, 1, 0, 0, 0], bool)
+    u = np.array([1.0, 0.0, np.nan, 0.0, 0.0, 1.0])
     f = ScalarPrior.fit(np.array([0, 2, 0, 2, 0, 2], np.uint8), np.zeros(6, np.float32), u, q, true, np.ones(3))
     assert f["queries"] == 1 and np.isfinite(f["ce"])
 
@@ -69,7 +69,7 @@ def test_molecule_classes_read_the_structure_database(tmp_path):
     assert [PRIOR_CLASSES[c] for c in cls_] == ["pubchem_lit", "pubchem", "pubchem", "natural", "generated_one",
                                                 "pubchem_lit"]
     np.testing.assert_array_equal(lit, [5, 0, 0, 0, 0, 5])
-    cls_[0], lit[0] = 0, 0  # writable: `train.s2_classes` relabels drawn rows in place
+    cls_[0], lit[0] = 0, 0
 
 
 def test_molecule_classes_read_the_key_index_as_the_scan_and_only_while_current(tmp_path, monkeypatch):
@@ -78,23 +78,23 @@ def test_molecule_classes_read_the_key_index_as_the_scan_and_only_while_current(
     from casmi.omni.prior import _class_index, build_class_index
 
     db = tmp_path / "db.parquet"
-    k = {c: c * 14 for c in "ABCDE"}  # InChIKey14s: 14 ASCII characters
+    k = {c: c * 14 for c in "ABCDE"}
     pl.DataFrame({"ik14": [k["D"], k["A"], k["C"], k["B"], k["A"], None],
                   "in_pubchem": [False, True, True, True, True, True],
                   "in_coconut": [True, False, False, False, False, False], "in_lotus": [False] * 6,
                   "pc_literature": [None, 5, None, 0, 5, 9]}).write_parquet(db)
     ik = pl.Series([k["A"], k["B"], k["C"], k["D"], k["E"], k["A"], None, "", "A" * 13, "A" * 15, "É" * 14])
     scanned = molecule_classes(ik, db)
-    assert build_class_index(db)["keys"] == 4 and _class_index(db) is not None  # the null key left out
+    assert build_class_index(db)["keys"] == 4 and _class_index(db) is not None
     assert build_class_index(db)["keys"] == 4 and not list(tmp_path.glob("*.tmp*")) + list(tmp_path.glob("*.old*"))
     indexed = molecule_classes(ik, db)
     for a, b in zip(scanned, indexed, strict=True):
         np.testing.assert_array_equal(a, b)
-    indexed[0][0] = 0  # writable
-    os.utime(db, ns=(1, 1))  # a database changed since: the index is stale, the scan reads
+    indexed[0][0] = 0
+    os.utime(db, ns=(1, 1))
     assert _class_index(db) is None
     build_class_index(db)
-    monkeypatch.setattr("casmi.omni.prior._rules", lambda: "other")  # the class rules changed since: stale too
+    monkeypatch.setattr("casmi.omni.prior._rules", lambda: "other")
     assert _class_index(db) is None
     pl.DataFrame({"ik14": ["SHORT"], "in_pubchem": [True], "in_coconut": [False], "in_lotus": [False],
                   "pc_literature": [0]}).write_parquet(db)
@@ -122,7 +122,7 @@ def test_fit_identifies_generated_from_generated_truths_and_reports_the_implied_
     f = ScalarPrior.fit(cls_, lit, u, q, true, np.ones(nq), ridge=0.0)
     nat = f["beta"]["natural"]
     assert nat == f["beta_start"]["natural"] and f["held"] == {}
-    assert f["beta"]["generated_one"] - nat == pytest.approx(0.5, abs=0.1)  # 1.0 - 0.5
-    assert f["beta"]["generated_deep"] == f["beta"]["generated_one"]  # no rows: generated_one's
+    assert f["beta"]["generated_one"] - nat == pytest.approx(0.5, abs=0.1)
+    assert f["beta"]["generated_deep"] == f["beta"]["generated_one"]
     share = ScalarPrior.implied_share(f, cls_, lit, u, q, np.ones(nq), cls_ != 0)
-    assert share == pytest.approx(1 - true[cls_ == 0].sum() / nq, abs=0.02)  # the fit reproduces the truths' share
+    assert share == pytest.approx(1 - true[cls_ == 0].sum() / nq, abs=0.02)

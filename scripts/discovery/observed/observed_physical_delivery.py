@@ -21,7 +21,6 @@ ROOT = Path("data/tmp/discovery_observed_physical_20261212/environment")
 BUNDLE = ROOT / "bundle"
 LABEL = "casmi-discovery-"
 READER = {"manifest.json", "run.py", "serve.zip", "products.npy", "environment.pt"}
-# Linux _IOW(0x94, 13, struct file_clone_range)
 CLONE_RANGE = 0x4020940D
 ALIGN = 4096
 

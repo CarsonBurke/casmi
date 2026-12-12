@@ -42,8 +42,6 @@ class Compositions:
         total = np.logaddexp.reduceat(score[self.i, self.j], self.starts)
         value = np.zeros(n)
         value[self.owner[self.correct]] = total[self.correct]
-        # Missing compositions receive no credit. Their undefined conditional
-        # metrics are excluded explicitly when aggregating conditional terms.
         above, tie = metric.place(total, value[self.owner])
         better = np.bincount(self.owner[above], minlength=n)
         equal = np.bincount(self.owner[tie & ~self.correct], minlength=n)

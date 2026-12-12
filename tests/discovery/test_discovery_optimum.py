@@ -33,8 +33,6 @@ def test_inverse_handles_no_slack_and_impossible_targets():
 
 
 def test_top25_tail_includes_retained_answers_with_zero_credit():
-    # Two equally weighted answers, one receives half credit and one
-    # is retained but falls below 25. A fixed-rank rewrite may recover both.
     view = dict(
         scores=dict(direct=0.25),
         direct=dict(

@@ -9,8 +9,6 @@ from scripts.discovery.direct_issue import DIRECT
 
 
 def fixture(*, neutral=False):
-    # Family 2 crosses both library and fold boundaries. Family 8 contains
-    # two excluded acquisitions, one from each side of the receiving split.
     family = np.array([0, 1, 2, 3, 4, 2, 5, 6, 7, 8, 8, 9])
     active = family != 8
     width = np.array([2, 3, 2, 27, 3, 2, 3, 3, 2, 3, 2, 3])
@@ -23,7 +21,6 @@ def fixture(*, neutral=False):
     x[:, 0] = -np.log1p(j)
     x[:, 2] = (j == 1) & (owner != 3)
     x[:, 6] = -((owner + j) % 3) / 3
-    # Query 3 had no writer at original issue. Search ranks 25 and 26 tie.
     fallback = np.where(owner == 3, -j, np.nan)
     fallback[start[3] + 25] = -24
     outside = np.column_stack([np.ones(len(width)), np.log(width), np.arange(len(width)) / 10])
@@ -59,7 +56,6 @@ def test_externally_excluded_rows_and_cross_axis_relatives_cannot_affect_fits(ax
     rr, trained = fit(menu, y, family, axis, active)
     row = trained[str(receiving)]
     assert (row["train"], row["test"], row["purged"]) == (6, 3, 1)
-    # Independent row selection, including the unlabeled outside event at q8.
     train = np.array([1, 4, 6, 7, 8, 11])
     slots = np.isin(menu.owner, train)
     starts = np.flatnonzero(np.r_[True, np.diff(menu.owner[slots]) != 0])
@@ -70,8 +66,6 @@ def test_externally_excluded_rows_and_cross_axis_relatives_cannot_affect_fits(ax
         np.testing.assert_array_equal(rr[name][[5, 8]], [0.0, 0.0])
         assert rr[name][3] == pytest.approx(0.5 / 25)
 
-    # Poison the two excluded owners, then the entire receiving partition
-    # and its nonreceiving relative. No last-stage calibration may see them.
     for owners in ([9, 10], [0, 2, 3, 5]):
         touched = np.isin(menu.owner, owners)
         y[touched] = False
@@ -86,7 +80,7 @@ def test_externally_excluded_rows_and_cross_axis_relatives_cannot_affect_fits(ax
             for name in evidence.METHODS:
                 np.testing.assert_array_equal(again[name], rr[name])
         else:
-            assert replacement != trained  # positive control, poison is observable off-fold
+            assert replacement != trained
 
 
 def test_silent_writers_reduce_to_unmodified_direct_including_outside_calibration():

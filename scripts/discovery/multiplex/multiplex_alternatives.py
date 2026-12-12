@@ -24,8 +24,6 @@ FLAGS = "c73c5272175a52d0c54cd4ef1e6ff79a2b324b8e2c691e314b09fc081cebe495"
 
 
 def source(x):
-    # Recover acquisition and label permutation from the signed public role
-    # with no second copy of the physical spectra.
     path = issue.view.ROOT / "receipt.json"
     proof = json.loads(issue.view.fit_projection._read(path, release.MEASURED))
     rows = issue.census()

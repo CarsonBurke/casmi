@@ -11,7 +11,6 @@ from casmi.inverse import atom_endpoint as first
 def _boundary(i, j, SPAN, U, V, MASS, real):
     si = tl.load(SPAN + i, real, other=0).to(tl.int32)
     sj = tl.load(SPAN + j, real, other=0).to(tl.int32)
-    # Retain the component containing the other edge.
     inside = ((sj & 127) >= (si & 127)) & ((sj & 127) <= ((si >> 7) & 127))
     keep_v = inside == ((si & 16384) != 0)
     u = tl.load(U + i, real, other=0).to(tl.int32)

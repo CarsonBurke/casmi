@@ -8,9 +8,9 @@ from casmi.forward.reference import Neighbours, formula_keys
 from casmi.molstore import MolStore, build_store
 
 SMILES = [
-    "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12",  # kaempferol
-    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)ccc12",  # fisetin: kaempferol's 5-OH moved to 3' (same formula)
-    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",  # quercetin: kaempferol plus a 3'-OH
+    "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12",
+    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)ccc12",
+    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
 ]
 KAEMPFEROL, FISETIN, QUERCETIN = range(3)
 
@@ -36,7 +36,7 @@ def test_relations(ctx):
     assert sites(store, QUERCETIN, c, KAEMPFEROL).relation == "one-site delta"
     s = sites(store, FISETIN, c, KAEMPFEROL)
     assert s.relation == "same formula"
-    assert len(s.target_sites) == 2 and len(s.reference_sites) == 2  # the moved hydroxyl's old and new sites
+    assert len(s.target_sites) == 2 and len(s.reference_sites) == 2
     assert sites(store, KAEMPFEROL, c, KAEMPFEROL).relation == "same formula, fully mapped"
 
 
@@ -55,6 +55,5 @@ def test_local_shift_reaches_a_moved_site_counterpart(ctx):
     b_ring = formula_keys(fv)[rows] == catechol
     assert b_ring.any() and not s.delta.any()
     assert (keys[b_ring] == phenol).any()
-    # Every fragment keeps its own formula among its candidate keys (fragments without unmapped atoms).
     clean = (keys == formula_keys(fv)[rows][:, None]).any(1)
     assert clean.mean() > 0.2

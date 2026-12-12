@@ -71,8 +71,6 @@ def test_shift_inverts_joint_preference_but_leaves_conditional_fixed():
 
 
 def _ragged():
-    # Noncontiguous groups with sparse origin IDs, partial and empty support,
-    # one absent answer, and a singleton. Numerical range exceeds exp(float64).
     start = np.array([0, 6, 10, 13, 15])
     origin = np.array([9999, 4, 9999, 4, 9999, 4, 4, 5, 4, 4, 4, 4, 4, 9, 9, 9])
     logits = np.array(

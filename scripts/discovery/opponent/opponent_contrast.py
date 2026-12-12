@@ -55,7 +55,6 @@ def read(name):
 
 
 def exposed(name):
-    # Head-contest stores labels too. Access only signed pre-label fields, never its grader.
     d = read_receipt(data.one.ROOT / (name + ".json"), head.PINS[name])
     path = data.one.ROOT / (name + ".npz")
     require(d["program"] == digest(data.one.__file__) and digest(path) == d["sha256"], "changed v13")

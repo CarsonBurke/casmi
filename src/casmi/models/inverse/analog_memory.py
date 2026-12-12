@@ -74,8 +74,6 @@ def _project(values):
                 cells[i, k] = cell
                 weights[i, k] = x[3]
                 k += 1
-        # Merge repeated occurrences only during search. All individual peaks
-        # keep their acquisition assignment for the precise alignment.
         indices = np.argsort(cells[i, :k])
         old = cells[i, :k].copy()
         old_weight = weights[i, :k].copy()
@@ -150,7 +148,6 @@ def _lookup(index, cells, weight, query, depth):
                     scores[index.owner[h]] += v * index.weight[h]
         if not norm > 0:
             continue
-        # Strict comparison retains lower signed owner ordinal on exact ties.
         for j in range(n):
             s = scores[j]
             if s <= affinity[i, depth - 1]:

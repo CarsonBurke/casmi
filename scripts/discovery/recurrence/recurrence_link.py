@@ -64,8 +64,6 @@ class Extra(NamedTuple):
 
 @njit(cache=True, inline="always")
 def endpoints(a, b, c, second):
-    # Same addresses as cleavage_two_pack. The offset separates the local
-    # ring axis from bridges even when the two have the same ordinal.
     if not second:
         left = 2 * a + b
         return left, left, left

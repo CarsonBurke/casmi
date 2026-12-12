@@ -102,8 +102,6 @@ def run(nominees: Path, queries: Path, spectra: Path, checkpoint: Path, sha256: 
     table = rows.select("qid", ik14=pl.col("key"), smiles=pl.col("smiles"))
     out.mkdir(parents=True)
     with TemporaryDirectory(dir=out, prefix=".omni-") as scratch:
-        # Fit to these novel graphs and physical scans. The incumbent's pack contains different drawings.
-        # Keep the verifier's shape family separate from the larger incumbent's process-wide cache.
         server = OmniServer(checkpoint, spectra, amp=torch.float16, shapes=Path(scratch) / "shapes.json",
                             workers=workers, device=device)
         frame = checked_scores(rows, server.score(table, measured, Path(scratch)))

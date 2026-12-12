@@ -15,7 +15,7 @@ def _reference(head, x, x_valid, kv, kv_valid):
         ref = ref + cross(ref, kv, kv_valid[:, None, None, :])
         ref = block(ref, x_valid[:, None, None, :])
     with torch.autocast(x.device.type, enabled=False):
-        state = head.ln(ref[:, 0].float())  # the head reads out in float32
+        state = head.ln(ref[:, 0].float())
         return head.score(state).squeeze(-1), state
 
 
@@ -43,7 +43,6 @@ def test_the_condition_token_only_last_block_scores_as_the_full_stack():
 def _grads(head, fn):
     head.zero_grad(set_to_none=True)
     logit = fn()
-    # a loss shaped like the trainer's: logits of 16 slots per spectrum, cross-entropy to slot 0
     torch.nn.functional.cross_entropy(logit.float().view(-1, 16), torch.zeros(logit.numel() // 16, dtype=torch.long,
                                       device=logit.device)).backward()
     return logit.detach(), {n: p.grad.clone() for n, p in head.named_parameters() if p.grad is not None}
@@ -61,7 +60,7 @@ def test_on_the_gpu_at_the_reference_size_logits_and_gradients_match_the_full_st
     cfg = InverseConfig(mol_tower="graph", graph_d=256, cross_layers=2, cross_heads=8, cross_peaks=64, dropout=0.0)
     torch.manual_seed(0)
     head = CrossHead(cfg).cuda().train()
-    with torch.no_grad():  # zero-initialised outputs would make every block the identity: give them weights
+    with torch.no_grad():
         for m in head.modules():
             if isinstance(m, torch.nn.Linear):
                 m.weight.normal_(0, m.in_features ** -0.5)
@@ -80,5 +79,4 @@ def test_on_the_gpu_at_the_reference_size_logits_and_gradients_match_the_full_st
             torch.testing.assert_close(g, w, rtol=1e-4, atol=1e-4, msg=lambda m, name=name: f"{name}: {m}")
         else:
             err, own = (g.float() - e).norm().item(), (w.float() - e).norm().item()
-            # + 1e-6: a gradient that is exactly 0 in real arithmetic (the score bias under a softmax over slots)
             assert err <= 1.5 * own + 1e-5 * e.norm().item() + 1e-6, (name, err, own, e.norm().item())

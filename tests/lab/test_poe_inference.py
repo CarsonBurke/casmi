@@ -66,7 +66,7 @@ def test_retained_feature_math_and_all_five_fold_scores_are_exact(drop):
     assert actual.equals(feats.select(cont + flags))
     manifest = manifest_for(t, kinds, feats, cont, flags)
     model = serving.PoERanker(manifest)
-    input_table = t.select(list(model.schema)).reverse()  # No labels or unused raw columns.
+    input_table = t.select(list(model.schema)).reverse()
     expected_mean = np.zeros(t.height)
     for k, item in enumerate(manifest["folds"]):
         design = oracle.Design(feats, cont, flags, item["stats"])
@@ -231,7 +231,6 @@ def test_export_reconstructs_original_stats_scores_and_cleared_rr_without_fit(tm
     assert model.path == (artifact_dir / serving.ARTIFACT_NAME).resolve()
     assert model.required_columns == list(model.schema)
     assert model.recipe["ridge"] == .001
-    # Moving/deleting every training input cannot affect portable inference.
     table_path.unlink()
     query_path.unlink()
     fold_path.unlink()

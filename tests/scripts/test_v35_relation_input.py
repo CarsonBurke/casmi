@@ -44,7 +44,6 @@ def test_identity_preserves_signed_zero_and_every_equal_rival():
 
 @pytest.mark.parametrize("tolerance", [0.0, 1e-6, 1e-3, 0.125])
 def test_sweep_recovers_overlapping_nontransitive_intervals(tolerance):
-    # Includes negatives, exact boundary values, chains and sparse matches on a later channel.
     x = np.arange(42, dtype=np.float32)[:, None] * np.array([[0.00025, 0.0005]], np.float32)
     x -= 0.002
     x[0:3, 0] = 0
@@ -61,7 +60,6 @@ def test_sweep_recovers_overlapping_nontransitive_intervals(tolerance):
 
 def test_equal_ordered_measurements_must_survive_every_acquisition():
     data, axes = fixture(3, (1, 0, 2))
-    # The middle global-only scan disambiguates the last graph.
     data["global"][5, 3] = -0.5
     result = read(data, axes)
     assert result["per_acquisition"]["stages"]["active"]["pairs"] == 7
@@ -92,7 +90,7 @@ def test_precise_first_loss_stages(stage):
     if stage == "weight_rounding_only":
         x[1, 7] = np.nextafter(x[1, 7], np.float32(1))
     if stage == "normalized_only":
-        x[:, 9] = [11, 12]  # both normalized residuals saturate at 10/3
+        x[:, 9] = [11, 12]
     if stage == "masked_only":
         x[:, 7] = 0
         x[:, 2] = [1, 2]

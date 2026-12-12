@@ -16,7 +16,6 @@ def _record(atoms, bond=None):
 
 
 def test_cross_shard_atom_order_charge_and_directed_bond():
-    # Legacy charge bytes 4 (clipped +3) and 1 (-1), order reversed.
     a = [1, 1, 0, 4, 0, 0, 0, 1, 1]
     b = [2, 1, 2, 1, 0, 0, 0, 2, 2]
     first = _record([a, b], [1, 0, 2, 1, 0])
@@ -96,7 +95,6 @@ def test_tampered_sidecar_and_frame_rejected(monkeypatch, tmp_path):
 
 
 def test_mass_backstep_keeps_each_shard_through_last_use(monkeypatch):
-    # Physical tiles can return to a previous shard inside a mass interval.
     dest = np.array([0, 1, 4, 5, 2, 3, 6, 7], np.int32)
     loaded = []
 

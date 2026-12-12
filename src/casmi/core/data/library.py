@@ -37,7 +37,7 @@ import polars as pl
 
 from casmi.spectra import LIBRARY, SpectrumStore
 
-PANEL_GNPS_FRESH = LIBRARY.parent / "splits/panel_gnps_fresh.parquet"  # the frozen GNPS fresh-structure panel (Astra)
+PANEL_GNPS_FRESH = LIBRARY.parent / "splits/panel_gnps_fresh.parquet"
 
 STRUCTURES = "structures.parquet"
 STORE = "spectra_store"

@@ -35,7 +35,6 @@ import polars as pl
 from casmi.v8_unify import assert_no_forbidden_features
 from casmi.v10_native.serve import _log_softmax_per_group, _sigmoid, _z_col
 
-# Flagship v11 native SpecEmbed-ANN v2 (406k library_open_v2) SpecUni ensembles (relative to repo root):
 V11_FLAGSHIP_SPECUNI_5M_CKPTS: tuple[str, ...] = (
     "runs/specuni/v26_physics_sev2_pf3/ema_stage2b.pt",
     "runs/specuni/data10x_v1_sev2_pf3/ema_stage2b.pt",
@@ -51,10 +50,7 @@ V11_DEFAULT_PL_META_5M_CONFIG: str = "configs/v11_meta_pl_disjw1_5m.json"
 V11_DEFAULT_PL_META_6M_CONFIG: str = "configs/v11_meta_pl_disjw1_6m.json"
 V11_CLEAN_PHYS_DROP_FEATURES: frozenset[str] = frozenset({"c1_prob", "ana_tan_gated"})
 
-# Exact feature schema for Arm C (tier="phys" is 100% pure-physics SwapGuard-testable;
-# tier="full_nos2" adds cross-formula f0/fh + context-gated c2; tier="full_s2" adds member-only s2).
 PHYS_META_FEATURES: tuple[str, ...] = (
-    # SpecUni head decomposition (channel-level & formula-local)
     "z_su_norag",
     "z_su_fwd",
     "z_su_inv_ortho",
@@ -64,7 +60,6 @@ PHYS_META_FEATURES: tuple[str, ...] = (
     "su_rag_gated_ana",
     "su_trunk_min_z",
     "su_trunk_std_z",
-    # Orthogonal physics engines (channel-level & formula-local)
     "zf_tcv2",
     "z_tcv7b",
     "zf_tcv7b",
@@ -72,7 +67,6 @@ PHYS_META_FEATURES: tuple[str, ...] = (
     "zf_e2e",
     "z_fwd40",
     "zf_fwd40",
-    # Cross-family rank agreement, upper-tail margins & outlier-resistant consensus
     "eng_rrf_ch",
     "eng_rrf_formula",
     "eng_top1_votes_formula",
@@ -85,37 +79,30 @@ PHYS_META_FEATURES: tuple[str, ...] = (
     "logp_su_norag",
     "logp_e2e",
     "logp_fwd40",
-    # Analog / C1 context (strictly 0.0 when absent / SwapGuard)
     "c1_prob",
     "ana_tan_gated",
 )
 
 DECISION_EXTRA_FEATURES: tuple[str, ...] = (
-    # Cross-formula evidence
     "f0_gap",
     "fh_gap",
     "fh_f0_min_gap",
-    # Context-gated c2 (q, pmi)
     "z_q",
     "zf_q",
     "z_pmi",
     "z_q_x_corr",
     "z_q_x_top5_agree",
     "z_q_x_pmi_max",
-    # Hypothesis-only writer signal (0.0 on members)
     "z_a_hyp",
 )
 
 S2_EXTRA_FEATURES: tuple[str, ...] = (
-    # Strictly member-only s2 (0.0 on ALL hyp rows)
     "z_s2_m",
     "zf_s2_m",
     "gap_best_s2_m",
     "z_s2_x_phys_agree",
 )
 
-# Strict positive monotonicity constraints (+1 = non-decreasing, 0 = unconstrained)
-# Guarantees zero sign-inversion overfitting on core physics & formula channels!
 MONOTONE_MAP: dict[str, int] = {
     "z_su_norag": 1,
     "z_su_fwd": 1,
@@ -169,10 +156,10 @@ class V11LinearConfig:
     """Arm A: Clean `v11` linear consensus with formula-local `TreeCross-v2` + drop-in slots."""
 
     w_e2e: float = 0.20
-    w_tcv2_fl: float = 0.20  # Formula-local ("qid", "hyp", "formula") z-score for comparative TreeCross-v2
-    w_tcv7b: float = 0.0  # Optional cross-formula pointwise TreeCross-v7b (e.g. 0.08 in 50/50 split)
+    w_tcv2_fl: float = 0.20
+    w_tcv7b: float = 0.0
     w_fwd40: float = 0.20
-    w_extra_e2e_v2: float = 0.0  # Drop-in slot for E2E-v2 when available
+    w_extra_e2e_v2: float = 0.0
     z_clip: float = 5.0
     specuni_col: str = "specuni_rag"
 
@@ -184,25 +171,22 @@ class V11LinearConfig:
 class V11HeadDecompConfig:
     """Arm B: Head-decomposed `SpecUni` + C1/Donor-gated `rag_delta` + cross-family rank-agreement."""
 
-    # SpecUni internal head weights (replaces collapsed raw specuni_rag!)
     w_su_norag: float = 1.00
     w_su_fwd: float = 0.00
     w_su_inv_ortho: float = 0.15
-    w_su_rag_base: float = 0.15  # Baseline centered rag_delta weight when donor/C1 evidence is weak
-    w_su_rag_ana: float = 0.45  # Extra rag_delta weight gated by sigmoid((ana_s1 - ana_thresh)/ana_scale)
-    w_su_rag_c1: float = 0.60  # Extra rag_delta weight gated by C1PeakFormer v3 c1_prob
+    w_su_rag_base: float = 0.15
+    w_su_rag_ana: float = 0.45
+    w_su_rag_c1: float = 0.60
     rag_delta_cap: float = 5.0
     ana_s1_thresh: float = 0.60
     ana_s1_scale: float = 0.10
-    # Orthogonal physics weights
     w_e2e: float = 0.20
     w_tcv2_fl: float = 0.22
     w_tcv7b: float = 0.08
     w_fwd40: float = 0.20
-    # Cross-family consensus / regioisomer tie-breaking
     w_rrf_formula: float = 0.25
     w_min_z_formula: float = 0.10
-    w_std_z_penalty: float = 0.05  # Subtracted: penalizes high cross-family disagreement
+    w_std_z_penalty: float = 0.05
     w_trunk_std_penalty: float = 0.00
     z_clip: float = 5.0
 
@@ -255,7 +239,6 @@ def _gap_to_best(values: np.ndarray, grp_keys: np.ndarray, *, clip_val: float = 
             seg = v_ord[i:j]
             idx_max = int(np.argmax(seg))
             v_max = float(seg[idx_max])
-            # Second highest value
             v_sec = float(np.max(np.delete(seg, idx_max)))
             gaps = seg - v_max
             gaps[idx_max] = v_max - v_sec
@@ -293,14 +276,12 @@ def _rank_desc_in_group(values: np.ndarray, grp_ids: np.ndarray) -> np.ndarray:
         gi = g_ord[i]
         while j < n and g_ord[j] == gi:
             j += 1
-        # Assign ranks with exact tie handling (mean rank for exact ties so zero-signal columns stay neutral!)
         seg_v = v_ord[i:j]
         seg_len = j - i
         if seg_len > 1 and float(seg_v[0] - seg_v[-1]) <= 1e-12:
             ranks[order[i:j]] = 0.5 * (seg_len + 1.0)
         else:
             r = np.arange(1, seg_len + 1, dtype=np.float64)
-            # Collapse exact ties to mean rank
             k = 0
             while k < seg_len:
                 m = k + 1
@@ -330,8 +311,6 @@ def _query_centered_rag_delta(
     nr = pl.when(pl.col(norag_col).is_finite()).then(pl.col(norag_col).cast(pl.Float64)).otherwise(None)
     d = rg - nr
     d_c = d - d.median().over(grp)
-    # Normalize by norag SD so delta is in exact same dimensionless unit-SD scale as z_su_norag!
-    # When rag == norag (e.g. SwapGuard NoRAG), d_c == 0 identically.
     nr_sd = nr.std().over(grp)
     d_sd = d_c.std().over(grp)
     scaled = (
@@ -457,7 +436,6 @@ def extract_v11_meta_features(
     f_gids = _group_ids_int(scored_slate, f_grp)
     zc = float(z_clip)
 
-    # 1. SpecUni head decomposition
     has_nr = specuni_norag_col in scored_slate.columns
     nr_col = specuni_norag_col if has_nr else specuni_rag_col
     z_su_nr = _z_col(scored_slate, nr_col, grp, clip_val=zc)
@@ -480,7 +458,6 @@ def extract_v11_meta_features(
         if "ana_s1" in scored_slate.columns
         else np.zeros(n, dtype=np.float64)
     )
-    # Gate is 0.0 when ana_s1 == 0.0 (exact SwapGuard NoRAG zero!)
     ana_gate = np.where(ana_s1 > 1e-6, _sigmoid((ana_s1 - 0.55) / 0.10), 0.0)
     su_rag_gated_c1 = c1_prob * z_rag_d
     su_rag_gated_ana = ana_gate * z_rag_d
@@ -491,20 +468,18 @@ def extract_v11_meta_features(
     else:
         ana_tan_gated = np.zeros(n, dtype=np.float64)
 
-    # Multi-trunk SpecUni consensus (min & disagreement SD across trunks)
     if per_trunk_norag is not None and len(per_trunk_norag) >= 2:
         t_zs = []
         for arr_t in per_trunk_norag:
             tmp_t = scored_slate.select(*grp).with_columns(pl.Series("__t", np.asarray(arr_t, dtype=np.float64)))
             t_zs.append(_z_col(tmp_t, "__t", grp, clip_val=zc))
-        t_mat = np.stack(t_zs, axis=0)  # (M, N)
+        t_mat = np.stack(t_zs, axis=0)
         su_trunk_min_z = np.min(t_mat, axis=0)
         su_trunk_std_z = np.std(t_mat, axis=0)
     else:
         su_trunk_min_z = z_su_nr.copy()
         su_trunk_std_z = np.zeros(n, dtype=np.float64)
 
-    # 2. Orthogonal physics engines (drop-in support for `phys_e2e_v2` when `phys_e2e_tta` is absent)
     has_tcv2 = "phys_tcv2_norag" in scored_slate.columns
     has_tcv7b = "phys_tc_tta_norag" in scored_slate.columns
     e2e_col = (
@@ -523,12 +498,10 @@ def extract_v11_meta_features(
     z_fwd40 = _z_col(scored_slate, "phys_fwd40_bilat", grp, clip_val=zc) if has_fwd40 else np.zeros(n)
     zf_fwd40 = _z_formula_local(scored_slate, "phys_fwd40_bilat", grp, clip_val=zc) if has_fwd40 else np.zeros(n)
 
-    # 3. Cross-family rank agreement, upper-tail margins & outlier-resistant consensus
-    # Families: SpecUni-NoRAG, TreeCross (v2 if present else v7b), E2E-TTA, Forward-v4.0b
     fam_ch = [z_su_nr]
     fam_fl = [zf_su_nr]
     if has_tcv2:
-        fam_ch.append(zf_tcv2)  # formula-local for comparative v2
+        fam_ch.append(zf_tcv2)
         fam_fl.append(zf_tcv2)
     elif has_tcv7b:
         fam_ch.append(z_tcv7b)
@@ -601,11 +574,9 @@ def extract_v11_meta_features(
         "ana_tan_gated": ana_tan_gated,
     }
 
-    # Physics anchor used ONLY for query-level agreement features (corr_phys_q, top5_phys_q_agree, s2_phys_agree)
     phys_anchor = z_su_nr + 0.20 * z_e2e + 0.20 * z_fwd40 + 0.20 * zf_tcv2
 
     if include_decision:
-        # Cross-formula f0 & FormulaHead ±20ppm
         if "f0" in scored_slate.columns:
             f0_v = pl.when(pl.col("f0").is_finite()).then(pl.col("f0").cast(pl.Float64)).otherwise(None)
             f0_gap = (
@@ -641,7 +612,6 @@ def extract_v11_meta_features(
         zf_q = _z_formula_local(scored_slate, "q", ("qid",), clip_val=3.0) if "q" in scored_slate.columns else np.zeros(n)
         z_pmi = _z_col(scored_slate, "pmi", ("qid",), clip_val=3.0, null_z=-1.5) if "pmi" in scored_slate.columns else np.zeros(n)
 
-        # Query-level c2 reliability signals: corr(phys, q), top-3 q agreement with phys, pmi_max
         if "q" in scored_slate.columns:
             q_expr = pl.when(pl.col("q").is_finite()).then(pl.col("q").cast(pl.Float64)).otherwise(None)
             pmi_expr = (
@@ -656,7 +626,6 @@ def extract_v11_meta_features(
                 corr_pq=pl.corr("__pa", "__q").fill_null(0.0).fill_nan(0.0).clip(-1.0, 1.0),
                 pmi_max=(pl.col("__pmi").max().fill_null(0.0) / 8.0).clip(-3.0, 3.0),
             )
-            # Top-3 q candidates' mean physics z-score (sharp detector of whether q's winners agree with physics!)
             top3_q = (
                 rel_in.with_row_index("__ord")
                 .filter(pl.col("__q").is_not_null())
@@ -716,7 +685,6 @@ def extract_v11_meta_features(
             z_s2_m = np.where(m_mask, _z_col(s2_m_df, "__s2_m", grp, clip_val=zc), 0.0)
             zf_s2_m = np.where(m_mask, _z_formula_local(s2_m_df, "__s2_m", grp, clip_val=zc), 0.0)
             gap_s2_m = np.where(m_mask, _gap_to_best(z_s2_m, ch_gids, clip_val=4.0), 0.0)
-            # Query-level agreement between s2 and physics consensus on members
             s2_rel = (
                 scored_slate.select("qid")
                 .with_columns(
@@ -777,7 +745,6 @@ def fuse_v11_head_decomp_consensus(
         z_clip=cfg.z_clip,
     )
     fmap = {k: X[:, i] for i, k in enumerate(names)}
-    # Recompute donor gate with configurable threshold/scale
     ana_s1 = (
         scored_slate["ana_s1"].cast(pl.Float64).fill_null(0.0).fill_nan(0.0).clip(0.0, 1.0).to_numpy()
         if "ana_s1" in scored_slate.columns
@@ -863,7 +830,6 @@ class PlackettLuceMetaRanker:
         self.nonneg_monotone = bool(nonneg_monotone)
         self.lr = float(lr)
         self.steps = int(steps)
-        # Standardized params learned on train fold ONLY
         self.feat_mean_: np.ndarray = np.zeros(len(self.feature_names), dtype=np.float64)
         self.feat_std_: np.ndarray = np.ones(len(self.feature_names), dtype=np.float64)
         self.w_: np.ndarray = np.zeros(len(self.feature_names), dtype=np.float64)
@@ -880,13 +846,11 @@ class PlackettLuceMetaRanker:
         if not groups:
             raise ValueError("PlackettLuceMetaRanker.fit received zero valid truth-present queries")
 
-        # Feature scaling strictly from training fold (zero shift on zero-variance features)
         self.feat_mean_ = np.mean(X_f, axis=0)
         sd = np.std(X_f, axis=0)
         self.feat_std_ = np.where(sd > 1e-6, sd, 1.0)
         Xs = np.clip((X_f - self.feat_mean_) / self.feat_std_, -6.0, 6.0)
 
-        # Pack into padded tensor (Q, C_max, F) for vectorized CPU training (< 2 seconds!)
         Q = len(groups)
         C_max = max(len(idxs) for idxs, _ in groups)
         F_dim = Xs.shape[1]
@@ -907,7 +871,6 @@ class PlackettLuceMetaRanker:
             dtype=torch.float32,
         )
 
-        # Deterministic CPU-only init (never touches global RNG or initializes CUDA)
         gen = torch.Generator(device="cpu").manual_seed(20261203)
         w = (0.05 * mono_mask).clone().detach().requires_grad_(True)
         params = [w]
@@ -920,7 +883,6 @@ class PlackettLuceMetaRanker:
             w2 = torch.zeros(self.hidden_dim, dtype=torch.float32, requires_grad=True)
             params.extend([W1, b1, w2])
 
-        # Manual CPU-only Adam (avoids torch.optim's accelerator stream check in CPU-only environments)
         m_buf = [torch.zeros_like(p) for p in params]
         v_buf = [torch.zeros_like(p) for p in params]
         b1_a, b2_a, eps_a = 0.9, 0.999, 1e-8
@@ -939,12 +901,10 @@ class PlackettLuceMetaRanker:
 
             loss = ce_loss + self.l2_reg * torch.sum(w * w)
             if self.hidden_dim > 0 and W1 is not None and w2 is not None:
-                # Stronger L2 on nonlinear residual so MLP stays low-DOF and never overfits!
                 loss = loss + (self.l2_reg * 4.0) * (torch.sum(W1 * W1) + torch.sum(w2 * w2))
 
             if self.margin_weight > 0.0:
-                s_pos = scores_masked[q_arange, pt].unsqueeze(1)  # (Q, 1)
-                # Mask out truth itself to find top-K hardest rivals per query
+                s_pos = scores_masked[q_arange, pt].unsqueeze(1)
                 rival_scores = scores_masked.clone()
                 rival_scores[q_arange, pt] = -1e9
                 k_eff = min(self.hard_top_k, C_max - 1)
@@ -983,7 +943,7 @@ class PlackettLuceMetaRanker:
         out = Xs @ self.w_
         if self.hidden_dim > 0 and self.W1_ is not None and self.b1_ is not None and self.w2_ is not None:
             z = Xs @ self.W1_ + self.b1_
-            h = z * _sigmoid(z)  # exact SiLU in numpy, zero torch dependency at serving!
+            h = z * _sigmoid(z)
             out = out + h @ self.w2_
         return out
 
@@ -1112,7 +1072,6 @@ class MonotoneGBDTMetaRanker:
 def make_family_kfold(qids: np.ndarray, families: np.ndarray, *, n_splits: int = 5) -> np.ndarray:
     """Deterministic family-grouped K-fold assignment (returns fold id in `[0, n_splits)` per query)."""
     uniq_fams = sorted({str(f) for f in families.tolist()})
-    # Greedy balanced assignment by family size so every fold gets equal query count
     fam_counts: dict[str, int] = {}
     for f in families.tolist():
         fs = str(f)
@@ -1127,7 +1086,6 @@ def make_family_kfold(qids: np.ndarray, families: np.ndarray, *, n_splits: int =
     return np.asarray([fam_to_fold[str(f)] for f in families.tolist()], dtype=np.int32)
 
 
-# Winning closed-form Arm B (`B4_plus_dual_tc`) config validated on unsealed H1/NP500/W1/SwapGuard
 V11_DEFAULT_B4_CONFIG = V11HeadDecompConfig(
     w_su_norag=1.00,
     w_su_fwd=0.00,
