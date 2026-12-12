@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-ring-guard
-status: running
-result: unknown
+status: completed
+result: "40572 portable recovery exactly repaired all 9 disclosed flags, on 7 distinct native drawings. Verified K1, K2 and six-hop geometry on these and 14 neighboring drawings."
 topics: inverse, kaggle-serving, architecture
 code: scripts/discovery/observed_ring_guard*.py
 scratch: data/tmp/discovery_observed_ring_guard_20261212/
@@ -18,3 +18,11 @@ Add an optional release-time source delta covering only this error path. Test CP
 ### 2026-12-12 · Recheck witness census
 
 40530 per-tile tests including independent BFS matched on all disclosed witnesses and the final expected aggregate differed. Log the count by tile to distinguish a copied count from a compatibility issue, same CPU bounds and numeric obligations.
+
+### 2026-12-12 · First-block discrepancy
+
+40566, .28 GiB anonymous, measured 2+1+2+1+1+1 = 8. The 39426 reporter prints repair[:2] per tile, truncating a third row in the tile containing 17,407,455. Limit reconstruction of the missing public witness ID to the same physical tile by endpoint connectivity using _ring_flags and then apply independent BFS on the affected local neighborhoods. Keep the same cold profile plus <.001 CPU-h, at most .2 GiB anonymous for one decoded tile, 2 GiB cap. Verify every discovered example and report actual number instead of inferring from the log.
+
+### 2026-12-12 · 40572
+
+[Signed probe](../../data/tmp/discovery_observed_ring_guard_20261212/probe.json) 217eb2418d029d9595fb4ffc796729b2973498c6231a348df8344ea960c3a050. The extra witness is 17,407,809. Nine incorrect metadata flags on seven public drawings were all resolved. Across those drawings plus 14 immediate neighbors the module recovered 136 single cuts, 318 second-cut records and 1,026 directed words exactly against the independent explicit BFS intervention. Unrelated errors still rejected. Adapter adds 1,188 compressed bytes. 13.17 CPU-s .465 GiB mapped RSS and .285 GiB anonymous. No census outside the cited records and first implicated tile.

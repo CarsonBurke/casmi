@@ -289,3 +289,15 @@ Failure locus: implementation, comparison. Independently packed menus preserve c
 [40559](../experiments/2026-12-12_discovery_analog-presence.md) gives shared − catalogue +.02983 historical and +.00294 prospective for geometry. Free C/H/W on like reaches .550885 historical but .741295 prospective, below the preserved disjoint .744329. Letting graph corroboration and a single physical reader jointly overturn catalogue support succeeds on dense hidden NP. Existing W reaches additional real omissions mostly outside the catalogue formula set.
 
 Failure locus: inputs, comparison. A held natural omission is less likely than a masked NP to have a strongly converging parent neighborhood. Pooling source evidence conditional on a formula alone does not restore those lost paths.
+
+### 2026-12-12: Independent chemical explanations can earn different physical evidence
+
+[Path marginalization](../experiments/2026-12-12_discovery_analog-writer.md) distinguishes the ubiquitous opportunity to reconstruct a close neighbor from evidence of independent parent agreement. One physical model updates both pathway terms, with a shared conditional source normalization only on the former. Preserve true charged-spelling competition up to the final metric-key price.
+
+Failure locus: pending
+
+### 2026-12-12: A new formula and independently witnessed chemistry warrant opening an answer
+
+[40603](../experiments/2026-12-12_discovery_analog-writer.md) improves like .548961→.551950 and .744139→.745407 when W is accepted only for an unrepresented measured formula or disjoint chemical corroboration. The filter gives up 15 historical reaches while retaining every first and improving paid answers. Combining three routes is unnecessary for this measured intervention.
+
+Failure locus: inputs, comparison. This recognition improvement remains conditioned on 40205, active K128 and the permitted catalogue. A genuine chemical target with weak parent coverage needs retrieval beyond that neighborhood.

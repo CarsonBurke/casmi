@@ -2,10 +2,27 @@
 date: 2026-12-12
 line: discovery
 arm: charge-localization
-status: planned
+status: running
+topics: inverse, forward-model, formula-adduct, architecture
 result: unknown
 ---
 
 ## 2026-12-12: charge-localization (discovery)
 
 Question, prediction, treatment and control, data and code, evaluation (docs/history/README.md#record-format).
+
+### 2026-12-12 · Where could an ion carry its charge?
+
+Records find 'charge localization', 'proton affinity', 'charge migration', 'tree flux', 'common power', 'same K1'. [H1 heavy adducts](2026-11-25_iso-rag_h1-adduct-physics.md) found .0025 heavy truth-only fragment support versus .0110 hard rival-only and tighter mass failed. [39784](2026-12-12_discovery_trajectory-site-alias.md) found 33.6/7.9/25.3% of matched K1/tree-pair/ring assignments in heavy close leaders alias on older local inputs, partly separated by six native hops. [40099](2026-12-12_discovery_conditional-cleavage-grade.md) saw 45 first-place rescues to 44 losses at equal support. [40470–72](2026-12-12_discovery_conditional-product-power.md) verified 95% of normalized power displaced under rotations but the real ordering signal rarely distinguished equal-coverage rivals. No earlier exact assignment of a shared precursor population to every charged product found.
+
+[A 12-compound simulation](https://pmc.ncbi.nlm.nih.gov/articles/PMC11492807/) motivates multiple protomers contributing to the same spectrum. [Seven-compound measurements](https://analyticalsciencejournals.onlinelibrary.wiley.com/doi/10.1002/rcm.7521) caution against making proton transport solely a distance or energy rule. [ESI fragmentation overview](https://pmc.ncbi.nlm.nih.gov/articles/PMC6099382/) includes both retaining and migrating charge at cleavage. These motivate testing several occupations and transfer. No measurements imported.
+
+[Proposal and exact construction](../ideas/charge-localization.md). Probe which same-composition rival pairs with identical typed support still permit distinct retained charge. Use only the same highest rival selected by the already frozen prior, acquisition, product threshold, ≥2 in one scan, signed roster, post-issue answers and clean mask as 40470–72. Supplied receiver, raw exposed history and prospective only. Do not select probes on answers. Report progressive agreement in typed supported peaks, route multiplicity, transfer and carrier, retained product formula and elemental counts, and full normalized probe occupancy. Sum charges over sites with integer weights then normalize by the full drawing. Use element-only and uniform controls, nitrogen and oxygen state probes (protonation and loss), coordination, nearest heteroatom and longer neighborhood sensitivities. These are tests of information availability. They do not assert ionization probabilities. Multiple assignments per peak may themselves differ. Compare their complete multiset including signed inventory and route as well as equal-weight mean retained charge by peak. Verify exact K1 and K2 retained atom inventory by divergence against independently cached records. Non-tree ring bonds have no centered flux but contribute when paired with a tree boundary. Null, disconnected and single-atom cases have no valid products. Test spanning-tree and orientation invariance and first-order derivatives against literal atom masks.
+
+I predict ≥55% of 928 clean equal-typed rivals also have identical product elemental inventory after collapsing repeated routes, ≥25% retain identical complete assignment multiplicities including hydrogen transfers and retained adduct, and among these at least 20% differ by >.05 in some peak's charge retention under a chemical probe beyond elemental counts. Where that distinction survives on multiple products within a scan, consistent ordering of predicted charge and actual power should differ between truth and rival, but sign accuracy under a fixed probe is a separate question. If most openings reflect different products or route counts, inverse calibration and path weighting may dominate this new term. A failure on synthetic probes would leave learned localization unresolved.
+
+Cost before work, 0 GPU-s. CPU fixtures .003 CPU-h, minimal .0009 imports and sparse fixture, 1 GiB RSS expected, .5 minimum, 3GiB cap. Immutable drawing extension once per native graph in the signed trajectory-site releases, including the 39845 FIT virtual route basis if approved. Single four-byte record per bond, no molecular parsing. Forecast .014–.030 CPU-h vs .006 for authentication of ~5 GiB and a single linear traversal of ~250M bonds. Expected mapped RSS 3.8 GiB and .9 GiB anonymous, minimum .6 GiB anonymous for runtime and bounded blocks. Two CPUs under 4 GiB. Each of three anonymous censuses .006–.012 CPU-h versus .003–.005 for the already measured 40470–72 authentication and sparse support. RSS 3.4–4.4 GiB, anonymous 1.5–2.3 GiB vs 1.1 GiB for the issuer plus sparse drawing slices. One CPU, 5 GiB cap, no new labels, no inference release or training. Separate record for a learned comparison.
+
+### 2026-12-12 · Geometry checks
+
+40605 four CPU fixtures verify the theorem on every atom subset of a multiply cyclic drawing under six bond permutations, adjoint equality, a 128-site chain, invalid stars and disconnected inputs. 2s, .09GiB anonymous. 40622 two projection fixtures, 6s, .49GiB. 40624 stopped at the first dimension check before any projection. Both native and routed index manifests count the address-zero null drawing in n. Only physical offset vectors have length n+1. Corrected the index check and excluded that drawing from reported shared counts. Re-submit under the registered cost.

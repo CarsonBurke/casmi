@@ -115,3 +115,9 @@ Failure locus: objective
 [Probability over exact products](../experiments/2026-12-12_discovery_novel-operator.md) treats every route as a latent explanation of one observed graph and compares event likelihood with nominal equally weighted correct routes in the held-family setting.
 
 Failure locus: pending
+
+### 2026-12-12: Conditional attribution and competing sites
+
+[40604](../experiments/2026-12-12_discovery_novel-operator.md) reduced natural graph NLL by .30670 nats against measured assignment. Nominal uniform-positive assignment was competitive with the direct objective when every position within an operation received equal mass. That assumption has a measurable effect under the diagnostic of perfect site knowledge. Conditioning on legal contacts alone leaves the source odds unresolved.
+
+Failure locus: objective

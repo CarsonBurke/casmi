@@ -18,3 +18,15 @@ Infer normalized latent charge occupancy across the original atom graph for each
 This directly ties discriminating evidence to where an atom or substituent can be attached. Train reaction and localization jointly on measured precursor/fragment outcomes and structural alternatives. Carry those site states into the search for additional candidates so the same observations propose an attachment and test it.
 
 ## Attempts
+
+## Revision 2026-12-12
+
+For any atom occupancy, choose an arbitrary spanning tree rooted at one atom. Center each atom's charge by its mean over the drawing. Each directed boundary from a child to its parent carries the sum of centered occupation in the child subtree, the reverse carries its negative, every non-tree bond carries zero. For a retained product of m of n atoms, its probability equals m/n plus the flux of its outward boundaries. Every internal edge cancels and every atom contributes exactly its centered charge. Thus the choice of root and spanning tree disappears. The product can be a ring arc, central segment or a union of components. The construction applies to any additive atom statistic.
+
+Store children in preorder. Each subtree is one interval, giving all signed occupancy sums from a prefix pass. A backward pass for vertex j adds gradients from all intervals opened through j then subtracts all closed before j. The latter occupy a prefix of postorder of length j minus the depth of j, counting the root. Both passes are linear in atoms and bonds. No product by atom incidence is needed even for thousands of assignments. Compute the retained population once per explanation and vary mobility by collision, transfer, adduct and polarity. Preserve exact atom-site and total-occupancy controls.
+
+### 2026-12-12: Are the openings chemically distinct?
+
+[Charge localization census](../experiments/2026-12-12_discovery_charge-localization.md). Test this exact transform against archived natural inventories, then examine progressively closer rival assignments including identical coverage.
+
+Failure locus: pending

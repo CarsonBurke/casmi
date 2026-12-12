@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rival-gradient
-status: running
-result: unknown
+status: completed
+result: 40527 and 40584. On 18,038 exposed supplied queries, projected rivals RR@25 .564246 centered and .565044 query vs .572922 uniform. Query minus uniform −.00788 [−.01338,−.00238].
 topics: inverse, training-recipe, shortcut-leakage, neural-ranker
 code: src/casmi/inverse/rival_gradient.py, scripts/discovery/rival_gradient_train.py, scripts/discovery/rival_gradient_fit.py
 scratch: data/tmp/discovery_rival_gradient_20261212/
@@ -42,3 +42,7 @@ One 10,857,045-row packed cache, read 9.015s and on device after 9.46s. Setup in
 ## 2026-12-12 · Full training
 
 40527 signed [fit](../../data/tmp/discovery_rival_gradient_20261212/fit/fit.json) `272c791077f36026b4231157b3ca14efadea618df62de75e230eaba5f86822fe` with 797,215,709 bytes of packed weights for both independent arms. Identical inputs, assignment, contract and initial two-pass metrics to 40492. The two schedule differences were read and cache seconds. Centered and query each used 1,680 steps, 37.280 and 35.663s, 16.269 GiB allocated, peak reservation 20.555 and 25.646 GiB. Setup 13.280s. Worker 87.903s and 85.485 CPU-s. Scope 89.396 CPU-s, 3.780 GiB peak supervisor RSS, 2.636 GiB sampled anonymous and 4.758 GiB including files. File pages triggered reclaim at 5 GiB despite ample anonymous headroom. [Independent issuer](2026-12-12_discovery_rival-gradient-issue.md) rechecks the model lineage and measured score controls.
+
+## 2026-12-12 · Supplied-formula read
+
+[40563](2026-12-12_discovery_rival-gradient-issue.md) and [40584](2026-12-12_discovery_rival-gradient-grade.md) preserved all three archived controls. On the 18,038 exposed TRAIN owners, supplied formula and the existing filtered inventory, Structure .576972, uniform .572922, leaders .565577, centered .564246, query .565044 RR@25. Query−leaders −.000533 [−.005327,+.004261] and query−uniform −.007878 [−.013380,−.002377]. 1,163 additional contacts query−leaders +.014545 [−.004836,+.033925], below the .025 point expectation. Of the .12179-nat improvement on these owners, .11941 came from assigning more mass to the correct exposure class, just .00238 from ranking within it. The leading-eight class gets .098724 mass vs .103083 uniform, a .00436 deficit. 1,154 of the 1,163 had multiple FIT owners in the same formula. The 1,445,859 potentially informative passes deliver no measurable ordering gain over leaders. Reject these treatments for advancement. The pressure removed is the additive first-order signal on the extra comparisons. The remaining shared gradients, optimizer, direct objectives and nonlinear variation can all move actual drawing preferences. No new evidence for any public effect.

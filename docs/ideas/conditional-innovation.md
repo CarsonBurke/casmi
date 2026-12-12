@@ -31,3 +31,15 @@ Failure locus: pending
 [40469](../experiments/2026-12-12_discovery_conditional-innovation.md) carried .444 of native contrasts within the formula and .612 of native between-formula evidence, gaining .01293 and .01877 on the two products roles. Conditioning on the physical logit itself made one in three pair margins decrease as its preferred physical score increased. The local gate changed the meaning of a unit of spectral evidence while the model was learning it. An externally defined resolution variable, or an explicit conditional observation law independent of its own likelihood ratio, could avoid this.
 
 Failure locus: objective
+
+### 2026-12-12: Scalar normalization on production menus
+
+[40569/70](../experiments/2026-12-12_discovery_regate-innovation.md) measured trained scalar .57383/.76289 on balanced+D compared with 40205 like within-half .56020/.75541. The independent angular treatment with post-hoc half .56633/.76370 remains competitive. The 40469 trained scalar reduced conditional losses in concentrated and diffuse isomer competitions.
+
+Failure locus: comparison. The difference between scalar training and fixed reuse of half the native likelihood remains unresolved on reciprocal rank. The single scalar does not address measurement-dependent disagreement across chemistry families. Production subjects may receive extra contact.
+
+### 2026-12-12: A physical reader trained alongside supplementary native overlap
+
+[40554 transfer](../experiments/2026-12-12_discovery_regate-supplement.md) compares a physical and native overlap reader transferred onto the competition of a production retrieval model with the exact same architecture fit on the original chemical training set.
+
+Failure locus: pending

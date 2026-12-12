@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: novel-operator
-status: running
-result: unknown
+status: completed
+result: "40604 held-family operators. 519 reachable natural FIT, uniform-site graph NLL 6.20340→5.89670 Δ−.30670 [−.42067,−.19274], RR .11955→.14008 [−.00326,.04431]. 620 synthetic .12779→.16195. Balanced natural reach AUC .65389."
 topics: generation, writer, c3-absent-truth, np-chemistry, training-recipe
 code: scripts/discovery/novel_operator.py, src/casmi/inverse/novel_operator.py
 scratch: data/tmp/discovery_novel_operator_20261212/
@@ -32,3 +32,41 @@ First build the physical operator graph and agreement features, excluding labels
 | Matched synthetic | 620 | 1520 | 276 | 4.62009 | 6.14428 | .12779 | 45.83 | .34153 | 170.0 |
 
 The correct-site intervention sends the full mass of each true operator to its target while every other operator remains exchangeable. All reciprocal ranks are tie-aware over generated graphs alone. No reallocation of operator probabilities, actual site inference, catalogue competition or export is included.
+
+### 2026-12-12: Conditional operator objectives
+
+[39934](2026-12-12_discovery_rel-fit-contact.md) found assigning uniform targets to all valid sources can improve nominal cross entropy without improving contact probability. Predeclare six conditional objectives here. Each parent-op e has a learned logit z. An individual graph g receives sum over its exact supporting operations of softmax(z)[e]/length(e). Optimize a linear model on relative Structure costs, calibrated and uncalibrated composition evidence, parent counts and flags, operation family, reaction composition, competing parent shifts, legal placement counts and corroboration from distinct other parents. Features exclude target keys, scores from any alternative model, labels, clique identities and occurrence in the exposed panels.
+
+Uniform-positive cross entropy (uniform), negative log probability of any positive operator (event), negative log marginal graph probability with uniform site distribution (product, primary), product without inter-parent corroboration (local), product supervised exclusively on natural and exclusively on omitted cases (natural and omitted). First four balance the two conditions. Only owners with at least one positive train the conditional operator measure. For binary calibration of P(in support | missing) retain every owner including all misses. Fit natural, omitted and balanced source calibration on observed proposal concentration and opportunities; compare held proper loss and AUC against the training-only rate. This is conditional reach, separate from the probability of being absent. Forecast natural-only likelihood wins on the natural calibration axis and lower mean reach bias than synthetic training. No catalogue source integration before measurement.
+
+Use eight fixed held halves, splitting by source family within each upstream scoring fold. Training is restricted to the opposite side of the same fold. Assert disjointness directly. Estimate by damped Fisher scoring, treating the posterior over true graph mechanisms as the conditional expectation for the next likelihood majorization. Positive-site log prior is fixed at −log(width), 0 for any-event. Regularize slope coefficients with precision 4 after per-query centering and training-only RMS scaling floored at .18. Issue complete held logit arrays and model summaries before opening any grade. Primary outcomes are exact-graph negative log likelihood and graph reciprocal rank among reachable natural cases. Bootstrap by held family across all active contrasts, native + adjusted operator odds split uniformly over nonempty operations in the same parent–displacement as the reference. Report all natural and synthetic reads separately.
+
+CPU descriptors via cpujob 2 threads 4G 55s .006 CPU-h 2.05 GiB RSS 1.45 anonymous vs .002 CPU-h 1.02 GiB for signed inputs, fixed context arrays and 1.95M latent rows × ~40 floats. CPU objective tests one CPU 2G 36s .002 CPU-h .67 GiB RSS vs .001 CPU-h .4 GiB imports. Parent approval priority 2 GPU profile within 50 GPU-s. All eight real held folds are small enough for one pass, retaining each output in turn. Two CPUs 4G host 3G device cap 39s estimate 5–14 GPU-s .004 CPU-h 2.4 GiB RSS 1.7 anonymous 1.6 device vs ~3.5s single launch authentication, transfers and paired fits on 1,139 positive 512-parent contexts, .90 GiB resident host .7 device. Measure wall by held fold. Escalation only by new lead decision.
+
+### 2026-12-12: Algebraic and numerical checks
+
+40583 authenticated 1,952,157 × 40 measured inputs in [features](../../data/tmp/discovery_novel_operator_20261212/features.json) 367a681d0e37f1ea7221100ec2f38fc8f17dd15d59c959d2f34c214ace848cbf. 6.16 CPU-s 1.76 GiB RSS 1.22 anonymous. 40592 both independent posterior-gradient and factored-fit controls passed, .43 GiB anonymous. Optimize maximum 24 accepted iterations per condition with exact active mask. Report per-split active rows and reduction width. All training labels are 40558, held labels used only to assert family disjointness before issuance.
+
+### 2026-12-12: 40598 held operator logits
+
+[40598 calibrated prices](../../data/tmp/discovery_novel_operator_20261212/oof.json) 40bc3d024a4ea5866f3a45989ff64f1415c2bcbccc1b0ce559e190b4c1f26250. All eight held halves retained, every operator under six learned objectives and three source calibrations. Application 3.95s wall including loading, 7.11 process CPU-s, 2.14 GiB RSS, 1.44 GiB anonymous, .91 GiB reserved device. Warm paired fits .019–.027s per half, with more time spent in first use and loading than in fitting. Reuse these outputs rather than fitting again. Grade the six contrasts to the common reference plus five product comparisons per metric, simultaneous family intervals across these eleven comparisons. Source calibration probability vs each regime's own training-only prevalence, simultaneous intervals across three regimes. CPUjob 1 thread 3G 49s forecast .004 CPU-h 1.61 GiB RSS 1.13 GiB anonymous vs .002 CPU-h .85 GiB for 6 × 15.9M placement marginalizations, paired tie-aware grades and family intervals.
+
+### 2026-12-12: 40604 objective and support calibration
+
+[40604](../../data/tmp/discovery_novel_operator_20261212/read.json) 515cf74c5c942fa7a66831b0523227fee7581b65e18f50d85b4c2e6bc75dc74d. 3.76 CPU-s 1.44 GiB RSS .97 anonymous. Maximum final gradient-normalized curvature 1.80e−6 across all six objectives and eight partitions. The uniform-site model compares only entered legal exact graph identities for this writer. A final graph lookup, site information, catalogue odds and export are still outstanding.
+
+| Training likelihood | Genuine graph NLL | Genuine RR | Genuine correct-site RR | Omission graph NLL | Omission RR |
+| --- | ---:| ---: | ---: | ---: | ---: |
+| Measured parent and equal legal operations | 6.20340 | .11955 | .33785 | 6.14428 | .12779 |
+| Uniform positive | 5.88119 | .14118 | .43505 | 5.73207 | .16665 |
+| Any operator | 5.90755 | .13700 | .43530 | 5.77278 | .16445 |
+| Graph probability | 5.89670 | .14008 | .37281 | 5.70630 | .16195 |
+| Graph without corroboration | 5.89197 | .13548 | .37595 | 5.75492 | .15873 |
+| Natural-only graph | 5.95127 | .13454 | .36863 | 5.87995 | .14514 |
+| Omitted-only graph | 6.05034 | .12448 | .32688 | 5.71943 | .16077 |
+
+Primary gain on exact graph NLL among 519 natural recoveries −.30670 simultaneous [−.42067,−.19274]. RR +.02052 [−.00326,.04431], short of the .03 forecast. Omitted-only training hurts natural transfer against balanced graph training by .15364 nats [.09383,.21345] and .01559 RR [.00213,.02905]. Uniform-positive vs product NLL advantage .01550 unresolved [−.02145,.05246] for product minus uniform. Against the baseline among 620 matched omissions graph NLL −.43799 [−.54280,−.33318] and RR +.03417 [.01405,.05428].
+
+One supporting parent (344 genuine cases) gave RR .08251→.07746, two .14773→.21454 and three or more .28720→.36648 under the primary likelihood. The uniform-positive log-odds slopes averaged +1.042 on log(1+maximum other parents), −1.038 on log(1+mean others), +.405 on log available sites and −.089 on log source composition width. A concentrated shared child matters more than many overlapping placements. The graph likelihood that assumes uniform placement uses +.578, −.696, +.404 and −.098 on the same columns. The drop in oracle-placement RR suggests that an assumed site measure is shaping a less useful operator posterior when sites become informative. Measure this independently with a fixed learned placement law.
+
+Reach probability on 1,790 genuine unlisted (base rate .28994): balanced AUC .65389, log loss .57943 vs its training-only rate .61115, Δ−.03172 [−.05089,−.01254]. Natural-only mean .28790 and AUC .63631, log loss .59375 vs its rate .60573, Δ−.01198 [−.03392,.00996]. Balanced mean .33084 and omitted-only mean .37269, both too high. Balanced calibration helps proper loss more than predicted, although it overestimates reach prevalence. These models condition on the true answer being missing and do not supply absence odds against the catalogue.

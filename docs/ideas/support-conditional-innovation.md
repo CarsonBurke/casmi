@@ -20,3 +20,9 @@ The inverse response may echo a physical model when two proposed graphs explain 
 [Support-preserving innovation](../experiments/2026-12-12_discovery_observed-support-innovation.md) tests two variants at fixed signed weights. One uses a fixed class correction, one holds each class mass at the learned scalar model's probability.
 
 Failure locus: pending
+
+### 2026-12-12: Fixed-support coarsening and matched class probabilities
+
+[40576](../experiments/2026-12-12_discovery_observed-support-innovation.md) found that restoring full native odds on exact matches increased structural NLL by .03679/.03404 on history/prospective. Even preserving scalar class probabilities exactly leaves .03243/.03121 of this increase. Monotonicity held for both treatments.
+
+Failure locus: inputs. The shared measured support signature did not license full retrieval weight within each class. Intensity and unobserved evidence can still distinguish structures in a class and retrieval may repeat them. The fit of a smaller within-class adjustment remains undecided.
