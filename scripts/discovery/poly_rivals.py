@@ -6,13 +6,14 @@ import numpy as np
 import torch
 
 from casmi.eval.transfer import checked
+from scripts.discovery import poly_rivals_inputs as inputs
 from scripts.discovery import poly_tree
-from scripts.discovery.poly_rivals_inputs import positions as positions
-from scripts.discovery.refit_model_data import require
+from scripts.discovery.refit_model_data import digest, require
 from scripts.discovery.rotation_grade_issue import read_receipt
 
 ROOT = Path("data/tmp/discovery_poly_rivals_20261212")
-PIN = "pending"
+PIN = "a97530cb30a406816791fc23505e30abda18ab45d1559ddb3abc9523d96f3825"
+positions = inputs.positions
 
 
 class _Writer:
@@ -37,6 +38,7 @@ def load(device="cuda"):
         doc["schema"] == 1
         and doc["binding"]["prior"] == poly_tree.PIN
         and doc["variants"] == poly_tree.VARIANTS
+        and all(doc["binding"]["dependencies"][m.__name__] == digest(m.__file__) for m in (inputs, poly_tree))
         and doc["training_only"]
         and not doc["allow_evaluation"]
         and not doc["allow_promotion"],
