@@ -291,3 +291,10 @@ def test_retarget_points_a_symlink_at_the_moved_file(tmp_path):
     assert layout.retarget(tmp_path, {"src/a.py": "src/core/a.py"}) == ["overlay/a.py"]
     assert os.readlink(tmp_path / "overlay/a.py") == "../src/core/a.py"
     assert (tmp_path / "overlay/a.py").read_text() == "A = 1\n"
+
+
+def test_a_payload_a_discovery_script_writes_beside_itself_stays_there():
+    source = "from pathlib import Path\n\nPATH = Path(__file__).parent / 'discovery_triad'\n"
+    moves = {"scripts/discovery/free_draw.py": "scripts/discovery/free/free_draw.py"}
+    out, todo = layout.fix_file_chains(source, "scripts/discovery/v13_x.py", "scripts/discovery/v13/v13_x.py", moves)
+    assert out == source and todo == []

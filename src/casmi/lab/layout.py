@@ -331,7 +331,8 @@ def fix_file_chains(source: str, old: str, new: str, moves: dict[str, str] | Non
                     todo.append(f"{new}:{node.lineno}: a computed name beside a discovery script: check its group")
                     continue
                 beside = str(PurePosixPath(old).with_name(arg.value))
-                moved = (moves or {}).get(beside) or place_discovery(beside)
+                # with the whole move's map, only a file it moved (not a payload whose name looks like one)
+                moved = moves.get(beside) if moves is not None else place_discovery(beside)
                 if arg.value == "__init__.py":
                     moved = beside
                 if moved is None or PurePosixPath(moved) == PurePosixPath(new).with_name(arg.value):
