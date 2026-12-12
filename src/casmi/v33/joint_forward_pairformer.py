@@ -215,6 +215,12 @@ class JointForwardPairformerConfig:
     cleavage_mode: str = "off"
     observations: str | None = field(default=None, kw_only=True)
     matched_k_grad_replay: bool = False
+    ordered_grid_reductions: bool = field(default=False, kw_only=True)
+
+    @property
+    def uses_ordered_grid(self) -> bool:
+        """Matched replay always orders row sums. Compact replay can opt in separately."""
+        return self.matched_k_grad_replay or self.ordered_grid_reductions
 
     def peak_limits(self, pc: BilateralPairformerConfig, n_obs: int = 0) -> tuple[int, int]:
         """Observed capacity and remaining absence capacity after selecting n_obs.
@@ -231,8 +237,9 @@ class JointForwardPairformerConfig:
         return total, min(absent, max(0, total - n_obs))
 
     def __post_init__(self) -> None:
-        if self.matched_k_grad_replay and (not self.identical_numerics or self.fast_eval_kernels):
-            raise ValueError("Matched K_grad replay requires identical numerics and the same serving kernels")
+        if self.uses_ordered_grid and (not self.identical_numerics or self.fast_eval_kernels):
+            mode = "Matched K_grad replay" if self.matched_k_grad_replay else "Ordered grid scoring"
+            raise ValueError(f"{mode} requires identical numerics and the same serving kernels")
         if self.cleavage_mode not in ("off", "aligned", "independent"):
             raise ValueError(f"Unknown cleavage_mode: {self.cleavage_mode!r}")
         if self.observations is not None:
@@ -500,7 +507,7 @@ def take_bag_candidates(bag: JointBagSpec, indices: np.ndarray) -> JointBagSpec:
 def _sum_rows(
     values: torch.Tensor, index: torch.Tensor, size: int, stable: bool, *, presorted: bool = False,
 ) -> torch.Tensor:
-    """The matched reference cannot use unordered floating-point CUDA atomics."""
+    """Use fixed-order FP32 segments when CUDA atomic roundoff would change judge inputs."""
     if stable:
         matrix = values[:, None] if values.ndim == 1 else values
         pooled = segment_pool(matrix, index, size, presorted=presorted)
@@ -3014,7 +3021,7 @@ class JointForwardPairformerV33(nn.Module):
                 values = fwd_out[key][inst_ids]
                 if key == "unmatched_mass":
                     values = values / scan_div.float()
-                reduced = _sum_rows(values, bc_flat, B * C_max, self.joint_cfg.matched_k_grad_replay)
+                reduced = _sum_rows(values, bc_flat, B * C_max, self.joint_cfg.uses_ordered_grid)
             else:
                 reduced = torch.zeros(B * C_max, device=device, dtype=torch.float32)
             reduced = reduced.view(B, C_max)
@@ -3241,7 +3248,7 @@ class JointForwardPairformerV33(nn.Module):
                     self.forward_model, chunk, matching, edges=meta["edges_cap"], hits=jc.hits,
                     frag_post_proj=_fragment_slot_moments, frag_post_dim=moment_dim,
                     cleavage_width=cleavage_width,
-                    stable=jc.matched_k_grad_replay,
+                    stable=jc.uses_ordered_grid,
                     identical_numerics=mode1_ident, return_absent_state=use_absent and not discovery_only,
                     discovery_only=discovery_only, compact_ions=True,
                 )
@@ -3383,6 +3390,7 @@ class JointForwardPairformerV33(nn.Module):
                 frag_post_proj=_fragment_slot_moments,
                 frag_post_dim=moment_dim,
                 cleavage_width=cleavage_width,
+                stable=jc.uses_ordered_grid,
                 identical_numerics=jc.identical_numerics,
                 return_absent_state=use_absent,
                 compact_ions=True,
@@ -3441,6 +3449,7 @@ class JointForwardPairformerV33(nn.Module):
                     frag_post_proj=_fragment_slot_moments,
                     frag_post_dim=moment_dim,
                     cleavage_width=cleavage_width,
+                    stable=jc.uses_ordered_grid,
                     identical_numerics=jc.identical_numerics,
                     return_absent_state=use_absent,
                     compact_ions=True,
@@ -3534,6 +3543,7 @@ class JointForwardPairformerV33(nn.Module):
                 frag_post_proj=_fragment_slot_moments,
                 frag_post_dim=moment_dim,
                 cleavage_width=cleavage_width,
+                stable=jc.uses_ordered_grid,
                 identical_numerics=jc.identical_numerics,
                 absent_inst=g_a_inst,
                 absent_mz=g_a_mz,
@@ -3607,6 +3617,7 @@ class JointForwardPairformerV33(nn.Module):
                     hits=jc.hits,
                     frag_post_proj=None,
                     frag_post_dim=0,
+                    stable=jc.uses_ordered_grid,
                     identical_numerics=jc.identical_numerics,
                     return_pred_ions=False,
                     likelihood_only=True,
@@ -4121,7 +4132,7 @@ def audit_k_grad_numerics_parity(
                     frag_post_dim=moment_dim,
                     cleavage_width=cleavage_width,
                     identical_numerics=jc.identical_numerics,
-                    stable=jc.matched_k_grad_replay,
+                    stable=jc.uses_ordered_grid,
                     absent_inst=a_inst,
                     absent_mz=a_mz,
                     absent_tol_da=jc.absent_tol_da,
@@ -4217,6 +4228,7 @@ def audit_k_grad_numerics_parity(
         "pre_sub_passed": pre_sub_passed,
         "pre_sub_per_key": pre_sub_fields,
         "matched_k_grad_replay": jc.matched_k_grad_replay,
+        "ordered_grid_reductions": jc.uses_ordered_grid,
         "selected_mask_sha256": selected_sha256,
         "per_key_diff": per_key_diff,
         "probe_auroc": probe["cv_auroc"],

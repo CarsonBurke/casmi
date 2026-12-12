@@ -246,9 +246,10 @@ def load_joint_v33_checkpoint(
     pf_cfg = BilateralPairformerConfig(**_clean_dataclass_dict(ck["pairformer_cfg"], BilateralPairformerConfig))
     j_dict = _clean_dataclass_dict(ck["joint_cfg"], JointForwardPairformerConfig)
     j_dict["k_total"] = max(int(j_dict.get("k_total", 128)), int(min_k_total))
-    # Matched training pins the scoring arithmetic through deployment.
+    # Preserve the validation backend for ordered compact and matched grids.
     # Older checkpoints keep the requested serving backend.
-    j_dict["fast_eval_kernels"] = bool(fast_eval_kernels) and not j_dict.get("matched_k_grad_replay", False)
+    ordered = j_dict.get("matched_k_grad_replay", False) or j_dict.get("ordered_grid_reductions", False)
+    j_dict["fast_eval_kernels"] = bool(fast_eval_kernels) and not ordered
     j_cfg = JointForwardPairformerConfig(**j_dict)
     from casmi.v33.observations import checkpoint as observation_checkpoint
 
@@ -292,6 +293,8 @@ def load_joint_v33_checkpoint(
         meta["observations"] = observed
     if j_cfg.matched_k_grad_replay:
         meta.update(matched_k_grad_replay=True, fast_eval_kernels=False)
+    if j_cfg.ordered_grid_reductions:
+        meta.update(ordered_grid_reductions=True, fast_eval_kernels=False)
     return model, adducts, meta
 
 

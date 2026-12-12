@@ -905,6 +905,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         k_grad_truth_policy=str(args.k_grad_truth_policy),
         k_grad_estimator=str(args.k_grad_estimator),
         matched_k_grad_replay=bool(args.matched_k_grad_replay),
+        ordered_grid_reductions=bool(args.ordered_grid_reductions),
         cleavage_mode=str(args.cleavage_mode),
         frag_post_dim=int(args.frag_post_dim),
         identical_numerics=not bool(args.no_identical_numerics),
@@ -954,7 +955,7 @@ def _replay_numerics(model, val_bags, ms, spectra, checkpoint, args):
     cases = {}
     try:
         for matched in modes:
-            name = "matched" if matched else "normal"
+            name = "matched" if matched else "ordered" if cfg.ordered_grid_reductions else "normal"
             model.joint_cfg = replace(cfg, matched_k_grad_replay=matched)
             if cuda:
                 torch.cuda.synchronize(device)
@@ -1149,6 +1150,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--k-total", type=int, default=128)
     p.add_argument("--k-grad", type=int, default=32)
     p.add_argument(
+        "--ordered-grid-reductions", action="store_true",
+        help="Use fixed-order FP32 row sums in discovery, selected gradients, auxiliary scoring and serving. "
+             "This keeps compact K_grad packing and supports --grad-reuse-mib.",
+    )
+    p.add_argument(
         "--matched-k-grad-replay", action="store_true",
         help="Train with ordered reductions and serving-shaped Forward replay. K_grad selects the "
              "ranking gradients. Each replay still scores every candidate in its serving chunk.",
@@ -1159,7 +1165,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--audit-k-grad-replay-pair", action="store_true",
-        help="Run the numerics-only probe on the normal and shape-matched paths with one checkpoint load.",
+        help="Run the numerics-only probe on compact and shape-matched paths with one checkpoint load. "
+             "Include --ordered-grid-reductions to compare shapes with both paths ordered.",
     )
     p.add_argument(
         "--cleavage-mode", choices=("off", "aligned", "independent"), default="off",
@@ -1356,6 +1363,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         saved_cfg = dict(jck["joint_cfg"])
         if args.matched_k_grad_replay or args.audit_k_grad_replay_pair:
             saved_cfg["matched_k_grad_replay"] = True
+        if args.ordered_grid_reductions:
+            saved_cfg["ordered_grid_reductions"] = True
         j_cfg = JointForwardPairformerConfig(**saved_cfg)
     else:
         pf_cfg, j_cfg = build_configs_from_args(args)
