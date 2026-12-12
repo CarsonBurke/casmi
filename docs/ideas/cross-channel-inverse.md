@@ -27,4 +27,6 @@ Failure locus: pending catalogue grade. The initial projection preserves channel
 
 [Grade](../experiments/2026-12-11_discovery_local-model.md) .48794 vs .52845 on supplied-formula TRAIN receivers. Both-correct on matched close isomers fell 46 → 40 of 169. Loss grew in larger catalogues despite lower sampled training loss.
 
+Failure locus: unexplained
+
 Failure locus: the first implementation worsens competition with distant alternatives. The same linear input banks, three normalized products per tower and frozen support allow dependence on fitting examples. Separate the two product paths and test their role in the score. The result leaves explicit site conditioning and scan-level comparisons untested.
