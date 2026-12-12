@@ -67,3 +67,35 @@ def test_competitor_features_ignore_order_and_formula_offsets():
     )
     torch.testing.assert_close(changed, ref[:, order], atol=3e-6, rtol=2e-5)
     assert ref.shape[-1] == 104
+
+
+def test_shared_source_repricing_keeps_formula_mass_and_writer():
+    from scripts.discovery.list_calibration_grade import costs
+    from scripts.discovery.list_calibration_issue import submit
+
+    db = np.full((3, 384), -np.inf)
+    db[:2, :3] = [0, 2, 3]
+    external = db.copy()
+    external[:2, 128] = 2
+    external[0, :2] += 1
+    group = np.full_like(db, -1, dtype=np.int32)
+    group[:2, :3] = [0, 1, 0]
+    group[:2, 128] = 0
+    target = np.zeros_like(group, dtype=bool)
+    target[:, 0] = True
+    p = SimpleNamespace(db=db, external=external, group=group)
+    z = db[:, :128].copy()
+    z[:2, :3] = [4, -2, 2]
+    out = submit(p, z, "a")
+    merged = out["a_external"]
+    np.testing.assert_array_equal(merged[:, 128:], external[:, 128:])
+    assert (merged[:2, 0] > merged[:2, 2]).all()
+    np.testing.assert_array_equal(merged[:2, 1], external[:2, 1])
+    original = costs(external, target, group)
+    hit, loss = costs(merged, target, group)
+    np.testing.assert_array_equal(hit, [True, True, False])
+    np.testing.assert_allclose(original[1][1], loss[1], rtol=1e-8)
+    assert loss[0, 0] < original[1][0, 0]
+    z[2, 0] = 0
+    with pytest.raises(ValueError, match="membership"):
+        submit(p, z, "a")
