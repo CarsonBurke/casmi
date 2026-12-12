@@ -19,6 +19,96 @@ def require(ok, message):
         raise ValueError(message)
 
 
+@njit(cache=True, inline="always")
+def _label(atom):
+    e, degree, h, z, ar, ring, size, hyb, val = atom
+    if not (
+        0 <= e < 16
+        and 0 <= degree <= 6
+        and 0 <= h <= 7
+        and -8 <= z <= 23
+        and 0 <= ar <= 1
+        and 0 <= ring <= 3
+        and 0 <= size <= 9
+        and 0 <= hyb <= 4
+        and 0 <= val <= 6
+    ):
+        raise ValueError("unrepresentable native label")
+    return (
+        e
+        + (degree << 4)
+        + (h << 7)
+        + ((z + 8) << 10)
+        + (ar << 15)
+        + (ring << 16)
+        + (size << 18)
+        + (hyb << 22)
+        + (val << 25)
+    )
+
+
+@njit(cache=True, nogil=True)
+def _encode(status, ao, atom, bo, bond, feat):
+    lookup = np.full(131072, -1, np.int32)
+    symbol = np.empty(131072, np.uint16)
+    labels = np.empty((65536, 9), np.int8)
+    sizes = np.empty((len(status), 2), np.uint16)
+    payload = np.empty(2 * (ao[-1] - ao[0]) + 3 * (bo[-1] - bo[0]), np.uint8)
+    pos = count = 0
+    for i in range(len(status)):
+        n, m = ao[i + 1] - ao[i], bo[i + 1] - bo[i]
+        if status[i] or not (1 <= n <= 128 and 0 <= m <= 3 * n):
+            raise ValueError("unsupported native size")
+        sizes[i, 0], sizes[i, 1] = n, m
+        for j in range(ao[i], ao[i + 1]):
+            key = _label(atom[j])
+            slot = ((key * 2654435761) >> 15) & 131071
+            while lookup[slot] >= 0 and lookup[slot] != key:
+                slot = (slot + 1) & 131071
+            if lookup[slot] < 0:
+                if count >= len(labels):
+                    raise ValueError("tile atom table overflow")
+                lookup[slot] = key
+                symbol[slot] = count
+                for k in range(9):
+                    labels[count, k] = atom[j, k]
+                count += 1
+            code = symbol[slot]
+            payload[pos], payload[pos + 1] = code & 255, code >> 8
+            pos += 2
+        for j in range(bo[i], bo[i + 1]):
+            u, v = bond[j]
+            order, conj, ring = feat[j]
+            if u >= n or v >= n or u == v or not (1 <= order <= 4 and 0 <= conj <= 1 and 0 <= ring <= 1):
+                raise ValueError("invalid native bond geometry")
+            flag = order - 1 + (conj << 2) + (ring << 3)
+            if n <= 64:
+                value = u + (v << 6) + (flag << 12)
+                payload[pos], payload[pos + 1] = value & 255, value >> 8
+                pos += 2
+            else:
+                payload[pos], payload[pos + 1], payload[pos + 2] = u, v, flag
+                pos += 3
+    return labels[:count], sizes, payload[:pos]
+
+
+def pack(columns, a, b):
+    require(0 <= a < b <= len(columns["status"]) and b - a <= TILE, "invalid tile bounds")
+    ao, bo = columns["atom_off"][a : b + 1], columns["bond_off"][a : b + 1]
+    require(
+        0 <= ao[0] < ao[-1] <= len(columns["atom"])
+        and 0 <= bo[0] <= bo[-1] <= len(columns["bond"])
+        and len(columns["bond"]) == len(columns["bond_feat"])
+        and np.all(ao[1:] > ao[:-1])
+        and np.all(bo[1:] >= bo[:-1]),
+        "invalid source offsets",
+    )
+    labels, sizes, payload = _encode(
+        columns["status"][a:b], ao, columns["atom"], bo, columns["bond"], columns["bond_feat"]
+    )
+    return b"".join((len(labels).to_bytes(4, "little"), labels, sizes.astype("<u2", copy=False), payload))
+
+
 @njit(cache=True, nogil=True)
 def _decode(rows, offsets, labels, raw, ao, atoms, bo, bond, feat):
     for i, r in enumerate(rows):
@@ -130,27 +220,3 @@ def ordered(root, sid, pin):
             raw = pa.decompress(blob, decoded, codec="zstd")
             block = unpack(raw, min(TILE, PHYSICAL - i * TILE), sid[a:b] - i * TILE)
             yield slice(a, b), block
-
-
-def read(root, sid, pin):
-    from scripts.discovery import rel_sites
-
-    sid = np.asarray(sid)
-    require(
-        sid.dtype.kind in "iu"
-        and (not sid.size or int(sid.min()) >= -1)
-        and (not sid.size or int(sid.max()) < PHYSICAL),
-        "invalid catalogue sid",
-    )
-    flat = sid.ravel().astype(np.int64, copy=False)
-    keys, back = np.unique(flat, return_inverse=True)
-    skip = int(len(keys) > 0 and keys[0] == -1)
-    selected = keys[skip:]
-    rows = np.empty((len(keys), rel_sites.SITES, rel_sites.WIDTH), np.uint8)
-    if skip:
-        rows[0] = 0
-    for span, cols in ordered(root, selected, pin):
-        rows[skip:][span] = rel_sites.encode(cols, np.arange(span.stop - span.start))
-    if len(flat) == len(keys) and np.array_equal(flat, keys):
-        return rows.reshape(*sid.shape, *rows.shape[1:])
-    return rows[back.ravel()].reshape(*sid.shape, *rows.shape[1:])

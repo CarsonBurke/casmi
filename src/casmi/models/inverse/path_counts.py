@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
@@ -179,3 +181,53 @@ def build(bridge, two, *, workers=1, destination=None, overlap_draw=None):
             for a, b, row in pool.map(part, starts[i : i + 2 * workers]):
                 count = _encode(row, lookup, values, count, codes[a:b])
     return Counts(offsets, codes, values[:count].copy())
+
+
+ROOT = Path("data/tmp/discovery_path_multiplicity_20261212")
+
+
+def enumerate_products(bridge, two, draw):
+    parent = bridge.whole[draw, 8:].astype(np.int16)
+    a, b = bridge.cut_off[draw : draw + 2]
+    c, d = two.ring_off[draw : draw + 2]
+    cut = bridge.cuts[a:b, 8:].astype(np.int16)
+    mask = bridge.mask[a:b]
+    ring = two.ring[c:d, 8:].astype(np.int16)
+    group = two.group[c:d]
+    result = [v for x in cut for v in (x, parent - x)]
+    for i, x in enumerate(cut):
+        for j, y in enumerate(cut[:i]):
+            inter = mask[i] & mask[j]
+            if not inter.any():
+                result.append(parent - x - y)
+            elif np.array_equal(inter, mask[j]):
+                result.append(x - y)
+            elif np.array_equal(inter, mask[i]):
+                result.append(y - x)
+            else:
+                raise ValueError("nonlaminar masks")
+    for i, x in enumerate(ring):
+        for j, y in enumerate(ring[:i]):
+            if group[i] == group[j]:
+                result.extend((x - y, parent + y - x))
+    if result:
+        matrix = np.stack(result)
+        if np.any(matrix < 0) or np.any(matrix > parent):
+            raise ValueError("impossible composition")
+    return [v.tobytes() for v in result]
+
+
+def load(bridge, two, root=ROOT):
+    path = Path(root) / bridge.role
+    receipt_path = path / "receipt.json"
+    if not receipt_path.is_file():
+        return build(bridge, two)
+    doc = json.loads(receipt_path.read_text())
+    if doc["physical"] != len(bridge.whole):
+        raise ValueError("wrong multiplicity projection")
+    n = doc["physical"]
+    return Counts(
+        np.memmap(path / "offsets", dtype="<i4", mode="r", shape=(n + 1,)),
+        np.memmap(path / "codes", dtype="u1", mode="r", shape=(doc["products"],)),
+        np.memmap(path / "values", dtype="<u2", mode="r", shape=(len(doc["histogram"]),)),
+    )

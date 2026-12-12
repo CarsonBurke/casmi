@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from casmi.inverse import cleavage_pack, cleavage_two_pack, path_counts, path_multiplicity
-from scripts.discovery import path_counts_issue
 
 
 def _rows(*n):
@@ -105,7 +104,7 @@ def test_second_inventory_word_and_attached_hydrogen_are_counted():
     bridge.cuts[1, 9] -= 1
     bridge.mask[:, 1] = bridge.mask[:, 0]
     bridge.mask[:, 0] = 0
-    products = path_counts_issue.enumerate_products(bridge, two, 1)
+    products = path_counts.enumerate_products(bridge, two, 1)
     freq = Counter(products)
     counts = path_counts.build(bridge, two)
     np.testing.assert_array_equal(counts.values[counts.codes], [freq[x] for x in products])

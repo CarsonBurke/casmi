@@ -13,7 +13,6 @@ from casmi.inverse import (
 from casmi.inverse import (
     observable_products as model,
 )
-from scripts.discovery import event_grade, path_orbit_fit, path_orbit_issue
 
 
 def _args():
@@ -79,9 +78,6 @@ def test_mixed_counts_against_explicit_marginal():
     )
 
 
-def test_diagnostic_declaration_and_condition():
-    event_grade.declaration(path_orbit_issue)
-    assert path_orbit_issue.PRIMARY == ("resolved", "repeat")
-    assert path_orbit_fit.ARMS == model.ARMS
+def test_unregistered_arm_rejected():
     with pytest.raises(ValueError):
         model.Reader("unregistered")

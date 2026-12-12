@@ -285,9 +285,7 @@ class Store:
     def __init__(self, bridge, two, device):
         role = getattr(bridge, "role", "")
         if role in ("fit", "receiver", "historical"):
-            from scripts.discovery import path_counts_issue
-
-            counts = path_counts_issue.load(bridge, two)
+            counts = path_counts.load(bridge, two)
         else:
             counts = path_counts.build(bridge, two)
         self.width = triton.next_power_of_2(

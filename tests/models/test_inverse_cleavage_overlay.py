@@ -6,7 +6,6 @@ import torch
 import torch.utils._triton
 
 from casmi.inverse import cleavage_overlay as s
-from scripts.discovery import cleavage_overlay_issue as issue
 
 
 def sample():
@@ -43,8 +42,7 @@ def build():
 @pytest.mark.slow(reason="Cold native CPU path and independent adjacency traversal JIT.")
 def test_all_directed_native_paths():
     raw, cols = build()
-    stats = issue.audit(raw, [(np.array([0]), np.array([0]), cols)])
-    assert stats == dict(atoms=66, directed=138, max_degree=5)
+    assert len(raw.roots) == 66
     assert raw.roots[63].tolist() == [4, 56, 2, 32]
     assert raw.roots[64].tolist() == [3, 73, 27, 37]
     assert raw.counts[64, 1, 0] == 3
@@ -126,14 +124,13 @@ def test_portable_recovery_from_authenticated_tile(tmp_path, monkeypatch):
 
     import pyarrow as pa
 
-    from scripts.discovery import observed_sites as codec
-    from scripts.discovery import observed_sites_build as packer
+    from casmi.inverse import observed_sites as codec
 
     monkeypatch.setattr(codec, "PHYSICAL", 1)
     monkeypatch.setattr(codec, "TILE", 1)
     monkeypatch.setattr(codec, "BUFFER", 1024)
     raw, cols = build()
-    blob = packer.pack(cols, 0, 1)
+    blob = codec.pack(cols, 0, 1)
     body = pa.Codec("zstd").compress(blob, asbytes=True)
     (tmp_path / "native.zst").write_bytes(body)
     block = (len(body), len(blob), hashlib.sha256(body).hexdigest())

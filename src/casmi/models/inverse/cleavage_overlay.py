@@ -190,7 +190,7 @@ class Builder:
 
 
 def portable(bridge, sites, root, pin):
-    from scripts.discovery import observed_sites
+    from . import observed_sites
 
     require(getattr(bridge, "role", "") != "historical", "historical literal IDs are not physical")
     selected = affected(bridge, sites)
