@@ -20,3 +20,9 @@ Each candidate is seen by a different set of physical models, search engines and
 [37842](../experiments/2026-12-11_discovery_rival-order.md) ran all 255,075 eligible edges and recovered ordinary softmax for integrable odds. The pooled selector reduced exact RR by .00897 [−.01489,−.00384] against incumbent Direct on 839 held by library. On Enveda, adding the three writer channels to the availability-matched comparison dropped RR .07657. The learner assigned much stronger weights to prior probability than spectrum likelihood in that receiving fit.
 
 Failure locus: training-signal. The 66 training contests remaining after holding out Enveda supported a markedly different mixture of likelihood channels. The comparison has no direct control for withholding prior probability alone.
+
+### 2026-12-11: Direct offsets and a prior-removal control
+
+[37863](../experiments/2026-12-11_discovery_rival-offset.md) inherited Direct pair margins and estimated canonical spectrum corrections on nested offsets. All-competitor training gave +.000498 [−.000566,+.001683] on 839 held by library, generated-only +.00111 [−.00095,+.00312]. Both preserved all member ranks. Separately, zeroing P and refitting the first attempt recovered +.00794 [+.00398,+.01232] on held libraries versus −.00033 on ordinary folds.
+
+Failure locus: training-signal. Every all-competitor fit set sequence slopes to zero. A generated-only fit used them and improved the estimated strength of V5-only targets, but moved only one into first place. The training question and the reference margin both constrain the residual correction.
