@@ -180,3 +180,11 @@ Repeat collection among changed test files at 6995c9d07 versus the working tree 
 ### 2026-12-11 · Incremental integration scope
 
 Between 37747 and canonical issue the 412 files became 439, with 27 additions and four checksums changed (panel pipeline, bundle emission, packed RNG, wide roster). Run those 31 together, plus the original two teacher-forcing fixtures and optimum arithmetic checks. Collection is from 6995c9d07 and all untracked test modules in this tree. Reuse the 37747 budget above. 14–42 CPU-s projected vs ~8s imports and small fixtures, peak RSS 1.55 GiB vs .8 GiB loaded, CPUjob 4G two CPUs 86s, no GPU.
+
+### 2026-12-11 · Late checks through canonical grading
+
+37821 passed 371 tests in 30.48s, 1.30 GB peak anonymous. Included all 31 changed modules and three original fixtures named above, checksum of the 34 ordered SHA-256 lines 395592de6c8aa6c4cb28cc1261cfd38fa06baa584fbb1f14652280eb03ebea1e. The isolated bundle-emission fixture reported 1,053 MB against the 300 MB advisory. The old and new test counts overlap. 439 distinct test modules relative to 6995c9d07 at collection.
+
+### 2026-12-11 · Cross-track verification with the new interventions
+
+The new nested splits, CPU evidence adapter, three-way traversal, family forecast check, graph frontier and rankers share many old test imports. Verify every changed module against 6995c9d07 now in a single process to catch order-dependent import and replay failures. Use a test digest manifest to check late arrivals separately. 450–465 modules, import and fixture floor ~177 CPU-s and 1.4 GiB RSS from 37747 and 37821. Expected 195–345 CPU-s (.096 CPU-h), peak RSS 2.8 GiB, CPUjob 5G two CPUs with 428s cap, 0 GPU. Includes targeted additions and repair of failed fixtures if necessary. No further grades.
