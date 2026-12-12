@@ -1,0 +1,25 @@
+---
+date: 2026-12-11
+line: discovery
+arm: free-writer
+status: planned
+result: unknown
+topics: writer, generation, c3-absent-truth, retrieval-recall, eval-protocol
+scratch: data/tmp/discovery_free_writer_20261211
+---
+
+## 2026-12-11 · Can the decoder find new answers without a reference structure?
+
+[Open molecular support](../ideas/open-molecular-support.md). The [compact generator](2026-12-11_discovery_compact-reach.md) cannot reach 301/304 in its particular vocabulary. Direct already contains [a generative branch](2026-12-11_discovery_writer-complement.md) that added 32 masked keys to v32 with 512 draws. It starts with no fixed scaffold but the encoder conditions on retrieved molecular examples. [The lineage analysis](2026-12-11_discovery_writer-lineage.md) identifies 16 wins distant from eligible sources. It does not establish dependence on those examples.
+
+### Before inference
+
+Use the signed 54727b31 projection only, all 845 opaque development inputs, 2,053 acquisitions. V5 remains frozen. Same measured mass and composition vocabulary, model, draw budget, selection, query order and coupled sampling streams in both arms. Native analog conditioning vs **no analog evidence** in either formula routing or token generation. Neither supplies a scaffold, structure candidates, ranker output, labels, ground-truth formula or grade to the generator. The no-analog arm still uses the learned parameters and composition table. This is an inference ablation of a trained writer. A model trained from the start for independent generation could behave differently.
+
+Issue 256 samples per question per arm with 160, 64 and 32 on the three ranked composition routes. Preserve duplicate-route policy, token completion and native score order. Resolve the first 16 distinct valid keys per question. Also issue the first eight from the nested 80/32/16 prefixes, so one half from each arm can spend the same total draws as either single arm. Record empty responses. No heuristic choice of route from prior errors. The judge gets only completed, bound releases and the composition menus. The [separate grade](2026-12-11_discovery_free-grade.md) covers all masked cases with slice and family comparisons. Never use the reserved 992. No submission.
+
+I expect ≥800 nonempty owners per arm. Predicted free minus native masked reach at K16 is −.04 to −.15. Expect at least one newly resolved C3 key unique to the independent route, and zero to three incremental keys beyond the existing Direct proposal union. Mere exclusion of a helpful donor can be costly. A free-only gain would justify separately training the two conditions and supervising search where analogs fail. Shared failure after successful formula routing points to generation or selection within a formula.
+
+### Budget and checks
+
+Use the [845 replay](2026-12-11_discovery_writer-complement.md) and [nested issuance](2026-11-28_np-denovo_prefix-decode.md) to cost the same 432,640 draws. CPUjob preflight and synthetic checks for both modules including no-analog inputs, route integrity and exact prefix resolution. Predict 10–32 CPU-s per process (.009 CPU-h), 2 GiB RSS, floor 2 CPU-s and .5 GiB for imports, plus a projected hash pass in preflight. 4G, two CPUs, 62s limit. No GPU before fixture verification. At 16–32 simultaneous queries forecast 110–205 GPU-s, .06 CPU-h, ~4.5 GiB anonymous, 5 GiB allocated VRAM, floor ~80 GPU-s at the earlier optimized decode rate, ~2 GiB active host input and ~3 GiB live KV plus weights. Use lead-owned mlq and gpuscope after resolving geometry and signing source. CPU chemistry and prefix verification need shared cached literal resolution. 36072 used 427 CPU-s in a cold 512-draw arm. Expect 260–925 CPU-s total (.257 CPU-h), .8–2.2 GiB anonymous, at least the cost of unique cache misses plus one token pass. Use cpujob with 4–6 threads after confirming the resolver plan. No fresh chemistry in the judge.
