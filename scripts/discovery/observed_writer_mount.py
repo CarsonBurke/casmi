@@ -23,10 +23,12 @@ EXTRA = {
 }
 
 
-def install(work, seal):
+def install(work, seal, *, release=RELEASE, inverse=None):
+    if inverse is None:
+        inverse = MOUNT["RELEASE"] / "inverse"
     require(sys.flags.isolated and not {"casmi", "scripts"} & sys.modules.keys(), "unsealed interpreter")
-    proof = json.loads(checked(RELEASE / "release.json", seal))
-    folder = RELEASE / "delivery/kernel"
+    proof = json.loads(checked(release / "release.json", seal))
+    folder = release / "delivery/kernel"
     metadata = json.loads(checked(folder / "kernel-metadata.json", proof["kernel"]))
     module = ModuleType("observed_writer")
     source = checked(folder / metadata["code_file"], proof["script"])
@@ -66,7 +68,7 @@ def install(work, seal):
         directory.mkdir(parents=True)
         for leaf in proof["extras"][key]["members"]:
             (directory / leaf).symlink_to(source / leaf)
-    for key, src in (("reader", RELEASE / "reader"), ("inverse", MOUNT["RELEASE"] / "inverse")):
+    for key, src in (("reader", release / "reader"), ("inverse", inverse)):
         directory = inputs / "datasets" / proof[key]["id"] / key
         directory.mkdir(parents=True)
         for leaf in {Path(p).parts[0] for p in proof[key]["members"]}:
