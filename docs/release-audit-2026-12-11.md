@@ -1,0 +1,31 @@
+# Release evidence, 2026-12-11
+
+**Keep the existing v13 result. No new submission is supported by the local packages reviewed.** The [recorded public scores](experiments/2026-12-11_board_transfer-table.md) put v13 at .529 (submission 59392985), v8 at .526, v15.9 at .495, v31 at .494/.488, v28 at .431 and v30 at .406. The [family-held replay](experiments/2026-12-11_board_blind-replay.md) measured .05286 RMSE across 22 releases. An absolute .01 forecast is unsupported. This audit used local archives and code only. It did not check live Kaggle status or consume a submission.
+
+## Trained checkpoint decision
+
+The [trained v33 final EMA](experiments/2026-12-11_v33_joint-forward-pairformer-factorial.md) finished all 3,350 updates and scored .6978 on 2,951 retained development owners. That population is distinct from the release comparison. The checkpoint failed hybrid numerical parity, both same-formula swap checks and the training-rival bias check. No qualifying best checkpoint exists. Both follow-on jobs were cancelled before start. The [stager](../scripts/kaggle/stage_v33_joint.py) checks recorded validation before installing the package. A failed checkpoint may be inspected under `--diagnostic-only`. That manifest cannot run the competition entry point. The 992 reserved questions were never graded.
+
+[Staging verification](experiments/2026-12-11_v33_release-gates.md) rejected the actual 477,660,321-byte checkpoint at epoch 5, step 3350 before writing any files. Measured evidence and limit settings are checked independently. Synthetic regressions include a .623 swap statistic recorded as passing under a permissive .80 threshold. [Matched arithmetic](experiments/2026-12-11_v33_matched-k-grad-numerics.md) removed all observed forward discrepancies on two bags. The original checkpoint remains ineligible.
+
+The [v13 training ledger](experiments/2026-12-11_discovery_historical-exposure.md) rules out an independent offline contrast against this fitted historical export. It has no bearing on the recorded .529 public result. Neither that replay nor the newer [odds forecast](experiments/2026-12-11_board_odds-transfer.md) establishes a small public improvement.
+
+## What actually ran
+
+Archived 30-query mean top-25 overlap, ten queries per group. Each version used its own serving and reference code. These numbers test reproducibility within that version.
+
+| Local receipt | NP | Enveda-180 | Heavy public | Overall |
+|---|---:|---:|---:|---:|
+| [v30](../data/tmp/v30_set_attention_20261210/serve_eval_diff_30q_report.json) | .972 | .960 | .720 | .884 |
+| [v31](../data/tmp/v31_factorised_stage_20261211/gate2/gate2_summary.json) | .936 | .880 | .800 | .872 |
+| [v32](../data/tmp/v32_gate2_replay_20261211/gate2_summary.json) | .832 | .540 | .688 | .6867 |
+| [v33 epoch zero](../data/tmp/v33_joint_stage_20261211/gate2_r4/gate2_summary.json) | .444 | .568 | .608 | .540 |
+
+The [v33 package](../data/tmp/v33_joint_stage_20261211/dataset/v33_release_manifest.json) uses schema v1 and step zero. Even identical proposals gave .9853 overlap. [FP16 heavy stress](../data/tmp/v33_joint_stage_20261211/gate2_fp16/gate2_summary.json) produced valid output with zero fallbacks. The archived overall flag was false. The [current checker](../scripts/kaggle/run_v33_gate2_replay.py) applies its runtime limit to the ordinary sample and treats heavy stress separately. Neither test establishes trained parity.
+
+## What could change the decision
+
+* [v14 versus v13](experiments/2026-12-04_v14_specworld-clean-issuer.md) gained .00128 on W1 [−.00064,+.00333] and lost .00281 on H1 [−.00557,−.00080]. Restoring the full v13 comparator changed a +.14730 DB-only C3/NP improvement into −.00515. The v13 writer-removal replay in the transfer table scored .7667 versus .8048 with writes on the exact mix. It has no independent .529 result.
+* The [v29 operational checks](../data/tmp/v29_bayesian_sdelta_20261210/serving_gate_manifest.json) passed, but its historical trigger required v28 ≥.515 (experiment record stored as Git blob `64870ea5412`).
+* [Raw V5 proposals](experiments/2026-12-11_discovery_writer-complement.md) recovered 32 masked answers. [Direct ranking](experiments/2026-12-11_discovery_choice.md) reached .78721 on 845 owners, +.00670 [−.01544,+.02642] against v13’s raw-window approximation and −.01760 against the original. The [runner](../scripts/kaggle/run_v33_serve.py) accepts stored writer offers only on masked development inputs. New queries require live generation.
+* For v33, bind a gate-passing EMA to a [restaged release](../scripts/kaggle/stage_v33_joint.py), using the manifest matching the scan and precursor policies. Verify the actual issued pipeline against the [comparison contract](validation.md#working-comparison-for-v33) with all misses. Require complete current and historical replay, including ≥.99 per group. The [kernel](../kaggle/v33_joint/casmi_v33_joint.py) verifies package integrity and training status. Separate development and replay receipts establish score and serving validity.

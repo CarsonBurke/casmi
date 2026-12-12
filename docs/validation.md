@@ -4,6 +4,47 @@ Bind every result to query IDs/acquisitions, code/config/checkpoints, candidate/
 metric keys/exclusions, folds, weights, checkpoint selection, ranker dependencies and compute budget.
 Historical settings/calibration are [below](validation.md#historical-validation-protocol-moved-from-ablationsmd-2026-11-21).
 
+## Working comparison for v33
+
+**The fitted v13 replay is descriptive only.** The [decision ledger](experiments/2026-12-11_discovery_historical-exposure.md) binds all 845 targets to supervised fitting. 824 supplied slot positives, 21 supplied null labels. No untouched family remains. Both raw-window and original v13 scores retain answer-derived mass features on public-library examples. The public result belongs to a separate population. Use the [loss atlas](reports/loss-atlas-2026-12-11.html) to explain errors. Test proposed changes against a matched control with fresh held predictions.
+
+The [blind replay](experiments/2026-12-11_board_blind-replay.md) recovered all 1,012 v32 per-query values with an independent judge. The exact development population contains 607 catalogue controls (48 C1 with reference support at assignment, 559 C2) and 238 masked C3. Its score is 0.85 times mean reciprocal rank at 25 on the controls plus 0.15 times that mean on masked C3. Preserve the historical 1,012-view condition for comparisons with earlier records. Some of those views share an answer. Always resample by family, using the same draw for both arms and every cell. A missed answer earns zero.
+
+| Decision | Execute from the repository root | Limits |
+|---|---|---|
+| Reproduce historical controls | `python -m casmi.eval.screen --anchors-only` | v13's raw-window emulation changes only its mass filter. The original candidates and learned features remain. |
+| Isolate a ranker change | `python -m casmi.eval.screen CONTROL.receipt.json TRIAL.receipt.json` | Freeze support and include both cleared and full catalogue features. The grader rejects changed evidence, identity mismatches, incomplete rows, failed diagnostics and unregistered inputs. |
+| Stress a paired gain | `python -m casmi.eval.deltas --pair CONTROL.receipt.json TRIAL.receipt.json` and `python -m casmi.eval.transport --pair CONTROL.receipt.json TRIAL.receipt.json` | Check whether C2 changes sign under prior removal and which assumptions change the conclusion. A catalogue-prior intervention differs from an acquisition-copy filter. |
+| Test retrieval and ranking together | `python -m scripts.v33.masked_replay verify`, then `issue TRAINED.pt RUN_DIR` for each arm and `compare CONTROL_DIR TRIAL_DIR` with the same module | One fixed global removal across 845 raw queries. Require trained EMA, the same serving code and settings, complete digests, support and CSV. Explicit empty bags and padding get no credit. Compare only runs under this shared policy. |
+| Test proposal dependence on other queries | Issue the masked control with `--isorefine-sampling batch-v1` and treatment with `--isorefine-sampling acquisition-v1`, then `compare CONTROL_DIR TRIAL_DIR --isorefine-treatment` | The [paired comparison](experiments/2026-12-11_discovery_isorefine-cohort.md) binds decoder inputs, model and assets. Unflagged behavior is unchanged. CPU fixtures established draw invariance for fixed logits. |
+| Check population dependence | `python -m casmi.eval.acquisition_replay --pair CONTROL TRIAL` and `python -m casmi.eval.forecast_odds --pair CONTROL TRIAL` | Use the same panel receipts. Report conditional stress, predictor error and held-source reversals separately. |
+| Include previous choices | `python -m casmi.eval.cumulative` and `python -m scripts.posterior.leaderboard` | The former updates simultaneous intervals for journaled contrasts. The latter replays the historical posterior menu. |
+| Preserve the reserve | [Original declaration](experiments/2026-12-11_v33_joint-forward-pairformer-factorial.md) stopped after the live model failed | No confirmation executed. The 992 include 215 misses. The original command cannot adjudicate a different pair. |
+
+Run CPU readbacks through `scripts/host/cpujob` with the recorded budgets. Both issuing and model fitting use mlq. Keep the ranker and masks separate from the answer roster. Hashes detect accidental changes to bound inputs and files. They do not recreate independence after a development result has influenced model design. The [global policy](experiments/2026-12-11_v33_masked-policy.md) removes physical alternatives before retrieval and tests non-disclosure on other questions as well. The two original C1 controls that lose every eligible reference stay in the denominator. This is a development intervention. The serving parity gate still requires independent replay and overlap of at least .99 on each group with a trained checkpoint.
+
+### Paired operations
+
+The paired panel reader registers the full, prior-cleared, physical and three reference deltas before returning the grade. This also covers the transfer and prior diagnostics sharing that reader. A paired masked raw grade enters the same cumulative register. Include the register digest and latest simultaneous intervals when aggregating results across runs. A clean installation may seed a **new**, empty register from the signed archive with `python -m scripts.posterior.seed_screen`. Never replace a missing register mid-search to obtain a narrower interval. Recover the original and verify its last digest. A local journal cannot detect restoration of every file from an earlier consistent snapshot.
+
+Issue each raw condition from the repository root using the same signed measurements, trained EMA and stack. The following are single-treatment controls with the module `python -m scripts.v33.masked_replay`.
+
+| Treatment | Trial-only issue option | Comparison option |
+|---|---|---|
+| Additional proposals | `--writer` | `--writer-treatment` |
+| Four representative scans | `--scan-selection coverage-v1` | `--scan-treatment` |
+| Only declared precursor hypotheses | `--disable-alt-hyps` | `--precursor-treatment` |
+
+Use the matching training and packaging paths for the [scan](experiments/2026-12-11_v33_scan-fusion.md) and [training-slate](experiments/2026-12-11_v33_training-slates.md) policies. Stored writer offers cover only this development roster. A serve claim requires generation on raw acquisitions without stored answers, lists or development identifiers. The [visible competition fixture](experiments/2026-12-11_board_acquisition-shift.md) checks execution only. A separate [739-owner challenge](experiments/2026-12-11_discovery_far-panel.md) tests generation under scaffold exclusion. Its measured fit is independent of the challenge under the documented filters, and carries no timsTOF target evidence.
+
+### Interpreting the offline signal
+
+The [family holdout](experiments/2026-12-11_board_blind-replay.md) had .05286 public-score RMSE over 22 historical releases. [Order reversals](experiments/2026-12-11_board_transport-envelope.md) imply that every increasing map of C1, C2 and C3 has maximum error at least .056 on that archive. [Whole-source selection](experiments/2026-12-11_board_domain-replay.md) found 250 reversals in 1,103 material comparisons. Even a 1,532-owner family-disjoint expansion repeated the wrong v15.9 vs v8 order. The [four-release prior experiment](experiments/2026-12-11_board_paired-deltas.md) is too small and adaptively inspected to justify a .01 forecast. The visible competition fixture contains training copies. Use it to check execution only.
+
+An exploratory [odds calibration](experiments/2026-12-11_board_odds-transfer.md) reduced historical error to .03431 and selected 28/40 local winners. Removing v30 eliminated its local regret improvement. Do not infer .01 resolution. [Cumulative intervals](experiments/2026-12-11_board_cumulative-screen.md) over the initial 118 contrasts eliminated all six individually positive declarations. Intervals cover the registered menu of fixed predictions, excluding adaptive feature changes, training uncertainty, leaked labels and acquisition shift.
+
+Preserve every tried configuration, including losing fits. A paired interval after choosing the largest gain does not account for the search. Inspect [selection replay](experiments/2026-12-11_posterior_selection.md), all prespecified contrasts and source sensitivity alongside the headline. A sign reversal, an unsupported domain or an exposed upstream component warrants reporting the affected population separately. None of these commands authorizes a Kaggle submission.
+
 ## Readouts
 
 | Question | Measure |
