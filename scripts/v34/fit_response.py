@@ -102,11 +102,16 @@ class Evidence:
         names = slices.get(arm, tuple(self.sections))
         if names == tuple(self.sections):
             return self
+        ranges, start = {}, 0
+        for k in names:
+            lo, hi = self.sections[k]
+            ranges[k] = (start, start + hi - lo)
+            start += hi - lo
         return Evidence(
             self.off,
             self.query,
             torch.cat([self.features[..., slice(*self.sections[k])] for k in names], dim=-1),
-            {k: self.sections[k] for k in names},
+            ranges,
         )
 
     def inputs(self, ids):
