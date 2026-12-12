@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from functools import cached_property
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -95,25 +96,29 @@ def build(workers: int = 4) -> dict:
 
 class Catalogue:
 
-    def __init__(self):
-        self.manifest = json.loads((DIR / "manifest.json").read_text())
+    def __init__(self, store: Path | None = None, directory: Path | None = None):
+        store_dir = STORE if store is None else Path(store)
+        cat_dir = DIR if directory is None else Path(directory)
+        self._dir = cat_dir
+        self._store = store_dir
+        self.manifest = json.loads((cat_dir / "manifest.json").read_text())
         self.n, self.x = self.manifest["store_rows"], self.manifest["extension_rows"]
-        store_meta = json.loads((STORE / "meta.json").read_text())
+        store_meta = json.loads((store_dir / "meta.json").read_text())
         assert store_meta["build"] == self.manifest["store_build"], "catalogue priors index another build of the store"
-        self.fp = np.load(STORE / "fp.npy", mmap_mode="r")
-        self.ident = np.load(STORE / "ident.npy", mmap_mode="r")
-        self.group_off = np.load(STORE / "group_off.npy")
-        self.group_mass = np.load(STORE / "group_mass.npy")
-        self.group_formula = np.load(STORE / "group_formula.npy")
-        self.prior = np.load(DIR / "prior.npy", mmap_mode="r")
-        self.ext_fp = np.load(DIR / "ext_fp.npy")
-        self.ext_formula = np.load(DIR / "ext_formula.npy")
-        self.ext_mass = np.load(DIR / "ext_mass.npy")
-        self.ext_ok = np.load(DIR / "ext_ok.npy")
+        self.fp = np.load(store_dir / "fp.npy", mmap_mode="r")
+        self.ident = np.load(store_dir / "ident.npy", mmap_mode="r")
+        self.group_off = np.load(store_dir / "group_off.npy")
+        self.group_mass = np.load(store_dir / "group_mass.npy")
+        self.group_formula = np.load(store_dir / "group_formula.npy")
+        self.prior = np.load(cat_dir / "prior.npy", mmap_mode="r")
+        self.ext_fp = np.load(cat_dir / "ext_fp.npy")
+        self.ext_formula = np.load(cat_dir / "ext_formula.npy")
+        self.ext_mass = np.load(cat_dir / "ext_mass.npy")
+        self.ext_ok = np.load(cat_dir / "ext_ok.npy")
 
     @cached_property
     def ext(self) -> pl.DataFrame:
-        return pl.read_parquet(DIR / "ext.parquet")
+        return pl.read_parquet(self._dir / "ext.parquet")
 
     def window(self, mass: np.ndarray, ppm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         mass = np.asarray(mass, np.float64)
