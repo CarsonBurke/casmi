@@ -31,3 +31,15 @@ Failure locus: comparison. An oracle source can account for only part of the des
 [Conditional exposure](../experiments/2026-12-12_discovery_rel-search-mass.md) measures the share of the physical search law retained before scoring complete graphs and reserves unexposed mass.
 
 Failure locus: pending
+
+### 2026-12-12: Exact finite law and fresh owner challenge
+
+[38731](../experiments/2026-12-12_discovery_rel-search-mass.md) compressed the exhaustive partition over 2.184 billion legal proposals using complementary inventory tables. One vote per physical drawing under its maximum path mass improved RR by .00011 [−.00059,+.00081] at measured 2.47% absence with the splice prior. Earlier and fresh formula-disjoint controls both showed near-total generated source dominance under pooling. Median raw source probabilities .954 and .960 on indexed, yet within DB size strata the same raw probability discriminated absent from indexed at .703 and .696 AUROC.
+
+Failure locus: objective. Conditional search coverage alone supplies little information about which owners lack a catalogue answer. A fixed split discards the informative part of the raw source signal along with the selection bias. The observed absence rate limits possible net gains even with better identification.
+
+### 2026-12-12: Separate absence and generation success by held-family likelihood
+
+[Source calibration](../experiments/2026-12-12_discovery_rel-source-calibration.md) learns the likelihood of a whole offered list under indexed and unindexed truth using equal class weights on each training complement. A conditional probability of retained mass is fit to absent owners only. The additional 1,024 indexed owners cannot contribute any labels or statistics during training.
+
+Failure locus: pending

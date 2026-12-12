@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-issue
-status: running
-result: unknown
+status: completed
+result: "Measured evidence vs native +.08623 RR@25, simultaneous 95% [.07303,.09943] on 1438 prospective development owners. NP .07409 with all 38 offered vs Enveda-180 .61060. Historical mixture .16261 on 845, all 238 masked absent."
 topics: inverse, eval-protocol, formula-adduct, retrieval-recall, kaggle-serving
 code: scripts/discovery/observed_issue.py, scripts/discovery/observed_issue_rank.py, scripts/discovery/observed_issue_grade.py
 scratch: data/tmp/discovery_observed_issue_20261212/
@@ -48,3 +48,32 @@ Prospective profile 3 CPUs, 5 GiB host and 7 GiB device, 39s limit, 9–22s proj
 38705 history and 38710 visible projected all requested structures in 42.325s and 26.571s. Median CUDA event intervals were 6.685/6.724 ms and mean intervals 7.230/7.151 ms per tile over sampled products and copies. The means extrapolate to 39.07s and 24.55s, about 92% of observed elapsed time including overlap with host reads and transfer waits (38.19/24.23s). No MemoryHigh alarms. RSS 2.815/2.458 GiB, sampled anonymous 1.940/1.656 GiB, GPU allocation peaks 2.258/1.937 GiB and reservations 2.602/2.301 GiB. CPU 95.39/57.91s. Sampled point reductions passed all 18/11 comparisons and every raw price passed the decomposition check. Raw tapes and prefixes are independent of any historical or prospective witness. 38715 history and 38721 visible ranked all 845 and 400 owners. 13,923 and 300 repeated-skeleton placements across all orders, zero duplicate keys. The historical key audit required persistent cold-key fills (19.63 CPU-s under scope, 9.20s in parent, 3.20 GiB RSS and 1.97 GiB anonymous). Visible 6.84 CPU-s, 2.29 GiB RSS and .89 GiB anonymous. Native and physical evidence lead with the same answer on 287/845 historical and 342/400 visible queries. They share 5,189/21,125 and 4,275/10,000 paid slots. Evidence and the predetermined inventory order agree at first on 544/845 and 350/400. No answers or score estimates on the visible role.
 
 38714 prospective profile sampled devices 6.582/6.806/6.665 ms, 10.68 CPU-s, 3.09 GiB process RSS and 2.28 GiB sampled anonymous. Keep the previous projected costs. To the primary full 1,438 add the [38712](2026-12-12_discovery_prospective-raw.md) contact sensitivity subsets after issuance. Report 1,433 clear of FIT, 1,430 clear of all TRAIN processed copies, and 1,367 clear of those plus historical families. Use no contact indicator in either search or ranking.
+
+### 2026-12-12 · Sealed reads
+
+38720 prospective passed 166,155,157 complete decompositions and 42 independent sampled single-pair comparisons. 57,144,709 structures in 6,976 tiles, 50.246s including 46.111s of reads and transfer waits overlapping kernels, mean device sample 6.714 ms (median 6.696), 109.21 CPU-s, 3.123 GiB process RSS, 2.414 GiB sampled anonymous, 3.234 GiB device allocated, 3.807 GiB reserved. 38730 retained all 1,438 owners, 1,412 offered at least one member of the index. Checked all 5,343 repeated skeleton placements, no duplicate keys. 15.76 CPU-s under scope, 10.45s parent, 4.07 GiB process RSS, 1.91 GiB anonymous. [All three pins](../../scripts/discovery/observed_issue_release.py) for each role preceded 38735's 16 passing fixtures and both grades. Scores, ranks and grade reports total 3,649,090,204 bytes under the registered scratch path.
+
+[38739 prospective](../../data/tmp/discovery_observed_issue_20261212/prospective/grade.json) SHA-256 `aff406f97b0dde4fc3bb5de16c51ed3a06800c7847565c2ee7e668adc0543547`. All source rows included. Evidence is E + log p(f) − log n(f), conditional replaces log n(f) by the exact group log partition. Within is the conditional rank on the physically offered answer inventory with all other inventory rivals removed, missing positions remain zero. One owner had an alternative-inventory-only match, worth zero. Zero multi-inventory hits. Of 1,438, 89 absent from the index, 39 indexed but not admitted, 1,310 offered. The 26 queries without menu are already charged. The prior forecast .31/.38/.32/.43 compared with the first row.
+
+| Population | Owners | Offered | Native | Evidence | Conditional | Within | Evidence paid | First |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| All | 1,438 | 1,310 | .29096 | .37719 | .33981 | .40577 | 904 | 420 |
+| Enveda NP examples | 38 | 38 | .01205 | .07409 | .06979 | .11857 | 14 | 1 |
+| Enveda-180 | 700 | 670 | .52625 | .61060 | .56220 | .61697 | 601 | 357 |
+| GNPS | 400 | 347 | .07808 | .18510 | .15888 | .23304 | 169 | 42 |
+| MassBank | 300 | 255 | .06112 | .12707 | .09631 | .17964 | 120 | 20 |
+| FIT contacts removed | 1,433 | 1,305 | .29110 | .37745 | .34011 | .40613 | 900 | 419 |
+| TRAIN contacts removed | 1,430 | 1,302 | .29102 | .37754 | .34013 | .40628 | 899 | 418 |
+| Plus historical families removed | 1,367 | 1,243 | .30165 | .38797 | .35013 | .41627 | 873 | 413 |
+
+8,192 family draws, simultaneous 95% over the six prospective contrasts, evidence minus native +.08623 [.07303,.09943], minus conditional +.03738 [.02848,.04629], minus within −.02858 [−.03638,−.02078]. Of 1,310 offered, evidence prunes 238 before the 128 prefix, leaves 168 at 26–128 and pays 904. Cross-formula rivals cost 98 paid answers and 26 first places. Only native had any paid ties (one, ordered .29095853). 17.23 CPU-s under scope, 13.73 parent, 2.69 GiB process RSS, 1.92 GiB sampled anonymous.
+
+[38738 historical](../../data/tmp/discovery_observed_issue_20261212/history/grade.json) SHA-256 `e1f3ac96ca7918710a2ff3e006b4e673944c21d7bd5e9efd385edcf9fa947d7d`. 845 owners in 581 families. .85 members + .15 masked gave .12237/.16261/.14589/.20180 (predicted .10/.14/.12/.18). Same bands for evidence minus native +.04024 [.02464,.05584], minus conditional +.01672 [.00604,.02741], minus within −.03919 [−.05258,−.02580]. No-known-contact families 656 owners .15416/.20436/.18601/.24835. Of 607 members, 8 absent, 14 gated out, 585 offered, 367 retained, 235 paid (forecast 330), 84 first. Cross-formula rivals cost 86 paid answers, 14 firsts. Of 238 masked, 7 unindexed, 231 removed, zero offered. No paid ties. No extra literal matches outside the candidate certificates on either sample. 15.13 CPU-s, 2.76 GiB process RSS, 1.10 GiB anonymous.
+
+Within-inventory ordering dominates this NP failure in two exposed populations. Historical NP250 .05578 with 99/99 offered, rising only to .09279 if other formulas vanish. Historical C1 .04220, C2 .20411. The prospective NP sample is small. Reaching the right drawing is insufficient in both samples. All release grades are development observations and carry no leaderboard claim.
+
+### 2026-12-12 · Portable single-model closure
+
+Search for portable found [issue-physical](2026-12-11_v33_issue-physical.md) for an unrelated correction. Export only the authenticated Structure state dictionary and the live scorer and ranking code in an isolated NumPy and torch module. Expect bitwise parity on CPU between training architecture and reduced module on measured projected inputs, complete raw order in fixtures and strict parameter checks. No additional training or test grade. CPU via cpujob 2 CPUs 5 GiB 42s, 6–18 CPU-s, 2.2 GiB process RSS and .9 GiB anonymous versus roughly 3 CPU-s imports and hashing ~3 GB, ~.7 GiB imports and one mapped .4 GiB parameter set. Additional CPU fixtures as above.
+
+38754 passed 17 fixtures including the portable module without repository imports. 38755 [export](../../data/tmp/discovery_observed_issue_20261212/runtime/receipt.json) SHA-256 `707069e5593825b7618e3a3edefa68f0444c9449b9a46f2285d538567a0fd267` preserved every parameter bit and all 16 × 127 × 3 actual CPU score components between the original training arm and isolated module. 5.31 CPU-s, 1.96 GiB process RSS, .74 GiB sampled anonymous. The standalone artifact uses the joint normalized projection with both widths 1,024 because this specific catalogue arm dispatches directly to that implementation. It contains one state dictionary. A [separate line](2026-12-12_discovery_observed-bank.md) owns physical deployment, CSV production and cross-environment parity.

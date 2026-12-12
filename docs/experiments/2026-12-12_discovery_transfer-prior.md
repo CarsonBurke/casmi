@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: transfer-prior
-status: running
-result: unknown
+status: completed
+result: "38689–91 and 38726. Held 18,038 synonym AUC .75635 [.74865,.76405], .49720 exchanged. Direction gains .00862 [.00627,.01098] on close first pairs, −.00288 otherwise unrestricted. All 229 historical masked-key appearances have zero evidence."
 topics: inverse, training-recipe, eval-protocol, shortcut-leakage, dev-panels
 code: scripts/discovery/transfer_prior.py, scripts/discovery/transfer_prior_lookup.py, scripts/discovery/transfer_prior_issue.py
 scratch: data/tmp/discovery_transfer_prior_20261212/
@@ -69,3 +69,11 @@ Outputs below `data/tmp/discovery_transfer_prior_20261212/` bind inputs and code
 The [naming vs reporting](2026-11-28_ideate-prior_naming-vs-reporting.md) audit found no transferable advantage in penalizing papers relative to synonyms. The above result identifies large changes in prior support. To isolate competition where spectral evidence is close, form disjoint pairs of adjacent original Structure ranks, (1,2), (3,4), … within the first 24, before grading. Keep pairs with two known catalogue entries and identical known formula. This test never changes the menu or scores. On contests containing the answer, count how often larger prior values point at the better direction versus displacing correct answers. Value each disputed direction by the exact difference of reciprocal rank between the two slots and report summed difference over all owners, with a family bootstrap for receiver. A tie preserves the original order. This is a constrained diagnostic of evidence at local competitions, never a learned fusion or submission policy. Also report first-pair-only and close first-pair results, where close means the gap between the top two is at most one tenth the span from first to the last live score in the top 25. A gap criterion fixed before labels avoids selecting a favorable level after the read. Forecast the synonym direction marginally harmful overall on receivers, potentially helpful at the close top two, and favorable on historical covered members. Patents may reverse.
 
 Two CPUs with 3 GiB cap, 35s, no GPU. Predict 5–12 CPU-s (.0034 CPU-h), 1.8 GiB process peak, .95 GiB anonymous vs ~3s and .6 GiB floor for imports, two signed input loads, and 18,883 × 12 disjoint pairs. Use one family interval computation across channels on each supported cohort.
+
+### 2026-12-12 · Local direction evidence
+
+[38726](../../scripts/discovery/transfer_prior_frontier.py) measured 215,253 covered adjacent contests with 15,590 answers on 18,038 receivers. Larger synonym counts favored the answer in 2,427 challenge wins and displaced it in 1,669 losses. The rank weights reverse the net gain to −.00126 [−.00571,+.00318]. For just (1,2), 1,131 wins and 1,235 losses give −.00288 [−.00728,+.00152]. For the predeclared close first pair 5,525 owners qualify, 2,677 have an answer in the pair, and 525 wins vs 214 losses give **+.00862 [+.00627,+.01098]** over all 18,038. Outside that margin, 606 wins and 1,021 losses imply −.01150. Over all adjacent contests, the patent direction costs .00953 [.00758,.01149], literature costs .00162 [−.00022,+.00346], and total curated support gains .00191 [.00062,.00320]. The 4,096 family draws control the maximum standardized deviation across all 14 channels and all three strata together.
+
+Historical members had 1,557 covered adjacent contests, only 168 containing an answer. Synonyms win 61, lose 22, +.00500 [−.00274,+.01273] over all 607 members. Just 15 close first contests contained an answer, +.00165 [−.00378,+.00708]. None of 591 covered C3 contests had an answer. Thus only the supplied-formula test has clear resolution here. Replacing confident choices by a metadata direction regardless of the energy gap is risky. No coefficients, raw ranks or learned decisions were changed.
+
+38725 passed four additional fixtures. 38726 used 4.96 CPU-s and 1.53 GiB peak RSS, 1.04 GiB sampled anonymous. No retained files for this calculation. Measured 80,011,463 bytes for the three projections and audits. Reproduce with `python -m scripts.discovery.transfer_prior_frontier` through cpujob using the allocation above.

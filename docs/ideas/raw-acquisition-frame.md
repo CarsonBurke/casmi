@@ -19,3 +19,9 @@ Give each real acquisition a permanent place in the evaluation before a molecule
 [Raw acquisition and custodian projection](../experiments/2026-12-12_discovery_prospective-raw.md) uses full source rosters. The supplied training file lacks blinded molecule identifiers, so grouping by identity belongs to custody after the raw acquisition lock.
 
 Failure locus: pending
+
+### 2026-12-12: Protected acquisition counts and physical-family screen
+
+The [first issue and direct-contact audit](../experiments/2026-12-12_discovery_prospective-raw.md) preserve the known-mass selector's 68 lost owner cases on a 1,438-owner development draw. The primary draw is fixed. An additional authenticated sensitivity keeps 1,430 excluding direct TRAIN contacts. 1,367 also exclude historical v13 families. Of 38 Enveda NP examples only four lack v13 family contact.
+
+Failure locus: comparison. No fresh blind acquisition IDs or independent hidden-response calibration can be created from a historical training release.

@@ -28,3 +28,9 @@ Source: [notepad](../history/ideas-notepad-2026-11-23.md), verbatim.
 Verdict: drop (formula transitivity is exact and cheap; isomer discrimination needs the candidate graph).
 
 Failure locus: review
+
+### 2026-12-12: candidate-conditioned event assignment
+
+[Cleavage reader](../experiments/2026-12-12_discovery_cleavage-reader.md) ties each peak pair to a common separating bond. A peak-to-bond assignment receives other peak evidence for its directed fragment and its complement. Integrate over the competing assignments with a clutter event. The intervention preserves masses and peak support while disrupting links.
+
+Failure locus: pending
