@@ -65,7 +65,8 @@ def measure(source: lists.Lists, bags: np.ndarray, mode: str, skeleton: np.ndarr
 
 
 if __name__ == "__main__":
-    source = lists.Lists()
+    table = roster.load()
+    source = lists.Lists(lists.instrument_ppm(table, np.arange(table.height)), table)
     skeleton = folds.relations()["skeleton"]
     out = {name: measure(source, bags, mode, skeleton) for name, (bags, mode) in strata(source.table, np.random.default_rng(0)).items()}
     (OUT / "absence_resemblance.json").write_text(json.dumps(out, indent=2) + "\n")

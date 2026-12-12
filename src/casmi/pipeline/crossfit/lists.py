@@ -89,8 +89,14 @@ def formula_vectors(formulas: list[str]) -> tuple[np.ndarray, np.ndarray]:
     return out, ok
 
 
+def instrument_ppm(table: pl.DataFrame, bags: np.ndarray) -> np.ndarray:
+    t = table[bags].filter(pl.col("domain") == DOMAINS[0])
+    return ((t["query_mass"] - t["mass"]) / t["mass"] * 1e6).to_numpy()
+
+
 class Lists:
-    def __init__(self, table: pl.DataFrame | None = None):
+    def __init__(self, test_instrument_ppm: np.ndarray, table: pl.DataFrame | None = None):
+        self.test_instrument_ppm = np.asarray(test_instrument_ppm, np.float64)
         self.cat = c = catalogue.Catalogue()
         self.table = t = roster.load() if table is None else table
         p = pack.load()
@@ -127,15 +133,17 @@ class Lists:
         at = np.minimum(np.searchsorted(self.skel_key, skel), len(self.skel_key) - 1)
         return np.where(self.skel_key[at] == skel, 1 << self.skel_fold[at], 0).astype(np.uint8)
 
-    def view(self, bags: np.ndarray, rng: np.random.Generator | None, ppm_pool: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    def view(self, bags: np.ndarray, rng: np.random.Generator | None) -> tuple[np.ndarray, np.ndarray]:
         scans = np.full((len(bags), MAX_SCANS), -1, np.int32)
         mass = np.empty(len(bags))
+        pool = self.test_instrument_ppm
         for i, b in enumerate(bags.tolist()):
             rows = self.judged_scans[b] if rng is None else rng.permutation(self.all_scans[b])[: self.take[rng.integers(len(self.take))]]
             scans[i, : len(rows)] = rows
             mass[i] = np.median(self.neutral[rows])
-            if rng is not None and self.domain[b] != 0 and ppm_pool is not None:
-                mass[i] = self.true_mass[b] * (1 + ppm_pool[rng.integers(len(ppm_pool))] * 1e-6)
+            if self.domain[b] != 0:
+                draw = (b * 0x9E3779B1) % len(pool) if rng is None else rng.integers(len(pool))
+                mass[i] = self.true_mass[b] * (1 + pool[draw] * 1e-6)
         return scans, mass
 
     def batch(self, bags: np.ndarray, scans: np.ndarray, mass: np.ndarray, withheld: np.ndarray | None = None) -> Batch:
@@ -174,8 +182,13 @@ class Lists:
         if len(listed):
             by_row = np.argsort(truth[listed])
             truth_prior[listed[by_row]] = np.asarray(c.prior[truth[listed][by_row]])
+        truth_fp = self.mol_fp[self.mol_id[bags]].copy()
+        if len(listed):
+            stored = truth[listed] < c.n
+            truth_fp[listed[by_row][stored[by_row]]] = np.asarray(c.fp[truth[listed][by_row][stored[by_row]]])
+            truth_fp[listed[~stored]] = c.ext_fp[truth[listed][~stored] - c.n]
         return Batch(bags, scans, mass, self.domain[bags], bit, withheld, fp, prior, formula, row_mass, valid, skel, rows, lo, hi,
-                     target, self.mol_fp[self.mol_id[bags]], self.truth_formula[bags], truth_prior, self.true_mass[bags])
+                     target, truth_fp, self.truth_formula[bags], truth_prior, self.true_mass[bags])
 
     def plan(self, bags: np.ndarray, mass: np.ndarray, max_bags: int, max_rows: int) -> list[np.ndarray]:
         order = np.argsort(mass, kind="stable")

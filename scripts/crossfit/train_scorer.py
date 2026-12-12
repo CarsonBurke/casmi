@@ -12,7 +12,7 @@ import polars as pl
 import torch
 import torch.nn.functional as F
 
-from casmi.crossfit import ROOT, folds, judge, lists, pack, scorer
+from casmi.crossfit import ROOT, folds, judge, lists, pack, roster, scorer
 
 RUNS = ROOT / "runs/crossfit"
 SEED = 20261212
@@ -23,19 +23,39 @@ def part_batch(source: lists.Lists, bags, scans, mass, withheld, part: np.ndarra
     return source.batch(bags[part], scans[part], mass[part], withheld[part])
 
 
-def split(source: lists.Lists, held: tuple[int, ...], watch_share: int = 20) -> tuple[np.ndarray, np.ndarray]:
+def usable_bags(table: pl.DataFrame) -> np.ndarray:
+    shared = np.asarray(pack.load()["shared"])
+    row_of = np.asarray(pack.load()["row_of"])
+    clean = np.array([(~shared[row_of[np.asarray(s)]]).any() for s in table["scans"].to_list()])
+    return clean & ~table["store_dropped"].to_numpy()
+
+
+def split(table: pl.DataFrame, held: tuple[int, ...], watch_share: int = 20) -> tuple[np.ndarray, np.ndarray]:
     f = folds.load().sort("mol_id")
     fit = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), held)
-    t = source.table
-    usable = source.usable & fit[source.mol_id]
+    mol = table["mol_id"].to_numpy()
+    usable = usable_bags(table) & fit[mol]
     if not held:
         return np.flatnonzero(usable), np.zeros(0, np.int64)
-    inner = (t["cluster"].to_numpy().astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15) >> np.uint64(40)) % np.uint64(watch_share) == 0
+    inner = (table["cluster"].to_numpy().astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15) >> np.uint64(40)) % np.uint64(watch_share) == 0
+    train = np.flatnonzero(usable & ~inner)
+    fitted = np.zeros(len(fit), bool)
+    fitted[mol[train]] = True
+    rel = folds.relations()
+    near = np.zeros(len(fit), bool)
+    near[rel["morgan_a"][fitted[rel["morgan_b"]]]] = True
+    near[rel["morgan_b"][fitted[rel["morgan_a"]]]] = True
     rng = np.random.default_rng(SEED)
-    watch = np.flatnonzero(usable & inner)
-    natural = t["np"].to_numpy()[watch]
+    watch = np.flatnonzero(usable & inner & ~near[mol])
+    natural = table["np"].to_numpy()[watch]
     watch = np.sort(np.r_[rng.permutation(watch[natural])[:2500], rng.permutation(watch[~natural])[:3500]])
-    return np.flatnonzero(usable & ~inner), watch
+    return train, watch
+
+
+def open_lists(held: tuple[int, ...]) -> tuple[lists.Lists, np.ndarray, np.ndarray]:
+    table = roster.load()
+    train, watch = split(table, held)
+    return lists.Lists(lists.instrument_ppm(table, train), table), train, watch
 
 
 def run(model, spectra, b: lists.Batch, device) -> tuple[dict, dict]:
@@ -63,23 +83,21 @@ def fit(args) -> None:
     device = torch.device("cuda")
     out = RUNS / args.run / (f"fold{args.fold}" if args.fold >= 0 else "all")
     out.mkdir(parents=True, exist_ok=True)
-    source = lists.Lists()
-    train, watch = split(source, (args.fold,) if args.fold >= 0 else ())
-    watch = watch[source.domain[watch] == 0][:1500]
+    source, train, watch = open_lists((args.fold,) if args.fold >= 0 else ())
+    watch = watch[source.domain[watch] == 0]
+    watch = np.sort(np.random.default_rng(SEED).permutation(watch)[:1500])
     if args.limit:
         train = np.sort(np.random.default_rng(SEED).permutation(train)[: args.limit])
     spectra = scorer.Spectra(pack.load(), device)
     present = source.truth_row >= 0
-    query_mass = source.table["query_mass"].to_numpy()
-    tims = train[source.domain[train] == 0]
-    pool = (query_mass[tims] - source.true_mass[tims]) / source.true_mass[tims] * 1e6
     torch.manual_seed(SEED + args.fold)
     model = scorer.Scorer().to(device)
     ema = copy.deepcopy(model).requires_grad_(False)
     decay = [p for p in model.parameters() if p.ndim > 1]
     plain = [p for p in model.parameters() if p.ndim <= 1]
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": args.weight_decay}, {"params": plain, "weight_decay": 0.0}], lr=args.lr, betas=(0.9, 0.98), fused=True)
-    total = args.epochs * math.ceil(len(train) / args.bags)
+    first = source.view(train, np.random.default_rng([SEED, args.fold + 1, 0]))[1]
+    total = args.epochs * len(source.plan(train, first, args.bags, args.rows))
     state = out / "state.pt"
     start, step, log = 0, 0, []
     if state.exists():
@@ -92,7 +110,7 @@ def fit(args) -> None:
     for epoch in range(start, args.epochs):
         rng = np.random.default_rng([SEED, args.fold + 1, epoch])
         model.train()
-        scans, mass = source.view(train, rng, ppm_pool=pool)
+        scans, mass = source.view(train, rng)
         withheld = present[train] & (rng.random(len(train)) < args.withhold)
         plan = source.plan(train, mass, args.bags, args.rows)
         plan = [plan[i] for i in rng.permutation(len(plan))]
@@ -216,8 +234,7 @@ def score(model, weights: dict[str, torch.Tensor], spectra, source: lists.Lists,
 def judged(args) -> None:
     device = torch.device("cuda")
     out = RUNS / args.run / f"fold{args.fold}"
-    source = lists.Lists()
-    _, watch = split(source, (args.fold,))
+    source, _, watch = open_lists((args.fold,))
     spectra = scorer.Spectra(pack.load(), device)
     model = scorer.Scorer().to(device)
     model.load_state_dict(torch.load(out / "scorer.pt", map_location=device)["ema"])
@@ -225,7 +242,8 @@ def judged(args) -> None:
     with torch.enable_grad():
         weights = priors(model, spectra, source, watch, device, args)
     names = source.cat.manifest["prior"]
-    (out / "prior.json").write_text(json.dumps({k: dict(zip(names, v.tolist(), strict=True)) for k, v in weights.items()}, indent=1) + "\n")
+    mix = pl.DataFrame({"domain": source.table["domain"].to_numpy()[watch], "np": source.table["np"].to_numpy()[watch]}).group_by("domain", "np").len().sort("domain", "np").to_dicts()
+    (out / "prior.json").write_text(json.dumps({"watch": mix, **{k: dict(zip(names, v.tolist(), strict=True)) for k, v in weights.items()}}, indent=1) + "\n")
     bags = np.flatnonzero(source.usable & (source.fold == args.fold))
     if args.limit:
         bags = np.sort(np.random.default_rng(SEED).permutation(bags)[: args.limit])
