@@ -89,6 +89,7 @@ from casmi.v33.forward_scoring import (  # noqa: E402
     score_bags_v33_single_pass,
     verify_oof_ckpt_excluded_folds,
 )
+from casmi.v33.pretrain_scans import PEAK_VIEWS, bind_peak_view, pretrain_scans  # noqa: E402
 
 DATA = _DATA_ROOT / "data"
 DEFAULT_QUERIES = DATA / "splits/queries.parquet"
@@ -778,34 +779,13 @@ def _scans_from_store(store: SpectrumStore, spec_ids: Sequence[int]) -> list[Ser
     return out
 
 
-def _scans_from_pretrain_query_row(q: Mapping[str, Any]) -> tuple[list[ServeScanRecord], list[tuple[np.ndarray, np.ndarray]]]:
-    use_clean = ("scan_clean_mzs" in q) and (q["scan_clean_mzs"] is not None)
-    obs_mzs = q["scan_clean_mzs"] if use_clean else q["scan_raw_mzs"]
-    obs_ints = q["scan_clean_ints"] if use_clean else q["scan_raw_ints"]
-    raw_mzs = q["scan_raw_mzs"]
-    raw_ints = q["scan_raw_ints"]
-    scans: list[ServeScanRecord] = []
-    raw_pairs: list[tuple[np.ndarray, np.ndarray]] = []
-    for mz, it, rmz, rit, pmz, ad, ce, dom in zip(
-        obs_mzs, obs_ints, raw_mzs, raw_ints,
-        q["scan_precursor_mz"], q["scan_adduct"], q["scan_ce"], q["scan_instrument"],
-        strict=True,
-    ):
-        if pmz is None or not math.isfinite(float(pmz)) or float(pmz) <= 0.0:
-            continue
-        ce_vals = tuple(float(x) for x in (ce or ()) if x is not None and math.isfinite(float(x)) and float(x) > 0.0)
-        scans.append(
-            ServeScanRecord(
-                mz=np.asarray(mz, dtype=np.float64),
-                intensity=np.asarray(it, dtype=np.float32),
-                precursor_mz=float(pmz),
-                adduct=str(ad or "[M+H]+"),
-                ce=ce_vals,
-                domain=str(dom or "timstof"),
-                base_peak_intensity=0.0,
-            )
-        )
-        raw_pairs.append((np.asarray(rmz, dtype=np.float64), np.asarray(rit, dtype=np.float32)))
+def _scans_from_pretrain_query_row(
+    q: Mapping[str, Any], *, peak_view: str = "raw",
+) -> tuple[list[ServeScanRecord], list[tuple[np.ndarray, np.ndarray]]]:
+    scans, raw_pairs = [], []
+    for _, scan, mz, intensity in pretrain_scans(q, peak_view=peak_view):
+        scans.append(scan)
+        raw_pairs.append((mz, intensity))
     return scans, raw_pairs
 
 
@@ -905,6 +885,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--top-k", type=int, default=0, help="Optional Stage-1 top-K cap by s_ret (0 = full slate, 128 for pretrain)")
     ap.add_argument("--max-obs-peaks", type=int, default=DEFAULT_MAX_OBS_PEAKS)
     ap.add_argument("--max-absent-peaks", type=int, default=DEFAULT_MAX_ABSENT_PEAKS)
+    ap.add_argument(
+        "--pretrain-peak-view", choices=PEAK_VIEWS, default="raw",
+        help="Use raw MS2 for Forward. Select legacy-clean only to replay historical pretrain packs.",
+    )
     ap.add_argument("--max-peaks-score", type=int, default=128)
     ap.add_argument("--max-templates", type=int, default=DEFAULT_N_TEMPLATES)
     ap.add_argument("--max-tmpl-peaks", type=int, default=DEFAULT_MAX_TMPL_PEAKS)
@@ -1206,6 +1190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ext = ".npz" if args.out_format == "npz" else ".pt"
 
     if args.slates.is_dir():
+        bind_peak_view(args.out_dir, args.pretrain_peak_view)
         slates_dir = args.slates / "slates" if (args.slates / "slates").is_dir() else args.slates
         queries_dir = args.queries_parquet if args.queries_parquet is not None else (args.slates / "queries")
         all_parts = sorted(slates_dir.glob("part-*.parquet"))
@@ -1231,7 +1216,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             q_info_by_id: dict[str, dict[str, Any]] = {}
             for r in qdf.iter_rows(named=True):
                 qid_s = str(r["query_id"])
-                sc, rp = _scans_from_pretrain_query_row(r)
+                sc, rp = _scans_from_pretrain_query_row(r, peak_view=args.pretrain_peak_view)
                 q_scans_map[qid_s] = sc
                 q_raw_scans[qid_s] = rp
                 q_info_by_id[qid_s] = {
@@ -1305,8 +1290,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.queries_parquet is not None and args.queries_parquet.is_file():
             qdf = pl.read_parquet(args.queries_parquet)
             if "scan_raw_mzs" in qdf.columns:
+                bind_peak_view(args.out_dir, args.pretrain_peak_view)
                 for r in qdf.iter_rows(named=True):
-                    sc, rp = _scans_from_pretrain_query_row(r)
+                    sc, rp = _scans_from_pretrain_query_row(r, peak_view=args.pretrain_peak_view)
                     q_scans_map[str(r["query_id"])] = sc
                     q_raw_scans[str(r["query_id"])] = rp
             else:
@@ -1370,6 +1356,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     meta_out = {
         "slates": str(args.slates),
         "oof_mode": args.oof_mode,
+        "pretrain_peak_view": args.pretrain_peak_view,
         "foldA_ckpt": str(args.foldA_ckpt),
         "foldB_ckpt": str(args.foldB_ckpt) if args.foldB_ckpt else None,
         "templates_store": str(args.templates_store) if args.templates_store else None,

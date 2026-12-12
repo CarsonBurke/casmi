@@ -82,6 +82,7 @@ from casmi.v33.forward_scoring import (  # noqa: E402
     ReflibV10SketchStore,
     retrieve_top_templates_pure_sim,
 )
+from casmi.v33.pretrain_scans import PEAK_VIEWS, bind_peak_view, pretrain_scans  # noqa: E402
 
 CTX_DIM_V33: int = 24
 
@@ -759,44 +760,14 @@ def _scans_from_store(
 
 
 def _scans_from_pretrain_query_row(
-    q: Mapping[str, Any],
+    q: Mapping[str, Any], *, peak_view: str = "raw",
 ) -> tuple[list[ServeScanRecord], list[np.ndarray], list[int | None]]:
-    use_clean = ("scan_clean_mzs" in q) and (q["scan_clean_mzs"] is not None)
-    obs_mzs = q["scan_clean_mzs"] if use_clean else q["scan_raw_mzs"]
-    obs_ints = q["scan_clean_ints"] if use_clean else q["scan_raw_ints"]
-    raw_mzs_in = q["scan_raw_mzs"]
-    scan_ids_in = q.get("scan_ids") or [None] * len(obs_mzs)
-    recs: list[ServeScanRecord] = []
-    raw_mzs: list[np.ndarray] = []
-    ext_sids: list[int | None] = []
-    for idx_s, (mz, it, rmz, pmz, ad, ce, dom) in enumerate(
-        zip(
-            obs_mzs,
-            obs_ints,
-            raw_mzs_in,
-            q["scan_precursor_mz"],
-            q["scan_adduct"],
-            q["scan_ce"],
-            q["scan_instrument"],
-            strict=True,
-        )
-    ):
-        if pmz is None or not math.isfinite(float(pmz)) or float(pmz) <= 0.0:
-            continue
-        ce_vals = tuple(float(x) for x in (ce or ()) if x is not None and math.isfinite(float(x)) and float(x) > 0.0)
-        recs.append(
-            ServeScanRecord(
-                mz=np.asarray(mz, dtype=np.float64),
-                intensity=np.asarray(it, dtype=np.float32),
-                precursor_mz=float(pmz),
-                adduct=str(ad or "[M+H]+"),
-                ce=ce_vals,
-                domain=str(dom or "timstof"),
-                base_peak_intensity=0.0,
-            )
-        )
-        raw_mzs.append(np.asarray(rmz, dtype=np.float32))
-        ext_sids.append(int(scan_ids_in[idx_s]) if idx_s < len(scan_ids_in) and scan_ids_in[idx_s] is not None else None)
+    scan_ids = q.get("scan_ids") or ()
+    recs, raw_mzs, ext_sids = [], [], []
+    for i, scan, raw_mz, _ in pretrain_scans(q, peak_view=peak_view):
+        recs.append(scan)
+        raw_mzs.append(raw_mz.astype(np.float32))
+        ext_sids.append(int(scan_ids[i]) if i < len(scan_ids) and scan_ids[i] is not None else None)
     return recs, raw_mzs, ext_sids
 
 
@@ -1222,6 +1193,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--isomers-dir", type=Path, default=DEFAULT_ISOMERS_DIR, help="Path to data/e2s/isomers for canonical skeleton_disjoint_v1")
     ap.add_argument("--adduct-vocab-ckpt", type=Path, default=None, help="Optional Forward ckpt to read adduct vocabulary from")
     ap.add_argument("--val-skeleton-fold", type=int, default=-1, help="Hold out canonical skeleton_disjoint_v1 fold (0..3) into out_dir/val/ (-1 disables)")
+    ap.add_argument(
+        "--pretrain-peak-view", choices=PEAK_VIEWS, default="raw",
+        help="Use raw MS2 for Forward. Select legacy-clean only to replay historical pretrain packs.",
+    )
     ap.add_argument("--max-peaks", type=int, default=128, help="Max peaks per scan packed into PackedSpectra")
     ap.add_argument("--max-scans-per-bag", type=int, default=4, help="Max scans stored per bag")
     ap.add_argument("--bags-per-shard", type=int, default=512, help="Number of JointBagSpec bags per output .pt shard")
@@ -1257,6 +1232,7 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                 panel_meta_path = slates_in / "panel_meta.json"
         else:
             is_pretrain_dir = True
+            bind_peak_view(out_dir, args.pretrain_peak_view)
             slates_dir = slates_in / "slates" if (slates_in / "slates").is_dir() else slates_in
             queries_dir = args.queries_parquet if args.queries_parquet is not None else (slates_in / "queries")
     elif slates_in.is_file():
@@ -1612,7 +1588,7 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                 q_info_m: dict[str, dict[str, Any]] = {}
                 for r in qdf_p.iter_rows(named=True):
                     qid_s = str(r["query_id"])
-                    q_scans_m[qid_s] = _scans_from_pretrain_query_row(r)
+                    q_scans_m[qid_s] = _scans_from_pretrain_query_row(r, peak_view=args.pretrain_peak_view)
                     q_info_m[qid_s] = {
                         "owner_id": int(r["owner_id"]) if r.get("owner_id") is not None else qid_s,
                         "mol_id": int(r["owner_id"]) if r.get("owner_id") is not None else -1,
@@ -1728,9 +1704,10 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
         if args.queries_parquet is not None and Path(args.queries_parquet).is_file():
             qdf = pl.read_parquet(args.queries_parquet)
             if "scan_raw_mzs" in qdf.columns:
+                bind_peak_view(args.out_dir, args.pretrain_peak_view)
                 for r in qdf.iter_rows(named=True):
                     q = str(r["query_id"])
-                    q_scans_map[q] = _scans_from_pretrain_query_row(r)
+                    q_scans_map[q] = _scans_from_pretrain_query_row(r, peak_view=args.pretrain_peak_view)
                     if q in q_info_by_id:
                         if r.get("scan_ids"):
                             q_info_by_id[q]["scan_ids"] = r["scan_ids"]
@@ -1852,6 +1829,7 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
         "mol_cache_root": str(args.mol_store) if args.mol_store is not None else None,
         "mol_store_root": str(mc.root),
         "is_pretrain_dir": is_pretrain_dir,
+        "pretrain_peak_view": args.pretrain_peak_view,
         "top_k": top_k,
         "label_blind_topk": True,
         "drop_missed_truth": drop_missed_truth,
