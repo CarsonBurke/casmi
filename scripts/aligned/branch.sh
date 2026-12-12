@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# branch.sh OUT TRUNK_STATE [RECIPE_OVERRIDES_JSON]: an anneal branch: the trunk's kept state (runs/aligned/trunk/
-# step<N>.pt) continued for DECAY (default 3,000) steps under a 1 - sqrt decay to 0, EMA 300, read at its start and
-# end; the overrides are the treatment (the control passes none). Exit 75 if the slice paused before the end.
 set -euo pipefail
 py=/home/marvin/Documents/repositories/casmi/.venv/bin/python
 recipe=$($py - "$2" "${3:-}" <<'P'

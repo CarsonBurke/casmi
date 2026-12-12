@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run one CPU stage or queue one capped GPU stage of the frozen replay.
 set -euo pipefail
 if [[ $# -lt 4 || $# -gt 5 ]]
 then

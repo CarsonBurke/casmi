@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run from the main repository root. Default to printing the exact paired job.
 set -euo pipefail
 ordered=0
 if [[ ${1:-} == --ordered ]]; then
@@ -36,8 +35,6 @@ else
 fi
 tree="$root/.worktrees/v33-numerics-${pin:0:9}"
 
-# The pinned trainer also verifies the signed-off split SHA and every
-# registered input digest, including the development and acquisition shards.
 git cat-file -e "$pin^{commit}"
 printf '%s  %s\n' \
     4d352760016f012ca9f4843b40c2d65389e59e08b5c2bfce4fe24c0ce4699c0c "$live/last.pt" \

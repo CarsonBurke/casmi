@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Queue one E2S job: submit.sh NAME TIME_LIMIT [mlq submit options ...] -- COMMAND ...
-# Priority 2; the job's output goes to data/tmp/e2s_20261109/logs/NAME.log as well as mlq's own capture, with
-# wall time and peak RSS in data/tmp/e2s_20261109/rss.jsonl (scripts/chain_sf/rss.py). torch.compile's worker pool
-# is the job's CPU grant (`casmi.compile_cache.size_compile_pool`). The job runs in the tree this
-# script is in, so a worktree's job imports its own src (the venv's path hook takes the cwd's tree, AGENTS.md "Which
-# tree runs"), with the main checkout's environment and data.
 set -euo pipefail
 M=/home/marvin/Documents/repositories/casmi; D=$M/data/tmp/e2s_20261109
 W=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

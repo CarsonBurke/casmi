@@ -1,9 +1,4 @@
 #!/bin/bash
-# The preflight (preflight.py) under the CPU pool, waiting for the mirror venv outside it: a job admitted by cpujob
-# must not hold its memory while it waits on the venv lock (local_e2e.sh holds it for a whole e2e run). So the lock is
-# awaited here, released, and preflight.py, which never waits, takes it under cpujob; if another run took it in
-# between, preflight.py exits 75 at once and this waits again.
-# Usage: preflight.sh DATASET...   (env: MEM, default 3G; the venv is preflight.py's VENV, data/kaggle_env/venv)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 R=/home/marvin/Documents/repositories/casmi
