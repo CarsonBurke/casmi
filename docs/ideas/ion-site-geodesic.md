@@ -27,3 +27,15 @@ Failure locus: inputs. The feature bottleneck is measurable, but the count neith
 [39950, 39981–82 and 39992–93](../experiments/2026-12-12_discovery_trajectory-site-context.md). Six directed updates and central path context add .00627 simultaneous [.00376,.00878] vs repeat on supplied 18,038, +.00575 on 1,438 prospective upstream and +.00027 on 845 historical upstream with both raw bands spanning zero. Equal primary-support AUC improves. Erasing the central path drops both raw reads by over .005.
 
 Failure locus: training-signal. Distinguishing remote chemistry is useful on supplied questions but the most consequential heavy shifts remain uncertain. Real training competition across multiple formulas and appropriately diverse chemistry need to be tested with these inputs.
+
+### 2026-12-12: Full physical competition and compressed production support
+
+[40101](../experiments/2026-12-12_discovery_trajectory-site-transfer.md) restores every FIT offer under alternate carriers. [40205](../experiments/2026-12-12_discovery_cooperative-cleavage.md) learns the transferred representation with measured transition likelihoods. Geometry lifts prospective 1,438 from .73053 to .73717 and historical 845 from .51193 to .51692, improving supplied AUC on equal occupancy by .01006. [40164](../experiments/2026-12-12_discovery_trajectory-site-deploy.md) and [40392](../experiments/2026-12-12_discovery_trajectory-site-hybrid.md) provide a verified production route for 134,092 physical owners within 25.84 GiB reserved.
+
+Failure locus: comparison. Affinity adds little at equal coverage. Geometry's aggregate gain leaves unresolved whether distant chemistry survives repeated updates and which retained paths alter decisions. Training access to the deployment supplement alone says nothing about score.
+
+### 2026-12-12: How much chemistry reaches learned rates
+
+[40522](../experiments/2026-12-12_discovery_trajectory-site-memory.md) on signed exposed leader competitions. Extending the exact partition through twelve directed shells splits 64%/90% of the remaining six-hop co-witnessed endpoint aliases on history/prospective. In a CPU surrogate the trained tied model's six-hop derivative carries .221/.208 RMS of the identity control. At depths five to six, 1,844/2,770 and 2,811/3,701 co-witnessed site distinctions yield <.01 nat absolute local rate shifts despite distinct learned pair representations.
+
+Failure locus: inputs and representation. Tied recurrence exposes fixed depth and attenuates each learned transition. Physical evidence need not value every distinguishable difference. Test longer path support separately from higher effective sensitivity through known shells.

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: conditional-innovation
-status: running
-result: unknown
+status: completed
+result: "40469 → 40515/16. Learned scalar vs full angular .75774 vs .74481 on 1,438 (+.01293 [.00172,.02415]) and .54529 vs .52652 on 845 (+.01877 [.00394,.03360]). Local kernel .74954/.53083 with ≈31% pair derivative reversals."
 topics: inverse, architecture, training-recipe, dev-panels
 code: src/casmi/inverse/conditional_innovation.py, scripts/discovery/conditional_innovation_fit.py
 scratch: data/tmp/discovery_conditional_innovation_20261212/
@@ -20,3 +20,17 @@ Train four heads separately using the 40314 sustained angular optimizer on all r
 Forecast 1,438/845 angular .747/.526, fixed post-fit half .760/.539, retrained half .761/.542, scalar .762/.542, conditional .764/.546. Expect a=.52–.77, b=.20–.58 and width 0.5–3 nats. Gains from changing the likelihood may attenuate when the same native scores are correlated with public attributes. Predict conditional beats scalar in within-formula NLL by .01 nat but is not resolved against scalar on RR. Exposed development only. Retain current physical costs for deeper spends, since [40376](2026-12-12_discovery_selection-depth.md) gives little evidence that >128 solves the bottleneck. No public estimate from these readings.
 
 Tests and plan .011 CPU-h vs .002, 1.5GiB RSS vs .5 model import. Real profile 18–31 GPU-s for four × 96 replay steps plus immutable FIT preflight vs .35–.55s/48 steps and 12s staged load. Device 24–26GiB vs 23.48 reserved in 40176 and <.35GiB for [128,128,128] adjustment. RSS 3.3GiB, anon 2.5 vs 1.81 pre-training. Predict four fits 100–125 GPU-s before concurrent runs vs 92s actual update and load. CPU post-pricing physics-free .015 CPU-h vs .005, 3GiB vs 1.3. Full and products GPU raw emission 20–28s vs ~16s, 4GiB host and 6GiB device vs 2.22/2.55. Revise after the actual profile.
+
+### 2026-12-12 · Launch and independent gradient objection
+
+40446 selected an absent test path, zero tests. 40450 eleven tests incl direct enumeration, differentiated NLL, padding, exact angular reference, tied odds, as well as the disjoint window and formula limits. 4.65s and .48 GiB anonymous. 40453 plan. 40455 real profile 19.31s incl staging, 1.95 GiB anon 2.94 RSS, device 21.03 allocated 23.50 reserved. 48 steps .42556/.42578/.43380/.44342, sum over four trajectories 79.8s replay plus 16s startup and verification. 4G host, 25GiB device and 155s guard given previous simultaneous jobs.
+
+Pre-outcome independent review. Formula contrasts are not guaranteed monotone in a single component of D under a learned local kernel. For shared prior [0,0], U=[4,0], a=.5 and sigma=.5, a physical gap .5→1.5→2.2 can move the net margin +.259→−.263→+.202. As the heads separate, U may become redundant faster than D accrues evidence. Check for these reversals. An externally determined physical resolution could avoid this incentive. No amendment to the trained comparison.
+
+### 2026-12-12 · The two learned scalars transfer. The moving window is unstable.
+
+40469 frozen cb9f84e3708cc219166b1ba6387a7250511814202dea540fab22794f2322687a, 95.20s worker, 112.79 CPU-s and 2.60 GiB anonymous. Fourth-pass NLL and top-one .77334/.74137 angular, .65898/.76389 half, .65854/.76418 scalar, .78865/.72861 conditional. Scalar subtracts .55632925 U within formula and .38753632 U between. Conditional subtracts .49915856 and .33663529 but the estimated kernel width .050998 approached the numerical lower bound.
+
+[40505 and 40512](2026-12-12_discovery_observed-conditional-innovation.md) emit and restore with bitwise 40205 like parity and independent check of the 40302/09 weighted term. 40515/16 products 1,438/845 RR angular .744809/.526516, post-fit half .755404/.545884, trained half .756655/.542114, scalar .757743/.545285, conditional .749536/.530825. Scalar improves on angular on the two raw panels with simultaneous bands excluding zero. C2 NP .54603→.57750. Most of the gain already occurs on the fixed model. Little evidence of further ordering gain from learning the exact percentages vs using half for both.
+
+Removing local conditioning from the conditional arm while preserving its fitted coefficients gives .753804/.535226. Its within-formula NLL improves .02055 [.00746,.03364]/.05190 [.02119,.08262]. The pre-read incentive objection is common in practice. 31.7% and 30.9% of directed isomer pairs have a negative local slope of final margin with respect to their own D. 240 and 196 leaders had this issue against a rival. A coarsening defined from external evidence could avoid this pathology. Prefer scalar for downstream work. All on exposed development roles.

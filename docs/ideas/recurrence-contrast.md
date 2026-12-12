@@ -19,3 +19,9 @@ A structurally informative ion can be below the intensity cutoff in every scan. 
 [Observed recurrent evidence](../experiments/2026-12-12_discovery_recurrence-contrast.md) connects 18 million previously excluded recurrent components to the same directed bond states as the retained products. Compare unnormalized and conditional evidence, with and without support and shared chemistry.
 
 Failure locus: pending
+
+### 2026-12-12: Held acquisitions and a rounding artifact
+
+[40362](../experiments/2026-12-12_discovery_recurrence-contrast.md) measured an overall tie vs the retained-only quality model. Dense cases gain ~.007 vs erasing the new path. The three windows have a tick-grid cue. Each fitted rate depends on chemical states learned from the strong ions. Its rate does not see which route the model inferred for a particular retained ion in this acquisition.
+
+Failure locus: inputs

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: trajectory-site-hybrid
-status: planned
-result: unknown
+status: completed
+result: "40392 exact mixed K1 and K2 GPU replay across raw FIT plus B4. 23.55 GiB resident including directed chemistry, scan, ladder and primary. 8.71 ms per affinity adjoint on 96 batches. Production only."
 topics: inverse, architecture, training-recipe
 code: scripts/discovery/trajectory_site_hybrid*.py, src/casmi/inverse/trajectory_site_hybrid*.py
 scratch: data/tmp/discovery_trajectory_site_20261212/hybrid/
@@ -40,3 +40,11 @@ Avoid reading superseded originals including uncompressed K2 hits, edge rows, un
 ### 2026-12-12 · Weighted native interface
 
 [Conditional innovation](2026-12-12_discovery_conditional-innovation.md) uses the signed native component of each joint logit. Verify each FIT row's physical owner slope by 39785's four roots via conditional_innovation_fit.slopes, and B4's single slope by the earlier 38664 calibration artifact bound to deployment_offsets. Preserve zero padding and never use virtual route row numbers to index physical energies. CPU 2 CPUs 3 GiB 34s, .003 CPU-h expected, 1.5 GiB RSS and .7 GiB anonymous vs .5 GiB import minimum, including fixtures and exact equality for a ragged selection. No scoring or activation reads.
+
+### 2026-12-12 · 40387 / 40392 / 40442 / 40447 complete
+
+[Mixed adapter](../../scripts/discovery/trajectory_site_hybrid.py) e436f1ee, [physical decode](../../src/casmi/inverse/trajectory_site_hybrid.py) 1cb69261, [derivative profile](../../scripts/discovery/trajectory_site_hybrid_profile.py) 3cfcf809. 40387 seven fixtures and 40447 eight passed, .51 GB peak anonymous each. 40442 verified raw FIT physical joint coefficients [197f3ba2](../../scripts/discovery/trajectory_site_hybrid_slope.py) between .8994733 and .91266125, with .9092803 for all B4. 4.08 CPU-s, 1.00 GiB peak RSS and .56 GiB sampled anonymous. Use this operator once to weight each signed raw price in physical owner order.
+
+40392 passed exact independent CPU digest checks for every K1 and K2 field on both samples, including padding. Compared extents FIT [63,672 direct, 93,880 hits, 106,782 ring, 556,779 second hits], B4 [116,433, 175,564, 106,076, 1,231,508]. [Joint context](../../scripts/discovery/path_context_deploy.py) release f2538bda took 1.456s to verify and 2.426s to place 3,668,473,366 bytes. Four additional physical batches agreed on every ladder and primary count over 649,326 cuts. After selective authentication the same plan took 7.446s vs 19.27s in 40360. Basic placement 4.314s, compact 4.993s, directed geometry 3.353s. The measured difference includes input cache and concurrency changes. Across 96 legal affinity replays and adjoints 8.711 ms step, all addresses restored, finite gradients, sum of squared norms on the tied directed layer 1.4163. At this cost 4,192 derivative steps take 36.52s before optimizer and objective changes.
+
+23.547 GiB resident, 25.658 GiB allocated peak and 25.840 GiB reserved. 3.373 GiB sampled anonymous and 5.907 GiB RSS, cgroup memory peak 4.753 GiB including file cache. File-backed pages overlapped read-only data shared with other jobs. Internal 26.82s wall including release verification, activation, comparison and graph replays, 42.43 CPU-s after imports. No trained model, use on protected data, score claim or empirical change in inference quality.

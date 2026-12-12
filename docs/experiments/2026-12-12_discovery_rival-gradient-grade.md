@@ -26,3 +26,9 @@ Fixtures via cpujob with 1 CPU, 3 GiB and 24s limit, forecast 2–5 CPU-s, .9 Gi
 ### 2026-12-12 · Fixtures
 
 40430 passed all ten issuer and grader fixtures in 2.80 pytest seconds at .48 GB peak sampled anonymous. Grading fixtures cover noncontiguous control ordinals, per-source page release, changed archived ranks and tie counts, contrast orientation, family clustering and the exact conditional loss decomposition. Check all three native mean log losses against 39870 to 1e−10 absolute tolerance on the full run.
+
+### 2026-12-12 · Availability of within-composition training contrasts
+
+Before issuance, add the same composition support comparison used in [38420](2026-12-12_discovery_join-grade.md) and [38693](2026-12-12_discovery_trajectory.md). Count 2,931 owners from inventories absent in FIT, separate inventories with one FIT owner and those with multiple FIT owners. Split additional head contacts between the latter two. One FIT owner guarantees that the additional centered gradient is zero on every visit to that inventory. Larger groups have potential peers, though a batch boundary can still split them. An effect in unseen inventories must transfer from other groups. Predict a larger recovery over leaders in singleton extra contacts (+.030) than in multiple-owner contacts (+.020), and magnitude below .008 vs fresh uniform on unseen inventories. No additional issue or stored rows. Repeat fixtures on the same CPU grant. Allow another 1–2 CPU-s for the extra clustered summaries within the 34s grade limit.
+
+40461 passed all 11 final fixtures in 2.07 pytest seconds at .51 GB peak sampled anonymous. Test cases permute the FIT composition order and include singletons, multiple owners and unseen compositions. A claimed additional contact on a composition absent in FIT fails closed.

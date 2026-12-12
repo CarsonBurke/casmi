@@ -1,0 +1,20 @@
+---
+idea: charge-localization
+title: Infer precursor charge localization and where the products carry it
+status: open
+since: 2026-12-12
+pitch: Represent a candidate's mobile charge as a distribution over atom environments and carry its normalized mass through directed losses, recombination and competing fragments.
+topics: architecture, inverse, forward-model, formula-adduct
+---
+
+# Infer precursor charge localization and where the products carry it
+
+## Claim
+
+A measured precursor is a population of ions. Different sites can carry a proton, lose one, coordinate an adduct or carry a structural charge. Several cleavages can produce the same measured neutral inventory while preserving very different places to hold the charge. Site preferences depend on the local neighborhood and on alternatives elsewhere in the structure. A candidate whose only strongly favored site sits across the lost bond needs a transfer mechanism to explain the measured product. Which sites remain near the cleavage, which survive in a ring or central fragment and how accessible the others are can distinguish isomers even when the observed product mass sets agree exactly.
+
+Infer normalized latent charge occupancy across the original atom graph for each acquisition and candidate. Give fixed charge, adduct binding and mobile charge separate mechanisms. Propagate occupation through energy-dependent migration on the intact and product graphs, allowing transfer and charge exchange with neutral partners. Aggregate the posterior mass that each directed product retains from that same precursor population, as well as the distance traversed and competition from the departing side. Condition fragmentation rates, post-cleavage routes and the partition of observed power on these states. Competing explanations share probability within a peak. Across the scan a consistent precursor population must explain the entire family of products, including intensity and absent evidence.
+
+This directly ties discriminating evidence to where an atom or substituent can be attached. Train reaction and localization jointly on measured precursor/fragment outcomes and structural alternatives. Carry those site states into the search for additional candidates so the same observations propose an attachment and test it.
+
+## Attempts

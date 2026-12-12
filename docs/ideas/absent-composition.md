@@ -32,3 +32,15 @@ Failure locus: inputs
 [Universal composition](../experiments/2026-12-12_discovery_universal-composition.md) preserves every catalogue and generated offer on a common physical scale, measures a chain of two independent displacements and recovers formulas from their elemental mass relation even without a reachable parent.
 
 Failure locus: pending
+
+### 2026-12-12: Source-independent elemental solve
+
+[40523](../experiments/2026-12-12_discovery_universal-composition.md) issued 153,253,165 candidate formulas without source priors or inventory filters. On genuinely missing formulas, recovered 23/40 at 128 with 17 first vs 8 and 8 from one-edit proposals. Every two-edit displacement preserves neutral parity, explaining why 11 of 20 parentless cases with odd valence were unreachable this way. The new approach enables composition nominations without providing a compatible graph. Chemistry and signed likelihood retained 236/238 masked formulas and 184 first after conserved products. Above 550 Da, history lost sixteen retained choices vs one-edit coverage. Product evidence conditioned on plausible composition already contains 23 rescues and 23 adverse reversals. This requires disentangling alternative chemical priors and empirical products competition.
+
+Failure locus: inputs
+
+### 2026-12-12: Equal search conditions
+
+[Composition conditioning](../experiments/2026-12-12_discovery_composition-conditioning.md) isolates charge, elemental rarity and precursor calibration on identical generated offerings, then over all certified parent and target assignments and emitted products.
+
+Failure locus: pending

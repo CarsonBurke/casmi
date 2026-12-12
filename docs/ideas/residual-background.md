@@ -73,3 +73,15 @@ Failure locus: pending
 [Physical centers read](../experiments/2026-12-12_discovery_physical-centers-read.md) compares signed inventory-level residual arithmetic and reconstructed shifts after isolating the calibration loss.
 
 Failure locus: pending
+
+### 2026-12-12: The independent objective recovers the physical center
+
+[40436](../experiments/2026-12-12_discovery_physical-centers-read.md) reconstructed all 986,652 signed product and loss ticks to within half a tick. On strong Enveda positive anchors, median absolute product and metadata error fell .770→.354 and .720→.187 mDa. Activating fitted centers raised mean log-density .08995 nats, while preference against 8,020 distinct unique rival masses moved .790→.791. No heavy true assignments occurred in this training set.
+
+Failure locus: none
+
+### 2026-12-12: Shift recovery and physical ranking have different limiting factors
+
+[40434/35](../experiments/2026-12-12_discovery_observed-physical-centers.md) observed Δ+.00046/+.00043 prospective/historical raw products RR for independently supervised centers vs Width. The confidence prediction for high-drift exposures reversed. The local improvement from [40436](../experiments/2026-12-12_discovery_physical-centers-read.md) is consistent with many hypotheses sharing equivalent products and benefiting together. Current control scores are too close to select a new reader on this input alone.
+
+Failure locus: inputs

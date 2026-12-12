@@ -18,3 +18,9 @@ Infer a distribution over lineages of charged fragments for each structure, cond
 
 Measure how often the physical bridge assignments admit single-step edges that separate drawings with identical ion support. Test a learned conditional lineage factor with and without correspondence on exposed development menus.
 Failure locus: pending.
+
+### 2026-12-12: Testing a one-cut measured bridge graph
+
+[40487 fit and grades](../experiments/2026-12-12_discovery_fragment-lineage.md). Explicit atom containment, carrier and H budgets admit 473,497,132 assignment-level transitions on FIT. The fitted reader uses information about which parents explain the observed ions, yet its raw products RR changes against the same geometry are −.000248/+.001099. Matching all three ion supports leaves only 98/1,062 and 100/806 pairs with distinct directed measurement edges. Neither group has a first-place switch there. The same-scan bridge view omits changes of energy, charge carrier and isotope retention, invisible daughter opportunities and ring paths. Do not interpret this comparison as a ceiling on charged lineage across acquisitions.
+
+Failure locus: inputs

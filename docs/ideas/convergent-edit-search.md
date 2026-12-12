@@ -97,3 +97,21 @@ Failure locus: pending
 [Composition-conditioned source accounting](../experiments/2026-12-12_discovery_novel-full-sources.md) tests the uncurated full catalogue under fixed measured queries, independently ranked donor skeletons and an explicit upfront 512 parent cap, preserving less probable alternate displacements for separately identified diagnostics.
 
 Failure locus: pending
+
+### 2026-12-12: Exact parent pricing
+
+[40384](../experiments/2026-12-12_discovery_novel-full-price.md) prices all 4.671B positions on a common inventory via role-specific Structure, with 1.080× exact matched projection gain and a 236.75s bulk sweep. Its ordered donor nomination has no truth contacts until the separate source experiment.
+
+Failure locus: pending
+
+### 2026-12-12: Uncurated transmission
+
+[40475](../experiments/2026-12-12_discovery_novel-full-sources.md) found 519 legitimate prior-compatible parent recoveries among 1,790 genuinely missing keys, 286 beyond the earlier legal public plus H witnesses. However only 70 are first even as donors and four-fold corroboration is nine times more common among matched catalogue omissions. Evaluate event mass and conditional placement against every real competing proposal.
+
+Failure locus: objective
+
+### 2026-12-12: Latent parent attribution
+
+[Probability over exact products](../experiments/2026-12-12_discovery_novel-operator.md) treats every route as a latent explanation of one observed graph and compares event likelihood with nominal equally weighted correct routes in the held-family setting.
+
+Failure locus: pending

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: novel-full-price
-status: running
-result: unknown
+status: completed
+result: "40384 plus two disjoint profiles. 4.671B permitted full-inventory parent positions priced from 90.446M structures, 10913-tile bulk 236.75 GPU-s. FP32 fusion 1.080× exact on 78.55M paired. No labels."
 topics: generation, writer, c3-absent-truth, np-chemistry, training-recipe, speed
 code: scripts/discovery/novel_full_{spans,price}.py
 scratch: data/tmp/discovery_novel_full_price_20261212/
@@ -48,3 +48,7 @@ Records search for FP16 split weights and tensor float32 found mixed precision i
 [40367](../../data/tmp/discovery_novel_full_price_20261212/paired.json) fa50a23e737f71da418f412e4465dddb511799f0795377b2d99fad0f1e74019a compared all 78,553,088 positions. Joining compatible FP32 output coordinates was exact in every logit, selected key and order. 14.817→13.723 ms average per tile (1.080×), 16.517→14.936 ms on the 50 tiles with all checkpoints active. Splitting weights in two reduced latency to 11.625 ms at 6.676e−6 maximum absolute discrepancy, but changed order on 376 top-512 positions. No change in the selected top-2048 sets. Retain joined FP32 only. 12.96 CPU-s 2.75 GiB RSS 1.78 GiB anonymous 2.79 GiB device. Keep the measured control prefix.
 
 Lead-approved exact joined FP32 over 10,913 remaining tiles, priority 2, 3 CPUs 4G host 3.5G device 550s cap accounting for the observed 2.2× co-tenant range. Forecast 185–405 GPU-s, .075–.136 CPU-h, 2.65 GiB RSS 1.88 GiB anonymous 2.6 GiB reserved, versus ~72 GPU-s at peak FP32 and ~1.3 GiB host 1.8 GiB device for signed data, compressed blocks, three checkpoint-specific projections and retained winners. Recheck live FP32 equivalence every 2,048 blocks. Both earlier profiles are excluded. Keep only the same candidate nomination policy.
+
+### 2026-12-12: 40384 complete prices
+
+[40384](../../data/tmp/discovery_novel_full_price_20261212/market.json) 44fbb9702da518e1ae8c36b3d5558f908cdacfc9b522aa67ded068388d308d0a. All remaining 10,913 tiles priced with 14,026,809,344 rectangular scores and 238,477,312 graph projections, 8,688 tiles with all three disjoint model roles active. Every 2,048th block rechecked FP32 exactly. The bulk took 236.75s application wall, 301.94 CPU-s, 2.49 GiB RSS, 1.85 anonymous and 1.97 reserved device. This is a signed physical score release. Recovery measured independently in [novel-full-sources](2026-12-12_discovery_novel-full-sources.md). 1,153,830,274 bytes in all signed controls, run outputs and layout.

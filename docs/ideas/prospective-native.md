@@ -19,3 +19,9 @@ A direct energy between spectrum and chemical fingerprint is an approximate log 
 [40343/44](../experiments/2026-12-12_discovery_prospective-native.md) halves the transferred native term and preserves formula marginal mass, raising RR by +.01812 [.00568,.03055] history and +.01526 [.00425,.02626] prospective at posterior. The learned branch accounts for more of this effect than the explicit branch. Disagreement between native and physical preferences favors physical 103 to 38 and 235 to 95 when the retained signatures differ.
 
 Failure locus: comparison. Both exposed panels have the same candidate generator, prior and selected support as earlier diagnostics. A fixed scale remains incapable of resolving most mistakes and a joint retraining may change how physical evidence is learned. Challenge the correction with new competition and held physical outputs from FIT.
+
+### 2026-12-12: Carry the same rule through retrained inverse candidate selection
+
+[40503/04](../experiments/2026-12-12_discovery_prospective-regate.md) halves the explicit native price without changing composition probability. The predeclared balanced gate with D and like gains +.01182 [−.00039,.02403] history and +.00914 [.00026,.01803] prospective. All eleven matched conditional comparisons have the same positive sign on both previously seen panels. Gains include common and newly admitted answers.
+
+Failure locus: comparison. The timsTOF subsets slipped slightly despite aggregate gains. Assess competition pressure and verify whether FIT calibration transfers under source and candidate shift.

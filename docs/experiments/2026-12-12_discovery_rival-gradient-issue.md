@@ -22,3 +22,13 @@ CPU fixtures and metadata preflight through cpujob, 1 CPU 3 GiB 24s per invocati
 ### 2026-12-12 · Fixtures
 
 40430 passed all ten issuer and grader fixtures in 2.80 pytest seconds at .48 GB peak sampled anonymous. Issuer fixtures change the physical schedule, bit prior, signed ancestor, shape, order and payload. Verify the contract and shapes again with the trainer, then verify the complete family exclusion graph, model states including inherited priors, full artifact digests and score binding on CPU before taking the GPU. Use one 3 GiB and 24s cpujob per check as forecast. The signed checkpoint adds ~1.6 GB streaming input for the two models and two parents, still within the 6 CPU-s prediction.
+
+### 2026-12-12 · Provisional trainer preflight
+
+40461 passed all 11 final fixtures in 2.07 pytest seconds at .51 GB peak sampled anonymous, including exact peer policy and correction checks. 40463 bound the two parents and the expected 2 × 88,171,434 receiver layout to provisional training source `d975d4575c789c03f235e696d3ae8b548f7f793cef68822128d6a33669aee52a`. Process 2.263 CPU-s, .904 GiB RSS, .462 GiB sampled anonymous. The checkpoint check will verify the final training source independently.
+
+### 2026-12-12 · Trained artifact and profile
+
+40548 authenticated [40527](2026-12-12_discovery_rival-gradient.md) receipt `272c791077f36026b4231157b3ca14efadea618df62de75e230eaba5f86822fe` and 797,215,709 bytes of trained weights. Both prior hashes, tensor metadata, schedules and ancestry matched 39805, with the intended role and new training source from 40489. Process 3.854 CPU-s, .876 GiB RSS, .435 GiB sampled anonymous.
+
+40550 passed all six native score comparisons in .444/.419/.486s windows including .069/.071/.082s reads. Process 7.410 CPU-s, 1.870 GiB RSS, 1.157 GiB sampled anonymous, 2.850 GiB peak with page cache and 88 MemoryHigh events. CUDA 4.037 GiB allocated and 5.211 GiB reserved. One overlapping gpulog sample with 40547 averaged 128 W. Forecast .450s × 2,540/32 = 35.7s in the full sweep, 45 GPU-s including authentication and publication, .013 CPU-h, 1.9 GiB RSS and 1.2 GiB anonymous. Preserve 3 GiB host, 7 GiB device, one CPU and priority 2, with 95s limit for [measured contention](2026-12-12_discovery_trajectory.md).

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: universal-composition
-status: running
-result: unknown
+status: completed
+result: "40523. Blind elemental search over 153M formulas retained 23/40 genuinely absent prospective formulas in 128 and put 17 first vs 8/8 one-edit. Masked C3 first 184/238, retention 236 vs 238. Zero of 20 missing prospective parents within two edits."
 topics: generation, writer, formula-adduct, c3-absent-truth
 code: scripts/discovery/observed_search_absent_lookup.py, scripts/discovery/observed_search_universal*.py
 scratch: data/tmp/discovery_universal_composition_20261212/
@@ -46,3 +46,48 @@ Reference correction. [40055](2026-12-12_discovery_acquisition-cross.md) is the 
 40385 passed four tests against independent enumeration, carrier overlaps and valence edges. [40399](../../data/tmp/discovery_universal_composition_20261212/work/receipt.json) f57a12cca9ab6b1322b8f27b342c25046db6b8aa4271af769b5a22a59887dad0 used 10.99 CPU-s, 1.41 GiB RSS / .81 anonymous. 174,556 distinct tails, 74,326,342 historical and 78,926,823 prospective compositions. 333.6M candidate × observation pairs. Largest single owner 3.45M. One empty roster row retained. Freeze these counts for streamed issuance. No outcomes attached.
 
 Score mass only, mass plus the 40055 signed correction, then add a composition code. The code uses geometric log costs on N and O at scale 1 + mass/180 and 1 + mass/80 plus 1 bit per complexity unit of remaining heteroatom counts. Hydrogen saturation centered at 1.5 H per carbon with width .6 per carbon, heavy-tail penalty log(1 + z²). Add 2 bits per parity conflict with declared ion charge, averaged over distinct acquisitions. These hyperparameters were chosen without optimization. To make the search efficient, contract the signed coefficients into each measurement, omitting calibration contributions for carrier modes beyond 128 ppm only in a bounded shortlist pass. A Cauchy tail bound plus rounding allowance per feature gives a deterministic maximum logit deviation B. Keep all competitors within 2B of the provisional cutoff and recompute exact quantized signed terms on that superset. Preserve chemical ties in deterministic count-key order. Independently reprice every profile address with the original implementation, and require identical rankings. Additional tests one CPU 2 GiB, 37s, .006 CPU-h RSS 1.3 / .8 anonymous vs ~3s imports and compilation overhead. Profile as above on every 32nd owner, preserving receipts for final assembly.
+
+### 2026-12-12 · Profile and full search
+
+40438 passed two independent screening fixtures. [40448](../../data/tmp/discovery_universal_composition_20261212/profile/receipt.json) a4d59d993ad37a80bbc6a2372701eade01231c8744c6245fb3a4477f9b70eb83, 17.08 CPU-s, 1.50 GiB RSS / 1.00 anonymous. 72 owner systematic sample, 5,943,198 unique addresses × 12,843,946 measurement incidences. Every provisional bound held and each block's winners agreed with exhaustive pricing. Maximum preliminary logit error .01587. Only 58,048 addresses (0.98%) needed full mode projection and quantized accumulation for exact selection. Three selected orderings and joint 128-address caps stored.
+
+Issue remaining owners disjointly. Reuse every profile block. Estimated 65–125 CPU-s, .035 CPU-h, CPUjob four CPUs 4 GiB 76s. RSS 2.5 GiB, anonymous 1.8 vs .65 GiB modules and source data plus up to 4 × 92 MB largest single-band count arrays plus 4 × 98,304 × .32 KiB transient projected responses. Measured warm lower bound 31s screening plus 13s residue filling, 4s startup, 2s exact sorting and signed output. No GPU.
+
+### 2026-12-12 · Fixed menus and product likelihood
+
+40454 [rest](../../data/tmp/discovery_universal_composition_20261212/rest/receipt.json) 28a43eaee53f5021de052c8cffac2eb086de9b43b00ff111880bd3e05ec43ea9, 52.08 CPU-s / 1.78 GiB RSS / 1.20 anonymous. 147,309,967 additional addresses including 1,415,264 exact projections. Actual warm screening 33.45 summed worker s, band fill 11.66s, final selection and transport 3.06s. No labels read.
+
+Apply frozen [39003](2026-12-12_discovery_composition-evidence.md) products-only increment on each of the three exact top-128 lists and on their union with chemical context. Each physical owner × count vector is computed once. Reuse every already issued all-carrier catalogue cell after exact count equality. The common product coefficient ignores inventory size. Predict +.1 or greater first fraction among ordinary C3 and prospectively +4 firsts or more on novel formulas with exact broad-chemistry support. Check the novel and odd-valence contributions separately, the identity of new and displaced firsts and predictive upper limits by roster. The study cannot credit any new drawings.
+
+Fixtures one CPU 2 GiB 25s .003 CPU-h 1.3 GiB RSS / .8 anonymous against ~3s imports. Measured fused kernel 39543 used ~85 μs / candidate at 1,014 peak incidences. Estimate 300–550K unique new targets with ~1,100 peak incidences each but larger heavy tails, 33–125 CPU-s .035 CPU-h including signatures and frozen forward. The system can skip all known indexed projections. CPUjob four CPUs 5 GiB 103s, estimated 3.0 GiB RSS / 2.1 GiB anonymous against .65 fixed imports, .4 GiB raw and source tables, .2 GiB merged menus and peaks and ≤.4 GiB streamed projection/score arrays. No GPU. CPU conversion of the frozen 30-variable product score uses the package adapter without training.
+
+40490 passed two identity and union tests. 40493 correctly refused a multiply charged owner in the singly charged FIT kernel, before writing any decisions. .93 GiB anonymous. Preserve that guard. Dispatch all acquisitions of any such owner to the general reference path, with the equivalent optimized path only for owners whose charges are all ±1, and rerun under unchanged fixture and projection caps.
+
+### 2026-12-12 · Sealed product prices
+
+40499 passed all three tests. [40500](../../data/tmp/discovery_universal_composition_20261212/products/receipt.json) a48a5ae4934e4f8bf73ef3a6ba06ed9943683862c875aad5c348c2bc94464559 produced 217,175 / 345,346 distinct owner × composition cells, 13,865 / 23,955 read from the signed response tape. Every cell passed through one CPU copy of the frozen product head at constant exposure one. All original orderings intact. 2,841 new prospective cells used the multiple-charge-capable general kernel. 129.98 CPU-s, 1.65 GiB RSS / 1.14 anonymous. Peak incidence was 471.9M, 239.58M prospective heavy states, 4% over the CPU forecast. The failed 40493 charge guard invalidated the temporary output before signature, so its partial historical calculation had to be repeated.
+
+Attach only the 40217 historical and prospective answer projection after verifying decisions. Measure exact coverage from the elemental membership rule, missed opportunities at each depth, family intervals for fixed laws and the original 40217 complete and omission comparisons. Same agnostic denominator including unsupported targets. Separate source-free recovery, odd valence, naturally absent and masked chemistry. CPUjob two CPUs 4 GiB 46s .008 CPU-h at 8–27 CPU-s, 2.4 GiB RSS / 1.3 anonymous vs 4s signatures plus 1 GiB of merged tables and imports. Fixtures one CPU 2 GiB 27s .003 CPU-h, RSS 1.3 GiB / .7 anonymous. No GPU.
+
+### 2026-12-12 · Inventory-independent elemental results
+
+40520 passed the grade sentinel fixture. [40523](../../data/tmp/discovery_universal_composition_20261212/grade.json) b6e417fd3013196f88eab09c6fa99f54cd00937f17170d142caaacd3d9145516, 7.87 CPU-s, 1.64 GiB RSS / 1.06 anonymous. Exact **formula** counts on exposed development. Mass, signed and code are cumulative first choices. Product columns come from rescoring just 128 code choices per owner. Last column is [40217](2026-12-12_discovery_absent-composition.md), the independent displacement count + signed mass head before product evidence. Each arm carries its own admissibility and carrier policy.
+
+| Ledger | n | Admissible | Mass | Signed | Code | Products first | Top 8 | Top 128 | One-edit first / top128 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| History | 845 | 835 | 14 | 23 | 435 | 549 | 699 | 778 | 379 / 799 |
+| Masked C3 | 238 | 238 | 0 | 9 | 146 | 184 | 224 | 236 | 133 / 238 |
+| Masked NP | 97 | 97 | 0 | 6 | 65 | 70 | 89 | 96 | 44 / 97 |
+| Masked Enveda | 141 | 141 | 0 | 3 | 81 | 114 | 135 | 140 | 89 / 141 |
+| History >550 Da | 185 | 182 | 3 | 3 | 79 | 79 | 115 | 151 | 68 / 167 |
+| Prospective | 1,438 | 1,403 | 66 | 85 | 649 | 1,014 | 1,251 | 1,326 | 727 / 1,343 |
+| Prospective timsTOF | 738 | 738 | 4 | 15 | 380 | 598 | 719 | 735 | 461 / 730 |
+| Genuine unindexed | 89 | 81 | 12 | 14 | 41 | 49 | 61 | 67 | 24 / 48 |
+| Genuine missing formula | 40 | 33 | 8 | 7 | 16 | 17 | 22 | 23 | 8 / 8 |
+| No usable parent | 20 | 19 | 2 | 2 | 10 | 11 | 14 | 15 | 0 / 0 |
+
+On 40 genuine absences the independent chemistry gains 11 firsts and displaces two, +.225 simultaneous [.007,.443] by 8,192 family resamples over nine registered comparisons. Seven of 13 odd-valence missing formulas are now first. No parent is needed, yet 10 of 33 compatible formulas are below 128 and still unavailable. One target lacks positive carbon in the count domain, one exceeds the complexity budget, five have incompatible measured mass. These limits are much looser than ordinary inventory reach. On the four historical missing formulas, all four are admissible, two retained, one first.
+
+The expected masked code-only first rate .12–.35 was too low. Moving signed to code, without using a single formula popularity statistic, changed 9→146 firsts. For the same 128, adding products changed 146→184, +.160 [.071,.248], and on prospective 649→1,014, +.254 [.218,.290]. The novel-formula product effect +.025 [−.147,.197] misses the forecast of four extra net firsts and is inconclusive. A larger union of all three nomination rules changes historical firsts by zero and prospective by only one. Historical >550 Da is a problem. Products rescue and displace 23 firsts each. Compared with the one-edit arm, final universal 128 retention changes −21/845 [−.0399,−.0098] history and −17/1,438 [−.0276,.0040] prospective. Broad coverage and more top choices do not by themselves protect every previously reachable molecule. [Catalogue products](2026-12-12_discovery_composition-evidence.md) remain stronger first on the full exposed populations. Isolate the analytic chemistry price on common sites before combining evidence.
+
+The immediate API is `scripts.discovery.observed_search_universal_products.load(pin, role)` with the 40500 receipt. On the merged axis, `order[:, 5, :]` indexes `atoms` in exact elemental order after products. A −1 sentinel denotes no choice. Prospective exposures remain development. No claims about structure credit or public leaderboard transfer.

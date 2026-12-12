@@ -34,3 +34,15 @@ Failure locus: comparison. Opportunity and oracle concentration alone do not est
 [Matched 39845 ablation](../experiments/2026-12-12_discovery_conditional-product-power.md) predicts bounded yields for one- and two-boundary routes, assigns incomplete support to background, and compares direct plus auxiliary power objectives with all explicit prior physical power channels removed.
 
 Failure locus: pending
+
+### 2026-12-12: Assistance learns substantial power while the original reader keeps the stronger raw rank
+
+[40422–24](../experiments/2026-12-12_discovery_conditional-product-power.md) assisted−rotated supplied joint +.00156 [.00023,.00289] and raw structure NLL −.00898/−.02370. Raw ranking versus original cross −.00235/−.00512, unresolved. Allocation-only versus explicit erasure gains +.00194 [.00037,.00351] supplied, little raw.
+
+Failure locus: inputs. This reader intentionally trades away precursor and absolute power as well as abundance differences across acquisitions. It identifies some usable within-scan signal but does not test whether conditioning on the full spectrum and attachment chemistry can improve the complete ranking.
+
+### 2026-12-12: Equal measured locations have nearly identical power predictions
+
+[40470/71/72](../experiments/2026-12-12_discovery_conditional-product-power.md) measure 1.077 vs 1.073 units on 928 matched clean supplied rivals under the assisted allocation, despite a .388 mean gap overall. Within-scan rotation changes the assignment of 94.9% of the common power weight. There is genuine measurement transfer but little calibrated distinction when the route types cover the same product positions.
+
+Failure locus: training-signal. A competitive objective dominated by offers with different mass support and an auxiliary objective scored only on the correct structure give little explicit pressure to predict structure-specific residuals.

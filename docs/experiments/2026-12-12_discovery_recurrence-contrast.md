@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: recurrence-contrast
-status: running
-result: unknown
+status: completed
+result: "40362 → 40405/08 corrected weak recurrent evidence vs quality .72295 vs .72286 on 1,438 (+.00008 [−.00511,.00528]), .50611 vs .50624 on 845 (−.00013 [−.00683,.00657]). No overall improvement identified."
 topics: inverse, architecture, training-recipe, dev-panels
 code: src/casmi/inverse/recurrence_contrast.py, scripts/discovery/recurrence_contrast_fit.py
 scratch: data/tmp/discovery_recurrence_contrast_20261212/
@@ -24,3 +24,9 @@ CPU fixtures and plan .008 CPU-h vs .002, 1GiB vs .5. Expect B128 FIT plus adapt
 ### 2026-12-12 · Real path profile
 
 40306 twelve tests passed, .57 GiB anon. 40342 independent adapter field and exact schedule check. 40351 plan. 40355 real FIT profile 14.28s, 1.81 GiB anon and 2.86 RSS, allocated 20.29 and reserved 21.85 GiB. 48 warm steps .208/.209/.231/.232s. Complete 2,216 steps per arm predict 40.6 GPU-s of actual replay plus ~14s loading and startup. Below the original estimate. 4G host, 24 GiB device, 88s wall guard including observed I/O variance.
+
+### 2026-12-12 · Complete likelihood and displaced window probes
+
+40362 frozen 7e59540f0b222db1c949ab006c4350f1f8b23e5dbb2142fbedc7187a9ab08af2. 54.85s worker, 71.37 CPU-s, 2.27 GiB anon. Final-pass FIT NLL .88265/.88621/.88148/.87988 direct/centered/chemical/conditional. [40380 and 40405/08](2026-12-12_discovery_observed-product-event.md) signed all 9 controls then verified every archived reference and all unsupported windows. Products 1,438 and historical 845 RR .723072/.507768 direct, .721996/.506855 centered, .724445/.510175 chemical, .722948/.506113 conditional. Conditional tied quality on net firsts (11/11 and 4/4). Against erasing the new evidence at fixed weights +.001819/+.000365. Center vs positive and negative windows +.00055/+.00073 and +.00149/+.00153. All much smaller than forecast. The information appears strongest among owners with ≥100 eligible components, +.0069/+.0067 vs erased, post hoc. Comparing the averaged displaced contrasts and common penalty finds +.00136/+.00178 for location alone.
+
+[40395](2026-12-12_discovery_recurrence-grid.md) could assign 50–52% of phases from grid rounding alone. The chosen BF16 inputs expose a fractional tick after displacement. Rounding at fixed incidence moved p99 centered denominator by .00446/.00612. Future controls should take integer-tick shifts from the outset. These readers share chemical weights but never condition individual weak assignments on a retained-ion posterior at the same site. The current evidence does not justify taking on 4.6 GiB of resident recurrent measurements in the standard FIT pass.

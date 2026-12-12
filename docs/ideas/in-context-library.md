@@ -283,3 +283,9 @@ Failure locus: pending
 [40409](../experiments/2026-12-12_discovery_analog-geometry.md) measured all 857,773 C,H,W physical offers with the same reader interfaces as the catalogue. Of 41,126 shared literals, 17 had a different increment under like. Peak absolute difference .00818 can change close decisions.
 
 Failure locus: implementation, comparison. Independently packed menus preserve chemistry and scan evidence, with sparse numerical differences that need a direct deployment ranking check.
+
+### 2026-12-12: Recognition within a measured formula differs from recognizing absence
+
+[40559](../experiments/2026-12-12_discovery_analog-presence.md) gives shared − catalogue +.02983 historical and +.00294 prospective for geometry. Free C/H/W on like reaches .550885 historical but .741295 prospective, below the preserved disjoint .744329. Letting graph corroboration and a single physical reader jointly overturn catalogue support succeeds on dense hidden NP. Existing W reaches additional real omissions mostly outside the catalogue formula set.
+
+Failure locus: inputs, comparison. A held natural omission is less likely than a masked NP to have a strongly converging parent neighborhood. Pooling source evidence conditional on a formula alone does not restore those lost paths.

@@ -64,3 +64,9 @@ Failure locus: pending
 [40195](../experiments/2026-12-12_discovery_deployment-geometry.md) and [40252](../experiments/2026-12-12_discovery_homologue-geometry.md) trace a difference in atom-pair sensitivity to both direct assignments and close catalogue contrasts in unseen compositions. The latter retain a 2.43× change in response spread for long N-free esters.
 
 Failure locus: comparison. The probes identify a changed projection, while their unrelated or synthetic directions cannot identify whether that response favours the true rival.
+
+### 2026-12-12: Price the complete production offers
+
+[40482/83](../experiments/2026-12-12_discovery_deployment-regate-reader.md) added all new chemistry once and replayed the same 2,257 declared controls. Under 40205 like the balanced production retrieval gain after chemistry is +.02675 on 845 and +.00559 on 1,438. Net reach +.01081/+.00506. Repricing the common answers adds +.01903/+.00356 before menu replacement costs −.00309/−.00303. This comparison still physically scores 128, although retrieval considers every available drawing.
+
+Failure locus: comparison. Extra exposure may contribute to the observed transfer. Concentration of prior mass within formula varies by gate. No protected or external score is measured.

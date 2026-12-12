@@ -19,3 +19,15 @@ A good retrieval model will learn both ion evidence and correlations the path li
 [Conditional innovation](../experiments/2026-12-12_discovery_conditional-innovation.md) conditions on a smooth window of path likelihood and exact formula. Parameterize the redundant fraction within and between formulas independently. Compare to half strength, the best measured fixed treatment on an earlier reader, and no change.
 
 Failure locus: pending
+
+### 2026-12-12: Conditional pricing on production re-gates
+
+[Production re-gate](../experiments/2026-12-12_discovery_regate-innovation.md) tests whether fitting reaction evidence and the within and between formula inverse attenuation together can improve on a fixed discount at the same chemical input, including a changed retrieval family.
+
+Failure locus: pending
+
+### 2026-12-12: Learned global calibration and a pathological local derivative
+
+[40469](../experiments/2026-12-12_discovery_conditional-innovation.md) carried .444 of native contrasts within the formula and .612 of native between-formula evidence, gaining .01293 and .01877 on the two products roles. Conditioning on the physical logit itself made one in three pair margins decrease as its preferred physical score increased. The local gate changed the meaning of a unit of spectral evidence while the model was learning it. An externally defined resolution variable, or an explicit conditional observation law independent of its own likelihood ratio, could avoid this.
+
+Failure locus: objective

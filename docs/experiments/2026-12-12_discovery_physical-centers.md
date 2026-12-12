@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: physical-centers
-status: running
-result: unknown
+status: completed
+result: "40434/35 raw products Physical vs Width .72923 vs .72878 prospective (+.00046 [−.00368,.00459]), .50857 vs .50814 historical (+.00043 [−.00486,.00572]). High-shift NLL fails forecast."
 topics: inverse, architecture, formula-adduct, training-recipe
 code: src/casmi/inverse/physical_centers.py, scripts/discovery/physical_centers_fit.py
 scratch: data/tmp/discovery_physical_centers_20261212/
@@ -38,3 +38,11 @@ Approved priority 2 full fits and blind issues. 4 GiB host 20 device 64s cap, es
 ### 2026-12-12: Retry interrupted raw issue under measured contention
 
 40407 reached three of four raw policy blocks then timed out before publishing any receipt. Under contention with 40384 and 40386, measured 8.80s, 7.92s and 8.72s against 40244 at ~2.4s each. 2.2 GiB anonymous and 1.65 GiB device. Approved retry with measured declarations 3 GiB host / 3 device and a 58s ceiling for four × 9s, 10s checks and ~25% margin. Preserve ordinary deterministic control replays. No change to signed input, ranking or issue policy.
+
+### 2026-12-12: Local calibration improves, structure ordering unresolved
+
+40406 issued supplied receiver 7aea9421c540dba28788a4e2ea7bd4a14668d846ec031b4639ec963c4c9c8b9c and historical 5353a31c9f0cdb61e401d28a013645946433521c71ed9cbfa82d44006c7f4da4, 1.93 GiB anonymous / 2.69 RSS / 6.20 reserved device. 40417 issued raw e23d78dadd543901f5260ee67429aee9a0e1bf8302e6c60a9d7ea7ea60f3690a, 2.16 GiB anonymous / 3.19 RSS / 1.65 device. Earlier unsigned partial history file byte-identical to the signed output and removed.
+
+[40419/20 and 40428/29](2026-12-12_discovery_physical-centers-grade.md) receiver Physical .746495 vs Width .747149, Δ−.000654 [−.001761,+.000454], joint .784539 vs .784527. Historical .272211 vs .271189 +.001022 [−.004835,+.006879], NLL −.021671 [−.049795,+.006453]. Above median positive estimated scan shift, 8,191 reached receiver NLL +.000349 [−.002253,+.002952] vs Width. Historical 248 reached −.021347 [−.077808,+.035114], but Physical−Stationary +.008825. Learned width raised historical NLL .011706 [+.001614,+.021799], mainly through the strength of score differences at a given rank.
+
+[40434/35](2026-12-12_discovery_observed-physical-centers.md) checked all five controls exactly before grading. Raw products Physical .729231 vs Width .728776 prospective +.000455 [−.00368,+.00459], .508568 vs .508140 historical +.000428 [−.00486,+.00572]. Full RR Δ+.000204/−.000307 vs Width. High-shift products structure NLL +.009925 [−.00524,+.02509] / +.003697 [−.02258,+.02997] vs Width, reversing the predicted direction. Frozen Physical−Stationary +.00402/−.00110 and vs Unit_width +.00382/+.00618. These comparisons do not establish better ordering or confidence. Decreasing the uncertainty of one assigned product often helps many rival pathways. [40436](2026-12-12_discovery_physical-centers-read.md) confirms large improvements in product and metadata location on the Enveda training proxy but almost no change to one-product pair choices. No promotion or leaderboard claim.
