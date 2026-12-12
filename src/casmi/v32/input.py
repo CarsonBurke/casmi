@@ -15,7 +15,7 @@ import numpy as np
 import polars as pl
 
 from casmi.bayesian.batch_bp import clean_spectrum_for_modcos
-from casmi.cache import KeyIndex
+from casmi.cache import CACHE, KeyIndex
 from casmi.chem import MetricKeys, metric_key, parse_adduct
 from casmi.forward.serve_scorer import (
     ServeScanRecord,
@@ -203,9 +203,14 @@ class CachedMetricKeys:
         return result
 
 
-def cached_metric_key_fn() -> CachedMetricKeys:
-    """Return one exact-key resolver per serving run."""
-    return CachedMetricKeys(MetricKeys())
+def cached_metric_key_fn(*, cache_root: Path | None = None) -> CachedMetricKeys:
+    """Open one read-only exact-key resolver per run.
+
+    A training export supplies the same unversioned cache root as mol_cache().
+    Other runs retain their own process-local cache, including isolated replays.
+    """
+    root = cache_root / CACHE.name / MetricKeys.NAME if cache_root is not None else None
+    return CachedMetricKeys(MetricKeys(root))
 
 
 def elem16_to_hill(counts: np.ndarray) -> str:

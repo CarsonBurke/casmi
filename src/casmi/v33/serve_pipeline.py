@@ -1854,7 +1854,10 @@ def run_v33_serving(
     if slate_capture is not None:
         slate_capture.a1_context = jc.a1_context
     pc = joint_model.pairformer.cfg
-    mk_fn = cached_metric_key_fn()
+    # The replay subprocess has an isolated CASMI_CACHE_ROOT. Only a masked
+    # training export may also read the shared, versioned spelling index.
+    training_cache = slate_capture.training_cache if slate_capture is not None else None
+    mk_fn = cached_metric_key_fn(cache_root=training_cache)
     n_writer_added = 0
     if writer_offers is not None:
         from casmi.v33.writer_union import WriterOffers
@@ -1889,7 +1892,7 @@ def run_v33_serving(
         if not (strict_no_failsafe and pin_ppm_cal and use_heavy_3cut) or mol_store_dir is not None:
             raise ValueError("Slate replay requires strict pinned-ppm inference and a fresh Heavy3Cut store")
         if assembly_only:
-            mol_store_dir = slate_capture.training_cache or slate_capture.export_dir / "molstore"
+            mol_store_dir = training_cache or slate_capture.export_dir / "molstore"
 
     if reflib_exclude_fn is not None:
         if not pin_ppm_cal:
@@ -1919,7 +1922,7 @@ def run_v33_serving(
         ppm_n_matches,
     )
 
-    shared = slate_capture is not None and slate_capture.training_cache is not None
+    shared = training_cache is not None
     mol_cache_mgr = ServeMolCache(mol_store_dir, workers=workers, use_heavy_3cut=use_heavy_3cut, training_export=shared)
     if shared:
         slate_capture.binding = training_cache_binding(mol_cache_mgr.view())
