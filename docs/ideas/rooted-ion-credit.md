@@ -31,3 +31,9 @@ Failure locus: pending
 [38498 and 38507](../experiments/2026-12-12_discovery_rel-ions.md) retain 105,827 of 106,004 TRAIN receiver scans and .92094 of mean ion current in up to 96 intact measurement tuples. These distinguish two joint assignments lost to pooling. The projection keeps 9.76% of observed peaks, leaving weak evidence exposed to selection. This attempt covers the observation side only. The ranking test still needs actual site comparisons.
 
 Failure locus: inputs
+
+### 2026-12-12: Shared roots alter orders, with no demonstrated ion-specific gain
+
+[38519](../experiments/2026-12-12_discovery_rel-pool.md) made the local site calculation 14.82× faster. [38570](../experiments/2026-12-12_discovery_rel-reader-grade.md) showed a .10732 held-family loss. [38590](../experiments/2026-12-12_discovery_rel-switch.md) measured a site effect even without the live ions. Local environment hashes alone do not encode physical fragment mass. [Collision evidence](../experiments/2026-12-12_discovery_rel-collision.md) and [larger graphs](../experiments/2026-12-12_discovery_rel-sites-wide.md) limit a representation-only explanation of the loss.
+
+Failure locus: unexplained

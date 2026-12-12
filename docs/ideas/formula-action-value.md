@@ -26,3 +26,15 @@ Failure locus: pending
 [38464, 38480, 38481](../experiments/2026-12-12_discovery_raw-gate.md) measured that a 5 ppm window kept 17,999/18,038 supplied formulas at 127.47M representative slots. The five formulas favored by a mass likelihood times catalogue count kept only 17,346 at 160.45M slots. The first method loses 41 additional formulas versus 20 ppm in historical raw data. Neither estimates downstream rank value. The isolated neutral token retained 114/823 reachable raw formulas if treated as an exact center. Preserve the measured values in the policy inputs. The learned branch policy itself is untested.
 
 Failure locus: objective
+
+### 2026-12-12: Preserve all measured precursor interpretations for live inverse search
+
+[Observed search](../experiments/2026-12-12_discovery_observed-search.md) issues distinct compositions from original acquisitions and provides a conditional mass-evidence baseline to compare against structural action utility. Every physical assignment can contribute at a single shared inventory. This step measures reach and expenditure before learning value.
+
+Failure locus: pending
+
+### 2026-12-12: Compare retained formula per inventory slot
+
+[38637](../experiments/2026-12-12_discovery_observed-search.md) kept 819/845 historical formulas in 6.76M slots versus 809 by probability alone at equal budget, with 827 accessible in 80.99M. A timsTOF-only budget kept 496/496 in 3.97M. These are opportunity counts for exact indexed compositions. The remaining objective should estimate downstream utility from spectra and calibrated uncertainty across hypotheses, including missing indexed compositions and missing structures within formulas.
+
+Failure locus: objective

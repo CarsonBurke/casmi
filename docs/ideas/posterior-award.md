@@ -32,3 +32,9 @@ Failure locus: none
 [The conditional reader](../experiments/2026-12-12_discovery_rel-reader.md) compares likelihood with and without the award on the same out-of-fold search results. A correct molecule outside the menu contributes a miss.
 
 Failure locus: pending
+
+### 2026-12-12: Partial recovery of a failing conditional model
+
+[38570](../experiments/2026-12-12_discovery_rel-reader-grade.md) gave +.03454 [.02657,.04251] vs pure likelihood, which overfit to .09825 FIT NLL and 7.689 on held owners. Both lost to original retrieval. A relative gain under overfitting has yet to transfer to a competitive model.
+
+Failure locus: unexplained

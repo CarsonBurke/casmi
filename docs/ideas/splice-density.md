@@ -21,3 +21,21 @@ Marginalize over all ways search could have constructed the same key, including 
 [Bridge density](../experiments/2026-12-12_discovery_rel-completion-density.md) measures products from the original additive and conditional rooted searches against a distribution of actual balanced cuts on the 70,902 FIT owner axis.
 
 Failure locus: pending
+
+### 2026-12-12: Full contrast on two search policies
+
+[38595](../experiments/2026-12-12_discovery_rel-completion-density.md) adds .03325 missing RR on original Structure proposals and .02848 on conditional rewrites, both resolved under simultaneous family bands. The observed-prevalence change under fixed normalization is close to zero. Concentrating a conserved mass on likely individual fresh keys lowered raw indexed RR even further. The next test needs an actual search law rather than independent pair marginals and must protect the catalogue.
+
+Failure locus: objective
+
+### 2026-12-12: Integrate all endpoint assignments with scaffold held fixed
+
+[Matched attachment likelihoods](../experiments/2026-12-12_discovery_rel-rewire.md) compare both physical densities on the retained 128 distinct catalogue positions over all signed TRAIN receivers.
+
+Failure locus: pending
+
+### 2026-12-12: Catalogue control read
+
+[38658](../experiments/2026-12-12_discovery_rel-rewire.md) corrected all catalogue positions at the same coefficient as the generated positions. RR@25 .576972 declined by .01272 independent and .01413 matched. A counterfactual on assembled chemistry does not transfer unchanged to existing structures.
+
+Failure locus: objective

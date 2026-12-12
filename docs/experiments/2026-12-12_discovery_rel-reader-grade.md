@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-reader-grade
-status: running
-result: unknown
+status: completed
+result: "38570 TRAIN 18,038, supplied formula. Joint .46965 vs Structure .57697, Δ−.10732 [−.11555,−.09909]. Site and scan disruptions cost .01367 and .01976. 38580 oracle removal of all FIT-positive competitors leaves −.10331."
 topics: inverse, metric-key, eval-protocol, dev-panels, shortcut-leakage
 code: scripts/discovery/rel_reader_grade.py
 scratch: data/tmp/discovery_rel_reader_grade_20261212/
@@ -73,3 +73,22 @@ Native bands use deterministic positions before expected tie credit. Weighted co
 A different shortcut could promote the other queries' FIT positives into the lead. Search for measured rival and training positive found [38467](2026-12-12_discovery_objective-audit.md), where deleting all FIT positives as rivals bought only .009692 under Structure. FIT pass 12 first .66275 with a constant spectrum and .88968 under CE, against .90724 reachable, raise concern that learned graph preferences encode positive role membership. On the sealed score matrix count what fraction of wrong leaders and displaced native firsts have been reached FIT positives. Compute how much an oracle removal of only those competitors can remedy, preserving all target and missing credits. Forecast .035–.075 gain under prior, .02–.06 under joint, less than the full shortfall. Include prior competitors the FIT search never reached as a separate sensitivity. This is a measurement using known supervision, never a serving policy or selection rule.
 
 CPU fixtures under previous budget. One CPU audit via cpujob two CPUs, 3 GiB, 31s, forecast 4–10 CPU-s (.0028 CPU-h), 1.4 GiB RSS vs ~2s and .6 GiB for imports and one signed payload read. Zero GPU or new stored data.
+
+### 2026-12-12 · False winners from supervised competitors
+
+38578 passed 26/26 tests including the oracle fixture. [38580](../../scripts/discovery/rel_reader_contact.py) verified grade and tape again. Across 2,249,921 retained physical slots, 25,303 were indexed FIT positives, of which 23,882 also appeared as positive labels in reader training. At least one such trained positive appeared on 10,506 menus. For leader counts, use exact descending logits with issued position first on ties. Count wrong leaders only on 16,850 queries with a reachable truth. The RR effects retain tie-aware grading and all 18,038 owners. Simultaneous family bands cover all 23 comparisons.
+
+| Reader | Wrong firsts won by trained positives | Lost native firsts won by trained positives | Oracle RR gain removing trained positives | Gain removing all indexed FIT positives |
+|---|---:|---:|---:|---:|
+| Structure | 629/8,621 | — | .00907 | .00969 |
+| Joint | 1,114/10,634 | 320/3,148 | .01335 | .01371 |
+| CE | 1,206/11,210 | 370/3,666 | .01252 | .01277 |
+| Prior | 1,786/10,600 | 510/2,912 | .02067 | .02119 |
+| Joint with sites reassigned | 871/10,875 | 226/3,311 | .01001 | .01040 |
+| Joint with scans reassigned | 1,071/11,002 | 317/3,435 | .01252 | .01290 |
+
+Removing every indexed FIT positive on both sides leaves joint minus Structure −.10331 [−.11190,−.09472] and prior minus Structure −.08934 [−.09758,−.08110]. The consistent advantage for FIT graphs among wrong leaders deserves investigation. The forecast overstated the scope for direct graph memorization. Removing these rivals explains only .00401 of the joint deficit. As a cross-check Structure's .00969 reproduces 38467. The read cost 3.99 CPU-s, 1.07 GiB RSS, .63 GiB sampled anonymous. No persistent arrays added.
+
+Keep Structure for this comparison. The prior can learn a strong gradient from repeated graph neighborhoods even without new spectral input. Its training first rate grew from .35251 to .66275 while held first fell below the frozen projection. The corresponding full CE training NLL .098 against 7.689 on held menus suggests overconfidence, memorization, or a changed distribution when the inference search uses more supervised data. The aggregate contact controls rule out an explanation driven solely by direct key collisions. To distinguish transferable spectral evidence from graph frequency, measure the same graphs under matched changes of query assignment that hold search prices fixed. Test a learner whose correction is forced to cancel graph-only offsets under that control. The observed loss on native firsts makes preservation of already convincing answers the main requirement. No public score inference follows.
+
+Reproduction uses `scripts/host/cpujob --mem 3G --threads 2 --time-limit 31s --name reader-grade -- env CUDA_VISIBLE_DEVICES='' POLARS_MAX_THREADS=2 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 .venv/bin/python -m scripts.discovery.rel_reader_grade --issue c0359520b0624e9980de2b81546d7c1480c44453118f3abe2e34c9452edaa096 --fit 14db37500e09a07444b3409dd954221fc9fe315325ce867cafcfefe44c725e0f` on a fresh grade path. The [contact study](../../scripts/discovery/rel_reader_contact.py) reads the existing grade under the same CPU envelope and accepts no replacement pins.

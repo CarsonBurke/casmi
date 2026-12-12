@@ -1,0 +1,44 @@
+---
+date: 2026-12-12
+line: discovery
+arm: observed-search
+status: completed
+result: "38637 historical formula reach 827/845, first 539, top five 762. Probability per slot kept 496/496 timsTOF in 3.97M slots. Raw observations bitwise exact. 38673 prospective unsupported-only 12/1438, empty inventory 26/1438."
+topics: formula-adduct, retrieval-recall, dev-panels
+code: scripts/discovery/observed_search.py
+scratch: data/tmp/discovery_observed_search_20261212/
+---
+
+## 2026-12-12 · Marginalize raw precursor interpretations before structure retrieval
+
+Records search for raw-gate and opt-reach identified [38480](2026-12-12_discovery_raw-gate.md). Its clustered declared 20 ppm / 4 mDa search retained 823 of 845 visible formulas. All prior alternatives retained 827 and a nearest-one rule kept only 79 of 496 timsTOF formulas. Searching formula posterior found [the earlier fitted picker](2026-11-28_ranker-union_formula-picker.md) losing at top three, with no structural advantage established at five. [37217](2026-12-11_v33_precursor-misses.md) describes independent anchor and polarity problems. The [action-value proposal](../ideas/formula-action-value.md) requires preserving competing physical explanations.
+
+Issue all 845 opaque development and 400 unlabelled competition acquisitions from raw test.parquet without molecular annotations. No evaluation input to the producer. Use every distinct measured carrier and precursor pair. Preserve every scan for the independent 65,536-coordinate spectrum embedding and ion tuples. Group-level scores use a catalogue count prior and an observed-ion Student-t ppm likelihood, marginalizing competing adduct, radical and isotope assignments for each distinct measurement. Conditional on some visible indexed composition. Expose unsupported bags explicitly. Keep the complete union and deduplicate candidate prefixes under the historical global exclusions and all four known catalogue alias pairs. No target-count-derived boundaries, ppm calibration against these cases or learned coefficients. Results on the 845 are historical and do not estimate the public score. Evaluate score calibration and retained inventory under cost restrictions separately from structural ranking. New acquisition populations require their own frozen raw input receipt.
+
+Forecast before issuing. Full union ≥827/845 visible formulas including 496/496 timsTOF. Formula probability top five 745/845, top one 420/845. Estimate ≤115M historical slots, ≤75M unlabelled slots. A budgeted policy should keep at least 490 timsTOF formulas at ≤4M historical timsTOF slots. Compare against count-weighted best residual, rank and calibration per owner, catalogue absence, acquisition and carrier multiplicity. No reserve. No GPU.
+
+CPU fixtures 2–6 CPU-s (.0017 CPU-h), .8 GiB RSS expected vs .4 GiB and 1.5 CPU-s imports. Profile and issue all real data once under two CPUs, 4 GiB and 41s each. Expect 4–12 CPU-s per release (.0034 CPU-h), 1.5 GiB peak RSS, .8 GiB anonymous. Floor 2.4s / .6 GiB for registry authentication, physical parser imports, sorted mass searches and read-only index. Grade and parity checks under identical resources, each 2–9 CPU-s (.0025 CPU-h), 1.4 GiB RSS, .75 GiB anon against 2.1s and .5 GiB for prior raw-gate imports and indexing. Preserve projection hashes and sizes.
+
+### 2026-12-12 · Input releases before formula grading
+
+38611 passed 10 fixtures, .48 GiB anonymous. 38613 and 38614 projected every historical and competition acquisition. All molecules have at least one visible inventory. All 2,053 historical and 1,213 competition scans retained. Historical [receipt](../../data/tmp/discovery_observed_search_20261212/history/receipt.json) 1bea60387903535e6630810b2cbae9caa43564d6b6818b2b12082cc1a796df67 binds 640,907 branches and 80,988,159 representative comparisons, 4.41 CPU-s / 1.20 GiB RSS / .65 GiB anonymous, 1.071s issuing after imports. Competition [receipt](../../data/tmp/discovery_observed_search_20261212/test/receipt.json) 15c628703db3cd541d0a6793c5d0f1629b16341f42c991ec283310749484cf59 binds 189,301 branches and 53,840,155 comparisons, 3.80 CPU-s / 1.01 GiB RSS / .49 GiB anonymous, .446s issuing after imports.
+
+Keep 5 and 20 ppm declared windows and alternative union. At the original ≤4M / 496 timsTOF challenge, evaluate the whole timsTOF cohort with a shared budget of 8,000 slots per owner (3,968,000 total). Sort by conditional probability per slot and preserve complete formulas up to this collective cost. Compare against formula probability alone. These cohort-level policies may concentrate work and leave owners unserved. Include 2k/4k/8k/16k full slot budgets, number of owners with zero inventory, and per-owner 4k and 8k soft limits charging any final complete formula in full. Grade only the signed historical panel and report actual costs on unlabelled test. Verify both ion and 65,536-channel projections exactly against the existing independently issued historical features. No model or policy changes in response to these checks.
+
+### 2026-12-12 · Reject double closure before GPU scoring
+
+38618 and 38628 both refused the first history projection. The producer passed an already-closed four-pair alias mask to the raw API that closes a caller's mask. This removed both representatives from all four pairs. No valid scores issued from either package. Rejected receipts are retained separately. Pass only raw catalogue exclusions into the common from_parquet function, check effective exclusions at publication and at loading, and add a regression on the production path. Reissue both roles and rerun identical grade at the same forecasts and caps as the initial read.
+
+### 2026-12-12 · Corrected publication and historical read
+
+38632 passed all 11 fixtures. Replacement [history receipt](../../data/tmp/discovery_observed_search_20261212/history/receipt.json) 3ca1f9a7650adac7c2c380bac85f925109bd1294b58ac05fbd026f04a10268f5 binds 80,988,167 representatives, 4.33 CPU-s / 1.175 GiB RSS / .585 GiB anonymous in 38633. [Competition receipt](../../data/tmp/discovery_observed_search_20261212/test/receipt.json) cc9de80c4bc9669809bc78fcf26cdaf419cd21133ef37f9c58a91c882f4bbc1a binds 53,840,157, 3.82 CPU-s / 1.028 GiB RSS / .533 GiB anonymous in 38634. Only alias counts changed, by +8 and +2 representatives.
+
+[38637 historical development read](../../data/tmp/discovery_observed_search_20261212/grade.json) 3446a20fe45cb55182b2a0fb4c618a2d87365672f70fbbf129630c9c9895ed68 took 4.12 CPU-s / 1.04 GiB RSS / .55 GiB anonymous. All 68,673 historical ion tuples and 384,015 sparse projection entries matched the independent archive bitwise. Of 845 owners, 827 formulas reached, 539 ranked first (197 nearest, 513 count-weighted), 708 top three and 762 top five (745 count-weighted). The 20 ppm declared cone retained 823. Full union recovered 589/607 seen and 238/238 removed structures' formulas. Within 496 timsTOF owners 352 were first and 481 top five. The timsTOF-only collective budget retained 496 formulas in 3,967,986 slots by probability per slot, 490 in 3,965,215 by probability. This cohort assignment uses a historical instrument stratum unavailable at serving. Across all 845, 819 in 6,759,994 by probability per slot and 809 in 6,756,796 by probability. At the same rate on 400 unlabelled test owners the first method costs 3,180,010 vs 7,402,198 for the 20 ppm declared set. Complete union remains primary for structural scoring. No independent leaderboard estimate follows from these results.
+
+### 2026-12-12 · Prospective opaque issuance forecast
+
+Freeze the same producer on [prospective](../../scripts/discovery/prospective.py) raw receipt 8e63cdd28de8edad1666bf800fb717a62c3a34cceef095080dbf177b5e6176c2, 1,438 owners and 9,673 scans. Expect 1–8% unserved owners owing to unsupported molecular multiplicities or adducts and 100–180M positions. Preserve all owners in first-occurrence order. Only the opaque panel is opened. Report unlabelled eligibility and size, leaving structural scoring and grading separate. Estimate 5–18 CPU-s (.005 CPU-h), 2.4 GiB RSS / 1.2 anonymous. Floor 3.8 CPU-s / .5 anonymous from 38633–34 imports and physical index. Cap 5 GiB, 2 CPUs and 49s including reload to verify receipt. No GPU.
+
+### 2026-12-12 · Opaque projection
+
+38673 [prospective receipt](../../data/tmp/discovery_observed_search_20261212/prospective/receipt.json) 3e51283e8f606f6dc8baf60985143c05769a801b1e8ae73aeee6fdc580efa708 binds 1,438 owners and 1,003,643 branches / 166,155,157 representatives. Of 9,673 scans 8,369 were supported. Unsupported scans affected 326 owners, 12 exclusively. Including those 12, 26 had no visible formula. Reload, provenance and alignment checks passed, 6.40 CPU-s / 1.314 GiB RSS / .765 anonymous. No prospective labels read. The three releases, grade and retained invalid receipts occupy 122,353,338 bytes, shared via scripts.discovery.observed_search.load(role, pin).

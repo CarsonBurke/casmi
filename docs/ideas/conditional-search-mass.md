@@ -25,3 +25,9 @@ Failure locus: objective. A constant prior allocates equal mass to a source on e
 [38337](../experiments/2026-12-12_discovery_unified-conditional.md) measured the consequences of keeping each conditional order. Oracle source selection adds .0034 TRAIN RR@25, .0206 under illustrative .15 absence. The generated list had 37 winning heads on absent owners. The median needed .714 generated posterior to displace the catalogue leader. Relative head concentration distinguishes 37 possible wins from 440 losses at risk with AUROC .774, but separates all absent from all indexed owners at only .564.
 
 Failure locus: comparison. An oracle source can account for only part of the desired improvement on this inventory. The next treatment should measure independent changes in within-route search coverage, conditional order, and the calibrated probability of a genuinely valuable displacement.
+
+### 2026-12-12: Conditional coverage under exhaustive valid pair mass
+
+[Conditional exposure](../experiments/2026-12-12_discovery_rel-search-mass.md) measures the share of the physical search law retained before scoring complete graphs and reserves unexposed mass.
+
+Failure locus: pending

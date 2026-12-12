@@ -6061,3 +6061,16 @@ All paths below are under `data/tmp/`. Candidate ordinals and the role, measurem
 | `discovery_rel_sites_wide_20261212/` | 2,623,395 | 4,739 expanded graphs, 34,615 scores and 845 nulls | rel_sites_wide → rel_sites_wide_issue, rel_sites_wide_grade |
 | `discovery_rel_completion_20261212/` | 947,315,777 | 1,470 owners × three equal 1,378,003-position policies, 569,935 additional graphs | rel_completion_caps, rel_completion_issue, rel_completion_prices → rel_completion_grade |
 | `discovery_rel_completion_density_20261212/` | 18,878,348 | 1,704,040 distinct drawings across original and conditioned policies | rel_completion_density → rel_completion_density_grade |
+
+### Conditional transfer and raw search
+
+Paths below are under `data/tmp/`. For real inference all catalogue structures must remain addressable independently of the measured test queries.
+
+| Directory | Bytes | Rows and scope | Builder → consumers |
+|---|---:|---|---|
+| `discovery_transfer_prior_20261212/` | 79,938,758 | Twelve public attributes for 11,098,728 FIT and receiver positions plus 34,615 historically masked offers | transfer_prior_issue, transfer_prior_history → transfer_fit, transfer_issue |
+| `discovery_transfer_residual_20261212/` | 255,393,718 | Conditional statistics over 1,790 ion cells and 16,384 codes, four joint or ablated fits, six rank rows on 18,038 and 845 | transfer_fit → transfer_issue, observed_transfer |
+| `discovery_transfer_grade_20261212/` | 4,471,979 | Two full grade receipts with paired and contact diagnostics | transfer_grade, transfer_grade_metrics → conditional transfer evaluation |
+| `discovery_observed_bank_20261212/` | 18,186,593,327 | All 90,446,124 catalogue representatives, 9,216-bit presence in signed compressed tiles | observed_bank_issue → observed_bank, observed_bank_io, observed_issue |
+| `discovery_observed_search_20261212/` | 122,353,338 | Original row IDs, true measured projections and hypothesis routes for history 845, visible test 400 and upstream 1,438 | observed_search, observed_search_prospective → observed_search_grade, observed_bank, observed_issue |
+| `discovery_trajectory_20261212/` | 2,276,313,589 | Three optimizer or support treatments on 70,902, all 88,171,434 receiver placements and 845 historical menus | trajectory_weights, trajectory_fit, trajectory_post, trajectory_issue, trajectory_live → trajectory_grade, trajectory_live_grade |

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-live
-status: running
-result: unknown
+status: completed
+result: "38571 exposed 845 mixed RR@25. Joint .165455 vs Structure .182112, Δ−.01666 [−.04419,+.01088] simultaneous. CE .158379, prior .183317. Joint loses 41/72 native firsts, rescues 17/638 jointly blocked. Miss posterior .30644 vs .06272 observed."
 topics: inverse, eval-protocol, dev-panels, architecture
 code: scripts/discovery/rel_live*.py, tests/test_discovery_rel_live.py
 scratch: data/tmp/discovery_rel_live_20261212/
@@ -46,3 +46,26 @@ A randomly initialized categorical embedding with no positive weighted exposure 
 ### 2026-12-12 · Frozen-score consistency check
 
 Before interpreting the interventions, check that rotating scan identity and CE on each of 225 single-acquisition owners leaves every raw logit and miss score identical. Count changed ranks on the remaining 620 versus sites disruption, with no target access. Quantify top-one turnover excluding hits from any score equalities. One CPU job with a single thread 2 GiB 20s, forecast 2–5 CPU-s (.0014 CPU-h) and .9 GiB RSS vs 1.8 CPU-s and .5 GiB for imports, hashes and loading the physical axis. Keep the aggregate result here, no additional tapes.
+
+## 2026-12-12 · Historical decision
+
+[38568 issued scores](../../data/tmp/discovery_rel_live_20261212/issue/receipt.json) d3fc1a19 from the [fixed 38560 fit](2026-12-12_discovery_rel-reader.md) 14db3750. [38571 grade](../../data/tmp/discovery_rel_live_20261212/grade.json) a79fe921 reproduced the original reference on 845 owners and the 656 no-contact sensitivity set. No row outperformed Structure with resolved simultaneous uncertainty. Keep the original historical control. These exposed menus do not estimate leaderboard accuracy.
+
+| Single reader | Member | Masked | Mixed | Difference from Structure [simultaneous 95%] | First / top 25 | Wins / losses |
+|---|---:|---:|---:|---|---:|---:|
+| Structure | .16766 | .26400 | .182112 | — | 72 / 642 | — |
+| Joint | .15646 | .21644 | .165455 | −.01666 [−.04419,+.01088] | 57 / 634 | 298 / 347 |
+| CE | .14814 | .21638 | .158379 | −.02373 [−.05513,+.00767] | 58 / 621 | 267 / 393 |
+| Graph prior | .17236 | .24541 | .183317 | +.00121 [−.02219,+.02460] | 67 / 640 | 331 / 306 |
+| Joint, sites disrupted | .14467 | .20726 | .154063 | −.02805 [−.05855,+.00245] | 46 / 621 | 277 / 374 |
+| Joint, scans disrupted | .15129 | .19981 | .158569 | −.02354 [−.05135,+.00426] | 52 / 634 | 290 / 371 |
+
+Across the nine registered contrasts from 8,192 family draws, joint minus site disruption +.01139 [−.00832,+.03110], joint minus scan disruption +.00689 [−.00529,+.01907], joint minus CE +.00708 [−.01522,+.02937], joint minus graph prior −.01786 [−.04340,+.00768]. On the 656 without known historical contacts the mixed scores are .21145/.18657/.17328/.20249/.17214/.17786 in table order. That sensitivity population changes the case mix.
+
+38572 verified the scan intervention leaves all 9,221 physical scores and 225 miss values for single-acquisition owners bitwise identical. Among 620 multiple-scan owners every ordering changed and 264 first choices differed. Site disruption changed all 845 top-25 orders and 515 leaders. Joint and CE disagreed on 644 leaders. These interventions detect dependence, with distribution shift as an alternative explanation. The 3,841 same-formula and equal-count comparisons on 713 owners gave query-average win rates .67051/.65649/.61243/.67530/.62386/.64022 respectively. The predicted gain did not occur. Different-formula rate .78162→.72793. The signed grade includes all slice estimates and pointwise intervals.
+
+The [638 dual-coordinate losses](2026-12-12_discovery_structure-envelope.md) include 17 new joint firsts, recovering 1,983 of 5,540 individual comparisons. Joint also drops 41 of 72 native firsts. The answer-conditioned 638 subset favors alternatives. On 715 owners with exact graph menus, unweighted RR .21859→.18882. On 130 with graph compression or adjacency overflow, .06390→.08828. On 89 using unseen categorical coordinates, .05831→.09313 versus .21086→.18280 on the other 756. This contradicts the predicted direction for compressed graphs. Separate [width intervention](2026-12-12_discovery_rel-sites-wide.md). Single-scan .12627→.13063 versus multiple .21966→.18886. The historical deficit survives restricting to uncompressed inputs. Database versus database comparisons contribute −.00682 to mixed RR, database versus generated −.00361, generated versus database −.00192 and generated versus generated −.00432. Error crosses every origin pair.
+
+Mean negative log likelihood across all keys including the miss event was 8.593 joint, 13.655 CE, 7.532 graph prior. Mean miss probability .30644/.37801/.19285 versus observed .06272. Miss Brier losses .24561/.31962/.15768. These confidence failures matter for future search, although the miss score cannot displace the actual ordered keys in this test. [Amplitude and acquisition checks](2026-12-12_discovery_rel-live-swap.md) test whether overconfidence explains ranking errors too.
+
+38568 worker 2.507s including .505s verification, 5.603 CPU-s, 2.044 GiB peak RSS, 1.366 GiB sampled anonymous, .344 GiB GPU peak allocated and .586 GiB reserved. 38571 used 8.234 CPU-s and 2.351 GiB process RSS, .994 GiB sampled anonymous. 38572 used 3.716 CPU-s, .951 GiB RSS and .477 GiB anonymous. Archive 21,423,217 bytes with no copied weights.

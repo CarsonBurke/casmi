@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-reader
-status: running
-result: unknown
+status: completed
+result: "38560/38570. TRAIN 18,038 supplied formula .46965 vs .57697 (−.10732 [−.11555,−.09909]). Award over CE +.03454, joint below prior .00648. Exposed 845 .16545 vs .18211."
 topics: training-recipe, inverse, architecture, dev-panels
 code: scripts/discovery/rel_reader_fit.py
 scratch: data/tmp/discovery_rel_reader_20261212/
@@ -30,3 +30,17 @@ Cost prior. CPU fixtures and role plan .004 CPU-h, .7 GiB anon predicted, floor 
 ### 2026-12-12 · Profile and full fit
 
 38556 FIT preparation sealed 6,577 outside targets, physical role 3b285cd0, source d293db00. 38557 passed the seven controller and vocabulary fixtures. 38558 verified all three CUDA graphs on the two-pass real cost profile, 1,790 active nominal ion cells and 16 adducts. Warm passes of 70,902 menus cost .9351/.8567/.6293s. The analytic sum for 12 visits on the measured kernels is 29.05 GPU-s. Include one capture, one device upload, identity checks and checkpoint I/O. Forecast 39–47 total GPU-s and .013 CPU-h under two CPUs with a 63s limit. Profiled 4.10 GiB peak RSS (including 2.21 GiB mapped sites), 1.60 GiB anon, device reservation ~4.3 GiB. Expect ~2.4 GiB anon with separate physical role controller plus mapped inputs. Admit 4G host and 7G device.
+
+### 2026-12-12 · Full model and contrasts
+
+38560 trained all three complete models. [Fit](../../data/tmp/discovery_rel_reader_20261212/fit/fit.json) 14db37500e09a07444b3409dd954221fc9fe315325ce867cafcfefe44c725e0f. Controller scope 37.45 CPU-s, sampled anonymous 2.06 GiB, worker 4.08 GiB peak RSS and 34.13s elapsed. Optimization 12.52, 10.30 and 7.57 GPU-s, peak 4.36 GiB reserved. 38567 [issued](../../data/tmp/discovery_rel_reader_20261212/issue/scores.json) c0359520b0624e9980de2b81546d7c1480c44453118f3abe2e34c9452edaa096, all 2,249,921 × five actual placements, in 3.52s including 1.63s GPU, 1.65 GiB reserved and 1.30 GiB anon. No duplicate answer keys in either set in the 38562 audit.
+
+| Reader | FIT last-pass first / NLL | TRAIN RR / forecast | 845 RR / forecast |
+|---|---|---|---|
+| Joint | .77649 / .64514 | .46965 / .595 | .16545 / .220 |
+| CE | .88968 / .09825 | .43511 / .592 | .15838 / .214 |
+| Prior | .66275 / 1.18607 | .47613 / .584 | .18332 / .195 |
+
+[38570](2026-12-12_discovery_rel-reader-grade.md) resolves the loss and a positive award effect of +.03454 over likelihood [+.02657,+.04251]. The gain reverses only part of the loss. Joint gave up 3,148 native firsts. It learned to move orders based on correct scan and site assignments. But [38590](2026-12-12_discovery_rel-switch.md) failed to resolve extra site dependence beyond graph preference, and ion replacement on acquisition-matched compounds gave only +.00733 [−.00287,+.01753]. [38571](2026-12-12_discovery_rel-live.md) does not establish any historical improvement. [38597](2026-12-12_discovery_rel-live-swap.md) limits even oracle uniform attenuation to .18922. [38579 and 38600](2026-12-12_discovery_rel-collision.md) reject indistinguishable exact graph codes as the main limit here. [The width test](2026-12-12_discovery_rel-sites-wide.md) restores real topology and moves 100 first choices without a resolved gain.
+
+The model failed to generalize its confidence and ranking changes. Exact overlap with FIT positives accounts for only .004 of the overall .107 gap by an oracle removal test. Keep the frozen retrieval control. The next [transfer test](2026-12-12_discovery_transfer-residual.md) asks whether a conditional correction learned solely from other families' search residuals can carry the useful distinctions without repeating the overfit.
