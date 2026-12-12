@@ -16,7 +16,7 @@ from numba import njit
 # A multiset of at most four (element, order) pairs has a unique prime product.
 _PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23)
 _PRODUCTS = [prod(x) for k in range(5) for x in combinations_with_replacement(_PRIMES, k)]
-_STAR = np.zeros(max(_PRODUCTS) + 1, np.int32)
+_STAR = np.zeros(max(_PRODUCTS) + 1, np.int16)
 _STAR[_PRODUCTS] = np.arange(len(_PRODUCTS))
 _STARS = len(_PRODUCTS)
 _EDGE = 3 * _STARS
