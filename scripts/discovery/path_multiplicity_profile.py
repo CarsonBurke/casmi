@@ -152,14 +152,25 @@ def _run():
         )
         for x, y in zip(output, target, strict=True):
             torch.testing.assert_close(x, y, rtol=2e-5, atol=1e-6)
-        errors.append([float((x - y).abs().max()) for x, y in zip(output, target, strict=True)])
+        errors.append([float((x - y).detach().abs().max()) for x, y in zip(output, target, strict=True)])
         zero = torch.zeros((), device="cuda", requires_grad=True)
         ctx = store.batch(index, b, k)
         area = ctx.integral(chain, ring, zero)
         same = area, *torch.autograd.grad(area, (chain, ring), seed)
         for x, y in zip(previous, same, strict=True):
             torch.testing.assert_close(x, y, rtol=2e-5, atol=1e-6)
-        analytic_errors.append([float((x - y).abs().max()) for x, y in zip(previous, same, strict=True)])
+        analytic_errors.append(
+            [float((x - y).detach().abs().max()) for x, y in zip(previous, same, strict=True)]
+        )
+    # Only one event packer is over capacity at a time.
+    over_one = one_store.batch(active, c, 0)
+    over_two = two_store.batch(active, c, r, 0)
+    if not bool(over_one.overflow and over_two.overflow):
+        raise ValueError("missing independent budget rejection")
+    for first, second in ((over_one, k), (b, over_two)):
+        rejected = store.batch(index, first, second)
+        if bool(rejected.primary.any() | rejected.hits.any() | rejected.integral(chain, ring, zero).any()):
+            raise ValueError("nonempty rejected context")
     return dict(
         measurements=len(two.hits),
         owners=len(np.unique(rows)),

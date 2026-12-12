@@ -29,9 +29,9 @@ from casmi.inverse import path_counts
 
 
 @triton.jit
-def _bounds(CAND, LIVE, SPAN, LENGTH: tl.constexpr, N: tl.constexpr, STRIDE: tl.constexpr):
+def _bounds(CAND, LIVE, OTHER_ERROR, SPAN, LENGTH: tl.constexpr, N: tl.constexpr, STRIDE: tl.constexpr):
     i = tl.program_id(0) * STRIDE + tl.arange(0, STRIDE)
-    active = tl.load(LIVE + i, i < LENGTH, False)
+    active = tl.load(LIVE + i, i < LENGTH, False) & (tl.load(OTHER_ERROR) == 0)
     c = tl.load(CAND + i, active, 0)
     left = tl.load(CAND + i - 1, active & (i > 0), -1)
     right_live = tl.load(LIVE + i + 1, active & (i + 1 < LENGTH), False)
@@ -103,9 +103,11 @@ def _labels(
 
 
 @triton.jit
-def _observed(LINK, HIT, LIVE, BASE, META, CODES, LOG, OUT, E: tl.constexpr, BLOCK: tl.constexpr):
+def _observed(
+    LINK, HIT, LIVE, OTHER_ERROR, BASE, META, CODES, LOG, OUT, E: tl.constexpr, BLOCK: tl.constexpr
+):
     t = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    active = tl.load(LIVE + t, t < E, False)
+    active = tl.load(LIVE + t, t < E, False) & (tl.load(OTHER_ERROR) == 0)
     i = tl.load(LINK + 2 * t, active, 0) >> 1
     j = tl.load(LINK + 2 * t + 1, active, 0) >> 1
     mode = tl.load(HIT + t * 8 + 1, active, 0).to(tl.int32) >> 5
@@ -264,6 +266,9 @@ def _fixture(store, index, b, k):
     primary = torch.zeros(c * 2)
     hits = torch.zeros(len(k.hit))
     owners, rows, cols, code = [], [], [], []
+    if b.overflow or k.overflow:
+        x = torch.empty(0, dtype=torch.long)
+        return Context(primary, hits, n, b.candidate, k.ring_candidate, store, (x, x, x, torch.empty(0)))
     lookup = {}
     for d, draw in enumerate(index.flatten().tolist()):
         if not draw:
@@ -339,9 +344,14 @@ class Store:
         dev = self.device
         with torch.cuda.device(dev):
             span = torch.zeros((4, n), device=dev, dtype=torch.int32)
-            for j, cand, live in ((0, b.candidate, b.cut_live), (2, k.ring_candidate, k.ring_live)):
+            # Either peer can independently exhaust its observed-event quota.
+            # A surviving hit cannot reference the rejected peer's empty rows.
+            for j, cand, live, error in (
+                (0, b.candidate, b.cut_live, k.overflow),
+                (2, k.ring_candidate, k.ring_live, b.overflow),
+            ):
                 if len(cand):
-                    _bounds[(triton.cdiv(len(cand), 256),)](cand, live, span[j:], len(cand), n, 256)
+                    _bounds[(triton.cdiv(len(cand), 256),)](cand, live, error, span[j:], len(cand), n, 256)
             base = torch.empty(c + r, dtype=torch.int32, device=dev)
             meta = torch.zeros_like(base)
             primary = torch.zeros(c * 2, dtype=torch.float32, device=dev)
@@ -367,6 +377,7 @@ class Store:
                     k.link,
                     k.hit,
                     k.hit_live,
+                    b.overflow,
                     base,
                     meta,
                     self.codes,
