@@ -76,3 +76,54 @@ def test_carrier_must_be_constant_inside_scan_even_on_unseen_keys():
     code[1, 1] = 6
     with pytest.raises(ValueError, match="carrier"):
         project._check_carrier(b.values, owner, code)
+
+
+@pytest.mark.slow(reason="Compile candidate-internal primary classification")
+def test_primary_multiplicity_obeys_exact_directed_partition_and_bond_order():
+    from scripts.discovery import path_primary_issue as counts
+
+    whole = np.zeros((2, 24), np.uint8)
+    whole[1, 8:10] = [6, 14]
+    whole[1, 16] = 4
+    cuts = np.zeros((6, 24), np.uint8)
+    cuts[:, 4] = [1, 1, 1, 2, 1, 1]
+    cuts[:, 8:10] = [[1, 3], [5, 11], [1, 3], [1, 3], [3, 7], [1, 3]]
+    cuts[:, 16] = [0, 4, 0, 0, 2, 1]
+    a = counts.Geometry(
+        np.array([-1, 4], np.int32),
+        whole.view(np.uint64),
+        np.array([0, 0, 6], np.int32),
+        cuts.view(np.uint64),
+    )
+    out = np.zeros(6, np.uint8)
+    counts._counts(a, np.zeros(2, bool), 0, 2, out)
+    np.testing.assert_array_equal(out, [3, 3, 3, 1, 2, 1])
+    assert counts.verify(a, out, [0, 1]) == 12
+    different = cuts.copy()
+    different[1, 4] = 3
+    b = a._replace(cut=different.view(np.uint64))
+    with pytest.raises(ValueError, match="order"):
+        counts._reuse(a, b, out, np.zeros_like(out), np.zeros(2, bool))
+
+
+def test_raw_cut_addressing_preserves_repeats_and_terminal_padding():
+    import torch
+
+    from scripts.discovery.path_ladder_virtual import Primary
+
+    index = torch.tensor([[1, 2], [0, 1], [0, 0]], dtype=torch.int32)
+    off = torch.tensor([0, 0, 1, 3], dtype=torch.int32)
+    store = SimpleNamespace(
+        index=index,
+        width=2,
+        cuts=range(3),
+        raw_off=off,
+        c_off=torch.tensor([0, 1, 3, 3, 4, 4, 4], dtype=torch.int32),
+    )
+    primary = Primary(store, torch.tensor([3, 1, 2], dtype=torch.uint8))
+    ids = torch.tensor([0, 1, 0, 2], dtype=torch.int32)
+    b = SimpleNamespace(
+        candidate=torch.tensor([0, 1, 1, 3, 4, 5, 5, 0], dtype=torch.int32), cut_live=torch.arange(8) < 7
+    )
+    expected = torch.tensor([3, 1, 2, 3, 3, 1, 2, 1], dtype=torch.float32).log().repeat_interleave(2)
+    torch.testing.assert_close(primary(ids, b), expected)
