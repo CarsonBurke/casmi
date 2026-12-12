@@ -64,6 +64,16 @@ struct Circuit {
             stream.push_back(Word(v.code) | (Word(v.left) << 8) | (Word(v.right) << 32));
             return address[id] = j;
         };
+        // Keep the operations induced by one elimination together. Edge
+        // constants are emitted lazily on first use, never all at once.
+        std::vector<bool> needed(ops.size());
+        for (int id : outputs) needed[id] = true;
+        for (int j = int(ops.size()) - 1; j > 0; --j)
+            if (needed[j] && ops[j].code >= Product) {
+                needed[ops[j].left] = needed[ops[j].right] = true;
+            }
+        for (int j = 1; j < int(ops.size()); ++j)
+            if (needed[j] && ops[j].code >= Product) emit(emit, j);
         for (int id : outputs) {
             int j = emit(emit, id);
             if (stream[offset + j] & Finish) throw std::runtime_error("duplicate component");
@@ -188,4 +198,65 @@ extern "C" int cluster_compile(int count, const int32_t* atoms, const int32_t* b
     } catch (...) {
         return -1;
     }
+}
+
+// Each instruction has a destination register and up to two source registers.
+// Last-use flags are first-write flags when traversed backwards. A separate
+// dense tape of primal values only contains operands needed by products.
+extern "C" int cluster_pack(int count, const int32_t* offset, const Word* raw, Word* packed,
+                            int32_t* stats) {
+    for (int row = 0; row < count; ++row) {
+        const Word* code = raw + offset[row];
+        Word* out = packed + offset[row];
+        const int n = offset[row + 1] - offset[row];
+        std::vector<int> uses(n), slot(n), tape(n, -1), free;
+        int slots = 0, stored = 0;
+        for (int i = 0; i < n; ++i) {
+            int op = code[i] & 15;
+            if (op < Product) continue;
+            for (int shift : {8, 32}) {
+                int j = (code[i] >> shift) & 0xffffff;
+                if (j >= i) return -1;
+                ++uses[j];
+                if (op == Product) tape[j] = 0;
+            }
+        }
+        for (int i = 0; i < n; ++i) {
+            Word v = code[i] & 31;
+            int op = v & 15;
+            if (op < Product) {
+                v |= ((code[i] >> 8) & 255) << 16;
+            } else {
+                for (int k = 0; k < 2; ++k) {
+                    int j = (code[i] >> (8 + k * 24)) & 0xffffff;
+                    if (--uses[j] == 0) {
+                        v |= 64u << k;
+                        free.push_back(slot[j]);
+                    }
+                    v |= Word(slot[j]) << (16 + 8 * k);
+                    if (op == Product) v |= Word(tape[j]) << (32 + 16 * k);
+                }
+            }
+            if (tape[i] >= 0) {
+                v |= 32;
+                tape[i] = stored++;
+            }
+            if (uses[i]) {
+                if (v & Finish) return -2;
+                if (free.empty())
+                    slot[i] = slots++;
+                else {
+                    slot[i] = free.back();
+                    free.pop_back();
+                }
+                v |= Word(slot[i]) << 8;
+            } else if (!(v & Finish))
+                return -3;
+            out[i] = v;
+        }
+        stats[row * 2] = slots;
+        stats[row * 2 + 1] = stored;
+        if (slots > 256 || stored > 65535) return -4;
+    }
+    return 0;
 }

@@ -33,3 +33,33 @@ def test_elimination(pairs):
 def test_invalid_order():
     with pytest.raises(ValueError):
         cluster_program.build([0, 2], [0, 1], [0], [1], [1, 1])
+
+
+def test_live_operands_and_tape():
+    bounds, raw = cluster_program.build(
+        [0, 4, 7], [0, 6, 9], [0, 0, 0, 1, 1, 2, 0, 1, 2], [1, 2, 3, 2, 3, 3, 1, 2, 0], [0, 1, 2, 3, 2, 0, 1]
+    )
+    words, stats = cluster_program.pack(bounds, raw)
+    for start, end, (slots, n) in zip(bounds[:-1], bounds[1:], stats, strict=True):
+        live = {}
+        tape = []
+        for i, (x, y) in enumerate(zip(raw[start:end].tolist(), words[start:end].tolist(), strict=True)):
+            assert x & 31 == y & 31
+            if x & 15 >= 6:
+                for k in range(2):
+                    j = x >> (8 + 24 * k) & 0xFFFFFF
+                    slot = y >> (16 + 8 * k) & 255
+                    assert live[slot] == j
+                    if y & (64 << k):
+                        del live[slot]
+                    if x & 15 == 6:
+                        assert tape[y >> (32 + 16 * k) & 65535] == j
+            else:
+                assert x >> 8 == y >> 16 & 255
+            if y & 32:
+                tape.append(i)
+            if not y & 16:
+                out = y >> 8 & 255
+                assert out not in live and out < slots
+                live[out] = i
+        assert not live and len(tape) == n

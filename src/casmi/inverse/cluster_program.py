@@ -36,9 +36,13 @@ def _compile():
             env={**os.environ, "TMPDIR": str(ROOT.resolve())},
         )
         temp.replace(binary)
-    fn = ctypes.CDLL(str(binary.resolve())).cluster_compile
+    handle = ctypes.CDLL(str(binary.resolve()))
+    fn = handle.cluster_compile
     fn.argtypes = [ctypes.c_int, *([ctypes.c_void_p] * 7), ctypes.c_int]
     fn.restype = ctypes.c_int
+    fn.pack = handle.cluster_pack
+    fn.pack.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 4
+    fn.pack.restype = ctypes.c_int
     return fn
 
 
@@ -97,3 +101,26 @@ def replay(code, phase, charge, keep, exchange, h):
         if op & 16:
             acc = acc + b
     return acc
+
+
+def pack(offsets, code):
+    """Allocate per-frequency registers, first-write flags and tape addresses."""
+    if (
+        offsets.ndim != 1
+        or code.ndim != 1
+        or code.dtype != np.uint64
+        or offsets.dtype != np.int32
+        or not offsets.flags.c_contiguous
+        or not code.flags.c_contiguous
+        or len(offsets) < 2
+        or offsets[0] != 0
+        or offsets[-1] != len(code)
+        or (np.diff(offsets) <= 0).any()
+    ):
+        raise ValueError("invalid circuit boundaries")
+    out = np.empty_like(code)
+    stats = np.zeros((len(offsets) - 1, 2), np.int32)
+    rc = _compile().pack(len(stats), *(x.ctypes.data for x in (offsets, code, out, stats)))
+    if rc:
+        raise ValueError(f"invalid circuit layout {rc} {stats.max(0)}")
+    return out, stats
