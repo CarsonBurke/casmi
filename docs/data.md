@@ -6222,7 +6222,7 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_deployment_regate_20261212/` | 17,995 | Two raw roles and corrected production order | deployment_regate* → post-issue aggregate |
 | `discovery_measurement_assignment_20261212/` | 26,632 | Same source measurement pairs and cycle census | measurement_capacity → production aggregate |
 | `discovery_mount_catalogue_20261212/` | 934,482,331 | Residual signed model catalogue transport and remote rebuild manifests | mount_catalogue* → observed split launcher |
-| `discovery_mount_graph_20261212/` | 34,375 | 90,821,723 packed graph exact regeneration proof, 2,048 sparse charge corrections | mount_graph* → physical preparation |
+| `discovery_mount_graph_20261212/` | 36,946 | 90,821,723 exact graph rows, 2,048 sparse charge corrections, cache and residual byte audits | mount_graph* → physical preparation |
 | `discovery_novel_fit_contacts_20261212/` | 4,105,354 | FIT held identity with curated parent incidence | novel_fit_contacts, novel_reverse → family audit |
 | `discovery_novel_fit_unlisted_20261212/` | 350,367 | 1,790 natural and matched omissions, all 90.8M parent graph support | novel_fit_unlisted, novel_full_support → novelty audit |
 | `discovery_prospective_probes_20261212/` | 39,569,962 | 1,438 and 845 fixed omitted ion control exposures | prospective_probes* → diagnostic |

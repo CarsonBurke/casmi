@@ -22,3 +22,21 @@ Train even when a measured assignment has no offered structure or compositional 
 The [production diagnostic](../experiments/2026-12-12_discovery_branch-mass-contrast.md) measures structural collapse, spectral separation and support for inference across chemically comparable owners.
 
 Failure locus: pending
+
+### 2026-12-12: Long ester pairs mostly differ on atom-pair bits
+
+[40098](../experiments/2026-12-12_discovery_branch-mass-contrast.md) found no exact full collisions in direct measured comparisons, but half the close N-free long-ester cases agree on Morgan-2 and a quarter agree on both Morgan channels. The remaining differences appear mostly among common atom-pair bits. Error is severe in long esters regardless of nitrogen status. A specific chemical mass contrast remains to be priced.
+
+Failure locus: inputs. This constrains complete input collapse as an explanation. It leaves effective structural encoding and chemistry-conditioned measurement support open.
+
+### 2026-12-12: Test directed mass evidence against the offered competitor
+
+[The signed-menu assay](../experiments/2026-12-12_discovery_branch-mass-contrast.md) isolates linked cleavage coordinates and distinguishes same-count homologous alternatives from one-sided branch presence.
+
+Failure locus: pending
+
+### 2026-12-12: Match direct and residual ions at two linked boundaries
+
+[40161](../experiments/2026-12-12_discovery_branch-mass-contrast.md) found directed Δ+.1423 versus shifted +.0325 and broad K1 +.1576 on 381 N-free oxygen-rich equal-count exchanges among first-choice errors. The actual ranked alternatives do not control all chemistry, and changes in attachment under identical branch inventories remain indistinguishable.
+
+Failure locus: comparison. A chemistry-only advantage could favor one candidate on both observations. A reciprocal assignment check is needed to isolate discriminating pressure.

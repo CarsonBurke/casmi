@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: acquisition-cross
-status: running
-result: unknown
+status: completed
+result: "40055 four-fold held precursor NLL .21469→.11970 on 70901 declared. 40096 integrated D→D+compact RR .51137→.51189 historical and .72390→.72637 prospective, little movement on timsTOF, simultaneous bands include zero."
 topics: formula-adduct, forward-model, inverse, eval-protocol
 code: scripts/discovery/observed_search_acquisition*.py
 scratch: data/tmp/discovery_acquisition_cross_20261212/
@@ -36,3 +36,26 @@ Two CPU 4 GiB 49s issuance, 9–26 CPU-s (.0072 CPU-h), RSS 2.7 GiB and anonymou
 40083 passed both mixed-channel and metadata shift fixtures. [40084 exposure](../../data/tmp/discovery_acquisition_cross_20261212/offers/receipt.json) 29c5248bb2bdf5f1d227d3b4e138f7c627b7bc0cc497e0cba6c45525444eadb7. 46 tested consequences for each population over 108,096 historical / 180,580 prospective slots. Compact prices from test-schema peak counts, adduct and m/z agreed exactly with stored binary16 physical channels. Original density, production reader and physical evidence controls matched. 9.94 CPU-s and 1.67 GiB RSS / 1.09 anonymous.
 
 Grade only 39334 exposed targets via the 39991 adapter. Verify against enrolled 39862/39991 and 39910. Family intervals over 24 main signed or compact minus matched controls and shift controls, additional six compact plus density versus original. Conditional NLL among retained structures separately by formula and within formula. Additional strata and falsifications are descriptive. Anticipate 10–27 CPU-s .0075 CPU-h for both roles, 2.5 GiB RSS / 1.2 anonymous against 39991 plus double the contrasts and a floor .6 imports and .2 score arrays. Two CPUs 4 GiB 48s.
+
+### 2026-12-12 · 40096 role transfer and falsification
+
+[40096](../../data/tmp/discovery_acquisition_cross_20261212/grade.json) dd110d01dc194374209acc0a8a392accb47ca243e383bbd26f00f3a0cdcf1ffe. 6.57 CPU-s, 1.29 GiB RSS and .79 anonymous. Original 39862, 39910 and 39991 reproduced. Both mixed rows are production-only comparisons with possible additional contact. D is the fixed density term, S the original directional 28-channel treatment, C the portable 22-channel response. All use exactly the frozen products offers, separate FP64 prior and independent physical score. RR@25 includes every owner, with the specified .85/.15 historical mixture. No effect estimate here measures the leaderboard.
+
+| Model | History | H+S | H+D | H+D+C | Upstream | U+S | U+D | U+D+C |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Cross | .500675 | .500913 | .506849 | .506665 | .724350 | .725343 | .725433 | .726483 |
+| Separated | .501313 | .501952 | .508029 | .508143 | .723927 | .725679 | .725478 | .726325 |
+| Integrated | .504404 | .505202 | .511370 | .511891 | .723825 | .725874 | .723896 | .726374 |
+| Hierarchy | .503021 | .503236 | .509619 | .510357 | .724454 | .726384 | .724682 | .727045 |
+| Mixed | .511050 | .511730 | .520189 | .521554 | .728361 | .730218 | .729957 | .731770 |
+| Mixed, marginalized | .514691 | .516026 | .522120 | .522363 | .728043 | .731113 | .730184 | .732352 |
+
+Signed vs original 39862 integrated +.00080 [−.00194,.00411] / +.00205 [.00015,.00435]. Mixed +.00068 [−.00240,.00411] / +.00186 [.00010,.00395]. Approximate direction forecast matched, with larger prospective than historical benefit. Formula NLL on 519/1233 retained structures .2486→.2450 / .0632→.0544 on integrated, .2627→.2785 / .0887→.0738 on mixed. Isomer NLL unchanged to 1e−10 in all comparisons.
+
+Compact added to D on integrated +.00052 [−.00103,.00257] / +.00248 [.00036,.00495]. First rescues with no spoil 1 and 6. Mixed with D +.00137 [−.00170,.00501] / +.00181 [.00004,.00384]. Marginalized mixed with D +.00024 [−.00282,.00365] / +.00217 [.00019,.00454]. Simultaneous intervals over all 44 registered contrasts include zero for these additions. D accounts for most historical movement.
+
+On timsTOF (496 historical /738 prospective) compact after mixed marginalization and D changes mean RR only +.0001 / +.0001, while conditional formula NLL .0590→.0513 / .0148→.0066. On positive-only timsTOF n296 / 456, no RR movement at four decimals. On clear novel timsTOF n70 / 101, +.0024 / +.0010. At known mass over 550 n183 / 74 RR −.0035 / +.0237 with corresponding NLL .2171→.2749 / .6383→.4908. These masks have different chemistry and family overlap. Heavy timsTOF has only 27 / 9 owners.
+
+Direction is risky under shifted measurement regimes. Reflecting the signed field instead of adding it to the original integrated reader costs historical timsTOF .0067 RR against original and prospective .0007. Subtract 1.75 ppm from the metadata and compare the same shifted evidence with and without the fitted field. The field then costs historical .01148 with simultaneous interval [−.02174,−.00121] and upstream .00180 [−.00498,.00137]. Formula NLL rises .1223 / .0370. At +1.75 ppm the analogous changes +.00328 / −.00027 span zero. Physical products, ranks admitted and drift estimates remained fixed throughout. This counterfactual is narrower than a change of instrument.
+
+Portable API `casmi.inverse.observed_acquisition.correction(batch, scans, grid, groups, weights)` takes original observed scan counts and exact adduct/mass vocabulary. Add once after density and before the physical reader or hierarchical normalization. Weights from `scripts.discovery.observed_search_acquisition_fit.load(pin)` use 0 for deployment, 1–4 for the respective held folds. Since late timsTOF movement is negligible and sensitivity to recentering large, retain it as an optional development intervention, with no automatic promotion. The 10s power samples on 40038 and 40055 measured 13 and 32 W from one shared reading each. These did not resolve the 35–600ms GPU solving windows.

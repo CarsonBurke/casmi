@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: conditional-cleavage
-status: running
-result: unknown
+status: completed
+result: "40077 posterior .73128/.51200 raw vs .72286/.50624 quality, +.00842 [.00036,.01648] on 1,438. Directional effect near zero. Marginal alone .73053/.51193 and .78430 supplied joint."
 topics: inverse, architecture, training-recipe, dev-panels
 code: src/casmi/inverse/conditional_cleavage.py, scripts/discovery/conditional_cleavage_fit.py
 scratch: data/tmp/discovery_conditional_cleavage_20261212/
@@ -24,3 +24,9 @@ Unit checks and plan .007 CPU-h vs .002, .9 GiB RAM vs .5 imports. Profile 5×96
 ### 2026-12-12 · Measured cost
 
 40056 passed 19 tests, .51 GiB anon, including derivatives at missing, uninformative and strong witnesses, centering and unchanged marginal under reversal. 40057 plan. 40067 B128 × 96, .220/.223/.227/.228/.238s per 48 warm steps with fused primary path, 17.27 GiB allocated vs 18.75 reserved, 14.17s including 10.43s authenticated loading, 1.75 GiB anon and 2.76 RSS. 52.45s projected replay plus ~15s staging, use 112s cap allowing cold pressure and publication. 4 GiB host / 21GiB device.
+
+### 2026-12-12 · Evidence for activation, little for its direction
+
+40077 fit e26ff494cc581d145b9c49cca6fcf9d608655fc7a374b18f9646a71efad4495d worker 65.70s, 2.32GiB anonymous. 40093 both supplied issues in 10s, 1.82GiB anon. [40099/40100](2026-12-12_discovery_conditional-cleavage-grade.md) 18,038 supplied posterior .746857 vs quality .744377, +.002479 [.000445,.004514], joint .783421 vs .782008, +.001413 [−.000441,.003266]. Marginal factor .747265/.784298 with best NLL. Posterior minus reverse +.000492 [−.000449,.001433], minus static +.000741 [−.000313,.001795], minus erased +.004925 [.002754,.007096]. 40131/32 observed equal K1, K2-chain and ring coverage AUC .68735→.68607 across 14,524 supplied pairs, with 45 vs 44 first switches. On 17,510 same-carrier multiscan records, reversal costs .00046 [−.00042,.00134].
+
+[40107, 40136/37](2026-12-12_discovery_observed-conditional-cleavage.md) release 629e99e3fe8573e783f63f12716e9f9b6c68d0ae4c7685030ff0ea1c3f7d1ef8 (19.3 CPU-s, 2.18GiB anon and 1.69 device) reproduces quality and cross exactly. Products 1,438 posterior .731281 vs .722864, Δ+.008418 [.00036,.01648]. Historical 845 .511996 vs .506241, Δ+.005755 [−.00813,.01964]. Full .72655/.50807. Factor .730526/.511929, raw .733176/.509973, internal .731641/.511795, rich .730643/.508944. Reversal costs −.00015/.00006, static .00089/.00195, full erasure .00800/.01294. Formula NLL changes −.01139/−.01584, structure −.01996/−.03132. Preserving witnessed neutral loss as evidence explained most of the change. The directional response missed its .003 prediction by a large margin. The scalar conditioned likelihood did little where broad supports coincide. Use the marginal as an economical control. These are repeated exposed comparisons.

@@ -32,3 +32,9 @@ Failure locus: training-signal
 [Acquisition transfer](../experiments/2026-12-12_discovery_acquisition-cross.md) tests a common likelihood conditional on product supervision excluding the same held family at every step. A constant acquisition shift and reflected controls distinguish useful sign information from a lucky production offset.
 
 Failure locus: pending
+
+### 2026-12-12: Carrier transfer to the new competing reader
+
+[40055, 40096](../experiments/2026-12-12_discovery_acquisition-cross.md) improved held-family declared precursor likelihood and showed that most remaining structural rank improvement arose outside timsTOF. Counterfactual centering of the biased measurements turns the signed treatment harmful. A portable 22-channel operator is available to future proposals. Its calibration depends on the measurement regime.
+
+Failure locus: inputs

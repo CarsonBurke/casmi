@@ -40,3 +40,9 @@ Failure locus: pending
 [New Structure gate](../experiments/2026-12-12_discovery_deployment-regate.md) measures where a deployment inverse changes retrieval and conditional ordering, including repricing frozen physical evidence. Newly selected positions lacking physical evidence stay unknown.
 
 Failure locus: pending
+
+### 2026-12-12: All verified assignments reached the inverse loss
+
+[40125](../experiments/2026-12-12_discovery_deployment-inverse.md) verifies that both weighted and equal-owner training can include 5,633 native misses while preserving 107,158,440 real comparisons per treatment. Transfer requires separate locked raw issuance.
+
+Failure locus: none for the production fit. The direction of transfer and opportunity under existing downstream truncation remain open.

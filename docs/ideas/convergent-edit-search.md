@@ -73,3 +73,15 @@ Failure locus: pending
 [40052](../experiments/2026-12-12_discovery_novel-fit-unlisted.md) found 672/1,790 FIT genuine absences with at least one exact parent before nomination, against only 47 with the public flag restriction. Matched omission has 12.9 percentage points greater coverage at the same composition. Whether uncurated parents can be selected from measurements and beat real catalogue challenges remains open.
 
 Failure locus: inputs
+
+### 2026-12-12: Beyond curated parent nomination
+
+[Full measured precursor routes](../experiments/2026-12-12_discovery_novel-full-route.md) tests the physical parent selection step on private and public inventory together without conditioning on supplied target composition. Check what evidence survives the finite number of proposed targets.
+
+Failure locus: pending
+
+### 2026-12-12: Measured uncurated inventories
+
+[40150–66](../experiments/2026-12-12_discovery_novel-full-route.md) yielded 5.13 billion implied parent incidences under depth 128. The exact changed precursor implementation matched all 16,168 composition scores, equations and selected branches checked on the sample. Nomination and true recovery remain unmeasured.
+
+Failure locus: pending

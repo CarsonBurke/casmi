@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: mount-graph
-status: running
-result: unknown
+status: completed
+result: "40040 restored 2,497,669,208 native graph bytes exactly across 90,821,723 rows with 32,896 correction bytes. 40089 eliminated 5.275 GB of re-reads. 40109 projected residual 934→689 MB losslessly."
 topics: kaggle-serving, compute-infra, speed
 code: scripts/discovery/mount_graph.py
 ---
@@ -33,3 +33,26 @@ Full check runs the deployment function on all 92 shards sequentially. Inverse a
 40053 exposed that direct Python execution of a numba function using NumPy 2.0 uint8 does not implement the compiled integer promotions. Four of six test fixtures hit OverflowError before evaluation. 40070 reran the intended compiled arithmetic on both widths of bonds, clipped sites, bad inputs and tampering. Six tests passed, 1.24s, .09 GB scope anonymous.
 
 The first cache dropped a shard at the next window containing only its neighbor. The address order within a mass interval sometimes reverses this. Retain through the actual last destination ordinal per source shard. Compare every original request against cache revision with original source digest recovered by undoing those two cache-only lines, original compressed frame checks unchanged. No second encoding or payload pass. Estimate two address maps .68 GiB plus .3 GiB interpreter, 1.3 GiB RSS, .002 CPU-h, floor one forward and one inverse integer array sweep, 1 CPU 3 GiB 32s.
+
+### 2026-12-12 · 40089 one-pass access and remaining transfer question
+
+[40089 proof](../../data/tmp/discovery_mount_graph_20261212/addresses.json) d5fd5dcd0b75b0f4c35031e93ad8da4154fbf7b93b93bf3c580f124885d6e8f3. Address-only audit recovered the complete 40040 producer SHA from the final module after undoing only its last-use cache condition and last-use calculation. It then verified every physical pointer, target tile and source shard. Reads fall from 107 calls to 92 with no re-read, removing 5,275,252,766 bytes and reducing total graph shard inputs to 35,445,214,571 bytes. Encoder and 1,386 signed output checks unchanged. Job .79 CPU-s, .876 GiB RSS. Final deploy code SHA ffcca65d7814eff9f82f1b2508438d68dc0704a57bfc9513da133d5d622aa4d8.
+
+The [residual manifest](../../data/tmp/discovery_mount_catalogue_20261212/delivery/mount.json) after native, presence, SMILES and group regeneration retains 934,065,960 bytes before archive. Test how much of this is actual transfer overhead vs. compact model content. For compression cost only, try identity and byte planes on four-byte columns of all raw checkpoint blocks and reversible modular differences of address columns, leaving existing compressed wheels and public inputs unchanged. Estimate 700–830 MB exact from this path, no training or application changes. Reconstruct all blocks, require byte parity, write only receipt. 1 CPU 2 GiB 48s, no GPU, estimate .004 CPU-h, .52 GiB RSS vs 4 MiB block x 8 staging + .2 GiB interpreter and libzstd. Minimum CPU work two compressions and one decompression per 712 MB new payloads.
+
+
+### 2026-12-12 · 40109 lossless transfer bound
+
+[Receipt](../../data/tmp/discovery_mount_graph_20261212/entropy.json) a7e85e09317f1a76a8c210fb76f6628a13cc17b111a6040b6ccd0224b8858f10. All 173 compressed blocks restored exactly. Whole-file SHA verified against the staged residual. Each chunk allows raw, zstd, or zstd over reversible per-byte planes, using first differences for addresses. Includes nine bytes per block for two lengths and mode.
+
+| Member | Original bytes | Reversible bytes |
+| --- | ---: | ---: |
+| structure.pt | 398,609,678 | 340,648,490 |
+| transfer.pt | 176,310,530 | 77,081,595 |
+| identity/key.npy | 42,633,180 | 23,095,600 |
+| identity/key_rows.npy | 24,361,872 | 1,866,026 |
+| identity/shared.npz | 71,068,968 | 25,323,914 |
+
+The compact transfer would be 689,097,357 bytes excluding archive overhead, versus 934,065,960. The two model states plus those identity arrays, public.zst and restore.bin take 568,755,295 bytes in this encoding. The rest carries compatibility wheels, metadata, certification and the exact compressor. These are achievable sizes, with no proof of a theoretical entropy minimum. The stronger structural saving is regenerating exact fields from existing authorized mounts. Keep the staged residual unchanged as it fits. No upload, no use of test observations or model quantization. CPU 16.76s and RSS .191 GiB. The deployed package still requires hosted verification.
+
+40116 passed all seven final fixtures including the backwards shard transition. 1.35s test runtime and .09 GB peak anonymous.

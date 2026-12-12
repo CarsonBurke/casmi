@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: deployment-inverse
-status: running
-result: unknown
+status: completed
+result: "40125. Two fresh single Structure fits on all 141,564 production assignments, 3,336 updates each and 5,633 native misses retained. Identical initial two passes to 40112. 90.28s aggregate training, no grade."
 topics: inverse, retrieval-recall, training-recipe, data-sources, instrument-shift
 code: scripts/discovery/deployment_inverse_*.py
 scratch: data/tmp/discovery_deployment_inverse_20261212/
@@ -32,3 +32,30 @@ For the complete sampler plus measured support census expect .005–.015 CPU-h/~
 40037 [donor bank](../../data/tmp/discovery_deployment_inverse_20261212/bank/receipt.json) 3488e92eb92c22a6c37bb7566e3afcc3daa6c8d87a3ee84e6952db461bc03b41, 12.65 CPU-s, 2.19 GiB RSS, 1.60 GiB anonymous. Exactly 141,564 owners across 31,120 formulas, 135,931 direct indexed positives, two active historical alias removals and 107,158,440 logical negative comparisons. 201 owners (94 unindexed formulas) lack any unobserved catalogue negative and still receive the unconditional objectives. Class counts N-bearing <4 oxygen / N-bearing 4+ / N-free <4 / N-free 4+ 112,713 / 25,413 / 649 / 2,789. Balanced factors .735 / 1.549 / 9.691 / 4.675. Physical bytes reside only in the existing stores. This bank binds integer addresses and loss multipliers.
 
 The 13,493,398 selected negative slots occupy 14.48 GiB as packed bits. They touch 10,067 compressed tiles totaling 16.46 GB, containing roughly six times as many physical structures. Preserve all authenticated bytes but skip decoding unselected coordinates. Decode only the required rows straight into bounded transfer buffers. Check against the original complete decoder plus a sample through the device gather beyond 4 GiB. No 15 GB host mirror, write-out or alternate codebook. CPU profile 384 systematically spaced blocks (3.6 GB reference dense, ≈.65 GB compressed), compare sparse and dense on 24 of them. Estimate 8–18 CPU-s and 1.3 GiB RSS/.9 anonymous vs ~4 CPU-s and .7 GiB minimum including import, hashing, Zstandard and projection, 4 CPUs 4 GiB 42s. Focused fixture prior 4–9 CPU-s/.7 anonymous vs import 3s/.5, 1 CPU 3 GiB 32s.
+
+## 2026-12-12 · Initial measured path
+
+40074 stream fixtures passed both tests, .53 GiB sampled anonymous. 40075 sampled 384 real compressed blocks and 503,401 rows, .918s with four workers including the dense comparisons. 6.72 CPU-s, 1.14 GiB RSS and .66 GiB anonymous. 40103 all three endpoint, unequal-width gradient and malformed trajectory fixtures passed, .49 GiB anonymous. Plan checksum via cpujob 1 CPU, 3 GiB cap 25s, import cost ~4 CPU-s/.5 GiB baseline and expected. Input minimum 200,492,823 bytes of immutable address maps, plus 14.48 GiB device and .54 GiB staged direct measurements. Hold one role at a time on host and limit the in-flight transfer to 16 compressed chunks with their selected rows. The actual training path checks complete rows against the dense decoder in one of every 251 physical blocks, and checks boundary addresses above 4 GiB every profile. Group-local reduction receives only the 32 valid positions after the original shared reference projection.
+
+The two-pass profile covers every owner twice in both treatments, all active buckets, 556 updates in total and includes the full 13.49M slot load. .918s×10,067/384×4/7 ≈13.8s decoder wall forecast, 8.4–12s updates at 38350 throughput and 6–10s setup. Lower bound ~7 CPU-s for source hashing alone, ~35 CPU-s for unpacking and staging, ~8 GPU-s of tensor work, plus model and schedule setup. Expected 28–36 GPU-s, .025 CPU-h, 3.2 GiB RSS and 2.7 GiB anonymous, vs minimum 1.9 anonymous with one role, cache, 200 MB schedule, CUDA and PyTorch. Device minimum ~19 GiB for the selected rows, direct measurements, compact addresses, one model, optimizer and activations. Predict 23–28 GiB reserved using shared graph pools. Priority 2 with 8 CPUs, 5 GiB host and 29 GiB device, 40s cap.
+
+## 2026-12-12 · Full fit decision
+
+40110 checksum `f9066548cfb4a7bdce664bca69bb0f277584613aa91917402119fac0573fbe90`, .49 GiB sampled anonymous, five wall seconds. 40112 passed active widths 6,656 / 7,296 / 8,192 / 9,600. The schedule needs 23,423,652 distinct candidate projections for 107,158,440 negative scores per complete trajectory. Sharing saves 78.14%, bucketing lowers excess from 26.86% to 6.48%. Real compressed load 17.526s through 51,379,200 host bytes, 20.9515s including all setup. Per-pass timings 2.4607/1.8506s mixed, 1.8873/1.8498s balanced. Finite weighted objectives 7.176 and 7.262 at 278 steps, no outcome work. Instrumented total 29.755s, 50.445 CPU-s, 2.558 GiB RSS, 1.749 GiB sampled anonymous, 18.254 GiB device allocated and 18.949 reserved. The measured peak is below my initial 19 GiB active estimate thanks to sub-10k compact widths and a reused graph pool. The 5 GiB cap held a 4.75 GiB peak including file pages. Reduce worker allocation to five CPUs for full because this stage used fewer than three CPU cores on average and the training loop uses one.
+
+Proposed full cost 117–128 GPU-s with 151s cap allowing recurrence of cold reads, .037 CPU-h, 22 GiB device and 5 GiB host with including file cache, projected 3.0 GiB RSS and ~2.0 GiB anonymous. Measured lower bound ~89s warm tensor work plus ~21s source controls and one compact upload for both learners. Keep 40112 sources byte-identical. Each complete model is held for its entire trajectory then written once as a plain state dict. No selection from the profile. The [40098 acyclic contrast](2026-12-12_discovery_branch-mass-contrast.md) identifies 1,510 N-free oxygen-rich extended acyclic esters within 2,614 such supplemental assignments, already ~5.0% of the total balanced loss multiplier budget. Keep both registered treatments unchanged. Chain chemistry could dominate a putative transfer to natural products.
+
+## 2026-12-12 · Complete independent trajectories
+
+40125 [fit](../../data/tmp/discovery_deployment_inverse_20261212/fit/receipt.json), `c7fa1208dfa66f52dfb67a74c11f923ff99e4741c08f58ac521eb79b88a8a677`. [Retained 40112 profile](../../data/tmp/discovery_deployment_inverse_20261212/profile.json), `8daecbfeef9f937f5913160d119d5693a218c654dc3f61bd834f6756a4c2f6bd`. Identical source, role, step order, negatives, local gather, moments, weight table and first two complete training-pass loss vectors for each treatment between profile and full. Owner-loss weighting effective count 82,205 vs 141,564. This indicates weight concentration only. It cannot measure gradient variance with correlated groups.
+
+|Arm|Updates|Parameters|Final BCE|Final catalogue loss|GPU epochs total|Weights bytes|
+|---|---:|---:|---:|---:|---:|---:|
+|Mixed|3,336|99,640,320|.045072|.040356|45.503s|398,606,194|
+|Balanced|3,336|99,640,320|.042866|.045775|44.776s|398,608,423|
+
+Losses have different weighting by design. Neither set of numbers measures ranking performance. Setup 21.922s including 17.517s transfer. Full command 118.848 wall seconds at admission clock, instrumented 114.458s and 146.838 CPU-s, 2.580 GiB process peak RSS, 1.948 sampled anonymous and 4.752 GiB cgroup peak with pages. Device 18.254 GiB allocated, 18.949 reserved. CPU usage of setup alone was not instrumented. MLQ reported 113.396 and 123.455 cumulative CPU-s at 84.611 and 94.683 wall seconds. The 10.059 CPU-s across 10.072 steady training seconds suggests roughly 56.6 CPU-s outside the 90.28s training windows including imports, signing and writes. The physical cache, once decoded for both fits, accounts for the largest setup wall cost. No new raw input or score accessed in this job. Shared raw issuance and post-lock diagnostic are separate production decisions.
+
+## 2026-12-12 · Consumer size correction
+
+40152 stopped before CUDA when the original in-module verifier called fit_projection._read with an upper bound as the exact required receipt size. The signed 40125 receipt is 17,223 bytes, the erroneous argument 65,536. Keep the producer and both signed files untouched. Consumers use the separate [strict 40125 reader](../../scripts/discovery/deployment_inverse_restore.py) binding both the actual byte length and SHA before invoking the original validation and architecture checks. This correction does not alter training, scoring or assignment exposure.

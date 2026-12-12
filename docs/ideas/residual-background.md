@@ -31,3 +31,15 @@ Failure locus: none
 [Residual mixture](../experiments/2026-12-12_discovery_residual-mixture.md) measures the circumstances in which a more accurate product can distinguish the strongest same-composition alternatives and the signed weight response to tims-like calibration.
 
 Failure locus: pending
+
+### 2026-12-12: Relative mass weighting and accuracy at transfer
+
+[40059/60](../experiments/2026-12-12_discovery_observed-residual-background.md) found +.00491 / +.01070 raw RR versus Cross. The chemistry-aware background itself differs little from flat. [40090](../experiments/2026-12-12_discovery_residual-mixture.md) found fitted probability concentrated on the loss response for strong Enveda products, with nuisance mixing .046 positive and .007 negative. Shifting observed products and parent metadata coherently increases the mean conditional log-density +.0162 and +.0083 nats, but degrades other positives. Distinct errors between chemistry and acquisition demand scan-specific calibration and an explicit statement of the unresolved complementary residuals.
+
+Failure locus: inputs
+
+### 2026-12-12: Shared latent calibration within the observed pressure of competing causes
+
+[Precision path](../experiments/2026-12-12_discovery_precision-path.md) fits a shared continuous scan shift and gain for the product and precursor axes using all admitted observations, plus anchor-specific width, reliability and chemical clutter. Evaluate directly against 39996 and 39963, then intervene on one mechanism at a time.
+
+Failure locus: pending

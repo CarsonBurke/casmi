@@ -42,3 +42,7 @@ The positive evidence is specific to simulated catalogue omissions. [39990](2026
 ### 2026-12-12: FIT count threshold correction
 
 The independent [39990 summary](../../data/tmp/discovery_novel_fit_contacts_20261212/contacts/receipt.json) bands are three naturally unindexed FIT examples with at least three parent skeletons and zero with at least five. I quoted an unverified threshold of four above based on the initial report, which has been retracted. The aggregate permits 0–3 of 1,790 with at least four. The order-four historical RR entry is .11126, one masked NP first. Redistribution within writer alone is .08396, zero masked NP firsts.
+
+### 2026-12-12: Newly verified FIT threshold
+
+[40052](../../data/tmp/discovery_novel_fit_unlisted_20261212/receipt.json) independently confirms zero public-policy FIT natural targets at four or more skeletons. Allowing uncurated parents changes this to 49, so parent eligibility and missing-composition coverage remain open mechanisms.
