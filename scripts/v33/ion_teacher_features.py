@@ -6,6 +6,7 @@ features. Each graph can be scored on an arbitrary single observation.
 
 from __future__ import annotations
 
+import heapq
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -89,7 +90,28 @@ def _peaks(ids, off, mz, w, pmz, charge, ce):
         keep = idx[(mz[idx] > 1) & (mz[idx] < pmz[s] - 1.5) & (w[idx] > 0)]
         n = len(keep)
         if n > MAX_IONS:
-            keep = np.sort(keep[np.argsort(-w[keep], kind="mergesort")[:MAX_IONS]])
+            # Cached Numba sort and argsort can share a quicksort symbol for
+            # int64 arrays. Never reorder the m/z stream. A bounded min-heap
+            # determines the weight threshold and how many ties to keep.
+            top = [w[keep[i]] for i in range(MAX_IONS)]
+            heapq.heapify(top)
+            for i in range(MAX_IONS, n):
+                value = w[keep[i]]
+                if value > top[0]:
+                    heapq.heapreplace(top, value)
+            threshold = top[0]
+            ties = 0
+            for value in top:
+                ties += value == threshold
+            used = 0
+            for p in keep:
+                if w[p] > threshold or (w[p] == threshold and ties > 0):
+                    keep[used] = p
+                    used += 1
+                    ties -= w[p] == threshold
+            if used != MAX_IONS:
+                raise ValueError("invalid observed-ion count")
+            keep = keep[:used]
         total = w[keep].sum()
         energy = 0.0
         energies = 0

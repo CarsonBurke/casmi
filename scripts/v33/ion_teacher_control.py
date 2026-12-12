@@ -20,8 +20,9 @@ from scripts.v33 import ion_teacher as primary
 from scripts.v33.blind_split import _sha
 from scripts.v33.ion_pairs import OUT, SPECTRA
 from scripts.v33.ion_teacher_features import EVIDENCE, graph_evidence, observations, presence_labels
+from scripts.v33.ion_teacher_parity import PRIMARY as ORIGINAL
+from scripts.v33.ion_teacher_parity import verify_features
 
-ORIGINAL = "913c3e63097398dd9064e4de4847ba8ac834cfe0c6f1c76613ac8fdfb19dfb28"
 REPORT = OUT / "teacher_control.json"
 
 
@@ -154,12 +155,12 @@ def run():
     receipt = json.loads(primary.REPORT.read_bytes())
     require(_sha(primary.PARAMETERS) == receipt["parameters"], "wrong teacher")
     pairs, ids, rows, metadata = primary.roster()
-    require(all(receipt["inputs"][key] == value for key, value in metadata.items()), "roster or code changed")
     sp = PackedSpectra.load(SPECTRA)
     for values in [sp.mz, sp.w, sp.off, sp.charge, sp.precursor_mz, sp.ce]:
         random_access(values)
     peaks = observations(sp, ids)
     labels = presence_labels(ids, peaks.off, peaks.mz, sp.off, sp.mz, sp.w)
+    verify_features(receipt["inputs"], metadata, peaks, labels)
     lengths = np.diff(peaks.off)
     held = np.repeat(pairs["fold"].to_numpy() == 0, 2)
     judge = np.repeat(held, lengths)

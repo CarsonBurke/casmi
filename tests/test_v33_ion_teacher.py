@@ -83,7 +83,7 @@ def test_rival_changes_labels_only_and_all_packed_peaks_count():
     args = np.full(2, 150.0), np.ones(2, np.int64), np.full((2, 6), 20.0, np.float32)
     a, p, v, f = _peaks(ids, off, mz, w, *args)
     assert a.tolist() == [0, 2, MAX_IONS + 2]
-    assert p[2] == 51
+    np.testing.assert_array_equal(p[2:], np.arange(51.0, 51.0 + MAX_IONS))
     y = presence_labels(ids, a, p, off, mz, w)
     assert y[:4].tolist() == [2, 2, 1, 2]
     mz[3] += 0.05
@@ -161,3 +161,68 @@ def test_shared_targets_include_no_other_query_amplitude():
     eligible = np.array([True, False, True, False])
     y = training_targets.py_func(ids, mz, off, mz, off, w, own, eligible)
     np.testing.assert_allclose(y, np.log([[0.8, 0.3], [0.8, 0.3]]), atol=1e-6)
+
+
+@pytest.mark.slow(reason="Numba compiles the bounded selector on first use")
+def test_peak_selection_matches_stable_sort_at_cap_and_ties():
+    # In every overflowing row the strongest peaks include both late arrivals
+    # and ties at the boundary. Test full order, counts and normalization.
+    sizes = np.array([0, 1, 47, 48, 49, 97, 127, 512])
+    off = np.r_[0, np.cumsum(sizes)]
+    mz = np.concatenate([np.arange(size) * 0.125 + 10 for size in sizes])
+    weights = np.arange(len(mz)) % 5 + 1
+    weights[-512:] = 2
+    weights[-10:] = 5
+    weights = weights.astype(np.float32)
+    ids = np.arange(len(sizes))[::-1].copy()
+    outputs = _peaks(
+        ids,
+        off,
+        mz,
+        weights,
+        np.full(len(ids), 150.0),
+        np.ones(len(ids), np.int64),
+        np.full((len(ids), 6), 20.0, np.float32),
+    )
+    offsets, peaks, w, context = outputs
+    for i, sid in enumerate(ids):
+        sl = slice(off[sid], off[sid + 1])
+        ranked = np.argsort(-weights[sl], kind="stable")
+        chosen = np.sort(ranked[:MAX_IONS])
+        selected = weights[sl][chosen]
+        observed = slice(offsets[i], offsets[i + 1])
+        np.testing.assert_array_equal(mz[sl][chosen], peaks[observed])
+        np.testing.assert_array_equal(selected / selected.sum(), w[observed])
+        np.testing.assert_allclose(context[observed, 5], np.log1p(sizes[sid]) / 4, rtol=1e-6)
+
+
+def test_historical_bridge_binds_features_and_observed_bytes(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from scripts.v33 import ion_teacher_parity as bridge
+
+    expected = dict(features=bridge.ORIGINAL, learner="a", pairs="b", manifest="c")
+    report = tmp_path / "receipt"
+    report.write_text(json.dumps(dict(inputs=expected)))
+    monkeypatch.setattr(bridge.primary, "REPORT", report)
+    monkeypatch.setattr(bridge, "PRIMARY", bridge._sha(report))
+    peaks = SimpleNamespace(
+        off=np.array([0, 1]),
+        mz=np.array([52.0]),
+        weight=np.ones(1, np.float32),
+        context=np.zeros((1, 8), np.float32),
+    )
+    y = np.array([0])
+    monkeypatch.setattr(bridge, "OBSERVED", bridge._digest(peaks, y))
+    current = dict(expected, features=bridge.REPLACEMENT)
+    for meta in (expected, current):
+        bridge.verify_features(expected, meta, peaks, y)
+    for k in ("features", "learner", "manifest", "pairs"):
+        with pytest.raises(ValueError, match="unapproved"):
+            bridge.verify_features(expected, {**current, k: "other"}, peaks, y)
+    with pytest.raises(ValueError, match="observations"):
+        bridge.verify_features(expected, current, peaks, y + 1)
+    peaks.mz[0] += 1
+    with pytest.raises(ValueError, match="observations"):
+        bridge.verify_features(expected, current, peaks, y)
