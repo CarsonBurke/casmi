@@ -38,6 +38,7 @@ from casmi.retrieval.spec2fp_window import Spec2FPv4WindowScorer
 from casmi.v32.input import discover_input_file, load_test_bags
 from casmi.v32.retrieval import CuratedCatalogue, DualSourceAnalogStore, WholeDBRetriever
 from casmi.v33.forward_scoring import ReflibV10SketchStore
+from casmi.v33.isorefine_policy import POLICIES as ISOREFINE_POLICIES
 from casmi.v33.serve_pipeline import (
     DEFAULT_STAGE_DEADLINE_S,
     ServeSlateCapture,
@@ -142,6 +143,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--guided-top-k-per-delta", type=int, default=12)
     p.add_argument("--guided-ppm-tol", type=float, default=12.0)
     p.add_argument("--isorefine-max-candidates", type=int, default=32)
+    p.add_argument(
+        "--isorefine-sampling", choices=ISOREFINE_POLICIES, help="Instrument a masked sampling comparison"
+    )
 
     # Runtime & fail-safe controls
     p.add_argument("--max-queries", type=int, default=None)
@@ -332,6 +336,11 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = build_parser().parse_args(argv)
     replay = args.export_slates is not None or args.slate_digests is not None
+    if args.isorefine_sampling is not None and (
+        args.catalogue_exclusions is None or args.slate_digests is None
+        or args.training_export_cache is not None or args.isorefine_max_candidates != 32
+    ):
+        raise ValueError("IsoRefine sampling requires a full masked development replay with 32 proposals")
     if args.audit_stages and (
         not replay or args.reference_exclusions is None or args.catalogue_exclusions is not None
         or args.joint_batch_size != 1
@@ -411,6 +420,8 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         }
         if args.scan_selection is None:
             skip.add("scan_selection")
+        if args.isorefine_sampling is None:
+            skip.add("isorefine_sampling")
         provenance = {
             "checkpoint_sha256": slate_file_sha256(args.joint_ckpt),
             "policy": {
@@ -584,6 +595,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         guided_ppm_tol=args.guided_ppm_tol,
         max_guided_cands=args.max_guided_cands,
         isorefine_max_candidates=args.isorefine_max_candidates,
+        **({"isorefine_sampling": args.isorefine_sampling} if args.isorefine_sampling is not None else {}),
         enable_alt_hypotheses=(not args.disable_alt_hyps),
         chunk_size=args.chunk_size,
         scan_selection=args.scan_selection,

@@ -22,6 +22,8 @@ from casmi.eval.replay import paired, require, roster
 from casmi.eval.screen import anchors
 from casmi.eval.transfer import checked
 from casmi.usage import process
+from casmi.v33.isorefine_policy import POLICIES as ISOREFINE_POLICIES
+from casmi.v33.isorefine_policy import check_sampling
 from casmi.v33.precursor_policy import check_precursor_policy
 from scripts.v33.masked_policy import DATASET, ROOT, alias_keys, opaque, population
 
@@ -44,7 +46,7 @@ def sha(path: Path) -> str:
 
 def validate(
     digest: dict, report: dict, ids: list[str], ckpt_sha: str, *, scan_selection: str | None = None,
-    disable_alt_hyps: bool = False,
+    disable_alt_hyps: bool = False, isorefine_sampling: str | None = None,
 ) -> None:
     p = digest["provenance"]
     require(p.get("writer_offers_sha256") in (None, WRITER_SHA), "unregistered writer")
@@ -59,6 +61,7 @@ def validate(
     )
     cfg = p["policy"]
     check_precursor_policy(disable_alt_hyps, cfg, report)
+    check_sampling(isorefine_sampling, cfg, report, len(ids))
     require(
         scan_selection in (None, "coverage-v1")
         and cfg.get("scan_selection") == report.get("scan_selection") == scan_selection,
@@ -90,6 +93,7 @@ def validate(
 
 def command(
     ckpt: Path, out: Path, *, scan_selection: str | None = None, disable_alt_hyps: bool = False,
+    isorefine_sampling: str | None = None,
 ) -> tuple[list[str], list[str]]:
     from scripts.kaggle import run_v33_gate2_replay as gate
 
@@ -108,6 +112,9 @@ def command(
         disable_alt_hyps=disable_alt_hyps,
     )
     cli[cli.index("--joint-ckpt") + 1] = str(ckpt)
+    if isorefine_sampling is not None:
+        require(isorefine_sampling in ISOREFINE_POLICIES, "Unknown IsoRefine sampling policy")
+        cli.extend(["--isorefine-sampling", isorefine_sampling])
     cli.extend(
         [
             "--reference-exclusions",
@@ -164,7 +171,7 @@ def verify() -> dict:
 
 def issue(
     ckpt: Path, out: Path, *, writer: bool = False, scan_selection: str | None = None,
-    disable_alt_hyps: bool = False,
+    disable_alt_hyps: bool = False, isorefine_sampling: str | None = None,
 ) -> dict:
     from scripts.kaggle import run_v33_gate2_replay as gate
 
@@ -174,7 +181,10 @@ def issue(
         ckpt_sha != "658d4cbbe5ac932845608634eff4e5011409bde87aba82e2043d33f2b91b18b2",
         "the staging fixture is untrained",
     )
-    cli, ids = command(ckpt, out, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps)
+    cli, ids = command(
+        ckpt, out, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+        isorefine_sampling=isorefine_sampling,
+    )
     if writer:
         checked(WRITER / "receipt.json", WRITER_SHA)
         cli.extend(["--writer-offers", str(WRITER)])
@@ -207,7 +217,10 @@ def issue(
     )
     digest = json.loads((out / "digests.json").read_bytes())
     report = json.loads((out / "report.json").read_bytes())
-    validate(digest, report, ids, ckpt_sha, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps)
+    validate(
+        digest, report, ids, ckpt_sha, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+        isorefine_sampling=isorefine_sampling,
+    )
     require(
         digest["provenance"].get("writer_offers_sha256") == (WRITER_SHA if writer else None),
         "unexpected writer assignment",
@@ -219,6 +232,8 @@ def issue(
         receipt["scan_selection"] = scan_selection
     if disable_alt_hyps:
         receipt["disable_alt_hyps"] = True
+    if isorefine_sampling is not None:
+        receipt["isorefine_sampling"] = isorefine_sampling
     with (out / "release.json").open("x") as f:
         json.dump(receipt, f, indent=2, allow_nan=False)
     return receipt
@@ -284,6 +299,7 @@ def read_release(root: Path, panel: pl.DataFrame) -> dict:
     validate(
         digest, report, ids, receipt["checkpoint"], scan_selection=receipt.get("scan_selection"),
         disable_alt_hyps=receipt.get("disable_alt_hyps", False),
+        isorefine_sampling=receipt.get("isorefine_sampling"),
     )
     require(
         digest["support_sha256"] == receipt["files"]["digests.support.parquet"], "changed proposal census"
@@ -317,6 +333,7 @@ def read_release(root: Path, panel: pl.DataFrame) -> dict:
         writer=digest["provenance"].get("writer_offers_sha256"),
         n_writer_added=report.get("n_writer_added", 0),
         n_alt_pass1=report.get("n_alt_pass1"),
+        isorefine_sampling=report.get("isorefine_sampling"),
         support=support,
     )
     return result
@@ -342,7 +359,22 @@ def check_expansion(base: pl.DataFrame, trial: pl.DataFrame, offers: pl.DataFram
 
 def verify_pair(
     c: dict, t: dict, writer_treatment: bool, *, scan_treatment: bool = False, precursor_treatment: bool = False,
+    isorefine_treatment: bool = False,
 ) -> None:
+    if isorefine_treatment:
+        policy, stack, assets = c["policy"]
+        before, after = ISOREFINE_POLICIES
+        for arm, assigned in ((c, before), (t, after)):
+            check_sampling(assigned, arm["policy"][0], arm, N)
+        ci, ti = c["isorefine_sampling"], t["isorefine_sampling"]
+        require(
+            not (writer_treatment or scan_treatment or precursor_treatment)
+            and t["policy"] == (dict(policy, isorefine_sampling=after), stack, assets)
+            and c["checkpoint"] == t["checkpoint"] and c["writer"] == t["writer"]
+            and ci["queries"] == ti["queries"] and ci["inputs_sha256"] == ti["inputs_sha256"],
+            "IsoRefine intervention requires matched decoder inputs and only the sampling policy may change",
+        )
+        return
     if precursor_treatment:
         policy, stack, assets = c["policy"]
         require(
@@ -390,13 +422,16 @@ def verify_pair(
 
 def compare(
     control: Path, trial: Path, *, writer_treatment: bool = False, scan_treatment: bool = False,
-    precursor_treatment: bool = False,
+    precursor_treatment: bool = False, isorefine_treatment: bool = False,
 ) -> dict:
     data = Path("data")
     exact = population(data)
     releases = {"control": read_release(control, exact), "trial": read_release(trial, exact)}
     c, t = releases.values()
-    verify_pair(c, t, writer_treatment, scan_treatment=scan_treatment, precursor_treatment=precursor_treatment)
+    verify_pair(
+        c, t, writer_treatment, scan_treatment=scan_treatment, precursor_treatment=precursor_treatment,
+        isorefine_treatment=isorefine_treatment,
+    )
     panel, cells = roster(data)
     keep = cells["v13_C1C2"] | cells["c3"]
     by_id = {k: i for i, k in enumerate(exact["id"])}
@@ -406,6 +441,7 @@ def compare(
     require(np.array_equal(masks["c3"], masks["v13_C3"]), "wrong class mapping")
     results = {
         "intervention": (
+            "isorefine-acquisition-v1" if isorefine_treatment else
             "declared-only" if precursor_treatment else
             "coverage-v1" if scan_treatment else "writer" if writer_treatment else "weights"
         )
@@ -431,6 +467,9 @@ def compare(
     if precursor_treatment:
         for name, result in releases.items():
             results["runs"][name]["n_alt_pass1"] = result["n_alt_pass1"]
+    if isorefine_treatment:
+        for name, result in releases.items():
+            results["runs"][name]["isorefine_sampling"] = result["isorefine_sampling"]
     results["cumulative"] = cumulative.record(
         data,
         panel["uid"].to_numpy()[keep].tolist(),
@@ -455,6 +494,7 @@ if __name__ == "__main__":
     run.add_argument("output", type=Path)
     run.add_argument("--writer", action="store_true", help="Add the frozen V5 raw offers")
     run.add_argument("--scan-selection", choices=("coverage-v1",))
+    run.add_argument("--isorefine-sampling", choices=ISOREFINE_POLICIES)
     run.add_argument("--disable-alt-hyps", action="store_true", help="Use observed precursor clusters only")
     grade = subs.add_parser("compare")
     grade.add_argument("control", type=Path)
@@ -469,11 +509,15 @@ if __name__ == "__main__":
     treatment.add_argument(
         "--precursor-treatment", action="store_true", help="Compare all raw hypotheses against declared only"
     )
+    treatment.add_argument(
+        "--isorefine-treatment", action="store_true", help="Compare batch-v1 against acquisition-v1"
+    )
     args = parser.parse_args()
     if args.action == "issue":
         result = issue(
             args.checkpoint, args.output, writer=args.writer, scan_selection=args.scan_selection,
             disable_alt_hyps=args.disable_alt_hyps,
+            isorefine_sampling=args.isorefine_sampling,
         )
     elif args.action == "compare":
         result = compare(
@@ -482,6 +526,7 @@ if __name__ == "__main__":
             writer_treatment=args.writer_treatment,
             scan_treatment=args.scan_treatment,
             precursor_treatment=args.precursor_treatment,
+            isorefine_treatment=args.isorefine_treatment,
         )
     else:
         result = verify()

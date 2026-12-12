@@ -100,6 +100,7 @@ from casmi.v32.retrieval import (
 from casmi.v33.bilateral_packer import DEFAULT_N_TEMPLATES, DEFAULT_SKETCH_DIM, TemplateSpectrum
 from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
 from casmi.v33.forward_scoring import ReflibV10SketchStore, retrieve_top_templates_pure_sim
+from casmi.v33.isorefine_policy import IsoRefineReplay
 from casmi.v33.joint_forward_pairformer import (
     JointBagSpec,
     JointForwardPairformerConfig,
@@ -1836,6 +1837,7 @@ def run_v33_serving(
     guided_ppm_tol: float = DEFAULT_GUIDED_PPM_TOL,
     max_guided_cands: int = DEFAULT_GUIDED_MAX_CANDIDATES,
     isorefine_max_candidates: int = 32,
+    isorefine_sampling: str | None = None,
     enable_alt_hypotheses: bool = True,
     dynamic_k: bool = True,
     dynamic_k_max: int = 384,
@@ -1891,6 +1893,18 @@ def run_v33_serving(
     ):
         raise ValueError("Alternative precursors differ from the registered replay policy")
     n_alt_pass1 = 0
+    iso_replay = None
+    if slate_capture is not None and (
+        slate_capture.provenance.get("policy", {}).get("isorefine_sampling") != isorefine_sampling
+    ):
+        raise ValueError("IsoRefine sampling differs from the registered replay policy")
+    if isorefine_sampling is not None:
+        if (
+            slate_capture is None or not slate_capture.masked or slate_capture.export_dir is not None
+            or reflib_exclude_fn is None or isorefine_runner is None or isorefine_max_candidates != 32
+        ):
+            raise ValueError("IsoRefine sampling requires a complete masked development replay")
+        iso_replay = IsoRefineReplay(isorefine_sampling)
     hyp_cfg = PrecursorHypConfig(enable_alt_hypotheses=enable_alt_hypotheses)
     if (
         slate_capture is not None
@@ -2204,6 +2218,8 @@ def run_v33_serving(
                         timings["pass2_c3_wall_s"] += time.perf_counter() - t_c3
 
                 if use_isorefine:
+                    if iso_replay is not None:
+                        iso_replay.before(chunk_bags, assembled_list, p2_new_cands)
                     iso_idxs: list[int] = []
                     iso_bags: list[CleanQueryBag] = []
                     iso_forms: list[str] = []
@@ -2230,9 +2246,14 @@ def run_v33_serving(
                     if iso_idxs:
                         t_iso = time.perf_counter()
                         try:
-                            iso_props_list = isorefine_runner.decode_bags(
-                                iso_bags, iso_forms, iso_seeds, max_proposals=int(isorefine_max_candidates)
-                            )
+                            if iso_replay is None:
+                                iso_props_list = isorefine_runner.decode_bags(
+                                    iso_bags, iso_forms, iso_seeds, max_proposals=int(isorefine_max_candidates)
+                                )
+                            else:
+                                iso_props_list = iso_replay.decode(
+                                    isorefine_runner, iso_bags, iso_forms, iso_seeds, int(isorefine_max_candidates)
+                                )
                             for local_i, props in zip(iso_idxs, iso_props_list, strict=True):
                                 asm = assembled_list[local_i]
                                 if asm is None or not props:
@@ -2562,6 +2583,7 @@ def run_v33_serving(
     finally:
         mol_cache_mgr.close()
 
+    iso_report = iso_replay.receipt() if iso_replay is not None else None
     if slate_capture is not None:
         if errors or n_fallbacks or n_fp32_fallbacks or n_deadline_skips:
             raise ValueError("Refusing to certify a degraded slate replay")
@@ -2570,6 +2592,7 @@ def run_v33_serving(
     return {
         "n_queries": len(bags) if assembly_only else len(rows_out),
         **({"scan_selection": scan_selection} if scan_selection is not None else {}),
+        **({"isorefine_sampling": iso_report} if iso_report is not None else {}),
         **({"disable_alt_hyps": True} if disable_alt_hyps else {}),
         **({"n_alt_pass1": n_alt_pass1} if slate_capture is not None or disable_alt_hyps else {}),
         "assembly_only": assembly_only,
