@@ -12,6 +12,7 @@ import numpy as np
 import torch
 
 from casmi import usage
+from casmi.inverse import relational
 from scripts.discovery import common_e, refit_model
 from scripts.discovery import rel_live_inputs as inputs
 from scripts.discovery.refit_model_data import require
@@ -19,7 +20,7 @@ from scripts.discovery.refit_model_data import require
 ROOT = inputs.ROOT
 ISSUE = ROOT / "issue"
 INTERVENTIONS = ("sites", "scans")
-CHUNK = 64
+CHUNK = 256
 
 
 def policies(arms):
@@ -46,6 +47,8 @@ def binding(fit, observations):
     return dict(
         issuer=common_e.sha(__file__),
         loader=common_e.sha(reader.__file__),
+        reader=common_e.sha(relational.__file__),
+        pool=common_e.sha(relational.rel_pool.__file__),
         input_loader=common_e.sha(inputs.__file__),
         observations=observations,
         fit=fit,
@@ -98,7 +101,9 @@ def scores(models, history, *, chunk=CHUNK):
     policy = policies(tuple(models))
     device = next(next(iter(models.values())).parameters()).device
     host, positions = packed(history)
-    arrays = [torch.as_tensor(x, device=device) for x in host]
+    ions, valid, sites, prices, available = (torch.as_tensor(x, device=device) for x in host)
+    # The four rooted codes depend on the graph alone. Derive once across all conditions.
+    arrays = ions, valid, relational.rooted(sites), prices, available
     n, k = host[-1].shape
     logits = torch.empty((len(policy), n, k), device=device)
     miss = torch.empty((len(policy), n), device=device)
@@ -106,7 +111,7 @@ def scores(models, history, *, chunk=CHUNK):
         for row, (arm, mode) in enumerate(policy.values()):
             for start in range(0, n, chunk):
                 ids = slice(start, start + chunk)
-                out, none = models[arm](*(x[ids] for x in arrays), intervention=mode)
+                out, none = models[arm].read(*(x[ids] for x in arrays), intervention=mode)
                 require(
                     out.shape == logits[row, ids].shape
                     and none.shape == miss[row, ids].shape

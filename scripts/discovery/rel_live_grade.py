@@ -18,6 +18,7 @@ from scripts.discovery import (
 )
 from scripts.discovery import (
     common_e,
+    rel_live_vocabulary,
     structure_blockers,
 )
 from scripts.discovery import (
@@ -35,15 +36,19 @@ from scripts.v34 import slate_prior
 
 CONTROL = inputs.CONTROL
 ROOT = inputs.ROOT
+VOCAB = "bb2097e0c310e381ababadf2c00a44efa05933231e108448a40eb75d212901eb"
 
 
 def release(pin, fit, observations):
+    from scripts.discovery import rel_reader_fit
+
     doc = json.loads(checked(issue.ISSUE / "receipt.json", pin).read_bytes())
     proof = issue.binding(fit, observations)
     require(
         doc["binding"] == proof and list(doc["binding"]["policies"]) == list(proof["policies"]),
         "different historical observations, fit, or policy order",
     )
+    rel_reader_fit.verify(fit)
     names = list(proof["policies"])
     with np.load(checked(issue.ISSUE / "scores.npz", doc["sha256"]), allow_pickle=False) as z:
         logits, miss = z["logits"], z["miss"]
@@ -139,9 +144,54 @@ def errors(owner, hit, native, scores, rr):
     return fail, out
 
 
+def unseen(history):
+    """Report all missing categorical rows without changing any observations or selecting a model."""
+    vocab = json.loads(checked(rel_live_vocabulary.PATH, VOCAB).read_bytes())
+    require(
+        vocab["issuer"] == common_e.sha(rel_live_vocabulary.__file__)
+        and vocab["role"] == "fit"
+        and vocab["ions"] == inputs.rel_ions.FIT
+        and vocab["width"] == 2048,
+        "changed FIT vocabulary",
+    )
+    x = history.values
+    missing = {}
+    for k, c in (("mz", 0), ("loss", 1), ("adduct", 6)):
+        ids = np.rint(x[..., c]).astype(np.int32) % vocab["width"]
+        missing[k] = history.valid & ~np.isin(ids, vocab["supported"][k])
+    missing["any"] = np.logical_or.reduce(list(missing.values()))
+    missing["mz_and_loss"] = missing["mz"] & missing["loss"]
+    weight = x[..., 3].astype(float)
+    weight /= weight.sum(1, keepdims=True)
+    stats = {
+        k: dict(owners=int(m.any(1).sum()), ions=int(m.sum()), weight=float(weight[m].sum() / len(x)))
+        for k, m in missing.items()
+    }
+    require(
+        stats["any"]["owners"] == 89 and abs(stats["any"]["weight"] - 0.022806204814701594) < 1e-10,
+        "unseen support changed",
+    )
+    return missing["any"].any(1), stats
+
+
 def run(pin, fit, observations):
     new, miss = release(pin, fit, observations)
-    history = inputs.load(observations)
+    return evaluate(inputs.load(observations), new, miss)
+
+
+def evaluate(history, new, miss):
+    """Grade complete, authenticated physical-order observations on their original support."""
+    require(
+        "joint" in new
+        and CONTROL not in new
+        and set(new) == set(miss)
+        and all(
+            arr.shape == (n,) and arr.dtype == np.float32 and np.isfinite(arr).all()
+            for collection, n in ((new, common_e.N), (miss, inputs.N))
+            for arr in collection.values()
+        ),
+        "unmatched live tape",
+    )
     ids, owner, tab = inputs.source.offers()
     keys = tab["mk"].to_numpy()
     native, explicit, learned = inputs.components()
@@ -176,11 +226,22 @@ def run(pin, fit, observations):
     outside = previous.origin.untouched(pop, family)
     supported = previous.nearest(owner, keys, truth)
     fail, blockers = errors(owner, hit, (learned, explicit), scores, rr)
+    # The final two flags measure the finite-width graph bottleneck.
+    reduced = ((history.sites[:, :, 2] & 192) != 0).any(1)
+    limited = np.bincount(owner[reduced], minlength=inputs.N) > 0
+    truth_limited = np.bincount(owner[reduced & hit], minlength=inputs.N) > 0
+    affected, support = unseen(history)
     cells = {
         **{k: v[exact] for k, v in masks.items()},
         **supported,
         "single_scan": ~multi,
         "multiple_scan": multi,
+        "unseen_parameter": affected,
+        "seen_parameters": ~affected,
+        "contracted_menu": limited,
+        "exact_menu": ~limited,
+        "contracted_available_answer": truth_limited,
+        "exact_available_answer": ~truth_limited & supported["supported"],
         "both_coordinates_lost": fail,
         "one_coordinate_held": supported["supported"] & ~fail,
     }
@@ -205,6 +266,8 @@ def run(pin, fit, observations):
         origins[k] = {label: float(w @ v) for label, v in parts.items()}
     doc = dict(
         posterior={k: posterior(owner, hit, z, miss[k]) for k, z in new.items()},
+        unsupported=support,
+        vocabulary=VOCAB,
         blockers=blockers,
         pairs=pair,
         origin_credit=origins,
