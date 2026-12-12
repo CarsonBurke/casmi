@@ -1,6 +1,7 @@
 """Test the three-tape reader, control positions and orientation of exposure comparisons."""
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -127,3 +128,22 @@ def test_exposure_loss_chain_and_projected_contrasts():
     }
     assert result["nll"]["query - uniform"]["simultaneous95"] == pytest.approx([-1, 1])
     assert grade.summaries(values)["centered"]["leaders"] == pytest.approx(0.40)
+
+
+def test_singleton_and_multiple_fit_roles_follow_full_composition():
+    receiver = SimpleNamespace(
+        group=np.array([1, 1, 2, 0, 2]),
+        formula=np.array([[4, 2], [1, 5], [5, 1]]),
+    )
+    fitted = SimpleNamespace(
+        group=np.array([0, 1, 0]),
+        formula=np.array([[5, 1], [1, 5]]),
+    )
+    extra = np.array([1, 0, 1, 0, 0], bool)
+    roles = grade.support_masks(receiver, fitted, np.ones(5, int), extra)
+    np.testing.assert_array_equal(roles["multiple"], [0, 0, 1, 0, 1])
+    np.testing.assert_array_equal(roles["one"], [1, 1, 0, 0, 0])
+    np.testing.assert_array_equal(roles["one_extra"], [1, 0, 0, 0, 0])
+    np.testing.assert_array_equal(roles["multiple_extra"], [0, 0, 1, 0, 0])
+    with pytest.raises(ValueError, match="impossible head"):
+        grade.support_masks(receiver, fitted, np.ones(5, int), ~extra)

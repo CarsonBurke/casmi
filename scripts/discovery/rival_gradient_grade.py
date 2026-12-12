@@ -16,6 +16,7 @@ from scripts.discovery import (
     catalogue_replay,
     challenge_grade,
     crossfit_mass_bank,
+    panel_nested,
     rel_bank,
     rotation_grade,
     verify_pair_decisions,
@@ -181,7 +182,45 @@ def populations(c, pin):
         other=~head,
         wide=np.diff(c.layout.scores)[owners] >= 10000,
     )
-    return category, owners, masks
+    return category, owners, masks, native
+
+
+def support_masks(receiver, fitted, scans, extra):
+    """A lone FIT owner cannot receive a nonzero centered adjustment within its inventory."""
+    roles = challenge_grade.training_slices(
+        receiver.formula[receiver.group], fitted.formula, np.bincount(fitted.group), scans
+    )
+    require(
+        extra.shape == receiver.group.shape and not (extra & roles["unseen"]).any(),
+        "impossible head contact in unseen composition",
+    )
+    return dict(
+        unseen=roles["unseen"],
+        one=roles["one_fit"],
+        multiple=roles["multiple_fit"],
+        one_extra=extra & roles["one_fit"],
+        multiple_extra=extra & roles["multiple_fit"],
+    )
+
+
+def training_support(c, native, extra, credit):
+    plan = panel_nested.Plan()
+    owners, scans = np.unique(plan.rows(0)[:, 1], return_counts=True)
+    require(
+        plan.sha256 == lab.data.PLAN and np.array_equal(owners, c.bank.owners) and scans.sum() == 106004,
+        "changed TRAIN observations",
+    )
+    masks = support_masks(c.bank, native, scans, extra)
+    require(masks["unseen"].sum() == 2931, "changed FIT composition membership")
+    return {
+        k: dict(
+            owners=int(mask.sum()),
+            families=len(np.unique(c.family[mask])),
+            means=dict(zip(ARMS, credit[mask, :, 0].mean(0).tolist(), strict=True)),
+            rr25=compare(c.family[mask], credit[mask, :, :1], ("rr25",))["rr25"],
+        )
+        for k, mask in masks.items()
+    }
 
 
 def summaries(values):
@@ -192,7 +231,10 @@ def summaries(values):
 
 
 def partition(c, rows, credit, pin):
-    category, owners, masks = populations(c, pin)
+    category, owners, masks, native = populations(c, pin)
+    extra = np.zeros(len(c.answers), bool)
+    extra[owners] = masks["extra"]
+    support = training_support(c, native, extra, credit)
     values = np.empty((len(owners), len(ARMS), len(pressure.METRICS)))
     for k, row in enumerate(rows):
         for j, i in enumerate(owners):
@@ -226,7 +268,7 @@ def partition(c, rows, credit, pin):
             rr25=compare(family, rr, ("rr25",))["rr25"],
             effects=compare(family, data, pressure.METRICS, PRESSURE_PAIRS),
         )
-    return result
+    return result, support
 
 
 def run(pin, fit):
@@ -238,6 +280,7 @@ def run(pin, fit):
     verify_controls(issue.control.ROOT / "grade", ref, order, counts)
     cells, credit = challenge_grade.owner_grade(c, SLOTS, counts, uniform, nearest, restricted)
     exchange, stages = challenge_grade.pair_grade(SLOTS, pairs, family, owners, subsets, credit)
+    loss, support = partition(c, rows, credit, proof["bank"])
     report = dict(
         issued=pin,
         fit=fit,
@@ -248,7 +291,8 @@ def run(pin, fit):
         bootstrap=lab.judge.DRAWS,
         effects=compare(c.family, credit, lab.judge.METRICS),
         cells=named(cells, ref["cells"]),
-        pressure=partition(c, rows, credit, proof["bank"]),
+        pressure=loss,
+        support=support,
         exchange=dict(
             cells=named(exchange, ref["exchange"]["cells"]),
             stages=named(stages, ref["exchange"]["stages"]),

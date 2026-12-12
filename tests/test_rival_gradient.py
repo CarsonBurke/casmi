@@ -119,7 +119,7 @@ def test_forward_is_leaders_and_exhaustive_gradient_is_original(dtype, arm, exac
     if exact:
         reference = torch.autograd.grad(original[0], tuple(model.parameters()))
         for g, target in zip(gradients, reference, strict=True):
-            torch.testing.assert_close(g, target, rtol=1e-6, atol=2e-6)
+            assert torch.equal(g, target)
 
 
 def test_mean_excludes_masked_records_and_unsupported_policies():

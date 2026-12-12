@@ -71,7 +71,11 @@ class _Common(torch.autograd.Function):
 
         dq_weights = expand(gradient)
         dc_weights = expand(ordinary + uniform) if ctx.query_only else dq_weights
-        return dq_weights @ candidates, None, dc_weights.T @ query[:, ctx.first :], None, None, None
+        # The measured tower uses the full native contraction. Taking the
+        # slice before this product can change its rounding (40481). The
+        # much larger public block uses the original frozen-bits contraction.
+        dc = (dc_weights.T @ query)[:, ctx.first :] if local is None else dc_weights.T @ query[:, ctx.first :]
+        return dq_weights @ candidates, None, dc, None, None, None
 
 
 class _Private(torch.autograd.Function):

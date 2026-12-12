@@ -17,7 +17,14 @@ def recipe(tmp_path, monkeypatch):
     driver.write_text("projected")
     fixed = dict.fromkeys(trial.FIXED, "source")
     old = dict(arms=["uniform", "leaders"], bank="source", shape=[4, 9], contract="prior", issuer="signed")
-    new = dict(fixed, arms=list(trial.NAMES), trainer=trial.data.digest(driver))
+    new = dict(
+        fixed,
+        arms=list(trial.NAMES),
+        trainer=trial.data.digest(driver),
+        schema="casmi.rival-gradient.training.v1",
+        correction="leaders-minus-uniform",
+        peers="all-live-composition-batch",
+    )
     trainer = SimpleNamespace(ARMS=trial.NAMES, ROOT=trial.ROOT, DRIVER=driver, contract=lambda: new)
     monkeypatch.setattr(discovery, "rival_gradient_fit", trainer, raising=False)
     monkeypatch.setattr(trial, "previous_fit", lambda: dict(contract=fixed))
@@ -33,7 +40,7 @@ def test_control_binding_and_change_detection(recipe):
     proof = trial.binding("a" * 64, None, None)
     assert proof["shape"] == [2, 9] and proof["control_tape"] == trial.TAPE
     assert proof["control_fit"] == trial.FIT and proof["arms"] == ["centered", "query"]
-    for name in (*trial.FIXED, "arms", "trainer"):
+    for name in (*trial.FIXED, "arms", "trainer", "schema", "correction", "peers"):
         previous = trainer.contract()[name]
         trainer.contract()[name] = "changed"
         with pytest.raises(ValueError, match="training role"):

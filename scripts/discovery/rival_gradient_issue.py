@@ -42,6 +42,9 @@ def recipe(trainer):
         and tuple(trainer.ARMS) == NAMES
         and cfg["arms"] == list(NAMES)
         and cfg["trainer"] == data.digest(trainer.DRIVER)
+        and cfg["schema"] == "casmi.rival-gradient.training.v1"
+        and cfg["correction"] == "leaders-minus-uniform"
+        and cfg["peers"] == "all-live-composition-batch"
         and all(cfg[k] == prior[k] for k in FIXED),
         "changed training role, architecture, parents or proposal",
     )
