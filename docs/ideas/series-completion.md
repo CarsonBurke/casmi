@@ -49,3 +49,11 @@ Failure locus: none. Local portability verification, no hosted timing or submiss
 41980 strict gate fired 26/845 historical, 1/1438 prospective. No paid gains. A relaxed head-only test cost firsts on both panels.
 
 Failure locus: inputs. A close declared mass match among many incidental candidates suppresses the gate. Correct incumbent structures sometimes need alternative adducts or tolerate large measurement residuals.
+
+### 2026-12-12: Site-conditioned exchange revision
+
+Predict the exact placement of a transferred group on a matched capped residual. Infer group-vs-H competition from other molecular compositions at several context scales and normalize among viable positions. All positional isomers should compete with one another rather than receive independent grants from family prevalence.
+
+[41984/88/91](../experiments/2026-12-12_discovery_series-placement.md) exact placement directions .688/.453/.651 on W1/H1/NP500. At .25, exact differences never overcome the gap. General sum over sites swings the three head tests −.02024/−.02435/−.02291.
+
+Failure locus: objective. Conditional attachment odds are local. Summing across multiple cuts counts overlapping environments, and the predictive direction mostly duplicates the incumbent ordering. In the broad assay, after matching on rank and gap the W1 and NP500 directions are near chance.
