@@ -6425,3 +6425,11 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 - `data/tmp/discovery_atom_censor_20261212/` 68,259,229 B, atom_lab censor on FIT 15-way, atom_censor and atom_challenge_grade apply weak-ion interventions to five exposed slates.
 - `data/tmp/discovery_rival_mask_20261212/` 1,112,448,913 B at 41707, scripts/discovery/rival_mask*.py, rival_mask_store.load/append for atom_intervene. 70,902 FIT owners, 16 blind views each 15 DB and up to 8 generated, 796,516 canonical drawings with K1/K2. 41700 release, 41707 proof.
 - `data/tmp/discovery_atom_orbit_20261212/matched.{npz,json}` 510,417 B, atom_orbit_matched comparison of 41589/41654 on 1,132 internal validation owners.
+- `data/tmp/discovery_atom_cavity_20261212/` 68,259,557 B, atom_lab cavity on FIT 15-way, atom_cavity and atom_challenge_grade on five exposed slates.
+- `data/tmp/discovery_atom_intervene_20261212/` 71,326,072 B. atom_lab intervene with 67,741 training and 4,411 internal competition examples, atom_intervene_assay and atom_challenge_issue/grade on exposed slates.
+- `data/tmp/discovery_rival_offset_20261212/` 22,320,628 B, rival_offset*.py 41730 out-of-fold calibrated prices on 72,152 ×23 mixed observations, consumed by atom_repriced. Related rival_mask directory 1,112,466,278 B including 41716.
+- `data/tmp/discovery_rival_three_20261212/` 2,745,574,819 B, rival_three_{plan,build,verify} and rival_three.attach on 54,724 extra DB and 785,630 H-move drawings. 332,748,644 additional directed products, FIT only, 41744 verified, for atom_mixedtriad.
+- `data/tmp/discovery_v13_portable_ion_20261212/` 33,494,392 B incl JIT caches, v13_portable_ion_stage/bundle/provider and v13_portable_guard_stage, Triad inference weights with signed H1 8q replay and private Kaggle v13-triad kernel.
+- `data/tmp/discovery_triad_host_20261212/` model metadata, hardlinked Triad state 28,840,374 B and pulled v1 source with metadata for pinned rehearsal, Kaggle CLI.
+
+- `data/tmp/discovery_intermediate_unmixing_20261212/` 330,188,136 bytes. scripts.discovery.intermediate_build 41717, 41720–22 projects measured K1/K2 emissions on 61,952 FIT train competitions and the 41525 W1/H1/NP500 exposed prefixes. 41725 intermediate_support → 41734 intermediate_assay → 41751 intermediate_control. FIT-only predictive assay and alternate scans. No release or promotion.
