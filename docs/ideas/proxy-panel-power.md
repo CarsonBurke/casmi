@@ -26,3 +26,9 @@ Failure locus: comparison
 [Capacity simulation](../experiments/2026-12-11_board_panel-capacity.md) assigned 2,600 NP-like owners in disjoint families for the .030 design across instruments with synthetic joint power .8803. Using all 572 eligible NP-like timsTOF families gave .0761 joint detection for that effect. The current source and chemistry intersection lacks the required family support. Prospective simulation cannot establish actual training performance.
 
 Failure locus: data
+
+### 2026-12-11: All-acquisition ancestry and prospective V34 capacity
+
+[Locked plan](../experiments/2026-12-11_board_panel-feasibility.md) finds all 55,945 training families already admitted by FoldA, native V5 and the v13 measured input pool. With refits and historical support plus response chemistry and formula cuts, 12,915 member and 296 natural-absence families permit a 2,086 + 288 broad assay. Applying NP-like status leaves 1,064 + 3. The 2,600-owner primary has only 43/262 absences with a historically supported acquisition. A fresh comparison needs independent ancestors and a check that both arms operate on the receiving measurement domain.
+
+Failure locus: data
