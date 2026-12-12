@@ -12,9 +12,7 @@ from casmi.inverse.residual_density_cuda import _interval
 
 
 @triton.jit
-def _support(
-    HIT, LIVE, EDGE, CAND, OUT, N, FIRST: tl.constexpr, SURVIVING: tl.constexpr, B: tl.constexpr
-):
+def _support(HIT, LIVE, EDGE, CAND, OUT, N, FIRST: tl.constexpr, SURVIVING: tl.constexpr, B: tl.constexpr):
     x = tl.program_id(0) * B + tl.arange(0, B)
     live = tl.load(LIVE + x, x < N, 0).to(tl.int1)
     event = tl.load(HIT + x, live, 0)
@@ -42,8 +40,15 @@ def support(one, two, peaks, width, *, surviving=False):
             n = len(batch.hit)
             if n:
                 _support[(triton.cdiv(n, 256),)](
-                    batch.hit.view(torch.int64), batch.hit_live, one.edge, batch.candidate,
-                    codes[offset:], n, batch is one, surviving, 256,
+                    batch.hit.view(torch.int64),
+                    batch.hit_live,
+                    one.edge,
+                    batch.candidate,
+                    codes[offset:],
+                    n,
+                    batch is one,
+                    surviving,
+                    256,
                 )
             offset += n
     return oracle.Support(codes, rows, width)
@@ -155,9 +160,7 @@ class _Response(torch.autograd.Function):
         code, point, jacobian = ctx.saved_tensors
         g = dy.new_zeros(ctx.shape)
         with torch.cuda.device(g.device):
-            _backward[(triton.cdiv(len(dy), 256),)](
-                code, point, jacobian, dy.contiguous(), g, len(dy), 256
-            )
+            _backward[(triton.cdiv(len(dy), 256),)](code, point, jacobian, dy.contiguous(), g, len(dy), 256)
         return g, None, None, None
 
 
