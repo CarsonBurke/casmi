@@ -5,8 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
-ROOT = Path("data/tmp/discovery_triad_stub_20261212")
-SLUG = "casmi-v13-triad-stub"
+ROOT = Path("data/tmp/discovery_triad_retry_20261212")
+SLUG = "casmi-v13-triad-retry"
 TRIAD = Path("data/tmp/discovery_triad_host_20261212/remote")
 PARENT = Path("data/tmp/kaggle_v13_no_fwd5_20261211/original")
 LIVE = "c761f7ff42fea4e2ad79e40886981f40f1e00e64f62b2004a2fbcc7baa92ec66"
@@ -38,6 +38,26 @@ def render():
         for x in plugin.body
         if isinstance(x, ast.Assign) and x.targets[0].id == "MODULES"
     )
+    # An optional reranker must not discard an otherwise valid v13 issue.
+    provider = next(
+        ast.literal_eval(x.value)
+        for x in plugin.body
+        if isinstance(x, ast.Assign) and x.targets[0].id == "PROVIDER"
+    )
+    call = b"            d, extra = loader(name)(slots.clone(), view, **context)"
+    assert provider.count(call) == live.count(repr(provider)) == 1
+    guarded = provider.replace(
+        call,
+        b"""            try:
+                d, extra = loader(name)(slots.clone(), view, **context)
+            except Exception as exc:
+                if visible or name != "ion":
+                    raise
+                print("Triad abstained:", type(exc).__name__, flush=True)
+                d, extra = None, None""",
+    )
+    compile(guarded, "discovery_provider.py", "exec")
+    live = live.replace(repr(provider), repr(guarded))
     check = payload[: payload.index("def install(")] + payload[
         payload.index("def install(") : payload.index("    # Materialize Python")
     ].replace("def install(", "def verify_triad(")
