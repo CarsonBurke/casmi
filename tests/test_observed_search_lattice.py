@@ -68,3 +68,55 @@ def test_common_calibration_changes_neutral_residual():
     assert x[0, 4] > x[0, 1]
     y, _ = run(["C8H11NO2"], name, [daughter + 0.001], precursor + 0.001)
     assert y[0, 5] > y[0, 1]
+
+
+def test_modular_lookup_and_exact_carbon_bounds():
+    # Shift across both sides of 12 and exercise >128 H.
+    h = 180
+    c = 38
+    atom_masses = np.array([0.0001, 11.99997, 13.997, 23.999, 35.9968, 147.003])
+    p = np.arange(13)
+    values = np.r_[
+        12.0 + np.array([-0.001, 0.0, 0.001]),
+        (p * 11) * lattice.H + p * 12 + 13.998,
+        125 * lattice.H + 32 * 12 + 11.99983,
+        179 * lattice.H + 38 * 12 + 35.9968,
+    ]
+    sigma = lattice.SIGMA_BASE + values * lattice.SIGMA_PPM
+    masses = np.column_stack([values, 1 / sigma, np.ones_like(values)])
+    index = lattice._hydrogen(masses, np.arange(len(masses)), h)
+    records = np.empty((4096, 5), np.float64)
+    cg, hg = np.indices((c + 1, h + 1))
+    for x in atom_masses:
+        count = lattice._events(index, masses, c, x, 0, records, 0)
+        exact = (values[:, None, None] - x) - (12 * cg + lattice.H * hg)[None]
+        hits = np.argwhere(abs(exact) <= lattice.WINDOW * sigma[:, None, None])
+        assert count == len(hits)
+        assert sorted(tuple(row[:3]) for row in records[:count]) == sorted(map(tuple, hits))
+
+
+@pytest.mark.parametrize(
+    "element,shift",
+    [("Cl", lattice.iso.DM_CL37), ("Br", lattice.iso.DM_BR81), ("S", lattice.iso.DM_S34)],
+)
+def test_isotope_selection_conserves_heavy_atom(element, shift):
+    carrier = chem.parse_adduct("[M+H]+")
+    formula = "C7H7" + element
+    precursor = carrier.ion_mz(chem.formula_mass(chem.parse_formula(formula))) + shift
+    daughter = carrier.ion_mz(chem.formula_mass(chem.parse_formula("CH3" + element)))
+    ordinary, _ = run([formula], carrier.name, [daughter], precursor)
+    retained, _ = run([formula], carrier.name, [daughter + shift], precursor)
+    lost, _ = run([formula], carrier.name, [chem.formula_mass({"C": 1, "H": 3}) - chem.ELECTRON], precursor)
+    assert ordinary[0, 0] < 0.1
+    assert retained[0, 0] > 0.99
+    assert lost[0, 0] > 0.99
+
+
+def test_dual_carbon_isotope_can_split():
+    carrier = chem.parse_adduct("[M+H]+")
+    formula = "C2H6O"
+    precursor = carrier.ion_mz(chem.formula_mass(chem.parse_formula(formula))) + lattice.iso.DM_C13_2
+    product = carrier.ion_mz(chem.formula_mass(chem.parse_formula("CH2O")))
+    values, _ = run([formula], carrier.name, [product + lattice.iso.DM_C13], precursor)
+    absent, _ = run([formula], carrier.name, [product], precursor)
+    assert values[0, 0] > 0.99 and absent[0, 0] < 0.1

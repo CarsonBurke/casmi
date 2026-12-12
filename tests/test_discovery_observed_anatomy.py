@@ -25,3 +25,69 @@ def test_exact_random_panel_rr(k):
 def test_paid_cutoff_in_uniform_control():
     v = sample_rr(np.array([90, 70]), np.array([89, 24]), np.array([0, 1]), 200)
     np.testing.assert_allclose(v, [0, 1 / 50])
+
+
+def test_neighborhood_matches_literal():
+    from scripts.discovery import observed_anatomy_fit as study
+
+    x = np.array([[1, 3], [17, 127], [63, 2]], np.uint64)
+    y = np.array([[4, 2], [1, 3], [1, 3]], np.uint64)
+    idx, top = study.closest_morgan.py_func(x, y)
+    literal = np.array([study.row_similarity(np.broadcast_to(row, y.shape), y) for row in x])
+    np.testing.assert_array_equal(idx, literal.argmax(1))
+    np.testing.assert_allclose(top, literal.max(1))
+    counts = study.compare(x, np.arange(3), np.array([1, 2, 3]), 0)[0]
+    assert counts["near128_rr"] == pytest.approx(1 / 3)
+    assert counts["near128_errors"] == 2
+
+
+def test_sparse_spectral_inverted_index():
+    from scripts.discovery import observed_anatomy_fit as study
+
+    ptr = np.array([0, 2, 4, 5])
+    a = study.fine(ptr, np.array([1, 3, 1, 2, 0]), np.array([1.0, 1.0, 2.0, 2.0, 3.0]))
+    b = study.fine(ptr, np.array([2, 1, 1, 3, 0]), np.array([2.0, 2.0, 1.0, 1.0, 1.0])).T.tocsr()
+    idx, top = study.closest_signal.py_func(a.indptr, a.indices, a.data, b.indptr, b.indices, b.data, 3)
+    np.testing.assert_array_equal(idx, [1, 0, 2])
+    np.testing.assert_allclose(top, 1.0)
+
+
+def test_inference_masks_and_original_normalization(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.discovery import observed_anatomy_scan as scan
+
+    freq = np.zeros(65536, np.int64)
+    freq[[1, 2, 65290]] = [10, 1, 20]
+    ptr = np.array([0, 2, 2, 4])
+    idx = np.array([1, 2, 53252, 65290])
+    val = np.array([0.8, 0.6, 0.6, 0.8], np.float32)
+    search = SimpleNamespace(sparse=(ptr, idx, val))
+
+    def singles(q, o):
+        return np.array([0, 1, 2]), idx[:2], np.array([1.0, 1.0]), np.array([0, 1]), np.array([True, False])
+
+    monkeypatch.setattr(scan, "single_scans", singles)
+    x = scan.sparse(search, np.array([0, 2]), freq)
+    np.testing.assert_array_equal(x["values"][:4], val)
+    for j, kind in enumerate(scan.KINDS):
+        for k in range(2):
+            pos = 2 * j + k
+            a, b = x["indptr"][pos : pos + 2]
+            value = x["values"][a:b]
+            assert np.isclose(np.linalg.norm(value), int(x["live"][pos]))
+            if kind == "supported":
+                assert freq[x["indices"][a]] >= 10 and b == a + 1
+    assert x["p40"].sum() == 1
+    assert not x["live"][2 * scan.KINDS.index("fine") + 1]
+
+
+def test_graph_composition_recovers_elements_and_aromatic_count():
+    from scripts.discovery import observed_anatomy_assay as assay
+
+    atom = np.zeros((5, 9), dtype=np.int8)
+    atom[:, 0] = [assay.BR, assay.OXYGEN, assay.S, assay.N, assay.F]
+    atom[3, 4] = 1
+    atom[2:4, 5] = 2
+    out = assay.descriptors.py_func(np.array([1, 0]), np.array([0, 2, 5]), atom)
+    np.testing.assert_array_equal(out, [[3, 1, 2, 1, 0, 1, 1], [2, 0, 0, 0, 1, 0, 1]])

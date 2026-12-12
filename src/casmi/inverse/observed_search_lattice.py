@@ -42,46 +42,89 @@ FEATURES = (
     "m2",
 )
 WIDTH = len(FEATURES)
-STEP = 0.025
+PERIOD = 12.0
+RESOLUTION = 256
+BINS = 12 * RESOLUTION
+H = MASSES[1]
 SIGMA_BASE = 0.00035
 SIGMA_PPM = 1.8e-6
 WINDOW = 10.0
 TABLE = 16384
 
 
-@lru_cache(maxsize=8)
-def carbon_hydrogen(carbon: int, hydrogen: int, maximum: int):
-    """Inverted mass index. Coarse bins only bound the final exact comparison."""
-    c, h = np.indices((carbon + 1, hydrogen + 1), dtype=np.int32).reshape(2, -1)
-    mass = c * MASSES[0] + h * MASSES[1]
-    ix = np.argsort(mass)
-    mass, c, h = mass[ix], c[ix], h[ix]
-    width = WINDOW * (SIGMA_BASE + maximum * SIGMA_PPM)
-    edges = np.arange(-2, int(np.ceil(maximum / STEP)) + 4, dtype=np.float64) * STEP
-    start = np.searchsorted(mass, edges[:-1] - width).astype(np.int32)
-    end = np.searchsorted(mass, edges[1:] + width, side="right").astype(np.int32)
-    index = np.column_stack([start, end])
-    return index, mass, c, h, int((end - start).max())
+@njit(cache=True)
+def _hydrogen(masses, active, hydrogen):
+    """Index possible hydrogen counts by the residual modulo carbon-12.
+
+    Let r = measured_atom_mass - h*m_H - m_heavy. For any legal carbon
+    count r must equal 12*c within tolerance. Index the first two terms
+    modulo 12 once and gather all possible peak/H pairs in a circular
+    neighborhood of m_heavy. A final exact comparison uses float64 masses.
+    """
+    band = 0.0
+    for i in active:
+        band = max(band, WINDOW / masses[i, 1])
+    if not 0.0 < band < 0.44:
+        raise ValueError("product window outside unique nominal radius")
+    pad = int(np.ceil(band * RESOLUTION)) + 1
+    # One copy in the central period and at most one near either boundary.
+    count = len(active) * (hydrogen + 1)
+    keys = np.empty(2 * count, np.int32)
+    entries = np.empty(2 * count, np.int32)
+    offsets = np.zeros(BINS + 2 * pad + 1, np.int32)
+    n = 0
+    for i in active:
+        m = masses[i, 0]
+        for h in range(hydrogen + 1):
+            y = m - H * h
+            if y < -band:
+                break
+            residue = y - PERIOD * np.floor(y / PERIOD)
+            key = min(BINS - 1, int(residue * RESOLUTION)) + pad
+            entry = i * (hydrogen + 1) + h
+            keys[n] = key
+            entries[n] = entry
+            offsets[key + 1] += 1
+            n += 1
+            if key < 2 * pad or key >= BINS:
+                alias = key + BINS if key < 2 * pad else key - BINS
+                keys[n] = alias
+                entries[n] = entry
+                offsets[alias + 1] += 1
+                n += 1
+    for j in range(1, len(offsets)):
+        offsets[j] += offsets[j - 1]
+    cursors = offsets.copy()
+    pairs = np.empty((n, 2), np.int32)
+    for j in range(n):
+        key = keys[j]
+        entry = entries[j]
+        pairs[cursors[key], 0] = entry // (hydrogen + 1)
+        pairs[cursors[key], 1] = entry % (hydrogen + 1)
+        cursors[key] += 1
+    return offsets, pairs, pad, band
 
 
 @njit(cache=True)
-def _events(ch, masses, active, x, y, records, n):
-    index, mass, c, h, _ = ch
-    for i in range(len(active)):
-        j = active[i]
+def _events(index, masses, carbon, x, y, records, n):
+    offsets, pairs, pad, band = index
+    residue = x - PERIOD * np.floor(x / PERIOD)
+    a = pad + int(np.floor((residue - band) * RESOLUTION))
+    b = pad + int(np.floor((residue + band) * RESOLUTION)) + 1
+    for k in range(offsets[a], offsets[b]):
+        j, h = pairs[k, 0], pairs[k, 1]
         m = masses[j, 0] - x
-        b = int(np.floor(m / STEP)) + 2
-        if b < 0 or b >= len(index):
+        c = int(np.floor((m - h * H) / PERIOD + 0.5))
+        if c < 0 or c > carbon:
             continue
-        for k in range(index[b, 0], index[b, 1]):
-            error = (m - mass[k]) * masses[j, 1]
-            if abs(error) <= WINDOW:
-                records[n, 0] = j
-                records[n, 1] = c[k]
-                records[n, 2] = h[k]
-                records[n, 3] = y + 2 * c[k] - h[k]
-                records[n, 4] = error
-                n += 1
+        error = (m - (c * PERIOD + h * H)) * masses[j, 1]
+        if abs(error) <= WINDOW:
+            records[n, 0] = j
+            records[n, 1] = c
+            records[n, 2] = h
+            records[n, 3] = y + 2 * c - h
+            records[n, 4] = error
+            n += 1
     return n
 
 
@@ -114,11 +157,36 @@ def _summarize(values, matches, touched, n, masses, n_peaks, scale, total, weigh
 
 
 @njit(cache=True)
-def _matches(records, start, end, c, h, unsat, delta, measured, masses, marks, matches, touched, n, seq):
+def _matches(
+    records,
+    start,
+    end,
+    c,
+    h,
+    unsat,
+    delta,
+    measured,
+    masses,
+    marks,
+    matches,
+    touched,
+    n,
+    seq,
+    required,
+    element,
+    number,
+    available,
+):
     for k in range(start, end):
         if int(records[k, 1]) > c or int(records[k, 2]) > h:
             continue
         j = int(records[k, 0])
+        if required:
+            retained = j // len(masses)
+            j -= retained * len(masses)
+            used = int(records[k, 1]) if element == 0 else available
+            if used < retained or number - used < required - retained:
+                continue
         u = int(records[k, 3])
         root_err = records[k, 4]
         if marks[j] != seq:
@@ -141,10 +209,13 @@ def _matches(records, start, end, c, h, unsat, delta, measured, masses, marks, m
 
 
 @njit(cache=True)
-def _scan(ch, masses, measured, atoms, delta, trust, out, workspace):
+def _scan(masses, measured, atoms, delta, trust, out, workspace, required, element, shift):
     """A single product-charge hypothesis over every competing ion composition."""
     keys, age, starts, stops, records = workspace
-    n_limit = len(records) - len(masses) * ch[4]
+    carbon = int(np.max(atoms[:, 0]))
+    hydrogen = int(np.max(atoms[:, 1]))
+    # At <0.44 Da, H counts 1–11 apart cannot share an integral-C witness.
+    n_limit = len(records) - (required + 1) * len(masses) * (1 + hydrogen // 12)
     if n_limit <= 0:
         raise ValueError("insufficient event workspace")
     age[:] = -1
@@ -156,6 +227,19 @@ def _scan(ch, masses, measured, atoms, delta, trust, out, workspace):
         intensity += masses[j, 2] ** 2
     if not len(active) or not intensity:
         return 0, 0, 0
+    # Each isotope assignment points back to one observed peak. Hydrogen
+    # lookup operates on its mass corrected to the monoisotopic equivalent.
+    probes = masses
+    expanded = active
+    if required:
+        probes = np.empty(((1 + required) * len(masses), 3), np.float64)
+        expanded = np.empty((1 + required) * len(active), np.int64)
+        for i in range(required + 1):
+            start_row = i * len(masses)
+            probes[start_row : start_row + len(masses)] = masses
+            probes[start_row : start_row + len(masses), 0] -= (shift / required) * i
+            expanded[i * len(active) : (i + 1) * len(active)] = active + start_row
+    index = _hydrogen(probes, expanded, hydrogen)
     marks = np.full(len(masses), -1, np.int32)
     touched = np.empty(len(masses), np.int32)
     matches = np.empty((len(masses), 6), np.float64)
@@ -202,7 +286,7 @@ def _scan(ch, masses, measured, atoms, delta, trust, out, workspace):
                 mass = 0.0
                 for j in range(2, 16):
                     mass += work[j] * MASSES[j]
-                n_records = _events(ch, masses, active, mass, v, records, n_records)
+                n_records = _events(index, probes, carbon, mass, v, records, n_records)
                 stops[slot] = n_records
                 used += 1
                 calls += 1
@@ -223,6 +307,10 @@ def _scan(ch, masses, measured, atoms, delta, trust, out, workspace):
                 touched,
                 n,
                 r,
+                required,
+                element,
+                formula[element],
+                work[element],
             )
             p = 0
             while p < m:
@@ -239,7 +327,7 @@ def _scan(ch, masses, measured, atoms, delta, trust, out, workspace):
             if p == m:
                 break
         _summarize(out[r], matches, touched, n, masses, len(active), power, intensity, trust[r])
-    return states, calls * len(active), hits
+    return states, calls * len(expanded), hits
 
 
 @njit(cache=True)
@@ -249,7 +337,7 @@ def _workspace(limit):
         np.empty(TABLE, np.int32),
         np.empty(TABLE, np.int32),
         np.empty(TABLE, np.int32),
-        np.empty((limit + 65536, 5), np.float64),
+        np.empty((limit + 262144, 5), np.float64),
     )
 
 
@@ -301,11 +389,11 @@ def _envelope(mz, values, pmz, z):
 
 
 @njit(cache=True)
-def _ions(channels, formula, mass, pmz, envelope, atoms, delta, trust, out, weight):
+def _ions(channels, formula, mass, pmz, envelope, atoms, delta, trust, branches, out, weight):
     """The full prior stays marginalized. Use its leading carrier for product matching.
 
     Attenuate product evidence by carrier responsibility when poorly identified.
-    Different isotope states of this carrier share every atom in the inventory.
+    Product witnesses must conserve every isotope selected in this channel.
     """
     peak, m0, m1, m2 = envelope
     z = int(channels[0, 1])
@@ -329,6 +417,7 @@ def _ions(channels, formula, mass, pmz, envelope, atoms, delta, trust, out, weig
                 best = logp
                 best_err = err
         leading = channels[best_choice]
+        branches[i] = best_choice if leading[5] else 0
         valid = True
         one = two = 0.0
         for e in range(16):
@@ -343,7 +432,7 @@ def _ions(channels, formula, mass, pmz, envelope, atoms, delta, trust, out, weig
         # Outlying acquisitions remain in the denominator even if no carrier fits.
         tau = max(0.008, 30e-6 * pmz * abs(z))
         trust[i] = weight * np.exp(best) / total * _score(best_err / tau) if valid else 0
-        if m0 > 0 and valid:
+        if m0 > 0 and valid and not leading[5]:
             peak_err = best_err / abs(z) + (peak - pmz)
             out[i, 12] += weight * _score(peak_err / (SIGMA_BASE + SIGMA_PPM * pmz))
             out[i, 13] += weight * _score(peak_err / (3 * (SIGMA_BASE + SIGMA_PPM * pmz)))
@@ -358,10 +447,10 @@ def _ions(channels, formula, mass, pmz, envelope, atoms, delta, trust, out, weig
 
 
 @njit(cache=True, nogil=True)
-def _project(ch, channels, formula, mass, off, owners, ad, pmz, po, mz, intensity):
+def _project(max_h, channels, formula, mass, off, owners, ad, pmz, po, mz, intensity):
     rows = np.zeros((len(formula), WIDTH), np.float64)
     counters = np.zeros(3, np.int64)
-    workspace = _workspace(int(np.max(np.diff(po))) * ch[4])
+    workspace = _workspace(3 * int(np.max(np.diff(po))) * (1 + max_h // 12))
     for q in range(len(owners) - 1):
         a, b = off[q], off[q + 1]
         n = b - a
@@ -369,6 +458,7 @@ def _project(ch, channels, formula, mass, off, owners, ad, pmz, po, mz, intensit
             continue
         atoms = np.empty((n, 16), np.int32)
         delta = np.empty(n)
+        branches = np.zeros(n, np.int32)
         trust = np.empty(n)
         weight = 1.0 / (owners[q + 1] - owners[q])
         for k in range(owners[q], owners[q + 1]):
@@ -376,7 +466,17 @@ def _project(ch, channels, formula, mass, off, owners, ad, pmz, po, mz, intensit
             channel = channels[1][channels[0][ad[k]] : channels[0][ad[k] + 1]]
             envelope = _envelope(mz[lo:hi], intensity[lo:hi], pmz[k], int(channel[0, 1]))
             z, measured = _ions(
-                channel, formula[a:b], mass[a:b], pmz[k], envelope, atoms, delta, trust, rows[a:b], weight
+                channel,
+                formula[a:b],
+                mass[a:b],
+                pmz[k],
+                envelope,
+                atoms,
+                delta,
+                trust,
+                branches,
+                rows[a:b],
+                weight,
             )
             values = np.empty((hi - lo, 3), np.float64)
             if abs(z) > 1:
@@ -387,9 +487,31 @@ def _project(ch, channels, formula, mass, off, owners, ad, pmz, po, mz, intensit
                     values[i - lo, 0] = value
                     values[i - lo, 1] = 1.0 / (SIGMA_BASE + SIGMA_PPM * value)
                     values[i - lo, 2] = np.sqrt(intensity[i])
-                counts = _scan(ch, values, measured, atoms, delta, trust, rows[a:b], workspace)
-                for i in range(3):
-                    counters[i] += counts[i]
+                if np.max(branches) == 0:
+                    counts = _scan(values, measured, atoms, delta, trust, rows[a:b], workspace, 0, 0, 0.0)
+                    for i in range(3):
+                        counters[i] += counts[i]
+                    continue
+                for j in range(len(channel)):
+                    selected = np.flatnonzero(branches == j)
+                    if not len(selected):
+                        continue
+                    sub = rows[a:b][selected]
+                    counts = _scan(
+                        values,
+                        measured,
+                        atoms[selected],
+                        delta[selected],
+                        trust[selected],
+                        sub,
+                        workspace,
+                        int(channel[j, 5]),
+                        int(channel[j, 4]),
+                        channel[j, 2],
+                    )
+                    rows[a:b][selected] = sub
+                    for i in range(3):
+                        counters[i] += counts[i]
     return rows, counters
 
 
@@ -413,12 +535,9 @@ def project(batch, grid, owner, group):
     channels = assignments(tuple(batch._vocab))
     formula = np.asarray(grid.formula[group], np.int32)
     mult = int(channels[1][:, 0].max())
-    c, h = formula[:, :2].max(axis=0) * mult + channels[1][:, 7:9].max(axis=0)
-    measured = batch.precursor_mz * np.abs(channels[1][channels[0][batch.adduct_id], 1])
-    upper = int(np.ceil((measured.max() + 1) / 512)) * 512
-    ch = carbon_hydrogen(int(np.ceil(c / 32)) * 32, int(np.ceil(h / 32)) * 32, upper)
+    h = int(formula[:, 1].max() * mult + channels[1][:, 8].max())
     out, counts = _project(
-        ch,
+        h,
         channels,
         formula,
         np.asarray(grid.mass[group], np.float64),
