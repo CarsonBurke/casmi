@@ -1,8 +1,16 @@
 # Forecasts, observations and decisions · 2026-12-11
 
-**I predict .508 public for Direct and .568 for the first complete redesign.** The public score to beat is still [v13's recorded .529](../release-audit-2026-12-11.md). No corresponding new public result exists. The extra digits let us score the predictions later. The historical [22-release replay](../experiments/2026-12-11_board_blind-replay.md) missed by .05286 RMS on held families. That test was on other predictors. It gives a sense of uncertainty, without validating the guesses here.
+**Current forecast after the historical challenge: .508 public for Direct, .514 for the first complete redesign.** The archived public result to beat is .529. I predict about a 40% chance of beating .529, 3% of .650 and 1% of .700 for the redesign. These are judgments about an unbuilt system. Neither has been submitted.
 
-## What will count
+The [independent challenge](../experiments/2026-12-11_board_forecast-challenge.md) tested the assumption behind my earlier .568. Across 40 overlapping within-family changes, development improved .02545 on average and public improved .00275. Even allowing independent shortlist coverage and ±.003 variation per public endpoint, 26 gains missed the lower bound implied by my recovery model. Its fixed 2.432 multiplier missed by .06178 in mean absolute error, versus .02637 for a quarter of the development gain and .02750 for no gain. The quarter multiplier also had the smallest error for the latest eight. It has little advantage over no gain. These systems share data and lineage and the comparison is retrospective.
+
+**Revision on 2026-12-11.** I keep the Direct anchor fixed to separate disagreement about baseline from disagreement about gain. My new central estimate is .50780 + .25 × (.811953 − .787209) = .51399. A separate two-family anchor gives .49981 for Direct and .50600 after the same update. The percentages above use a subjective Student t with 4 degrees of freedom and scale .05286 as in the challenge, giving .395, .031 and .012. The scale comes from the historical predictor, not an observed distribution for the new system. Score both forecast vintages after any qualifying result. Keep .812 as a development target. New evidence from an independent served comparison would be needed to return to the old transfer assumption.
+
+## First predictions before the challenge
+
+The first prediction was .508 public for Direct and .568 for the first complete redesign. The public score to beat is still [v13's recorded .529](../release-audit-2026-12-11.md). No corresponding new public result exists. The extra digits let us score the predictions later. The historical [22-release replay](../experiments/2026-12-11_board_blind-replay.md) missed by .05286 RMS on held families. That test was on other predictors. It gives a sense of uncertainty, without validating the guesses here.
+
+### What will count
 
 | First eligible result | My point | My probability |
 |---|---:|---|
