@@ -6,6 +6,7 @@ and are restored to the caller's original slots after projection.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
@@ -21,6 +22,12 @@ _MAX_WORKERS = 4
 
 
 def indices(values, upper):
+    # NumPy promotes mixed bool/int sequences before a dtype check can see the padding.
+    if isinstance(values, Sequence) and not isinstance(values, (str, bytes, bytearray, memoryview)):
+        if not len(values):
+            return np.empty(0, dtype=np.int64)
+        if any(isinstance(x, bool) or not isinstance(x, (int, np.integer)) for x in values):
+            raise ValueError("Invalid index vector")
     v = np.asarray(values)
     if v.ndim != 1 or v.dtype.kind not in "iu" or not np.all((v >= 0) & (v < upper)):
         raise ValueError("Invalid index vector")
@@ -29,8 +36,13 @@ def indices(values, upper):
 
 def restore(grid, ids, rows, stride):
     """Invert graph-major deduplication. Verify both axes before encoding integer keys."""
-    if stride < 1 or int(rows.max()) >= np.iinfo(np.int64).max // stride:
+    if isinstance(stride, bool) or not isinstance(stride, (int, np.integer)) or stride < 1:
         raise ValueError("Oversized graph index")
+    stride = int(stride)
+    rows = indices(rows, np.iinfo(np.int64).max // stride)
+    ids = indices(ids, stride)
+    if not len(rows) or ids.shape != rows.shape:
+        raise ValueError("Invalid request grid")
     # A returned (row, stride) would alias (row + 1, 0). Check each axis
     # independently even though the request itself was already validated.
     if (
