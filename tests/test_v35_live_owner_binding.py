@@ -102,6 +102,14 @@ def test_no_scan_cap_or_cross_owner_assignment_for_interleaved_raw_scans(reader)
     np.testing.assert_array_equal(block.rows, [1] * 6 + [0] * 6 + [3, 2, 2])
 
 
+def test_reject_changed_packer_owner_map_before_binding_slots(reader):
+    raw = scans(["a", "b", "a"])
+    spectra, groups, _ = reader.raw.pack(raw)
+    reader.raw.pack = lambda observations: (spectra, groups, {"b": 0, "a": 1})
+    with pytest.raises(ValueError, match="Packed acquisition owner order"):
+        reader.score(raw, Store(), ["b", "a"], [0, 1])
+
+
 @pytest.mark.parametrize("supported", [True, False])
 @pytest.mark.parametrize("ids", [["a", "a"], ["a", "b"]])
 def test_drawing_has_one_key_even_across_owners_or_unsupported_slots(reader, ids, supported):

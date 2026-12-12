@@ -100,3 +100,7 @@ scripts/host/cpujob --mem 4G --threads 2 --name v35-live-bridge --time-limit 45s
 The measurements cover synthetic fixtures only. No signed data, production
 weights or GPU were used. Packaging, representative throughput, the supplied
 Direct comparator's provenance and release checks are still separate work.
+
+### 2026-12-11 · Additional independent boundary fixtures
+
+Direct retains all tied cutoff keys so its width can exceed the measured grid maximum. Check the signed planner on widths through 42, wider complete scans and exact memory-budget errors in the opt-in wider path. No change to the staged width cap. Synthetic-only tests through cpujob, 1 CPU, 2G, 25s. Expect 2–6 CPU-s (.0017 CPU-h), 1 GiB RSS, minimum imports ~1 CPU-s and .4 GiB. Submission interface checks on small synthetic scores require ~3–5 CPU-s (.0014 CPU-h) and .55 GiB RSS vs .35 GiB and ~1s imports, 1 CPU 2G 29s. No GPU or real submission.
