@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: rotation-issue
-status: running
-result: unknown
+status: completed
+result: "38231 froze both 18,038-owner rotation predictions over 88,171,434 slots each. 705,371,472 bytes. Matched grade 38232 .538268 and .541350 RR@25 with formula supplied."
 topics: inverse, retrieval-recall, eval-protocol, metric-key
 code: scripts/discovery/rotation_grade_issue.py, tests/test_discovery_rotation_grade_issue.py
 scratch: data/tmp/discovery_rotation_grade_20261211/issue/
@@ -26,3 +26,7 @@ The lead has selected catalogue and pair. The logical grade order is catalogue, 
 ## 2026-12-11 · 38230 profile
 
 The 38224 fit 00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc authenticated. 38230 reproduced exact FP32 dot products on representative tiles with .128–.170s on the two later 262,144-row windows. Both use the same explicit normalized candidate prefix. 3.97 CPU-s, 1.792 GiB peak RSS, 1.154 GiB sampled anonymous, 3.296 GiB allocated and 4.203 GiB device reserved. Projection 11–14s for catalogue plus 4–7s startup and serialization, ~.006 CPU-h. Use 2 CPUs, 3 GiB host, 6 GiB device, 29s limit to cover I/O variance.
+
+## 2026-12-12 · Complete issuance
+
+38231 signed `issue/scores.json` at `27bcc3dbd13ce646869c12d533415c137e311db876208ee74f0098f640ded3ee`. Both arms share the 20,785,817-row stream. The retained `issue/scores.f32` digest is `5377ba14632e51f2da364b36a85a6df2df92f08702ed7c3935615e89f212597b`. The scan took 9.454s including 3.667s of reads. 12.05 process CPU-s, 1.855 GiB RSS and 1.155 GiB sampled anonymous, 3.294 GiB allocated and 4.203 GiB reserved on device. The [grade](2026-12-11_discovery_rotation-grade.md) and [diversity study](2026-12-11_discovery_round-diversity.md) use these exact rows, no re-encoding.
