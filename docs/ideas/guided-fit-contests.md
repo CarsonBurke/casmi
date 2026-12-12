@@ -37,3 +37,15 @@ Failure locus: pending.
 [41899, 41902](../experiments/2026-12-12_discovery_guided-joint.md) verified all 160,315,034 active positions across intact and single-omission views. Retaining all listed candidates still gives 140 additional payable owners and 9,236 successful withdrawals.
 
 Failure locus: none. The eligibility and address contract passed. The visible count differs on deletion because rank 129 is unavailable. Mixed losses need nontruth omission controls.
+
+### 2026-12-12: [Atom guided](../experiments/2026-12-12_discovery_atom-guided.md)
+
+41882/41903–5 guided held intact .84836 recovered .49092 on 174. At .25 prospective +.00571 W1 −.00024 H1 −.00525 NP500 −.00464.
+
+Failure locus: comparison. These difficult generated negatives make a new evaluation possible but swapping them into K2 does not establish transfer to incumbent competition.
+
+### 2026-12-12: [Atom joint-geometry](../experiments/2026-12-12_discovery_atom-joint-geometry.md)
+
+41886 all three geometry sources aligned exactly. 7,489,255 stored drawings, 11,057,508 live source slots before deduplication.
+
+Failure locus: comparison. Physical parity only, no scores.

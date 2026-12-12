@@ -26,3 +26,9 @@ Failure locus: comparison. First-pass errors available on all 72,152 training an
 41825/50/51/53 mixed held .77755→.77504 ±.00235 SE. W1 +.00004 H1 +.00270 NP500 +.00121 and prospective +.00263 at .25.
 
 Failure locus: training-signal. A full reader supplies only a small remaining loss gradient on held families. The learner increasingly fits the training errors. Full-dose deployment degrades all five policies.
+
+### 2026-12-12: [Atom tandem](../experiments/2026-12-12_discovery_atom-tandem.md)
+
+41880/90/91/95 residual +.00874 held vs teacher. At .25 prospective +.00520, W1 −.00023 H1 +.00550 NP500 −.00306.
+
+Failure locus: comparison. A small residual is learnable with dense auxiliary supervision here. On real exposed prices the benefit over the stronger expert fails to carry to NP500.
