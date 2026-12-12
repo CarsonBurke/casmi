@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import polars as pl
 from numba import njit, prange
 
 from casmi.crossfit import OUT, roster
@@ -58,6 +59,24 @@ def build() -> dict:
     return manifest
 
 
+def shared_spectra() -> np.ndarray:
+    import hashlib
+
+    p = load()
+    table = roster.load()
+    owner = np.full(len(p["count"]), -1, np.int64)
+    for mol, scans in zip(table["mol_id"].to_list(), table["all_scans"].to_list(), strict=True):
+        owner[np.asarray(p["row_of"])[np.asarray(scans)]] = mol
+    mz, inten, count = np.asarray(p["mz"]), np.asarray(p["inten"]), np.asarray(p["count"])
+    digest = np.frombuffer(b"".join(
+        hashlib.blake2b(mz[i, :count[i]].tobytes() + inten[i, :count[i]].tobytes(), digest_size=8).digest() for i in range(len(count))), np.uint64)
+    frame = pl.DataFrame({"row": np.arange(len(count)), "digest": digest, "owner": owner, "count": count.astype(np.int64)})
+    crossing = frame.filter(pl.col("count") >= 3).group_by("digest").agg(pl.col("owner").n_unique().alias("owners")).filter(pl.col("owners") > 1)
+    shared = frame["digest"].is_in(crossing["digest"].implode()).to_numpy() & (count >= 3)
+    np.save(DIR / "shared.npy", shared)
+    return shared
+
+
 def load(mmap: bool = True) -> dict[str, np.ndarray]:
     out = {p.stem: np.load(p, mmap_mode="r" if mmap else None) for p in sorted(DIR.glob("*.npy"))}
     out["manifest"] = json.loads((DIR / "manifest.json").read_text())
@@ -65,4 +84,6 @@ def load(mmap: bool = True) -> dict[str, np.ndarray]:
 
 
 if __name__ == "__main__":
-    print(build())
+    import sys
+
+    print(int(shared_spectra().sum()) if sys.argv[1:] == ["shared"] else build())
