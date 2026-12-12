@@ -28,6 +28,7 @@ CONTROL_SHA = "a89468edd1aba3c098e38358feccab5c002212e90c24c6388f89f35212d84f8f"
 
 
 def sources():
+    from scripts.v33 import physical_correction_judge
     from scripts.v35 import hard_nominees
 
     return {
@@ -37,6 +38,11 @@ def sources():
             Path(hold.__file__),
             Path(checks.__file__),
             Path(hold_judge.__file__),
+            Path(hold_judge.comparison.__file__),
+            Path(physical_correction_judge.__file__),
+            Path(grid.__file__),
+            Path(grid.grid.__file__),
+            Path(hold.anonymous.__file__),
             Path(hard_nominees.__file__),
         )
     }
@@ -118,6 +124,12 @@ def grade(sha):
     reference = hold_controls.load(CONTROL_SHA, GRID_SHA)
     scores.update(raw=reference["raw"], complete_uniform_grid=reference["complete"])
     p, d = grid.plan()
+    layout = hold._verified()
+    require(
+        all(grid.digest(d[k]) == layout[k] for k in ("start", "candidate", "ion_off"))
+        and np.array_equal(d["owner"], np.repeat(np.arange(6408), np.diff(d["start"]))),
+        "held scan, candidate or peak order changed",
+    )
     component, groups = cohort(d["start"], p, reference["raw"])
     truth = np.flatnonzero(d["owner"] == d["candidate"])
     partner = np.flatnonzero((d["owner"] ^ 1) == d["candidate"])

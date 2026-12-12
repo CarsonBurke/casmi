@@ -8,7 +8,8 @@ import numpy as np
 
 from casmi.eval.replay import require
 from casmi.v34.receipt import authenticated
-from scripts.v34 import slate_contract, slate_judge, slate_judge_reference, slate_judge_tapes as tapes
+from scripts.v34 import slate_contract, slate_judge, slate_judge_reference
+from scripts.v34 import slate_judge_tapes as tapes
 
 DOMAINS = "a9fda4e9e0a427fe41f3eca1106e00b34359aae451f0fc8073501b3fb8a10eeb"
 PRIMARY = "strict/all/combined_domains/pool"

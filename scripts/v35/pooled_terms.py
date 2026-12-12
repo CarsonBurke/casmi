@@ -150,8 +150,8 @@ def events(c, prior, gates, cells, masks, model, combined, outcomes, winners):
     records = []
     for j, i in enumerate(active):
 
-        def extract(values):
-            return {name: float(vec[j]) for name, vec in values.items()}
+        def extract(values, index=j):
+            return {name: float(vec[index]) for name, vec in values.items()}
 
         records.append(
             dict(

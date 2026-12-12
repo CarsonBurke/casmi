@@ -121,8 +121,8 @@ def acquisition(owner, seq, *, size=7):
     }
 
 
-def fixture():
-    counts = {f"q{i}": (5 if i == 0 else 3) for i in range(8)}
+def fixture(*, wide=False):
+    counts = {f"q{i}": (5 if i == 0 else 3) for i in range(20 if wide else 8)}
     raw = [
         acquisition(key, i + j, size=(7, 48, 49, 140)[(i + j) % 4])
         for i, (key, n) in enumerate(counts.items())
@@ -259,12 +259,14 @@ def issue(root, identity, work, obs, roster, reason=None):
         return scores
 
 
-def exercise(root, identity, work):
+def exercise(root, identity, work, *, wide):
     verify(root, identity)
-    obs, roster, counts = fixture()
+    obs, roster, counts = fixture(wide=wide)
     baseline = issue(root, identity, work, obs, roster)
     check_scores(baseline, roster, counts)
     require(all(baseline[col].max() > 0 for col in COLUMNS), "Degenerate synthetic output")
+    if wide:
+        return baseline
     obs2, roster2 = altered(obs, roster)
     reverse = issue(root, identity, work, obs2, roster2)
     check_scores(reverse, roster2, counts)
@@ -281,8 +283,10 @@ def exercise(root, identity, work):
 
 
 def main(args):
+    from casmi.compile_cache import grant
     from casmi.usage import Scope
 
+    require(not args.wide or grant() >= 2, "Wide probe requires two granted CPUs")
     root = args.package.resolve()
     ref = args.reference.resolve()
     ref.parent.mkdir(parents=True, exist_ok=True)
@@ -294,7 +298,7 @@ def main(args):
     else:
         require(args.reference_sha256 and digest(ref) == args.reference_sha256, "Wrong frozen CLI output")
     with Scope(whole=True) as scope, tempfile.TemporaryDirectory(dir=ref.parent) as work:
-        result = exercise(root, args.identity, Path(work))
+        result = exercise(root, args.identity, Path(work), wide=args.wide)
         report = {"slots": len(result), "unsupported": result["raw"].null_count(), "package": args.identity}
         if args.freeze:
             result.write_parquet(ref)
@@ -310,6 +314,7 @@ if __name__ == "__main__":
     parser.add_argument("--package", type=Path, default=BASE_PACKAGE)
     parser.add_argument("--identity", default=BASE_SHA)
     parser.add_argument("--reference", type=Path, required=True)
+    parser.add_argument("--wide", action="store_true")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--freeze", action="store_true")
     action.add_argument("--reference-sha256")
