@@ -76,7 +76,9 @@ def restore():
     weights = json.loads(doc.read_bytes())["weights"]
     reader = runtime.restore(stage.MODEL / "structure.pt", weights)
     path = sweep.ASSETS / "transfer.pt"
-    require(data.digest(path) == stage.TRANSFER, "wrong transfer checkpoint")
+    meta = stage.MEMORY / "fit.json"
+    require(data.digest(meta) == stage.TRANSFER == basis.prior.FIT, "wrong transfer receipt")
+    require(data.digest(path) == json.loads(meta.read_bytes())["weights"], "wrong transfer checkpoint")
     state = torch.load(path, weights_only=True, map_location="cpu", mmap=True)
     models = observed_transfer.from_state(state)
     require(
