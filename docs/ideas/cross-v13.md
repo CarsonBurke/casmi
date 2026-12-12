@@ -28,3 +28,18 @@ Failure locus: pending.
 
 [42123](../experiments/2026-12-12_discovery_cross-sid.md) recovered 162,939 byte-identical W1 catalogue rows on 162,954 member slots and 161,334 eligible representatives.
 Failure locus: comparison. A raw IK14 match does not identify an exact physical drawing. Restrict crossed scoring to exact rows and count the visibility losses explicitly.
+
+### 2026-12-12: Frozen grounded endpoint replay
+
+[Cross grounded](../experiments/2026-12-12_discovery_cross-grounded.md) holds every measurement view and 41400 fixed across prospective catalogue menus.
+Failure locus: pending.
+
+### 2026-12-12: Exclude direct measured copies
+
+[Alternate guided admission](../experiments/2026-12-12_discovery_cross-v13-exclusion.md) removes measured near-unit reference donors before proposal reranking and reselection.
+Failure locus: pending.
+
+### 2026-12-12: Exclude direct copies in acquisition
+
+[Masked references](../experiments/2026-12-12_discovery_cross-v13-masked-references.md) rebuilds the analog and library channels after removing direct and shifted near-unit matches before guided admission.
+Failure locus: pending.
