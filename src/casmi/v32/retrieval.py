@@ -29,6 +29,7 @@ from casmi.physics.sirius_formula_dp import (
 )
 from casmi.retrieval import a1_context as a1
 from casmi.retrieval.precursor_hypotheses import (
+    OBSERVED_ION_POLICY,
     CuratedPriors,
     PrecursorHypConfig,
     curated_window,
@@ -1576,6 +1577,7 @@ class WholeDBRetriever:
                     decl_sret_stats=decl_stats,
                     mk_fn=mk_fn,
                     seen_rows=seen_rows,
+                    observed_bag=bag if hyp_cfg.precursor_physics == OBSERVED_ION_POLICY else None,
                 )
                 out_all.extend(alt_sub)
 

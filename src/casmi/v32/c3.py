@@ -25,7 +25,12 @@ from casmi.physics.precursor_iso_ppm import (
     log_p_iso_batch,
     log_p_ppm_bag,
 )
-from casmi.retrieval.precursor_hypotheses import ISOTOPE_SHIFT_HYP_TYPES
+from casmi.retrieval.precursor_hypotheses import (
+    ISOTOPE_SHIFT_HYP_TYPES,
+    OBSERVED_ION_POLICY,
+    PrecursorHypConfig,
+    observed_ion_log_ppm,
+)
 from casmi.retrieval.spec2fp_window import QuerySpec2FPEncoding, Spec2FPv4WindowScorer
 from casmi.v32.input import CachedMetricKeys, CleanQueryBag
 from casmi.v32.retrieval import (
@@ -596,6 +601,8 @@ def _hybrid_rerank_brics_indices(n: int, s_ret: np.ndarray, k_bud: int) -> list[
 def effective_neutral_masses(
     cands: Sequence[Mapping[str, Any]],
     neutral_mass: float | None,
+    *,
+    use_alt_mass: bool = False,
 ) -> np.ndarray:
     """Return candidate neutral masses, using ``charge_adj_mass`` for charged ions when closer to ``neutral_mass``."""
     masses = np.array([float(c.get("exact_mass") or 0.0) for c in cands], dtype=np.float64)
@@ -606,7 +613,12 @@ def effective_neutral_masses(
         cam = c.get("charge_adj_mass")
         if cam is not None:
             cam_f = float(cam)
-            if math.isfinite(cam_f) and cam_f > 0.0 and abs(cam_f - nm) < abs(masses[i] - nm):
+            target = nm
+            if use_alt_mass and c.get("is_alt_precursor_hyp"):
+                alt = float(c.get("hyp_neutral_mass") or 0.0)
+                if math.isfinite(alt) and alt > 1.0:
+                    target = alt
+            if math.isfinite(cam_f) and cam_f > 0.0 and abs(cam_f - target) < abs(masses[i] - target):
                 masses[i] = cam_f
     return masses
 
@@ -618,13 +630,15 @@ def compute_bag_iso_ppm_scores(
     *,
     ppm_offset: float = 0.0,
     sigma_ppm: float = 2.0,
+    precursor_hyp_cfg: PrecursorHypConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute ``(log_p_iso, log_p_ppm)`` arrays for ``cands`` on ``bag``."""
     n = len(cands)
     if n == 0:
         return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
     formulas = [str(c.get("formula") or "") for c in cands]
-    masses = effective_neutral_masses(cands, bag.neutral_mass)
+    use_ions = precursor_hyp_cfg is not None and precursor_hyp_cfg.precursor_physics == OBSERVED_ION_POLICY
+    masses = effective_neutral_masses(cands, bag.neutral_mass, use_alt_mass=use_ions)
 
     log_p_iso = np.zeros(n, dtype=np.float64)
     if iso_obs is not None and iso_obs.m0_present:
@@ -671,6 +685,19 @@ def compute_bag_iso_ppm_scores(
                 sigma_ppm=sigma_ppm,
             )
             log_p_ppm[decl_idx] = np.asarray(lp, dtype=np.float64)
+        if use_ions:
+            channels: dict[tuple[str, str], list[int]] = {}
+            for i, c in enumerate(cands):
+                if int(c.get("is_alt_precursor_hyp") or 0) and masses[i] > 0.0:
+                    if not precursor_hyp_cfg.enable_alt_hypotheses:
+                        raise ValueError("Alternative precursor in declared-only scoring")
+                    channel = (str(c.get("precursor_hyp_type") or ""), str(c.get("hyp_adduct") or ""))
+                    channels.setdefault(channel, []).append(i)
+            for (kind, adduct), indices in channels.items():
+                log_p_ppm[indices] = observed_ion_log_ppm(
+                    bag, masses[indices], kind, adduct, ppm_offset=ppm_offset, sigma_ppm=sigma_ppm
+                )
+            return log_p_iso, log_p_ppm
         sig = max(float(sigma_ppm), 0.5)
         for i, c in enumerate(cands):
             if int(c.get("is_alt_precursor_hyp") or 0) != 0 and masses[i] > 0.0:

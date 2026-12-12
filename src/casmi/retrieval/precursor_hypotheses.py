@@ -19,6 +19,8 @@ from typing import Any
 
 import numpy as np
 
+from casmi.chem import parse_adduct
+from casmi.physics.precursor_iso_ppm import log_p_ppm_bag
 from casmi.retrieval.spec2fp_window import (
     STAGE1_MONOTONE_WEIGHTS,
     QuerySpec2FPEncoding,
@@ -66,7 +68,9 @@ PRECURSOR_HYP_TYPES: tuple[str, ...] = (
     "iso_m2_c13",
 )
 
-ISOTOPE_SHIFT_HYP_TYPES: frozenset[str] = frozenset({"iso_m1", "iso_m2_hal", "iso_m2_c13"})
+_ISOTOPE_SHIFT = {"iso_m1": ISO_C13_SHIFT, "iso_m2_hal": ISO_HAL_SHIFT, "iso_m2_c13": ISO_2C13_SHIFT}
+ISOTOPE_SHIFT_HYP_TYPES: frozenset[str] = frozenset(_ISOTOPE_SHIFT)
+OBSERVED_ION_POLICY = "observed-ion-v1"
 
 # Per-hypothesis default Stage-1 slot caps and physical log-priors
 DEFAULT_ALT_HYP_BUDGETS: dict[str, int] = {
@@ -118,6 +122,59 @@ class PrecursorHypConfig:
     log_prior_iso_m2_hal: float = DEFAULT_ALT_HYP_LOG_PRIORS["iso_m2_hal"]
     log_prior_iso_m1: float = DEFAULT_ALT_HYP_LOG_PRIORS["iso_m1"]
     log_prior_iso_m2_c13: float = DEFAULT_ALT_HYP_LOG_PRIORS["iso_m2_c13"]
+    # Opt-in only. Omitted in historical checkpoints, slates and submissions.
+    precursor_physics: str | None = None
+
+    def __post_init__(self):
+        if self.precursor_physics not in (None, OBSERVED_ION_POLICY):
+            raise ValueError("Unknown precursor physics policy")
+
+
+def observed_ion_log_ppm(
+    bag: Any,
+    masses: np.ndarray,
+    hyp_type: str,
+    hyp_adduct: str,
+    *,
+    ppm_offset: float,
+    sigma_ppm: float,
+) -> np.ndarray:
+    """Use the declared ion observation model for alternative explanations too.
+
+    Reassign the primary carrier only. A second carrier is independent evidence
+    about the same molecule, not another instance of the hypothesized mistake.
+    A heavy isotope shifts the whole ion by Δ, hence Δ/n for an n-mer before
+    the existing neutral-to-ion conversion. Never shift the measured m/z.
+    """
+    if hyp_type not in PRECURSOR_HYP_TYPES or hyp_type == "declared":
+        raise ValueError(f"Unknown alternative precursor type {hyp_type!r}")
+    carrier = parse_adduct(hyp_adduct)
+    if carrier is None or carrier.n_mol <= 0 or carrier.charge == 0:
+        raise ValueError(f"Invalid alternative adduct {hyp_adduct!r}")
+    shift = _ISOTOPE_SHIFT.get(hyp_type, 0.0) / carrier.n_mol
+    groups: dict[float, list[tuple[float, str]]] = {}
+    for scan in bag.scans:
+        if scan.precursor_mz is None:
+            continue
+        primary = scan.adduct == bag.adduct
+        adduct = hyp_adduct if primary else scan.adduct
+        if parse_adduct(adduct) is not None:
+            groups.setdefault(shift if primary else 0.0, []).append((float(scan.precursor_mz), adduct))
+
+    total = np.zeros_like(masses, dtype=np.float64)
+    count = 0
+    for mass_delta, observations in groups.items():
+        pmzs, adducts = zip(*observations, strict=True)
+        total += log_p_ppm_bag(
+            pmzs,
+            masses + mass_delta if mass_delta else masses,
+            adducts,
+            delta_ppm_offset=ppm_offset,
+            sigma_ppm=sigma_ppm,
+            reduce="sum",
+        )
+        count += len(observations)
+    return total / count if count else total
 
 
 def generate_precursor_hypotheses(
@@ -132,7 +189,8 @@ def generate_precursor_hypotheses(
 
     Always emits one ``declared`` hypothesis per valid cluster in ``neutral_mass_clusters``
     (falling back to ``neutral_mass``). When ``cfg.enable_alt_hypotheses`` is True, also
-    emits physically valid alt hypotheses deduplicated against already-emitted masses.
+    emits alternatives deduplicated against already-emitted masses. The
+    observed-ion policy preserves distinct channels at overlapping masses.
     """
     c = cfg or PrecursorHypConfig()
     ad = str(adduct or "[M+H]+").strip()
@@ -146,13 +204,19 @@ def generate_precursor_hypotheses(
         clusters = [float(neutral_mass)]
 
     hyps: list[PrecursorHypothesis] = []
-    emitted_masses: list[float] = []
 
-    def _is_dup_mass(m: float) -> bool:
+    def _is_dup_mass(m: float, kind: str = "declared") -> bool:
         if not math.isfinite(m) or m <= 1.0:
             return True
         tol = max(0.004, m * 20.0 * 1e-6)
-        return any(abs(m - prev) <= tol for prev in emitted_masses)
+        # A nearby alternative can have a different element constraint and
+        # slot budget (e.g. 37Cl/81Br vs two 13C). Deduplicate concrete rows
+        # after selection, never eliminate a distinct physical channel here.
+        return any(
+            abs(m - prev.neutral_mass) <= tol
+            and (c.precursor_physics is None or not prev.is_alt or prev.hyp_type == kind)
+            for prev in hyps
+        )
 
     for cl_m in clusters:
         if not _is_dup_mass(cl_m):
@@ -168,7 +232,6 @@ def generate_precursor_hypotheses(
                     max_candidates=0,  # declared uses dynamic_k / max_db_candidates
                 )
             )
-            emitted_masses.append(cl_m)
 
     if not c.enable_alt_hypotheses or not clusters:
         return hyps
@@ -185,7 +248,7 @@ def generate_precursor_hypotheses(
         log_prior: float,
         k_cap: int,
     ) -> None:
-        if k_cap <= 0 or m_val is None or _is_dup_mass(m_val):
+        if k_cap <= 0 or m_val is None or _is_dup_mass(m_val, hyp_type):
             return
         hyps.append(
             PrecursorHypothesis(
@@ -199,7 +262,6 @@ def generate_precursor_hypotheses(
                 max_candidates=int(k_cap),
             )
         )
-        emitted_masses.append(float(m_val))
 
     # 1. Radical / permanent ion [M]+ (pos) or [M]- (neg)
     if pmz is not None and ad_compact not in {"[m]+", "[m]-", "[m+e]-"}:
@@ -243,10 +305,17 @@ def generate_precursor_hypotheses(
                 c.k_na_h_swap,
             )
 
+    multiplicity = 1
+    if c.precursor_physics == OBSERVED_ION_POLICY:
+        carrier = parse_adduct(ad)
+        if carrier is None or carrier.n_mol <= 0 or carrier.charge == 0:
+            raise ValueError(f"Invalid primary adduct {ad!r}")
+        multiplicity = carrier.n_mol
+
     # 3. M-2 halogen (37Cl / 81Br isotope peak picked instead of M0)
     _maybe_add(
         "iso_m2_hal",
-        nm_base - ISO_HAL_SHIFT,
+        nm_base - ISO_HAL_SHIFT / multiplicity,
         ad,
         "hal",
         c.log_prior_iso_m2_hal,
@@ -257,7 +326,7 @@ def generate_precursor_hypotheses(
     if nm_base >= c.min_mass_iso_m1:
         _maybe_add(
             "iso_m1",
-            nm_base - ISO_C13_SHIFT,
+            nm_base - ISO_C13_SHIFT / multiplicity,
             ad,
             "c10",
             c.log_prior_iso_m1,
@@ -268,7 +337,7 @@ def generate_precursor_hypotheses(
     if nm_base >= c.min_mass_iso_m2_c13:
         _maybe_add(
             "iso_m2_c13",
-            nm_base - ISO_2C13_SHIFT,
+            nm_base - ISO_2C13_SHIFT / multiplicity,
             ad,
             "c20",
             c.log_prior_iso_m2_c13,
@@ -400,6 +469,7 @@ def retrieve_alt_hypothesis_rows(
     key_vals: np.ndarray | None = None,
     mk_fn: Any = None,
     seen_rows: set[int] | None = None,
+    observed_bag: Any = None,
 ) -> list[dict[str, Any]]:
     """Retrieve top ``hyp.max_candidates`` DB candidates for one alternative precursor hypothesis.
 
@@ -468,10 +538,14 @@ def retrieve_alt_hypothesis_rows(
 
     # 2. Mass-error log_p_ppm under this hypothesis's neutral_mass
     g_masses = np.asarray(wholedb.group_mass[g_lo:g_hi], dtype=np.float64)
-    ppm_err = (g_masses - nm) / max(nm, 1.0) * 1e6
-    sig = max(float(sigma_ppm), 0.5)
-    # Student-t (df=4) matching casmi.physics.precursor_iso_ppm
-    log_ppm_g = -2.5 * np.log1p((ppm_err / sig) ** 2 / 4.0)
+    if observed_bag is not None:
+        log_ppm_g = observed_ion_log_ppm(
+            observed_bag, g_masses, hyp.hyp_type, hyp.adduct, ppm_offset=ppm_offset, sigma_ppm=sigma_ppm
+        )
+    else:
+        ppm_err = (g_masses - nm) / max(nm, 1.0) * 1e6
+        sig = max(float(sigma_ppm), 0.5)
+        log_ppm_g = -2.5 * np.log1p((ppm_err / sig) ** 2 / 4.0)
     log_ppm_row = np.repeat(log_ppm_g, g_lens)[kept_locs]
     ppm_max = float(np.max(log_ppm_row)) if log_ppm_row.size > 0 else 0.0
     score += w["log_p_ppm"] * np.clip(log_ppm_row - ppm_max, -10.0, 0.0)
