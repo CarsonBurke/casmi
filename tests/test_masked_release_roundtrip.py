@@ -110,6 +110,14 @@ def releases(tmp_path, monkeypatch):
             "all": [1] * 5,
         }.items()
     }
+    register = replay.cumulative
+    design = register.Design.build(uids, panel["family"].to_numpy()[:4], cells["v13_C1C2"][:4], draws=512)
+    scratch = tmp_path / "registry"
+    scratch.mkdir()
+    initial = np.zeros(design.draws)
+    register.initialize(scratch / "history.sqlite", initial)
+    monkeypatch.setattr(register, "ROOT", scratch)
+    monkeypatch.setattr(register, "load_design", lambda _: (design, {}, initial))
     monkeypatch.setattr(replay, "N", 4)
     monkeypatch.setattr(replay, "population", lambda data: exact)
     monkeypatch.setattr(replay, "roster", lambda data: (panel, cells))
@@ -164,6 +172,8 @@ def test_checkpoint_and_writer_grade_real_csv_keys_in_owner_order(releases):
         (writer, True, 0.075, 0.075),
     ]:
         result = replay.compare(control, trial, writer_treatment=is_writer)
+        assert result["cumulative"]["comparisons"] == 1 + int(is_writer)
+        assert result["cumulative"]["scores"]["rr"]["delta"] == pytest.approx(rr_delta)
         assert result["intervention"] == ("writer" if is_writer else "weights")
         assert result["allow_promotion"] is False
         assert result["historical_context_only"]["past"] == pytest.approx(0.425)
