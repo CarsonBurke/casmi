@@ -57,7 +57,8 @@ def summary(values):
     )
 
 
-def run():
+def population():
+    """Return the authenticated rot_pair score tape and exact witnesses on 38231."""
     bank, layout = catalogue_replay.open_bank(catalogue_replay.RECEIPT_SHA)
     proof = rotation_grade_issue.binding(
         FIT, rotation_grade_issue.ROUND, rotation_grade_issue.ROUND_FIT, bank, layout
@@ -69,9 +70,14 @@ def run():
     present = answer >= 0
     width = np.diff(layout.scores)
     require(len(credit) == len(answer) == 18038 and present.sum() == 17592, "unexpected census")
+    return bank, layout, tape[1], credit, answer, present, width
+
+
+def run():
+    bank, layout, tape, credit, answer, present, width = population()
     results = np.zeros((len(answer), 6))
     for i in np.flatnonzero(present):
-        row = tape[1, layout.scores[i] : layout.scores[i + 1]]
+        row = tape[layout.scores[i] : layout.scores[i + 1]]
         results[i] = audit(row, answer[i] - bank.off[bank.group[i]])
     axes = dict(all=present, wide=present & (width >= 10000), small=present & (width < 2048))
     for name, members in axes.items():
