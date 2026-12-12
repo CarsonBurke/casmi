@@ -81,8 +81,13 @@ def run(pin):
         if role in main:
             menu, scores, active = main[role]
             pos, _ = challenge.layout.data.axes(menu)
-            result = short.contest.products(role, menu, pos)
             ref = grade.historical(menu) if role == "w1" else grade.product(menu)
+            hit = ref.hit.ravel()[pos] & (pos >= 0)
+            require((hit.sum(1) <= 1).all(), "prefix duplicates")
+            labels = np.where(hit.any(1), hit.argmax(1), -1)
+            anchor = np.where(pos >= 0, ref.scores.ravel()[pos], 0.0)
+            before = grade.outcomes(ref, menu.groups, ref.scores, menu.valid)["rr"]
+            result = labels, before, ref.family, ref.cells, anchor, ref.expected
             complete[role] = grade.compare(menu, scores, active, ref)
             if role == "prospective":
                 require(
