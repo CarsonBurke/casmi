@@ -69,14 +69,18 @@ def test_dynamic_retention_preserves_every_joint_gradient_and_releases_between_c
     if mode == "hybrid_no_truth":
         bag = replace(bag, target=-1)
 
-    # The first slot is the original target. Make slot 1 the sole selected
-    # candidate, irrespective of the network and target.
-    def select(scores, valid, **kwargs):
-        chosen = torch.zeros_like(valid)
-        chosen[:, 1] = True
-        return chosen
+    # Keep the real sampler and its weights. Give slot one a strictly higher
+    # selection score to exercise the missed-target pass on either precision.
+    sample = joint._sample_k_grad_rows
 
-    monkeypatch.setattr(joint, "select_k_grad_indices", select)
+    def select(scores, valid, **kwargs):
+        forced = torch.zeros_like(scores)
+        forced[:, 1] = 1
+        chosen, weights = sample(forced, valid, **kwargs)
+        assert chosen[:, 1].all() and chosen.sum() == valid.shape[0]
+        return chosen, weights
+
+    monkeypatch.setattr(joint, "_sample_k_grad_rows", select)
     scoring = joint.score_bag_candidates_differentiable
     calls = []
 
