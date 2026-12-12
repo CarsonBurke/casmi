@@ -24,7 +24,7 @@ if not __package__:
 
 from casmi.chem import parse_adduct
 from casmi.eval.replay import require
-from casmi.retrieval.a1_context import A1_CONTEXT, check_context
+from casmi.retrieval.a1_context import A1_CONTEXT
 from casmi.usage import process
 from scripts.v33 import training_slates as train
 from scripts.v33.blind_split import EPOCH, _forward_population
@@ -295,12 +295,7 @@ def export(arm, *, a1_context=None, fresh_observations=False):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp)
         work = stage / "runner"
-        check_context(a1_context)
-        cli = train._cli(root, spec, output=stage)
-        if a1_context:
-            cli += ["--a1-context", a1_context]
-        if fresh_observations:
-            cli += ["--fresh-observations"]
+        cli = train._cli(root, spec, output=stage, a1_context=a1_context, fresh_observations=fresh_observations)
         try:
             _run_replay_runner(
                 sys.executable,
@@ -314,11 +309,7 @@ def export(arm, *, a1_context=None, fresh_observations=False):
                 (work / "runner.log").rename(root / f"{stage.name}.log")
         require((stage / "export/receipt.json").exists(), "incomplete export")
         receipt = json.loads((stage / "export/receipt.json").read_bytes())
-        require(
-            receipt.get("a1_context") == a1_context
-            and receipt.get("observations", {}).get("profile") == ("fresh-v1" if fresh_observations else None),
-            "exported context differs from requested training inputs",
-        )
+        train._check_requested_context(receipt, a1_context, fresh_observations)
         report = json.loads((stage / "report.json").read_bytes())
         require(
             report["n_queries"] == TOTAL and not report["errors"] and report["assembly_only"],

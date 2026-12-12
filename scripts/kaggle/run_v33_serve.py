@@ -80,6 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Existing CSR cache root for a step-zero, masked training export only",
     )
     p.add_argument("--writer-offers", type=Path, help="Pinned raw V5 proposals for masked development only")
+    p.add_argument("--fresh-observations", action="store_true", help="Seal a signed training export for fresh-v1")
 
     # Core v33 joint checkpoint (or Forward-v10 init for dry/verification runs)
     p.add_argument("--joint-ckpt", type=Path, default=None, help="Path to JointForwardPairformerV33 checkpoint (.pt)")
@@ -406,6 +407,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
             "catalogue_exclusions",
             "training_export_cache",
             "writer_offers",
+            "fresh_observations",
         }
         if args.scan_selection is None:
             skip.add("scan_selection")
@@ -466,6 +468,9 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         )
     else:
         raise FileNotFoundError("Provide --joint-ckpt (or --init-from-forward-ckpt for verification)")
+    from casmi.v33.observations import runtime as observation_runtime
+
+    observation_binding = observation_runtime(args, ckpt_meta, capture)
     if excluded is not None:
         # Stage-6 training exports also wrap a trained OOF Forward at joint step zero.
         if not ckpt_meta.get("used_ema") or (args.slate_digests and (ckpt_meta.get("step") or 0) <= 0):
@@ -591,6 +596,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         stage_deadline_s=args.stage_deadline_s,
         strict_no_failsafe=args.strict_no_failsafe,
         slate_capture=capture,
+        **({"observation_binding": observation_binding} if observation_binding is not None else {}),
         **({"writer_offers": writer} if writer is not None else {}),
     )
     ckpt_meta["effective_k_total"] = max(ckpt_meta["effective_k_total"], report["max_slate_size"])

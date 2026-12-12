@@ -121,6 +121,11 @@ def _load_joint_start(model: JointForwardPairformerV33, checkpoint: Mapping[str,
     cfg = checkpoint.get("joint_cfg")
     if (cfg or {}).get("a1_context") != model.joint_cfg.a1_context:
         raise ValueError("Initializer A1 context differs from training")
+    if model.joint_cfg.observations:
+        from casmi.v33.observations import checkpoint as observation_checkpoint
+
+        if not cfg or observation_checkpoint(checkpoint) is None:
+            raise ValueError("Fresh warm starts require the same measurement policy")
     branch = model.pairformer.cleavage
     prefix = "pairformer.cleavage."
     if (
@@ -903,6 +908,8 @@ class _BagGradientWindow:
 
 
 def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairformerConfig, JointForwardPairformerConfig]:
+    from casmi.v33.observations import PROFILE
+
     prior_cols = tuple(int(t.strip()) for t in str(args.prior_clear_cols).split(",") if t.strip())
     pf_cfg = BilateralPairformerConfig(
         d_model=int(args.d_model),
@@ -931,6 +938,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         grad_checkpoint=bool(args.grad_checkpoint),
     )
     j_cfg = JointForwardPairformerConfig(
+        observations=PROFILE if getattr(args, "fresh_observations", False) else None,
         k_total=int(args.k_total),
         k_grad=int(args.k_grad),
         grad_reuse_bytes=int(args.grad_reuse_mib) << 20,
@@ -1189,6 +1197,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--prior-clear-cols", type=str, default="1,2,3,4,5,6,7,8,9,10,11")
     p.add_argument("--prior-clear-prob", type=float, default=0.5)
     p.add_argument("--source-odds", action="store_true", help="Factor catalogue and generated source probabilities")
+    p.add_argument("--fresh-observations", action="store_true", help="Require the sealed, guarded stage-6 observation export")
     p.add_argument("--context-mode", type=str, default="dual_stream", choices=CONTEXT_MODES)
     p.add_argument("--no-templates", action="store_true")
     p.add_argument(
@@ -1270,6 +1279,15 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         if profile is not None:
             args.a1_context = profile
     training_args = json.loads(json.dumps(vars(args), default=str))
+    if args.fresh_observations and (
+        not args.reach_manifest or args.val_bags or args.w_exchange or args.w_exchange_single
+        or args.max_scans_per_bag != 4 or args.allow_in_sample_forward_train or args.allow_unverified_forward_ckpt
+        or args.audit_hybrid_grad_parity
+    ):
+        raise ValueError(
+            "Fresh observations require guarded full-slate training. Use raw replay for validation. "
+            "Legacy validation, gradient subsampling audits and exchange bags lack aligned observations"
+        )
     _seed_everything(int(args.seed))
 
     device = torch.device(args.device)
@@ -1338,6 +1356,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         raise ValueError("--w-outside requires --reach-manifest to distinguish misses from unlabelled bags")
     reach_audit = ReachAudit(
         args.reach_manifest, train_shards, j_cfg.k_total, mol_store=ms, spectra_root=Path(args.spectra_store),
+        fresh_observations=args.fresh_observations,
         forward_ckpt=Path(args.forward_ckpt), max_scans=j_cfg.max_scans_per_bag,
     ) if args.reach_manifest else None
     if reach_audit is not None:
@@ -1374,8 +1393,14 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         val_panel_excluded_in_ckpt=bool(args.val_panel_excluded_in_ckpt),
         reach_truths=reach_audit.truths if reach_audit is not None else None,
     )
+    observation_fields = {}
     if reach_audit is not None:
         disjointness_report["reach_audit"] = reach_audit.finish()
+        if args.fresh_observations:
+            evidence = disjointness_report["reach_audit"]["observations"]
+            if args.init_joint_ckpt and jck["observations"] != evidence:
+                raise ValueError("Fresh warm start differs from the training proof")
+            observation_fields["observations"] = evidence
         audited_truths.update(reach_audit.truths.values())
     disjointness_report["blind_split_sha256"] = blind_split_sha256
     print(json.dumps({"event": "disjointness_audit", **disjointness_report}), flush=True)
@@ -1729,6 +1754,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                         "train_truth_ik14s": sorted(train_truth_ik14s),
                         "blind_split_sha256": blind_split_sha256,
                         "reach_manifest_sha256": reach_digest,
+                        **observation_fields,
                         "epoch": epoch,
                         "step": global_step,
                         "joint_cfg": asdict(j_cfg),
@@ -1768,6 +1794,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         "train_truth_ik14s": sorted(train_truth_ik14s),
         "blind_split_sha256": blind_split_sha256,
         "reach_manifest_sha256": reach_digest,
+        **observation_fields,
         "epoch": len(history),
         "step": global_step,
         "joint_cfg": asdict(j_cfg),

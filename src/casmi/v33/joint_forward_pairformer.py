@@ -154,6 +154,14 @@ class JointBagSpec:
     scan_instrument_ids: np.ndarray | None = None
 
 
+@dataclass(kw_only=True)
+class ObservedBagSpec(JointBagSpec):
+    """Raw producer signature stays attached when the external judge adds labels."""
+
+    producer: str
+    observation_sha256: str
+
+
 @dataclass(frozen=True)
 class JointForwardPairformerConfig:
     """Configuration for ``JointForwardPairformerV33``."""
@@ -209,10 +217,16 @@ class JointForwardPairformerConfig:
     grad_reuse_bytes: int = 0
     k_grad_estimator: str = "subset"
     cleavage_mode: str = "off"
+    observations: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.cleavage_mode not in ("off", "aligned", "independent"):
             raise ValueError(f"Unknown cleavage_mode: {self.cleavage_mode!r}")
+        if self.observations is not None:
+            from casmi.v33.observations import PROFILE
+
+            if self.observations != PROFILE:
+                raise ValueError("Unknown observation profile")
         if not 0.0 <= self.absent_min_p_pred <= 1.0:
             raise ValueError(f"absent_min_p_pred must be in [0, 1], got {self.absent_min_p_pred}")
         if self.absent_rank_mode not in ("max_minus_median", "std", "two_sided_median", "occupancy_range"):
@@ -3013,6 +3027,19 @@ class JointForwardPairformerV33(nn.Module):
         super().__init__()
         self.joint_cfg = joint_cfg if joint_cfg is not None else JointForwardPairformerConfig()
         jc = self.joint_cfg
+        if jc.observations:
+            if (
+                pairformer_cfg.context_mode != "dual_stream"
+                or not pairformer_cfg.use_cand_phys
+                or pairformer_cfg.cand_phys_dim != 16
+                or pairformer_cfg.ctx_dim != 24
+                or pairformer_cfg.is_c3_col_idx != 0
+                or pairformer_cfg.np_likeness_col_idx != 1
+                or sorted(pairformer_cfg.prior_clear_col_indices) != list(range(1, 12))
+            ):
+                raise ValueError("Fresh observations require the isolated v33 dual stream and complete priors")
+            # A stripped config must also fail strict loading of the weights.
+            self.register_buffer("_fresh_observations_v1", torch.ones(1))
         if jc.k_grad_estimator != "subset" and forward_model.cfg.dropout:
             raise ValueError("Importance sampling requires deterministic Forward scores (dropout=0)")
 
@@ -3177,6 +3204,13 @@ class JointForwardPairformerV33(nn.Module):
             prepacked_all.validate(bags, ms, spectra, jc, pc, self.training)
             inputs = prepacked_all
         eff_bags = inputs.eff_bags
+        fresh = None
+        if jc.observations:
+            from casmi.v33.observations import candidate_inputs
+
+            fresh = [candidate_inputs(bag) for bag in eff_bags]
+            if len({bag.producer for bag in eff_bags}) != 1:
+                raise ValueError("Mixed fresh observation producers")
         bag_cands = inputs.bag_cands
         bag_fids = inputs.bag_fids
         bag_scans = inputs.bag_scans
@@ -3613,7 +3647,7 @@ class JointForwardPairformerV33(nn.Module):
             grid["frag_post"] = _project_fragment_moments(grid["frag_post"], self.frag_post_proj)
 
         # Static host columns share one upload. No learned tensor joins this buffer.
-        static = judge_inputs(inputs, abs_infos, C_max, P_max, jc, pc, dev)
+        static = judge_inputs(inputs, abs_infos, C_max, P_max, jc, pc, dev, fresh=fresh)
         has_any_tmpl = "tmpl_mz" in static
 
         # Differentiable candidate-level physics vector: 4 live Forward absence/LL scalars + optional static extras.

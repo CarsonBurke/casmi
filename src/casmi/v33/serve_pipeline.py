@@ -257,6 +257,9 @@ def load_joint_v33_checkpoint(
     # turns fast kernels off. Fast deployment already bypasses the pin.
     j_dict["fast_eval_kernels"] = bool(fast_eval_kernels)
     j_cfg = JointForwardPairformerConfig(**j_dict)
+    from casmi.v33.observations import checkpoint as observation_checkpoint
+
+    observed = observation_checkpoint(ck)
 
     fwd_model = ForwardPhysicsV5(fwd_cfg)
     model = JointForwardPairformerV33(fwd_model, pf_cfg, j_cfg)
@@ -289,6 +292,8 @@ def load_joint_v33_checkpoint(
         "max_templates": int(j_cfg.max_templates),
         "sketch_dim": int(pf_cfg.sketch_dim),
     }
+    if observed:
+        meta["observations"] = observed
     return model, adducts, meta
 
 
@@ -1587,7 +1592,11 @@ def semantic_slate_digest(
     if not expected or min(expected) < 0 or not np.array_equal(bag.cand_mc_rows, expected):
         raise ValueError(f"{uid}: incorrect molecule row binding")
     # The drawing in each slot fixes the molecule. The actual packed scan fixes the scan.
-    inputs = {k: v for k, v in vars(bag).items() if k not in ("cand_mc_rows", "scan_ids")}
+    # The local seal checks store row numbers. Compare semantic values and
+    # producer provenance across stores, independent of those row numbers.
+    inputs = {
+        k: v for k, v in vars(bag).items() if k not in ("cand_mc_rows", "scan_ids", "observation_sha256")
+    }
     h = hashlib.sha256()
     _hash_value(h, (inputs, meta))
     _hash_packed_scans(h, uid, bag.scan_ids, spectra)
@@ -1654,6 +1663,7 @@ class ServeSlateCapture:
         self.digest_path = digest_path
         self.provenance = dict(provenance or {})
         self.trace = Rule4Trace() if audit_stages else None
+        self.observations = None
         self.digests: dict[str, str] = {}
         self.empty_scan_ids: dict[str, list[int]] = {}
         self._spectra: list[PackedSpectra] = []
@@ -1736,6 +1746,8 @@ class ServeSlateCapture:
         }
         if self.trace is not None:
             receipt["trace"] = self.trace.receipt(roster, assembly_only=self.export_dir is not None)
+        if self.observations is not None:
+            receipt["observations"] = self.observations
         if self.masked:
             receipt["empty_support"] = list(self.empty_scan_ids)
         if self.training_cache is not None:
@@ -1839,6 +1851,7 @@ def run_v33_serving(
     per_query_diag_out: list[dict[str, Any]] | None = None,
     slate_capture: ServeSlateCapture | None = None,
     writer_offers: WriterOffers | None = None,
+    observation_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute the full end-to-end ``v33`` serving pipeline (``test.parquet -> submission.csv``)."""
     t_start = time.perf_counter()
@@ -1888,6 +1901,38 @@ def run_v33_serving(
     trace = slate_capture.trace if slate_capture is not None else None
     if trace is not None and (slate_capture.masked or joint_batch_size != 1):
         raise ValueError("Rule 4 traces require unmasked single-bag inference")
+    if getattr(joint_model.joint_cfg, "observations", None) and observation_binding is None:
+        raise ValueError("Missing fresh serving inputs")
+    if observation_binding is not None:
+        from casmi.v33 import observations
+
+        training_export = assembly_only and slate_capture.training_cache is not None
+        expected = observations.binding(
+            slate_capture.provenance if slate_capture else {}, training=training_export,
+            disable_alt_hyps=not enable_alt_hypotheses, scan_selection=scan_selection,
+        )
+        if (
+            observation_binding != expected or not pin_ppm_cal or spec2fp_scorer is None or reflib is None
+            or (not training_export and joint_model.joint_cfg.observations != observations.PROFILE)
+        ):
+            raise ValueError("Fresh serving evidence differs from requested policy")
+        if slate_capture is not None:
+            slate_capture.observations = observation_binding
+        if slate_capture is not None and slate_capture.masked:
+            if reflib_exclude_fn is None:
+                raise ValueError("Missing signed global copy mask")
+        else:
+            # Real queries have no owner identities. Remove all acquisition
+            # copies before any references, analog seeds or C1 measurements.
+            original_exclude = reflib_exclude_fn
+
+            def exclude_copies(query, scans):
+                copies = reflib.eval_exclusions(scans, ())
+                if original_exclude is None:
+                    return copies
+                return np.union1d(copies, original_exclude(query, scans))
+
+            reflib_exclude_fn = exclude_copies
     if slate_capture is not None:
         if not (strict_no_failsafe and pin_ppm_cal and use_heavy_3cut) or mol_store_dir is not None:
             raise ValueError("Slate replay requires strict pinned-ppm inference and a fresh Heavy3Cut store")
@@ -2363,6 +2408,8 @@ def run_v33_serving(
                     s2_prob = (1.0 / (1.0 + np.exp(-np.clip(zr, -20.0, 20.0)))).astype(np.float32)
                     cand_fp_u8 = _cand_fp_u8_for_bag(valid_cands, retriever)
 
+                if observation_binding is not None:
+                    observations.complete_retrieval(valid_cands, spec2fp_scorer, q_enc, cand_fp_u8, s2_prob)
                 cand_phys_extra = build_cand_phys_extra_12_from_cands(
                     valid_cands,
                     log_p_ppm=lp_ppm,
@@ -2402,6 +2449,8 @@ def run_v33_serving(
                     scan_suppressed_mz=None,
                     scan_instrument_ids=bag_inst_ids[i],
                 )
+                if observation_binding is not None:
+                    jbag = observations.seal(jbag, observation_binding)
                 joint_bags.append(jbag)
                 joint_bag_local_idxs.append(i)
                 joint_bag_valid_cands.append(valid_cands)

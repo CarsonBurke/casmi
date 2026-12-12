@@ -22,6 +22,7 @@ import torch
 
 from casmi.eval.replay import require
 from casmi.oof_folds import OOF_SPLIT_MODE
+from casmi.retrieval.a1_context import A1_CONTEXT, check_context
 from casmi.usage import process
 from casmi.v33.precursor_policy import check_precursor_policy
 from scripts.v33.blind_split import FORWARD, SLATES, _sha
@@ -327,11 +328,12 @@ def prepare(root: Path, *, scan_selection: str | None = None, disable_alt_hyps: 
 
 def _cli(
     root: Path, spec: Path, *, output: Path | None = None, scan_selection: str | None = None,
-    disable_alt_hyps: bool = False,
+    disable_alt_hyps: bool = False, a1_context: str | None = None, fresh_observations: bool = False,
 ) -> list[str]:
     from casmi.cache import CACHE
     from scripts.kaggle.run_v33_gate2_replay import _resolve_templates_store, _v33_cli_args
 
+    check_context(a1_context)
     inputs = _inputs(root, scan_selection, disable_alt_hyps)
     output = output or root
     cli = _v33_cli_args(
@@ -356,7 +358,20 @@ def _cli(
         str(output / "export"),
         "--training-export-cache",
         str(CACHE.parent.resolve()),
+        *(["--a1-context", a1_context] if a1_context else []),
+        *(["--fresh-observations"] if fresh_observations else []),
     ]
+
+
+def _check_requested_context(receipt: dict, a1_context: str | None, fresh_observations: bool) -> None:
+    require(
+        receipt.get("a1_context") == a1_context and ("observations" in receipt) == fresh_observations,
+        "exported context differs from requested training inputs",
+    )
+    if fresh_observations:
+        from casmi.v33.observations import verify_export
+
+        verify_export(receipt)
 
 
 def _plan(root: Path, split: dict, source: pl.DataFrame, spec: Path) -> dict:
@@ -461,12 +476,17 @@ def verify(root: Path) -> dict:
     )
 
 
-def export(root: Path) -> dict:
+def export(root: Path, *, a1_context: str | None = None, fresh_observations: bool = False) -> dict:
     from scripts.kaggle.run_v33_gate2_replay import _run_replay_runner
 
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
+    if fresh_observations:
+        require(
+            root.resolve() == ROOT.resolve() or "base_plan_sha256" in plan,
+            "fresh observations require a quarantined pack path",
+        )
     del source
     # Incomplete attempts cannot publish shards. Any committed molecule rows
     # remain usable by the next attempt via the shared append-only cache.
@@ -479,7 +499,10 @@ def export(root: Path) -> dict:
                 sys.executable,
                 Path.cwd() / "src",
                 Path("scripts/kaggle/run_v33_serve.py").resolve(),
-                _cli(root, spec, output=staging, **_policies(plan)),
+                _cli(
+                    root, spec, output=staging, **_policies(plan),
+                    a1_context=a1_context, fresh_observations=fresh_observations,
+                ),
                 work,
             )
         finally:
@@ -487,6 +510,7 @@ def export(root: Path) -> dict:
                 (work / "runner.log").rename(root / f"{staging.name}.log")
         require((staging / "export/receipt.json").is_file(), "missing training export receipt")
         issued = json.loads((staging / "export/receipt.json").read_text())
+        _check_requested_context(issued, a1_context, fresh_observations)
         report = json.loads((staging / "report.json").read_text())
         check_precursor_policy(
             plan.get("disable_alt_hyps", False), issued["provenance"]["policy"], report
@@ -658,6 +682,10 @@ def _pack(
             "declared-only precursor training requires the signed plan and shared cache",
         )
         manifest.update(disable_alt_hyps=True, base_plan_sha256=plan["base_plan_sha256"])
+    if "observations" in receipt:
+        from casmi.v33.observations import verify_export
+
+        manifest["observations"] = verify_export(receipt)
     if selection is not None:
         from scripts.v33.coverage_training import source_ordinals
 
@@ -690,8 +718,6 @@ def _pack(
             },
         )
     if "a1_context" in receipt:
-        from casmi.retrieval.a1_context import A1_CONTEXT
-
         require(shared and receipt["a1_context"] == A1_CONTEXT, "unsupported training A1 context")
         manifest["a1_context"] = A1_CONTEXT
     ledger = _ledger(export_dir / "issued_keys.parquet")
@@ -766,6 +792,7 @@ def _pack(
         "receipt_sha256": _sha(export_dir / "receipt.json"),
         **({"scan_selection": selection} if selection is not None else {}),
         **({"a1_context": manifest["a1_context"]} if "a1_context" in manifest else {}),
+        **({"observations": manifest["observations"]} if "observations" in manifest else {}),
         **({"disable_alt_hyps": True} if disabled else {}),
         "n_owners": len(rows),
         "n_scanless": len(rows) - len(panel),
@@ -821,16 +848,22 @@ def main() -> None:
         "--scan-selection", choices=("coverage-v1",), help="Record at prepare. Later stages use plan.json."
     )
     p.add_argument("--disable-alt-hyps", action="store_true", help="Prepare a declared-only raw training arm")
+    p.add_argument("--a1-context", choices=[A1_CONTEXT])
+    p.add_argument("--fresh-observations", action="store_true")
     args = p.parse_args()
     if (args.scan_selection is not None or args.disable_alt_hyps) and args.stage != "prepare":
         p.error("Set scan and precursor selection only at prepare. Later stages must follow plan.json.")
+    if (args.a1_context or args.fresh_observations) and args.stage != "export":
+        p.error("Set context and fresh observation policies at export.")
     if args.stage == "census":
         split = _split()
         result = _census(_source(split)[0], split)
     elif args.stage == "prepare":
         result = prepare(args.root, scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps)
+    elif args.stage == "export":
+        result = export(args.root, a1_context=args.a1_context, fresh_observations=args.fresh_observations)
     else:
-        result = {"verify": verify, "export": export, "pack": pack}[args.stage](args.root)
+        result = {"verify": verify, "pack": pack}[args.stage](args.root)
     print(json.dumps(dict(result, usage=process()), indent=2, allow_nan=False))
 
 

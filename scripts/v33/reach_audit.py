@@ -26,6 +26,7 @@ class ReachAudit:
         spectra_root: Path | None = None,
         forward_ckpt: Path | None = None,
         max_scans: int = 4,
+        fresh_observations: bool = False,
     ):
         raw = manifest.read_bytes()
         table = json.loads(raw)
@@ -44,6 +45,21 @@ class ReachAudit:
             from casmi.retrieval.a1_context import A1_CONTEXT
 
             require(self.binding and self.a1_context == A1_CONTEXT, "unsupported training A1 context")
+        self.observations = table.get("observations") if fresh_observations else None
+        if fresh_observations:
+            from casmi.v33 import observations
+
+            require(
+                self.binding and table.get("guard_sha256") == observations.GUARD,
+                "missing guarded acquisition fit",
+            )
+            observations.verify_fit(self.observations, selection=table.get("scan_selection"))
+            require(
+                table.get("disable_alt_hyps", False) is self.observations["disable_alt_hyps"],
+                "fresh observation precursor recipe differs from manifest",
+            )
+            self.producer = observations.digest(self.observations)
+            self.support = None
         if "scan_selection" in table or "ordinals_sha256" in table:
             require(self.binding is not None, "selected scans require the guarded training cache")
         if "disable_alt_hyps" in table:
@@ -117,6 +133,12 @@ class ReachAudit:
         self.pending.remove(path.name)
         for bag, meta in zip(bags, metadata, strict=True):
             require(meta.get("a1_context") == self.a1_context, "training A1 context does not match manifest")
+            if self.observations is not None:
+                from casmi.v33.observations import support
+
+                require(self.fit is not None, "unverified fit eligibility")
+                counts = support(bag, self.producer)
+                self.support = counts if self.support is None else self.support + counts
             uid = bag.owner_id
             require(uid and uid in self.truths and uid not in self.seen, "unknown or repeated training owner")
             self.seen.add(uid)
@@ -159,4 +181,16 @@ class ReachAudit:
     def finish(self) -> dict:
         require(not self.pending and self.seen == self.truths.keys(), "incomplete training roster")
         require(0 < self.misses < len(self.seen), "both reached and missed training examples required")
-        return {"sha256": self.digest, "n_questions": len(self.seen), "n_misses": self.misses}
+        result = {"sha256": self.digest, "n_questions": len(self.seen), "n_misses": self.misses}
+        if self.observations is not None:
+            from casmi.v33.observations import verify_support
+
+            counts = self.support.tolist()
+            verify_support(counts, self.observations["disable_alt_hyps"])
+            result["observations"] = dict(
+                binding=self.observations,
+                guard=self._table["guard_sha256"],
+                reach_manifest=self.digest,
+                nonzero=counts,
+            )
+        return result

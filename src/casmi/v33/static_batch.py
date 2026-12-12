@@ -68,6 +68,8 @@ def judge_inputs(
     jc,
     pc,
     device: torch.device,
+    *,
+    fresh: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Pack metadata after discovery. Each cell retains its scan's own precursor."""
     batch = len(inputs.eff_bags)
@@ -126,6 +128,9 @@ def judge_inputs(
                 host[name][i] = template[name]
 
         k = len(inputs.bag_cands[i])
+        if fresh is not None:
+            host["extra_phys"][i, :k, :9], host["ctx_feat"][i, :k] = fresh[i]
+            continue
         if pc.cand_phys_dim > 4 and bag.cand_phys_extra is not None:
             # Only mass and isotope errors share the inference observation
             # contract. C1 metadata belongs in the isolated context stream.
@@ -136,7 +141,7 @@ def judge_inputs(
             src = np.asarray(bag.ctx_feat, dtype=np.float32)
             size = min(pc.ctx_dim, src.shape[-1])
             host["ctx_feat"][i, :k, :size] = src[:k, :size]
-    if "ctx_feat" in host:
+    if "ctx_feat" in host and fresh is None:
         # The pinned C1 scalars predate the acquisition-copy repair. Other
         # absent training channels are isorefine and alternate hypotheses.
         host["ctx_feat"][..., 12:19] = 0

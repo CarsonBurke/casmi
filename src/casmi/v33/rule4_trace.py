@@ -187,8 +187,18 @@ def trace_model(model, bags, uids, output):
         kind = valid.device.type
         cfg = model.joint_cfg
         ctx, phys = kw.get("ctx_feat"), kw["cand_phys_feat"]
-        # These columns must be zeroed by the joint model before the streams.
-        if (ctx is not None and (ctx[..., 12:19].any() or ctx[..., 23:24].any())) or phys[..., 6:].any():
+        if getattr(cfg, "observations", None):
+            from casmi.v33.observations import candidate_inputs
+
+            inverse, context = candidate_inputs(bags[index - 1])
+            if (
+                ctx is None
+                or not torch.equal(ctx[0], torch.from_numpy(context).to(ctx.device))
+                or not torch.equal(phys[0, :, 4:13], torch.from_numpy(inverse).to(phys.device))
+                or phys[..., 13:].any()
+            ):
+                raise ValueError(f"{uid}: changed fresh measurements at Pairformer input")
+        elif (ctx is not None and (ctx[..., 12:19].any() or ctx[..., 23:24].any())) or phys[..., 6:].any():
             raise ValueError(f"{uid}: unexpected nonzero masked features at Pairformer input")
         output[uid] = {
             "precision": str(torch.get_autocast_dtype(kind)) if torch.is_autocast_enabled(kind) else "none",
