@@ -30,3 +30,44 @@ def test_wrong_owner_rejected_before_reads():
     candidates = pl.DataFrame(dict(qid=[2], ik14=["a"]))
     with pytest.raises(ValueError, match="owner"):
         ref.build(candidates, pl.DataFrame(dict(qid=[1])), None, None, None, None, 1)
+
+
+def test_before_scan_cut_then_minimum_winning_row():
+    from scripts.discovery.cross_v13_masked_search import collapse
+
+    mol = np.array([[2, 7, 3, 5, -1], [2, 3, 7, 4, -1]])
+    sim = np.array([[1, 0.9, 0.9, 0.8, 0], [1, 0.9, 0.9, 0.8, 0]])
+    row = np.array([[4, 10, 6, 8, -1], [9, 5, 13, 3, -1]])
+
+    def reduce(blocked):
+        return tuple(z.tolist() for z in collapse(mol, sim, row, blocked, limit=2))
+
+    assert reduce(set()) == ([2, 3], [1, 0.9], [4, 5])
+    assert reduce({2}) == ([3, 7], [0.9, 0.9], [5, 10])
+    assert reduce({2, 7}) == ([3, 4], [0.9, 0.8], [5, 3])
+    assert reduce({2, 7, 3, 4, 5}) == ([], [], [])
+
+
+def test_alias_closure_crosses_indirect_donors():
+    from scripts.discovery.cross_v13_masked_search import alias_graph, closure
+
+    lib = pl.DataFrame(dict(lib_mol_id=[1, 2, 3, 4], train_ik14s=[["a"], ["a", "b"], ["b"], ["c"]]))
+    g = alias_graph(lib)
+    assert closure(g, {1}) == {1, 2, 3}
+    assert closure(g, {4}) == {4}
+
+
+def test_no_excluded_donor_or_reference_alias_survives():
+    from scripts.discovery.cross_v13_masked_library import direct, validate
+
+    denied = pl.DataFrame(dict(qid=[0], lib_mol_id=[8]))
+    forbidden = pl.DataFrame(dict(qid=[0], ik14=["X"]))
+    candidate = pl.DataFrame(dict(qid=[0], lib_mol_id=[9], ik14=["X"], in_library=[True]))
+    with pytest.raises(ValueError, match="forbidden"):
+        validate(candidate, denied, forbidden)
+    with pytest.raises(ValueError, match="forbidden"):
+        validate(candidate.with_columns(lib_mol_id=pl.lit(8), ik14=pl.lit("other")), denied, forbidden)
+    independent = candidate.with_columns(in_library=False, lib_mol_id=pl.lit(None, pl.Int64))
+    validate(independent, denied, forbidden)
+    assert direct(independent, "new", 0, {})["lib_n"].null_count() == 1
+    validate(candidate.with_columns(qid=pl.lit(1)), denied, forbidden)
