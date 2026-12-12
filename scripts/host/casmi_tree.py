@@ -48,17 +48,16 @@ def _cwd() -> str | None:
 
 
 def choose() -> tuple[str, str]:
-    for why, var in (("CASMI_SRC", "CASMI_SRC"), ("script", None), ("parent", "CASMI_PARENT_SRC")):
-        if var is None:
-            tree = _script_tree()
-            if tree is not None:
-                return os.path.join(tree, "src"), why
-        elif os.environ.get(var):
-            return os.path.abspath(os.environ[var]), why
     cwd = _cwd()
-    for why, tree in (("cwd", cwd and tree_of(cwd)), ("venv", tree_of(os.path.dirname(sys.prefix)))):
-        if tree is not None:
-            return os.path.join(tree, "src"), why
+    for why, val in (
+        ("CASMI_SRC", os.environ.get("CASMI_SRC")),
+        ("script", _script_tree()),
+        ("cwd", cwd and tree_of(cwd)),
+        ("parent", os.environ.get("CASMI_PARENT_SRC")),
+        ("venv", tree_of(os.path.dirname(sys.prefix))),
+    ):
+        if val:
+            return (os.path.abspath(val) if why in ("CASMI_SRC", "parent") else os.path.join(val, "src")), why
     return "", "none"
 
 
