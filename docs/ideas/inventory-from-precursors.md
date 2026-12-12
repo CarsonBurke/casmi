@@ -21,3 +21,9 @@ Project this distribution back to the probabilities of specific compounds condit
 [Inventory inference](../experiments/2026-12-12_discovery_inventory-inference.md) tests source recovery under matched popularity, altered chemistry and omitted inventories before interpreting exposed cohorts.
 
 Failure locus: pending
+
+### 2026-12-12: Omitted inventory and exact price bound
+
+[41770–92](../experiments/2026-12-12_discovery_inventory-inference.md) identifies the dominant represented inventory in 95/96 synthetic 400-owner mixed campaigns. Dropping the full source still puts .7695 of the mass on other named sources. W1, H1 and NP500 log mass gains +.149 to +.248 nats coincided with absolute conditional RR changes below .0003.
+
+Failure locus: inputs. Selection and score scale are both limiting. Composition adaptation can improve a broad background or compensate for an unmodeled inventory. The same changes need not transfer to the likelihood of an isomer conditional on formula. At half-log scale even choosing a different ideal source against every challenger permits at most +.00215 W1, +.01314 H1, +.00276 NP500 on these fixed eligible schedules.

@@ -1,5 +1,7 @@
 """Freeze inventory evidence from unrelated nominal masses before reading outcomes."""
 
+import json
+
 import numpy as np
 from threadpoolctl import threadpool_limits
 
@@ -146,7 +148,7 @@ def prices(frame, owner, neutral, active, universe):
 
 
 def main(scope):
-    doc = model.read_receipt(ROOT / "simulation.json", SIM)
+    doc = json.loads(checked(ROOT / "simulation.json", SIM).read_bytes())
     require(
         doc["model"] == digest(model.__file__) and doc["program"] == digest(sim.__file__),
         "changed instrument",
