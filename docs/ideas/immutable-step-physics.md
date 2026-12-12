@@ -22,3 +22,9 @@ Treat one optimizer update as the unit of work for the weights and one measured 
 Failure locus: budget
 
 The measured work reduction concentrates on the decoupled diagnostic and dispatch overhead. GPU wall time, occupied compute and savings from other parts of Forward remain open.
+
+### 2026-12-11: CUDA with perturbed heads
+
+[Eight paired examples](../experiments/2026-12-11_v33_live-launches.md) reduced elapsed training compute by 21.2% at fixed K128 and Kgrad32. Same top one and top-25 sets, some interior rank changes also present on repeats. The timed section excludes parameter updates.
+
+Failure locus: budget

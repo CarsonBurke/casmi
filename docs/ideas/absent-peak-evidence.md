@@ -61,3 +61,15 @@ with exact drawing and owner coverage. Rank rescue is capped at
 other slates. [Record](../experiments/2026-11-28_ideate-order_missing-ion-transport.md)
 
 Failure locus: inputs
+
+### 2026-12-11: Include weak predicted ions before learned occupancy
+
+[Weak-ion discovery](../experiments/2026-12-11_v33_weak-ion-discovery.md) tests whether both the pre-binning lane filter and the post-binning intensity threshold can be removed within the existing disagreement budget. A low intensity does not imply a low probability of observation. The model can learn this difference only on columns it receives.
+
+Failure locus: inputs
+
+### 2026-12-11: Equal-fill diagnostic on real training spectra
+
+[Weak-ion profile](../experiments/2026-12-11_v33_weak-ion-profile.md) used eight K128 training bags. Both learned occupancy and all-positive intensity had zero weak winners at 486 legacy slots. All 24 new weak winners at cap 64 came from one underfilled bag. After rematching, 20 remained weak. A separate three-scan bag lost 66 packed observations by quota. Changing absent selection cannot restore them. No ranking or generalization read.
+
+Failure locus: inputs

@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v34
 arm: slate-inputs
-status: running
-result: unknown
+status: completed
+result: "All 34,615 slots × 2,053 scans by owner. Strict oracle Δ+.06083 RR25 on 845, +.03089 on 247 fully held slates. Missing positive energy accounts for .02853 omitted upside among 135 members."
 topics: eval-protocol, shortlist, shortcut-leakage, forward-model
 code: scripts/v34/slate_inputs.py
 scratch: data/tmp/v34_slate_20261211/
@@ -61,3 +61,23 @@ CPUjob 2G / one CPU / 22s each for judge and fixture checks, zero GPU. Minimum o
 In the strict scope, 63.36 effective families contribute upside under reciprocal summed squared gain shares. For technically unrestricted exchange that figure is only 36.34 across 154 improving families. Under the earlier digest-only policy, just one owner has every eligible endpoint, zero upside. Resolving the drawings enables clean-slate tests on 247. Slot-only movement on partially exposed slates still depends on spectra and rivals outside the eligible subset.
 
 The earlier acquisition screen removes 135 of 309 strict members and **zero of 70 strict masked**. Identify the source of this asymmetry without reading proposals or physical scores. [The raw acquisition study](2026-12-11_board_acquisition-shift.md) found 496 timsTOF owners. Attribute omitted development support and gain separately to positive known collision energy, high resolution, recorded adduct agreement and seen instrument/adduct under the original fit roster. Require all active conditions on a single scan. Average over all orders with the exact subset formula. Split by library, masked/member and strict, complete and technical controls. Predict a majority of missing opportunities outside the two Enveda libraries, especially unknown energies. No test or confirmation data. Cost of one pinned metadata read plus 16 indexed counts ~2 CPU-s/.7 GiB minimum, estimate 3–10 CPU-s/1.5 GiB RSS under cpujob 3G/two CPUs/38s, zero GPU. Repeat fixtures at previous test budget.
+
+### 2026-12-11 · Selection mechanism and decision
+
+37012 [acquisition decomposition](../../data/tmp/v34_slate_20261211/selection.json) 59c62139 took 1.70 CPU-s and 1.061 GiB RSS. 37020 passed all ten fixtures, .42 GB peak anonymous. Among 845 owners, the historical acquisition rule removes 224 members and one masked owner. Missing positive energy accounts for 221 owner-equivalents and .057194 of the .058497 lost movement gain. Seen instrument/adduct accounts for the remaining four and .001303. High resolution and recorded adduct agreement contribute zero. These are fractional attributions when conditions overlap.
+
+| Strict source | Owners | No supported scan | Potential | Omitted potential |
+| --- | ---: | ---: | ---: | ---: |
+| Enveda-180 | 50 | 0 | .004821 | 0 |
+| Enveda NP | 106 | 0 | .013546 | 0 |
+| GNPS | 83 | 83 | .018293 | .018293 |
+| MassBank | 10 | 0 | .001634 | 0 |
+| MoNA | 36 | 31 | .004819 | .004119 |
+| MS-DIAL | 4 | 0 | .002801 | 0 |
+| Pluskal | 26 | 0 | .002334 | 0 |
+| RIKEN | 48 | 8 | .007586 | .001120 |
+| Spectraverse | 16 | 13 | .004993 | .004993 |
+
+Under strict exclusions, missing positive energy accounts for all .028525 omitted movement upside. The two Enveda sources together carry .018367 potential across 156 owners, or .009788 across 96 if every candidate must also be held out. Preserve both the broad and complete-slate contrasts, and separate the Enveda sources from older acquisition failures. An improvement concentrated on unsupported synthetic conditions would need additional evidence before extrapolation to leaderboard data. The [downstream judge](2026-12-11_v34_slate-judge.md) owns model contrasts. No leaderboard estimate, selection or protected read here.
+
+The [projection](../../scripts/v34/slate_inputs.py) and [fill](../../scripts/v34/slate_inputs_fill.py), [eligibility](../../scripts/v34/slate_inputs_ancestry.py), [power](../../scripts/v34/slate_inputs_power.py), [source checks](../../scripts/v34/slate_inputs_selection.py) and [tests](../../tests/test_v34_slate_inputs.py) use signed inputs and immutable outputs. The [projection directory](../../data/tmp/v34_slate_20261211/) holds 5.4 MiB excluding the separate physical export. Keep all of its signed arrays for dependent studies.

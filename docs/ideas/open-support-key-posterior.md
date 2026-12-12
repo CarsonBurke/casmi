@@ -146,3 +146,21 @@ Failure locus: implementation. Two concrete bottlenecks remain below the `W1 0.7
 Upgraded `Issuer v3.0` with (1) `base4_only` `FitGateV2Model` (`s1u_v5`, `e2e_v2`, `fwd6_expl`, `e2e_v10`, excluding domain-shifting `su31_ll_fwd`; lifts `NP500 mean_fg_eff` `0.860 -> 0.917`, `ctrl_q_lo=0.925` keeps `db_perm <= 0.100`) and (2) a 32-unit SiLU Residual MLP initialized at the exact convex `v3.0` optimum (`mlq 33610`, `385 s`, `2.91 GB` anon, 100% from-scratch 5-fold W1-OOF on `main` `54f9009d3`). Lifted `W1_All` to `0.74990` (`+0.00582` vs `v3.0`, `+0.00919` vs `v13`, raw `W1_2750 +0.01073` vs `.526` `v8`), `W1_C3` to `0.59714` (beating `v2.3` `0.59613`), and `NP500` to `0.80753` (`+0.01023` vs `v3.0`, `+0.00729` vs `v2.3`), with ALL 3 SwapGuard gates STRICT PASS (`term_perm 0.07781`, `common_rho 0.08075 [429/500]`, `perm_c1_fp 0`, `db_perm 0.09913`, `u_phys_perm 0.09413`), while `H1` moved from `0.57054` (`v3.0`) to `0.54309` (`21/154` non-DB R1 calls vs `12/154` in `v3.0`; `BMG 0.73949`). [Record](../experiments/2026-12-06_specworld_issuer-v3-exact-key-posterior.md)
 
 Failure locus: training-signal. Because W1 has 42% C3 prevalence, the unconstrained Residual MLP learns to boost non-DB challengers on borderline queries (`W1_C3 +0.0113`), which transfers as extra non-DB Rank-1 theft on 100% DB-present OOD `H1` (`12 -> 21/154`). Restricting the non-linear residual to DB-vs-DB or training with OOD-calibrated non-DB prevalence is the direct path to holding `v3.0`'s `H1 0.571` together with `v3.1`'s `W1 0.750 / NP500 0.808+`.
+
+### 2026-12-11: Supervise the missing event directly
+
+[Corrected rival factorial](../experiments/2026-12-11_posterior_rival-attention.md) on 1,808 external training questions, 227 misses. The outside head improved Brier from .09198 to .07926 on the 1,012 development views but supplied no supported rank improvement. No adaptive search action was tested.
+
+Failure locus: objective
+
+### 2026-12-11: Avoid conditioning live training on successful search
+
+[Outside head](../experiments/2026-12-11_v33_outside-mass.md) on the live physical representation. Checksummed manifests distinguish true misses from unlabelled serving bags. It passes numerical and gradient isolation checks, including a measured-pair training fixture. Joint training as a search policy still requires a prospective gain in discovery at fixed cost.
+
+Failure locus: pending
+
+### 2026-12-11: Test whether a bigger shortlist spends useful evidence
+
+[Shortlist replay](../experiments/2026-12-11_discovery_shortlist.md) on 845 owners. All omitted candidates added under the existing scores recovered two of 24 and gained .000361. An oracle choosing the best subset of those rows could gain only .000567. Original search rank and score gaps cost omitted truths a median 4.848 logits. Widening training support or changing the evidence remains open.
+
+Failure locus: inputs

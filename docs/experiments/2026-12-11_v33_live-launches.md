@@ -3,7 +3,7 @@ date: 2026-12-11
 line: v33
 arm: live-launches
 status: completed
-result: "Real K4 fold-1 sample matched 463 CPU fields including 399 gradients. Sampled-grid bytes halved. At accumulation 8 and log interval 10 the projected dispatch count fell by 7.87%. No CUDA timing."
+result: "CPU K4 matched 463 fields. CUDA eight K128 cases 171.27→134.94 ms per training call, same top one and top-25 sets. Some lower ranks moved on repeats and treatment."
 topics: speed, forward-model, training-recipe
 ---
 
@@ -51,3 +51,9 @@ Two static uploads carry all candidate, peak and template metadata for the micro
 ### 2026-12-11 · Optional hardware comparison for separate admission
 
 Use the same script with `--device cuda` from a checkout containing 540e8c770. Interleave ABBA over the eight K128/Kgrad32 training examples of 36090 (positions 0, 2, 4, 5, 8, 9, 11, 13). One warmup per arm. Both arms use BF16, the same initialized weights, prepacked inputs and train-time randomness. Time synchronized forward, loss and backward only. Exclude the changed diagnostic evaluated on every 80th bag, EMA, decay, optimizer, packing and scalar comparisons. Require unchanged masks, slots and top-1, and compare score and gradient deltas to A/A. Predict 0–12% lower synchronized time and gradient cosine above .99999. Floor ~6 GPU-s for 32 measured calls. Estimate 25–70 GPU-s and .02 CPU-h including warmup, import, model initialization, digests and checks. Minimum host footprint of one checkpoint, one streamed shard and two retained output sets about 1.5 GiB, expect 3–4 GiB. Expected VRAM 7–12 GiB from the smaller training roster with ≤98304 padded slots and ≤196608 pairs. Proposed admission 6G host, two CPUs, 15 GiB VRAM, 110s cap, priority 2. No hardware result yet.
+
+### 2026-12-11 · CUDA with nonzero judge readouts
+
+36425 ran the preregistered 0d77966b5 launcher. A 2.7403s and B 2.1590s over 16 calls apiece (171.27→134.94 ms, 21.21% lower). Seven of eight ABBA pairs favored B, median A/B 1.225. Two ratios exceeded 1.7. The effect exceeds the prediction on this small and contended sample. A and B include changes since 540e8c770, both with deliberately perturbed readouts. The [previous profile](2026-12-11_v33_live-scoring.md) has different initial conditions and cannot be multiplied into this result.
+
+All 431 returned fields including 399 gradients covered with discrete values identical. No change of first or top-25 sets. The repeated original changed 14 total-score slots vs its own first call. Both B calls together changed 22 relative to the first A. Maximum total score difference .00153 on A and .00180 on B. Minimum gradient cosine .9999871 on A and .9999880 on B, below prediction for both. BF16 arithmetic and scheduling can move internal ranks on this path. Profile CPU 14.37s, 3.34 GiB RSS, 2.8 GiB anon, allocated GPU peak 2.12 GiB, process peak 4.5 GiB. Outer mlq received a unitless 15 (parsed as 1M floor), while gpuscope enforced the intended 15 GiB. Use an explicit G suffix in mlq. No OOM, training, or promotion.

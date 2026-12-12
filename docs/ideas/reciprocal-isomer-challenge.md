@@ -50,3 +50,15 @@ Failure locus: comparison. Park a reciprocal fine-tune until a scored evaluation
 On 1,512 e180/timsTOF pairs, single-direction accuracy is 99.40% and both-correct is 98.81%. The gap is .60 pp [.34,.88], well below the 10-point gate. Public pooled gap is 5.23 pp [3.88,6.65], with a harder QTOF cell at 14.23 pp [10.39,18.08]. The measured gaps closely match the independent directional reference within those cells. [Held four-cell read](../experiments/2026-11-29_ideate-system_forward-reciprocal-held.md)
 
 Failure locus: comparison. Easy cross-family pairs already saturate the primary domain. A benchmark of nearest confusable drawings would address a different question.
+
+### 2026-12-11: Paired assignment on measured formula mates
+
+[Training implementation and controls](../experiments/2026-12-11_v33_paired-exchange.md) exercise the signed difference of two physical decisions, including a separate balanced single-query objective and a one-sided-win diagnostic. This tests the assignment part of the idea with two complete structures. Recovery of missing bonds, prospective prediction of changed ions and transfer to unmeasured rivals remain open.
+
+Failure locus: pending
+
+### 2026-12-11: Reciprocal evidence on actual v32 losses
+
+[Open-reference support](../experiments/2026-12-11_v33_isomer-evidence.md) resolves 259 DB winners into 136 generated and 123 DB truths. Among the 90 same-formula DB losses, four support reciprocal comparisons after acquisition and copy exclusions. All four have a positive assignment margin, three favor the correct structure in both directions, and only one permits a comparison with both queries from one library and both references from another.
+
+Failure locus: data. Most actual rivals lack the required measurements. Evaluate transfer on unseen rivals and report misses independently of the paired assignment metric.
