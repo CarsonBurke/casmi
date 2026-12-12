@@ -42,6 +42,7 @@ def build():
     return raw.finish(), cols
 
 
+@pytest.mark.slow(reason="Cold native CPU path and independent adjacency traversal JIT.")
 def test_all_directed_native_paths():
     raw, cols = build()
     stats = issue.audit(raw, [(np.array([0]), np.array([0]), cols)])
@@ -75,6 +76,7 @@ def test_missing_axes_fail_closed():
 
 
 @pytest.mark.gpu
+@pytest.mark.slow(reason="Cold Triton compilation and captured replay of a degree-five graph.")
 def test_overlay_replaces_only_live_affected_cuts():
     raw, cols = build()
     with torch.cuda.stream(torch.cuda.Stream()):
@@ -117,3 +119,41 @@ def test_overlay_replaces_only_live_affected_cuts():
         roots.zero_()
         graph.replay()
         assert not roots.count_nonzero() and not env.count_nonzero()
+
+
+@pytest.mark.slow(reason="Cold portable graph codec and native atom summary JIT.")
+def test_portable_recovery_from_authenticated_tile(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    import pyarrow as pa
+
+    from scripts.discovery import observed_sites as codec
+    from scripts.discovery import observed_sites_build as packer
+
+    monkeypatch.setattr(codec, "PHYSICAL", 1)
+    monkeypatch.setattr(codec, "TILE", 1)
+    monkeypatch.setattr(codec, "BUFFER", 1024)
+    raw, cols = build()
+    blob = packer.pack(cols, 0, 1)
+    body = pa.Codec("zstd").compress(blob, asbytes=True)
+    (tmp_path / "native.zst").write_bytes(body)
+    block = (len(body), len(blob), hashlib.sha256(body).hexdigest())
+    identity = json.dumps(
+        dict(schema=codec.FORMAT, tile=1, physical=1, blocks=[block], bytes=len(body))
+    ).encode()
+    (tmp_path / "identity.json").write_bytes(identity)
+    pin = hashlib.sha256(identity).hexdigest()
+    bridge = SimpleNamespace(sid=np.array([-1, 0], np.int32), whole=np.zeros((2, 24), np.uint8))
+    bridge.whole[1, 5] = 66
+    sites = np.zeros((2, 48, 8), np.uint8)
+    sites[1, 9, 2] = 128
+    loaded = s.portable(bridge, sites, tmp_path, pin)
+    assert np.array_equal(loaded.roots, raw.roots)
+    assert np.array_equal(loaded.counts, raw.counts)
+    assert loaded.locate(bridge, sites).tolist() == [-1, 0]
+    with pytest.raises(ValueError, match="identity"):
+        s.portable(bridge, sites, tmp_path, "0" * 64)
+    bridge.role = "historical"
+    with pytest.raises(ValueError, match="historical"):
+        s.portable(bridge, sites, tmp_path, pin)
