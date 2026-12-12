@@ -88,3 +88,15 @@ Failure locus: objective
 [Transfer](../experiments/2026-12-12_discovery_valence-guided-v13.md) the owner-specific evidence from 41255 to the v13 generated source by exact child graph. Measure ranking, conditional importance of support and how many absent keys can actually be supplied.
 
 Failure locus: pending
+
+### 2026-12-12: Guided agreement on ship_raw
+
+[41274 and 41286](../experiments/2026-12-12_discovery_valence-guided-v13.md) found no new owner coverage from the guided search on v13 and +.000128 RR with a simultaneous interval crossing zero. Of 19 masked misses eight have a one-step reverse witness. Among 17 residual E180 there are just eight viable parents across six targets, all outside the curated subsets. Existing catalogue and generated menus add six E180 even after gating. The sharpest remaining comparison concerns those already ranked proposals.
+
+Failure locus: inputs
+
+### 2026-12-12: Insertion from exact alternative rankings
+
+[Check actual joint ordinal positions](../experiments/2026-12-12_discovery_valence-inserts.md) against v13 and against both unmasked Duplex baselines. Preserve the incumbent head in the primary intervention, admit only generated keys the other reader ranks high enough to justify a paid position.
+
+Failure locus: pending

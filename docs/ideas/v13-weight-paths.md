@@ -30,6 +30,8 @@ Failure locus: pending
 
 [41156](../experiments/2026-12-12_discovery_v13-source-impact.md) decomposed the raw .25 Duplex update on all 421,417 archived scores. Holding channel mass preserved most of the measured drop (−.006273 vs −.006426 mixed). Holding the full order of source slots, member permutation cost .003977 while hypothesis permutation gained .000544 with simultaneous interval [−.000553,.001642]. The [portable interface](../experiments/2026-12-12_discovery_v13-portable.md) exercised three independent additive variants using the same loaded frozen v13 slate and native projection.
 
+Failure locus: comparison. The 41156 contrast changes the within-channel ordering on exposed examples.
+
 Failure locus: decision rule and comparison. Additive native evidence perturbs the stronger within-member rankings even at fixed source mass. The archive shares supervised exposure, so it cannot identify held-channel calibration.
 
 ### 2026-12-12: 41123 all-offer Duplex and 41138 exact provider

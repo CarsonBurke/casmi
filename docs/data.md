@@ -6362,3 +6362,11 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_retrieval_free_20261212/` | 813,421,322 | Balanced 141,564 production fit and 751,943 prices | retrieval_free, issue → retrieval_free_grade |
 | `discovery_ion_measure_20261212/` | 3,490,922,743 | Three 70,902 FIT high-weight decoder fits and 18,038 TRAIN prices | ion_measure → ion_measure_issue → retrieval_support_grade |
 | `discovery_v13_portable_20261212/` | 155 kB | 59392985-compatible private launcher, hooks and local eight-query replay | v13_portable → provider verification |
+| `discovery_predictive_ion_20261212/` | 16,648,470 | FIT 39785 and raw Duplex panels | predictive_ion_fit, issue → predictive_ion_grade |
+| `discovery_retrieval_null_20261212/` | 12,527,035 | 751,943 raw components and 70,902 FIT reference | retrieval_null → retrieval_null_grade |
+| `discovery_atom_ion_20261212/` | 66,126,347 | 61,952 FIT owners, 4,008 internal selection | atom_ion_train → atom_ion_issue |
+| `discovery_atom_menu_20261212/context/` | 9,955,271 | history, prospective and W1 all valid drawings at eight views | atom_ion_issue → atom_menu_grade |
+| `discovery_retrieval_early_20261212/` | 12,297,952 | 751,943 literal positions, four interim training checkpoints | retrieval_early → retrieval_early_grade |
+| `discovery_retrieval_blockage_20261212/` | 43,141 | 751,943 slots on W1, H1 and NP500 | retrieval_blockage → aggregate diagnostics |
+| `discovery_atom_uniform_20261212/` | 66,126,541 | uniform rivals, 61,952 FIT + 4,008 internal | atom_transfer → uniform issue |
+| `discovery_atom_menu_20261212/uniform/` | 9,957,839 | 709,093 slots history/prospective/W1 | atom_transfer → atom_menu_grade |

@@ -61,3 +61,9 @@ That is a statement about the panels, not the prior: no measurement was made. Th
 non-plate truths (the hidden board is one; see the D1 `rows_lowlit_np` probe in `famous-truth-selection-prior`).
 
 Failure locus: data
+
+### 2026-12-12: Applicant-independent evidence and non-spectral deposits
+
+[Source selection](../experiments/2026-12-12_discovery_source-selection.md) separates registration and word-form features from allowlisted suppliers and excludes recognized source plates. Performance by collection remains descriptive, with an additional family-isolated FIT test.
+
+Failure locus: pending

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-ion
-status: running
-result: unknown
+status: completed
+result: "41275, 41283, 41285. Joint vs ion +.01372 [−.00048,.02792] history and +.00572 [−.00626,.01769] prospective. Joint .25 on W1 −.00436 [−.01107,.00235]."
 topics: architecture, inverse, forward-model, neural-ranker
 code: src/casmi/inverse/atom_ion.py
 scratch: data/tmp/discovery_atom_ion_20261212/
@@ -46,3 +46,15 @@ Warmed 9.56ms/update. LayerNorm scale and offset gradient 1.46ms, forward .51ms 
 ### 2026-12-12 · 41266/67 full fit decision
 
 Two fixtures pass. Real replay medians 7.06/8.07ms for 24/32 sites, 2.50 GiB process RSS, 1.77 anon, 8.22 GiB reserved. Include 41265/73 verified deterministic atom lookup (expected ~.2ms per update savings). Full 11,616 steps at measured widths ~87s plus 9 × 1.83s full validations, ~8s cold load and capture. Forecast 115 GPU-s, .034 CPU-h and 3.1 GiB RSS with ~1.8 GiB anon and mapped input. Arithmetic floor ~26s dense + ~5s loading excluding attention, optimizer, irregular operations and validation. 5G host 14G device 2 CPUs 171s with compilation variance.
+
+### 2026-12-12 · Issuance profile
+
+Encode each scan group at eight fixed views once, reuse across historical menus. Score one molecule per position and average logits. Time up to four chunks of at most 2,048 graphs per length bucket per role with no prediction output, plus all data loading and view encoding. Predict 13 GPU-s and .005 CPU-h, 3 GiB RSS vs ~5s fixed load, ~1.5 GiB anon and subsecond ideal dense compute. Allow cold compilations, 6G host and 10 GiB device, 2 CPUs 36s.
+
+### 2026-12-12 · 41275 fit and 41282 profile
+
+41275 selected epoch 20 joint NLL 2.42365. RR .07708/.51312/.51068 on 4,008 reached. Epoch 24 .07572/.51678/.51322 and global/joint NLL 2.33025/2.47577. Local scores worsen held calibration as training continues. 104.48s elapsed, 105.51 CPU-s, 2.56 GiB RSS, 1.76 anon and 8.18 GiB VRAM reserved. 41281 grouping fixture passed. 41282 cold 5.76s, 2.33 GiB RSS, 1.57 anon. Warm 19.24ms/8192 at 24, 21.45ms/4096 at 64. Full issue projects 2.4s GPU work plus 4s staging and ~2s launch, .003 CPU-h 9 GPU-s 2.5 GiB RSS vs 1.57 GiB anon plus mapped rows. Allow new tail shapes. 4G host 8 GiB GPU 2 CPUs 23s.
+
+### 2026-12-12 · 41283 and 41285 interpretation
+
+41283 sealed 5955f0fc854492ec9c43d381d4605a9f38f5709f36c33f35885756fd09de2ad9, 6.64s, 7.61 CPU-s, 2.33 GiB RSS, 1.56 anon, 2.06 reserved. [41285 independent comparison](2026-12-12_discovery_atom-menu.md). Historical .16652→.18024, prospective .37915→.38486. At .25 with group mass preserved, historical −.00213, prospective +.00612 [.00020,.01205], W1 −.00436. Joint calibration worse than ion on all three. W1 raw .04296. On 571 reached member answers, limiting to member alternatives moves .03858 to .28313. The graph never saw generated alternatives in training. Even among members it misses the incumbent by a wide margin. No deployment. Independent review found no gradient or alignment defect. The local term operates on four averages of soft site matches with peak weights independent of each candidate, so this test cannot assess the learnability of joint site assignment.
