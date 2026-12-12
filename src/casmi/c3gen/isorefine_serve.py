@@ -7,6 +7,7 @@ Decodes directly from `CleanQueryBag` objects (no `WriterPack` dependency), usin
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -24,13 +25,13 @@ from casmi.chem import ELEMENT_INDEX, formula_mass, metric_key, parse_formula
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace
 from casmi.denovo.tokens import stereo_free
 from casmi.spectra import AdductVocab
-DEFAULT_SPECGEN_V4_SPECUNI_TRUNK: str = "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt"
 from casmi.writer.isorefine import IsoRefineWriter, fill_isorefine_context_chunk
 from casmi.writer.specgen import SpecUniTrunkWrapper
 
 RDLogger.DisableLog("rdApp.*")
 
 DEFAULT_ISOREFINE_V11_CKPT = Path("runs/isorefine/v11_distill_real_ls0/best.pt")
+DEFAULT_SPECGEN_V4_SPECUNI_TRUNK: str = "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt"
 
 _DEFAULT_ADDUCT_NAMES: tuple[str, ...] = (
     "[M+2Na-H]+",
@@ -182,6 +183,84 @@ def build_acquired_from_bags(
     return acq, bag_scan_rows
 
 
+ACQUISITION_POLICY = "acquisition-v1"
+
+
+def _acquisition_key(acq: Acquired, rows: np.ndarray, seed: int) -> bytes:
+    """Hash the writer's observations, independent of IDs, offsets, proposals and other queries."""
+    scans = []
+    for i in rows:
+        ss = slice(acq.peak_off[i], acq.peak_off[i + 1])
+        h = hashlib.blake2b(digest_size=16, person=b"iso-scan-v1")
+        for field, dtype in (
+            (acq.s_adduct[i], "<i2"),
+            (acq.s_ce[i], "<f4"),
+            (acq.s_pmz[i], "<f8"),
+            (acq.p_mz[ss], "<f4"),
+            (acq.p_w[ss], "<f4"),
+        ):
+            h.update(np.asarray(field, dtype=dtype).tobytes())
+        scans.append(h.digest())
+    h = hashlib.blake2b(digest_size=16, person=b"iso-acq-v1")
+    h.update(str(int(seed)).encode("ascii"))
+    for digest in sorted(scans):
+        h.update(digest)
+    return h.digest()
+
+
+def _uniforms(keys: Sequence[bytes], temperature_index: int, rounds: int, length: int, width: int) -> np.ndarray:
+    """One uniform per token step and trajectory. Each round starts at its own fixed offset."""
+    out = np.empty((rounds, length, len(keys), width), dtype=np.float32)
+    for i, key in enumerate(keys):
+        seq = np.random.SeedSequence(int.from_bytes(key, "little"), spawn_key=(temperature_index,))
+        rng = np.random.Generator(np.random.PCG64(seq))
+        out[:, :, i] = rng.random((rounds, length, width), dtype=np.float32)
+    return out.reshape(rounds, length, len(keys) * width)
+
+
+class _AcquisitionWorkspace(GuidedDecodeWorkspace):
+    """Keep both random draws and early stopping independent of the other batch members.
+
+    A small mutable table feeds all token steps in a captured graph. A query that
+    has stopped cannot produce new completed draws while a neighbor continues.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._draws = torch.zeros((self.length, self.total), device=self.token.device, dtype=torch.float32)
+
+    def _sample_tokens(self, probs: torch.Tensor) -> torch.Tensor:
+        # step() advanced the device cursor from BOS 0 to the next output position.
+        u = self._draws.index_select(0, self.cond_cache.position.reshape(1)).T
+        cdf = probs.float().cumsum(-1)
+        # u is in [0, 1). Including ties skips leading and interior forbidden tokens.
+        return (cdf / cdf[:, -1:] <= u).sum(-1)
+
+    def _enough_finished(self, frac: float) -> bool:
+        finished = self.done | ~self.score_cond.isfinite()
+        quota = max(1, math.ceil(float(frac) * self.width))
+        stopped = finished.view(self.q_batch, self.width).sum(1) >= quota
+        stopped |= self.cond_cache.position >= self._limits
+        unfinished = ~self.done.view(self.q_batch, self.width)
+        self.score_cond.view(self.q_batch, self.width).masked_fill_(stopped[:, None] & unfinished, -torch.inf)
+        return bool(stopped.all())
+
+    def sample_acquisitions(self, heavy, hydrogens, draws: np.ndarray, early_exit_frac: float):
+        if self.grammar is None or not 0 < early_exit_frac <= 1:
+            raise ValueError("acquisition-v1 requires constrained sampling with fraction in (0, 1]")
+        if draws.ndim != 3 or draws.shape[1:] != self._draws.shape or not len(draws):
+            raise ValueError("misaligned acquisition draws")
+        self._limits = (heavy.sum(-1) * 3 + 16).clamp_max(self.length - 1)
+        samples = []
+        for table in torch.from_numpy(draws):
+            self._draws.copy_(table)
+            samples.append(super().sample_rounds(heavy, 1, hydrogens=hydrogens, early_exit_frac=early_exit_frac))
+        if len(samples) == 1:
+            return samples[0]
+        dim = 0 if self.q_batch == 1 else 1
+        return tuple(torch.cat(tensors, dim=dim) for tensors in zip(*samples, strict=True))
+
+
 class IsoRefineServeRunner:
     """Self-contained GPU runner for `IsoRefine v1.1` on `CleanQueryBag`s."""
 
@@ -201,7 +280,7 @@ class IsoRefineServeRunner:
         self.amp_dtype = amp_dtype
         self.adduct_vocab = AdductVocab(list(_DEFAULT_ADDUCT_NAMES))
         self._gws: GuidedDecodeWorkspace | None = None
-        self._gws_key: tuple[int, int, int, int, int, int] | None = None
+        self._gws_key: tuple[int, int, int, int, int, int, str | None] | None = None
 
     def close(self) -> None:
         """Release any persistent CUDA-graph workspace held by this runner."""
@@ -227,7 +306,7 @@ class IsoRefineServeRunner:
         if not getattr(orig_init, "_isorefine_patched", False):
             def _patched_init(self_m, cfg, *a, **kw):
                 if not hasattr(cfg, "use_v8_peak_phys"):
-                    setattr(cfg, "use_v8_peak_phys", False)
+                    cfg.use_v8_peak_phys = False
                 return orig_init(self_m, cfg, *a, **kw)
             _patched_init._isorefine_patched = True  # type: ignore[attr-defined]
             MultiScanBagEncoder.__init__ = _patched_init  # type: ignore[method-assign]
@@ -277,8 +356,15 @@ class IsoRefineServeRunner:
         graph_chunk: int = 4,
         early_exit_frac: float = 0.90,
         seed: int = 20261203,
+        sampling_policy: str | None = None,
     ) -> list[list[IsoRefineProposal]]:
-        """Decode up to `max_proposals` unique formula-exact C3 proposals per bag."""
+        """Decode formula-exact proposals. None preserves the historical batch RNG.
+
+        acquisition-v1 isolates sampling and termination at fixed logits. A
+        matched replay must bind the same explicit policy across all arms.
+        """
+        if sampling_policy not in (None, ACQUISITION_POLICY):
+            raise ValueError(f"Unknown IsoRefine sampling policy {sampling_policy!r}")
         n = len(bags)
         if n == 0:
             return []
@@ -323,6 +409,10 @@ class IsoRefineServeRunner:
         sub_bags = [bags[i] for i in valid_idxs]
         formulas = np.stack(f_vecs_all, axis=0)
         acq, spectra = build_acquired_from_bags(sub_bags, self.vocab, adduct_vocab=self.adduct_vocab)
+        keys = (
+            [_acquisition_key(acq, rows, seed) for rows in spectra]
+            if sampling_policy == ACQUISITION_POLICY else None
+        )
 
         L = int(self.model.config.max_len)
         counts = torch.as_tensor(formulas, device=self.device)
@@ -371,7 +461,7 @@ class IsoRefineServeRunner:
         eff_qb = max(1, int(q_batch))
         mc_len = int(mem_cond.shape[1])
         ctx_len = int(ctx_mem.shape[1]) if ctx_mem is not None else 0
-        ws_key = (eff_qb, int(width), L, int(graph_chunk), mc_len, ctx_len)
+        ws_key = (eff_qb, int(width), L, int(graph_chunk), mc_len, ctx_len, sampling_policy)
         all_ids, all_sc, all_dn = [], [], []
 
         for ti, temp in enumerate(temps):
@@ -390,7 +480,8 @@ class IsoRefineServeRunner:
                 if self._gws is None or self._gws_key != ws_key:
                     if self._gws is not None:
                         self._gws.close()
-                    self._gws = GuidedDecodeWorkspace(
+                    workspace = GuidedDecodeWorkspace if keys is None else _AcquisitionWorkspace
+                    self._gws = workspace(
                         self.model,
                         self.vocab,
                         mc_b,
@@ -415,18 +506,27 @@ class IsoRefineServeRunner:
                     self._gws.set_temperature(float(temp))
                     self._gws.update_memory(mc_b, mkc_b, None, None, cm_b, cmk_b)
 
-                if a == 0:
-                    self._gws.rng.manual_seed(seed + 100 * ti)
-
-                max_heavy_b = int(heavy[idx].sum(dim=-1).max().item())
-                max_steps_b = min(L - 1, max_heavy_b * 3 + 16)
-                b_ids, b_sc, _b_sp, b_dn = self._gws.sample_rounds(
-                    heavy[idx],
-                    rounds,
-                    hydrogens=hydrogens[idx],
-                    max_steps=max_steps_b,
-                    early_exit_frac=float(early_exit_frac),
-                )
+                if keys is None:
+                    if a == 0:
+                        self._gws.rng.manual_seed(seed + 100 * ti)
+                    max_heavy_b = int(heavy[idx].sum(dim=-1).max().item())
+                    max_steps_b = min(L - 1, max_heavy_b * 3 + 16)
+                    b_ids, b_sc, _b_sp, b_dn = self._gws.sample_rounds(
+                        heavy[idx],
+                        rounds,
+                        hydrogens=hydrogens[idx],
+                        max_steps=max_steps_b,
+                        early_exit_frac=float(early_exit_frac),
+                    )
+                else:
+                    if not isinstance(self._gws, _AcquisitionWorkspace):
+                        raise RuntimeError("IsoRefine sampling policy does not match captured workspace")
+                    batch_keys = [keys[i] for i in row_order[a:z]]
+                    batch_keys.extend([batch_keys[-1]] * (eff_qb - bs))
+                    draws = _uniforms(batch_keys, ti, rounds, L, width)
+                    b_ids, b_sc, _b_sp, b_dn = self._gws.sample_acquisitions(
+                        heavy[idx], hydrogens[idx], draws, float(early_exit_frac)
+                    )
                 ids_t[a:z] = b_ids.numpy().reshape(eff_qb, actual_d, L)[:bs]
                 sc_t[a:z] = b_sc.numpy().reshape(eff_qb, actual_d)[:bs]
                 dn_t[a:z] = b_dn.numpy().reshape(eff_qb, actual_d)[:bs]

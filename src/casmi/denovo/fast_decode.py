@@ -7,8 +7,8 @@ the existing KV cache; no cache object or device allocation changes at replay.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
 import math
+from collections import OrderedDict
 
 import torch
 import torch.nn.functional as F
@@ -449,8 +449,11 @@ class GuidedDecodeWorkspace:
                 logp_cond, logp_prior, probs = self.guided_probs(logits_cond, logits_prior)
             else:
                 logp_cond, logp_prior, probs = self.cond_probs(logits_cond)
-            token = torch.multinomial(probs, 1, generator=self.rng)[:, 0]
-            self.finish_sample(logp_cond, logp_prior, token)
+            self.finish_sample(logp_cond, logp_prior, self._sample_tokens(probs))
+
+    def _sample_tokens(self, probs: torch.Tensor) -> torch.Tensor:
+        """One draw per trajectory. Specialized workspaces may own fixed random inputs."""
+        return torch.multinomial(probs, 1, generator=self.rng)[:, 0]
 
     def set_guidance(self, guidance: float) -> None:
         if not self.use_prior and guidance != 0.0:
