@@ -2,9 +2,9 @@
 date: 2026-12-12
 line: discovery
 arm: trajectory-contrast
-status: running
+status: completed
 topics: architecture, inverse, training-recipe, dev-panels
-result: unknown
+result: "40802/01 original products 845/1,438. Direct vs six RR −.00433 [−.01231,.00365] / −.00157 [−.00753,.00438]. Exact +.00041/+.00210, only +.00020/+.00023 vs its own erasure."
 code: scripts/discovery/trajectory_contrast*.py, src/casmi/inverse/trajectory_contrast*.py
 scratch: data/tmp/discovery_trajectory_contrast_20261212/
 ---
@@ -34,3 +34,24 @@ Five fixtures passed including initial zero value and nonzero learning gradient,
 28,950/70,902 first-ranked FIT candidates have exact support peers in the full 128 offers. 49,585 have direct-only peers. Mean leader class sizes 2.23 and 6.87, median 1 and 3. Truncating the 128-entry support at 64/96/120/127 would remove members of the leader's class in 5,134/2,818/944/158 exact vs 22,550/16,058/7,832/1,773 direct. These are membership changes determined without answers. The size of the change in posterior probability need not track these counts.
 
 11.17 ms and 11.23 ms per warm batch. Peak 23.98 GiB reserved and 21.31 allocated. Subject to lead approval, full fits 4 CPUs 4 GiB host 26 device 98s .027 CPU-h 68 GPU-s, 2.6 GiB anonymous and 4.0 RSS vs 40613 measured 2.52/3.92. Useful work 49.6s updates and 14.1 placement. Raw issue 2 CPUs 4 GiB host 6 device .005 CPU-h 21 GPU-s cap 47s. 2.4 anonymous 3.5 RSS and 3.9 reserved device vs 40638 measured 2.23/3.18/3.42. Price and group CPU controls 2 CPUs 4 GiB 48s .008 CPU-h 1.8 anonymous and 2.8 RSS vs 40652 .67/1.13 plus raw class reconstruction. Grade both roles separately 2 CPUs 5 GiB 62s .007 CPU-h per role, 1.5 anonymous 3.2 RSS vs 40654/55 .0046 CPU-h 1.34/2.94. Additional CPU fixtures as above and planning uses same fixture envelope. No extra members or populations.
+
+### 2026-12-12 · Recovered FIT and two exposed grades
+
+[40755 fit](../../data/tmp/discovery_trajectory_contrast_20261212/fit/fit.json) e0c7c3b1 and [40772 raw](../../data/tmp/discovery_observed_event_20261212/trajectory_contrast_issue/issue/receipt.json) afddf9be completed before handoff. Each 20,394-parameter refit used 65,960 reached of 70,902 FIT menus for each of four epochs. Last online retained top-one .76680/.76883 and NLL .64988/.64853 exact/direct. Worker 66.87s including 16.72 staging, 84.04 scope CPU-s, 3.85 GiB RSS, 2.45 anonymous and 23.98 device. Raw 9.63 scope CPU-s, 3.25 RSS, 2.23 anonymous and 2.79 device. [40786 prices](../../data/tmp/discovery_observed_event_20261212/trajectory_contrast_issue/prices/receipt.json) ef8e1210 preserved the scalar and six controls exactly. 10.99 CPU-s, 2.09 GiB RSS and 1.27 anonymous. 40798 passed two fixtures for peer populations, padding and stable deletion.
+
+[40802 history](../../data/tmp/discovery_observed_event_20261212/trajectory_contrast_issue/history_grade.json) 69a75d7e and [40801 prospective](../../data/tmp/discovery_observed_event_20261212/trajectory_contrast_issue/prospective_grade.json) 70be78ab. Original products, historical 845 weighted .85 members and .15 masked, prospective all 1,438, misses zero. 8,192 family draws, simultaneous 95% intervals over all 29 paired RR contrasts. 17.07/15.51 CPU-s, 2.75/2.94 GiB RSS and 1.24/1.38 anonymous. [Grader](../../scripts/discovery/trajectory_contrast_grade.py).
+
+|Products RR@25|History|Prospective|
+|---|---:|---:|
+|40469 scalar|.545285|.757743|
+|40613 six|.550474|.760009|
+|Direct|.546145|.758437|
+|Direct without assignment|.542706|.755786|
+|Direct reversed|.544287|.758764|
+|Exact|.550882|.762105|
+|Exact without assignment|.550682|.761878|
+|Exact reversed|.551813|.762835|
+
+Direct minus six −.00433 [−.01231,.00365] / −.00157 [−.00753,.00438]. Exact minus six +.00041 [−.00865,.00947] / +.00210 [−.00294,.00713]. Direct assignment vs erasure +.00344 [−.00275,.00963] / +.00265 [−.00081,.00611] partly offsets a weaker base. For 39845 cross, 327/845 and 482/1,412 active leaders had exact rivals, 549 and 840 direct. 26 empty prospective menus remain in RR. Conditional NLL against exact peers of the answer on 226 and 420 owners, direct vs six −.00246/−.00476, direct vs reversed −.00175/+.00086. Exact vs six +.00978/−.00616, exact vs reversed +.00229/−.00095. All simultaneous intervals within each conditional population span zero. Predicted gains against exact peers and assignment reversal did not materialize.
+
+At nominal widths 64/96/120/127, erasing marginal candidates deleted 37/18/3/0 direct winners and 35/15/2/0 prospective. Among fixed survivors class normalization alone changed 2/1/0/0 first choices on both rosters and 78/30/9/2 vs 166/80/25/1 sets of 25. Recomputing formula and class at 96 changed one first on each and 42/113 sets of 25. Maximum disagreement in retained same-class log odds below 1.5e−14. The small first-place effect of deletion does not explain the weak assignment read. No deployment change. Test whether a candidate-wide charge allocation changes site comparisons with repeated support in [charge-flux](2026-12-12_discovery_charge-flux.md).

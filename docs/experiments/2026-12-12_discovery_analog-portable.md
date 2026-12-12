@@ -32,3 +32,7 @@ All 5,454,991,157 equation counts pass before access to the retired original cap
 ### 2026-12-12: 40760 closed 15,182 measured groups
 
 plan.json 1021ad54b35d2c02bc39f6bf71d3311e134b0c0e8d48998c05e9f0016097a087 closes all 18,030 requests, 5,454,991,157 actions and 39,218 selected edges under the tied and continuous stress test with exact probabilities. 3,723,793 complementary inventory pairs and 174,438,521 active fragments. 2.37 s planning plus 2.92 s complete action audit and 1.87 s sample check and release. 11.53 CPU-s, 1.71 GiB anon and 2.22 GiB RSS. Invoke the pre-registered 40125 cap projection. Update expected peak to 2.5 GiB anon and 2.9 GiB RSS based on actual sparse coordinates and prices, irreducible 1.3 GiB plus a measured .5 GiB of imports.
+
+### 2026-12-12 · 40764 balanced cap projection
+
+[Receipt](../../data/tmp/discovery_analog_portable_20261212/caps.json) records 174,438,521 active finite prices in [−16.164,19.097] at 40125 on the two exposed roles. Projection 3.877s, 1.629 GiB device reserved, 9.933 process CPU-s, 3.117 GiB RSS/2.294 GiB anonymous. Published SHA 05cd7cef5b2b389de3eeb00755cc6879b83810a16e5470395bb11c4164cacda0. This is a diagnostic input only.

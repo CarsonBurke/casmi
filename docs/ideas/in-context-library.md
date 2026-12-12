@@ -313,3 +313,15 @@ Failure locus: pending
 [40684](../experiments/2026-12-12_discovery_analog-scalar.md) gives simultaneous lifts on both exposed original products cohorts, +.03207 historical and +.00667 prospective, after accounting for native energy shared by catalogue and generated proposals. All 27 historical firsts gained at zero first losses.
 
 Failure locus: inputs, comparison. Of 89 natural absences, only 25 are represented after filtering. Four out of seven acquired natural firsts lie outside known formulas and outside tims. Fresh proposal generation under the production inverse and genuinely different chemistry still require verification.
+
+### 2026-12-12: Restore measured identities excluded by physical selection
+
+[Reference scalar](../experiments/2026-12-12_discovery_reference-scalar.md) preserves the full calibrated reader price, including generated competition when available, and gives an independently measured identity one opportunity even outside the retained prefix. Measure how the empirical-null correction trades cross-source sensitivity against false insertions.
+
+Failure locus: pending
+
+### 2026-12-12: Evidence after the calibrated 128
+
+[40818](../experiments/2026-12-12_discovery_reference-scalar.md) found +.00477 RR@25 from independent alternate references over the physical reader, just +.00032 from including measured keys discarded before 128. Direct application lost .00528 on historical controls despite improving .09732 among 34 with the correct reference.
+
+Failure locus: inputs, comparison. The number of eligible donors varies strongly by source. Neither evidence against true reference absence nor a conservative cap alone resolves close isomers or characterizes production access.

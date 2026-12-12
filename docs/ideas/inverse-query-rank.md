@@ -39,3 +39,9 @@ Failure locus: pending
 [38364](../experiments/2026-12-12_discovery_capacity.md) measured +.01529 [.00983,.02076] simultaneous RR@25 from making the learned comparison 1,024 wide. Doubling the spectral width to 2,048 alone changed +.00116 [−.00455,.00687] and raised matched isomer double wins from 45 to 64 of 169. The learned comparison's linear surrogate moved 50.93 → 52.24 effective dimensions with only .60% of energy beyond mode 256. The mechanism of the overall gain remains ambiguous. In particular a broader nonlinear structure representation can help even if the linear response is concentrated.
 
 Failure locus: unexplained
+
+### 2026-12-12: Make the extra bandwidth encode weak evidence separately
+
+[Amplitude comparison](../experiments/2026-12-12_discovery_retrieval-amplitude.md) tests 2,048 spectral coordinates and 1,024 learned candidate coordinates on the original schedule. The second treatment uses equal spectral bandwidth for the original amplitude and a compressed dynamic range. Let the encoder infer whether weak evidence agrees with the strongest peaks instead of losing this distinction before its first nonlinearity.
+
+Failure locus: pending

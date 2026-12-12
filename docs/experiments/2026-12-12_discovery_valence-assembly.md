@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: valence-assembly
-status: running
-result: unknown
+status: completed
+result: "40770 sealed 1,698,999 offers. FIT-only outside W, 1,054/1,118 oracle exact recursive tilings. 40800 blind direct 345 plus one new hub, 42 merged union firsts."
 topics: generation, writer, c3-absent-truth, np-chemistry, training-recipe
 code: scripts/discovery/valence_assembly*.py, tests/test_discovery_valence_assembly*.py
 scratch: data/tmp/discovery_valence_assembly_20261212/
@@ -88,3 +88,7 @@ The host wrapper rejected six workers before admission. Use four and the same 73
 ### 2026-12-12 · Complete drawing ledger before scoring
 
 40758 [remaining physical shard](../../data/tmp/discovery_valence_assembly_20261212/graphs/rest/receipt.json) a7af6d8d, 1,623,194 distinct graphs in 12.43s construction, 51.34 CPU-s with hash checks, 1.26 GiB process, .79 GiB sampled anonymous. Across both shards, 1,645,468 physical graphs, 1,686,628 provenance records, 848,142 direct and 850,857 multiport offers. Every owner received at least one proposal per arm. 19 direct and nine multiport lists short of 256. Each descriptor is made by decoding the canonical labelled certificate, making order independent of the placement path.
+
+### 2026-12-12 · Blind issuance closed
+
+[40770 release](../../data/tmp/discovery_valence_assembly_20261212/issue/receipt.json) b33b8f9a over all 3,329 recipients and 1,698,999 proposals. Lease 12.6s, 8.88 CPU-s, 3.43 GiB maximum mapped process RSS, 1.34 GiB sampled anonymous and 4.24 GiB device. [Independent verification and grading](2026-12-12_discovery_valence-assembly-grade.md) found multiport retrieval was the limitation on the new chemistry. Only one additional answer beyond direct offers among 1,118 outside W at fixed budget. Price alone is unsafe against intact catalogue competitors.

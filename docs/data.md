@@ -6283,7 +6283,7 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_regate_supplement_20261212/` | 9,410,162 | Authorized mixed production fits, no evaluation right | regate_supplement → production only |
 | `discovery_rival_gradient_20261212/` | 1,516,728,940 | 70,902-owner measured-gauge interventions | rival_gradient* → supplied 18,038 |
 | `discovery_trajectory_shift_20261212/` | 3,605,748 | Six versus twelve directed shells | trajectory_shift* → transfer and ranking |
-| `discovery_valence_assembly_20261212/` | 976,258,834 | 70,902 families routed by owner, ring blocks and terminal posts | valence_assembly* → FIT-only blank assembly |
+| `discovery_valence_assembly_20261212/` | 3,327,405,574 | 70,902 families routed by owner, ring blocks and terminal posts | valence_assembly* → FIT-only blank assembly |
 | `discovery_novel_site_20261212/` | 736,651,638 | 15.3M owner–graph pairs and held-family assignment | novel_site_mix, novel_site_grade → competition and contact |
 | `discovery_inverse_view_grade_20261212/` | 156,094 | 40649/53 raw aggregates | inverse_view_grade → inverse acquisition channel review |
 | `discovery_analog_parent_20261212/` | 804,266,244 | Balanced-projection W evidence, packed parent bits and query routes | analog_parent → writer |
@@ -6295,3 +6295,10 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_prospective_reliability_20261212/` | 100,068 | 2,419 FIT transfer and 2,244 diagnostic, 845/1,438 exposed | prospective_reliability → confidence analysis |
 | `discovery_regate_mechanism_20261212/` | 650,775 | 40696/97 heavy 79 and regated raw attribution | regate_mechanism_grade → conditional calibration analysis |
 | `discovery_trajectory_contrast_20261212/` | 3,496,541 | Scalar chemistry and typed measured support contrasts | trajectory_contrast → signature treatment |
+
+### Discovery transfer checks, 2026-12-12
+
+| Directory under data/tmp | Bytes | Population | Producer and consumer |
+|---|---:|---|---|
+| `discovery_scalar_check_20261212/` | 463,534 | Hosted 400 rehearsal, source, metadata, log and CSV | Kaggle kernels pull/output → discovery-scalar v1 parity |
+| `discovery_dual_policy_20261212/` | 5,422,978 | 845 historical raw-window and scalar literal keys, paired and channel reports | scripts.discovery.dual_policy → incumbent transfer diagnostic |

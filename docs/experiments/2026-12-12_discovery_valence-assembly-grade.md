@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: valence-assembly-grade
-status: running
-result: unknown
+status: completed
+result: "40800, supplied FIT. 1,790 unindexed direct .10327 RR [.08854,.11800], union .08778. Intact 1,539 indexed direct Δ−.37282 [−.39456,−.35108]. Hubs add 1/1,118 outside W."
 topics: generation, writer, c3-absent-truth, training-recipe, eval-protocol
 code: scripts/discovery/valence_assembly_grade.py, scripts/discovery/valence_assembly_audit.py
 scratch: data/tmp/discovery_valence_assembly_20261212/grade/
@@ -38,3 +38,18 @@ Resumed the [issued prices](../../data/tmp/discovery_valence_assembly_20261212/i
 Cost of resolution via cpujob 2 cores 5 GiB 97s. Expect .012 CPU-h and 2.2 GiB RSS, 1.4 GiB anonymous vs .003 CPU-h, 1.1 GiB for 40782 plus 99k sparse exact recertifications and a cold specialty compiler pass. Profile every 32nd ambiguous key first and reuse via both stores. Fixtures 1 core 2 GiB 28s .002 CPU-h .8 GiB RSS .6 GiB anonymous vs imports .001 CPU-h .5 GiB. Grade from archived resolutions on 2 cores 4 GiB 40s, .004 CPU-h, 1.9 GiB RSS and 1.3 GiB anonymous over 40782 plus 8,192 clustered resamples shared across contrasts in each stratum. All CPU only.
 
 40787 [alias profile](../../data/tmp/discovery_valence_assembly_20261212/grade/key_profile.json) c393c3607, 294/294 resolved using both caches, 4.10s including cold key projection and both store opens, 10.34 process CPU-s, 1.76 GiB RSS, 1.17 anonymous. Full pass keep 97s cap because 32x times 4s neglects the fixed two store opens and compiler load. Include hashing the two projected bit archives once in the 216 price disagreement check.
+
+### 2026-12-12 · Price and recovered-answer audit
+
+[40792 resolutions](../../data/tmp/discovery_valence_assembly_20261212/grade/resolved.json) c623a0e5. 99,250 complete rechecks, 9,397 generated metric resolutions with zero invalid keys, 4,604 merges and 52 extra catalogue truth anchors from the signed tautomer authority. Every one of the 216 out-of-tolerance catalogue price differences had different pair or torsion bits, none different radius fingerprints. No discrepancies beyond tolerance at equal descriptor. Thus no overall score offset at matching inputs. 65.96 CPU-s vs 43 estimated, of which 53.70s resolving keys in a single process. 2.08 GiB mapped process RSS, 1.16 GiB sampled anonymous, 4.75 GiB including file pages while hashing bit arrays. 40797 grade fixtures passed 3/3, .54 GiB anonymous.
+
+[40800 results](../../data/tmp/discovery_valence_assembly_20261212/grade/grade.json) 72204038, 4.79 CPU-s, 1.09 GiB RSS, .64 GiB anonymous. Direct and hub supply 256 slots each. Catalogue top 128 and original catalogue prices preserved on duplicate offers. All scores below include misses. Intervals simultaneous over three additions vs catalogue and union minus direct in each stratum, 8,192 family bootstrap draws.
+
+| FIT cohort | Direct reach / first / paid | Direct RR alone / merged | Hub reach / first | Union reach / first / paid | Union merged RR | Union − direct RR |
+|---|---|---|---|---|---|---|
+| 1,790 genuine | 623 / 110 / 473 | .10331 / .10327 | 114 / 42 | 629 / 90 / 421 | .08778 | −.01550 [−.02047,−.01053] |
+| 1,118 outside W | 345 / 54 / 253 | .08026 / .08059 | 53 / 20 | 346 / 42 / 217 | .06521 | −.01537 [−.02125,−.00949] |
+| 962 outside W and H | 296 / 50 / 217 | .08348 / .08394 | 46 / 17 | 296 / 39 / 186 | .06783 | −.01611 [−.02263,−.00959] |
+| 1,539 matched genuine | 531 / 90 / 407 | .10163 / .10189 | 89 / 35 | 534 / 78 / 367 | .08853 | −.01337 [−.01784,−.00889] |
+
+1,539 intact indexed controls baseline .51224 with 592 firsts. Merged direct .13942, 112 firsts, Δ−.37282 [−.39456,−.35108]. Merged hubs .20233, 188 firsts. Union .11896, 94 firsts, Δ−.39328 [−.41571,−.37085]. Removing the indexed answer before offering generated identities produced 637 direct and 641 union recoveries, RR .11793 and .10322. Matched genuine minus artificial direct reach −.06888 [−.11299,−.02476], RR −.01604 [−.04005,+.00797] over 1,162 resampled formula groups with simultaneous bands across all arms and metrics. The score is conditional on supplied composition and case-control selection. At this proposal budget the observed input to hub completion is inadequate despite high oracle reuse. The direct arm already adds substantial new answers but the inverse sees hundreds of selected alternatives from measured families outside its training negative distribution.
