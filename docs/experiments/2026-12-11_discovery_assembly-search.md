@@ -2,9 +2,9 @@
 date: 2026-12-11
 line: discovery
 arm: assembly-search
-status: running
+status: completed
 topics: writer, generation, c3-absent-truth, retrieval-recall, eval-protocol, speed
-result: unknown
+result: Deep distal reaches 131 vs old 100 logged and 82 vs 76 top-25 hits on 739 matched-source owners. RR +.003804 [−.000620,.008450]. Just one key lost to mass. Of the 73 prior misses, 31 now in deep lists.
 scratch: data/tmp/discovery_assembly_search_20261211
 ---
 
@@ -45,3 +45,21 @@ For exact failure tracing (judge only), enumerate topology-compatible proofs inc
 37247 verified 3,479 topology-compatible witnesses and exact component support [89, 31, 78, 36], then the judge stopped on inconsistent count-column names (the loaded map removed the prefix). No audit report or new grade. Fixed only this lookup in the audit. Reuse the locked outputs and retry with unchanged resource forecasts. First pass peak 1.67 GiB anonymous and 1.71 GiB RSS at the pre-ranking stage.
 
 37252 finished the inverse proof in 12.04 CPU-s including imports, 1.06 GiB anonymous, 1.90 GiB RSS, SHA 43269cf4b447316d81b47bb7f15299f6e19b64836888951620d179d1d3f4d9f8. Paired unit/regression suite across assembly-search, prior union, parent and rings forecast 8–18 CPU-s, ~1.1 GiB RSS and .65 GiB import floor. Two CPUs, 3G cap, 46s limit.
+
+### 2026-12-11 · Inverse rank comparison and signed decode for assembly-rank
+
+Only one control key is lost to the precursor window, 174 before vs 173 after. The exact first-25 ranks implied by every role trace agree with the independently keyed top 25 across 739. Original 73 missing by route are 28 bridge only, 23 ring only, 15 mixed only, 1 pure only and 6 shared. The best raw rank before graph coalescing across all legal routes on each missing query lands in 1–5 / 6–25 / 26–128 / 129–512 / 513–2,048 / >2,048 for 0 / 2 / 25 / 16 / 12 / 18. With distal scoring these counts become 1 / 4 / 26 / 15 / 10 / 17. Among missing keys, median bridge rank 204→142, mixed 92→94, ring unchanged at 2,450. Three missing keys are within a 25-drawing ring listing, lost to the five ring slots. No premature truncation of the high-ranking keys was detected.
+
+Under the full 128-per-family ledgers the original search reaches 125, distal reaches 131 including all 125 and all 100 previously logged. Distal adds 9 natural, 12 deleted and 10 controls to the 100. The 42 missing from the new beam remain an upstream ranking bottleneck. Unchanged 25-slot reciprocal fusion gets only one of the 31 newly reachable. The expanded 128 proof is a ceiling for the full ledgers. Retaining the historical 25 positions and including a residual of 103 from these ledgers can reduce that ceiling. No claim about performance on new sources. 37257 passed 33/33 tests including independent exhaustive site tie ordering, projection and refusal on stale signatures. Peak .47 GiB anonymous.
+
+Records find located [assembly-rank](2026-12-11_discovery_assembly-rank.md) at 84 hits .045070, improving the old 25 without changing search. Expose exactly the signed 128 deep distal entries to that scorer for one residual-tail comparison, preserving both arms. Rendering, with no score or route recomputation, must independently verify the projected dictionary, primitive action and arm response digests of every matched mask plus all top-25 spellings. Floor ~5 CPU-s for replaying the signed projections and constructing strings, .85 GiB RSS. Estimate 9–20 CPU-s and 1.4 GiB RSS, 4G cap with two CPUs and 52s limit, no GPU. The scoring comparison belongs to assembly-rank.
+
+### 2026-12-11 · Signed beam rendering
+
+37280 produced signed receipt 9f4c9e64fd7140133d9af635465b1ada57262672949c2f84d3efb30247ec6201 for two logs with 93,567 nonempty parent placements, 90,538 mixed, 79,529 primitive per arm. Every role in each arm has 739 × 128 charged places. CPU 13.37 s including imports, .89 GiB anonymous and 1.29 GiB RSS. Joint verification of the added decoder tests and fresh signed consumer re-read estimated ~6–12 CPU-s, .9 GiB RSS, ~4 CPU-s and ~.5 GiB import floor. Two CPU threads, 3G cap, 39s limit, no GPU.
+
+37295 passed 9/9 assembly-search tests and verified signed consumer replay on both arms. Consumer RSS .93 GiB, total job peak .45 GiB anonymous. Ruff clean. Evidence retained in `data/tmp/discovery_assembly_search_20261211/` (24,339,240 bytes total) includes `distal.{npz,json}`, `issued/{query,placebo}.parquet` and `issued/issue.json`, `grade.json`, `audit.json`, and `decoded/{query,placebo}.parquet` with `decoded/issue.json`. Reproduce from `scripts.discovery.assembly_search_{index,run,judge,audit,decode}` in order in a fresh destination. Signed read API `scripts.discovery.assembly_search_deep.lock()`. Secondary scoring is reported separately by assembly-rank.
+
+### 2026-12-11 · Subsequent fixed-scorer comparison
+
+[37358](2026-12-11_discovery_assembly-rank-deep.md) independently confirmed all 131 legal targets in the signed extended 128 lists. Restricting each stream to the first 103 unseen graphs after the historical 25 lost none of the 31 added targets. The frozen supervised reader and historical rank weights convert just one new target, natural at rank 19, while five historical hits fall below 25. Result 80/739 .044850 vs 84 .045070, paired Δ−.000220 [−.000518,+.000055]. This separates expanded retrieval from its downstream decision rule. The deep logs expose more exact possibilities, while the tested expansion does not justify replacing the established 25-slot policy.

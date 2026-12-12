@@ -140,3 +140,50 @@ def test_unfrozen_replay_fails_before_loading_prior_or_targets(tmp_path):
     (tmp_path / "issue.json").write_text("{}")
     with pytest.raises(ValueError, match="unfrozen"):
         locked(tmp_path)
+
+
+def test_decoder_preserves_action_order_charges_blanks_and_rejects_prefix_changes():
+    import polars as pl
+    import pytest
+
+    from scripts.discovery.assembly_search_decode import render
+    from scripts.discovery.far_proposer import product
+
+    parts = _index()["drawing"].to_list()
+
+    class Stub:
+        left = parts[:2]
+        right = parts[2:3]
+
+        def write(self, code):
+            return f"P{code}"
+
+    actions = np.full((1, 128), -1)
+    actions[0, :2] = [10, 5]
+    frame = pl.DataFrame(
+        {
+            "molecule_id": ["owner"],
+            "codes_new_bridge": [[1]],
+            "codes_ring": [[]],
+            "codes_new_mixed": [[2]],
+            "new_parent": [[product(parts[0], parts[1])] + [None] * 24],
+            "new_mixed": [[product(parts[0], parts[2])] + [None] * 24],
+            "pure": [["P10", "P5"] + [None] * 23],
+        }
+    )
+    out = render(parts, parts, Stub(), frame, actions)
+    for k in ("new_parent", "new_mixed", "pure"):
+        assert out[k].to_list()[0] == frame[k].to_list()[0] + [None] * 103
+    actions[0, 0] = 5
+    with pytest.raises(ValueError, match="prefix mismatch"):
+        render(parts, parts, Stub(), frame, actions)
+
+
+def test_deep_export_requires_signed_receipt(tmp_path):
+    import pytest
+
+    from scripts.discovery.assembly_search_deep import lock
+
+    (tmp_path / "issue.json").write_text("{}")
+    with pytest.raises(ValueError, match="unsigned deep"):
+        lock(tmp_path)

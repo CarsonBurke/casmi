@@ -72,3 +72,57 @@ def test_partition_correction_recovers_constant_tail():
     assert np.array_equal(ids[: positive.sum()], np.flatnonzero(positive))
     assert len(np.unique(ids)) == len(ids)
     assert abs(np.exp(e).sum() - 500.0) < 1e-10
+
+
+def test_fused_score_reproduces_old_order_before_residual():
+    from scripts.discovery.complement_learn import FEATURES, offsets, terms, width
+    from scripts.discovery.complement_learn_issue import corrected
+    from scripts.discovery.complement_search import Ends, Groups, bridge, ranges
+
+    units = [
+        Unit("acid", "chain", "O=C(O)C", 0.2),
+        Unit("base", "amine", "NC", 0.3),
+        Unit("base", "water", "OC", 0.1),
+    ]
+    tables = list(primitives(units, {v.parent: graph(v.parent) for v in units}).values())
+    rules = [Connector("NC(C)C", True, 0.4), Connector("C(=O)OC", False, 0.5), Connector("O", True, 0.6)]
+    links = catalog(rules, {"C" + v.text + "C": graph("C" + v.text + "C") for v in rules})
+    ends = Ends(tables, links)
+    t = terms(ends, tables)
+    m = Groups(np.array([31.25, 59.09251, 122.04]), np.array([0, 2, 3]))
+    gbest = np.arange(len(ends.gen.rep)) * 0.55
+    mbest = np.arange(len(m.mass)) * 1.1
+    centres = np.unique((ends.front[:, None] + m.mass[None, :] + 0.001).ravel())
+    blocks, n = ranges(ends.front, m.mass, centres)
+    x = np.arange(11.0, 310.0, 0.0137)
+    y = np.abs(np.sin(x))
+    original, base = bridge(blocks, n, centres, x, y, *ends.meta, m.mass, m.code, mbest, gbest)
+    w = np.zeros((2, width(t)))
+    w[0, FEATURES : FEATURES + len(t.mass)] = 1.0
+    w[1, FEATURES + len(t.mass) : FEATURES + len(t.mass) + len(t.lm)] = 2.0
+    groups, out = corrected(
+        blocks, n, centres, x, y, ends.front, ends.g, ends.k, t, m.mass, m.code, mbest, gbest, offsets(t, w)
+    )
+    assert len(groups) > 5
+    assert np.array_equal(original, groups) and np.array_equal(base, out[0])
+    assert np.array_equal(out[1], base + 1.0)
+    assert np.array_equal(out[2], base + 2.0)
+
+
+def test_judge_preserves_paid_slots_and_rejects_cross_arm_candidate(monkeypatch):
+    import polars as pl
+    import pytest
+
+    from scripts.discovery import complement_learn_judge as judge
+
+    panel = pl.DataFrame({"opaque": ["q"], "truth_key": ["MATCH"], "smiles": ["x"]})
+
+    def compare(names, *args, **kwargs):
+        return np.array([b"MATCH" if name == "x" else b"" for name in names], dtype="S14")
+
+    monkeypatch.setattr(judge, "keys_sharing", compare)
+    offers = pl.DataFrame({"molecule_id": ["q"], **{key: [["y", "y", "x"]] for key in judge.LISTS}})
+    assert judge.grade(panel, {"query": offers})["query"]["full"][0] == 1.0 / 3.0
+    changed = offers.with_columns(pl.Series("full_union", [["other"]]))
+    with pytest.raises((ValueError, RuntimeError, AssertionError), match="additional offers"):
+        judge.grade(panel, {"query": changed})
