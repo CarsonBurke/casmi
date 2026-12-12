@@ -1,0 +1,18 @@
+---
+idea: inverse-edit-transport
+title: Retrieve a completion parent through the observations its child would have changed
+status: open
+since: 2026-12-12
+pitch: Query the structure catalogue through physically transformed measurements so the inverse selects donors that can produce a missing molecular answer.
+topics: inverse, generation, training-recipe
+---
+
+# Retrieve a completion parent through the observations its child would have changed
+
+## Claim
+
+A molecule used for completion need not explain the observed spectrum as measured. It must explain how that spectrum would have arisen after its graph changed. Invert an unknown edit on the acquisition before searching the parent catalogue. For each physical occurrence the edit can lie in its retained product, in its lost atoms, or across the cleavage. The first two hypotheses move complementary terms by the same neutral displacement. The third hypothesis can create or remove an observation. Use all scans to learn whether they support each hypothesis with a consistent assignment of the changed atoms.
+
+Share a single inverse network between the direct molecular answer and any conditional search. The identity operation recovers the ordinary lookup. Each other operation asks the same network to infer the structural features of the needed donor and predict the value of completing it. Condition the posterior on feasible charge states, inherited fragments, the uncertainty of each assignment and the chance that the donor has no valid completion. Preserve the edit direction and its exact mass. Learn the value of the remaining search by summing independent ways a nominated donor can reach the true graph. Transfer this evidence across acquisition conditions through the conserved mass equations. Score a donor without enumerating its possible children, retain promising donors from the entire library, and use the expensive atom-specific readings only as assignments become precise.
+
+## Attempts

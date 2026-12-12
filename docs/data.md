@@ -6107,7 +6107,7 @@ Paths below are under `data/tmp/`. For real inference all catalogue structures m
 | `discovery_cleavage_two_pack_20261212/` | 3,908 | Event packing and decoding profiles | cleavage_two_pack → K2 cost check |
 | `discovery_composition_anatomy_20261212/` | 395,789 | Aggregate history, prospective and visible inputs | observed_search_anatomy → upstream losses |
 | `discovery_composition_evidence_20261212/` | 683,942,059 | Physical composition updates before catalogue truncation | observed_search_chemistry, observed_search_issue, observed_search_fit → observed_search_rank, observed_search_assess, observed_search_parity |
-| `discovery_event_grade_20261212/` | 31,494,914 | Sealed scores re-read for 18,038 and 845 including opportunity decomposition | event_grade → paired family intervals |
+| `discovery_event_grade_20261212/` | 32,893,331 | Sealed scores re-read for 18,038 and 845 including opportunity decomposition | event_grade → paired family intervals |
 | `discovery_external_prior_20261212/` | 3,164,542 | 247 admissible owners, 508 scans, 215 groups | external_prior_family, external_prior_copy, external_prior_attribution, external_prior_issue, external_prior_coverage → external_prior_release.load |
 | `discovery_ion_hazard_20261212/` | 88,560,954 | Four physical models on 70,902 FIT, scores on 18,038 and 845 | ion_hazard_fit → ion_hazard_issue, event_grade |
 | `discovery_ion_two_cut_20261212/` | 10,437,663,967 | 891,569,028 two-boundary assignments | ion_two_cut_catalogue, ion_two_cut_issue → ion_two_cut.load |
@@ -6116,7 +6116,7 @@ Paths below are under `data/tmp/`. For real inference all catalogue structures m
 | `discovery_novel_witness_20261212/` | 7,365 | Aggregate reverse-edit support on 238 historical and 89 raw natural absences | novel_witness → proposal coverage audit |
 | `discovery_observed_anatomy_20261212/` | 114,998,384 | Per-stage losses on observed menus | observed_anatomy → search and calibration diagnostics |
 | `discovery_observed_context_20261212/` | 61,252,481 | 845 and 1,438 observed decisions | observed_context → calibrated site comparisons |
-| `discovery_observed_event_20261212/` | 423,032,152 | 1,438 + 845 decisions incl native overlay, K2, yield, withheld and orbit, across late/early policies as applicable | observed_event, observed_event_direct → observed_event_grade, observed_overlay_grade, observed_event_direct_grade, observed_yield_grade |
+| `discovery_observed_event_20261212/` | 482,832,388 | 1,438 + 845 decisions incl native overlay, K2, yield, withheld and orbit, across late/early policies as applicable | observed_event, observed_event_direct → observed_event_grade, observed_overlay_grade, observed_event_direct_grade, observed_yield_grade |
 | `discovery_observed_fast_20261212/` | 3,723 | Visible-400 numerical guard and cost report | observed_fast_run → observed_fast_verify |
 | `discovery_observed_physical_20261212/` | 22,982,642,177 staged | Portable single-model package, 400 visible inputs, independent predictions | observed_physical_stage → observed_physical_check, observed_physical_runtime |
 | `discovery_observed_physical_early_20261212/` | 231,546,192 | Matched 128 after early evidence on raw roles | observed_physical_early, observed_physical_products_issue → observed_physical_products_grade |
@@ -6203,7 +6203,7 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_prospective_observation_loss_20261212/` | 17,118,684 | 400 visible inputs, acquisition bottleneck and same-formula support | prospective_observation_loss, prospective_event_loss → measurement audit |
 | `discovery_rel_fit_h_20261212/` | 490,889,451 | 67,695 exact H-transfers on natural and omitted FIT owners | rel_fit_h → conditional donor learning |
 | `discovery_selection_admit_20261212/` | 74,040,052 | Density table for global masked inventory, reselected menus and K2 | selection_density → pre-admission measurement |
-| `discovery_trajectory_site_20261212/` | 19,121,133,656 | Repeated assignments sharing endpoint features across real same-formula competitors | trajectory_site_alias → deeper context design |
+| `discovery_trajectory_site_20261212/` | 19,121,212,136 | Repeated assignments sharing endpoint features across real same-formula competitors | trajectory_site_alias → deeper context design |
 | `discovery_deployment_reach_20261212/` | 13,293 | Signed deployment-only pruning and fixed costs by composition | deployment_reach |
 | `discovery_deployment_repeat_20261212/` | 40,192,319 | Production FIT and supplement, calibrated physical readers for aggregate comparison | deployment_repeat* → deployment replay |
 | `discovery_novel_physical_20261212/` | 787,508,724 | 2,283 exposed owners ×128 new edit positions K1 and K2 | novel_physical_issue → effect, order, grade |
@@ -6221,7 +6221,7 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_deployment_inverse_20261212/` | 7,010,580,815 | Production-only additional 70,662 assignments and signed combined negative bank | deployment_inverse_{labels,bank} → retrieval |
 | `discovery_deployment_regate_20261212/` | 833,769,481 | Two raw roles and corrected production order | deployment_regate* → post-issue aggregate |
 | `discovery_measurement_assignment_20261212/` | 26,632 | Same source measurement pairs and cycle census | measurement_capacity → production aggregate |
-| `discovery_mount_catalogue_20261212/` | 934,534,223 | Residual signed model catalogue transport and remote rebuild manifests | mount_catalogue* → observed split launcher |
+| `discovery_mount_catalogue_20261212/` | 934,535,922 | Residual signed model catalogue transport and remote rebuild manifests | mount_catalogue* → observed split launcher |
 | `discovery_mount_graph_20261212/` | 36,946 | 90,821,723 exact graph rows, 2,048 sparse charge corrections, cache and residual byte audits | mount_graph* → physical preparation |
 | `discovery_novel_fit_contacts_20261212/` | 4,105,354 | FIT held identity with curated parent incidence | novel_fit_contacts, novel_reverse → family audit |
 | `discovery_novel_fit_unlisted_20261212/` | 350,367 | 1,790 natural and matched omissions, all 90.8M parent graph support | novel_fit_unlisted, novel_full_support → novelty audit |
@@ -6239,14 +6239,14 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_observed_geometry_20261212/` | 261,227 | Raw historical and prospective extended signatures and parity | observed_geometry* → standalone reader |
 | `discovery_residual_mixture_20261212/` | 37,469 | FIT 65,960 retained accuracy and drift | residual_mixture → normalized mass training |
 | `discovery_scan_mean_20261212/` | 245,694,466 | 39963 per-scan and per-acquisition erasures | scan_mean_issue → grade |
-| `discovery_analog_geometry_20261212/` | 756,386,250 | Generated C/H/W 803,536 native drawings, 958,042 transitions, 857,773 offers | analog_memory_geometry* → same-reader writer arbitration |
+| `discovery_analog_geometry_20261212/` | 777,472,000 | Generated C/H/W 803,536 native drawings, 958,042 transitions, 857,773 offers | analog_memory_geometry* → same-reader writer arbitration |
 | `discovery_cleavage_dynamics_20261212/` | 80,514,969 | 70,902 FIT and exposed evidence, Adam schedule+rotation | cleavage_dynamics_fit / issue → 40346/47, 40388/89 |
-| `discovery_conditional_innovation_20261212/` | 3,393,331 | 70,902 raw FIT, matched angular and overlap | conditional_innovation_fit → conditional_innovation_issue |
+| `discovery_conditional_innovation_20261212/` | 3,721,903 | 70,902 raw FIT, matched angular and overlap | conditional_innovation_fit → conditional_innovation_issue |
 | `discovery_conditional_precision_20261212/` | 141,011,197 | FIT separate formula and structural model | conditional_precision_fit and issue → conditional_precision_grade |
 | `discovery_conditional_product_power_20261212/` | 133,862,252 | 70,902 FIT excluding specified power channels and supplied predictions | product_power_fit / issue → 40422 |
 | `discovery_deployment_inverse_overlay_20261212/` | 3,949 | 33 inverse tensors checksums only | deployment_inverse_overlay → portable gate validation |
-| `discovery_deployment_regate_reader_20261212/` | 92,643,673 | 230,087 new and 2,257 control prices after balanced search | deployment_regate_reader → prospective_regate |
-| `discovery_fragment_lineage_20261212/` | 2,869,152,797 | 473,497,132 transitions on FIT plus exposed evaluation geometry | fragment_lineage* → lineage reader |
+| `discovery_deployment_regate_reader_20261212/` | 93,691,151 | 230,087 new and 2,257 control prices after balanced search | deployment_regate_reader → prospective_regate |
+| `discovery_fragment_lineage_20261212/` | 2,973,219,135 | 473,497,132 transitions on FIT plus exposed evaluation geometry | fragment_lineage* → lineage reader |
 | `discovery_homologue_geometry_20261212/` | 201,756 | 7,666 public contrasts outside supervised formulas, aggregate | homologue_geometry → prior diagnostics |
 | `discovery_novel_full_price_20261212/` | 1,153,830,274 | 5,612 spectrum ordinals × 4.671B projections over 90,446,124 representatives | novel_full_{price,spans,context,paired,market} → 40452 |
 | `discovery_novel_full_sources_20261212/` | 167,762,532 | FIT indexed parent actions | novel_full_sources → rel_branch |
@@ -6257,13 +6257,32 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_precision_mechanism_20261212/` | 32,943 | TRAIN calibration diagnostics | precision_mechanism → 40266 |
 | `discovery_precision_path_20261212/` | 173,654,213 | Raw FIT widths and centers | precision_path_fit / issue → precision_path_grade |
 | `discovery_product_power_opportunity_20261212/` | 75,381 | Measured competing product abundances | product_power_opportunity → 40386 |
-| `discovery_prospective_calibrated_20261212/` | 427,948 | FIT conditional native calibration | prospective_calibrated* → calibrated transfer |
+| `discovery_prospective_calibrated_20261212/` | 8,811,886 | FIT conditional native calibration | prospective_calibrated* → calibrated transfer |
 | `discovery_prospective_native_20261212/` | 258,088 | Products 845 and 1,438 inverse-ablation digests | prospective_native_issue / grade → 40343/44 |
-| `discovery_prospective_regate_20261212/` | 2,523 | Exposed balanced production controls | prospective_regate* → production checks only |
+| `discovery_prospective_regate_20261212/` | 595,137 | Exposed balanced production controls | prospective_regate* → production checks only |
 | `discovery_recurrence_batch_20261212/` | 1,144,996,084 | 18.04M FIT components plus two exposed raw products, dense addresses only | recurrence_batch_segments → recurrence_batch |
 | `discovery_recurrence_contrast_20261212/` | 3,656,421 | 70,902 raw FIT, conditional location of unretained marks | recurrence_contrast_fit / issue → 40380 |
 | `discovery_recurrence_grid_20261212/` | 16,152 | Two raw ungraded event ticks | recurrence_grid → 40395 |
 | `discovery_recurrence_link_20261212/` | 18,776 | Recurrent event-to-site incidence | recurrence_link → phase diagnostics |
-| `discovery_rel_branch_20261212/` | 186,519,011 | Admitted FIT-only donor operators | rel_branch* → cross-source competition |
+| `discovery_rel_branch_20261212/` | 5,645,368,757 | Admitted FIT-only donor operators | rel_branch* → cross-source competition |
 | `discovery_selection_depth_20261212/` | 494,303,424 | Adaptive complete and fixed-budget comparisons 845 + 1,438 | selection_depth* → 40376, inverse diagnostics |
-| `discovery_universal_composition_20261212/` | 18,282,788 | 153,253,165 observed candidate formulas, bounded enumeration | universal_composition* → blind proposal check |
+| `discovery_universal_composition_20261212/` | 41,225,191 | 153,253,165 observed candidate formulas, bounded enumeration | universal_composition* → blind proposal check |
+| `discovery_charge_localization_20261212/` | 839,648,853 | 209,898,219 signed FIT and development graph bonds | four-byte charge_localization geometry → directed charge projection |
+| `discovery_composition_conditioning_20261212/` | 190,208,266 | Common FIR chemical proposal checks for 845, 1,438 and 3,329 | observed_search_* → precursor displacement controls |
+| `discovery_deployment_innovation_20261212/` | 213,300 | 134,092 mixed active raw FIT and B4, no held comparisons | deployment_innovation → regate_supplement |
+| `discovery_inverse_view_20261212/` | 6,991,270 | Original and partial observations of 40125 | inverse_view* → signed inverse-view analysis on exposed products |
+| `discovery_novel_operator_20261212/` | 626,440,424 | 1,952,157 nonempty FIT operations | novel_operator* and novel_descriptors → held-family alternatives |
+| `discovery_observed_reprice_20261212/` | 1,905 | Visible 400 prior sensitivity, no grade | observed_reprice* → deployment rehearsal |
+| `discovery_observed_ring_guard_20261212/` | 1,230 | Seven exceptional structures and 14 neighboring controls | observed_ring_guard* → portable graph consistency |
+| `discovery_observed_scalar_20261212/` | 8,485,810 | Visible 400 deployment-only 40469 scalar and release | observed_scalar* → private marvintmb/casmi-discovery-scalar |
+| `discovery_observed_support_innovation_20261212/` | 327,182 | Fixed products offered to 845 and 1,438 owners, class intervention prices and aggregates | observed_support_innovation* → 40576 |
+| `discovery_odds_allocation_20261212/` | 3,652,791 | 70,902 FIT, same admissions as 40469 | odds_allocation_fit → odds_allocation_issue |
+| `discovery_product_power_pairs_20261212/` | 101,268 | Supplied and products equal-support power contrasts | product_power_pairs → 40470–72 |
+| `discovery_recurrence_censor_20261212/` | 10,653 | Measured versus displaced anchor exclusion by scan | recurrence_censor → 40519 |
+| `discovery_regate_innovation_20261212/` | 5,825,541 | Balanced and mixed 40469 repriced products | regate_innovation → 40569/70 production only |
+| `discovery_regate_supplement_20261212/` | 9,410,162 | Authorized mixed production fits, no evaluation right | regate_supplement → production only |
+| `discovery_rival_gradient_20261212/` | 1,516,728,940 | 70,902-owner measured-gauge interventions | rival_gradient* → supplied 18,038 |
+| `discovery_trajectory_shift_20261212/` | 3,605,748 | Six versus twelve directed shells | trajectory_shift* → transfer and ranking |
+| `discovery_valence_assembly_20261212/` | 115,084,922 | 70,902 families routed by owner, ring blocks and terminal posts | valence_assembly* → FIT-only blank assembly |
+| `discovery_novel_site_20261212/` | 736,651,638 | 15.3M owner–graph pairs and held-family assignment | novel_site_mix, novel_site_grade → competition and contact |
+| `discovery_inverse_view_grade_20261212/` | 156,094 | 40649/53 raw aggregates | inverse_view_grade → inverse acquisition channel review |

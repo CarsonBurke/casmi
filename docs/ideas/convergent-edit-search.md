@@ -121,3 +121,27 @@ Failure locus: pending
 [40604](../experiments/2026-12-12_discovery_novel-operator.md) reduced natural graph NLL by .30670 nats against measured assignment. Nominal uniform-positive assignment was competitive with the direct objective when every position within an operation received equal mass. That assumption has a measurable effect under the diagnostic of perfect site knowledge. Conditioning on legal contacts alone leaves the source odds unresolved.
 
 Failure locus: objective
+
+### 2026-12-12: Public parent transduction in deployment
+
+[Raw public parent generation](../experiments/2026-12-12_discovery_analog-parent.md) separates the contribution of a narrow spectral donor supplement from corroboration by public structures. The deployment policy uses the single catalogue inverse and measured precursor evidence for both parent nomination and completed graphs.
+
+Failure locus: pending
+
+### 2026-12-12: Combine legal position evidence and operator choice
+
+[Joint attribution](../experiments/2026-12-12_discovery_novel-site-odds.md) measures probabilities normalized over both observed branch points. Two different mechanisms yielding an identical graph must admit a single total posterior.
+
+Failure locus: pending
+
+### 2026-12-12: Conditional assignment retains only some site information
+
+[40683](../experiments/2026-12-12_discovery_novel-site-odds.md) improved genuine reachable RR .17036→.22054, yet on 56 deterministic cases a single-site probability is always one and assignment among competing hypotheses alone reduced primary RR .23973→.17003. Test absolute native prices before normalizing placement.
+
+Failure locus: objective
+
+### 2026-12-12: Normalize after measuring the whole generated hypothesis
+
+[Absolute graph assignment](../experiments/2026-12-12_discovery_novel-absolute.md) treats each generated graph as the sole scoring event, with its own spectral compatibility and corroboration from routes that could produce it. Preserve informative singleton likelihoods and allow a chemically poor operation to lose all its mass.
+
+Failure locus: pending

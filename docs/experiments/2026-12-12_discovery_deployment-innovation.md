@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: deployment-innovation
-status: running
-result: unknown
+status: completed
+result: "40554 → 40642/43 with 40125 balanced + D, historical .57383→.57674 and prospective .76289→.76967. Simultaneous [−.01437,.02018]/[−.00457,.01813]. Heavy79 .7190→.6839. Production diagnostic, added contacts possible."
 topics: inverse, training-recipe, eval-protocol, dev-panels
 code: scripts/discovery/deployment_innovation.py
 scratch: data/tmp/discovery_deployment_innovation_20261212/
@@ -25,3 +25,9 @@ Small CPU tests .006 CPU-h vs .001, .95GiB RSS vs .5 imports. 40392 K1/K2 compre
 ### 2026-12-12 · Two complete objectives
 
 40532 eleven tests passed, .51 GiB anonymous. 40535 authenticated profile 29fdfb71292192e63e2c80f255ed45bc3abe7739206d39fa88a65e81951f3e6f, 24.67s, 3.38 GiB anonymous, device 23.55 live and 27.91 GiB reserved. Scalar and dual objectives took .42499 and .42530s per 48 warm updates, 74.26s combined for 4 ×1,048 steps each. Expect ~97s with preflight. 6G host including transient mapped bytes, 29G device, cap 142s with measured loading and compile variation.
+
+### 2026-12-12 · Supplemental chemistry and posterior order
+
+40554 fit 4cd1b8a27a039d3f28736182facca14c28c32aa58eefb2b81b1bfccb84c01de7. 101.33s worker, 118.03 CPU-s, 3.33GiB anon, 27.91GiB device reserved. All 4,192 updates for each fitted reader. Final scalar joint NLL .67839 with .99398 physical and .76347 first. Dual average NLL .79498, physical .92297, first .76748. Isomer and composition subtraction .55049413/.40378791 scalar, .58962274/.40257928 dual.
+
+[40611 and 40642/43](2026-12-12_discovery_regate-supplement.md) production advisory. Reader cfbd36e10710746e40e8e0ffd262cc7709b617d1cc04ff49616e88eac76ffcea, prices 7d42764e94bfd4c03f647c6f20df32f1ac8efdd438c5edff1712bdb091de9fab. Scalar with balanced retrieval +D .57674/.76967 historical/prospective vs .57383/.76289. Differences +.00290 and +.00678, simultaneous intervals include both signs. Dual .57019/.76799. Swapping in the 40469 coefficients moves at most .000081 RR, hence different learned chemical responses matter more than a shift in overlap. Tims .4183→.4210 and .8396→.8495. NP99 .6989→.7084 and NP38 .7552→.7868, E180 .8441→.8529. Heavy historical .7190→.6839 contradicts a prior-based rescue expectation, O-rich N-free .4362→.4340 and .5525→.5459. Aggregate formula NLL +.02196/−.00043 and structure −.01613/−.03001. Keep the cleaner 40469 physical training in the first entry. This supplementary production comparison cannot be interpreted as an independent evaluation.

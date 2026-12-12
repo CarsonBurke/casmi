@@ -19,3 +19,9 @@ Treat each cutoff k in a ranking award as an allocation of exactly k places. All
 [Odds allocation](../experiments/2026-12-12_discovery_odds-allocation.md) uses two exact smooth odds utilities and a winner-only counterpart on every signed raw FIT competition. Compare the full trained posterior to the otherwise identical 40469 scalar.
 
 Failure locus: pending
+
+### 2026-12-12: Ranked exposure vs measured chemistry
+
+[40645/61/62](../experiments/2026-12-12_discovery_odds-allocation.md) rank − scalar +.00011/−.00118 prospective/history. The two sharper objectives had small prospective gains with the opposite historical sign. The price Jacobian can change the gradient direction after calibration and matched binary scaling does not guarantee matched updates at every menu width. No useful net move in the predeclared primary comparison.
+
+Failure locus: objective

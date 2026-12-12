@@ -301,3 +301,15 @@ Failure locus: pending
 [40603](../experiments/2026-12-12_discovery_analog-writer.md) improves like .548961→.551950 and .744139→.745407 when W is accepted only for an unrepresented measured formula or disjoint chemical corroboration. The filter gives up 15 historical reaches while retaining every first and improving paid answers. Combining three routes is unnecessary for this measured intervention.
 
 Failure locus: inputs, comparison. This recognition improvement remains conditioned on 40205, active K128 and the permitted catalogue. A genuine chemical target with weak parent coverage needs retrieval beyond that neighborhood.
+
+### 2026-12-12: Condition physical evidence on the retrieval energy of a novel structure
+
+[Calibrated reader](../experiments/2026-12-12_discovery_analog-scalar.md) asks whether one correction for correlated inverse evidence can remain valid when no catalogue key exists. [Portable writer](../experiments/2026-12-12_discovery_analog-portable.md) recovers current raw proposals and exact graph-level identity within the same inference package.
+
+Failure locus: pending
+
+### 2026-12-12: A newly drawn structure can survive the calibrated competition
+
+[40684](../experiments/2026-12-12_discovery_analog-scalar.md) gives simultaneous lifts on both exposed original products cohorts, +.03207 historical and +.00667 prospective, after accounting for native energy shared by catalogue and generated proposals. All 27 historical firsts gained at zero first losses.
+
+Failure locus: inputs, comparison. Of 89 natural absences, only 25 are represented after filtering. Four out of seven acquired natural firsts lie outside known formulas and outside tims. Fresh proposal generation under the production inverse and genuinely different chemistry still require verification.

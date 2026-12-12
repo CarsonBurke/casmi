@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: prospective-calibrated
-status: running
-result: unknown
+status: completed
+result: "40606 FIT verification 2244. Broad single native scale .520, RR .75904→.76944, triple .77040 (+.01136 [.00349,.01924]); nested .583 single, RR .73982→.74043, triple .74481 (+.00500 [−.00174,.01174])."
 topics: inverse, architecture, training-recipe, eval-protocol
 code: scripts/discovery/prospective_calibrated*.py
 scratch: data/tmp/discovery_prospective_calibrated_20261212/
@@ -46,3 +46,21 @@ CPU fixtures 2 CPUs 3 GiB 26s .003 CPU-h 1 GiB RSS vs .5 imports. Calibration is
 ### 2026-12-12 · Deterministic held evaluation repair
 
 40560 stopped in the combined held overflow or first-batch eager/graph equality assertion. The original message did not separate those checks. No weights were published. Peak anonymous 2.3 GiB. The training path in fd5e0921d used nondeterministic scatter and atomics during held replay, unlike the signed 40433 deployment reader. Physical input sizes and projected rows were identical in 40542. Preserve its profile as the budget evidence. The new producer leaves updates unchanged, uses that deployment workspace and deterministic PyTorch reductions for held evaluation, repeats the first batch with identical eager inference, separates overflow and parity failure reports and keeps the 2e−4 absolute limit. CUDA graphs remain in the 2,072 training steps. There are under 80 held inference steps. Their graph optimization saved less than the cost of a second profile. Repeat plan, fixtures and full run at the prior budgets. Expect under 1s incremental cost.
+
+### 2026-12-12 · Family-separated calibration result
+
+40582/40590 scheduler, likelihood and gradient fixtures passed, .01/.50 GiB anonymous. 40589 renewed plan dc7a6e083df148a701c7017e9c026c6fd85c3ceb3363a9a76b5e2e9de5b42ec1 and source fb81160765025219f842b46b229cb37f314d174f5bfaa4ea6255ca0d061dd849, 2.92 CPU-s, .95 GiB RSS and .49 anonymous. [40593](../../data/tmp/discovery_prospective_calibrated_20261212/fit/fit.json) d3a216f2252c1da08335eacfd3ad695088184ba3c2c6d88fbc3365fc9d7ff26f. Complete 1,664/408 updates with 49,512/12,093 positives per pass. Both first-batch differences exactly 0.0, no overflows. 12.95s staging, 1.021/.914s held, 33.75s worker wall incl staging, 50.95 scope CPU-s, 2.50 GiB anonymous, worker 2.91 GiB and parent 3.97 GiB RSS. Device 21.03 GiB allocated, 24.75 GiB reserved. The deterministic held reduction raised the allocator peak .75 GiB over forecast. Use 25–26 GiB for comparable deterministic jobs. The prior failure did not reveal which check tripped. No evidence of a target-dependent change in the physical capacity.
+
+[40602](../../data/tmp/discovery_prospective_calibrated_20261212/calibration.json) 122c1103b7faf88f675b949013fbcefefa903a0429886a65d432aaf7cb551c74. 4.14 CPU-s 1.50 GiB RSS .63 anonymous. Among 2,419 calibration owners the contributing retained answers span 1,297 families. Single native coefficient broad .5200 ±.0233 SE and nested .5827 ±.0226. Triple broad (.5160 ±.0223, 1.0068 ±.0478, .9286 ±.0341) and nested (.5708 ±.0207, 1.0356 ±.0433, .8062 ±.0287). Cluster-robust uncertainty conditional on the one trained model. A thin physical fit needs lower physical confidence beside the same prior. No hidden label was used to select a coefficient.
+
+[40606](../../data/tmp/discovery_prospective_calibrated_20261212/verification.json) c1c65fad5d5cdb0d28d5a36a935d9ce21c671b01000fbf22b489e1f6b1c0c761. 3.65 CPU-s 1.50 GiB RSS .57 anonymous. 2,244 FIT verification owners, 1,313 families, 2,077 reached. All misses retain zero RR. Within-composition NLL on retained targets, mass of every verified target formula unchanged within 1e−10 except no-public. All intervals simultaneous 95% over twelve prespecified contrasts per metric.
+
+|Price|Broad RR|Within|NLL|Nested RR|Within|NLL|
+|---|---:|---:|---:|---:|---:|---:|
+|Original|.75904|.76116|.81691|.73982|.74146|.97159|
+|No public|.71967|.72139|.99871|.69930|.70115|1.16125|
+|Half|.76983|.77176|.75060|.74030|.74236|.93297|
+|Single|.76944|.77136|.74939|.74043|.74248|.92261|
+|Triple|.77040|.77224|.74772|.74481|.74687|.89642|
+
+Broad triple vs original +.01136 [.00349,.01924], NLL −.06919 [−.09844,−.03994]. Vs half +.00057 [−.00232,.00346], NLL −.00288 [−.00672,.00096]. Nested triple vs original +.00500 [−.00174,.01174], NLL −.07517 [−.10583,−.04451]. Vs half +.00451 [−.00133,.01035], NLL −.03656 [−.05628,−.01684]. The nested single gave +.00062 [−.00609,.00732], below the .002 forecast. Read the narrower and broader fits as two effects of different positive support under the fixed ancestry limitations. Neither estimates public RR. Raw transfers in [40618/19](2026-12-12_discovery_prospective-regate.md).

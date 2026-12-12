@@ -43,3 +43,27 @@ Failure locus: comparison. The difference between scalar training and fixed reus
 [40554 transfer](../experiments/2026-12-12_discovery_regate-supplement.md) compares a physical and native overlap reader transferred onto the competition of a production retrieval model with the exact same architecture fit on the original chemical training set.
 
 Failure locus: pending
+
+### 2026-12-12: Calibration under supplemental supervision
+
+[40554](../experiments/2026-12-12_discovery_deployment-innovation.md) learned nearly identical retained proportions after another 63,190 supervised owners. In exposed production diagnostics the fitted physical response accounts for nearly all observed change. Adding a second physical-only likelihood reduced that training loss yet did not improve the served order. The supplemental model shifts errors toward heavy-formula selection.
+
+Failure locus: comparison
+
+### 2026-12-12: Physical response transfer differs even at matched native reuse
+
+[40642/43](../experiments/2026-12-12_discovery_regate-supplement.md) measured 40554 scalar .57674/.76967 on balanced products + D. Applying 40469 coefficients instead yields .57672/.76975. Diffuse prospective within-formula log loss .931→.857 while the heavy historical cases regress both within and between formulas.
+
+Failure locus: comparison. Aggregate improvements remain uncertain across the registered tests and additional production training contact is possible. Changes in physical response explain much more than changes in learned discount. Rare chemistry still needs a better explanation.
+
+### 2026-12-12: Separate pressure of retained offers and physical alignment
+
+[Physical mechanism](../experiments/2026-12-12_discovery_regate-mechanism.md) decomposes the odds of a composition into admitted support, admission scores, density, native discount, absolute chemical offsets and alignment of contrasting chemical responses to the earlier prior. Identifying the source of a changed odds ratio can motivate differently conditioned measurements in future fits.
+
+Failure locus: pending
+
+### 2026-12-12: Heavy chemistry has distinct magnitude and direction errors
+
+[40696/97](../experiments/2026-12-12_discovery_regate-mechanism.md) found that new physical response magnitudes increased heavy conditional isomer loss by .1306 nats, while direction cost .0111. On RR that division reversed. In prospective timsTOF 28 strict top answers were rescued, 15 lost, all isomers. The original gate, D and native subtraction already assigned mean .876 to the true formula of the 71 reached heavy structures, then the physical updates pushed that to .960 or .944. Unusually negative changes in physical offsets between compositions dominated the excess formula loss.
+
+Failure locus: comparison. This controlled path diagnoses the direction of model pressure on a reused panel. It cannot justify a threshold or establish a physical cause of the new training set's transfer pattern.

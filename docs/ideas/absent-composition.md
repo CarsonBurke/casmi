@@ -44,3 +44,9 @@ Failure locus: inputs
 [Composition conditioning](../experiments/2026-12-12_discovery_composition-conditioning.md) isolates charge, elemental rarity and precursor calibration on identical generated offerings, then over all certified parent and target assignments and emitted products.
 
 Failure locus: pending
+
+### 2026-12-12: Locked structural competition
+
+[40709](../experiments/2026-12-12_discovery_composition-conditioning.md) first formula 1,180→1,543 among 1,790 unlisted FIT, conditional generated child RR25 .04158→.04937. Preserving total donor mass raises those to .05249→.05315. Full-volume first exact children 53 against 56 under correct formula. Of 520 exact emitted graphs, 464 still lose within their own composition. Identical placement gives 78 first among 1,539 matched omissions and 43 among genuine. Correct composition remains critical for missing support outside this menu.
+
+Failure locus: objective

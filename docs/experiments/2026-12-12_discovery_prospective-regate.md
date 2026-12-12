@@ -2,7 +2,7 @@
 date: 2026-12-12
 line: discovery
 arm: prospective-regate
-status: running
+status: completed
 result: "40503/04 balanced+like+D half native raises historical .54838→.56020 (+.01182, simultaneous 95% [−.00039,.02403]), prospective .74627→.75541 (+.00914 [.00026,.01803]). Both timsTOF subsets slip. Exposed controls only."
 topics: inverse, architecture, eval-protocol, kaggle-serving
 code: src/casmi/inverse/conditional_native.py, scripts/discovery/prospective_regate*.py
@@ -60,3 +60,29 @@ The concentration and native searches include [40482/83](2026-12-12_discovery_de
 ### 2026-12-12 · Concentration arithmetic repair
 
 40573/74 stopped at the exact log-likelihood identity assertion. The additional native-only diagnostic entered the logsumexp reduction as float32, leaving a different rounding path for structure-plus-formula vs total. Promote that separate input to float64 before any reductions. No changes to any decisions or tolerance, and no results written. Retry both roles with the same budget. Failed job peaks 1.66/1.73 GiB anonymous.
+
+### 2026-12-12 · Concentration and condition shift
+
+[40580 history](../../data/tmp/discovery_prospective_regate_20261212/history_concentration.json) 1f0c076601fd2a1e8afe5e55e815404c25d6cb1b06199ec664742d6244f21d88, [40581 prospective](../../data/tmp/discovery_prospective_regate_20261212/prospective_concentration.json) b30b97e89eefe63fac2770ee10c0af870f6b397e70dd7727ad7e85aaab18256e. 21.9/20.1 CPU-s, 3.42/3.43 GiB RSS, 1.73/1.82 anonymous. All original concentration counts, top probabilities and within-formula RR matched. Balanced like D, half compared with original on the retained truth formula. Diffuse means leader probability ≤.5 with at least two drawings. Concentrated is its complement among the multi-drawing groups.
+
+|Role|Prior|N|NLL change|RR change|Within change|First rescues/losses|
+|---|---|---:|---:|---:|---:|---:|
+|Historical|Diffuse|209|−.257|+.037|+.036|14/7|
+|Historical|Concentrated|316|−.254|+.003|+.002|5/5|
+|Prospective|Diffuse|518|−.142|+.020|+.020|25/16|
+|Prospective|Concentrated|712|−.062|+.004|+.003|13/9|
+
+One of 19 historical rescues crossed formulas. All historical losses and all 63 prospective first changes were within formula. The forecast that concentrated NLL would account for most gains was borne out only historically. The large ranking benefit came from diffuse groups. On 402 concentrated Enveda-180 groups the raw inverse alone led within formula on 79.9%, whereas on 19 Enveda NP examples it led on 5.3%. Their full initial prior was comparable at 82.3% and 78.9%. Among diffuse groups, the inverse alone led on 28.7% and 0% respectively, with final half-vs-original RR changes −.008 and +.100. Tiny examples, survival conditioning and different candidate geometry prevent identifying the cause. Evidently the 738 acquisition-level timsTOF set dominated by Enveda-180 can be an unreliable proxy for timsTOF natural products.
+
+### 2026-12-12 · Fixed weights taken from the family-separated FIT study
+
+[40612](../../data/tmp/discovery_prospective_regate_20261212/transfer_issue.json) 4c2a88b13822bc24d2d30020a4cbcfbf7986e1be064de6df1c518ba0ca0275d2 froze all [40606](2026-12-12_discovery_prospective-calibrated.md) transfer prices. [40618 history](../../data/tmp/discovery_prospective_regate_20261212/history_transfer.json) c1428be757a4b5c91b0220a2a1a8556f0882b7ef2d1ef0ac9cedd058301c21e7 and [40619 prospective](../../data/tmp/discovery_prospective_regate_20261212/prospective_transfer.json) e2abb0db6dbf1a8cd0939ef67a3074fc29c2a7656b7abc5cde3a5a60c014e2a4. 9.10/24.60/22.98 CPU-s, 1.43/3.31/3.35 GiB RSS .97/1.64/1.75 anonymous. All controls matched 40503/04 to 1e−12. Production-only diagnostics, identical rosters. Simultaneous 95% over sixteen comparisons per role and metric.
+
+|Balanced like|Original|Half|Broad single|Broad triple|Nested single|Nested triple|
+|---|---:|---:|---:|---:|---:|---:|
+|Historical D|.54838|.56020|.56014|.56194|.56009|.56293|
+|Historical raw|.54637|.55697|.55673|.55841|.55665|.55953|
+|Prospective D|.74627|.75541|.75531|.75615|.75392|.75824|
+|Prospective raw|.74544|.75410|.75400|.75484|.75262|.75691|
+
+D broad triple vs original +.01356 [.00149,.02563] and +.00989 [.00140,.01837]. Vs half +.00174 [−.00239,.00587] and +.00074 [−.00167,.00315], conditional NLL −.01626 [−.02703,−.00550] and −.01153 [−.01617,−.00688]. D nested triple vs half +.00273 [−.00509,.01054] and +.00282 [−.00237,.00802]. TimsTOF subset vs original +.0051 and −.0003. Likelihood and order have different precision here. The sign and scale of native attenuation transfer across reader fits. The exact choice between calibrated and fixed half remains uncertain.

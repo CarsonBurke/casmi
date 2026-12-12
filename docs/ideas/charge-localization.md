@@ -30,3 +30,21 @@ Store children in preorder. Each subtree is one interval, giving all signed occu
 [Charge localization census](../experiments/2026-12-12_discovery_charge-localization.md). Test this exact transform against archived natural inventories, then examine progressively closer rival assignments including identical coverage.
 
 Failure locus: pending
+
+### 2026-12-12: Fixed electrostatic site probes
+
+[40628, 40659/65/70](../experiments/2026-12-12_discovery_charge-localization.md) establish linear, exact charge accounting for every measured K1 and K2 assignment. 390 of 928 equal-support clean pairs shared every product, transfer, carrier and multiplicity. Only 39 of those 390 exceeded .05 in retained probability under fixed site probes. Conditional power evidence still responded almost identically to both candidates.
+
+Failure locus: inputs. Fixed local weights often leave the normalized charge mass exactly the same. Test longer chemistry and cooperative activation.
+
+### 2026-12-12: Do native learned environments open a directional product channel?
+
+[Charge resolution](../experiments/2026-12-12_discovery_charge-resolution.md). Test the derivative of product charge mass for arbitrary atom environment classes and learned physical projections over graph depth.
+
+Failure locus: pending
+
+### 2026-12-12: All matched rivals structurally separable via charge, weak frozen response
+
+[40710/13/14](../experiments/2026-12-12_discovery_charge-resolution.md). Among 389 clean pairs with identical inventory and route sets the site preference Jacobian splits all 389 at depth two, then even the frozen reader splits every pair at six updates. Its median maximum derivative per unit 16D projection was only .01505. The prior power gradient has mean pairwise cosine .00028.
+
+Failure locus: training-signal. A shared frozen direction on prior power alone is poorly supported. Test joint activation under learned concentrated charge.

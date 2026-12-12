@@ -2,9 +2,9 @@
 date: 2026-12-12
 line: discovery
 arm: trajectory-shift
-status: running
+status: completed
 topics: inverse, architecture, training-recipe, dev-panels
-result: unknown
+result: "40654–55 history and prospective RR .54528/.75774 scalar to .55047/.76001 six and .54846/.76189 twelve. Prospective unequal-support isomer NLL −.02207 [−.04274,−.00140] twelve. Equal-support +.00830."
 code: src/casmi/inverse/trajectory_shift.py, scripts/discovery/trajectory_shift*.py
 scratch: data/tmp/discovery_trajectory_shift_20261212/
 ---
@@ -32,3 +32,30 @@ Fixtures and planning ~.004 CPU-h 2 CPUs 3 GiB 36s each, .65 GiB anonymous and 1
 Plan ca42e6a4, sources 257e927d. Exact equality across 170,901,504 BF16 reference displacements, prefix and direct, ring and path projections at zero gain with perturbed output weights. Six and twelve consume 10.14 and 11.28 ms per batch respectively in the warm 48 step windows. 24.04 GiB reserved, 21.41 GiB allocated, 1.97 GiB anonymous and 2.94 RSS. Of 17.30s, 14.64s uploaded and verified the input, 27.72 CPU-s total. The two profiles followed the same original training schedule. No profile outcomes used for arm selection.
 
 Full fit approved 4 CPUs 4 GiB host 26 GiB device cap 98s, ~69 GPU-s and .028 CPU-h. 47.47s of measured training demand for both trajectories plus a single shared 14.64s placement and signing. Minimum 21.4 GiB active device tables, 1.97 anonymous and 2.94 RSS estimated from profile. Expect 24.1 GiB reserved and 2.2/3.1 GiB anonymous/RSS. Raw paired issue 2 CPUs 4 GiB host 6 device, ~21 GPU-s .006 CPU-h cap 41s or 58s under contention following 40505. Expect 3.2 GiB device, 2.4 GiB anonymous and 3.5 RSS vs 40505's 2.69/2.2/3.25. Fixture CPU 2 CPUs 3 GiB 37s .003 CPU-h .65 GiB anonymous and 1.1 RSS over .45 imports. Price all physical responses before labels, 2 CPUs 4 GiB 46s .004 CPU-h 1.1 anonymous and 1.8 RSS vs 40512 .0021 CPU-h .67/1.12. Grade 2 CPUs 5 GiB 64s per exposed role .008 CPU-h per role 1.8/3.2 vs .0052 CPU-h 1.34/2.93 for 40515/16. Use original roster, restored scalar and its top two same-formula alternatives, fixed after price issue. Compare odds for candidates with identical physical support. Inspect which structures were ever offered to FIT before interpreting transfer to genuinely unobserved alternatives. No case deletion from aggregate comparisons.
+
+### 2026-12-12 · 40613/38/50/52/54/55 exposed shift tests
+
+[Fit 34fc8a50](../../data/tmp/discovery_trajectory_shift_20261212/fit/fit.json) four passes, all 65,960 reached on every pass. Final order NLL .65055 six and .64759 twelve. Learned scalar overlap .56217/.38397 and .56265/.38258. 23.04 and 25.05 GPU training seconds plus 16.79s load and verification. Peak 21.41/24.04 GiB allocated/reserved. 80.91 scope CPU-s including worker. 2.52 GiB anonymous vs 2.2 estimate and 3.92 parent / 2.86 worker RSS. Additional anonymous memory from the signing parent resident beside the child, only one profile process.
+[Raw b8e7af39](../../data/tmp/discovery_observed_event_20261212/trajectory_shift_issue/issue/receipt.json) 14.79 CPU-s and 2.23 GiB anonymous, 3.18 RSS, 3.42 GiB reserved device across two roles and two independent packings. 40650 two pricing/transfer fixtures passed. [Prices 146c5849](../../data/tmp/discovery_observed_event_20261212/trajectory_shift_issue/prices.json) replayed every raw scalar increment bitwise against 40505 and every scalar calibrated score hash against 40512 across four populations before labels. 5.63 CPU-s, 1.13 RSS/.67 anonymous. [History 628fa3ab](../../data/tmp/discovery_observed_event_20261212/trajectory_shift_issue/history_grade.json) 17.14 CPU-s, 2.87 RSS and 1.22 anonymous. [Prospective fffae471](../../data/tmp/discovery_observed_event_20261212/trajectory_shift_issue/prospective_grade.json) 15.99 CPU-s, 2.94 RSS and 1.34 anonymous.
+
+|Decision|845 history products|1,438 prospective products|History full|Prospective full|
+|---|---:|---:|---:|---:|
+|40469 scalar|.545285|.757743|.545421|.753892|
+|Six|.550474|.760009|.551658|.756181|
+|Six erase|.536028|.751180|.536299|.746612|
+|Twelve|.548465|.761892|.549525|.758712|
+|Twelve erase|.529792|.751697|.529277|.748248|
+|Twelve near only|.548916|.759999|.549897|.756982|
+|Twelve reverse far|.549072|.761026|.550131|.757293|
+
+Products RR@25 historical weighted exact and prospective mean. Simultaneous 95% family intervals over the sixteen registered RR contrasts by population. Twelve − scalar +.00318 [−.00536,+.01172] / +.00415 [−.00343,+.01173]. Twelve − six −.00201 [−.01021,+.00619] / +.00188 [−.00351,+.00728]. Erasing every shift at twelve costs .01867 [+.00470,+.03265] / .01020 [+.00093,+.01946]. Removing only distances 7–12 changes twelve by +.00045/−.00189. Prospective improvement falls .00011 short of the .002 forecast. History m/z≥550 n=192 RR .5700 → .5891 six → .5763 twelve. Prospective n=87 .6710 → .6729 → .6792. Prospective timsTOF n=738 .83966 → .83904 → .83929, other n=700 .67138 → .67669 → .68029. Raw exposed measurements only.
+
+|Restricted conditional NLL, products|History n|Scalar|Six|Twelve|Prospective n|Scalar|Six|Twelve|
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+|All retained|519|1.29508|1.25591|1.27043|1,233|.59943|.58398|.58095|
+|Other support|510|1.17608|1.13437|1.14637|1,223|.50932|.49140|.48725|
+|Identical support|226|.66849|.66905|.67818|420|.37189|.37693|.38019|
+|Identical and unseen|100|.50656|.48955|.49109|215|.33261|.33519|.34157|
+|Top two identical|89|.4691|.4733|.4922|242|.3348|.3436|.3452|
+
+Each owner contributes once with truth and all retained same-formula rivals matching the category. Rivals can occur in multiple categories for an owner. Equal support is the identical K1/K2 presence word at each of 96 observation positions from the signed probe release. Unseen additionally requires historical outside / prospective train-and-v13-clear and both structures absent as exact drawing IDs from all 5,719,428 39845 FIT options, including negatives. This does not exclude aliases or upstream inverse impressions. Top two restricts to the scalar's two leading same-formula candidates including truth. On products prospective, twelve − scalar over different-support rivals −.02207 [−.04274,−.00140], same-support +.00830 [−.01267,+.02927], historical same-support +.00969 [−.02119,+.04058]. Intervals simultaneous across seven NLL contrasts within each row and population. Transfer by the strongest empirical criterion remains unproved. Heavy unseen same-support samples 48/31 trend −.00851/−.01019. Family clusters and denominators are small. The shift fits use the new evidence, while the hoped-for discrimination at equal peak support remains below prediction. Archived 3,605,748 bytes for fit and probe plus 16,887,639 for raw issue and grades.

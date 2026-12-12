@@ -25,3 +25,15 @@ Failure locus: comparison. Both exposed panels have the same candidate generator
 [40503/04](../experiments/2026-12-12_discovery_prospective-regate.md) halves the explicit native price without changing composition probability. The predeclared balanced gate with D and like gains +.01182 [−.00039,.02403] history and +.00914 [.00026,.01803] prospective. All eleven matched conditional comparisons have the same positive sign on both previously seen panels. Gains include common and newly admitted answers.
 
 Failure locus: comparison. The timsTOF subsets slipped slightly despite aggregate gains. Assess competition pressure and verify whether FIT calibration transfers under source and candidate shift.
+
+### 2026-12-12: Estimate inverse and physical confidence on FIT-only families
+
+[40606](../experiments/2026-12-12_discovery_prospective-calibrated.md) learns a .5200 native multiplier under broader gradients and .5827 under nested. The broader triple gives +.01136 [.00349,.01924] RR over the original on 2,244 FIT verification owners. The thinner nested model gains .00500 [−.00174,.01174]. [40618/19](../experiments/2026-12-12_discovery_prospective-regate.md) finds the broad triple gains +.01356/+.00989 on the two exposed raw sets with intervals above zero.
+
+Failure locus: inputs. A global estimate cannot distinguish which acquisitions, inventories or candidate groups face prior-driven or physical errors. Relative to fixed half, none of the additional weights has a resolved ordering benefit on the raw controls. Test condition dependence with guaranteed monotone response.
+
+### 2026-12-12: Make conditional likelihood monotone in each independent source
+
+[40699/40700/01](../experiments/2026-12-12_discovery_prospective-reliability.md) enforce monotonicity with exogenous acquisition and formula conditions, monotone nonlinear confidence transforms and positive agreement terms on group-normalized probabilities. A 5% low-evidence decoy changes 0/4,700 preferred original drawings with exogenous conditions and at most 10 under these log transforms. Broad context vs global triple −.00084 FIT, −.00289 history and −.00043 prospective.
+
+Failure locus: inputs. A condition shared by every member of the group cannot know which physical boundaries support the deciding observation. The calibration fit improves but the exogenous verification NLL regresses on both physical variants. Candidate-specific nonlinear confidence alone fails to resolve it. Include actual assignment ambiguity, physical contradiction and prior provenance when testing reliability of an individual comparison.

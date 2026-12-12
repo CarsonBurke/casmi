@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: inverse-conditional-view
-status: running
-result: unknown
+status: completed
+result: 40649–53. Physical 96-anchor discount vs half on 845 and 1,438 exposed products RR@25 +.00159 [−.00562,.00879] and −.00058 [−.00581,.00466]. Full anchor subtraction loses .02571 and .02828.
 topics: inverse, forward-model, training-recipe
 code: scripts/discovery/inverse_view_support.py, scripts/discovery/inverse_view_project.py, scripts/discovery/inverse_view_issue.py
 scratch: data/tmp/discovery_inverse_view_20261212/
@@ -47,3 +47,15 @@ Combined profile and issuance approved at the registered cap, priority 2. Includ
 ## 2026-12-12 · Physical coverage
 
 40615 [support](../../data/tmp/discovery_inverse_view_20261212/support.json) `c618e9fc8fde8f2ddf4bbe8e277ba03dd647ed6cdf9fc545667342c4653d73be`. 108,096 historical and 180,580 prospective products, 279,342 distinct drawings. Conditional sparse histories and prospective inputs held 389,815 and 1,454,249 supported occurrences including 68,673 and 121,718 retained anchors. Retention was exhaustive on 232 and 298 owner rows including empty rows. Mean omitted share of signed inverse signal 12.11% and 15.10%. Largest relative spectral-coordinate reconstruction error 1.35e−7. All 40486 controls matched before preparation. 3,700 signed public blocks covering 6,366,403,881 bytes read once in 7.61s. Total 28.33 CPU-s, 1.889 GiB process RSS and 1.171 GiB sampled anonymous, 4.752 GiB including file pages. The previously quoted 39839 was not used to select occurrence locations. The exact source is [the retained-ion archive](../../scripts/discovery/observed_ion_tail_release.py) with SHA `4c96ccc388c2e063b815332e695d085fb368042e92e04b48ea004e832b42dc95`. CPU fixture and GPU profile+issue commands retain original budgets.
+
+## 2026-12-12 · One shared physical pricing pass
+
+40637 CPU projection tests passed both cases with .58 GiB sampled anonymous. [40641 GPU projection](../../data/tmp/discovery_inverse_view_20261212/projection/receipt.json) `a19f3c4010cde7c3207a750b87618bd641e8cf659c9051594f414acc176fc8c6`. Profile first 128 owners and every reuse of those 16,301 drawings across roles, 17,685 scores in .097s with 3.81e−6 control error. Full 288,676 positions at four inputs, 1.777s encoding and transfer, 2.396s including all candidate contractions, 3.014s instrumented release and 7.41 CPU-s including imports. Peak 1.363 GiB device allocated and 1.783 GiB reserved. Host 2.452 GiB RSS including files, 1.344 sampled anonymous. Maximum control difference 1.24e−5. Recovered exact prices for identical full and anchor inputs. Add immutable binding and crossed role-control tests within previous CPU fixture budget.
+
+## 2026-12-12 · Price release
+
+40648 passed three projection and issuer checks, .54 GiB anonymous. 40649 [all 16 price digests](../../data/tmp/discovery_inverse_view_20261212/issue.json) `8a2ef5774a71a9023595bc8997fc141206ab23897b78c38c0fe01fa2ce6ce3f1`, original unchanged and half restored exactly. Projection and support checksums locked. 8.66 CPU-s and 1.352 GiB RSS/.901 sampled anonymous. `scripts.discovery.inverse_view_issue.load(pin)` reconstructs the released prices, supports and power summary, validating all signatures before returning.
+
+## 2026-12-12 · Joint ranking diagnostic
+
+[40653](2026-12-12_discovery_inverse-view-grade.md) reproduced 40503/04. Half discounts .56020 history and .75541 prospective. Anchor discounts .56179 and .75484, simultaneous paired differences +.001586 [−.005620,.008792] and −.000575 [−.005806,.004655]. Even the upper quartile by omitted power moved −.00584 and −.00054, contrary to the +.008 point prediction. Full subtraction lost .02571/.02828 against half. Discounting anchor prices beat discounting complementary prices by .01468/.01593 and precursor context by .01368/.01414. Redundant evidence is concentrated in the stronger measured inputs. It was not separable cleanly by this intervention. Within-composition conditional loss under anchor vs half changes .00212+.00862 history and −.01117+.01058 prospective, separating directional and step-size costs. One owner carried 52.8% of the total prospective KL under orthogonal, with maximum logit displacement 65.407. A local projection is unsuited to these unevenly concentrated likelihoods. No new public prediction or promotion.
