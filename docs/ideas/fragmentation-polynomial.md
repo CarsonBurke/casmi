@@ -16,3 +16,9 @@ Select a charge-bearing site, transmit it through retained bonds and compute the
 For a tree rooted only to schedule messages, propagate two generating functions per vertex. The first represents the spectrum of the rooted component. The second weights it by the probability that the charged site lies inside. Merge child messages by multiplying these polynomials with a first-order marking variable for charge. When a boundary closes, the discarded child's marked component contributes to the final spectrum. Count each component just once. Extend to cyclic graphs by carrying joint connectivity across separators, or marginalizing spanning-tree approximations. Fourier evaluation turns polynomial convolution into pointwise operations. Multiple lattices preserve fine mass without requiring dense instrument-resolution vectors at every atom.
 
 ## Attempts
+
+### 2026-12-12: Fit complete connected-component messages into five live subtree registers
+
+[42022 and 42026](../experiments/2026-12-12_discovery_poly-tree.md) project and independently verify every retained FIT positive and five 15-slot menus. Two passes over each selected tree optimize root and subtree order for peak stack size. Replaying 487,516 position-variant combinations needed at most five live subtree messages, even though tree depth reached 63. The union of four variants covers every native edge.
+
+Failure locus: inputs. Spanning trees do not preserve simultaneous cyclic connections. Deterministic sampling depends on the original local atom order, and four equal draws repeat one of the three possible trees on 55 triangle-only cyclic graphs. This check establishes a schedule for the component law without measuring its ability to distinguish candidates.
