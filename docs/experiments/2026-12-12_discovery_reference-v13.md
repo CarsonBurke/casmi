@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: reference-v13
-status: running
-result: unknown
+status: completed
+result: "Any precursor adds zero independently measured truths on 845, two on 1,438. Direct .04 mass vs scalar −.01298 weighted history, +.00477 prospective (simultaneous 95% +.00009 to +.00946). Only 14 of 97 strong historical fragment leaders correct."
 topics: library-matching, kaggle-serving, shortcut-leakage, inverse
 code: scripts/discovery/reference_v13*.py
 scratch: data/tmp/discovery_reference_v13_20261212/
@@ -26,3 +26,19 @@ Screen all permitted scans of any offered key before local measurement, independ
 Six measured vs baseline and three all vs window contrasts on each role, with 8,192 family draws and within-role simultaneous correction. Report strong ≥.70/≥.90 entropy, support precision, raw loss and achievable all-owner ceiling from perfect within-128 recovery. Sensitivity to reference prevalence using conditional C1 estimate .18, range .13–.22 as a scenario, compare correct and wrong actions to rank one. Predictions before grade: +.002 to .008 prospective for direct mass, product smaller with less downside on historical, precursor-free adds <.002 and loses one or more correct leaders in history. Expect .04 direct to hurt history. Activation on same-polarity only will miss legitimate cross-polarity support.
 
 Cost 3 CPUs 8 GiB 104s, ~.010–.030 CPU-h, 4 GiB RSS and 1.7 anonymous vs measured 41077 13 CPU-s and 41051 11 CPU-s for loading and compiling. Warm keys and skeleton join, 43k exposed screens and at most 48k public comparisons expected. No GPU. Tests on small fixed fixture via 1 CPU 2 GiB 25s, .002 CPU-h and .65 GiB vs .001/.45 imports. After sealing, 2 CPUs 7 GiB 70s for grades, .007 CPU-h, ~3 GiB RSS /1.4 anonymous vs 40980 ~24 CPU-s and 2.84 GiB RSS. Signed score tape does not feed any model training or deployed package.
+### 2026-12-12 · The transfer risk is reference rejection
+
+41093 passed two fixture tests in 4.69 CPU-s, .55 GiB anonymous. 41096 [orders](../../data/tmp/discovery_reference_v13_20261212/orders.json) 9867ee8b used 15.97 CPU-s, 2.38 GiB RSS/.97 anonymous. Among 279,342 drawings, the union of 184,901 donor identities and their skeletons screened in 9,772 possibilities, including all warm matches and only one cold key. History 2,619 query-key contacts, 23,029 same-polarity comparisons. 26 identity vetoes left 22,745 valid pairs including 16,110 within 10 ppm. Prospective 808 contacts and 44,277 pairs, 32 vetoes left 38,223 including 20,225 narrow. 41102 [grade](../../data/tmp/discovery_reference_v13_20261212/grade.json) 8762bb42 used 23.21 CPU-s, 3.00 GiB RSS/1.42 anonymous. Main numbers are RR@25.
+
+|scope|approved / same polarity / in 128 / narrow valid / any valid|scalar|uniform .04|root|product|oracle among valid|
+|---|---|---:|---:|---:|---:|---:|
+|history unweighted|35 / 35 / 35 / 25 / 25|.48495|.47398|.48184|.48263|.49373|
+|history C1|35 / 35 / 35 / 25 / 25|.73524|.76933|.75351|.74149|.88976|
+|history C2|0 / 0 / 0 / 0 / 0|.66993|.65043|.66367|.66588|.66993|
+|prospective|135 / 123 / 108 / 77 / 79|.76289|.76766|.76735|.76593|.77043|
+|prospective tims|8 / 8 / 5 / 5 / 5|.83956|.83887|.83888|.83888|.83956|
+|prospective GNPS|89 / 77 / 68 / 54 / 55|.69756|.71373|.71373|.70956|.71998|
+
+All three treated columns include same-polarity spectra at every precursor. Historical weighted scalar .57383, uniform .56086, root .57015, product .57108. Simultaneous 95% uniform minus scalar [−.02615,+.00019], minus narrow [−.00778,+.00300]. Prospective uniform minus scalar [+.00009,+.00946], minus narrow [−.00056,+.00203]. The two additional prospective contacts contributed no decisive improvement. Prospective root minus scalar [+.00073,+.00819]. On the 25 historical opportunities alone, uniform .70333 → .78877. At ≥.7 fragment similarity, history 14/97 correct (13/90 narrow), including 14/16 C1. At ≥.9 only 1/14 correct. Prospective 52/60 and 12/12. The broad historical search still cannot recover any C2 here. Every valid tims prospective contact was already first. Do not ship universal promotion.
+
+The historical 48 C1 archive .9091 vs .73524 corresponds to +.01168 over all weighted history, +.03130 if one assumes an .18 board share with the same conditional gap. These are scenarios. Even perfect promotion across every authorized C1 key, exempting vetoes, ignoring polarity and menu, reaches .90017 on this inventory. The archived comparison can benefit from different evidence, consent masks, training and the rest of the stack. Across the board, the historical conditional gap would have to be much larger to explain .194. The three shipped booster feature lists include library presence, intensity and fragment similarity and relative comparisons. Two also use analogs with the candidate present. S2 uses the own-key-withheld variant. [Earlier W1 surrogates](2026-12-05_audit_stack-knockout-s2-dissection.md) found losses even in C2 after removing several measurement features, but do not identify a causal v13 effect. Preserve v13's own channel. Measure residual opportunity directly on its signed orders.

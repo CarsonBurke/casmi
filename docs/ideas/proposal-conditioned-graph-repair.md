@@ -52,3 +52,9 @@ Failure locus: budget
 [Fixed edit positions](../experiments/2026-12-11_discovery_edit-transfer.md) show 78/94 no-writes NP hits came from both v13 generators, while v32 guided overlaps on 40/41. Guided priority loses .01436 NP and .03833 Enveda. The historical control retained c2 through its earlier within-formula order. Substituting pre-writer scores and ranks costs .02523 NP in a reduced historical decision. Preserve a distinct writer likelihood and the support of each route in a future held comparison, including its dependence on upstream candidates and parents. The historical decision weights saw every evaluation label.
 
 Failure locus: comparison
+
+### 2026-12-12: Historical guided products outside blind modern portfolios
+
+[41150](../experiments/2026-12-12_discovery_valence-legacy.md) identified 11 of 94 old v13 no-writes natural product targets missing in both 40890 and 41019 before gates. Four were supported only by the guided pass and six by both initial and guided passes. Relative to v13 NW the larger overall deficit is ordering in full competition.
+
+Failure locus: inputs

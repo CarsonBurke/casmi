@@ -379,3 +379,17 @@ Failure locus: comparison. The visible stand-ins are known copies. A physical-li
 [Reference-v13](../experiments/2026-12-12_discovery_reference-v13.md) measures the value and maximum attainable credit from references at another ion mass of the candidate. Require independent measurements for comparison and retain every exposed owner.
 
 Failure locus: pending
+
+[41096 / 41102](../experiments/2026-12-12_discovery_reference-v13.md) retained exactly 25 historical opportunities and added two to 77 prospective by opening the same-polarity mass window. Broad uniform .04 mass gained .00477 prospective, lost .01298 weighted history. On history 14/97 of the strongest ≥.7 fragment contacts were correct vs 52/60 prospective.
+
+Failure locus: access. A similar fragment spectrum is weak evidence of access when most queries come from absent identities with measured near-isomers. On these roles other precursor masses add little true contact.
+
+### 2026-12-12: Negative measured evidence on v13
+
+[Reference-veto](../experiments/2026-12-12_discovery_reference-veto.md) separates positive and negative evidence against v13 after its own measurement-bearing scores.
+
+Failure locus: pending
+
+[41151](../experiments/2026-12-12_discovery_reference-veto.md) found perfect v13 recall at one for all 25 admissible true contacts on historical 845. Yet 26 leaders with measurements were wrong. Oracle rejection on every measured key gains .00740, negative-only .00037 [−.00039,+.00112]. Direct promotion −.02322 [−.03966,−.00677].
+
+Failure locus: comparison and information. This archive already ranks all available positives first. Weak adduct-matched evidence helps only three owners. Rejecting a difficult false match requires better information than the reused pair-level agreement alone.

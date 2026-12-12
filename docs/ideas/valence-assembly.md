@@ -61,3 +61,15 @@ Failure locus: inputs
 [41050](../experiments/2026-12-12_discovery_valence-law.md) lifted 0 to 3 top-25 hits and 0 to 1 first among four novel genuine structures. No full competition tested. [Global transfer](../experiments/2026-12-12_discovery_valence-global.md) carries the structural signal to the two calibrated menus across all three sources at fixed support.
 
 Failure locus: comparison
+
+### 2026-12-12: Catalogue competitors differ from fragment recombinations
+
+[41069/70](../experiments/2026-12-12_discovery_valence-global.md) measured −.0321 and −.0221 using the same chemistry on all admitted offers. Moving only generated C offers +.00056 and +.00029. The proposed mechanism of transfer to real isomers failed under direct application. [Catalogue recurrence](../experiments/2026-12-12_discovery_valence-indexed.md) tests the same structural summaries under matched competition.
+
+Failure locus: training-signal
+
+### 2026-12-12: Learn against catalogue alternatives
+
+[41129–32](../experiments/2026-12-12_discovery_valence-indexed.md) conditional training on 65,960 indexed slates recovered most of the transfer deficit seen with recombination-only training. Duplex prospective gained .00207, historical lost .00465. Neither interval excludes zero. No new answers were proposed in this test.
+
+Failure locus: comparison

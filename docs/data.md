@@ -6290,6 +6290,7 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_analog_portable_20261212/` | 1,501,953,387 | Portable C vocabularies and donor caps | analog_memory_portable → C/W projection |
 | `discovery_observed_writer_20261212/` | 1,970,672,834 | Balanced raw independent writer support and catalogue certificate | observed_writer scripts → release audit |
 | `discovery_observed_duplex_20261212/` | 1,903,708,708 | Duplex inverse, private Model wrapper and visible raw acquisition | observed_duplex_stage / model / verify → independent C and W audits |
+| `discovery_v13_portable_20261212/` | 154,915 | Full v13 launcher, in-memory comparison wrapper and cached Stage B receipts | v13_portable / profile → private rehearsal |
 | `discovery_novel_absolute_20261212/` | 148,588,948 | 40719 restored singleton and multi-parent prices | novel_absolute → 40722 donor-recovery analysis |
 | `discovery_concerted_fragmentation_20261212/` | 3,393,335 | FIT 70,902 latent chemistry and prior calibration | concerted_fragmentation_fit → concerted_fragmentation_issue |
 | `discovery_odds_pressure_20261212/` | 271,186 | 40694 FIT gradient and evidence pressure on two slices | odds_pressure_audit → objective audit |
@@ -6337,3 +6338,11 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_reference_mounted_20261212/` | 82.54 MB sidecar | 1,514,119 public measurements, 6,911 extras and 400 visible checks | reference_mounted_stage → reference_mounted_visible, reference_mounted_audit |
 | `discovery_ion_depth_20261212/` | 2,378,591,069 | Two 70,902 FIT inverse models, 2 × 88,171,434 receiver scores, 18,038 grades | ion_depth → ion_depth_issue → retrieval_occupancy_grade |
 | `discovery_peak_duplex_20261212/` | 50,662,830 excluding transient geometry | 41057 isomer corrections and 41063 grades on 845 + 1,438 Duplex joint DB/C/W after final aliases | peak_duplex_inputs → peak_duplex_issue → peak_duplex_grade |
+| `discovery_inverse_edit_transport_20261212/` | 49,267,662 | 2,051,173 frozen FIT offer logits | inverse_edit_support, inverse_edit_inputs → inverse_edit_issue |
+| `discovery_inverse_edit_20261212/` | 274,875,802 | 41031 held parent and graph grades | inverse_edit_grade → inverse_edit_isomers, inverse_edit_phase |
+| `discovery_inverse_edit_wide_20261212/` | 225,716,316 | 6,839,301 expanded FIT offers, 41080 grade and 41091/41103 matched measurements | inverse_edit_wide, inverse_edit_expand → inverse_edit_wide_issue, inverse_edit_wide_grade, inverse_edit_pairs, inverse_edit_attribution |
+| `discovery_valence_global_20261212/` | 137,697,498 | Structural recurrence on both exposed panels and chemistry index | valence_global → valence_global_grade |
+| `discovery_reference_v13_20261212/` | 126 MiB | Polarity and precursor-window evidence on 845 and 1,438 raw menus | reference_v13_profile, reference_v13 → reference_v13_grade |
+| `discovery_reference_veto_20261212/` | 9.1 MiB | Historical v13 archive keys, contacts, issue and grade | reference_veto → 41151 |
+| `discovery_valence_indexed_20261212/` | 792,289,176 | FIT and exposed structural recurrence, 24 OOF chemistry fields | valence_indexed* → reader features |
+| `discovery_carrier_contrast_20261212/` | 29,461,472 | Two learned charge models, equal-count contact swaps and 845 history/1,438 prospective projections | carrier_contrast_fit → carrier_contrast_issue → carrier_contrast_grade |
