@@ -319,6 +319,44 @@ def prepare(scans: list[Scan]) -> Prepared:
                     np.array([s.is_neg for s in scans], bool))
 
 
+@njit(cache=True)
+def _can_match_entropy(masses, weights, order, raw, max_missing):
+    """Upper bound using a superset of all possible one-to-one matches.
+
+    For normalized spectra the entropy contribution of (x,y) is at most
+    (x+y)/2. Centroiding only selects observed masses. Reusing a raw peak
+    and allowing precursor peaks in fragment matches both relax the bound.
+    """
+    if not len(masses) or not len(raw):
+        return False
+    missing = 0.0
+    for i in order:
+        m = masses[i]
+        tol = max(TOL_DA, TOL_PPM * m * 1e-6)
+        for v in raw:
+            if m - tol <= v <= m + tol:
+                break
+        else:
+            missing += weights[i]
+            if missing > max_missing:
+                return False
+    return True
+
+
+@njit(cache=True)
+def _possible_copies(refs, off, mz, f_mz, f_p, g_mz, g_p, min_sim):
+    full_order = np.argsort(-f_p)
+    frag_order = np.argsort(-g_p)
+    keep = np.empty(len(refs), dtype=np.bool_)
+    # Include the equality boundary under float64 summation roundoff.
+    max_missing = 2.0 * (1.0 - min_sim) + 1e-10
+    for j, r in enumerate(refs):
+        raw = mz[off[r]:off[r + 1]]
+        keep[j] = (_can_match_entropy(f_mz, f_p, full_order, raw, max_missing)
+                   or _can_match_entropy(g_mz, g_p, frag_order, raw, max_missing))
+    return keep
+
+
 def is_query_copy_mask(
     reflib: Reflib,
     q: Prepared,
@@ -371,6 +409,13 @@ def is_query_copy_mask(
             adduct_shift = np.zeros(n_c, dtype=np.bool_)
         elig_idx = np.flatnonzero(same_pol & (same_prec | adduct_shift) & (~mask))
         if elig_idx.size == 0:
+            continue
+        f = slice(q.f_off[s], q.f_off[s + 1])
+        g = slice(q.g_off[s], q.g_off[s + 1])
+        possible = _possible_copies(r_arr[elig_idx], reflib.peak_off, reflib.peak_mz,
+                                    q.f_mz[f], q.f_p[f], q.g_mz[g], q.g_p[g], float(COPY_SIM))
+        elig_idx = elig_idx[possible]
+        if not len(elig_idx):
             continue
         sub_r = r_arr[elig_idx]
         full, frag, nm = reflib._sims(q, np.full(len(sub_r), s, dtype=np.int64), sub_r, frag=True)
