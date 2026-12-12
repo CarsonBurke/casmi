@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: challenge-issue
-status: running
-result: unknown
+status: completed
+result: "38327. Five separate fits, 440,857,170 finite FP32 scores on 18,038 TRAIN queries with supplied formulas. One 23.95 GB catalogue pass in 18.93s. All shared prefix parity checks passed."
 topics: inverse, eval-protocol, architecture, retrieval-recall
 code: scripts/discovery/challenge_issue.py, tests/test_discovery_challenge_issue.py
 scratch: data/tmp/discovery_challenge_grade_20261212/issue/
@@ -28,3 +28,7 @@ One final CPU-only check after the trainer registry exists will reconstruct the 
 ## 2026-12-12 · 38323 profile and full issue budget
 
 [38315 fit](2026-12-12_discovery_challenge-fit.md) `1b260aa505b0630f218e01bdbcb45473cba10c54a0bbe124fab16e75beb0fe6a` passed all source, physical and completed-step checks. On the three disjoint 262,144-row profile windows, every shared FP32 prefix reproduced each model's direct score exactly at the first tile. 32 tiles each, .307/.293/.257s, .059/.052/.061s summed host reads. 4.84 CPU-s, 2.04 GiB peak RSS and 1.15 GiB sampled anonymous. Device 6.93 GiB allocated and 7.87 GiB reserved. Forecast 22.7s shared catalogue scan plus 6–9s for model loading, query projection and output. Estimate ≤.010 CPU-h. Request 2 CPUs, 4 GiB host, 10 GiB device, 43s for completed issue to include stream variance and file cache.
+
+## 2026-12-12 · Sealed issue 38327
+
+[Receipt](../../data/tmp/discovery_challenge_grade_20261212/issue/scores.json) `cf9d87eb2f8a6cc5aa8b97713b2b6331f2748d22aed6e317b2b2e5a661910d2c`, 4,764 bytes. Dense payload `scores.f32` SHA-256 `238532d77193d643e37a309d70291b83a0c640b8469a514219f2c7da05fbe880`, 1,763,428,680 bytes. These are the inputs to the [independent decision audit](2026-12-12_discovery_challenge-grade.md). Correct coverage across 2,540 tiles, 234,695,464 rectangular comparisons per arm, all five distinct rows checked separately. The scan took 18.927s including 3.807s of host reads. Main process 22.971 CPU-s, 2.042 GiB RSS, sampled anonymous 1.155 GiB. Device 6.927 GiB allocated, 7.865 GiB reserved. Actual lead lease 2 CPUs, 3 GiB host, 10 GiB device, 43s. Elapsed time at the scope was approximately 33s including output publication and authentication.

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: challenge-fit
-status: running
-result: unknown
+status: completed
+result: "38315 trained 5 separate fits in 107.20s. 38328 TRAIN 18,038 supplied formula. Tower .561678 vs .541350, Δ+.020328 simultaneous [.014131,.026525]. Joint .546755, risk .527478."
 topics: training-recipe, inverse, architecture, dev-panels, eval-protocol
 code: scripts/discovery/challenge_fit.py
 scratch: data/tmp/discovery_challenge_fit_20261212/
@@ -40,3 +40,9 @@ The joint gradient fixture and registry guard both passed. Fitting plan `74e213b
 All five independent 1,680-step fits complete, authenticated release `1b260aa505b0630f218e01bdbcb45473cba10c54a0bbe124fab16e75beb0fe6a`. 107.202s elapsed worker, 110.64 CPU-s scope, 2.988 GiB sampled anonymous. Replay took 14.40s for risk, 14.84s exchange, 20.14s acquisition, 18.62s tower and 31.80s joint. The tower fit reached .02959 sampled catalogue loss vs .04416 joint, .04915 exchange, .05028 acquisition and .06479 risk. These are training diagnostics.
 
 [38323 projection](2026-12-12_discovery_challenge-issue.md) used .307/.293/.257s on three representative 262,144-row windows. Full sweep predicted 22.65s at these rates plus 6–9s to load, check and write, ~.009 CPU-h. Projected peak 2.2 GiB RSS and 1.4 GiB anonymous versus 2.04 GiB RSS and 1.15 GiB measured. Use 2 CPUs 3 GiB host 10 GiB device 43s limit under normal admission.
+
+### 2026-12-12 · What transferred
+
+Worker peak RSS 2.922 GiB, controller peak 3.753 GiB. 38327 issued [all five score rows](2026-12-12_discovery_challenge-issue.md) in one physical pass. [38328](2026-12-12_discovery_challenge-grade.md) found +.020328 [.014131,.026525] for widening the spectrum representation. The risk gradient lost .013872 [.008987,.018756]. Exchange effectively tied, acquisition −.001955, combined +.005405 [−.000835,+.011645]. Every estimate uses the same original .541350 comparator.
+
+[38325](2026-12-12_discovery_tower.md) found explicit effective rank increased, but the implicit comparison concentrated. [38329](2026-12-12_discovery_exchange-read.md) shows that the explicit directional improvement is masked by growth of the raw logit norm. [38351](2026-12-12_discovery_challenge-live.md) found .175893 vs .177994 for the two independent scores on 845 reused historical menus. The gain is on a different set of competitors. [Adaptive training](2026-12-12_discovery_adaptive-fit.md) tests representation changes and the remaining sampling deficiency.

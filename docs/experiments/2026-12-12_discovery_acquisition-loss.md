@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: acquisition-loss
-status: running
-result: unknown
+status: completed
+result: "38328 TRAIN 18,038 supplied formula. .539395 vs .541350, Δ−.001955 [−.006712,+.002802] simultaneous. Matched double wins 53/169 vs 49. 38314 pooled away repeated fine features on 8,831 of 69,114 multiscan FIT owners."
 topics: inverse, training-recipe, neural-ranker, eval-protocol
 code: src/casmi/inverse/acquisition.py, tests/test_inverse_acquisition.py
 ---
@@ -44,3 +44,7 @@ A coordinate counts once per owner-channel-bin. “Either” counts coordinates 
 Among 69,114 multiscan owners, 55,037 (79.63%) lose at least one fine fragment or loss coordinate, 8,831 (12.78%) lose one carried by both halves. Among 59,092 with measured peers, 4,200 (7.11%) lose a fine coordinate carried by both halves and exclusive to their measurement. The count across all channels is 7,073 (11.97%). Across all multiscan owners 17.89% of fine coordinates disappear, contributing .349% of the summed squared feature amplitude of the two fine channels. All dropped coordinates contribute .292% of the two normalized input vectors' total squared amplitude. Pooling also **recovers** 53,700 coordinates found on neither individual projection, of which 38,934 are fine.
 
 The measurement supports a limit on the loss treatment. There can be no direct gradient at inference to an input coordinate that the encoder removed. A learned response must instead use other correlates or a different measurement encoding. An uncapped or recurrence-aware encoding is a separate experiment. Run this audit with `scripts/host/cpujob --mem 4G --threads 1 --name acquisition-count --time-limit 38s -- env CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 POLARS_MAX_THREADS=1 OPENBLAS_NUM_THREADS=1 .venv/bin/python -m scripts.discovery.acquisition_census`.
+
+### 2026-12-12 · Full paired comparison
+
+[38328](2026-12-12_discovery_challenge-grade.md) .539395 vs .541350 paired control, Δ−.001955 simultaneous [−.006712,+.002802]. The .547 forecast was high by .007605. On all receivers first .412269 and paid .855721, improving 3,726 and harming 3,785. Singleton n=506 Δ−.00921 [−.03063,+.01221], multiscan n=17,532 Δ−.00175 [−.00647,+.00298]. The smaller-scope 169 measured contests gained four independent double wins to 53, but both complete-ranking firsts stayed 18. This loss over measured in-batch rivals does not establish improvement over the full catalogue. [Recurrence projection](2026-12-12_discovery_recurrence-spectra.md) directly restores information lost before scoring.

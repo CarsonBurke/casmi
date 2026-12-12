@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: unified-writer
-status: running
-result: unknown
+status: completed
+result: "38295 single rot_pair on 1,470 TRAIN with formula. 232/446 missing reached, 158 paid, 34 first. 38298 indexed RR dropped .38143 [.35490,.40795] after generating rivals. 38356 independently verified all 1,466 nonempty menus."
 topics: generation, writer, inverse, dev-panels, retrieval-recall
 code: scripts/discovery/unified_writer.py, scripts/discovery/unified_graphs.py
 scratch: data/tmp/discovery_unified_writer_20261212/
@@ -20,3 +20,17 @@ Use every indexed miss with a supplied formula, plus 1,024 of 17,592 represented
 ### Resource declarations
 
 Following 38251, 38265 and 38269 use one measured query projection and one embedding per fragment and graph. Preserve the packed graph rows of earlier matches without a second chemistry pass. CPU tests separate per module, 1 CPU 3 GiB 30s each, 2–8 CPU-s .0023 CPU-h, 1.1 GiB RSS versus 1.5s/.4 GiB imports. Role setup 1 CPU 3 GiB 25s, 2–5 CPU-s .0014 CPU-h, .9 GiB RSS vs .7s/.31 GiB. Fragment projection via mlq priority 2 plus gpuscope 2 CPU, 4 GiB host 7 GiB device 24s, forecast 6–13 GPU-s, .004 CPU-h, 2.4 GiB RSS vs 3s and 1.2 GiB authentication, 2.31 GB output. CPU menu 4 CPUs 7 GiB cap 102s. Forecast 45–118 CPU-s .033 CPU-h with 3.9 GiB RSS, lower bound 20 CPU-s and 1.25 GiB for graph addressing and roughly one million new projections. Whole-graph score 2 CPU 5 GiB host 7 GiB device 26s via mlq priority 2 plus gpuscope, 5–13 GPU-s .004 CPU-h, 3.6 GiB RSS vs 3s and 1.2 GiB imports plus mapped inputs. Retain only the scored menus, receipts and reusable physical inputs once the post-issue checks conclude.
+
+### 2026-12-12 · Issue and independent read
+
+38285/86 passed all menu and administrative selection fixtures. 38287 issued the mixed ownership axis `58459fc270d72b2de9fcd5f0e285fc9a3089312bfdb786e6307582c32d472c2c` (1.17 CPU-s, .735 GiB RSS). 38289 encoded every query once and reproduced a target-independent database address for all 1,470, maximum difference .00000620. Fragment receipt `b55e2e0bd0050276fcc686272528415571f76e8c5dedc615a4db9dd4f3d3369c`, 3.686s loading and verification, .311s projection, 2.962s publication, 6.65 CPU-s, 2.043 GiB RSS and 3.50 GiB reserved device.
+
+38292 built 1,397,206 legal positions in private lists over 1,392,434 distinct proposals. 225,750 exact drawings reused existing features. Four empty lists, kept in scoring. Menu `443cc1aa2a7dbc2aa0f08c195a2e6275f38856459c4f761c11be8808f341f2de`. 21.760s build and 73.97 CPU-s, 1.475 GiB RSS, .658 GiB sampled anonymous. 38294 verified the scatter against a dense reference including a partial tile, shared candidates, missing proposals, duplicate and cross-owner rejection. 38295 used the same queries and one checkpoint to seal the whole-graph prices `6d37ec0be4f577a998c8ce716cd684c116aa0212862c746df9107771e126cff1`. 1.819s load, 1.097s scoring, 4.15 CPU-s, 2.670 GiB RSS, 2.768 GiB reserved device.
+
+[38298](2026-12-12_discovery_unified-grade.md) reached 232 of the missing 446, with 34 firsts and 158 paid, .130470 RR. It also displaced 334 correct indexed firsts and lost .381426 [.35490,.40795] on the 1,024 represented, far worse than forecast. [38331](2026-12-12_discovery_unified-conditional.md) preserved all indexed firsts using fixed conditional probabilities, but won no new firsts. The loss of the pooled policy remains after verifying duplicated drawings. One more independent read prices one arbitrary different candidate on every nonempty menu on CPU from the signed single model itself. Predict all within .00005. CPU admission 2 CPUs 3 GiB 31s, 3–9 CPU-s .0025 CPU-h and 1.25 GiB RSS vs 1.5s/.5 GiB imports. No labels or policy selection.
+
+### 2026-12-12 · Independent per-query score reconstruction
+
+[38356](../../scripts/discovery/unified_verify.py) mapped a different interior candidate through every nonempty owner, unpacked its bits independently on CPU, applied the fitting checkpoint to the resulting bit vector and contracted in float64. 1,466/1,466 prices match within .00000346, mean absolute error .00000065. 3.51 CPU-s, 1.047 GiB peak RSS, .485 GiB sampled anonymous. This tests the scatter, model and embedding compatibility, not the score calibration.
+
+[38307 and 38320](2026-12-12_discovery_unified-grade.md) establish that even the verified single checkpoint's learned vector favored the new proposal in 318 of 334 displaced firsts. 402 discordant packed repeats confined to the triangle-order artifact. On 249 first losses neither structure even had a triangle. The measured generator systematically produces high-energy decoys. The conditional source experiment protects all database firsts but requires improved missing-structure decisions to earn a net gain.

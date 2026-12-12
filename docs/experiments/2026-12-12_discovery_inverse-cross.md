@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: inverse-cross
-status: running
-result: unknown
+status: completed
+result: "38257 exposed 845, Stage A .16658 vs historical .28198 (Δ−.11540 simultaneous [−.15390,−.07340]). 38277 exposing separate score slopes by source changed 839 library-held decisions by −.00009 [−.00210,+.00174]."
 topics: inverse, eval-protocol, architecture, dev-panels
 code: scripts/discovery/inverse_cross.py
 scratch: data/tmp/discovery_inverse_cross_20261212/
@@ -43,3 +43,18 @@ CPU via cpujob 2 CPUs 4 GiB 45s, estimate 6–16 CPU-s .0045 CPU-h, 1.55 GiB pea
 ### 2026-12-12 · Source input schema
 
 38273 passed two fixtures (.48 GiB sampled anonymous). 38274 stopped at the shape guard before fitting, .95 GiB sampled anonymous. The archive contains seven channels including match fractions and bit count, four of which enter Direct. Check all seven for finite values and validate the full shape in tests. Same projections, contrasts and budget. The independent 38275 source decomposition has now become available, the decision protocol remains frozen.
+
+### 2026-12-12 · 38276–77 decision ablation
+
+38276 passed the seven-channel projection checks. 38277 [source-specific decision](../../scripts/discovery/inverse_source.py) release `978d003b3b63638c794d316518c0cd129f2e9bdfabf462186743eb1bcca2c187`, 5.92 CPU-s, 1.470 GiB RSS and 1.029 GiB sampled anonymous. All prior scalar and Direct controls reproduced exactly.
+
+| 839 after family exclusions | Ordinary | Held libraries |
+|---|---:|---:|
+| Direct | .78786 | .78118 |
+| Joint scalar | .78897 | .78534 |
+| Fingerprint scalar | .78965 | .78315 |
+| Replace scalar, keep auxiliaries | .78882 | .78222 |
+| Drop cosine everywhere in final fit | .78935 | .78323 |
+| Separate slopes on fingerprint and cosine by source | .79010 | .78108 |
+
+Ordinary gain of +.00224 with separate slopes has simultaneous interval [−.00162,+.00620]. Held-library delta −.00009 [−.00210,+.00174]. Dropping cosine in the final fit gave +.00205 [−.00121,+.00573] on held libraries. Every interval includes zero. On full 845 the separate slopes gave .78731 vs .78721, .77876 vs .77812 on libraries. Search already depends on legacy retrieval. The old model remains a comparison instrument. No such terms enter the standalone training experiments.

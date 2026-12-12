@@ -13,3 +13,15 @@ pitch: Factor one spectrum-conditioned distribution into exclusive source mass, 
 An inverse should be able to search billions of partial structures with its own compatibility energy, retain only the best complete drawings and still rank honestly against an unselected catalogue. Search biases the energy of every survivor. Give every route a conserved share of posterior probability. Condition that share on chemistry, measurement, reach and overlap. Allocate the share among the distinct identities the route offers and an explicit unobserved outcome. Learn the whole likelihood using independent search decisions including misses and their true exposure. A common energy shift from more intensive search then conveys no information about which route is correct. Distinctions within each source and a genuine change of confidence can both move a structure into its correct place.
 
 ## Attempts
+
+### 2026-12-12: Frozen relative logits with conserved source mass
+
+[38331](../experiments/2026-12-12_discovery_unified-conditional.md) normalized the supply from each source separately on 1,470 TRAIN queries with a given inventory, using a single network for search and valuation. It protected all indexed firsts at both fixed prevalences. At 15% missing this recovered .30629 RR@25 vs pooling, ending .00164 above the catalogue alone with a simultaneous interval spanning zero.
+
+Failure locus: objective. A constant prior allocates equal mass to a source on each query with any proposals. It protected the DB but failed to win a single missing first. The posterior still needs to learn when an actual generated answer is likely despite search exposure.
+
+### 2026-12-12: Decision-relevant learning signal
+
+[38337](../experiments/2026-12-12_discovery_unified-conditional.md) measured the consequences of keeping each conditional order. Oracle source selection adds .0034 TRAIN RR@25, .0206 under illustrative .15 absence. The generated list had 37 winning heads on absent owners. The median needed .714 generated posterior to displace the catalogue leader. Relative head concentration distinguishes 37 possible wins from 440 losses at risk with AUROC .774, but separates all absent from all indexed owners at only .564.
+
+Failure locus: comparison. An oracle source can account for only part of the desired improvement on this inventory. The next treatment should measure independent changes in within-route search coverage, conditional order, and the calibrated probability of a genuinely valuable displacement.

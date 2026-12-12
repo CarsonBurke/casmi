@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: tower
-status: running
-result: unknown
+status: completed
+result: "38328. TRAIN 18,038, supplied formula. Tower .561678 vs .541350, +.020328 simultaneous 95% [.014131,.026525]. Matched double wins 49→45 of 169. 24.70% of linear fingerprint energy past mode 256."
 topics: inverse, architecture, neural-ranker, eval-protocol
 code: src/casmi/inverse/tower.py, tests/test_inverse_tower.py
 ---
@@ -52,3 +52,9 @@ No training or model inference. Reuse [the 38224 archive](2026-12-11_discovery_r
 The wider paths clear the three rank forecasts for the explicit score. Even after removing the aligned part of the initial mass matrix, the linear surrogate cannot be represented by a fixed 256-dimensional basis without losing appreciable energy. The learned structure path behaves differently. The matrix for each individual map has higher or comparable participation, while their composition in the learned score becomes more concentrated. These statistics cannot assign gains or losses to a branch without intervention.
 
 Tower added 65,481,216 trainable parameters (22,354,176 → 87,835,392). For the same 1,680 steps 38315 Tower spent 18.624s in epoch timers, versus 13.384s for the rotating pair. Average after the first two epochs .774s vs .554s. Peak allocated 14.347 GiB and reserved 19.480 GiB. Tower sampled catalogue training loss fell to .02959 vs .05061, retrieval loss .00812 vs .01476 and bit BCE .04576 vs .06344. Joint took 31.795s with .04416, .01553 and .05415, respectively, under its additional objective terms. No training statistic decides transfer.
+
+### 2026-12-12 · Full grade
+
+[38328](2026-12-12_discovery_challenge-grade.md), [signed output](../../data/tmp/discovery_challenge_grade_20261212/grade/grade.json) `138cfb968b4b0a8c81efad0b43373eab776f394aa2980e1fa96436f577a97f28`. On 18,038 TRAIN development owners, supplied formula and 446 misses, Tower RR@25 .561678 exceeded .541350 by .020328, simultaneous family bootstrap 95% [.014131,.026525]. It improved 4,804 and harmed 4,052 owners. First .41623 → .43888, paid .85406 → .86085. With 10,000 or more candidates the change was +.02577 [.01120,.04034]. Joint changed +.00541 [−.00083,+.01164] at .546755. No leaderboard interpretation.
+
+On the ≥.65 cohort, .01842 of .02034 RR gained came from reducing loss against distant alternatives, .00192 against near ones. The acquisition-matched 169 retained 132 correct assignments. Independent double wins went from 49 to 45, below the forecast of 54. Full-list double firsts rose from 18 to 20. This is evidence for a higher-capacity retrieval model at fixed search width. It does not demonstrate improved discrimination of close rivals, or that width alone determines the result.

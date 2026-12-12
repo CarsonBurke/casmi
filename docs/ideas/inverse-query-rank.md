@@ -19,3 +19,17 @@ A broad readout cannot restore discriminative evidence once two spectra share th
 [The first treatment](../experiments/2026-12-12_discovery_tower.md) lifts the projection, residual processing and fingerprint log-odds map to 1,024 spectral dimensions. It preserves the molecular network, 256 learned query coordinates and the 9,472-dimensional search key. An equal-width fixture recovers the exact control. A synthetic collision survives the first eight coordinates yet changes its rankings when the wider input passes the remaining evidence to the bit logits.
 
 Failure locus: pending full-catalogue comparison and signed matrix analysis.
+
+### 2026-12-12: Widening improved ranking but mostly separated distant alternatives
+
+[38328](../experiments/2026-12-12_discovery_tower.md) measured .561678 vs .541350 on 18,038 supplied-inventory TRAIN owners, +.02033 [.01413,.02653] simultaneous. [The static read](../experiments/2026-12-12_discovery_tower.md) found 24.70% of the squared singular-value mass of the explicit linear product beyond mode 256. The learned linear product instead narrowed from effective rank 57.87 to 50.93.
+
+The remaining limitation is shared preference on close drawings. Of the .02034 improvement on the ≥.65 subset, .01842 came from fewer losses against more distant molecules. Matched isomer double wins on 169 pairs moved 49 → 45. The downstream 256-coordinate learned comparison remained narrow in both treatments.
+
+Failure locus: unexplained
+
+### 2026-12-12: Independently expand the learned comparison and the shared spectral representation
+
+[Capacity treatments](../experiments/2026-12-12_discovery_capacity.md) lift the spectral representation from 1,024 to 2,048 or the learned comparison from 256 to 1,024. Keeping the original spectral projection at initialization in the latter treatment isolates the effect of a wider rank throughout query and molecular comparison. The combined arm also tests recurring observations and online replay.
+
+Failure locus: pending

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: exchange-loss
-status: running
-result: unknown
+status: completed
+result: "38328 TRAIN 18,038 supplied formula RR@25 .541350 vs .541350, Δ+.00000042 [−.001842,+.001843] simultaneous. Both correct 51 vs 49 of 169 matched, 124 vs 124 of 438 close."
 topics: inverse, training-recipe, neural-ranker
 code: src/casmi/inverse/exchange.py, tests/test_inverse_exchange.py
 ---
@@ -33,3 +33,7 @@ Reproduce with `scripts/host/cpujob --threads 1 --mem 3G --time-limit 30s --name
 ### 2026-12-12 · Shared full fit
 
 38315 completed all 1,680 steps. Epochs 2–24 averaged .6033s vs .5539s on the earlier 38224 pair control, a nominal 1.19s cost over 24 passes within the 1.5s estimate. They ran under separate admissions. Last-pass global BCE .06273 vs .06344, retrieval loss .01457 vs .01476, catalogue CE .04915 vs .05061. The sum of reciprocal-pair and structural losses fell from 2.446 to .450. No separate estimate of the structural loss is recoverable from the five original channels. [Direct mechanistic read](2026-12-12_discovery_exchange-read.md) uses separate TRAIN endpoints.
+
+### 2026-12-12 · 38328 and 38329
+
+The [matched grade](2026-12-12_discovery_challenge-grade.md) found RR@25 .541350336 vs .541349914, Δ+.00000042 [−.001842,+.001843]. Of 18,038 receivers, 1,934 improved and 1,866 declined. The .546 forecast missed. Nearest win at ≥.80 changed −.00533 [−.01967,+.00901]. All 438 close measured pairs gave 124 double wins in both arms, 8 gained and 8 lost. On 169 matched pairs assignment stayed at 132. Both independently correct increased 49→51, Δ+.01183 [−.03638,+.06005]. Intervals simultaneous across the five treatment changes for each metric and population. At the [individual feature level](2026-12-12_discovery_exchange-read.md), exchange improves independent signs and reduces shared preference cost. The magnitudes are much smaller than forecast. Independent labels for selected features did move the learned coordinate response. Those signs by themselves are an insufficient training target for ordering the complete candidate inventory.
