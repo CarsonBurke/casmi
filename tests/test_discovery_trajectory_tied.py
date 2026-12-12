@@ -75,3 +75,22 @@ def test_exact_depth_follows_original_tie_order_and_missing():
     got = stable(np.tile(row, 6), np.arange(0, 31, 5), np.array([0, 1, 2, 3, 4, -1]))
     assert got[:5].tolist() == [1, 0, 2, 3, 4]
     assert got[5] > 128
+
+
+def test_compressed_ridge_direct_margins_match_dense_unsketched_formula():
+    from scripts.discovery import trajectory_tied_exact as exact
+
+    rng = np.random.default_rng(3)
+    bits = rng.integers(0, 255, (12, 3), dtype=np.uint8)
+    group = np.arange(12) // 6
+    fold = np.arange(12) % 3
+    d = rng.normal(size=(4, 24)).astype(np.float32)
+    sketch = rng.normal(size=(24, 7)).astype(np.float32)
+    reference = exact.unit_bits(bits)
+    for i in range(2):
+        for j in range(3):
+            use = (group == i) & (fold == j)
+            reference[use] -= reference[use].mean(0)
+    result = exact.target_margins(bits, group, fold, d, sketch, chunk=3)
+    np.testing.assert_allclose(result[:, :4], reference @ d.T, atol=2e-6)
+    np.testing.assert_allclose(result[:, 4:], (reference @ sketch) @ (d @ sketch).T, atol=1e-5)
