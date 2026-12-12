@@ -43,7 +43,7 @@ def check_issue(fit, now, old):
         and now["adaptive_contract"] == old["contract"]
         and now["catalogue"] == catalogue_replay.RECEIPT_SHA
         and now["inherited"] == issue.release.OOF
-        and now["bank"] != issue.release.SUPPORT
+        and now["bank"] == issue.BANK
         and tuple(old["arms"]) == adaptive_grade.NEW
         and old["shape"] == [5, 88_171_434]
         and tuple(now["arms"]) == ARMS[1:]
@@ -163,8 +163,10 @@ def proposal_contacts(table, slot):
     local = np.where(touched(table.slots, slot), np.searchsorted(table.slots, slot), n)
     mark = np.zeros(n + 1, np.uint8)
     mark[table.maps[:, :-1]] = 1
-    mark[table.prefix] |= 2
-    mark[table.prefix[:, :8]] |= 4
+    # Exhaustive inventories have no additional projected rivals in any arm.
+    prefix = table.prefix[table.population[table.groups] > 32]
+    mark[prefix] |= 2
+    mark[prefix[:, :8]] |= 4
     mark[-1] = 0
     require(mark[:-1].all(), "undrawn union member")
     return tuple((mark[local] & bit) != 0 for bit in (1, 4, 2))

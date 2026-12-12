@@ -61,7 +61,7 @@ def trial(tmp_path, monkeypatch):
         base={k: raw[k] for k in ("projection", "refit", "model", "recipe")},
         trainer=issue.data.digest(driver),
         arms=list(issue.NAMES),
-        bank="d" * 64,
+        bank=issue.BANK,
     )
     trainer = SimpleNamespace(contract=lambda: cfg, ARMS=issue.NAMES, ROOT=issue.ROOT, DRIVER=driver)
     previous = {k: k for k in issue.AXES} | dict(contract="prior", shape=[5, 13])
@@ -104,7 +104,7 @@ def test_sealed_order_support_axes_and_exact_payload(trial):
     for obj, k in ((previous, "owners"), (trainer.contract(), "bank")):
         old = obj[k]
         obj[k] = "e" * 64
-        with pytest.raises(ValueError, match="wrong receipt"):
+        with pytest.raises(ValueError, match="wrong receipt|changed training"):
             issue.tape(digest, fit)
         obj[k] = old
     with pytest.raises(ValueError, match="already issued"):

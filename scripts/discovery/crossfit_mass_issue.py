@@ -27,6 +27,7 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 
 ROOT = Path("data/tmp/discovery_crossfit_mass_20261212")
 ISSUE = ROOT / "issue"
+BANK = "4844f878aef79e616aa4232ab80f1d664e03f8911e7a8eb476d794d2313c976a"
 NAMES = ("uniform", "leaders", "uncertainty", "stratified")
 TRIAL = catalogue_trial.Trial(ISSUE, NAMES, 1024)
 AXES = (
@@ -51,7 +52,7 @@ def recipe(trainer):
         and cfg["arms"] == list(NAMES)
         and cfg["trainer"] == data.digest(trainer.DRIVER)
         and cfg["base"] == {k: base[k] for k in ("projection", "refit", "model", "recipe")}
-        and panel_ancestry._digest(cfg["bank"]) != release.SUPPORT,
+        and cfg["bank"] == BANK,
         "changed training roles, fresh negative bank or model recipe",
     )
     return cfg

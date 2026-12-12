@@ -26,7 +26,7 @@ def test_only_training_negative_support_can_differ():
         adaptive_fit=old["fit"],
         adaptive_issue=grade.join_issue.ADAPTIVE_ISSUE,
         adaptive_contract=old["contract"],
-        bank="fresh",
+        bank=grade.issue.BANK,
         inherited=grade.issue.release.OOF,
         arms=list(grade.ARMS[1:]),
         shape=[len(grade.ARMS) - 1, 88171434],
@@ -93,6 +93,8 @@ def test_draws_prefix_and_padding_are_counted_separately():
         slots=np.array([0, 2, 3, 6, 7]),
         maps=np.tile([0, 1, 4, 5], (24, 1)),
         prefix=np.full((2, 31), 5),
+        groups=np.array([0, 0]),
+        population=np.array([33]),
     )
     table.prefix[0, :2] = [1, 2]
     table.prefix[1, :9] = [2] * 8 + [3]
@@ -133,3 +135,17 @@ def test_within_formula_effect_omits_unmatched_groups():
     result = grade.matched(group, contact, np.column_stack((delta, 2 * delta)))
     assert result == dict(owners=6, exposed=3, groups=2, rr25=1.0, margin=2.0)
     assert grade.matched(group, group == 1, np.zeros((8, 2)))["groups"] == 0
+
+
+def test_exhaustive_groups_contribute_no_extra_head_exposure():
+    table = SimpleNamespace(
+        slots=np.array([0, 1]),
+        maps=np.tile([0, 1, 2], (24, 1)),
+        prefix=np.full((1, 31), 2),
+        groups=np.array([0]),
+        population=np.array([2]),
+    )
+    table.prefix[0, :2] = [1, 0]
+    regular, head, prefix = grade.proposal_contacts(table, np.array([-1, 0, 1]))
+    np.testing.assert_array_equal(regular, [0, 1, 1])
+    assert not head.any() and not prefix.any()
