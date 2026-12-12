@@ -7,6 +7,6 @@
 
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = next(p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists())  # wherever the package sits
 OUT = ROOT / "data/tmp/crossfit_20261212"
 FOLDS = 5
