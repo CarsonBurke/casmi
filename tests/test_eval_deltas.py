@@ -122,7 +122,13 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
     membership = {"v13_C1C2": np.array([True]), "c3": np.array([False])}
     monkeypatch.setattr(screen, "development_views", lambda _: (panel, membership))
     registered = []
-    monkeypatch.setattr(screen.cumulative, "record", lambda *args: registered.append(args))
+
+    def record(*args, publications, evaluator):
+        assert evaluator == screen.PINS["evaluator"]
+        assert [key for key, _ in publications] == ["a", "b"]
+        registered.append(args)
+
+    monkeypatch.setattr(screen.cumulative, "record", record)
     monkeypatch.setattr(screen, "checked", lambda *_: path)
     refs = ("v13_oracle", "v13_raw_window", "v32")
     monkeypatch.setattr(screen, "anchors", lambda *_: dict.fromkeys(refs, np.zeros(1)))
@@ -137,6 +143,8 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
             receipt="receipt/" + key,
             versions=1,
             scoring_code="x",
+            evaluator=screen.PINS["evaluator"],
+            publication=key,
             molecule_generation="origin",
             scoring_mode={"bf16": False},
             policy={"top_k": 4},
@@ -154,6 +162,7 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
         screen.read_pair(tmp_path, a, a)
     for key, value, error in (
         ("molecule_generation", "rebuilt", "generation"),
+        ("evaluator", "modified", "different evaluator"),
         ("scoring_mode", {"bf16": True}, "scoring_mode"),
         ("policy", {"top_k": 8}, "training policy"),
     ):
