@@ -87,14 +87,16 @@ def _grad(module):
 
 def test_expected_gradient_and_control_variance(toy_world):
     ms, spectra = toy_world["ms"], toy_world["packed"]
-    model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3).train()
-    model.joint_cfg = replace(model.joint_cfg, k_top_frac=2 / 3)
+    # Enumerate three equiprobable tails for each estimator. Preserve the
+    # six-candidate mixed-formula slate and its auxiliary missed-truth pass.
+    model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=4).train()
+    model.joint_cfg = replace(model.joint_cfg, k_top_frac=3 / 4)
     bag = toy_world["bags"][0]
     with torch.no_grad():
         low = int(model([bag], ms, spectra)["ll_fwd"].argmin())
     bag = replace(bag, target=low)
 
-    def draw(mode, seed, k=3):
+    def draw(mode, seed, k=4):
         model.joint_cfg = replace(model.joint_cfg, k_grad_estimator=mode)
         model.zero_grad(set_to_none=True)
         result = model([bag], ms, spectra, k_grad_override=k, generator=torch.Generator().manual_seed(seed))
@@ -108,7 +110,7 @@ def test_expected_gradient_and_control_variance(toy_world):
     full = draw("subset", 0, k=6)
     variances = {}
     for mode in ("subset", "importance", "importance_cv"):
-        values = [draw(mode, seed) for seed in _draws(4)]
+        values = [draw(mode, seed) for seed in _draws(3)]
         for item in values:
             assert torch.equal(item[0], full[0])
             torch.testing.assert_close(item[1], full[1])

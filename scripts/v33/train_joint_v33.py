@@ -1539,7 +1539,9 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                             w_occ_bce=j_cfg.w_occ_bce,
                             w_outside=j_cfg.w_outside,
                             w_l2sp=j_cfg.w_l2sp,
-                            l2sp_anchor=l2sp_anchor,
+                            # Decoupled L2-SP is a diagnostic here. One pre-update
+                            # value serves every bag sharing the same parameters.
+                            l2sp_anchor=l2sp_anchor if j_cfg.l2sp_mode == "additive" else None,
                             l2sp_mode=j_cfg.l2sp_mode,
                             residual_l2=j_cfg.residual_l2,
                             temperature=j_cfg.temperature,
@@ -1556,6 +1558,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
 
                     if window.micro_steps >= accum or is_last_batch:
                         m = window.finish(model)
+                        logging = args.log_every > 0 and (global_step + 1) % args.log_every == 0
+                        if logging and l2sp_anchor is not None and j_cfg.l2sp_mode == "decoupled":
+                            with torch.no_grad():
+                                m["l_l2sp"] = l2sp_anchor.loss().item()
                         if exchange is not None:
                             exchange.backward(
                                 model, ms, spectra,
@@ -1592,7 +1598,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
 
                         global_step += 1
                         ep_steps += 1
-                        if int(args.log_every) > 0 and (global_step % int(args.log_every) == 0):
+                        if logging:
                             log_rec = {
                                 "event": "step",
                                 "epoch": epoch,

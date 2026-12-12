@@ -86,7 +86,6 @@ from casmi.v33.bilateral_packer import (
     DEFAULT_N_TEMPLATES,
     DEFAULT_SKETCH_DIM,
     PEAK_STATIC_DIM,
-    TMPL_PEAK_FEAT_DIM,
     TemplateSpectrum,
     _canonical_scan_fracs,
     _exact_perm_invariant_disagreement,
@@ -97,15 +96,18 @@ from casmi.v33.bilateral_pairformer import (
     BilateralPairformerConfig,
     BilateralPairformerV33,
     V33OptimizerBundle,
+    _bilateral_loss_parts,
     _binary_auroc_exact,
     _derange_list,
     _eval_ranking_metrics,
-    bilateral_listwise_loss,
+    _read_metrics,
     compute_truth_occupancy_bce,
     partition_v33_parameters,
 )
 from casmi.v33.grad_budget import GradBudget
 from casmi.v33.ion_index import IonIndex, bin_sparse_ions, peak_edges
+from casmi.v33.sampled_grid import SampledGrid
+from casmi.v33.static_batch import candidate_labels, judge_inputs
 from casmi.v33.weak_ions import (
     AbsenceContext,
     PositiveBins,
@@ -318,6 +320,7 @@ def _check_hybrid_grid(
     exact: Mapping[str, torch.Tensor],
     grad: Mapping[str, torch.Tensor],
     selected: np.ndarray,
+    sampled_rows: SampledGrid | None = None,
 ) -> tuple[float, float]:
     """Check sampled candidate rows without expanding masks over peaks or latent channels."""
     groups: dict[tuple[int, torch.dtype], list[str]] = {}
@@ -327,13 +330,16 @@ def _check_hybrid_grid(
     if not groups:
         return 0.0, 0.0
     dev = next(iter(grad.values())).device
-    rows = torch.from_numpy(np.flatnonzero(selected)).to(dev, non_blocking=True)
+    rows = sampled_rows.rows if sampled_rows is not None else torch.from_numpy(np.flatnonzero(selected)).to(dev, non_blocking=True)
     names, stats = [], []
     for fields in groups.values():
         # Batch fields with equal width, keeping separate tolerances and avoiding
         # padding scalar outputs to the fragment-state width.
         def compact(grid: Mapping[str, torch.Tensor], keys: list[str] = fields) -> torch.Tensor:
-            parts = [grid[key].flatten(0, 1).index_select(0, rows).reshape(-1) for key in keys]
+            if sampled_rows is not None and grid is grad:
+                parts = [sampled_rows.active(grid[key]).reshape(-1) for key in keys]
+            else:
+                parts = [grid[key].flatten(0, 1).index_select(0, rows).reshape(-1) for key in keys]
             return torch.stack(parts) if len(parts) > 1 else parts[0].unsqueeze(0)
 
         names.extend(fields)
@@ -2416,12 +2422,15 @@ class ForwardL2SPAnchor:
             self.refs.append(ref)
             self.mults.append(m)
             self.is_gnn.append(gnn_flag)
-            ref_sq = float(ref.square().sum().item())
+        if not self.refs:
+            return
+        ref_squares = torch.stack([ref.square().sum() for ref in self.refs]).tolist()
+        for gnn_flag, ref_sq in zip(self.is_gnn, ref_squares, strict=True):
             if gnn_flag:
                 self._gnn_ref_sq += ref_sq
             else:
                 self._head_ref_sq += ref_sq
-            self._total_weight_elems += float(p.numel())
+        self._total_weight_elems = float(sum(p.numel() for p in self.params))
 
     def loss(self) -> torch.Tensor:
         """Differentiable classical L2-SP objective ``0.5 * sum_i mult_i * ||theta_i - theta0_i||_2^2``.
@@ -2462,24 +2471,35 @@ class ForwardL2SPAnchor:
             return {"alpha_gnn": 0.0, "alpha_head": 0.0}
         alpha_gnn = min(max(float(lr_gnn) * w * self.gnn_mult, 0.0), 1.0)
         alpha_head = min(max(float(lr_head) * w, 0.0), 1.0)
-        for p, ref, mult, gnn_flag in zip(self.params, self.refs, self.mults, self.is_gnn, strict=True):
-            if not p.requires_grad or mult <= 0.0:
-                continue
-            lr_i = float(lr_gnn) if gnn_flag else float(lr_head)
-            alpha = min(max(lr_i * w * float(mult), 0.0), 1.0)
+        for gnn, alpha in ((True, alpha_gnn), (False, alpha_head)):
             if alpha <= 0.0:
                 continue
-            r = ref if ref.device == p.device else ref.to(p.device)
-            p.data.add_(r.to(dtype=p.dtype) - p.data, alpha=alpha)
+            # Preserve the exact sub-then-add arithmetic. Limit scratch to
+            # 8 MiB or one unusually large parameter, whichever is larger.
+            params, refs, size = [], [], 0
+            for p, ref, group in zip(self.params, self.refs, self.is_gnn, strict=True):
+                if not p.requires_grad or group != gnn:
+                    continue
+                if params and size + p.nbytes > 8 << 20:
+                    torch._foreach_add_(params, torch._foreach_sub(refs, params), alpha=alpha)
+                    params, refs, size = [], [], 0
+                params.append(p.detach())
+                refs.append(ref.to(p))
+                size += p.nbytes
+            if params:
+                torch._foreach_add_(params, torch._foreach_sub(refs, params), alpha=alpha)
         return {"alpha_gnn": alpha_gnn, "alpha_head": alpha_head}
 
     @torch.no_grad()
     def relative_drift(self) -> dict[str, float]:
         gnn_sq = 0.0
         head_sq = 0.0
-        for p, ref, gnn_flag in zip(self.params, self.refs, self.is_gnn, strict=True):
+        squares = []
+        for p, ref in zip(self.params, self.refs, strict=True):
             r = ref if ref.device == p.device else ref.to(p.device)
-            d_sq = float((p.detach().float() - r).square().sum().item())
+            squares.append((p.detach().float() - r).square().sum())
+        drift = torch.stack(squares).tolist() if squares else []
+        for gnn_flag, d_sq in zip(self.is_gnn, drift, strict=True):
             if gnn_flag:
                 gnn_sq += d_sq
             else:
@@ -2723,10 +2743,15 @@ def _sparse_discovery_ions(
     ions = disc_out["row_ion_mz"]
     mz = ions.at(row, col, spec) if isinstance(ions, IonIndex) else ions[row, col]
     probability = torch.exp(lp[row, col].clamp(-40.0, 0.0))
+    # One compact read instead of serializing the stream three times.
+    n = spec.numel()
+    packed = torch.cat([
+        spec.view(torch.uint8), mz.double().view(torch.uint8), probability.view(torch.uint8)
+    ]).cpu().numpy()
     return (
-        spec.cpu().numpy() + offset,
-        mz.cpu().numpy().astype(np.float64, copy=False),
-        probability.cpu().numpy().astype(np.float64),
+        packed[: 8 * n].view(np.int64) + offset,
+        packed[8 * n : 16 * n].view(np.float64),
+        packed[16 * n :].view(np.float32).astype(np.float64),
     )
 
 
@@ -3021,7 +3046,7 @@ class JointForwardPairformerV33(nn.Module):
         scan_counts = np.maximum(1, np.asarray(n_scans_per_bag, dtype=np.int64))
         inst_ids, bc_flat, scan_div = torch.from_numpy(np.stack((
             coords[:, 0], coords[:, 1] * C_max + coords[:, 2], scan_counts[coords[:, 1]],
-        ))).to(device).unbind()
+        ))).to(device, non_blocking=True).unbind()
         for key in ("ll_fwd", "ll_obs", "unmatched_mass", "smooth_log_m"):
             reduced = torch.zeros(B * C_max, device=device, dtype=torch.float32)
             if cand_map:
@@ -3107,18 +3132,9 @@ class JointForwardPairformerV33(nn.Module):
         all_mc = inputs.inst_mc_rows
         all_sid = inputs.inst_scan_ids
 
-        cand_valid = torch.zeros((B, C_max), device=dev, dtype=torch.bool)
-        same_formula = torch.zeros((B, C_max, C_max), device=dev, dtype=torch.bool)
-        target_t = torch.tensor(bag_targets, device=dev, dtype=torch.long)
+        target_t, cand_valid, same_formula, cand_valid_cpu = candidate_labels(inputs, C_max, dev)
         n_scans_per_bag = [int(s.shape[0]) for s in bag_scans]
-        max_valid_cands = 0
-
-        for b_i in range(B):
-            k_b = int(bag_cands[b_i].shape[0])
-            max_valid_cands = max(max_valid_cands, k_b)
-            cand_valid[b_i, :k_b] = True
-            f_b = torch.from_numpy(bag_fids[b_i]).to(dev)
-            same_formula[b_i, :k_b, :k_b] = f_b[:, None] == f_b[None, :]
+        max_valid_cands = max(map(len, bag_cands))
 
         def _pack_rows(rows: np.ndarray, scans: np.ndarray):
             if prepacked_all is not None:
@@ -3378,20 +3394,20 @@ class JointForwardPairformerV33(nn.Module):
                 # Select on the exact same sum already computed by the grid.
                 selected_cpu, weight_cpu = _sample_k_grad_rows(
                     grid_ng["ll_fwd"],
-                    cand_valid,
+                    cand_valid_cpu,
                     k_grad=eff_k_grad,
                     k_top_frac=jc.k_top_frac,
                     generator=generator,
                     importance=jc.k_grad_estimator != "subset",
                 )
-                is_in_k_grad = selected_cpu.to(dev)
-                grad_weight = None if weight_cpu is None else weight_cpu.to(dev)
+                is_in_k_grad = selected_cpu.to(dev, non_blocking=True)
 
             # Only the compact ranking grid is needed past selection. Release
             # all-candidate pair logits and fragment states before backprop.
             del disc_out, all_batch, all_matching
             # Now run WITH GRAD on ONLY K_grad selected candidates (EXACT SAME code path!).
             g_mask_cpu = selected_cpu.numpy()
+            subset = SampledGrid.from_mask(g_mask_cpu, weight_cpu, dev) if jc.identical_numerics else None
             g_mc_l: list[int] = []
             g_sid_l: list[int] = []
             g_map: list[tuple[int, int, int, int]] = []
@@ -3400,8 +3416,9 @@ class JointForwardPairformerV33(nn.Module):
                     if not bool(g_mask_cpu[b_i, c_i]):
                         continue
                     mc_r = int(bag_cands[b_i][c_i])
+                    slot = c_i if subset is None else int(subset.slots[b_i, c_i])
                     for s_i, sid in enumerate(bag_scans[b_i].tolist()):
-                        g_map.append((len(g_mc_l), b_i, c_i, s_i))
+                        g_map.append((len(g_mc_l), b_i, slot, s_i))
                         g_mc_l.append(mc_r)
                         g_sid_l.append(sid)
 
@@ -3434,7 +3451,7 @@ class JointForwardPairformerV33(nn.Module):
                 abs_infos,
                 g_a_qmap,
                 B=B,
-                C_max=C_max,
+                C_max=C_max if subset is None else subset.width,
                 P_max=P_max,
                 n_scans_per_bag=n_scans_per_bag,
                 d_fp=moment_dim,
@@ -3443,21 +3460,14 @@ class JointForwardPairformerV33(nn.Module):
 
             # Validate every field before substituting any value. A single host
             # read covers the entire slate, including the fragment posterior.
-            if jc.identical_numerics:
-                pre_sub_max_abs, pre_sub_max_rel = _check_hybrid_grid(grid_ng, grid_g, g_mask_cpu)
-            grid = {}
-            for name, sampled in grid_g.items():
-                exact = grid_ng[name]
-                shape = (B, C_max, *([1] * (sampled.ndim - 2)))
-                if grad_weight is not None:
-                    # Zero weight on unselected rows. Only the sampled Forward
-                    # Jacobian is reweighted, before any trainable projection.
-                    grid[name] = _BitwiseValueReplace.apply(exact, sampled, grad_weight.view(shape))
-                    continue
-                if jc.identical_numerics and sampled.requires_grad:
-                    sampled = _BitwiseValueReplace.apply(exact, sampled, None)
-                mask = is_in_k_grad.view(shape)
-                grid[name] = torch.where(mask, sampled, exact)
+            if subset is not None:
+                pre_sub_max_abs, pre_sub_max_rel = _check_hybrid_grid(grid_ng, grid_g, g_mask_cpu, subset)
+                grid = {name: subset.route(grid_ng[name], sampled) for name, sampled in grid_g.items()}
+            else:
+                grid = {}
+                for name, sampled in grid_g.items():
+                    mask = is_in_k_grad.view(B, C_max, *([1] * (sampled.ndim - 2)))
+                    grid[name] = torch.where(mask, sampled, grid_ng[name])
 
             # Reuse the truth score if selected. A separate pass on missed
             # truths serves the supervised objectives only.
@@ -3474,7 +3484,8 @@ class JointForwardPairformerV33(nn.Module):
                 if control:
                     truth_rows.append(b_i)
                 if bool(g_mask_cpu[b_i, t_i]):
-                    aux_terms.append(-grid_g["ll_fwd"][b_i, t_i])
+                    slot = t_i if subset is None else int(subset.slots[b_i, t_i])
+                    aux_terms.append(-grid_g["ll_fwd"][b_i, slot])
                 elif jc.w_aux_nll > 0.0 or control:
                     mc_r = int(bag_cands[b_i][t_i])
                     for sid in bag_scans[b_i].tolist():
@@ -3518,75 +3529,9 @@ class JointForwardPairformerV33(nn.Module):
         if self.frag_post_proj is not None:
             grid["frag_post"] = _project_fragment_moments(grid["frag_post"], self.frag_post_proj)
 
-        # 2. Assemble static per-peak, template, cand_phys, and ctx tensors for BilateralPairformerV33.
-        peak_mz = torch.zeros((B, P_max), device=dev, dtype=torch.float32)
-        peak_feat = torch.zeros((B, P_max, PEAK_STATIC_DIM), device=dev, dtype=torch.float32)
-        peak_w_safe = torch.zeros((B, P_max), device=dev, dtype=torch.float32)
-        peak_adduct = torch.zeros((B, P_max), device=dev, dtype=torch.long)
-        peak_instrument = torch.zeros((B, P_max), device=dev, dtype=torch.long)
-        peak_ce_norm = torch.zeros((B, P_max), device=dev, dtype=torch.float32)
-        peak_has_ce = torch.zeros((B, P_max), device=dev, dtype=torch.float32)
-        peak_is_absent = torch.zeros((B, P_max), device=dev, dtype=torch.bool)
-        peak_scan_id = torch.zeros((B, P_max), device=dev, dtype=torch.long)
-        peak_scan_pmz = torch.zeros((B, P_max), device=dev, dtype=torch.float32)
-        peak_valid = torch.zeros((B, P_max), device=dev, dtype=torch.bool)
-        precursor_survival = torch.zeros((B,), device=dev, dtype=torch.float32)
-
-        has_any_tmpl = any(tp is not None for tp in inputs.tmpl_packed)
-        M_t = int(jc.max_templates)
-        Pt_t = int(jc.max_tmpl_peaks)
-        tmpl_peak_feat = torch.zeros((B, M_t, Pt_t, TMPL_PEAK_FEAT_DIM), device=dev, dtype=torch.float32) if has_any_tmpl else None
-        tmpl_sketch = torch.zeros((B, M_t, Pt_t, pc.sketch_dim), device=dev, dtype=torch.float32) if has_any_tmpl else None
-        tmpl_mz = torch.zeros((B, M_t, Pt_t), device=dev, dtype=torch.float32) if has_any_tmpl else None
-        tmpl_dpmz = torch.zeros((B, M_t), device=dev, dtype=torch.float32) if has_any_tmpl else None
-        tmpl_pmz = torch.zeros((B, M_t), device=dev, dtype=torch.float32) if has_any_tmpl else None
-        tmpl_valid = torch.zeros((B, M_t, Pt_t), device=dev, dtype=torch.bool) if has_any_tmpl else None
-
-        for b_i in range(B):
-            oi = obs_infos[b_i]
-            ai = abs_infos[b_i]
-            n_o = oi["n_obs"]
-            n_a = ai["n_abs"]
-            precursor_survival[b_i] = oi["bag_precursor_survival"]
-            if n_o > 0:
-                peak_mz[b_i, :n_o] = torch.from_numpy(oi["obs_mz"]).to(dev)
-                peak_feat[b_i, :n_o] = torch.from_numpy(oi["obs_feat"]).to(dev)
-                peak_w_safe[b_i, :n_o] = torch.from_numpy(oi["obs_w_safe"]).to(dev)
-                peak_adduct[b_i, :n_o] = torch.from_numpy(oi["obs_adduct"]).to(dev)
-                peak_instrument[b_i, :n_o] = torch.from_numpy(oi["obs_instrument"]).to(dev)
-                peak_ce_norm[b_i, :n_o] = torch.from_numpy(oi["obs_ce_norm"]).to(dev)
-                peak_has_ce[b_i, :n_o] = torch.from_numpy(oi["obs_has_ce"]).to(dev)
-                peak_scan_id[b_i, :n_o] = torch.from_numpy(oi["obs_scan_idx"]).to(dev)
-                peak_scan_pmz[b_i, :n_o] = torch.from_numpy(oi["obs_scan_pmz"]).to(dev)
-                peak_valid[b_i, :n_o] = True
-            if n_a > 0:
-                sl = slice(n_o, n_o + n_a)
-                peak_mz[b_i, sl] = torch.from_numpy(ai["abs_mz"]).to(dev)
-                peak_feat[b_i, sl] = torch.from_numpy(ai["abs_feat"]).to(dev)
-                peak_adduct[b_i, sl] = torch.from_numpy(ai["abs_adduct"]).to(dev)
-                peak_instrument[b_i, sl] = torch.from_numpy(ai["abs_instrument"]).to(dev)
-                peak_ce_norm[b_i, sl] = torch.from_numpy(ai["abs_ce_norm"]).to(dev)
-                peak_has_ce[b_i, sl] = torch.from_numpy(ai["abs_has_ce"]).to(dev)
-                peak_is_absent[b_i, sl] = True
-                peak_scan_id[b_i, sl] = torch.from_numpy(ai["abs_scan_idx"]).to(dev)
-                peak_scan_pmz[b_i, sl] = torch.from_numpy(ai["abs_scan_pmz"]).to(dev)
-                peak_valid[b_i, sl] = True
-            tp = inputs.tmpl_packed[b_i]
-            if tp is not None:
-                assert (
-                    tmpl_peak_feat is not None
-                    and tmpl_sketch is not None
-                    and tmpl_mz is not None
-                    and tmpl_dpmz is not None
-                    and tmpl_pmz is not None
-                    and tmpl_valid is not None
-                )
-                tmpl_peak_feat[b_i] = torch.from_numpy(tp["tmpl_peak_feat"]).to(dev)
-                tmpl_sketch[b_i] = torch.from_numpy(tp["tmpl_sketch"]).to(dev)
-                tmpl_mz[b_i] = torch.from_numpy(tp["tmpl_mz"]).to(dev)
-                tmpl_dpmz[b_i] = torch.from_numpy(tp["tmpl_dpmz"]).to(dev)
-                tmpl_pmz[b_i] = torch.from_numpy(tp["tmpl_pmz"]).to(dev)
-                tmpl_valid[b_i] = torch.from_numpy(tp["tmpl_valid"]).to(dev)
+        # Static host columns share one upload. No learned tensor joins this buffer.
+        static = judge_inputs(inputs, abs_infos, C_max, P_max, jc, pc, dev)
+        has_any_tmpl = "tmpl_mz" in static
 
         # Differentiable candidate-level physics vector: 4 live Forward absence/LL scalars + optional static extras.
         live_phys = torch.stack(
@@ -3599,36 +3544,9 @@ class JointForwardPairformerV33(nn.Module):
             dim=-1,
         )  # (B, C_max, 4)
         if pc.cand_phys_dim > 4:
-            extra_phys = torch.zeros((B, C_max, pc.cand_phys_dim - 4), device=dev, dtype=torch.float32)
-            for b_i, bag in enumerate(eff_bags):
-                if bag.cand_phys_extra is not None:
-                    k_b = int(bag_cands[b_i].shape[0])
-                    arr = np.asarray(bag.cand_phys_extra, dtype=np.float32)[:k_b]
-                    # Shared observation contract: only mass and isotope errors. Spec2FP
-                    # is absent in training, retrieval logits have incompatible scales,
-                    # and C1 metadata belongs in the detached context stream.
-                    d_u = min(2, pc.cand_phys_dim - 4, int(arr.shape[-1]))
-                    extra_phys[b_i, :k_b, :d_u] = torch.from_numpy(arr[:, :d_u]).to(dev)
-            cand_phys_feat = torch.cat((live_phys, extra_phys), dim=-1)
+            cand_phys_feat = torch.cat((live_phys, static.pop("extra_phys")), dim=-1)
         else:
             cand_phys_feat = live_phys[..., : pc.cand_phys_dim]
-
-        # Context features (strictly isolated from Stream A & Forward in dual_stream mode!).
-        if any(bag.ctx_feat is not None for bag in eff_bags):
-            ctx_feat: torch.Tensor | None = torch.zeros((B, C_max, pc.ctx_dim), device=dev, dtype=torch.float32)
-            for b_i, bag in enumerate(eff_bags):
-                if bag.ctx_feat is not None:
-                    k_b = int(bag_cands[b_i].shape[0])
-                    arr = np.asarray(bag.ctx_feat, dtype=np.float32)[:k_b]
-                    d_u = min(pc.ctx_dim, int(arr.shape[-1]))
-                    ctx_feat[b_i, :k_b, :d_u] = torch.from_numpy(arr[:, :d_u]).to(dev)
-            # The pinned bags precede the acquisition-copy repair for C1 scalar
-            # features. Keep the repaired reference templates. No isorefine or
-            # alternative-hypothesis examples were available to fit the two heads.
-            ctx_feat[..., 12:19] = 0
-            ctx_feat[..., 23:24] = 0
-        else:
-            ctx_feat = None
 
         # Candidate sketch for optional template cross-attention (reuses differentiable h_post when active!).
         cand_sketch: torch.Tensor | None = None
@@ -3645,14 +3563,6 @@ class JointForwardPairformerV33(nn.Module):
 
         # 3. Run BilateralPairformerV33 with live differentiable Forward features + h_post(c, p)!
         pf_out = self.pairformer(
-            peak_mz=peak_mz,
-            peak_feat=peak_feat,
-            peak_w_safe=peak_w_safe,
-            peak_adduct=peak_adduct,
-            peak_instrument=peak_instrument,
-            peak_ce_norm=peak_ce_norm,
-            peak_has_ce=peak_has_ce,
-            peak_is_absent=peak_is_absent,
             peak_ll=grid["peak_ll"],
             peak_explained=grid["peak_explained"],
             peak_llr=grid["peak_llr"],
@@ -3660,22 +3570,12 @@ class JointForwardPairformerV33(nn.Module):
             p_pred=grid["p_pred"],
             ll_fwd=grid["ll_fwd"],
             cand_valid=cand_valid,
-            peak_valid=peak_valid,
             same_formula=same_formula,
             attrib=grid["attrib"],
             frag_post=grid["frag_post"] if d_fp > 0 else None,
             cand_sketch=cand_sketch,
-            peak_scan_id=peak_scan_id,
-            peak_scan_pmz=peak_scan_pmz,
             cand_phys_feat=cand_phys_feat,
-            ctx_feat=ctx_feat,
-            tmpl_peak_feat=tmpl_peak_feat,
-            tmpl_sketch=tmpl_sketch,
-            tmpl_mz=tmpl_mz,
-            tmpl_dpmz=tmpl_dpmz,
-            tmpl_pmz=tmpl_pmz,
-            tmpl_valid=tmpl_valid,
-            precursor_survival=precursor_survival,
+            **static,
             clear_priors=clear_priors,
         )
 
@@ -3683,13 +3583,13 @@ class JointForwardPairformerV33(nn.Module):
             pf_out["occ_logits"],
             grid["p_pred"],
             grid["peak_matched"],
-            peak_mz,
-            peak_feat,
-            peak_is_absent,
-            peak_valid,
+            static["peak_mz"],
+            static["peak_feat"],
+            static["peak_is_absent"],
+            static["peak_valid"],
             cand_valid,
             target_t,
-            peak_scan_pmz=peak_scan_pmz,
+            peak_scan_pmz=static["peak_scan_pmz"],
         )
 
         result: dict[str, torch.Tensor] = {
@@ -3709,15 +3609,15 @@ class JointForwardPairformerV33(nn.Module):
             result["truth_ll_control"] = truth_ll_control
         if return_debug:
             # Sufficient inputs to rescore context on the same physical state during validation.
-            if ctx_feat is not None:
-                result["ctx_feat"] = ctx_feat
-            result["precursor_survival"] = precursor_survival
+            if "ctx_feat" in static:
+                result["ctx_feat"] = static["ctx_feat"]
+            result["precursor_survival"] = static["precursor_survival"]
             result["peak_ll"] = grid["peak_ll"]
             result["p_pred"] = grid["p_pred"]
             result["attrib"] = grid["attrib"]
             result["frag_post"] = grid["frag_post"]
-            result["peak_is_absent"] = peak_is_absent
-            result["peak_valid"] = peak_valid
+            result["peak_is_absent"] = static["peak_is_absent"]
+            result["peak_valid"] = static["peak_valid"]
             result["pre_sub_max_abs_diff"] = torch.tensor(pre_sub_max_abs, device=dev, dtype=torch.float32)
             result["pre_sub_max_rel_diff"] = torch.tensor(pre_sub_max_rel, device=dev, dtype=torch.float32)
         return result
@@ -3843,7 +3743,7 @@ def joint_v33_loss(
         # loss. The detached context stream and all prediction values are intact.
         control = outputs["truth_ll_control"]
         outputs = {**outputs, "ll_phys": outputs["ll_phys"] + control, "ll_total": outputs["ll_total"] + control}
-    loss, metrics = bilateral_listwise_loss(
+    loss, metrics = _bilateral_loss_parts(
         outputs,
         cand_valid=outputs["cand_valid"],
         same_formula=outputs["same_formula"],
@@ -3860,21 +3760,21 @@ def joint_v33_loss(
 
         missing = outside_loss(outputs["outside_logit"], outputs["target"], outputs["cand_valid"])
         loss = loss + float(w_outside) * missing
-        metrics["l_outside"] = float(missing.detach())
+        metrics["l_outside"] = missing.detach()
 
     aux_nll_val = 0.0
     if float(w_aux_nll) > 0.0 and "aux_nll_truth" in outputs:
         aux_t = outputs["aux_nll_truth"]
         if aux_t.requires_grad:
             loss = loss + float(w_aux_nll) * aux_t
-        aux_nll_val = float(aux_t.detach().item())
+        aux_nll_val = aux_t.detach()
 
     occ_bce_val = 0.0
     if float(w_occ_bce) > 0.0 and "occ_bce_loss" in outputs:
         occ_t = outputs["occ_bce_loss"]
         if occ_t.requires_grad:
             loss = loss + float(w_occ_bce) * occ_t
-        occ_bce_val = float(occ_t.detach().item())
+        occ_bce_val = occ_t.detach()
 
     l2sp_val = 0.0
     if float(w_l2sp) > 0.0 and l2sp_anchor is not None:
@@ -3882,16 +3782,16 @@ def joint_v33_loss(
             l2_t = l2sp_anchor.loss()
             if l2_t.requires_grad:
                 loss = loss + float(w_l2sp) * l2_t
-            l2sp_val = float(l2_t.detach().item())
+            l2sp_val = l2_t.detach()
         else:
             with torch.no_grad():
-                l2sp_val = float(l2sp_anchor.loss().item())
+                l2sp_val = l2sp_anchor.loss()
 
-    metrics["loss"] = float(loss.detach().item())
+    metrics["loss"] = loss.detach()
     metrics["l_aux_nll"] = aux_nll_val
     metrics["l_occ_bce"] = occ_bce_val
     metrics["l_l2sp"] = l2sp_val
-    return loss, metrics
+    return loss, _read_metrics(metrics)
 
 
 def build_joint_v33_optimizers(

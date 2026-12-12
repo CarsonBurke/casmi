@@ -164,10 +164,13 @@ def peak_edges(
     selected = values[dest_bag, col]
     if observed:
         src = observed_starts[src] + selected
-        mz = None
     else:
         assert observed_counts is not None
         col += observed_counts[dest_bag]
-        mz = torch.from_numpy(selected).to(device)
-    indices = torch.from_numpy(np.stack((src, dest_bag, cand[positions], col))).to(device)
-    return indices[0], mz, indices[1:].unbind() if positions.size else ()
+    # The mass row is float64. Carry its original bytes alongside the four
+    # integer coordinate rows to avoid a separate blocking upload.
+    fields = (src, dest_bag, cand[positions], col)
+    packed = fields if observed else (*fields, selected.view(np.int64))
+    indices = torch.from_numpy(np.stack(packed)).to(device, non_blocking=True)
+    mz = None if observed else indices[4].view(torch.float64)
+    return indices[0], mz, indices[1:4].unbind() if positions.size else ()

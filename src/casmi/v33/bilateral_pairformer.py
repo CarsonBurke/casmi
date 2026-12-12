@@ -194,11 +194,14 @@ class BilateralPairformerConfig:
 # ---------------------------------------------------------------------------
 
 
-def _loo_max_and_mean(x: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _loo_max_and_mean(
+    x: torch.Tensor, valid: torch.Tensor, n_valid: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Exact O(C) leave-one-out max and valid mean along candidate dim 1 on ``x (B, C, D)``."""
     B, C, _ = x.shape
     v = valid[:, :, None]
-    n_valid = valid.sum(dim=1, keepdim=True).unsqueeze(-1)
+    if n_valid is None:
+        n_valid = valid.sum(dim=1, keepdim=True).unsqueeze(-1)
 
     x_zero = torch.where(v, x, torch.zeros_like(x))
     mean_all = x_zero.sum(dim=1, keepdim=True) / n_valid.clamp(min=1).float()
@@ -216,10 +219,20 @@ def _loo_max_and_mean(x: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tenso
     return loo_max, mean_all
 
 
+def _formula_groups(valid: torch.Tensor, same_formula: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Canonical group id and rival availability are shared across measurements."""
+    cv = valid.bool()
+    eye = torch.eye(cv.shape[1], device=cv.device, dtype=torch.bool).unsqueeze(0)
+    sf_v = (same_formula.bool() | eye) & cv[:, :, None] & cv[:, None, :]
+    has_sf_rival = (sf_v.sum(dim=-1, keepdim=True) >= 2) & cv[:, :, None]
+    return sf_v.to(torch.int8).argmax(dim=-1), has_sf_rival
+
+
 def _loo_same_formula_max(
     x: torch.Tensor,
     valid: torch.Tensor,
     same_formula: torch.Tensor,
+    groups: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Exact ``O(B * C * D)`` LOO max over same-formula rivals via 2-pass ``scatter_reduce_``.
 
@@ -231,13 +244,7 @@ def _loo_same_formula_max(
     if C == 1:
         return x, torch.zeros((B, 1, 1), device=x.device, dtype=torch.bool)
 
-    eye = torch.eye(C, device=x.device, dtype=torch.bool).unsqueeze(0)
-    sf_v = (same_formula.bool() | eye) & cv[:, :, None] & cv[:, None, :]
-    n_sf = sf_v.sum(dim=-1, keepdim=True)  # (B, C, 1)
-    has_sf_rival = (n_sf >= 2) & cv[:, :, None]
-
-    # Canonical group id in [0, C): first valid member in the equivalence class.
-    gid = sf_v.to(torch.int8).argmax(dim=-1)  # (B, C)
+    gid, has_sf_rival = groups if groups is not None else _formula_groups(cv, same_formula)
     gid_exp = gid.unsqueeze(-1).expand(B, C, D)
 
     neg_inf = torch.full_like(x, -1e9)
@@ -302,12 +309,16 @@ def compute_bilateral_cp_features(
         pv = peak_valid.bool()
         cp_mask = cv[:, :, None] & pv[:, None, :]
 
-        loo_max_L, mean_L = _loo_max_and_mean(L, cv)
-        sf_max_L, has_sf = _loo_same_formula_max(L, cv, same_formula)
-        loo_max_Pp, mean_Pp = _loo_max_and_mean(Pp, cv)
-        sf_max_Pp, _ = _loo_same_formula_max(Pp, cv, same_formula)
-        loo_max_M, _ = _loo_max_and_mean(M, cv)
-        sf_max_M, _ = _loo_same_formula_max(M, cv, same_formula)
+        # Share the membership table across channels. Keep the differentiable
+        # comparisons separate to retain the exact summation order at ties.
+        groups = _formula_groups(cv, same_formula) if cv.shape[1] > 1 else None
+        n_valid = cv.sum(dim=1, keepdim=True).unsqueeze(-1)
+        loo_max_L, mean_L = _loo_max_and_mean(L, cv, n_valid)
+        sf_max_L, has_sf = _loo_same_formula_max(L, cv, same_formula, groups)
+        loo_max_Pp, mean_Pp = _loo_max_and_mean(Pp, cv, n_valid)
+        sf_max_Pp, _ = _loo_same_formula_max(Pp, cv, same_formula, groups)
+        loo_max_M, _ = _loo_max_and_mean(M, cv, n_valid)
+        sf_max_M, _ = _loo_same_formula_max(M, cv, same_formula, groups)
 
         ll_margin_all = (L - loo_max_L).clamp(-10.0, 10.0)
         ll_delta_mean = (L - mean_L).clamp(-10.0, 10.0)
@@ -1794,51 +1805,6 @@ class BilateralPairformerV33(nn.Module):
 # ---------------------------------------------------------------------------
 
 
-def _masked_listwise_ce(
-    scores: torch.Tensor,
-    cand_valid: torch.Tensor,
-    target: torch.Tensor,
-    *,
-    temperature: float = 1.0,
-) -> torch.Tensor:
-    cv = cand_valid.bool()
-    C = int(scores.shape[1])
-    logits = (scores.float() / float(temperature)).masked_fill(~cv, -1e9)
-    t_safe = target.long().clamp(min=0, max=max(0, C - 1))
-    target_valid = cv.gather(1, t_safe.unsqueeze(1)).squeeze(1)
-    has_target = (target >= 0) & (target < C) & target_valid
-    log_p = F.log_softmax(logits, dim=-1)
-    nll = -log_p.gather(1, t_safe.unsqueeze(1)).squeeze(1)
-    has_f = has_target.float()
-    return (nll * has_f).sum() / has_f.sum().clamp(min=1.0)
-
-
-def _same_formula_listwise_ce(
-    scores: torch.Tensor,
-    cand_valid: torch.Tensor,
-    same_formula: torch.Tensor,
-    target: torch.Tensor,
-    *,
-    temperature: float = 1.0,
-) -> torch.Tensor:
-    cv = cand_valid.bool()
-    C = int(scores.shape[1])
-    t_safe = target.long().clamp(min=0, max=max(0, C - 1))
-    target_valid = cv.gather(1, t_safe.unsqueeze(1)).squeeze(1)
-    has_target = (target >= 0) & (target < C) & target_valid
-
-    sf_idx = t_safe.view(-1, 1, 1).expand(-1, 1, C)
-    sf_mask = same_formula.bool().gather(1, sf_idx).squeeze(1) & cv
-    target_in_sf = sf_mask.gather(1, t_safe.unsqueeze(1)).squeeze(1)
-    has_sf_multi = has_target & target_in_sf & (sf_mask.sum(dim=-1) >= 2)
-
-    logits_sf = (scores.float() / float(temperature)).masked_fill(~sf_mask, -1e9)
-    log_p_sf = F.log_softmax(logits_sf, dim=-1)
-    nll_sf = -log_p_sf.gather(1, t_safe.unsqueeze(1)).squeeze(1)
-    sf_f = has_sf_multi.float()
-    return (nll_sf * sf_f).sum() / sf_f.sum().clamp(min=1.0)
-
-
 def compute_truth_occupancy_bce(
     occ_logits: torch.Tensor,          # (B, C, P)
     p_pred: torch.Tensor,              # (B, C, P)
@@ -1883,10 +1849,24 @@ def compute_truth_occupancy_bce(
         pos_m = has_t[:, None] & pv & (~is_abs) & (pp_t > 0.0) & (mat_t > 0.5)
         neg_m = has_t[:, None] & pv & is_abs & (~was_sup) & in_acq_window
         sup_m = pos_m | neg_m
-        if not bool(sup_m.any()):
+        # A single compact index avoids two implicit nonzero calls in
+        # boolean indexing and the separate host any() decision. Preserve
+        # the reduction order and the unconnected empty-label case.
+        active = torch.nonzero(sup_m.flatten(), as_tuple=True)[0]
+        if not active.numel():
             return torch.zeros((), device=dev, dtype=torch.float32)
-        y_tgt = pos_m.float()
-        return F.binary_cross_entropy_with_logits(occ_t[sup_m], y_tgt[sup_m])
+        return F.binary_cross_entropy_with_logits(
+            occ_t.flatten().index_select(0, active), pos_m.flatten().index_select(0, active).float()
+        )
+
+
+def _read_metrics(metrics: dict[str, float | torch.Tensor]) -> dict[str, float]:
+    """Read all scalar diagnostics in a single host transfer."""
+    loss = metrics["loss"]
+    assert isinstance(loss, torch.Tensor)
+    tensors = [v.detach().to(loss.device) for v in metrics.values() if isinstance(v, torch.Tensor)]
+    values = iter(torch.stack(tensors).tolist())
+    return {k: next(values) if isinstance(v, torch.Tensor) else v for k, v in metrics.items()}
 
 
 def bilateral_listwise_loss(
@@ -1902,6 +1882,28 @@ def bilateral_listwise_loss(
     stream_b_only: bool = False,
     union_all_bags: bool = False,
 ) -> tuple[torch.Tensor, dict[str, float]]:
+    """Bilateral objectives with floating-point diagnostics for standalone training."""
+    loss, metrics = _bilateral_loss_parts(
+        outputs, cand_valid, same_formula, target,
+        sf_ce_weight=sf_ce_weight, phys_aux_weight=phys_aux_weight, residual_l2=residual_l2,
+        temperature=temperature, stream_b_only=stream_b_only, union_all_bags=union_all_bags,
+    )
+    return loss, _read_metrics(metrics)
+
+
+def _bilateral_loss_parts(
+    outputs: Mapping[str, torch.Tensor],
+    cand_valid: torch.Tensor,
+    same_formula: torch.Tensor,
+    target: torch.Tensor,
+    *,
+    sf_ce_weight: float = 0.5,
+    phys_aux_weight: float = 1.0,
+    residual_l2: float = 1e-3,
+    temperature: float = 1.0,
+    stream_b_only: bool = False,
+    union_all_bags: bool = False,
+) -> tuple[torch.Tensor, dict[str, float | torch.Tensor]]:
     """Compute unified loss with EXACT Rule-5 gradient isolation between Stream A and Stream B.
 
     - In ``dual_stream`` mode:
@@ -1917,32 +1919,48 @@ def bilateral_listwise_loss(
     delta_ctx = outputs["delta_ctx"]
     has_stream_b_grad = bool(delta_ctx.requires_grad)
 
+    # All four objectives use the same labels and supports. Compute those
+    # once. Keep the individual divisions for identical temperature gradients.
+    C = cv.shape[1]
+    t = target.long().clamp(0, max(0, C - 1))[:, None]
+    present = (target >= 0) & (target < C) & cv.gather(1, t).squeeze(1)
+    sf = same_formula.bool().gather(1, t.unsqueeze(-1).expand(-1, 1, C)).squeeze(1) & cv
+    sf_present = present & sf.gather(1, t).squeeze(1) & (sf.sum(dim=-1) >= 2)
+    sf_only, union = sf_present.float(), present.float()
+    union_den, sf_den = union.sum().clamp(min=1.0), sf_only.sum().clamp(min=1.0)
+    invalid, other_formula = ~cv, ~sf
+
+    def ce(scores, masked, weights, denominator):
+        logits = (scores.float() / float(temperature)).masked_fill(masked, -1e9)
+        nll = -F.log_softmax(logits, dim=-1).gather(1, t).squeeze(1)
+        return (nll * weights).sum() / denominator
+
     if has_stream_b_grad:
         # Strict gradient isolation: Stream B uses detached ll_phys!
-        ll_sb = outputs.get("ll_total_stream_b", ll_phys.detach() + delta_ctx)
-        l_union = _masked_listwise_ce(ll_sb, cv, target, temperature=temperature)
+        ll_sb = outputs["ll_total_stream_b"] if "ll_total_stream_b" in outputs else ll_phys.detach() + delta_ctx
+        l_union = ce(ll_sb, invalid, union, union_den)
         if union_all_bags:
             # In the joint likelihood a miss has no conditional identity term.
             l_union = l_union * (target >= 0).float().mean()
-        l_sf = _same_formula_listwise_ce(ll_sb, cv, same_formula, target, temperature=temperature)
+        l_sf = ce(ll_sb, other_formula, sf_only, sf_den)
         loss = l_union + float(sf_ce_weight) * l_sf
 
         l_phys_val = 0.0
         if (not stream_b_only) and float(phys_aux_weight) > 0.0 and ll_phys.requires_grad:
-            l_phys_u = _masked_listwise_ce(ll_phys, cv, target, temperature=temperature)
-            l_phys_sf = _same_formula_listwise_ce(ll_phys, cv, same_formula, target, temperature=temperature)
+            l_phys_u = ce(ll_phys, invalid, union, union_den)
+            l_phys_sf = ce(ll_phys, other_formula, sf_only, sf_den)
             l_phys = l_phys_u + float(sf_ce_weight) * l_phys_sf
             loss = loss + float(phys_aux_weight) * l_phys
-            l_phys_val = float(l_phys.detach().item())
+            l_phys_val = l_phys.detach()
     else:
         # Single-stream modes (context_in_trunk / posthoc_pi_only): compute loss ONCE (no double counting!).
         ll_total = outputs["ll_total"]
-        l_union = _masked_listwise_ce(ll_total, cv, target, temperature=temperature)
+        l_union = ce(ll_total, invalid, union, union_den)
         if union_all_bags:
             l_union = l_union * (target >= 0).float().mean()
-        l_sf = _same_formula_listwise_ce(ll_total, cv, same_formula, target, temperature=temperature)
+        l_sf = ce(ll_total, other_formula, sf_only, sf_den)
         loss = l_union + float(sf_ce_weight) * l_sf
-        l_phys_val = float(loss.detach().item())
+        l_phys_val = loss.detach()
 
     if float(residual_l2) > 0.0:
         cv_f = cv.float()
@@ -1953,9 +1971,9 @@ def bilateral_listwise_loss(
         loss = loss + float(residual_l2) * reg
 
     metrics = {
-        "loss": float(loss.detach().item()),
-        "l_union": float(l_union.detach().item()),
-        "l_sf": float(l_sf.detach().item()),
+        "loss": loss.detach(),
+        "l_union": l_union.detach(),
+        "l_sf": l_sf.detach(),
         "l_phys_aux": l_phys_val,
     }
     return loss, metrics
@@ -2179,12 +2197,14 @@ class ModelEMA:
         self.num_updates += 1
         d = min(self.decay, (1.0 + self.num_updates) / (10.0 + self.num_updates))
         raw_model = _unwrap_compiled_model(model)
+        current, shadow = [], []
         for k, v in raw_model.state_dict().items():
-            clean_k = k.removeprefix("_orig_mod.")
-            if clean_k in self.shadow:
-                self.shadow[clean_k].lerp_(
-                    v.detach().to(self.shadow[clean_k].device, dtype=self.shadow[clean_k].dtype), 1.0 - d
-                )
+            dest = self.shadow.get(k.removeprefix("_orig_mod."))
+            if dest is not None:
+                shadow.append(dest)
+                current.append(v.to(dest))
+        if shadow:
+            torch._foreach_lerp_(shadow, current, 1.0 - d)
 
     @contextmanager
     def average_parameters(self, model: nn.Module):
