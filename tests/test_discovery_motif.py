@@ -218,3 +218,24 @@ def test_conditional_slope_direction_is_invariant_to_query_scale():
     assert a["direction"][0] == pytest.approx(40 * 2 / (5 * np.sqrt(2)))
     assert b["direction"][0] == pytest.approx(a["direction"][0])
     assert b["d"][0] == pytest.approx(2.0 * a["d"][0])
+
+
+@pytest.mark.parametrize("delta", [0.0, 1e3])
+def test_full_catalogue_categorical_loss_has_correct_native_gradient(delta):
+    from scipy.special import logsumexp
+
+    from scripts.discovery import motif_categorical as categorical
+
+    z = np.array([2.0, 6.0, 1.7, 2.7, 4.0])
+    shift = np.array([delta, delta, 0, 0, 0])
+    first = np.array([0, 2])
+    actual = categorical.decompose(z, shift, first, 3, 1)
+
+    def loss(scale):
+        total = logsumexp(scale * z + shift) - scale * z[3]
+        structure = logsumexp(scale * z[2:]) - scale * z[3]
+        return np.array([structure, total - structure, total])
+
+    np.testing.assert_allclose(actual[:3], loss(1.0))
+    numeric = (loss(1.0 - 1e-5) - loss(1.0 + 1e-5)) / 2e-5
+    np.testing.assert_allclose(actual[3:], numeric, atol=1e-7)
