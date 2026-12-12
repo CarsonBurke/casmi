@@ -450,6 +450,18 @@ def _is_standard_metric_key_fn(mk_fn: Any) -> bool:
     return name == "_lookup" and ("v32.input" in mod or "run_v27_bayesian_serve" in mod)
 
 
+def _guided_graph_bytes(mol: Any) -> bytes | None:
+    """Exact atom-ordered graph of a stereo-free generated product, without cached properties.
+
+    RDKit's default pickle can round coordinates. Never use it for a conformer.
+    A failed comparison just leaves the original second InChI computation in place.
+    """
+    try:
+        return None if mol.GetNumConformers() else mol.ToBinary()
+    except (ValueError, RuntimeError):
+        return None
+
+
 def _fast_guided_metric_key(
     mol: Any,
     p_smi: str,
@@ -504,7 +516,10 @@ def _fast_guided_metric_key(
         else helpers["bounded_te"]
     )
     try:
+        graph = _guided_graph_bytes(mol)
         canon = te.Canonicalize(mol)
+        if graph is not None and _guided_graph_bytes(canon) == graph:
+            return ik14, False
         mk_can = (Chem.MolToInchiKey(canon) or "")[:14]
         return (mk_can or ik14), False
     except (ValueError, RuntimeError):
