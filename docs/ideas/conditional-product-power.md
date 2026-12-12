@@ -22,3 +22,15 @@ Learn a distribution of observed product power from directed candidate chemistry
 [Opportunity assay](../experiments/2026-12-12_discovery_product-power-opportunity.md) measures available power at exact product matches, missed mass and how often competing structures explain multiple common products in one scan.
 
 Failure locus: pending
+
+### 2026-12-12: Co-supported products are abundant, much of their power needs two boundaries
+
+[40288/89/95](../experiments/2026-12-12_discovery_product-power-opportunity.md) show 1,105 of 1,710 clean supplied within-composition errors have identical K1 product sets with at least two in one scan. Shared products in scans with at least three of them carry 38.6% of selected subprecursor power on these errors, 75.3% with K2. Existing hazard already captures most support-count advantages.
+
+Failure locus: comparison. Opportunity and oracle concentration alone do not establish that relative power is predictable from the available chemical states.
+
+### 2026-12-12: Give each acquisition one normalized allocation likelihood
+
+[Matched 39845 ablation](../experiments/2026-12-12_discovery_conditional-product-power.md) predicts bounded yields for one- and two-boundary routes, assigns incomplete support to background, and compares direct plus auxiliary power objectives with all explicit prior physical power channels removed.
+
+Failure locus: pending

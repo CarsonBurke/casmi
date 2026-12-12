@@ -91,3 +91,9 @@ Failure locus: pending
 [Applicable graph prices](../experiments/2026-12-12_discovery_novel-full-price.md) measure how well the model can select actual parents from the full physical inventory, taking advantage of repeated compositions and fixed graph support to avoid scoring the same graph for multiple displacements on one query.
 
 Failure locus: pending
+
+### 2026-12-12: Full measured donor recovery
+
+[Composition-conditioned source accounting](../experiments/2026-12-12_discovery_novel-full-sources.md) tests the uncurated full catalogue under fixed measured queries, independently ranked donor skeletons and an explicit upfront 512 parent cap, preserving less probable alternate displacements for separately identified diagnostics.
+
+Failure locus: pending

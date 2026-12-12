@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: cooperative-cleavage
-status: running
-result: unknown
+status: completed
+result: "40205 on 1,438/845 raw, geometry .73717/.51692 vs factor .73053/.51193. Like .73985/.51961, affinity .73878/.51467. Geometry improves equal-coverage supplied AUC +.01006 [.00323,.01690], affinity adds −.00028 [−.00513,.00457]."
 topics: architecture, training-recipe, inverse, dev-panels
 code: src/casmi/inverse/cooperative_cleavage.py, scripts/discovery/cooperative_cleavage_fit.py
 scratch: data/tmp/discovery_cooperative_cleavage_20261212/
@@ -22,3 +22,9 @@ CPU tests and plan .007 CPU-h vs .002, .8 GiB vs .5. Profile B128 × 96 × four 
 ### 2026-12-12 · Exact partition and gradient checks
 
 40172 passed 14 tests, one unrelated GPU test deselected. 40178 all seven focussed tests including registry and controls passed. Both used .52 GiB anonymous. 40173 signed plan. Partition and derivative agree with explicit unordered pairs, including singleton components. Complementary roles can prefer crossed assignments at fixed per-site rates. 40176 profiled the real FIT stream, .344/.428/.419/.424s for 48 warm steps. Geometry costs .82ms above the 40101 reference. The new role and pair reductions add 1.75 ms. Expected four-arm replay 74.5s plus 16s preflight and receipt. Profile 17.15s, 1.81 GiB anon, 2.81 RSS, 21.01 allocated 23.48 reserved. 4G host / 25GiB VRAM, 139s wall guard with cold-start and disk-load variation.
+
+### 2026-12-12 · Geometry mattered even with identical sets of measured ions
+
+40205 frozen 72d84a2e5782c11747a0f2895637305b914bcae1b59154d225e09b5e81308e56. 89.95s and 2.30 GiB anonymous. Final FIT NLL .8171/.8089/.8105/.8131 geometry/affinity/like/mark. 40220 supplied issuance 1.89 GiB anon. [40248/49 and 40311/12](2026-12-12_discovery_cooperative-cleavage-grade.md) supplied within/joint RR .755145/.790366 geometry and .756943/.792443 affinity, difference +.001798 [.000020,.003576] and +.002077 [.000457,.003696]. Geometry alone accounts for +.00788 [.00521,.01055] vs factor. On the 14,524 same K1 and typed K2 coverage pairs, geometry won 117 firsts and lost 88, affinity added 49 and lost 69. No evidence for the predicted complementary-role gain when route coverage is matched. Additional signal appears most accessible where occupation already differs.
+
+40226 signed raw 062186b345e290bbb20e36e397d2e67afeef3d022ba18e82996228614082f913, 18.05 CPU-s, 2.22 GiB anon, 2.55 GiB device. [40251/50](2026-12-12_discovery_observed-cooperative-cleavage.md) products RR prospective/historical .737173/.516924 geometry, .738777/.514675 affinity, .738648/.517298 mark and .739849/.519614 like. Affinity−geometry +.001604 [−.00455,.00776] and −.002250 [−.01149,.00699]. Erasing all learned geometry in the fitted model costs .017775 [.00416,.03139] and .030251 [.01065,.04985]. 40260/74 portable checks exact on 288,676. Carry like as a representative constrained interaction, with geometry as the cheaper control. The relative gains of the interactions are unresolved. All scores on exposed development, no leaderboard translation.

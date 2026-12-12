@@ -22,3 +22,9 @@ Apply learned reliability to the change in log probability caused by physical ev
 [Conditional precision](../experiments/2026-12-12_discovery_conditional-precision.md) tests separate learned powers of the integrated formula likelihood ratio and the conditional structural likelihood ratio, using scan support and sensitivity to uncertain activity.
 
 Failure locus: pending
+
+### 2026-12-12: Separate powers under transferred offsets
+
+[40315/16](../experiments/2026-12-12_discovery_conditional-precision.md) produced opposite deviations of the two powers in 488/519 historical and 1095/1233 prospective retained groups. Stronger structure and weaker formula updates learned on FIT face the opposite local gradients in both raw populations. Products .50344/.72449 vs .50624/.72286, neither difference resolved.
+
+Failure locus: objective. Training held the transferred native and prior terms fixed. The physical update can mask errors in those offsets on FIT and reproduce them elsewhere. The supplied transfer gain over exchange does not establish the right allocation of evidence under a different prior and set of competing structures.

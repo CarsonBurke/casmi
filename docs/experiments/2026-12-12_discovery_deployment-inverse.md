@@ -59,3 +59,18 @@ Losses have different weighting by design. Neither set of numbers measures ranki
 ## 2026-12-12 · Consumer size correction
 
 40152 stopped before CUDA when the original in-module verifier called fit_projection._read with an upper bound as the exact required receipt size. The signed 40125 receipt is 17,223 bytes, the erroneous argument 65,536. Keep the producer and both signed files untouched. Consumers use the separate [strict 40125 reader](../../scripts/discovery/deployment_inverse_restore.py) binding both the actual byte length and SHA before invoking the original validation and architecture checks. This correction does not alter training, scoring or assignment exposure.
+
+## 2026-12-12 · Comparing forecasts to released raw exposures
+
+Use the [independent 40232 issue and 40239/40 read](2026-12-12_discovery_deployment-regate.md) on the predeclared exposed roles. These are production-only descriptive comparisons. Historical uses the .85/.15 mixture. Prospective uses 1,438 observations. The 95% simultaneous intervals belong to the signed family of 171 inverse contrasts and do not cover possible selection or source contact.
+
+| Native RR@25 change | Forecast | Observed | Simultaneous interval |
+|---|---:|---:|---:|
+| Mixed minus Structure historical | +.030 | +.07120 | [.01909,.12331] |
+| Mixed minus Structure prospective | +.015 | +.04065 | [.01632,.06497] |
+| Balanced minus mixed historical | +.015 | −.00404 | [−.02430,.01622] |
+| Balanced minus mixed prospective | −.004 | −.00260 | [−.02097,.01576] |
+
+The raw mixed gains exceeded point forecasts on both roles. Native K128 N-free answers went 22→86 mixed→82 balanced out of 215 offered historical, 12→22→23 of 101 offered prospective. The prospective N-free mixed gain in raw reciprocal rank was only +.00483, and N-bearing gain +.04516. Among the 38 prospective Enveda NP examples, raw retention fell from 11 to 6 or 8. Additional training changes the number of updates, measurements, and competitors, and cannot identify their separate effects.
+
+With the frozen joint products gate, balanced minus mixed became +.00806 / +.00331, simultaneous intervals [−.01857,.03469] / [−.01649,.02310]. There is no decisive separation of these loss weights in either mode. Joint products historical mixed retained 529 answers (+24/−14, 42 still pruned by both, 260 unavailable), prospective 1,242 (+25/−16, 52 pruned by both and 128 unavailable). Balanced retained 532 (+27/−14) / 1,238 (+25/−20). Common positions contributed +.05631 of +.05987 and +.03306 of +.03404 to the respective unweighted mixed gains. Most of the remaining gain here comes from reranking answers already admitted. The [new physical comparison](2026-12-12_discovery_deployment-regate-reader.md) must still test what survives downstream evidence. The [installed state proof](2026-12-12_discovery_deployment-inverse-overlay.md) qualifies the new reader interface.

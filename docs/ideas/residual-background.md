@@ -61,3 +61,15 @@ Failure locus: objective
 [40269/70 and 40282/83](../experiments/2026-12-12_discovery_precision-path.md) found supplied receiver +.00311 [+.00111,+.00510] vs Chemistry, but only +.00030 vs fixed centers/width. Raw RR .73061/.50861 prospective/historical vs .72926/.51137. Historical retained NLL improved .21517. The apparent gain from full-scan information cannot be attributed specifically to estimated calibration.
 
 Failure locus: objective
+
+### 2026-12-12: Decouple measurement location from structure ranking
+
+[Physical centers](../experiments/2026-12-12_discovery_physical-centers.md) estimates scan-shared product and metadata displacement against signed residuals of unambiguous measurements, preventing ranking gradients from turning calibration into a background discount. Compare the same learned response width without displaced centers.
+
+Failure locus: pending
+
+### 2026-12-12: Recover ion charge, isotope orientation and absolute shifts from the observed events
+
+[Physical centers read](../experiments/2026-12-12_discovery_physical-centers-read.md) compares signed inventory-level residual arithmetic and reconstructed shifts after isolating the calibration loss.
+
+Failure locus: pending

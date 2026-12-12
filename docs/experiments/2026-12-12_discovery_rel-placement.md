@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-placement
-status: running
-result: unknown
+status: completed
+result: "40290 FIT true donor held families. H unlisted 363 nontrivial RR .48155→.59782 Δ[.06282,.16970], broad changing 605 .74382→.83048 [.04644,.12687]. 40327 top 8 H parents × 8 sites recover 246 of 1790 proposals."
 topics: writer, generation, c3-absent-truth, inverse, training-recipe
 code: scripts/discovery/rel_completion_placement*.py, src/casmi/inverse/completion_placement*.py
 scratch: data/tmp/discovery_rel_placement_20261212
@@ -66,3 +66,30 @@ Primary grade after all scores. Predict the best eligible donor gains .06 RR vs 
 ### 2026-12-12: 40258 complete cross-fitting
 
 [40258](../../data/tmp/discovery_rel_placement_20261212/conditioned/remaining/receipt.json) 38f20ac81b792ffff6d9afa6a16c570f75ca059850d956c20f996336e23aa587. Remaining seven splits 4.83s elapsed after imports. Cold split .739s solving and .533s issue. Six warm directions .084–.098s fitting and .003–.006s issuing each. Process 8.12 CPU-s, RSS 2.17 GiB, anonymous 1.43, CUDA allocation .677 GiB and reserve 1.56. Shared 59 W sampling window missed the largest allocation. 744 page cache reclaims with no prediction loss. Three grade fixtures cost expected .002 CPU-h, 1.1 GiB RSS vs .001 CPU-h and .6 GiB imports and tiny arrays. Primary and donor-accounting CPU reads may be separated, within the aggregate .009 CPU-h estimate above plus a second 4 CPU-s import if needed. The latter reuses 39934 balanced donor probabilities and complete legal support incidence on the physically aligned FIT menus. Predict .08 mean answer probability conditional on an H contact after summing over legal parent paths, lower than direct conditional placement mass.
+
+### 2026-12-12: 40290 conditional rank and calibration
+
+40284 three tests passed. [40290 grade](../../data/tmp/discovery_rel_placement_20261212/conditioned/grade.json) 4c63fe9dd9d8d0182ebbb5dd9299271c88ef38e841cc2ae987ff6656283b1db2. 9.78 CPU-s, RSS 1.19 GiB, anonymous .74 GiB. Exact physical graph median ranking is not used. Each nontrivial legal question gets expected RR through 25 with equal probability within exact ties. Average first within owner. Simultaneous 95% max-|t| bands from 4,096 family draws cover 15 paired contrasts and 11 metrics jointly within each cohort. Parent and operator supplied by conditioning on known physical contact.
+
+| FIT held nontrivial owners | Owners | Native | Chemistry | Inverse terms | Both | +1 cut | +2 cuts | Held parents and formulas | Simulated omissions only |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| H genuine | 363 | .48155 | .15847 | .54784 | .55920 | .59636 | .59782 | .59289 | .59618 |
+| H omitted | 25,299 | .49091 | .18396 | .54201 | .55540 | .59033 | .59428 | .59335 | .59424 |
+| Changing public genuine | 44 | .64255 | .44348 | .66352 | .65948 | .68697 | .68184 | .67985 | .67980 |
+| Changing public omitted | 6,674 | .71362 | .55736 | .74648 | .75641 | .80301 | .80263 | .80108 | .80277 |
+| Changing broad genuine | 605 | .74382 | .53354 | .78544 | .78578 | .82917 | .83048 | .82563 | .83082 |
+| Changing broad omitted | 724 | .79475 | .56628 | .82703 | .83506 | .86019 | .85869 | .86002 | .85730 |
+
+Paired minus native H genuine +.11626 [.06282,.16970], H omitted +.10337 [.09709,.10964], changing broad genuine +.08666 [.04644,.12687], changing broad omitted +.06394 [.03641,.09147]. Public-only genuine +.03929 [−.09391,.17250]. The H forecast undershot both native and learnt likelihood. The cut summary carries specific new evidence beyond the inverse terms. The first cut contributes +.03716 [.00756,.06675] genuine H and +.04339 [.01710,.06970] genuine broad. The second cut adds +.00146 [−.01543,.01835] and +.00131 [−.00793,.01054]. The larger H omission sample resolves a small incremental +.00395 [.00195,.00595]. Restricting to the true one-cut signature, 283 genuine H owners .64078→.69409 [.01074,.09588], inverse and topology already .69304. The signature is a 64-bit additive hash of cut order and the lighter mass rounded to 1e−6 including multiplicity. It is a diagnostic of spectral degeneracy, not guaranteed full ion identity.
+
+H genuine first .33929→.43993, NLL 2.49346→1.90094, true mass .21672→.29405, predicted best .42224, ECE .04530. Top 8 .74013→.89215 over mean 75.36 options. Smallest ≥90% posterior prefix including boundary ties has mean 11.05 choices, .91795 modeled mass and .93167 empirical. Changing broad genuine first .61335→.72141, NLL 1.13451→.77079, true mass .49939→.60879, predicted best .68596, ECE .03611. Top 4 .88888→.96577 over mean 10.88 options. ≥90% posterior prefix 2.95 choices, .95791 modeled and .96488 empirical. An oracle choosing the best verified question per owner lifts conditional RR to .62378 H (+.02596) and .87593 changing (+.04545). On the subset with no same-composition positive used by the upstream Structure teacher, H 76 .48945 native→.62459 excluding parents and formulas downstream, changing 132 .69494→.77086. None lack catalogue groups. All gains require finding the donor and edit type and preserving enough unlisted branch mass.
+
+The full descriptor stream stays live for coordination with the newly staged 40210 real donor replay until its overlap is resolved.
+
+### 2026-12-12: 40327 true path mass and dependence
+
+[40327](../../data/tmp/discovery_rel_placement_20261212/conditioned/paths.json) 796166a977c89a927d6a51791e3724bced341c88131d0138c011133d97f5a025. 4.91 CPU-s RSS 1.24 GiB anonymous .73 GiB. Reopen 39934 scores and 40290 physical placement results with one-to-one verified owner and parent join. Sum the probabilities of each distinct legal parent leading to the true product, each multiplied by the conditional probability of that product. This is the probability of an exact answer drawn once, before pricing a competing catalogue arm. All other proposed parents have zero product probability for that graph under this exact operation. Abstentions for unavailable moves retain their probability.
+
+Of 1,790 genuine FIT absences, 363 have support. Conditional on those 363, balanced prior puts .18303 mean mass on eligible parents, .04159 on the graph at native conditional scores and .05207 with learned placement, less than the .08 forecast. Graph NLL 5.22869→4.61673. Prior-free transfer .24112 parent, .05203→.06544 graph, 5.21555→4.60440 NLL. On the 25,301 reachable indexed omissions the balanced law gives .17278 parent, .04042→.05343 graph, 5.29140→4.65940. Balanced top eight donors reach 267 of 1,790 genuine. Eight full-conditional products per selected donor preserve 246, up from 204 native. First × first 43→57. Counts are exact legal product coverage and exclude boundary ties. No serialization or end-to-end competition assumed.
+
+For 96 unlisted H owners with ≥2 verified donors, the union averages 186.23 unique graphs and full intersection 4.69. Only 19 intersections identify the exact answer alone. In the first eight predicted balanced donors, 51 owners have ≥2 verified parents, full intersection 5.18 on average and 9 uniquely identify the answer. Over all 96, remove the known exact answer before comparing pairs. Jaccard .03630, intersection relative to smaller list .07178, disjoint fraction .02014, average across pairs then owners. Contrast 277 unlisted broad formula-changing multi-witness owners. Union 20.46, full intersection 1.061, 261 uniquely isolate the answer. Jaccard .00919, containment .03752, disjoint .91602. Matched omissions 415 of 433 unique. These pairs are selected for exact contact. The number of false intersections among all predicted parent choices has yet to be measured.

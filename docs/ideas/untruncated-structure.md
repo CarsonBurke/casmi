@@ -58,3 +58,9 @@ Failure locus: comparison. A changed retrieval order needs physical evidence on 
 [New physical orders](../experiments/2026-12-12_discovery_deployment-regate-reader.md) add missing evidence once and compare gate movement against rereading the same measurement on existing choices.
 
 Failure locus: pending
+
+### 2026-12-12: Check sensitivity outside supervised formulas
+
+[40195](../experiments/2026-12-12_discovery_deployment-geometry.md) and [40252](../experiments/2026-12-12_discovery_homologue-geometry.md) trace a difference in atom-pair sensitivity to both direct assignments and close catalogue contrasts in unseen compositions. The latter retain a 2.43× change in response spread for long N-free esters.
+
+Failure locus: comparison. The probes identify a changed projection, while their unrelated or synthetic directions cannot identify whether that response favours the true rival.

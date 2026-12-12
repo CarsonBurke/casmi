@@ -24,3 +24,9 @@ Use the empirical dispersion of physical evidence in the initial 25 candidates t
 [Adaptive depth](../experiments/2026-12-12_discovery_selection-depth.md) measures actual physical ranking and answer reversals after changing depth among queries at fixed work.
 
 Failure locus: pending
+
+### 2026-12-12: 40376 exposed result
+
+[Adaptive depth](../experiments/2026-12-12_discovery_selection-depth.md) tested 201,984 additional physical positions using the complete 39963 reader. Strict work-matched dynamic RR changed by −.001453/−.000593 on historical/prospective. Perfect prefix choice with the same pilot in this issued union could gain at most +.01452/+.00961, and +.00512/+.00432 among timsTOF. All observed new firsts came from ranks 129–256. The dynamic method reaches each of the six exposed prospective new firsts but loses six earlier firsts by reducing depth elsewhere.
+
+Failure locus: inputs. The assumed unseen evidence distribution, estimated from only the highest-prior 25 alternatives, concentrates acquisition excessively while the reader rarely overturns the old leader at great depth. Static utility and the rank-pressure correction both exhibit this trade. The opportunity for a learned acquisition model remains open, particularly when the alternative is buying new proposals or different evidence rather than one more member of the same ordered list.

@@ -271,3 +271,15 @@ Failure locus: comparison. Visible E180 rehearsal composition differs strongly a
 [Full geometry](../experiments/2026-12-12_discovery_analog-geometry.md) joins all three local writer menus through the explicit transition and graph mechanism used to recognize catalogue positions. Source probabilities are separately identifiable given the shared reader.
 
 Failure locus: pending
+
+### 2026-12-12: A single probability that the formula's answer is missing
+
+[Shared novelty](../experiments/2026-12-12_discovery_analog-presence.md) allows all chemically plausible proposals to compete for the same missing-identity mass on each observed formula. Parent convergence and physically recognized fragments can alter that mass only through explicit likelihoods.
+
+Failure locus: pending
+
+### 2026-12-12: Common physical representation across writers
+
+[40409](../experiments/2026-12-12_discovery_analog-geometry.md) measured all 857,773 C,H,W physical offers with the same reader interfaces as the catalogue. Of 41,126 shared literals, 17 had a different increment under like. Peak absolute difference .00818 can change close decisions.
+
+Failure locus: implementation, comparison. Independently packed menus preserve chemistry and scan evidence, with sparse numerical differences that need a direct deployment ranking check.

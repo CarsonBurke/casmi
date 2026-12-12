@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-fit-contact
-status: running
-result: unknown
+status: completed
+result: "39934 held FIT, 363 genuine reachable H. Balanced donor RR .48313 vs .44078 joint, Δ+.04235 [.01143,.07327], transfer .46886. Missing and conditional reach log odds anticorrelate −.617 on listed controls. No calibrated event win."
 topics: generation, writer, c3-absent-truth, inverse, training-recipe
 code: scripts/discovery/rel_completion_fit_contact*.py, src/casmi/inverse/completion_contact_model.py
 scratch: data/tmp/discovery_rel_fit_h_20261212

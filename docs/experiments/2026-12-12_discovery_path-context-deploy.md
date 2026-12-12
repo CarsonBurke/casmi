@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: path-context-deploy
-status: planned
-result: unknown
+status: completed
+result: "40262, 40317, 40339. Verified 6,399,116 retained B4 events, 97,063,003 directed K1 pairs, identical ungrouped moments on 246,789 cuts. 54.48% of retained anchors see omitted peers. Production only."
 topics: inverse, training-recipe, instrument-shift
 code: scripts/discovery/path_context_deploy_issue.py
 scratch: data/tmp/discovery_path_context_deploy_20261212/
@@ -22,3 +22,17 @@ CPU profile with 4 threads, 6 GiB cap 48s. Authenticate the K1 physical and meas
 40256 authenticated K1 and measurement releases and wrote the first 2,048 owners once, 1,883,345 admitted peaks, 184,526 retained observations, 2,805,776 K1 occurrences and 345,232 exact per-owner signatures. 232,730 have nonzero moments. The 112,502 empty groups occupy one 64-byte slot. 2,344,294 same-scan assignments. 9.63 CPU-s, 2.80 GiB process RSS and 2.05 GiB anonymous. Prefix e5fcb9e71dfeacfdfa2cb39209a184b5822f64a461a0987c898134538531a199 is authenticated, then reflinked into the full issue and retired. The first block includes cold compilation. Warm 1,536 observations took .187s for measurement features and .124s for moments.
 
 Remaining 68,614 owners with primary counts over 5,966,527 drawings and 65,868,261 raw cuts via 4 CPUs 8 GiB cap 84s. Predict 55–85 CPU-s (.024 CPU-h), 5.5 GiB mapped RSS and 2.2 GiB anonymous. A lower bound from the measured warm path is 14s elapsed with parallel kernels before prior reuse, hashing and issue. 39975 required 18.47 CPU-s over all six primary roles. Stream one previous geometry at a time, avoiding a second copy of static counts or any absorption of measured signals from the prior chemistry dictionaries. Expected full projected footprint ~1.64 GB before selecting B4 rows. Mixed mounting forecast ~3.45 GiB. Fixtures and independent transport checks pending.
+
+### 2026-12-12 · Anonymous production payload and verification
+
+40262 signed [f2538bda](../../data/tmp/discovery_path_context_deploy_20261212/issue/receipt.json), 1,650,741,288 bytes. 65,575,616 measured occurrences including 6,399,116 retained slots. Of 97,063,003 actual K1 cut instances there are 11,804,243 ordered mass signatures, of which 8,097,824 have nonempty moments. Pooling 3,706,419 exact zero responses saves 237,210,752 bytes. 82,677,166 matched same-scan assignments. Among 5,966,527 catalogue drawings 2,703,650 used prior physical primary counts after full equality checks, 45.3%. Across 65,868,261 primary cuts 21,602,868 have multiple indistinguishable routes, maximum 34. Independent directional enumeration verified 5,874 endpoints on a systematic sample including the longest. 50.99 CPU-s, 4.81 GiB process RSS, 2.02 GiB anonymous. Scan moments 10.12s, neutral moments 3.73s for 68,614 subsequent owners.
+
+40317 authenticated prior and new recipes and passed [four fixtures](../../tests/test_discovery_path_context_deploy.py) covering shared drawings, sparse picks, repeated rows, padding, shape and orientation in .28s after imports, .58 GiB anonymous. [The mixed adapter](../../scripts/discovery/path_context_deploy.py) additionally pins the exact 40291 ordered physical plan and checks every mounted slot, candidate address, span and measurement against the signed axes. The original plan owner measures GPU cost in the single real profile. No ancillary GPU lease. At ~3.4 GiB retained plus host digests, forecast 3–6 CPU-s and .3–1.4s transport for the additive mount, 2.5 CPU-s for digests on 5 GiB, .15s PCIe minimum and 64 MiB bounded staging plus index arrays.
+
+Independent physical audit via 4 CPUs 6 GiB cap 38s, .005 CPU-h, 4.8 GiB mapped, 2.2 GiB anonymous vs 6.17 CPU-s prior path authentication, 1.65 GB of release hashes and the .5 GiB import baseline. Require zero discrepancies using native per-cut ungrouped signatures on systematic owners and the first and last owner of each prefix join. Verify every persisted retained occurrence address against raw B4 m/z, assigned scan and padding. Count retained anchors with nonzero hidden-peer support. This is an opportunity measure within the 39783 physical scope.
+
+### 2026-12-12 · 40339 native restoration
+
+[The independent physical audit](../../scripts/discovery/path_context_deploy_check.py) checked every absolute retained B4 address against original m/z, scan, owner and padding. All 246,789 cut instances on 196 sampled anonymous owners gave byte-identical oriented moments through direct ungrouped enumeration, including 204,726 with at least one response. No target reads. 7.40 CPU-s, 2.88 GiB mapped and 1.95 GiB anonymous.
+
+Of 6,399,116 retained events, 3,486,110 (54.48%) have positive direct support from omitted peers. 3,433 of 383,119 admitted scans have no retained event. There are 42,967,339 reciprocal pairs with both endpoints omitted, and 15,285,226 held-out retained endpoints across 1,843,290 same-polarity scan comparisons. Each match touching a retained peak in a non-singleton comparison contributes one or two held-out endpoints. The broad 13-width proximity guard includes every four-width reciprocal match. Singleton comparisons add at most one such match each. Hence the omitted-only share of matched pairs lies between 71.50% and 84.90%. Calibration lowered the sum of normalized squared residuals from 3,946,812 to 3,794,803 on held-out endpoints selected within the original four-width window. No evidence about generalization or ranking follows. The conditional channel can summarize omitted-only comparisons, but exact structural assignment for each omitted endpoint remains unavailable.

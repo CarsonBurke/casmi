@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: conditional-precision
-status: planned
-result: unknown
+status: completed
+result: "40315/16. Stability vs 39963 quality products −.00280 [−.01175,.00615] historical 845 and +.00163 [−.00327,.00653] prospective 1,438. Separate .50978/.72346. Powers differed strongly, rank gains unresolved."
 topics: inverse, architecture, training-recipe, dev-panels
 code: src/casmi/inverse/conditional_precision.py, scripts/discovery/conditional_precision*.py
 scratch: data/tmp/discovery_conditional_precision_20261212/
@@ -38,3 +38,11 @@ Validate supplied branch on a single hypothetical inventory including absent slo
 40236 eight checks passed including supplied scale and protocol, .58 GiB sampled anonymous. [40227 FIT](../../data/tmp/discovery_conditional_precision_20261212/fit/fit.json) bbf1b7c5ad74af3e26db512b23c42aa88f979bce72979ad88628be7ee44a8fa8. All three readers completed 2,216 updates. 49.67s worker, 15.60 allocated and 16.88 reserved, 2.24 GiB anonymous. Last epoch training NLL .88865 / .88626 / .88790 and top-1 .70870 / .70964 / .70811. βW vs βF averages 1.489/1.489 shared, 1.475/.849 separate, 1.388/.923 stability. Magnitudes do not separate the global scale learned in the per-ion quality pathway from these powers.
 
 40241 supplied issue c576bef2 and e1bb03b9. 1.94 GiB sampled anonymous and 5.87 GiB peak GPU reserved. Raw products replay uses a three-channel pack per arm with nominal likelihood, assigned within-group power and formula power. Recompute group partitions with FP64 CPU after signed FP32 emission. Verify all stability ablations and both offsets of the supplied intervention on the same fixture budget. Emit raw outputs using 2 CPUs because 40241 measured peak below 2.
+
+40278 passed all nine checks including FP64 parity, formation probabilities and cross-level independence, .64 GiB anonymous. [40281 raw](../../data/tmp/discovery_conditional_precision_20261212/raw/receipt.json) f5080f6fd6a98ef936be31eade91a4f7970b1e3773782e3b96a616f8a8a5f84a. All four original quality baselines agree exactly. 10.01s worker including scan and parent authentication, 1.74 GiB reserved, 2.33 GiB anonymous and 3.37 RSS. Prespecified primary among 26 simultaneous RR contrasts, NLL family intervals over 39 measured differences per policy. Report post-issue directional slope for the final physical change at its actual scale, not as an intervention in the fitted parameters. Conditional temperature summaries refer to the reached answer formula after grading only.
+
+### 2026-12-12 · Raw conditional power transfer
+
+[40315 history](../../data/tmp/discovery_conditional_precision_20261212/history/report.json) 98a8ea84b5f9cbeb7842c829b9fff519fa67f4ff00848c9811f3394b53ad0dc1 and [40316 prospective](../../data/tmp/discovery_conditional_precision_20261212/prospective/report.json) 4f91fdabdf40d65352eebb3874c9410a1cd4f84ad610e51cf64615ce66f2880e. 16.25/14.94 CPU-s, 2.94 GiB RSS and 1.25/1.34 anonymous. Products stability .50344/.72449 vs 39963 quality .50624/.72286, changes −.00280 [−.01175,.00615] and +.00163 [−.00327,.00653]. Shared .50657/.72498, separate .50978/.72346, erasure .50484/.72204, exchange .50547/.72191. [Supplied analysis](2026-12-12_discovery_conditional-precision-grade.md) found a .00497 gain over exchange under supplied transfer on 18,038. Joint .782251 vs .782008.
+
+Opposite powers around one are common. On the reached answer groups, 488 of 519 historical and 1,095 of 1,233 prospective rows have opposite directions. Historical median βW/βF 1.221/.787, prospective 1.409/.894. The slopes of loss with respect to multiplying the final physical change were +.236/−.049 and +.091/−.013 within and between inventories. On both raw deployments less structure update and more inventory update would have been favorable locally. Historical structure loss 1.606 vs erased 1.584 vs exchange 1.585. Formula .162 vs .165 vs .172. Prospective structure .780 vs erased .779 and formula .062 vs .061. Against the separately trained 39963 quality model, historical Δformula −.00848 [−.04117,.02421], Δstructure +.00028 [−.02969,.03025]. Prospective Δformula +.00325 [−.00840,.01491], Δstructure −.00525 [−.02126,.01077]. Explicit conditional powers learn differentiated treatment under FIT offsets. They do not resolve calibration of those offsets across new chemical populations.

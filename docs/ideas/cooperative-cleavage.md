@@ -19,3 +19,9 @@ Writing the response of a pair as a product of single-site rates prevents the mo
 [Joint propensity](../experiments/2026-12-12_discovery_cooperative-cleavage.md) weights the bridge and ring pair opportunities with latent complementary softmax roles. One segmented sum computes the exact integral per drawing for all pairs without a quadratic table. Compare independently fitted separable, like-role, complementary and mark-only readers.
 
 Failure locus: pending
+
+### 2026-12-12: Distances transfer, complementary roles uncertain
+
+[40205](../experiments/2026-12-12_discovery_cooperative-cleavage.md) sees the largest gain from local geometry, including on identical typed ion support. Directed complementary roles reduce the FIT loss and help on the supplied receiver, with no evidence for an ordering improvement on matched-coverage pairs. Tied roles remain competitive. The roles see only the endpoints for total opportunity, while the observed marks also see the intervening segment. A path-conditioned integral could resolve this asymmetry.
+
+Failure locus: unexplained

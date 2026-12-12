@@ -19,3 +19,15 @@ A donor selected from measured spectra can carry most of the graph while localiz
 [rel-placement](../experiments/2026-12-12_discovery_rel-placement.md) uses FIT-only witnesses to fix a known parent and edit type and asks whether the actual product is distinguishable from the full legal neighborhood.
 
 Failure locus: pending
+
+### 2026-12-12: Held conditional likelihood
+
+[40290](../experiments/2026-12-12_discovery_rel-placement.md) learns product identity over all symmetry-collapsed legal alternatives. On FIT genuinely unlisted, nontrivial fixed donor questions, H 363 owners .48155→.59782 RR and formula-changing broad support 605 owners .74382→.83048. Removing all same-parent and same-formula downstream training examples yields .59289 and .82563. The first cut and separate Structure terms drive most of both gains.
+
+Failure locus: inputs. Correct donor and operator were fixed by contact. Only 363 of 1,790 genuinely unlisted owners have H support and 672 have an unrestricted formula-changing parent at a known composition. Conditional probabilities are measured only on these paths. Determining which parents actually support novel molecules remains open.
+
+### 2026-12-12: Marginalize the parent
+
+[rel-branch](../experiments/2026-12-12_discovery_rel-branch.md) evaluates conditional product probabilities on every authorized donor alternative, with the correct contact unknown and no access to occupied positions during scoring. Compare exact support, fixed-list scoring and branch probabilities separately.
+
+Failure locus: pending

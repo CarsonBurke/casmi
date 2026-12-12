@@ -37,3 +37,9 @@ Failure locus: inputs. This implementation prices repeated faint ions in the sam
 [39833, 39839 and 39880](../experiments/2026-12-12_discovery_path-scan-context.md) attached full-scan context to the existing 96 observations without adding a fixed dose. Direct support from omitted witnesses reached 57.4% of retained FIT events and 25.3% of retained historical events. The projection and owner mapping were verified across 90,896 raw FIT carrier rows.
 
 Failure locus: inputs. The conditional projection can localize additional witnesses around an existing event and report aggregate opportunity. An omitted-only pair may have no retained slot to carry its specific structural explanation. These checks did not fit a model or grade ranks.
+
+### 2026-12-12: Deployment-only acquisition context
+
+[40262 and 40339](../experiments/2026-12-12_discovery_path-context-deploy.md) recovered every one of 6,399,116 retained anonymous B4 measurements. Omitted peers support 54.48% of retained events. At least 71.50% of reciprocal matches at the broad calibration width have both endpoints omitted.
+
+Failure locus: inputs. The projection preserves conditional support at fixed events and aggregate tail observations. Physical pairing at each entirely omitted event requires additional addresses. No extra acquired data beyond signed B4, training or scoring.

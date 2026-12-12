@@ -31,3 +31,9 @@ Failure locus: inputs
 [39946–40018](../experiments/2026-12-12_discovery_path-ladder-virtual.md) recover oriented neutral measurements on 85,554,696 cross-formula cuts. A separate rate discount counts only primary transitions with exactly the same bond order and elemental inventories within a drawing. The projections and first-order log counts agree with direct gathers on all required order types.
 
 Failure locus: inputs. Matching formula and order identifies duplicate theoretical opportunities, while different theoretical opportunities can still give the same measured mass after H transfer. No discrimination result follows from the projection itself.
+
+### 2026-12-12: Mixed FIT and deployment-only transition substrate
+
+[40262, 40317 and 40339](../experiments/2026-12-12_discovery_path-context-deploy.md) attached 82,677,166 anonymous B4 same-scan assignments using 8,097,824 nonempty oriented vectors and one zero. Direct ungrouped signatures reproduced every byte on 246,789 screened cuts.
+
+Failure locus: inputs. Exactly shared zeros preserve the original measured channel. The matching rule still observes only the retained 96 slots in each acquisition. No deployment effectiveness result was measured.

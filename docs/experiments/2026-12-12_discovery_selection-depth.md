@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: selection-depth
-status: running
-result: unknown
+status: completed
+result: "40376 fixed 128 .506048/.726766 history/prospective. Equal four incidence budgets dynamic .504595/.726173, coverage .505584/.729526. Prefix oracle in +201,984 evaluated addresses .520566/.736373."
 topics: shortlist, inverse, formula-adduct, retrieval-recall, dev-panels
 code: src/casmi/inverse/selection_budget.py, scripts/discovery/selection_depth*.py
 scratch: data/tmp/discovery_selection_depth_20261212/
@@ -36,3 +36,49 @@ First obtain the signed support union and profile real acquisition priorities. F
 Preserve every 40002 products increment bitwise. For extra addresses already present in 40002 full, use its verified complete response at the corresponding raw position after authenticating both physical axes. Price only the remaining extensions and one old control at product position zero per row requiring new scores. Verify all shared molecular and measurement tensors exactly including primary and secondary CSR rows. Require the numerical control bound from [39610](2026-12-12_discovery_trajectory-null.md) and [39791](2026-12-12_discovery_selection-physical.md), absolute ≤2e−5 and RMS ≤2e−6. Only newly issued positions receive sensitivity analysis at ±.001 and ±.01, far above observed rounding differences. Selective exposure loaders never open the third roster. Reuse structure-only drawing dictionaries of 39610 and 39763 with earlier signed physical inputs. Split new offers at physical width 128 and measure packing efficiency.
 
 2 CPUs/3 GiB 35s for tests (.004 CPU-h, .75 anonymous, imports minimum .001/.5), 4 CPUs/8 GiB 117s CPU projection. Forecast .023 CPU-h, 4.8 GiB RSS/3.5 anonymous vs .011 CPU-h and 2.1 anonymous for two verified exposure axes, one graph pass and 203k addresses with ~30M secondary records. Authorized priority 2 GPU 2 CPUs/5 GiB host/3 GiB VRAM, time cap 30s, ~8–15 GPU-s and .004 CPU-h including imports, 3.2 GiB RSS/2.4 anonymous and 1.9 device. Minimum ~5s startup + assignment loads, ~2s paths, 1.6 anonymous, .8 device. Profile setup separately. Preserve overflow guard across all batches. Reject any incomplete output before scoring.
+
+### 2026-12-12 · Full evidence and scheduling release plan
+
+40273 two fixtures passed, .63 GiB anonymous. [40276 physical](../../data/tmp/discovery_selection_depth_20261212/inputs/receipt.json) aa8891c1. 194,734 fresh, 7,250 40002 full and 1,169 exact sentinel pairs. Physical incidence 1,900,358 K1 and 17,027,144 K2. 13,694 prior drawings and 178,613 new from a single 6.82s graph pass. 19.40 CPU-s and 2.34 RSS/1.65 anonymous, lower than forecast because archive matching and early release of prior assignments limited resident memory. [40297 complete](../../data/tmp/discovery_selection_depth_20261212/score/receipt.json) 7aa6d1f5. 478/691 control addresses, 5/1 numerical changes, max 9.54e−7/1.91e−6, RMS 9.75e−8/7.26e−8. No overflow, capacities 88.7/83.4/96.4/97.2% useful. Setup 2.18s, scoring 1.44s, verification .16s, host 8.64 CPU-s 2.71 RSS/1.9 anonymous and GPU .83 allocated / 1.07 reserved GiB. This reuse experiment measures a new sparse issue. It does not measure total adaptive wall time at deployment.
+
+Prior to any target read, actual equal-slot incidence under dynamic allocation is 86.32/99.75/95.44/92.89% history and 98.33/101.34/102.28/102.23% prospective of fixed. Some controls also exceed budget. Keep every unmodified option and add a strict accounting counterpart per arm. For an overspent arm only, unwind one transfer at a time toward the fixed allocation. Each step removes a suffix address beyond fixed from one owner and restores the next missing fixed address on another. Choose the least marginal objective loss per unit of directional work saved using the mean outstanding prefix cost per owner, projected on the current relative overrun vector. Optimize each exchange by a fractional-programming search. This direction has a feasible saving because full restoration is feasible. Decreasing total transfers to zero guarantees termination. Use exponential prior, static or dynamic incremental utilities and desired-count/rank priority for confidence. No supervision, no rounding depth up, no relaxation of any budget or live position count. Cost-aware unwind can use the whole ungraded projection and is strictly a retrospective accounting check. For implementation overhead estimate capacity after virtual carriers and the deterministic balanced raw reader scheduler, single-stage width 128, or two-stage with first 25 in width 32 blocks and continuation at 128, and compare with identical staged fixed and original fixed. Equal event work need not mean equal padding or time. Only a repeated fixed pilot requires both passes on a pre-decided policy.
+
+Two small numerical test files CPU 2 CPUs 3 GiB 38s .004 CPU-h .8 anonymous vs .001/.5 for imports. Selection CPU 2 CPUs 4 GiB 49s .006 CPU-h and 2.5 RSS/1.5 anonymous vs .003 CPU-h and .9 anonymous to verify the physical release and balance both exposure axes without rebuilding any graph. Costs-only deterministic allocations and exact reused prices sealed together. Additional comparisons value against each control under both equal slots and all four work limits. No new learned weights.
+
+### 2026-12-12 · Locked decisions, before answers
+
+40332 seven numerical fixtures passed including exchange ratio versus brute force. [40345 issue](../../data/tmp/discovery_selection_depth_20261212/issue/receipt.json) 362b1ed1 seals each absolute response, address and prefix. 7.06 CPU-s, 1.20 RSS/.71 anonymous. Dynamic retains its entire historical offer budget and rewinds 5,175 of 88,923 transfers on prospective to satisfy strict event costs. Versus single-pass fixed, the strict two-stage computation uses 85.6/95.7/94.7/93.1% or 95.2/100.7/98.4/100.1% of padded event capacities. Padded candidate counts rise 212,992→245,760 history and 327,680→385,024 prospective. This is not an equal-time guarantee.
+
+Use the established 40023/24 reference and 39334 cells. Re-search of reversal found no analogous prefix test. Compute descriptive lower requirements to beat the old leader or enter paid ranks for new answers, and excess over those requirements. Also bound how much any chooser of prefix length could gain over the *whole issued union*, preserving the model and required pilot, taking the shortest prefix through each answer and giving misses the minimum 25. This is an oracle upper bound over issued prefixes. Record actual event totals and positions for this oracle and the separate unconstrained retention bound. Treat these as component diagnostics only. No answer addresses exported.
+
+One exposed post-issue grade over both roles. 2 CPUs, 5 GiB, 79s, about .011 CPU-h and 3.2 RSS/1.6 anonymous versus .007 CPU-h and 2.6 RSS/1.15 anonymous for two full rubric authorities and paired family intervals. Fixture validation of ragged, tie and stress cases 2 CPUs 3 GiB 37s, .003 CPU-h and .72 anonymous vs .001/.5 imports.
+
+### 2026-12-12 · Reader odds and recoverable tails
+
+40373 four fixtures passed, .60 GiB anonymous. [40376 grade](../../data/tmp/discovery_selection_depth_20261212/grade.json) 928c4e6b. 24.62 CPU-s, 2.96 GiB RSS / 1.37 anonymous. Keep 494,303,424 B for the signed decision and physical reuse. 40023/24 products complete RR reproduced exactly. All 845 history (85/15 members/masked) and 1,438 prospective. Simultaneous 95% family bands for strict deltas in each role across all 14 registered contrasts.
+
+|Policy|History equal slots|History + work limits|Strict Δ interval|Prospective equal slots|Prospective + work limits|Strict Δ interval|
+|---|---:|---:|---|---:|---:|---|
+|Fixed|.506048|.506048| |.726766|.726766| |
+|Inverse root|.506083|.506013|[−.00560,+.00553]|.728786|.728804|[−.00163,+.00570]|
+|Coverage|.505584|.505584|[−.00921,+.00829]|.729605|.729526|[−.00282,+.00834]|
+|Static|.504604|.504604|[−.00803,+.00514]|.725761|.726652|[−.00678,+.00655]|
+|Dynamic|.504595|.504595|[−.00803,+.00513]|.725609|.726173|[−.00761,+.00642]|
+
+The expected-value forecast was optimistic. The strict dynamic policy retrieves 5/17 previously missing answers but evicts 22/16, including 1/6 old firsts. Gains on fresh answers are +.002217/+.005154, losses from eviction −.004063/−.005911 and the shared-answer contribution +.000393/+.000164. Changing fresh scores by ±.01 in either direction moves strict dynamic RR by at most .000017. Static and dynamic have nearly identical problems. Exchangeability of the unobserved response with the highest-priced pilot is a strong assumption. Concentrating depth in a small tail proved expensive. This read does not distinguish the Gaussian approximation from an overconfident gate nor measure the optimal uncertainty model. A perfect selector restricted to prefixes through issued addresses, paying the first 25 when available, could score .520566/.736373 in 27,181/43,142 live positions with all four budgets slack. This bounds the gain of choosing depth in this union with the fixed model. An ideal reader scoring every answer in that same union first instead reaches .746376/.872740. No direct deployment or leaderboard estimate follows.
+
+The full 490,660-address union without a cost cap scores .509718/.731276, containing 14/22 additional truths of which 10/16 have the original winner's composition. Their median product rank is 217.5/205.5. Median required physical increment to clear the old winner is +6.47/+6.80, to clear old rank 25 it is +1.31/−1.31. Actual median +1.65/+4.48. Against the winner's increment the median required advantage is +3.97/+4.34, realized +.22/+.44. Paired median remaining deficit +4.21/+2.81. Two/six beat the old leader and stay first, nine/twenty clear old rank 25, eight/eighteen remain paid. All eight new firsts come from ranks 129–256. Beyond 256, five/four new answers yield one/three paid, none first. The selection itself limits which depths are observed, so deeper unexamined positions are unresolved.
+
+|Historical cell|n|Fixed|Coverage strict|Dynamic strict|All offers|Best prefix with answer known|
+|---|---:|---:|---:|---:|---:|---:|
+|np250|99|.62294|.61646|.62264|.62040|.64625|
+|np_lowlit|79|.41472|.39708|.39661|.41895|.42574|
+|np_highlit|349|.56154|.56483|.56253|.56799|.58810|
+|pub|234|.40229|.40305|.39983|.41461|.42666|
+|e180|300|.43855|.43851|.43895|.43867|.43932|
+|heavy550_notwin|79|.61156|.59816|.61208|.61103|.62542|
+|c3 masked|238|0|0|0|0|0|
+|C2 NP|381|.51773|.51769|.51412|.52468|.54255|
+|C2 other|178|.74515|.74467|.74542|.74536|.74644|
+
+For timsTOF, fixed .38959/.81131, coverage .38827/.81106 and dynamic .38977/.81053. Only three/five union answers beyond 128 among 496/738 queries. Best prefix bound .39471/.81563. The prospective coverage increment concentrates in GNPS (.65783→.66461) and MassBank (.61071→.61550). All registered slices and confidence intervals in the grade. Keep 128 pending evidence from a different ordering mechanism. Larger opportunities lie in recovering unseen structures and separating same-composition alternatives already present.

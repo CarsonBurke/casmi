@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-geometry
-status: running
-result: unknown
+status: completed
+result: "40230, 40260 and 40274. Six independent release responses exactly match all 288,676 retained development prices each including complete chemistry and directional transitions. Emulated T4 arithmetic changes zero firsts, up to two top-25 positions per response."
 topics: architecture, inverse, kaggle-serving, eval-protocol
 code: scripts/discovery/observed_geometry*.py
 scratch: data/tmp/discovery_observed_geometry_20261212/
@@ -48,3 +48,7 @@ Record search cooperative-cleavage located [40205 joint propensity](2026-12-12_d
 ## 2026-12-12 · 40205 like and generated physical inputs
 
 [40250/51](2026-12-12_discovery_observed-cooperative-cleavage.md) report tied roles .73985/.51961 on the exposed paired panels. No serving score inference here. 40274 [like](../../data/tmp/discovery_observed_geometry_20261212/like.json) 0a11e1fc6a3cc89d7bb1e79f00e0a11fc8d0d9c3a0ad2bb070cbdbc6cc01686a. Signed native likelihood exactly recovered on 288,676 exposed slots. Turing arithmetic emulation displaced two top-25 positions on prospective, max .020014, no firsts. 2.70 GiB reserved, 12.21 CPU-s, 3.48 mapped RSS 2.51 anon. Confirm variable width, drawing code ordering including reused drawings, absent offers and malformed incidence in small CPU fixtures. Compare directly to the same K1 and K2 assignment operating on a tiny supplied graph fixture. 1 CPU 2 GiB 43s, ~6–18 CPU-s .005 CPU-h 1.2 GiB mapped RSS .76GiB anonymous vs .55 imports and 1–8s JIT compilation. Inputs are constructed fixture arrays only.
+
+40301 two of three passed. Supplying writable native graph fields to a Numba path shared with the archived read-only catalogue hit a different compiled quotient signature. Enforce immutable views with the catalogue's exact types and layout while retaining caller mutability. Test input and stored reference remain independent. 3.53s .58 GiB anonymous. Repeat under the previous prediction.
+
+40310 three synthetic tests passed in 4.32s, .50 GiB anonymous. Generated and indexed projections of the supplied graphs matched including isotope assignments, link placement on both ring and chain examples, and empty proposals. 76cf9cc8 is the frozen physical reference. [Serving](2026-12-12_discovery_observed-product.md) packages one independently selected response. No training, board or generated-candidate accuracy conclusion. This support includes no released generated outputs.
