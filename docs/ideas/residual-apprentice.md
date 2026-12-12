@@ -20,3 +20,9 @@ A candidate can be easy to distinguish from a random peer yet hard to identify a
 41812/13/23 held intact .64441→.81753 recovered .27062→.43627. Removing weak matches .80692/.42109. Training complement .81026/.42263.
 
 Failure locus: comparison. First-pass errors available on all 72,152 training and validation menus. The proposed transfer to an independent committee remains to be tested.
+
+### 2026-12-12: [Atom apprentice](../experiments/2026-12-12_discovery_atom-apprentice.md)
+
+41825/50/51/53 mixed held .77755→.77504 ±.00235 SE. W1 +.00004 H1 +.00270 NP500 +.00121 and prospective +.00263 at .25.
+
+Failure locus: training-signal. A full reader supplies only a small remaining loss gradient on held families. The learner increasingly fits the training errors. Full-dose deployment degrades all five policies.

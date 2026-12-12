@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-complement
-status: running
-result: unknown
+status: completed
+result: 41821/28/44 fixed weak/6 + amplitude/12 gains .00120/.00201/.00113 W1/H1/NP500, intervals span zero. Held nonnegative 22-reader fit loses to weak on all three. Numerical common .25 worst-panel gain bound .00636.
 topics: neural-ranker, dev-panels, eval-protocol
 code: scripts/discovery/atom_complement*.py
 scratch: data/tmp/discovery_atom_complement_20261212/
@@ -38,3 +38,39 @@ Follow up this observed alias with a descriptive capacity calculation. Drop the 
 The one-reader-per-owner oracle need not bound a shared convex policy. For stronger scope bound any fixed nonnegative blend of all 22 with weights summing to at most .25. Search MILP found no corresponding bound. Upper bound worst-panel RR gain even giving all exact ties to the truth. For every comparison whose sign may vary allow a binary win only if challenger-minus-truth ≤0. Per-owner prize steps encode exact reciprocal reward for number of wins as a prefix, subject to enough wins. Use bounded branch and bound, report any remaining dual gap and separately recompute the attained RR after max-margin repair of solver ties. Also fit the entire raw convex mixture to held-panel conditional NLL with no intercept or origin inputs and compare against weak alone, stress within-origin ordering. Predict worst-panel upper <.015 when optimized in hindsight, held mean gain below .003. Adaptive diagnostic, no use for selecting model weights. CPU only 2 CPUs 4 GiB 69s guard .011 CPU-h, budget at most 20s solver, ~1.8 GiB RSS/1.2 anonymous versus 41828 7.91s 1.46 GiB RSS plus sparse rank rows and nodes. Single-file fixture 1 CPU 2 GiB 35s .002 CPU-h .9 GiB anonymous vs 41827.
 
 41836 passed the competing-prefix prize fixture .60 GiB anonymous. 41838 generated 1,013 flexible comparisons, 1,886 total columns. The unseeded solver did not return an integer witness under 20 solver seconds and no report was published. Its .94 GiB anonymous peak was below forecast. Use the same HiGHS solver bundled with SciPy, pass an explicit feasible start from the existing two-term witness, tighten the highest and lowest prize constraints and assert retained baseline credit is exactly reciprocal. Repeat fixture and solve under the same budget. Keep any residual dual gap.
+
+### 2026-12-12 · What the fixed reader comparisons measure
+
+All-owner RR@25, .85/.15 original control/masked mixture on W1 and equal owners on H1/NP500. Only the signed first 15 may move. Validate ranks and v13 prices against [41540](2026-12-12_discovery_head-contest.md) and independently reconstruct full-prefix labels. W1 has 89 same-origin and 89 opposite-origin retained misses, H1 36/16, NP500 67/22. Listed means catalogue member and unwritten. The three held fits use 596, 1,236 and 884 retained owners from the other two panels. No matched truth or text-family purges were needed. Integer W1 family labels cannot directly identify scaffold overlaps with the other two. Five-fold pooled labels are held by whole family. Reader inputs and v13 have earlier exposure, no independence implied.
+
+| RR change or baseline | W1 | H1 | NP500 |
+|---|---:|---:|---:|
+| Incumbent | .78051 | .55442 | .83485 |
+| Fixed weak/6 + amplitude/12 | +.00120 | +.00201 | +.00113 |
+| Same rule, fix origin positions | −.00001 | .00000 | +.00096 |
+| Weak/4 | +.00038 | +.00322 | +.00148 |
+| 23-vector held residual | +.00025 | +.00428 | −.00101 |
+| Same, with origin positions fixed | −.00075 | −.00001 | −.00114 |
+| Refit within truth source, fixed order slots | −.00334 | −.00001 | −.00532 |
+| Pooled out-of-family residual | +.00076 | +.00190 | −.00177 |
+| Cross-panel anchor controls alone | −.03728 | +.03579 | +.02067 |
+| Anchor controls + old engine votes | −.01854 | +.02795 | +.00649 |
+| Above + residual readers | −.01688 | +.02996 | +.00878 |
+| Oracle choose v13 or a quarter update per owner | +.01721 | +.02054 | +.01891 |
+| Oracle same choices with origin positions fixed | +.01008 | +.01205 | +.01060 |
+| Oracle v13 or standalone reader per owner | +.07982 | +.17182 | +.07444 |
+| Put every retained answer first | +.12238 | +.24070 | +.11382 |
+
+The fixed two-term rule gained 2/1/1 firsts and lost 0/0/0. Simultaneous 95% family intervals [−.00087,+.00327], [−.00873,+.01275], [−.00213,+.00439]. Relative to weak/4 it gains .00083 W1 but loses .00121/.00035 H1/NP500. All paired intervals span zero. NLL reductions given retained .00746/.01126/.00086 vs .00905/.01391/.00358 for weak. Fixing origin leaves only 25/0/5 possible answer-rival switches across the weak/amplitude/censor convex mixture so a null on H1 here was unavoidable. W1 gains .00102 on owners whose truth origin differs from the incumbent top and .00018 when they agree, a population split distinct from constraining which slots can move.
+
+The 23-vector residual alone changes NLL by −.01364/+.02287/−.02435 in improvement direction. It rescues and spoils 6/6, 1/0 and 5/6 firsts. The residual effective dimension from squared trace over sum squared eigenvalues is 3.71/3.64/3.53 on the respective fitting panels. Close contests within 1.5 v13 units have median raw response correlation .450/.406/.313, including one exact alias. Marginal information relative to a stronger control does appear. Appending reader innovations to legacy plus anchor gains .00166/.00201/.00229 in RR and .00392/.02020/.00837 in NLL. All three simultaneous RR intervals include zero. Crucially that reference loses .01854 W1 including −.03209 contributed by generated answers. Only W1 has appreciable generated answer contribution here. Learning a preference for the common source on other panels is hazardous.
+
+On 52/22/51 strict [41540](2026-12-12_discovery_head-contest.md) matches the six-engine vote reproduces .590/.747/.555. Fixed weak-amplitude .548/.634/.578 vs weak .503/.529/.504, censor .548/.706/.518 and first held residual .521/.510/.498. This is conditional preference within a selected head-versus-challenger comparison. It cannot establish whether flipping an individual winner pays. Across all readers 18/2/13 incumbent misses have at least one quarter update that moves truth first, but 66/8/41 correct heads have at least one spoil. Even in hindsight a single reader and shared scalar in the open rank intervals of (−1,1) or zero reaches at best +.001256 minimum gain, subtracting .10298 contrast. Separate open-interval maxima +.00268 censor, +.00752 tracesite and +.00321 repriced. Nonzero isolated ties and endpoints excluded. Unrestricted learned combinations, query-dependent routing and unobserved candidate gains are outside that calculation.
+
+### 2026-12-12 · 41843 / 41844 common price bound and interpretation
+
+[41844](../../data/tmp/discovery_atom_complement_20261212/bound.json) used the sparse 1,886-column optimism problem, 566/171/276 flexible comparisons, seeded with the known two-term coefficients and zero initial gain variable. 41843 conflict and retained-prize fixture passed. The 20s solver limit returned after 511 nodes with a numerical dual upper bound +.0063534 on the minimum of the three all-owner RR gains. Even optimizing in hindsight under favorable ties, a single fixed nonnegative mixture with total weight ≤.25 cannot explain a .01 simultaneous lift under these diagnostics. This is a numerical bound conditional on HiGHS feasibility and optimality tolerances. The recorded solver primal is zero because the feasible start only requested zero. Regrading the actual start gives +.001131 minimum and 41828 gives an even stronger feasible +.001231 minimum. The optimum remains between that lower bound and +.006354. These statements cover the 22 distinct primary updates and the unchanged offset, excluding negative coefficients, arbitrary scaling, conditional routing or a refit of the original issuer. No claim about a public leaderboard ceiling.
+
+A convex conditional likelihood fit on the two other panels moves RR −.00062/+.00085/−.00420, and fixed-origin RR −.00078/+.00007/+.00001. All simultaneous intervals include zero. Against weak/4 alone those fits lose .00099/.00237/.00568 RR and .00560/.00318/.01433 NLL. Joint information on the retained choice is visible relative to a poor learned source and engine recalibration. Direct improvement on the incumbent looks tiny, and none of these measures support replacing weak with the fitted combination. A stronger attempt would need an observable reason to distinguish a wrong incumbent from a correct incumbent on the same score margin. Development labels can measure that conditional distinction but carry the very source mix that failed to transfer here.
+
+41843 .61 GiB anonymous. 41844 27.21 CPU-s, 1.44 GiB RSS, .93 anonymous. All 23 baseline quarter-update grade deltas replay the signed published ones within 3e−16 (Council via unprior). Preserve [census](../../data/tmp/discovery_atom_complement_20261212/inputs.json), [conditional fit](../../data/tmp/discovery_atom_complement_20261212/report.json), [simplex](../../data/tmp/discovery_atom_complement_20261212/simplex.json) and [bound](../../data/tmp/discovery_atom_complement_20261212/bound.json), 255,460 bytes. Scripts `atom_complement_inputs`, `atom_complement`, `atom_complement_simplex`, `atom_complement_bound` in that order, all under scripts.discovery.

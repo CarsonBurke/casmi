@@ -39,3 +39,9 @@ Failure locus: none. This closes an input coverage question. The incremental inf
 [Atom complement](../experiments/2026-12-12_discovery_atom-complement.md) compares multiple conditional scores on identical finalists after removing incumbent and origin effects. Block transport by whole family and repeated truth key. Estimate how much information is retained in agreement, in contrasts between explanations and in oracle reader selection.
 
 Failure locus: pending.
+
+### 2026-12-12: Cross-panel conditional comparison
+
+[41821, 41828 and 41844](../experiments/2026-12-12_discovery_atom-complement.md) find weak/6 plus amplitude/12 gains .00120/.00201/.00113 W1/H1/NP500, simultaneous intervals covering zero. All 22 nonnegative held-reader mixtures fitted by conditional NLL as a single slate ensemble lost to weak on each receiving panel. An optimistic numerical bound on simultaneous RR gain over the incumbent is .00636 for shared nonnegative weights totaling ≤.25.
+
+Failure locus: comparison. The learned votes add some conditional value versus a source recalibration that itself loses heavily on W1. Even perfect score averaging in the restricted class has little room. Matching the challenger against incumbents of the same origin and gap remains a distinct and unresolved task.
