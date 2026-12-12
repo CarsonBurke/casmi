@@ -183,10 +183,7 @@ def survivors(y, bound, k):
 
 
 def first(v, y, k):
-    if len(v) > 4 * k:
-        rows = survivors(y, 0.0, k)
-    else:
-        rows = np.arange(len(v))
+    rows = survivors(y, 0.0, k) if len(v) > 4 * k else np.arange(len(v))
     keys = isomers.formula_keys(v[rows])
     scores = logits(y[rows])
     return np.stack([rows[np.lexsort((keys, -s))[:k]] for s in scores.T])
