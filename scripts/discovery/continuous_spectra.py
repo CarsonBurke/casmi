@@ -14,8 +14,8 @@ from scripts.discovery.refit_spectra import MAX_TOKENS, TYPES, WIDTH, Spectra, _
 
 ROOT = Path("data/tmp/discovery_continuous_spectra_20261211")
 ISSUER = Path(__file__).with_name("continuous_spectra_issue.py")
-FIT = ""
-RECEIVER = ""
+FIT = "5792d88edbe180259f32b670e1d0d8cf0214a4959ae59387531dbb7bedf96516"
+RECEIVER = "e15f29151c0ca007903969963e051e58d655550e9599d1bb5d102c7b1474e859"
 EXPOSURE = {"fit": roles.FIT_PAIRS, "receiver": roles.RECEIVER_PAIRS}
 
 
