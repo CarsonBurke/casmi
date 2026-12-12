@@ -118,6 +118,13 @@ details+details{margin-top:10px}
 .formula{font:500 .92rem/1.6 var(--mono);color:#e8fbf6;background:var(--deep);border:1px solid var(--rule);border-radius:9px;padding:14px 16px;overflow-wrap:anywhere}
 .formula strong{color:#a5edce}
 .spectrum{width:100%;margin:10px 0}
+@media screen{
+ .spectrum [data-ion]{opacity:.62;stroke-width:4}
+ .spectrum [data-ion].selected{opacity:1;stroke-width:7}
+ .spectrum .ion-dot{display:none}
+ .spectrum .ion-dot.selected{display:inline;stroke:var(--card);stroke-width:2}
+}
+@media print{.ion-dot{display:none}}
 .chemistry path,.chemistry polygon,.chemistry line{stroke:currentColor;stroke-width:2.5;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .chemistry text{font:bold 16px var(--sans);fill:currentColor}
 .bond-figure{display:grid;grid-template-columns:1fr 1fr;gap:14px;text-align:center}
@@ -334,13 +341,14 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
   </div>
   <aside class="tally" aria-label="Leaderboard evidence">
    <div><b>.529</b><span><strong>v13 public score</strong>Measured on Kaggle</span></div>
-   <div><b class="predict">.5295</b><span><strong>Revised forecast</strong>Submission 59734098</span></div>
+   <div><b class="predict">.5295</b><span><strong>Revised forecast</strong><a href="../experiments/2026-12-11_kaggle_v13-no-fwd5.md">Submission 59734098</a></span></div>
   </aside>
  </div>
  <div class="two" style="margin-bottom:24px">
-  <div class="note"><b>What ran on Kaggle?</b> v13 scored .529. The <a href="#changes">Dual Forward entry</a> uses the same search and writer, with one fewer spectrum predictor and refitted ranking weights. The original forecast was .530.</div>
+  <div class="note"><b>What ran on Kaggle?</b> v13 scored .529. Kaggle accepted the <a href="#changes">Dual Forward entry</a> with the same search and writer, one fewer spectrum predictor and refitted ranking weights. Its score was pending at publication.</div>
   <div class="note purple"><b>What is Direct?</b> An <a href="#direct">experimental sorting model</a>. A search engine and a molecule writer give it guesses. It scores them together using the spectrum and their original ranks. <a href="#target">Why is .90 hard?</a></div>
  </div>
+ <div class="links" style="margin-bottom:20px"><a href="#catalogue">Inverse results</a><a href="#isomer">New ranker</a><a href="#ceiling">Why switching models falls short</a><a href="#tradeoff">Test the ranking inputs</a></div>
  <figure class="map" id="map">
   <div class="flex">
    <h3>How one query travels through the release</h3>
@@ -401,7 +409,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
    <div><strong>4 · Order and merge</strong>Arm 1 ranks members within formula and hypotheses through SlotFill. Arm 2 interleaves the channels for the top 25.</div>
   </div>
   <figcaption class="note" aria-live="polite" id="releaseNote"><b>Dual Forward changes the reader.</b> It removes Forward v5 and refits Arm 1. The proposal mechanism and Arm 2 are identical to v13. New fixes elsewhere in the repository cannot change these frozen components.</figcaption>
-  <div class="links"><a href="#signal">Follow one example</a><a href="#changes">What actually changed?</a><a href="#direct">Skip to Direct, V34 and V35</a><a href="#terms">Decode the names</a></div>
+  <div class="links"><a href="#signal">Follow one example</a><a href="#changes">What actually changed?</a><a href="#direct">Explore Direct</a><a href="#relations">See V34 and V35</a><a href="#catalogue">Test thousands of rivals</a><a href="#terms">Decode the names</a></div>
  </figure>
  <section id="signal">
   <div class="title">
@@ -417,10 +425,13 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
      <g fill="none" stroke-linecap="round">
       <path d="M39 39V192H503" stroke="var(--wire)"/>
       <path d="M53 191V171M76 191V155M87 191V178M117 191V142M144 191V181M164 191V154M190 191V177M213 191V124M253 191V182M272 191V147M283 191V98M301 191V163M340 191V178M357 191V167M394 191V176M434 191V169M482 191V184" stroke="var(--wire)" stroke-width="3"/>
-      <path d="M222 190V55" stroke="var(--indigo)" stroke-width="5"/>
-      <path d="M364 190V78" stroke="var(--amber)" stroke-width="5"/>
-      <path d="M457 190V119" stroke="var(--forest)" stroke-width="5"/>
+      <path d="M222 190V55" stroke="var(--indigo)" stroke-width="5" data-ion="other"/>
+      <path d="M364 190V78" stroke="var(--amber)" stroke-width="5" data-ion="fragment"/>
+      <path d="M457 190V119" stroke="var(--forest)" stroke-width="5" data-ion="precursor"/>
       <path d="M364 53V47H457V53" stroke="var(--amber)" stroke-width="1.5"/>
+      <circle class="ion-dot" cx="222" cy="55" r="6" fill="var(--indigo)" data-ion="other"/>
+      <circle class="ion-dot" cx="364" cy="78" r="6" fill="var(--amber)" data-ion="fragment"/>
+      <circle class="ion-dot" cx="457" cy="119" r="6" fill="var(--forest)" data-ion="precursor"/>
      </g>
      <g text-anchor="middle" font-size="14" font-weight="650"><text x="222" y="42" fill="var(--indigo)">Another ion</text><text x="410" y="34" fill="var(--amber)">−18.0106</text><text x="364" y="69" fill="var(--amber)">93.0335</text><text x="457" y="110" fill="var(--forest)">111.0441</text></g>
     </svg>
@@ -691,7 +702,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
     </div>
    </div>
    <p><b>Orange</b> counts errors that survive every nonnegative multiplier on today’s physics term, even if each query gets a different multiplier. <b>Purple</b> counts a lower bound on errors that survive replacing the physics signal at its fitted weight, keeping coverage and standardization fixed. A large inherited score margin can exceed the maximum possible change.</p>
-   <figcaption>These two groups may overlap. The bars use the original D1 archive. After correcting TreeCross coverage, the orange NP500 count moved from 50 to 49. The H1 and purple counts stayed unchanged. A model allowed to change other observations or their interactions faces a different limit.</figcaption>
+   <figcaption>These two groups may overlap. The bars use the original D1 archive. After correcting TreeCross coverage, the orange NP500 count moved from 50 to 49. The H1 and purple counts stayed unchanged. Neither archive contains a correct inserted write. These limits apply to the member decision only.</figcaption>
   </figure>
   <div class="links"><a href="../experiments/2026-12-11_kaggle_v13-no-fwd5.md">Release record and forecast</a><a href="../experiments/2026-12-11_kaggle_v13-ko-refit.md">Five-fold refit</a><a href="../experiments/2026-12-05_audit_stack-knockout-s2-dissection.md">Knockout audit</a><a href="../experiments/2026-12-04_v13_v8contract-cleanlib.md">v13 reference</a><a href="../experiments/2026-12-04_v13_live-c3-verify.md">Separate C3 hybrid</a><a href="../../scripts/discovery/v13_ko_rank.py">Physics limits</a></div>
  </section>
@@ -824,6 +835,21 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
    <p>Full learns both the chance of finding an answer on the list and which candidate is right. To isolate the objective, both compared fits drop the outside task and train only on retained answers. The first maximizes the conditional likelihood of the correct candidate. The second starts there and optimizes expected reciprocal rank under independent, smooth comparisons against each rival. All 52 misses still count as zero when graded.</p>
    <p>This surrogate estimates the distribution of the number of candidates that beat the answer and gives zero past position 25. Independent comparisons need not define a coherent random ordering. Under the held-library split the simultaneous 95% interval for the change is [−.00823, +.01306].</p>
   </div></details>
+  <figure class="frame stack spacer" id="ceiling">
+   <div class="flex"><h3>Could perfect model selection reach .90?</h3><span class="tag lab">839 development queries</span></div>
+   <p>The judge can see the right answer. Give it 14 different ranked lists for each query and let it choose which list to use. How much could it recover from the information we already have?</p>
+   <div class="bound">
+    <span>Best single policy on these data</span><b>.78805</b>
+    <div class="rail"><div class="fill vfill" style="width:78.805%"></div></div>
+    <span>Choose separately for members and masked queries</span><b>.80379</b>
+    <div class="rail"><div class="fill vfill" style="width:80.3795%"></div></div>
+    <span>Choose the best list for each answer</span><b>.83558</b>
+    <div class="rail"><div class="fill vfill" style="width:83.558%"></div></div>
+    <span>Move every available correct structure to first</span><b>.93989</b>
+    <div class="rail"><div class="fill" style="width:93.989%"></div></div>
+   </div>
+   <figcaption>Perfect selection among those 14 policies leaves .10431 of possible ordering credit on the table. A new model can create an order that none of them produced. These are optimistic limits using known answers. <a href="../experiments/2026-12-11_discovery_rank-interaction-oracle.md">Selection audit</a> · <a href="../experiments/2026-12-11_discovery_rank-capacity.md">Linear model limits</a></figcaption>
+  </figure>
   <div class="links"><a href="rank-bottleneck-2026-12-11.md">Ranking diagnosis</a><a href="../experiments/2026-12-11_discovery_rank-objective-grade.md">Independent grade 37994</a><a href="../experiments/2026-12-11_discovery_rank-objective.md">Registered comparisons</a><a href="../../scripts/discovery/rank_objective.py">Inputs and loss</a></div>
  </section>
  <section id="relations" class="research">
@@ -992,6 +1018,44 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
    <p class="note">On the same 12,750 owners as the smaller same-formula test, the joint score fell from .95938 to .50565. The median number of choices grew from five to 4,856 for those owners. The candidate representation and coverage changed too, so list size alone cannot explain the difference.</p>
    <figcaption>The reported figures measure an inverse retriever under a known formula. Catalogue coverage, formula prediction, de novo generation and final ranking all affect the full competition system. <a href="../experiments/2026-12-11_discovery_refit-model-catalogue.md">Study 38015</a> · <a href="../experiments/2026-12-11_discovery_refit-catalogue.md">Catalogue construction</a></figcaption>
   </figure>
+  <div class="two spacer">
+   <article class="tile stack">
+    <h3>Did the joint model beat the closest rival?</h3>
+    <p>On those 1,032 queries, it beat the nearest rival <b>57.70%</b> of the time vs <b>58.43%</b> for the fingerprint baseline. The difference, −0.73 percentage points, has a 95% interval from −4.08 to +2.63.</p>
+    <p>The higher overall rank came from passing more distant candidates. Distinguishing the closest two is still an open problem. <a href="../experiments/2026-12-11_discovery_refit-model-catalogue.md">Nearest-rival check</a></p>
+   </article>
+   <article class="tile violet stack">
+    <h3>What about our earlier inverse models?</h3>
+    <p>The older standalone inverse scored .50795 on one set of 1,488 natural products and .21382 on another 113. The answer pools and spectra differ. Here .37385 belongs to the new fingerprint-only control.</p>
+    <p>Three archived models trained on all 18,038 current target identities. Even the old out-of-fold Spec2FP models used a teacher trained on the receiver spectra. <a href="inverse-history-2026-12-11.md">Compare earlier tests and exclusions</a></p>
+   </article>
+  </div>
+  <figure class="frame stack spacer" id="isomer">
+   <div class="flex"><h3>How can a new ranker tell close structures apart?</h3><span class="tag lab">Illustrative calculation</span></div>
+   <p>Each fingerprint is a set of features such as small connected groups of atoms. Suppose two candidates share two features. Only A has the third feature. Only B has the last two. Move the slider to change the total weight of the shared evidence. Keep the weights of the distinguishing features fixed.</p>
+   <div class="two">
+    <div class="stack">
+     <svg viewBox="0 0 410 142" style="display:block;width:100%;max-width:540px" role="img" aria-labelledby="bits-title">
+      <title id="bits-title">A and B share two active bits. One bit is unique to A and two to B.</title>
+      <g text-anchor="middle" fill="var(--ink)" font-size="14"><text x="99" y="20">Shared</text><text x="201" y="20">A only</text><text x="305" y="20">B only</text><text x="15" y="59" font-weight="700">A</text><text x="15" y="110" font-weight="700">B</text></g>
+      <g fill="var(--surface)" stroke="var(--rule)"><rect x="39" y="33" width="324" height="39" rx="8"/><rect x="39" y="84" width="324" height="39" rx="8"/></g>
+      <g fill="var(--indigo)"><rect x="46" y="39" width="50" height="27" rx="4"/><rect x="102" y="39" width="50" height="27" rx="4"/><rect x="46" y="90" width="50" height="27" rx="4"/><rect x="102" y="90" width="50" height="27" rx="4"/></g>
+      <rect x="174" y="39" width="54" height="27" rx="4" fill="var(--forest)"/>
+      <g fill="var(--amber)"><rect x="252" y="90" width="50" height="27" rx="4"/><rect x="308" y="90" width="49" height="27" rx="4"/></g>
+      <g text-anchor="middle" fill="var(--active-text)" font-size="14" font-weight="700"><text x="201" y="58">+.55</text><text x="277" y="109">+.35</text><text x="332" y="109">+.25</text></g>
+     </svg>
+     <label for="sharedBits">Weight of both shared features <b id="sharedSum">1.20</b></label>
+     <input class="range" type="range" id="sharedBits" min="-100" max="200" step="1" value="120"/>
+     <div class="sides"><span>−1.00</span><span>+2.00</span></div>
+    </div>
+    <div class="stack">
+     <div class="note purple"><b>Normalize each structure by its length</b><div class="weight" id="cosOdds"></div>A has three active bits and B has four. Dividing by different lengths gives identical shared features different influence.</div>
+     <div class="note"><b>Cancel shared evidence in the comparison</b><div class="weight" id="bitOdds"></div>The score difference stays at −.05. The two shared terms subtract away. The remaining evidence favors B.</div>
+    </div>
+   </div>
+   <p>In the experimental model a spectrum sets weights for four fingerprint channels and eight learned structure channels. The explicit bits cancel as shown. The learned channels can still detect interactions between parts of the structure. Both models learn against real catalogue alternatives from the fitting formulas.</p>
+   <figcaption>The example isolates one channel and omits common positive scale factors. The actual model receives 9,216 bits per candidate. The measurements above came from earlier models. <a href="../experiments/2026-12-11_discovery_isomer-energy.md">New model design</a> · <a href="../../src/casmi/inverse/isomer.py">Code</a></figcaption>
+  </figure>
   <div class="three spacer">
    <article class="tile"><h3>Separate the data</h3><p>Keep related graphs together when splitting. Exclude copies of a query acquisition from reference searches. Regenerate every learned input for the appropriate training complement. A clean last layer cannot undo earlier exposure.</p></article>
    <article class="tile"><h3>Keep the misses</h3><p>Freeze the proposals, scoring rules and code before joining the answers. Count missing structures as zero. Compare changes on the same queries and resample molecular families together. Adjust intervals for the number of alternatives inspected.</p></article>
@@ -1066,7 +1130,11 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
   fragment:"Subtract 93.0335 from 111.0441. The 18.0106 difference is compatible with losing water from a singly charged ion. That arithmetic alone cannot locate either OH group.",
   other:"A proposed graph may explain a second ion more easily than its rival, or predict a strong signal that never appeared. Intensities, repeat scans and the collision energy help test that explanation."
  };
- function peak(name){mark("peak",name);$("peakCopy").textContent=peaks[name];}
+ function peak(name){
+  mark("peak",name);
+  document.querySelectorAll("[data-ion]").forEach(el=>el.classList.toggle("selected",el.dataset.ion===name));
+  $("peakCopy").textContent=peaks[name];
+ }
  const member=1/(1+Math.exp(-.11*1.391864999094094)*2**(-.8180298495380349));
  const hypothesis=1/(1+Math.exp(-.64*1.8911937980272053)*2**(-1.1258780741897585));
  function rank(value){
@@ -1174,6 +1242,23 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
   printClosed.forEach(detail=>detail.open=false);
   printClosed=[];
  });
+})();
+</script>
+<script>
+(() => {
+ const input = document.getElementById("sharedBits");
+ const format = (a,b) => "A " + a.toFixed(3) + "  ·  B " + b.toFixed(3);
+ function update(){
+   const shared = Number(input.value)/100;
+   const a = shared+.55;
+   const b = shared+.60;
+   document.getElementById("sharedSum").textContent = shared.toFixed(2);
+   document.getElementById("cosOdds").textContent = format(a/Math.sqrt(3),b/2);
+   document.getElementById("bitOdds").textContent = format(a,b);
+   input.setAttribute("aria-valuetext",shared.toFixed(2));
+ }
+ input.addEventListener("input",update);
+ update();
 })();
 </script>
 </body>

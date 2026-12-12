@@ -28,3 +28,7 @@ The pulled .529 [parent](../../data/tmp/kaggle_v13_no_fwd5_20261211/original/cas
 ### 2026-12-11 · Forecast revision after 37975 and before public result
 
 The [TreeCross audit](2026-12-11_discovery_v13-ko-rank.md) identified misnamed archived TTA columns in both historical comparisons. W1 fit and the production reader use the correct names. With both models re-evaluated on the corrected mapping NP500 changed from .833682 vs .836248 to .835131 vs .836334, reducing the contrast from +.002566 to +.001203. H1 stayed +.000144. The centered physics fix is in both releases. Eleven fixes to a separate generation path do not affect either. I shrink the original forecast increment by half to .5295, a subjective 35% higher, 33% equal and 32% lower than .529 after rounding. This documents the direction of the revision. Transfer uncertainty is substantially larger than the final decimal.
+
+### 2026-12-11 · 38013 additional sensitivity
+
+[38013](2026-12-11_discovery_v13-ko-rank.md) also made the archive normalization depend on the individual owner's engine coverage. NP500 parent/KO .834846/.835312, Δ+.000466. H1 gain +.000144. The fully covered eight-query live replay did not show this missing-engine artifact. I keep the provisional .5295 estimate. The sensitivity tests move in the same direction and share all cases.
