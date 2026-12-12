@@ -97,3 +97,86 @@ def test_invalid_or_single_sided_partition_rejected():
     for part in (torch.tensor([0, 0, 1, 2]), torch.tensor([0, 1]), torch.zeros(4)):
         with pytest.raises(ValueError):
             train.crossfit(x, torch.zeros(4, dtype=torch.long), part)
+
+
+def state_and_stats(k):
+    from scripts.discovery import fit_prior as prior
+
+    state = {}
+    for a, width in (("transfer", 33), ("joint", 45)):
+        state[a] = dict(
+            coeff=torch.arange(width, dtype=torch.float32) * (10.0 * k + width),
+            outside=torch.full((11,), k + width, dtype=torch.float32),
+        )
+    models = {arm: {name: v.tolist() for name, v in group.items()} for arm, group in state.items()}
+    size = prior.early.VOCAB
+    state["memory"] = dict(
+        active=torch.tensor([1, 2050]),
+        graph=torch.full((size, 5), k * 0.25),
+        interaction=torch.full((2, 3 * size), -k * 0.125, dtype=torch.bfloat16),
+    )
+    return state, dict(models=models, active=2)
+
+
+def tiny_bank():
+    from scripts.discovery import fit_prior as prior
+
+    folds = np.array([3, 2, 4, 1], np.uint8)
+    models = {k: prior.unpack(*state_and_stats(k), "cpu") for k in fit.FOLDS}
+    ions = np.zeros((4, 96, 16), np.float32)
+    ions[:, 0, :4] = [1.0, 2.0, 3.0, 0.25]
+    ions[1, 0, 0] = 3.0
+    ions.flags.writeable = False
+    params = {
+        (a, key): np.stack([groups[2][a][key].numpy() for groups in models.values()])
+        for a in train.ARMS
+        for key in ("coeff", "outside")
+    }
+    return prior.Bank("example", folds, np.arange(4), models, params, ions)
+
+
+@pytest.mark.parametrize("arm", train.ARMS)
+def test_ordered_sparse_routing_has_exact_scores_and_parameters(arm):
+    from scripts.discovery import fit_prior as prior
+
+    bank = tiny_bank()
+    rows = np.array([0, 1, 3, 2, 1, 0])
+    assert not bank.ions.flags.writeable
+    tables = prior.scalar_tables(bank, rows, bank.ions[rows], arm, tensor=True).numpy()
+    assert not tables[:, 0].any()
+    np.testing.assert_array_equal(tables[1:4], prior.scalar_tables(bank, rows[1:4], arm=arm))
+    for k in fit.FOLDS:
+        mask = bank.folds[rows] == k
+        memory, active, params = bank.models[k]
+        for key, fn in (("coeff", bank.coefficients), ("outside", bank.outside)):
+            expected = params[arm][key].expand(mask.sum(), -1).numpy()
+            np.testing.assert_array_equal(fn(rows, arm)[mask], expected)
+        w = params[arm]["coeff"]
+        reference = (memory, active, {"joint": {"coeff": torch.nn.functional.pad(w, (0, 45 - len(w)))}})
+        expected = prior.early.scalar_table(reference, bank.ions[rows[mask]])
+        np.testing.assert_array_equal(tables[mask], expected)
+
+
+def test_wrong_rows_inputs_and_models_rejected():
+    from scripts.discovery import fit_prior as prior
+
+    bank = tiny_bank()
+    rows = np.arange(4)
+    with pytest.raises(ValueError, match="order"):
+        prior.scalar_tables(bank, rows, bank.ions[::-1])
+    for bad in ([-1], [4], [1.0], [True]):
+        with pytest.raises(ValueError):
+            bank.coefficients(np.asarray(bad))
+    with pytest.raises(ValueError):
+        bank.outside(rows, "provenance")
+    bank.folds[0] = 0
+    with pytest.raises(ValueError, match="unassigned"):
+        prior.scalar_tables(bank, rows)
+    state, stats = state_and_stats(1)
+    state["joint"]["coeff"][2] += 0.25
+    with pytest.raises(ValueError, match="parameter"):
+        prior.unpack(state, stats, "cpu")
+    for active in (torch.tensor([1, 1]), torch.tensor([1, 2]).float(), torch.tensor([-1, 10])):
+        state["memory"]["active"] = active
+        with pytest.raises(ValueError, match="layout"):
+            prior.unpack(state, stats, "cpu")
