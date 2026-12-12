@@ -1,0 +1,62 @@
+import numpy as np
+
+from scripts.discovery import reaction_memory as memory
+
+
+def test_hash_respects_side_and_permutation():
+    atom = np.arange(6, dtype=np.int32) + 1
+    i = np.arange(5, dtype=np.int32)
+    edges = i + ((i + 1) << 8) + (1 << 16)
+    rev = i * 256 + i + 1 + (1 << 16)
+    forward = memory.directed(atom, edges)
+    backward = memory.directed(atom, rev[::-1].copy())
+    np.testing.assert_array_equal(forward, backward[::-1, ::-1, :])
+    atom[0] += 12
+    changed = memory.directed(atom, edges)
+    np.testing.assert_array_equal(forward[2, 1], changed[2, 1])
+    np.testing.assert_array_equal(forward[2, 0, :2], changed[2, 0, :2])
+    assert forward[2, 0, 2] != changed[2, 0, 2]
+
+
+def test_hydrogen_alias_rejects_both_possible_origins():
+    mass = np.array([[80.0, 180.0], [80.0 + memory.H, 180.0 - memory.H], [110.0, 150.0]], np.float32)
+    assert [memory.unique_split(mass, t) for t in range(3)] == [False, False, True]
+    assert not memory.unique_split(np.array([[90.0, 90.0]], np.float32), 0)
+
+
+def test_precursor_tolerance_and_complement_must_both_pass():
+    a, b = 100.0, 175.0
+    h = memory.H
+    product = a + memory.PROTON + h
+    p = a + b + memory.PROTON
+    peaks = (np.arange(4), np.full(3, product), np.array([0.1, 0.02, 0.2]), np.array([p, p, p + 0.004]))
+    assert [memory.hit(i, a, b, 1, peaks) for i in range(3)] == [2, 1, 0]
+    assert memory.hit(0, b, a, 1, peaks) == 0
+
+
+def test_fold_exclusion_preserves_effective_owner_count():
+    from scripts.discovery import reaction_memory_score as score
+
+    owner = np.array([0, 0, 1, 1, 2])
+    fold = np.array([1, 1, 1, 1, 2, 1, 2])
+    events = np.array([0, 1, 3, 3, 1])
+    axis = np.array([0, 0, 0, 0, 0, 0, 0])
+    a, c = score.predict(axis, owner, fold, events)
+    np.testing.assert_array_equal(c, [1, 1, 1, 1, 2, 1, 2])
+    np.testing.assert_allclose(a[0], np.array([3, 4, 3, 3]) / 13)
+    np.testing.assert_allclose(a[-1], np.array([3.5, 3.5, 3, 4]) / 14)
+    events[:4] = 2
+    b, _ = score.predict(axis, owner, fold, events)
+    np.testing.assert_array_equal(a[fold == 1], b[fold == 1])
+    assert (a[fold == 2] != b[fold == 2]).any()
+
+
+def test_direction_is_a_conditional_ratio():
+    from scripts.discovery import reaction_memory_score as score
+
+    p = np.tile([0.1, 0.4, 0.2, 0.3], (4, 1))
+    q = np.tile([0.2, 0.15, 0.30, 0.35], (4, 1))
+    x = score.compare(np.arange(4), p, q, q)
+    np.testing.assert_allclose(x["direction"], np.log([1, 2, 0.5, 1]))
+    np.testing.assert_allclose(x["collapsed"] + x["direction"], x["raw"])
+    np.testing.assert_allclose(x["centered"] @ q[0], 0, atol=1.0e-14)
