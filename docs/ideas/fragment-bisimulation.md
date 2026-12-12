@@ -1,0 +1,20 @@
+---
+idea: fragment-bisimulation
+title: Share fragment computation only when future observations agree
+status: open
+since: 2026-12-11
+pitch: Compare fragment states by their predicted ions and all possible later products, then cache equivalent computation without losing the alternatives that separate isomers.
+topics: architecture, forward-model, neural-ranker
+---
+
+# Share fragment computation only when future observations agree
+
+## Claim
+
+Two fragments can explain one observed mass yet allow different subsequent losses. Compute probabilities on a graph of fragmentation events. Retain the parent atom mapping, boundary bonds, charge, acquisition conditions and remaining depth wherever they affect future scores. Learn local emissions and event probabilities on this state. Combine mutually exclusive explanations only after accounting for each event's probability. Related fragments from the same event share its probability.
+
+For a bounded process, start at the terminal states and work backwards. Share two states when their emission law is identical and every joint outcome over successor classes has the same probability, for each supported condition. Include any state that a later comparison can read, such as a surviving attachment site. For trainable weights, certify equality from the tied computations and inputs. Equality at one fitted parameter value alone cannot guarantee equal derivatives. Keep incoming path probabilities and parent links, even when the continuation computation is shared. The same calculation then supplies a likelihood for a known structure and evidence about which attachment to change in a graph completion.
+
+The [ICEBERG source audit](../reports/iceberg-mechanics-2026-12-11.md) gives a concrete collision between two fragments of a single parent. This extends [spectral graph contrast](spectral-graph-contrast.md) with a condition for eliminating redundant work while retaining the information needed for later discrimination.
+
+## Attempts
