@@ -222,3 +222,77 @@ def test_menu_scoping_with_shared_physical_projection():
     a, b = np.array([0, 1, 2, 3], np.int32), np.array([1, 0, 3, 2], np.int32)
     certs = issue.certify(key, lengths, a, b)
     assert len(np.unique(certs, axis=0)) == 1
+
+
+def test_wide_trained_menus_and_refused_shared_slots():
+    from scripts.discovery import inverse_writer_absent_grade as judge
+    from scripts.discovery import inverse_writer_absent_score as score
+    from scripts.discovery import inverse_writer_grade as old
+
+    data = dict(
+        group=np.array([0, 0, 1]),
+        off=np.array([0, 3, 5]),
+        ptr=np.array([0, 1, 3, 4]),
+        slots=np.array([2, 0, 1, 3]),
+        exact=np.arange(5).reshape(-1, 1).astype(np.int32),
+        popularity=np.array([0.0, 2.0, 3.0, 1.0]),
+    )
+    assert score.addresses(data).tolist() == [2, 3, 4, 6]
+    prices = np.zeros((8, 4), np.float32)
+    prices[0, 1] = 1
+    orders = judge.lock(data, prices)
+    assert orders[1].tolist() == [[0, 1], [0, 1], [1, 0], [0, 1]]
+    data["slots"][1] = 3
+    with pytest.raises(ValueError, match="cross-formula"):
+        score.addresses(data)
+    target = judge.key(ethanol())
+    assert old.locate(np.array([[*np.frombuffer(target[:-1], "<i4"), (len(target) - 1) // 4]]), target)[0]
+
+
+def test_incremental_assembly_indexes_old_graphs_without_sibling_contamination():
+    from scripts.discovery import inverse_writer_comp_issue as delta
+
+    old = np.array([[1, 2], [2, 1], [3, 2]], np.int32)
+    drawn = np.array([[2, 1], [2, 3], [4, 1]], np.int32)
+    seen, pos = delta.merge(old, drawn)
+    assert seen.tolist() == [True, False, False] and pos.tolist() == [1, 2, 3]
+    assert not delta.merge(old[:0], drawn)[0].any()
+
+
+def test_competition_dedup_and_ties(monkeypatch):
+    from scripts.discovery import inverse_writer_compete as compete
+
+    m = np.array([True, False])
+    price = np.array([2.0, 1.0])
+    db = np.array([2.0, 1.0])
+    np.testing.assert_allclose(compete.placement(m, price, db), [0, 1, 1, 0.5, 0.5, 1, 0.75, 1])
+    assert not compete.placement(~m & False, price, db).any()
+    cutoff = compete.placement(m, price, np.r_[np.full(24, 3.0), 2.0])
+    np.testing.assert_allclose(cutoff, [0, 0, 1, 0, 0, 0.5, 0.02, 1])
+    key = compete.grade.key(ethanol())
+    values = np.frombuffer(key[:-1], "<i4")
+    keys = np.array([[*values, len(values)], [*values, len(values)]], np.int32)
+    keys[1, 1] += 1
+    dig = compete.digests(keys)
+    monkeypatch.setattr(compete.grammar, "graph_arrays", lambda columns, row: ethanol())
+    # Even an apparent digest collision must fail closed on actual drawing.
+    assert compete.duplicates(keys, np.arange(2), dig, {}).tolist() == [True, False]
+
+
+def test_reverse_prefix_matches_original_measured_search():
+    from scripts.discovery import inverse_writer_absent_issue as issue
+    from scripts.discovery import inverse_writer_comp_depth as depth
+
+    off = np.array([0, 2, 5], np.int64)
+    order = np.array([1, 4, 0, 2, 3], np.int32)
+    source = np.array([1, 1, 2, 2, 2], np.int32)
+    freq = np.array([1, 1, 3, 1, 1], np.int32)
+    options = np.array([[0, 0], [0, 1], [1, 1]], np.int64)
+    price = np.array([6.0, 1.0, 1.0, 1.0, 2.0], np.float32)
+    args = (options, off, order, source, freq, price)
+    out = issue.best(*args, False, 100)
+    for i, code in enumerate(out):
+        a, b = divmod(code, issue.BASE)
+        assert depth.count_prefix(*args, float(price[a]) + float(price[b]), code) == i + 1
+    with pytest.raises(ValueError, match="not uniquely"):
+        depth.count_prefix(*args, 7.0, 1)

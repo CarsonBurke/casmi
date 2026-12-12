@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: inverse-writer-absent
-status: running
-result: unknown
+status: completed
+result: "38271. TRAIN 446 held-out catalogue misses with supplied formula. 241 reached. All seven 41 first, 173 top25, RR@25 .15028 vs 38057 .12149, delta +.02879 [.01665,.04204] before competing with DB."
 topics: generation, writer, inverse, dev-panels
 code: scripts/discovery/inverse_writer_absent*.py, tests/test_discovery_inverse_writer.py
 scratch: data/tmp/discovery_inverse_writer_absent_20261211/
@@ -30,3 +30,24 @@ Generalize ring, charge and H labels, Morgan and atom-pair channels to the 16-el
 Twelve synthetic tests passed. All 392,689 capped pieces projected in 15.5 CPU-s (3.78s threaded stage, 1.32 GiB process RSS, .53 GiB anonymous). 38251 priced (446+1)×392,689 entries in .243s GPU after 2.24s loading, .82s transfer and seal, 2.07 GiB process RSS/.975 GiB anonymous/2.93 GiB reserved device. Receipt 7abf0478cb402aa1a08c1031d79e290cfb0fffe5c0f3aca3b992b72f23cf8a10.
 
 Break search ties by ascending unordered pair ID. Keep only each owner's three menus even when another owner has the same formula. Distinct certificates are projected once across owners. Popularity on the union sums frequency products over distinct shortlisted decompositions for that owner. CPU support 4 cores 6 GiB 140s. Forecast 40–170 CPU-s, 2.5–4.8 GiB RSS against approximately 35 CPU-s and 1.6 GiB for projection, two canonicalizations per physical product would duplicate work so retain exact certificates. Donor parity and single-file tests 2 cores 4 GiB 50s each, 2–20 CPU-s, 1.2 GiB RSS vs .5 GiB import and 1.6 CPU-s minimum. All decisions still before any answer comparison.
+
+### 2026-12-12 · 38263/65/67 shortlist, feature parity and score preflight
+
+Fourteen tests passed. 38265 scanned every cross-product with per-menu bounded heaps, retained 1,268,263 distinct decompositions and 1,187,105 unique exact products. 1,247,528 owner-specific slots, min 5, median 2,869.5, max 3,044. 4.46 s menu/certificate preparation, 14.37s threaded projection, 71.74 CPU-s total, 2.69 GiB RSS and 1.07 GiB sampled anonymous. Frozen release 5271681c63462eeaa84667225a1679cfd046810e70f5c5eab1c9837068e8e805. 38267 reproduced all 4×1,024 teacher channels exactly in physical atom order (.522 GiB anonymous, 1.01 GiB RSS, 2.03 CPU-s). This does not rule out atom-order-dependent torsion differences after canonical assembly.
+
+Score all seven arms, using the physical base observations or their authenticated continuous projection only for smooth and combined as in [round issue](2026-12-11_discovery_round-issue.md). Use 38057 whole-drawing ranking and controls, plus the uniform raw-score average without per-owner postprocessing. Ties break by ascending canonical certificate bytes. Preserve the per-owner masks, applying them before saving the tape. Project each product once per model. At 1.187M products the core floor is about 39 TFLOP and .65 GPU-s at 60 TFLOP/s, plus verified projection and loading at least 3.3s, 1.8 GiB process RSS and 2.7 GiB reserved. Based on the 38251 upload and scoring profile forecast 7–17 GPU-s, 4.0 GiB RSS and 5.4 GiB device. MLQ priority 2, 2 CPUs 6 GiB host 10 GiB device, limit 28s. CPU grade and single-file checks 2 CPUs 4 GiB 45s each, forecast 2–12 CPU-s and 1.6 GiB RSS versus .6 GiB and 1.6 CPU-s for authentication and ranking. Use 10,000 family-cluster bootstrap replicates for paired uncertainty. No extrapolation to a hidden fraction.
+
+### 2026-12-12 · 38269–71, blind conditional reach and order
+
+[Whole-product scoring](../../scripts/discovery/inverse_writer_absent_score.py) receipt d08c981acd7f2510c7422a7edf0218d9911e124c031bf011928236c763c332a2. 3.620s input setup, 1.525s seven-model projection and scoring, 3.090 GiB process RSS, 1.067 GiB sampled anonymous and 3.0 GiB reserved on GPU. Fifteen tests passed at .52 GiB anonymous. [38271](../../scripts/discovery/inverse_writer_absent_grade.py) sealed grade 6446c7f8cdf639608407ff681046f58630feb7a2027966636f14aede33a656f5. Process 2.569 CPU-s and 1.57 GiB RSS, .578 GiB sampled anonymous.
+
+All 446 actual indexed misses, 407 families, every failed placement scored zero. The measured methyl-cap search reached **238**, mean-spectrum search 7 and donation frequency 42. Union 241 of 348 possible via the balanced grammar and 359 via any one single-bond bridge. Measured search uniquely contributed 197. Frequency added 2 and mean added 1. Of the 143 top-25 primary hits, 115 require measured search. The controls here share this union, so already benefit from upstream spectrum evidence.
+
+| Ranker on identical union | First | Top 25 | Top 512 | RR@25 |
+|---|---:|---:|---:|---:|
+| Mean query | 0 | 1 | 20 | .000149 |
+| Donation frequency | 0 | 4 | 38 | .000631 |
+| 38057 catalogue inverse | 30 | 143 | 237 | .121491 |
+| Seven-member mean | 41 | 173 | 241 | .150284 |
+
+The 38057 RR@25 gain over frequency is +.120860 [.096446,.146374]. The fixed seven-model average beats 38057 on RR@25 +.028793 [.016646,.042042] and top 25 +.067265 [.041394,.094298], 33 unique wins to 3 losses. The remaining first-place gaps are 98 beyond this balanced grammar, 107 attainable but pruned, and 200 reached but not first. These placements exclude competing catalogue rows and count exact drawn graphs, using neither aliases nor tautomeric equivalence for additional credit. There is no evidence of a full-score gain yet. Every candidate menu had the correct formula provided. Selecting owners by catalogue absence can overrepresent close synthetic series. The 37973 representative bank uses a signed skeleton and metric-key test with zero unresolved witnesses. It cannot establish absence from every global database.
