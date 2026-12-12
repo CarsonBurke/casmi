@@ -117,7 +117,7 @@ def examples(rows, formulas):
     stats = Counter()
     accepted = []
     features = []
-    for order,idx in enumerate(np.argsort(rows)):
+    for order, idx in enumerate(np.argsort(rows)):
         if order and order % 512 == 0:
             column_cache.release_random()
         row = rows[idx]

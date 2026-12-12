@@ -78,7 +78,8 @@ def counts(role, targets):
 
 
 def profile(fit, targets):
-    from scripts.discovery import frontier_real_model as model, frontier_real_search as search
+    from scripts.discovery import frontier_real_model as model
+    from scripts.discovery import frontier_real_search as search
 
     subset = np.linspace(0, len(fit.idx) - 1, min(512, len(fit.idx)), dtype=int)
     start = time.process_time()
