@@ -37,7 +37,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -108,6 +108,7 @@ from casmi.v33.joint_forward_pairformer import (
     pack_mol_scan_instances,
     score_bag_candidates_differentiable,
 )
+from casmi.v33.rule4_trace import Rule4Trace, _hash_packed_scans, _hash_value, trace_model
 
 if TYPE_CHECKING:
     from casmi.v33.writer_union import WriterOffers
@@ -251,7 +252,8 @@ def load_joint_v33_checkpoint(
     pf_cfg = BilateralPairformerConfig(**_clean_dataclass_dict(ck["pairformer_cfg"], BilateralPairformerConfig))
     j_dict = _clean_dataclass_dict(ck["joint_cfg"], JointForwardPairformerConfig)
     j_dict["k_total"] = max(int(j_dict.get("k_total", 128)), int(min_k_total))
-    j_dict["identical_numerics"] = True
+    # Retain the checkpoint's panel arithmetic when independent inference
+    # turns fast kernels off. Fast deployment already bypasses the pin.
     j_dict["fast_eval_kernels"] = bool(fast_eval_kernels)
     j_cfg = JointForwardPairformerConfig(**j_dict)
 
@@ -1568,32 +1570,6 @@ def slate_file_sha256(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def _hash_value(h: Any, value: Any) -> None:
-    """Length-framed, order-preserving hash. Never use pickle bytes or object-array pointers."""
-    if is_dataclass(value):
-        value = vars(value)
-    if isinstance(value, np.ndarray):
-        if value.dtype.hasobject:
-            raise TypeError("Object arrays cannot be bound to a stable digest")
-        h.update(b"A")
-        _hash_value(h, (value.dtype.str, value.shape))
-        h.update(np.ascontiguousarray(value).view(np.uint8))
-    elif isinstance(value, Mapping):
-        h.update(b"M" + len(value).to_bytes(8, "little"))
-        for k in sorted(value):
-            _hash_value(h, k)
-            _hash_value(h, value[k])
-    elif isinstance(value, (list, tuple)):
-        h.update(b"L" + len(value).to_bytes(8, "little"))
-        for item in value:
-            _hash_value(h, item)
-    else:
-        if isinstance(value, np.generic):
-            value = value.item()
-        raw = json.dumps(value, allow_nan=False).encode()
-        h.update(b"S" + len(raw).to_bytes(8, "little") + raw)
-
-
 def semantic_slate_digest(
     bag: JointBagSpec, meta: Mapping[str, Any], spectra: PackedSpectra, smi_to_row: Mapping[str, int],
 ) -> str:
@@ -1610,17 +1586,6 @@ def semantic_slate_digest(
     _hash_value(h, (inputs, meta))
     _hash_packed_scans(h, uid, bag.scan_ids, spectra)
     return h.hexdigest()
-
-
-def _hash_packed_scans(h: Any, uid: str, scan_ids: np.ndarray, spectra: PackedSpectra) -> None:
-    if not len(scan_ids) or np.any((scan_ids < 0) | (scan_ids >= len(spectra.kept))):
-        raise ValueError(f"{uid}: missing or invalid scan")
-    for sid in scan_ids:
-        lo, hi = spectra.off[sid:sid + 2]
-        _hash_value(h, {
-            k: None if v is None else v[lo:hi] if k in ("mz", "w", "feat") else v[sid:sid + 1]
-            for k, v in vars(spectra).items() if k != "off"
-        })
 
 
 def empty_slate_digest(uid: str, scan_ids: np.ndarray, spectra: PackedSpectra) -> str:
@@ -1659,7 +1624,8 @@ class ServeSlateCapture:
     """Observe stage 6 of the real runner. Only the offline writer bypasses stages 7–9."""
 
     def __init__(self, *, export_dir: Path | None = None, digest_path: Path | None = None,
-                 provenance: Mapping[str, Any] | None = None, training_cache: Path | None = None):
+                 provenance: Mapping[str, Any] | None = None, training_cache: Path | None = None,
+                 audit_stages: bool = False):
         if (export_dir is None) == (digest_path is None):
             raise ValueError("Choose exactly one of export_dir and digest_path")
         self.export_dir = export_dir
@@ -1680,6 +1646,7 @@ class ServeSlateCapture:
                 raise FileExistsError(digest_path)
         self.digest_path = digest_path
         self.provenance = dict(provenance or {})
+        self.trace = Rule4Trace() if audit_stages else None
         self.digests: dict[str, str] = {}
         self.empty_scan_ids: dict[str, list[int]] = {}
         self._spectra: list[PackedSpectra] = []
@@ -1711,6 +1678,8 @@ class ServeSlateCapture:
             if len(cands) > k_cap or bag.owner_id in self.digests:
                 raise ValueError(f"{bag.owner_id}: truncated slate or duplicate query")
             m = _served_metadata(bag, cands, mk_fn)
+            if self.trace is not None:
+                self.trace.complete(bag, cands, m, spectra)
             if self.masked:
                 # The judge permits a withheld key only if it was generated.
                 # Reject a relabelled lookup even before the support file is written.
@@ -1756,6 +1725,8 @@ class ServeSlateCapture:
             "version": 1, "provenance": self.provenance, "roster": list(roster),
             "digests": self.digests, "assembly_only": self.export_dir is not None,
         }
+        if self.trace is not None:
+            receipt["trace"] = self.trace.receipt(roster, assembly_only=self.export_dir is not None)
         if self.masked:
             receipt["empty_support"] = list(self.empty_scan_ids)
         if self.training_cache is not None:
@@ -1889,6 +1860,9 @@ def run_v33_serving(
     )
 
     assembly_only = slate_capture is not None and slate_capture.export_dir is not None
+    trace = slate_capture.trace if slate_capture is not None else None
+    if trace is not None and (slate_capture.masked or joint_batch_size != 1):
+        raise ValueError("Rule 4 traces require unmasked single-bag inference")
     if slate_capture is not None:
         if not (strict_no_failsafe and pin_ppm_cal and use_heavy_3cut) or mol_store_dir is not None:
             raise ValueError("Slate replay requires strict pinned-ppm inference and a fresh Heavy3Cut store")
@@ -2082,8 +2056,8 @@ def run_v33_serving(
                 n_oom_bisections += int(p1_stats["n_oom_bisections"])
 
             # 5. Pass-2 C3 generators + IsoRefine (outside max_candidates cap)
+            pass1_scores_by_i: dict[int, np.ndarray | None] = {}
             if use_pass2_c3 or use_isorefine:
-                pass1_scores_by_i: dict[int, np.ndarray | None] = {}
                 for i, (bag, asm) in enumerate(zip(chunk_bags, assembled_list, strict=True)):
                     if asm is None or bag.neutral_mass is None:
                         continue
@@ -2097,6 +2071,12 @@ def run_v33_serving(
                     else:
                         pass1_scores_by_i[i] = None
 
+            if trace is not None:
+                for i, (bag, asm) in enumerate(zip(chunk_bags, assembled_list, strict=True)):
+                    forward_ll = p1_ll_list[i] if use_pass2_c3 or use_isorefine else None
+                    trace.start(bag, asm, forward_ll, pass1_scores_by_i.get(i))
+
+            if use_pass2_c3 or use_isorefine:
                 p2_new_cands: dict[int, list[dict[str, Any]]] = {}
                 if use_pass2_c3:
                     for i, (bag, asm) in enumerate(zip(chunk_bags, assembled_list, strict=True)):
@@ -2163,6 +2143,8 @@ def run_v33_serving(
                             asm["cands"], pass1_scores=pass1_scores_by_i.get(i), k_seeds=4
                         )
                         if bf and bseeds:
+                            if trace is not None:
+                                trace.isorefine(bag.molecule_id, bf, bseeds)
                             iso_idxs.append(i)
                             iso_bags.append(bag)
                             iso_forms.append(bf)
@@ -2413,15 +2395,19 @@ def run_v33_serving(
                 scored_by_local: dict[int, tuple[list[dict[str, Any]], dict[str, np.ndarray]]] = {}
                 if joint_bags and not past_deadline:
                     t_js = time.perf_counter()
-                    j_outs, j_stats = score_joint_bags_v33(
-                        joint_model,
-                        joint_bags,
-                        ms_view,
-                        packed_spec,
-                        batch_size=joint_batch_size,
-                        amp_dtype=amp_dtype,
-                        strict_no_failsafe=strict_no_failsafe,
-                    )
+                    with trace_model(
+                        joint_model, joint_bags, [b.owner_id for b in joint_bags],
+                        trace.model if trace is not None else None,
+                    ):
+                        j_outs, j_stats = score_joint_bags_v33(
+                            joint_model,
+                            joint_bags,
+                            ms_view,
+                            packed_spec,
+                            batch_size=joint_batch_size,
+                            amp_dtype=amp_dtype,
+                            strict_no_failsafe=strict_no_failsafe,
+                        )
                     timings["joint_score_wall_s"] += time.perf_counter() - t_js
                     n_fp32_fallbacks += int(j_stats["n_fp32_fallbacks"])
                     n_oom_bisections += int(j_stats["n_oom_bisections"])

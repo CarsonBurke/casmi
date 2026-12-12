@@ -27,6 +27,8 @@ for _p in (str(_ROOT / "src"), str(_ROOT)):
 from casmi.chem import metric_key  # noqa: E402
 from casmi.e2s.kpack import PackedSpectra  # noqa: E402
 from casmi.molstore import Heavy3CutMolStore, mol_cache  # noqa: E402
+from casmi.v33.joint_forward_pairformer import ValidationPrefetch  # noqa: E402
+from casmi.v33.rule4_trace import packed_inputs, trace_model  # noqa: E402
 from casmi.v33.serve_pipeline import (  # noqa: E402
     empty_slate_digest,
     full_slate_inference,
@@ -109,7 +111,7 @@ def _offline_ranking(g: pl.DataFrame, meta: dict[str, Any]) -> dict[str, Any]:
     # Independent tie-break and key deduplication, without invoking the serving ranker.
     order = sorted(range(len(mks)), key=lambda i: (-float(lt[i]), -float(lp[i]), mks[i]))
     top = list(dict.fromkeys(mks[i] for i in order))[:25]
-    return {"eval_top25": top, "eval_all_mks": sorted(set(mks))}
+    return {"eval_top25": top, "eval_all_mks": sorted(set(mks)), "eval_slots": mks}
 
 
 def _same_slate_check(g: pl.DataFrame, out: dict[str, np.ndarray], ref: dict[str, Any]) -> None:
@@ -126,17 +128,25 @@ def _same_slate_check(g: pl.DataFrame, out: dict[str, np.ndarray], ref: dict[str
     if not np.isfinite(diff).all():
         raise ValueError("Non-finite serving scores")
     ref.update(
+        serve_top25=serve,
         same_slate_ov25=len(set(offline) & set(serve)) / 25.0,
         same_slate_top1=float(bool(offline and serve and offline[0] == serve[0])),
         same_slate_max_abs_diff=float(diff.max()),
     )
 
 
-def score_shard(model, bags, metas, ms, spectra, key_rows, *, check_serving: bool, amp_dtype):
+def score_shard(
+    model, bags, metas, ms, spectra, key_rows, *, check_serving: bool, amp_dtype, audit_stages: bool = False,
+):
     """Use the panel reference scorer with full slates. Never pass targets into either model."""
     if any(b.target != -1 or np.any(m["is_true"]) for b, m in zip(bags, metas, strict=True)):
         raise ValueError("Replay scoring requires unlabelled bags")
-    with full_slate_inference(model, bags, fast_eval_kernels=False):
+    uids = [m["query_id"] for m in metas]
+    panel_trace, serving_trace = {}, {}
+    with (
+        full_slate_inference(model, bags, fast_eval_kernels=False),
+        trace_model(model, bags, uids, panel_trace if audit_stages else None),
+    ):
         df = run_joint_inference(
             model,
             bags,
@@ -144,17 +154,25 @@ def score_shard(model, bags, metas, ms, spectra, key_rows, *, check_serving: boo
             ms,
             spectra,
             batch_size=1,
+            prefetch=ValidationPrefetch() if audit_stages else None,
             use_bf16=resolve_serve_amp_dtype("auto", model._device()) == torch.bfloat16,
         )
     df = bind_issued_keys(df, key_rows).drop("is_true")
     checks = {}
     groups = df.partition_by("qid", maintain_order=True)
-    for m, g in zip(metas, groups, strict=True):
+    for b, m, g in zip(bags, metas, groups, strict=True):
         ref = _offline_ranking(g, m)
         if check_serving:
-            checks[m["query_id"]] = ref
+            uid = m["query_id"]
+            if audit_stages:
+                ref["packed"] = packed_inputs(b, spectra, ref["eval_slots"])
+                ref["panel_trace"] = panel_trace[uid]
+            checks[uid] = ref
     if check_serving:
-        with full_slate_inference(model, bags):
+        with (
+            full_slate_inference(model, bags),
+            trace_model(model, bags, uids, serving_trace if audit_stages else None),
+        ):
             outs, stats = score_joint_bags_v33(
                 model,
                 bags,
@@ -169,7 +187,10 @@ def score_shard(model, bags, metas, ms, spectra, key_rows, *, check_serving: boo
         for m, g, out in zip(metas, groups, outs, strict=True):
             if out is None:
                 raise ValueError("Missing same-slate predictions")
-            _same_slate_check(g, out, checks[m["query_id"]])
+            ref = checks[m["query_id"]]
+            if audit_stages:
+                ref["serve_trace"] = serving_trace[m["query_id"]]
+            _same_slate_check(g, out, ref)
     return df, checks
 
 
@@ -224,7 +245,7 @@ def main(argv=None) -> int:
         else:
             # The legacy archive includes targets. Erase them before any historical inference.
             keep = [j for j, m in enumerate(metas) if m["query_id"] in requested]
-            bags = [replace(bags[j], target=-1) for j in keep]
+            bags = [replace(bags[j], target=-1, bag_formula="") for j in keep]
             metas = [dict(metas[j], is_true=np.zeros_like(metas[j]["is_true"])) for j in keep]
         if not bags:
             continue
@@ -248,6 +269,7 @@ def main(argv=None) -> int:
             spectra,
             keys,
             check_serving=args.check_serving,
+            audit_stages=args.check_serving and (receipt is None or "trace" in receipt),
             amp_dtype=amp_dtype,
         )
         df.write_parquet(args.output_dir / f"scores_{i:05d}.parquet")

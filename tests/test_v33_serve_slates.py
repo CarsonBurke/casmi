@@ -301,6 +301,16 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
     stage = tmp_path / "zip"
     ds = tmp_path / "dataset"
     top = [str(i) for i in range(25)]
+    assembly_trace = dict.fromkeys(gate._ASSEMBLY, "1" * 64)
+    assembly_trace.update(
+        reference_rows=gate.mask_digest([]),
+        issued_slots=gate.fingerprint(top),
+        issued_set=gate.fingerprint(sorted(top)),
+        n_base=25,
+        n_added=0,
+    )
+    model_trace = dict.fromkeys(gate._MODEL, "2" * 64)
+    model_trace.update(fast_kernels=True, precision="none")
     order = []
 
     def fake_runner(python, src, runner, args, work):
@@ -309,7 +319,7 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
         from scripts.kaggle.run_v33_serve import build_parser
 
         cli = build_parser().parse_args(args)
-        assert cli.strict_no_failsafe and cli.pin_ppm_cal and not cli.disable_alt_hyps
+        assert cli.audit_stages and cli.strict_no_failsafe and cli.pin_ppm_cal and not cli.disable_alt_hyps
         assert json.loads(cli.reference_exclusions.read_text()) == dict.fromkeys(uids, [])
         assembly = cli.export_slates is not None
         order.append("assembly" if assembly else "raw")
@@ -334,6 +344,10 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
                     version=1,
                     roster=uids,
                     digests=digests,
+                    trace=dict(
+                        assembly=dict.fromkeys(uids, assembly_trace),
+                        model={} if assembly else dict.fromkeys(uids, model_trace),
+                    ),
                     assembly_only=assembly,
                     provenance={"test": "fixture"},
                 )
@@ -371,6 +385,11 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
             dict(
                 eval_top25=ref,
                 eval_all_mks=ref,
+                eval_slots=ref,
+                serve_top25=ref,
+                serve_trace=model_trace,
+                panel_trace=dict(model_trace, fast_kernels=False),
+                packed={k: assembly_trace[k] for k in gate._PACKED},
                 same_slate_ov25=float(not historical or legacy_same),
                 same_slate_top1=1.0,
                 same_slate_max_abs_diff=0.0,

@@ -61,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument(
         "--slate-digests", type=Path, help="Write ordered input hashes during a normal raw rerun"
     )
+    p.add_argument("--audit-stages", action="store_true", help="Trace unmasked Rule 4 stages for independent comparison")
     p.add_argument(
         "--reference-exclusions",
         type=Path,
@@ -324,6 +325,11 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = build_parser().parse_args(argv)
     replay = args.export_slates is not None or args.slate_digests is not None
+    if args.audit_stages and (
+        not replay or args.reference_exclusions is None or args.catalogue_exclusions is not None
+        or args.joint_batch_size != 1
+    ):
+        raise ValueError("--audit-stages requires single-bag unmasked reference replay")
     writer = None
     if args.writer_offers is not None and (
         args.catalogue_exclusions is None or args.slate_digests is None or args.training_export_cache is not None
@@ -380,6 +386,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
             )
         skip = {
             "export_slates",
+            "audit_stages",
             "slate_digests",
             "output_csv",
             "report_json",
@@ -432,6 +439,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
             digest_path=args.slate_digests,
             provenance=provenance,
             training_cache=args.training_export_cache,
+            audit_stages=args.audit_stages,
         )
     min_k = int(args.max_candidates) + max(0, int(args.isorefine_max_candidates))
     if args.joint_ckpt is not None and args.joint_ckpt.is_file():

@@ -512,6 +512,7 @@ def test_replay_precomputes_reference_rows_without_forwarding_truth(tmp_path, mo
         "uid_is_c3_query": {"w1:1": False, "w1:2": False},
         "uid_is_c1": {"w1:1": True, "w1:2": False},
         "truth_key_by_uid": {"w1:1": "A", "w1:2": "B"},
+        "truth_ik14_by_uid": {"w1:1": "A", "w1:2": "C"},
     }
     seen = []
 
@@ -524,7 +525,7 @@ def test_replay_precomputes_reference_rows_without_forwarding_truth(tmp_path, mo
     monkeypatch.setattr("casmi.v32.input.load_test_bags", lambda p: bags)
     args = (tmp_path, tmp_path, tmp_path, meta, chosen)
     assert _reference_exclusions(*args) == {"w1:1": [1], "w1:2": [2]}
-    assert seen == [("A", [100], False), ("B", [200], True)]
+    assert seen == [(["A"], [100], False), (["B", "C"], [200], True)]
     bags.pop()
     with pytest.raises(ValueError, match="dropped"):
         _reference_exclusions(*args)

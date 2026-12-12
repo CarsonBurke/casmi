@@ -49,6 +49,7 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
 
 from casmi.chem import metric_key  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
+from casmi.v33.rule4_trace import fingerprint, mask_digest  # noqa: E402
 
 DEFAULT_STAGE_ROOT = _DATA_ROOT / "data/tmp/v33_joint_stage_20261211"
 DEFAULT_EVAL_BAGS_DIR = _DATA_ROOT / "data/tmp/v33_joint_bags_20261211/eval_1012_v13cond"
@@ -424,8 +425,21 @@ def _reference_exclusions(
         own_rows = mid_to_sids[int(uid.split(":")[1])]
         if not key or not own_rows:
             raise ValueError(f"Incomplete replay exclusion metadata for {uid}")
+        # An original InChI key and its canonical metric key can identify
+        # different reference rows. Match the panel's union outside the runner.
+        original = eval_meta.get("truth_ik14_by_uid", {}).get(uid)
+        keys = []
+        for raw_key in (key, original):
+            if raw_key is None:
+                continue
+            value = raw_key.strip()
+            for alias in (value, value.upper(), value.upper()[:14]):
+                if alias and alias not in keys:
+                    keys.append(alias)
+        if not keys:
+            raise ValueError(f"Missing reference mask keys for {uid}")
         masks[uid] = library.eval_exclusions(
-            bag_to_reflib_scans(bag), key,
+            bag_to_reflib_scans(bag), keys,
             own_rows=own_rows, withhold_structure=not eval_meta["uid_is_c1"][uid],
         ).tolist()
     if masks.keys() != requests:
@@ -540,6 +554,118 @@ def _semantic_parity(
     return {"mismatches": mismatches, "n_matched": len(expected) - len(mismatches), "passed": not mismatches}
 
 
+_PACKED = (
+    "packed_scans", "raw_mz", "issued_set", "issued_slots", "templates", "static_physics", "static_context",
+)
+_ASSEMBLY = (
+    "query", "reference_rows", "packed_scans", "raw_mz", "base_set", "base_slots", "n_base", "aux_seeds",
+    "forward_ll", "seed_scores", "isorefine_seeds", "added_set", "added_slots", "n_added", "routes", *_PACKED[2:],
+)
+_MODEL = (
+    "precision", "fast_kernels", "axis_policy", "effective_context", "effective_static_physics", "ll_fwd",
+    "peak_axis", "peak_scan_pmz", "template_axis", "p_pred", "p_occ", "ll_phys", "delta_ctx", "ll_total",
+)
+
+
+def _require_trace(uid, trace, schema):
+    if not isinstance(trace, dict) or set(trace) != set(schema):
+        raise ValueError(f"{uid}: incomplete Rule 4 stage trace")
+    for name, value in trace.items():
+        if name in ("n_base", "n_added"):
+            valid = type(value) is int and value >= 0
+        elif name == "fast_kernels":
+            valid = type(value) is bool
+        elif name == "precision":
+            valid = value in ("none", "torch.bfloat16", "torch.float16")
+        else:
+            valid = isinstance(value, str) and len(value) == 64 and set(value) <= set("0123456789abcdef")
+        if not valid:
+            raise ValueError(f"{uid}: invalid Rule 4 stage {name}")
+
+
+def _stage_parity(chosen, masks, exported, raw, checks, historical, served):
+    """Localize the first observable change without ascribing causality to unrecorded history.
+
+    Assembly, masks and execution policies are exact. Byte differences from
+    arithmetic (including GPU reductions) are diagnostics. The mandatory
+    same-slate and raw top-25 gates in each stratum remain independent.
+    """
+    arithmetic = {"forward_ll", "seed_scores", "ll_fwd", "peak_axis", "peak_scan_pmz", "template_axis",
+                  "p_pred", "p_occ", "ll_phys", "delta_ctx", "ll_total", "ordered_submission"}
+    traces = []
+    for receipt in (exported, raw):
+        trace = receipt.get("trace", {})
+        if (list(trace.get("assembly", {})) != receipt["roster"]
+                or list(trace.get("model", {})) != ([] if receipt["assembly_only"] else receipt["roster"])):
+            raise ValueError("Missing or reordered Rule 4 trace roster")
+        traces.append(trace)
+    reference, production = traces
+    rows = []
+    for uid, group in chosen:
+        build = reference["assembly"][uid]
+        actual = production["assembly"][uid]
+        for snapshot in (build, actual):
+            _require_trace(uid, snapshot, _ASSEMBLY)
+        check = checks[uid]
+        panel, fast, live = check["panel_trace"], check["serve_trace"], production["model"][uid]
+        history = historical[uid]
+        for snapshot in (panel, fast, live, history["panel_trace"], history["serve_trace"]):
+            _require_trace(uid, snapshot, _MODEL)
+        for snapshot in (check["packed"], historical[uid]["packed"]):
+            _require_trace(uid, snapshot, _PACKED)
+        issued = check["eval_slots"]
+        if (len(issued) != build["n_base"] + build["n_added"]
+                or fingerprint(issued) != build["issued_slots"]
+                or fingerprint(sorted(set(issued))) != build["issued_set"]):
+            raise ValueError(f"{uid}: issued slots differ from the traced export")
+        changed = []
+        if build["reference_rows"] != mask_digest(masks[uid]):
+            changed.append("expected_reference_rows")
+        changed.extend(k for k in _ASSEMBLY if build[k] != actual[k])
+        changed.extend(f"archive.{k}" for k in _PACKED if build[k] != check["packed"][k])
+        if exported["digests"][uid] != raw["digests"][uid]:
+            changed.append("semantic_inputs")
+        if panel["fast_kernels"] or not fast["fast_kernels"]:
+            changed.append("kernel_contract")
+        changed.extend(k for k in _MODEL if fast[k] != live[k])
+        if check["serve_top25"] != served[uid]:
+            same_scores = all(fast[key] == live[key] for key in ("ll_phys", "ll_total"))
+            changed.append("ranking_same_scores" if same_scores else "ordered_submission")
+        historical_inputs = [k for k in _PACKED if check["packed"][k] != history["packed"][k]]
+        # Attribute only observed slot origins. A key with both a base drawing
+        # and a generated alias is never counted as newly supplied by Pass 2.
+        base = set(issued[:build["n_base"]])
+        added = set(issued) - base
+        unavailable = set(served[uid]) - set(history["eval_all_mks"])
+        rows.append({
+            "uid": uid, "group": group, "first_difference": next(iter(changed), None), "differences": changed,
+            "blocking_differences": [k for k in changed if k not in arithmetic],
+            "panel_vs_fast": [k for k in _MODEL if panel[k] != fast[k]],
+            "historical_panel_vs_fast": [
+                k for k in _MODEL if history["panel_trace"][k] != history["serve_trace"][k]
+            ],
+            "historical_input_differences": historical_inputs,
+            "historical_unavailable": {
+                "base": len(base & unavailable), "added_only": len(added & unavailable),
+                "outside_export": len(unavailable - base - added),
+            },
+        })
+    return {"per_query": rows, "passed": all(not row["blocking_differences"] for row in rows)}
+
+
+def _rr25_bound(reference: list[str], actual: list[str]) -> float:
+    """Tight per-query absolute RR@25 change over every possible single truth.
+
+    Top-25 set overlap is invariant to a reversal. This is a label-free bound
+    on the ordered predictions only, not an estimate of the leaderboard score.
+    """
+    def weights(ranking):
+        return {key: 1 / rank for rank, key in enumerate(ranking[:25], start=1)}
+
+    left, right = weights(reference), weights(actual)
+    return max((abs(left.get(k, 0.0) - right.get(k, 0.0)) for k in left.keys() | right.keys()), default=0.0)
+
+
 def _ranking_parity(chosen, checks, served) -> tuple[dict[str, Any], dict[str, Any]]:
     if set(checks) != set(served) or set(checks) != {uid for uid, _ in chosen}:
         raise ValueError("Scored queries differ from requested roster")
@@ -559,11 +685,17 @@ def _ranking_parity(chosen, checks, served) -> tuple[dict[str, Any], dict[str, A
         match = bool(e25 and s25 and e25[0] == s25[0])
         overlap.append(ov)
         top1.append(float(match))
+        eligible = set(s25) & set(checks[uid]["eval_all_mks"])
         per_query.append({
             "uid": uid, "group": group, "top25_overlap": round(ov, 4), "top1_match": match,
-            "serve_top25_in_eval_slate": len(set(s25) & set(checks[uid]["eval_all_mks"])),
+            "serve_top25_in_eval_slate": len(eligible), "rr25_abs_bound": _rr25_bound(e25, s25),
+            "missing_from_eval": len(set(s25) - eligible), "shared_reordered": len(eligible - set(e25)),
         })
     by_group, raw_pass = _parity_by_group(chosen, overlap, top1)
+    for group, summary in by_group.items():
+        summary["mean_rr25_abs_bound"] = float(np.mean([
+            row["rr25_abs_bound"] for row in per_query if row["group"] == group
+        ]))
     return same_report, {
         "mean_top25_overlap": round(float(np.mean(overlap)), 4),
         "by_group": by_group, "per_query": per_query, "passed": raw_pass,
@@ -601,7 +733,7 @@ def _run_rule4_parity_30q(
             dataset_dir, templates_store, data_root, raw_pq, p_dir / f"{tag}.csv", p_dir / f"{tag}.json",
             workers=2, amp_dtype=amp_dtype_name, pin_ppm_cal=True, disable_alt_hyps=False,
             scan_selection=scan_selection,
-        ) + ["--reference-exclusions", str(mask_path)]
+        ) + ["--reference-exclusions", str(mask_path), "--audit-stages"]
 
     # No joint scoring or ranking in this child. It operates on raw inputs and the real Pass-1 checkpoint.
     export = p_dir / "export"
@@ -640,7 +772,8 @@ def _run_rule4_parity_30q(
     if (assembly.get("scan_selection") != scan_selection or serve_rep.get("scan_selection") != scan_selection
             or exported["provenance"].get("policy", {}).get("scan_selection") != scan_selection):
         raise ValueError("Rule 4 replay differs from the staged scan policy")
-    semantic = _semantic_parity(chosen, exported, json.loads(raw_digest_path.read_text()))
+    raw_receipt = json.loads(raw_digest_path.read_text())
+    semantic = _semantic_parity(chosen, exported, raw_receipt)
     sub_csv = p_dir / "serve.csv"
     valid = validate_submission_csv(sub_csv, expected_n_bags=len(chosen), expected_ids=exported["roster"])
     served: dict[str, list[str]] = {}
@@ -675,11 +808,13 @@ def _run_rule4_parity_30q(
         historical_args += ["--historical-keys", str(issued_keys)]
     historical = score("historical", historical_args)
     legacy_same, legacy_raw = _ranking_parity(chosen, historical["checks"], served)
-    current_ok = same["passed"] and raw["passed"]
+    stages = _stage_parity(chosen, masks, exported, raw_receipt, offline["checks"], historical["checks"], served)
+    current_ok = same["passed"] and raw["passed"] and stages["passed"]
     historical_ok = legacy_same["passed"] and legacy_raw["passed"]
     return {
         "n_queries": len(chosen), "run_dir": str(p_dir), "assembly_report": assembly,
         "semantic_input_parity": semantic, "same_slate_scorer_parity": same, "raw_e2e_parity": raw,
+        "stage_parity": stages,
         "historical_same_slate_scorer_parity": legacy_same,
         "historical_raw_parity": legacy_raw,
         "current_policy_passed": current_ok,
