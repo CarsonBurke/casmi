@@ -134,9 +134,9 @@ def estimate(vectors, masses, pmz, ptr, params, coef):
                 if vectors[j, int(params[k, 5])] < params[k, 6]:
                     continue
                 z = params[k, 1]
-                pred = (params[k, 0] * mass + params[k, 2] - z * lattice.chem.ELECTRON + params[k, 3]) / abs(
-                    z
-                )
+                pred = (params[k, 0] * mass + params[k, 2] - z * lattice.chem.ELECTRON) / abs(z) + params[
+                    k, 3
+                ] / abs(z)
                 den = max(pred, 1.0e-9)
                 error = (obs - den) / den * 250000.0
                 term = 1.0 + error * error
@@ -183,9 +183,13 @@ def survivors(y, bound, k):
 
 
 def first(v, y, k):
-    keys = isomers.formula_keys(v)
-    scores = logits(y)
-    return np.stack([np.lexsort((keys, -s))[:k] for s in scores.T])
+    if len(v) > 4 * k:
+        rows = survivors(y, 0.0, k)
+    else:
+        rows = np.arange(len(v))
+    keys = isomers.formula_keys(v[rows])
+    scores = logits(y[rows])
+    return np.stack([rows[np.lexsort((keys, -s))[:k]] for s in scores.T])
 
 
 def rank(x, vocab, weights, offsets=None, *, depth=DEPTH, block=BLOCK, verify=False):
@@ -220,8 +224,10 @@ def rank(x, vocab, weights, offsets=None, *, depth=DEPTH, block=BLOCK, verify=Fa
                 raise ValueError("bound changed order")
         z = v[live]
         prices = y[live]
-        if not verify:
-            prices[:, 1] = exact(z, x, vocab, weights)
+        quantized = exact(z, x, vocab, weights)
+        if verify and not np.array_equal(quantized, prices[:, 1]):
+            raise ValueError("changed rounding from shortlist")
+        prices[:, 1] = quantized
         union = np.vstack((final_v, z))
         scores = np.vstack((final_y, prices))
         winners = np.unique(first(union, scores, depth))

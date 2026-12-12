@@ -91,3 +91,38 @@ def test_separate_stems_have_no_cross_route_influence():
             [a @ torch.cat([n(bits), n(b(bits))], dim=1).T for a, b in [(q[:2], m[0]), (q[2:], m[2])]]
         )
         torch.testing.assert_close(z, direct)
+
+
+def test_shared_source_union_uses_both_prior_arms_and_keeps_all_compatible_shifts(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.discovery import novel_full_sources as auction
+
+    monkeypatch.setattr(auction, "K", 1)
+    raw = SimpleNamespace(off=np.array([0, 2, 5]), formula=np.full((2, 16), 7, dtype=np.int16))
+    skel = np.arange(1, 6, dtype=np.uint64)
+    price = dict(
+        address=np.array([[[0, 2]], [[2, 0]]], np.int32),
+        native=np.array([[[5.0, 4.0], [4.0, 5.0]]], np.float32),
+        score=np.array([[[7.0, 5.0], [12.0, 8.0]]], np.float32),
+    )
+    h = dict(
+        parent=np.array([0, 0, 1]),
+        eq_off=np.array([0, 3]),
+        banned=np.array([], np.int32),
+        branch=np.arange(3),
+        shift=np.arange(3),
+        formula=raw.formula[[0, 0, 1]] + grid.origin.kernel.DELTA[:3],
+        evidence=np.array([1.0, 2.0, 1.0], np.float32),
+        source=np.array([15]),
+        owners=np.array([234]),
+        width=np.array([2, 3]),
+    )
+    stage = np.array([3.0, 0.0, 8.0])
+    out, report = auction.nominations("history", stage, raw, h, raw.off, price, None, skel)
+    np.testing.assert_array_equal(out["eligible"], [[False, False], [True, False], [False, True]])
+    np.testing.assert_array_equal(out["rank"], [[0, -1], [0, -1], [-1, 0]])
+    assert report["origins"] == 2 and report["union"] == 2
+    h["banned"] = np.array([0])
+    with pytest.raises(ValueError, match="excluded donor"):
+        auction.nominations("history", stage, raw, h, raw.off, price, None, skel)
