@@ -37,7 +37,7 @@ def weak(owners):
     return {"sparse": n <= 320, "weak": total**2 / power <= 32}
 
 
-def run(trial, pin, fit):
+def run(trial, pin, fit, *, include_standard=False):
     prior = read_receipt(reference.trainer.ROOT / "grade.json", retrieval_occupancy_grade.PREVIOUS)
     old, previous, original, baseline, scale = retrieval_occupancy_grade.freeze(
         reference, prior["issued"], prior["fit"], 1
@@ -85,14 +85,15 @@ def run(trial, pin, fit):
                 all(abs(v[use, i].mean() - check[name]) < 1e-12 for name, v in metrics.items()),
                 "changed control",
             )
-        if trial is retrieval_frame_issue:
+        if include_standard or trial is retrieval_frame_issue:
             cells[k] = paired.summarize(
                 arms, c.family[use], {name: v[use, 1:] for name, v in metrics.items()}
             )
     for name, mask in masks.items():
         for suffix, use in (("", mask), ("_clear", mask & standard["unexposed"])):
+            start = int(include_standard)
             row = paired.summarize(
-                ("structure", *arms), c.family[use], {k: v[use] for k, v in metrics.items()}
+                ("structure", *arms)[start:], c.family[use], {k: v[use, start:] for k, v in metrics.items()}
             )
             row.update(absent=int((use & ~found).sum()))
             cells[name + suffix] = row
