@@ -1,0 +1,42 @@
+---
+date: 2026-12-12
+line: discovery
+arm: reference-supply
+status: running
+result: unknown
+topics: library-matching, data-sources, retrieval-recall, np-chemistry
+code: scripts/discovery/reference_supply.py
+scratch: data/tmp/discovery_reference_supply_20261212/
+---
+
+## 2026-12-12 · Is there still unmeasured natural chemistry within open data?
+
+Searches for HMDB, GNPS MassBank, botanical, QTOF, timsTOF, NPASS, THEOBROMA, NP-MRD and LOTUS taxonomy found [HMDB](2026-11-19_legacy_hmdb-experimental-ms-ms-as-a-library-extension-redundant.md), [GNPS](2026-11-20_legacy_gnps-ext-gnps-libraries-as-a-library-extension-not-adopted.md), [botanical](2026-12-12_discovery_botanical-release.md), [local catalogues](2026-11-29_absent-coverage_local-catalogues.md), [LOTUS](2026-11-26_codex-lotus-eb_batch-taxonomy.md), [41096](2026-12-12_discovery_reference-v13.md) and [41151](2026-12-12_discovery_reference-veto.md). No THEOBROMA test. The last study found that every independent historical reference already ranked first on v13. A new library needs genuinely different identities or acquisition regimes.
+
+[Klamt et al.](https://doi.org/10.1093/nar/gkag1083) describe 1,132,805 open and restricted records, only 486,032 connectivity prefixes. [v1.36](https://zenodo.org/records/22816330) uses per-row upstream rights. Test the supply of *public identifiers* on one fixed physical Parquet row group of [the snapshot](https://huggingface.co/datasets/ThorKl/theobroma/tree/3542d95b8d0908f61aa35c4af57e44ca9c201c05). Read only footer, InChIKey, source, all attesters, license, coarse kingdom and molecular weight. Total ~1.2 MB. No structures, spectra, ML labels, closed products, test or held data. Retain only public counts. Require unambiguous public tier and positive allowlist for every attester as a necessary screen, no approvals for downstream use. No unknown-rights inputs. Compare raw InChIKey14 against all 91,048,415 local DB entries and allowed open v2 keys and aliases. Count plant (kingdom) masses 100–800 disjoint from both. Predict <2% incremental identifiers on this stratum, and fewer than 40 surviving from botanical sources other than COCONUT or LOTUS. New prefixes do not ensure scoring-key novelty. Sample is physically contiguous, potentially ordered. No random extrapolation.
+
+CPU only. 2 threads 3 GiB 89s via cpujob, .006 CPU-h, about .6 GiB anonymous and .85 GiB RSS versus .0015 CPU-h streaming one 850 MB column and probing 91M keys with one small hash table, ~.2 GiB imports and one Arrow batch. Metadata probe must stop on unbounded transfer or snapshot mismatch. Protect public primary-source and license audit separately from the geometry screen.
+
+### 2026-12-12 · Byte reader
+
+41526 received bounded column ranges but the Parquet reader requested local read-ahead outside a column. No rows decoded. Supply blank local padding in sparse memory to leave remote access explicitly bounded. Same estimates on retry. The screen retains only exact license-tier and positive source names for all attesting sources. Exclude inferred grants. Filtered-in counts remain potential identifiers requiring independent upstream review, with no deployment approval.
+
+### 2026-12-12 · Resolve the apparent excess before any extension
+
+41528 [profile](../../data/tmp/discovery_reference_supply_20261212/supply.json) 7cad362d read 1,346,951 bytes, 4.22 CPU-s, 2.33 GiB RSS/1.71 anonymous. This exceeded estimated memory due to concurrent Parquet streaming and mappings. 46,442 metadata records (43,731 prefixes) after conservative preliminary source and tier filter on 50k raw rows. Of 36,052 nominal plant prefixes at average weight 100–800, 4,732 missed the primary DB and 4,699 both that DB and library keys/labels. Surprisingly, 4,662 of these were attributed to September 2024 COCONUT. 37 at most came from other sources. These are unapproved public counts. [THEOBROMA loader](https://github.com/ThorKlm/theobroma/blob/a0045732271b0c8baf7f4c2797cca2a2756c55d5/merge_with_coconut.py) reads prepared molecules and defaults missing kingdom to plant. [Source release](https://zenodo.org/records/13692394) CC BY 4.0. [Current COCONUT](https://coconut.naturalproducts.net/download) CC0. No evidence yet that the excess represents previously missing natural structures.
+
+Read the exact same public metadata under fixed digests, plus only organism and provenance availability columns. Restrict to sole COCONUT attribution and documented open tiers. Determine which provisional new keys are actually present in the unrestricted primary source but excluded by the DB's mass, element, charge and mixture filters. Compare neutral protonation codes and curated organism or DOI presence on DB vs outside. InChIKey protonation suffix N does not imply zero formal charge. Compare multi-record support. Expect at least half of the excess to have either no botanical support or altered charge. Retain authorized COCONUT-only identifier metadata for diagnostic joins only. Run through CPU queue, 2 CPUs 4 GiB 78s. .006 CPU-h vs 41528 .0012 CPU-h plus one extra streamed raw projection and provenance reads, expected 1.25 GiB RSS/.85 anonymous against .35 GiB working batch floor. Limit concurrent batches. No panel or structure access.
+
+### 2026-12-12 · Sparse experimental-source overlap as a prior
+
+41537 [provenance](../../data/tmp/discovery_reference_supply_20261212/provenance.json) 1db59113, 8.96 process CPU-s, 3.26 GiB RSS and 3.17 anonymous. String slices held decompressed Arrow batches beyond their intended lifetime. Avoid holding any filtered batches in the next assay. 30,333 identifiers attributed to COCONUT alone, open tier, labelled plant at 100–800 Da. Of the 4,612 absent from both stores, 369 are present in unfiltered October 2026 COCONUT. All remaining 4,243 have no curated organism or DOI. Only 509 have an N suffix at least once. This includes no evidence on structure validity. Prepared variants or release changes can account for much of the apparent new botanical support. No adoption.
+
+Estimate potential as a prior using the original archive only. With approval for bounded identifier metadata (10–20 MB), project only connectivity, license and attester fields on ten additional row groups (1,3,5,8,10,12,14,17,19,21). Restrict all joins to approved COCONUT, LOTUS and Natural Products Atlas upstream provenance with exact per-row CC0, CC BY 4.0 or CC BY-NC 4.0. [COCONUT](https://zenodo.org/records/13692394), [LOTUS](https://zenodo.org/records/19360665), [NP Atlas](https://zenodo.org/records/13756408), [THEOBROMA audit](https://zenodo.org/records/22816330). Drop all other provenance immediately. No spectral data, SMILES or inferred classes. No global combined repository. Compare literal prefix to issued metric key as an approximation. Ground-truth matches also restricted to these raw identifiers. Some v13 canonicalization can produce aliases. No masked-catalogue reveal. Never nominate missing answers from a supplementary catalogue on simulated omissions.
+
+Use the ten additional groups alone as the indicator. Test fixed +.5 log units to certified membership vs v13, +.5 to multi-attested only and +.5 to prefixes with multiple stereo, isotope or proton records only. Test −.5 on all observed contacts as a directional control. No re-learning. Every exposed historical query and all 421,417 candidates remain. Require exact ship_raw control. Reveal outcomes once orders are sealed. Report prevalence among leaders, truth and competitors. Contrast NP vs other pools and directly observed current NP database truth membership to identify source selection confounds. Expect strong raw enrichment versus all offers, much less vs v13 leaders, no >.003 weighted gain in any treatment. Use simultaneous intervals over four contrasts, 8,192 family draws. No prospective, held, reserve or protected rosters beyond the exposed 845. No inference of a population benefit.
+
+2 CPUs 3 GiB 156s. Expect 7–18 CPU-s (.005 CPU-h) against 41144 ~9 CPU-s plus network wait with static byte budget <10 MB over 30–40 short requests, 1.7 GiB RSS and 1.1 anonymous vs initial 41528 direct release. Grade 2 CPUs 3 GiB 42s .002 CPU-h and 1.2 GiB RSS/.7 anonymous vs 41151 5.97 CPU-s/.61 anonymous. No GPU.
+
+### 2026-12-12 · License fixture
+
+Test mixed, missing, restricted and malformed upstream identifiers on synthetic examples. 1 CPU 2 GiB 27s, expect .0018 CPU-h, .7 GiB anonymous, comparable 41152 fixture. No network.
