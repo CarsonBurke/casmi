@@ -125,3 +125,34 @@ def test_reject_swapped_physical_inputs():
         issue.encode(replace(b, scan=b.scan[::-1]), old, 0)
     with pytest.raises(ValueError, match="invalid physical"):
         issue.encode(replace(b, intensity=-b.intensity), old, 0)
+
+
+def test_retention_cannot_match_another_channel_or_owner():
+    from scripts.discovery import continuous_verify
+
+    op = np.array([0, 2, 4, 5])
+    oi = np.array([0, 32769, 1, 32768, 50000])
+    ov = np.array([0.5, 0.25, 0.125, 0.125, 0.5])
+    nex = np.array([0, 2, 4, 5])
+    indices = np.array([1, 32769, 0, 32769, 50000])
+    result = continuous_verify._retention(op, oi, ov, nex, indices)
+    np.testing.assert_array_equal(result[:, :, 2], [[1, 0], [1, 1], [0, 0]])
+    np.testing.assert_array_equal(result[0, 0], [1, 0.25, 1, 0.25, 1])
+    np.testing.assert_array_equal(result[1, :, 4], [1, 1])
+
+
+def test_reference_check_allows_only_fine_redistribution():
+    from scripts.discovery import continuous_verify
+
+    b, old = fixture()
+    p, i, v, *_ = issue.encode(b, old, 0)
+    new = replace(old, _indptr=p.tobytes(), _indices=i.tobytes(), _values=v.tobytes())
+    assert continuous_verify.compare(new, old)["unchanged"] > 0
+    changed = v.copy()
+    changed[-1] *= 1.05
+    with pytest.raises(ValueError, match="nonfine"):
+        continuous_verify.compare(replace(new, _values=changed.tobytes()), old)
+    changed = v.copy()
+    changed[0] *= 1.05
+    with pytest.raises(ValueError, match="fine power"):
+        continuous_verify.compare(replace(new, _values=changed.tobytes()), old)
