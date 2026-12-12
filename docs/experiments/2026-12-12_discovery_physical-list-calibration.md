@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: physical-list-calibration
-status: running
-result: unknown
+status: completed
+result: "41187/41210/41217/18 FIT end-to-end joint calibration on 41019 Duplex external raw 845 −.00363 simultaneous95 [−.03282,.02556], prospective 1438 +.01272 [.00250,.02293]. DB retained isomer NLL −.12923/−.11687. C2 NP −.01289, E180 +.00770."
 topics: neural-ranker, architecture, inverse, dev-panels
 code: scripts/discovery/list_calibration*.py, src/casmi/inverse/list_calibration.py
 scratch: data/tmp/discovery_physical_list_calibration_20261212/
@@ -34,3 +34,24 @@ Plan 1 CPU 2G 24s ~4 CPU-s/1.2 GiB RSS vs 2s/.6 GiB imports. GPU profile three 9
 Plan b4d1ca75, sources 98946aff, four fixtures passed 41173 incl padding, score permutation, enrollment and ancestry, .59 GiB anonymous. [41171](../../scripts/discovery/list_calibration_fit.py) profile 19.10s elapsed, 30.52 scope CPU-s, 2.93 GiB RSS/2.16 anonymous and 21.53 allocated vs 24.02 reserved device. 37,002 parameters. 15.20s staging. Three warm windows of 48 × 128 lists .44706/.44808/.44828s. 2,216 steps per fit with 65,960 reached owners × 4. Floor ~62.0 GPU-s replay, ~15 staging. Full job expected 83–102s incl isolated parent, .033 CPU-h and 3.0 GiB anon vs .53 plan and 2.16 profile, gpuscope 4 CPUs 4G 26 device 128s allowing ~35% slower replay. No new selection.
 
 Evaluation on the exact signed [Duplex measurement packs](2026-12-12_discovery_peak-duplex.md). Confirm bitwise old physical likelihood and unchanged joint support before grading. Include disabled list correction on full trained chemistry as a sensitivity to the list head. Full / restricted / enriched / disabled vs old on unconditional DB, formula-preserved DB and formula-and-source-preserved C+W. Additional external full vs restricted, full vs disabled, enriched vs full. Unconditional applies D after scoring. In combined mode transport only the change of DB logits to DB positions within each final group, restore original group DB log mass and leave C and W positions bitwise equal. All 14 all-absent prospective owners remain. gpuscope 3 CPUs 4G 6 device 45s, projected 15–25 GPU-s and .009 CPU-h 2.8 GiB RSS 2.2 anonymous vs 1 GiB archived inputs, ~.65 GiB valence projection in a separate stage, 1.3 GiB runtime and ~2s scoring plus authenticated loads. Grade 2 CPUs 4G 52s each, estimate ~.006 CPU-h 2.9 GiB RSS/1.5 anonymous vs 40958/59 ~11 scope CPU-s, 1.3 anonymous. Additional fixture run same budget as above.
+
+### 2026-12-12 · Calibrated isomer probabilities transfer better than first place on history
+
+41188 five fixtures passed. [41187](../../data/tmp/discovery_physical_list_calibration_20261212/fit/fit.json) 32340341, 82.21s incl 18.83s loading and 21.77/20.75/20.75s training, 99.17 scope CPU-s, 2.97 GiB process RSS (4.02 including separate preflight peak), 2.82 anonymous, 21.54 GiB allocated / 24.02 reserved device. Page-cache reclaim at MemoryHigh with .98 GiB left above anonymous. Last-pass learning losses .60425/.61791/.60186 respectively, the last weighted under the changed risk. [41210](../../data/tmp/discovery_physical_list_calibration_20261212/issue.json) d3c96ed4 restored 40469 physical terms on both geometry packs exactly, 9.94 scope CPU-s, 2.43 anonymous and 1.40/1.99 GiB allocated/reserved, about 11s. [41217](../../data/tmp/discovery_physical_list_calibration_20261212/history_grade.json) 8a016eec / [41218](../../data/tmp/discovery_physical_list_calibration_20261212/prospective_grade.json) b550d29c reproduce original DB and external credits byte for byte. 6.82/3.66 scoped CPU-s, 12.80/9.48 incl imports, 2.52/1.84 GiB RSS and .88/.92 anonymous.
+
+| Raw RR@25 | 41019 | Full | Restricted | Enriched | Disabled |
+|---|---:|---:|---:|---:|---:|
+| Historical DB .85/.15 | .572633 | .570711 | .574778 | .570294 | .570359 |
+| Historical DB fixed formula | .572633 | .568975 | .572785 | .567965 | .569963 |
+| Historical external .85/.15 | .608591 | .604959 | .608901 | .603370 | .604271 |
+| External historical C2 NP 381 | .617402 | .604514 | .618300 | .608154 | .609105 |
+| External historical N-free O≥4 251 | .477472 | .455826 | .462075 | .440646 | .463086 |
+| Prospective DB | .770387 | .784381 | .778781 | .781094 | .775085 |
+| Prospective DB fixed formula | .770387 | .783161 | .778007 | .779741 | .774922 |
+| Prospective external | .778364 | .791081 | .785463 | .787391 | .782747 |
+| External Enveda-180 700 | .864865 | .872563 | .864827 | .869860 | .863299 |
+| External prospective NP examples 38 | .746812 | .754167 | .727381 | .688221 | .771345 |
+
+Family simultaneous95, 15 contrasts per role. Full DB −.00192 [−.03210,.02825] / +.01399 [.00376,.02423]. External full vs scalar −.00363 [−.03282,.02556] / +.01272 [.00250,.02293], full vs restricted −.00394 [−.02023,.01235] / +.00562 [−.00171,.01294], full vs disabled +.00069 [−.02565,.02703] / +.00833 [−.00202,.01868]. Disabled shares jointly learned physics, so this comparison isolates the final decision at fixed parameters only. No fixed-parameter intervention identifies the cause of learning different physics.
+
+On the unweighted 531/1,249 DB hits, within-formula NLL 1.26655→1.13733, .59061→.47375 with simultaneous95 deltas [−.28704,.02859] and [−.16646,−.06728]. Formula deltas −.00964/−.00446. External retained within-formula deltas −.09803 [−.20819,.01214] / −.11439 [−.16083,−.06796], external formula unchanged. A better distributed bet across all isomers need not resolve near ties, especially when the catalogues and selection of curated positives change. Historical oxygen-rich performance deteriorates in every variant including disabled, and curated enrichment did not fix this. No evidence here for the large historical S2 benefit using these physical features. Diagnostic panels already exposed, no promotion. Retain signed training projection and predictions (552,372,690 bytes) for follow-up.

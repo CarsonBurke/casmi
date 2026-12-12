@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-response
-status: running
-result: unknown
+status: completed
+result: "41083 supplied TRAIN 18,038 RR@25 Duplex .60215 vs global .58572, physical .56750, conditional .56514. All simultaneous intervals negative."
 topics: inverse, architecture, training-recipe, instrument-shift
 code: scripts/discovery/retrieval_response.py
 scratch: data/tmp/discovery_retrieval_response_20261212/
@@ -34,3 +34,16 @@ Use same signed [issue](../../scripts/discovery/retrieval_response_issue.py) and
 [Fit](../../data/tmp/discovery_retrieval_response_20261212/fit/fit.json) 9c92c2817b5cb18caa64472ef96a9812fc68e2a31210a3efaae64071eaf56d6f. 40.62/39.53/39.69s replay, 129.20s worker, 134.49 CPU-s and 4.15 GiB RSS/4.05 anonymous. Sampled NLL .01184/.01056/.01060. [Curves](../../data/tmp/discovery_retrieval_response_20261212/curves.json) 2744088d64acd7bb3fbba7404572048434cc22ca072aa4545ac6ca806cef4998 2.29 CPU-s, .78 GiB mapped RSS. Global gain ratios at weight 1/1024 vs 1/4 of .305 and 7.12, physical fine m/z .187 and 21.97, losses .120 and 12.86. At n_eff 8 → 512 conditional m/z .370 → .116 and 14.36 → 24.55. The dynamic range of the two channels thus separates still further. The nominal half-power pathway even assigns a larger coefficient to the lower fine m/z weight in the physical variant (21.97/16). Common gains cancel, learned weights can absorb channel scales, dropout shifts actual training exposure. No performance implication by itself. 41058 6.69 CPU-s, 3.38 GiB mapped RSS, 7.41 GiB device reserved, three blocks .586/.583/.556s. Full 2 CPUs 4 GiB host 9 GiB VRAM 116s ceiling from 41026 .025 CPU-h, 55–95 GPU-s.
 
 Additional diagnostic following the weak public Scalar result. After the preregistered read, repeat the same frozen projections comparing Structure, Duplex and new responses on sparse support defined a priori by ≤320 retained tokens, and separately low effective support n_eff ≤32. Report subset without rotation contact as well as full. Treat as measurements of support on TRAIN only, not natural product membership. Expect Duplex advantage over Structure to shrink below +.015 in low support. Use a separate process with frozen menu substitutions and score offsets. 2 CPUs 4 GiB host 36s .004 CPU-h 2.1 GiB mapped RSS 1.2 anonymous, floor ~9 CPU-s standard read plus sparse role authentication and 1.6 GiB RSS.
+
+### 2026-12-12: 41065 issue, 41083 aggregate and 41084 support
+
+[Issue](../../data/tmp/discovery_retrieval_response_20261212/issue/scores.json) 5cd178afdd8741f283f3af17bd65e28885a678b6ebb51a0b3fcef5aa82cc256d, 55.08 CPU-s, 3.39 GiB mapped RSS and 1.27 anonymous. [Grade](../../data/tmp/discovery_retrieval_response_20261212/grade.json) 9f0dd91d6a68b35fdca41767413fae82f61d1b750ca5ecfc03eddd85fa99cbbd, 9.28 CPU-s 1.66 GiB RSS/.97 anonymous. [Support](../../data/tmp/discovery_retrieval_response_20261212/support.json) 256404c89e1eba6a4f6a22d1e039a4f46becec8ebb8654a72f7542dd9ebd8dd2, 9.50 CPU-s 1.78 RSS/1.18 anonymous. Supplied formula TRAIN 18,038 including 446 misses.
+
+| Arm | Native | Paired native change vs Duplex, simultaneous 95% | Fixed joint | Sparse 1,721 | Sparse no negative contact 1,265 | Effective ≤32, 449 |
+|---|---:|---:|---:|---:|---:|---:|
+| Duplex | .602147 | — | .790701 | .35733 | .34684 | .30904 |
+| Global | .585720 | −.01643 [−.02149,−.01136] | .788914 | .33745 | .32750 | .29839 |
+| Physical | .567502 | −.03464 [−.03993,−.02936] | .786002 | .32403 | .31559 | .27910 |
+| Conditional | .565136 | −.03701 [−.04239,−.03163] | .784533 | .32344 | .31621 | .26381 |
+
+Structure sparse controls .34858/.33648/.28274. Learned response under the existing objective lost transfer even on sparse measurements. Elevated near-threshold response may matter, but these comparisons do not isolate that effect.

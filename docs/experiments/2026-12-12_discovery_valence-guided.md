@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: valence-guided
-status: running
-result: unknown
+status: completed
+result: "41214. NP97 raw reach 33/97 direct vs 76/97 guided at 32 parents. Beyond both modern menus union adds 5 NP, 6 Enveda masked and 1/89 genuine. Mixed precursor scale invalidates the union ranking, see guided-align."
 topics: generation, writer, dev-panels, c3-absent-truth
 code: scripts/discovery/valence_guided*.py, tests/test_discovery_valence_guided.py
 scratch: data/tmp/discovery_valence_guided_20261212/
@@ -34,3 +34,19 @@ Geometry CPUjob 5 threads 7 GiB 238s .09–.17 CPU-h, RSS 4.4 GiB and anon 3.9 v
 41197 certified 3,455,331 moves with zero refusals and 2,869,855 distinct physical graphs. Exact inventory veto leaves 2,839,404 unique graphs and 2,930,192 query–graph requests. Four CPUs, measured physical geometry through filtered incidence 46.89s. Before looking at outcomes, use 40125 reader on both axes. Equal model scores between public, guided or uncurated occurrences can arise for the same child, so all orders share a graph's maximum precursor across active sources while restricting inverse legal site counts to the requested arm. The primary union counts each equation only once. Candidate ranking uses first physical occurrence to break price ties. Top 128 is new-source-only and all graphs consume budget even if also proposed elsewhere. No estimate of joint firsts. Grade by canonical metric identity with existing 40890 and 41019 skeleton/alias logic, independently validating all signed owner, mask and control match counts. Compare raw and external offers. No changes to nomination after reading.
 
 GPU priority 2, CPU2, 4 GiB anonymous 5 GiB device 48s guard. Estimate .005 CPU-h 12–21 GPU-s, mapped RSS 5.3 GiB and 1.9 GiB anonymous plus device 2.5 GiB. Minimum .002 CPU-h 8 GPU-s and 1.2 GiB anon with imported tensors, 3.27 GB checksummed stream, 2.84M complete FP32 projections and model weights. Grade cpujob 2 CPUs 6 GiB 85s, .011 CPU-h and 3.8 GiB RSS / 1.6 GiB anonymous expected vs 41150 .0035 CPU-h 2.47 GiB RSS, 3M candidate integer key joins and sparse metric checks. No full key projection. Remove single-use packed input stream after signed grade.
+
+### 2026-12-12 · Physical issuance and measured reach
+
+41197 [geometry](../../data/tmp/discovery_valence_guided_20261212/products/receipt.json) 9d07dd73 260.66 scope CPU-s and 4.07 GiB RSS / 3.55 anonymous. 41208 [native](../../data/tmp/discovery_valence_guided_20261212/prices.json) ef8bfa4a via 40125 balanced, 5.22s for actual projecting, verified input read 3.14s. 14s lease CPU 14s, RSS 4.23 GiB with 1.51 anonymous and device 2.3 GiB peak. Sampled 19% busy due to setup and verification. Use a 3 GiB device budget for this layout in future. 41214 [grade](../../data/tmp/discovery_valence_guided_20261212/grade.json) 0daf84ef cost 108.26 scope CPU-s and 2.61 GiB RSS / 2.11 anonymous above estimate from 6,760 historical plus 710 prospective metric comparisons, repeated forkserver cache handling and new literal issuance. Reclaimed the one-off 3,270,993,408-byte projection. Signed geometry, coefficients and comparisons retained. Every owner remains in the denominator.
+
+| Role | Direct 32 | Guided 32 | Extra NP 16 | Extra uncurated 24 | Union reached | New / ≤128 / ≤25 / first above raw in both systems |
+|---|---:|---:|---:|---:|---:|---|
+| 97 masked NP | 33 | 76 | 49 | 15 | 79 | 5 / 0 / 0 / 0 |
+| 141 masked Enveda | 4 | 5 | 0 | 50 | 52 | 6 / 6 / 5 / 2 |
+| 89 genuine missing | 8 | 8 | 2 | 10 | 14 | 1 / 0 / 0 / 0 |
+
+All five new NP are among 11 v13 NW hits absent from both raw current menus, raising raw coverage from 85 to 90. The guided subset alone keeps three of its four new hits at 128, none in its first 25. The six newly reached Enveda answers all come from the unrestricted prior shortlist and the lone new genuine target is a non-tims indexed composition from NP extra, which survives at 128 within that source alone. Relative to just 40890 external there are 15 new NP, seven new Enveda and two new genuine, of which 3/7/0 survive at 128 in the union. Complete chemistry dominates median NP search size, accounting for 1.79M historical products compared with 1.14M on more prospective queries. Similarity is effective at nominating parents of synthetic NP holes. Fitness for genuine gaps remains largely unresolved. All results are candidate-only, with no evidence of gains against DB competitors.
+
+### 2026-12-12 · Correction to the order comparison
+
+The 39218 and 40475 nominations use different precursor conventions. 39218 transfers the raw mass score. 40475's adjusted arm transfers that mass score plus a learned carrier correction and log displacement count. A child reached only through a curated parent lacks the latter two terms even when it has identical composition to a child from an uncurated parent. Among 41186 historical proposals medians −2.065 direct and +3.934 uncurated. This invalidates the combined price as a comparison of physical evidence. Count results remain unchanged. Diagnostic ranks above describe the mixed operator literally, and must not be used as calibrated results. [Unified scale test](2026-12-12_discovery_valence-guided-align.md).

@@ -25,3 +25,9 @@ Failure locus: review
 [Frame moments](../experiments/2026-12-12_discovery_retrieval-frame.md) measures both learned normalized towers and how their directions align through the actual comparison.
 
 Failure locus: pending
+
+### 2026-12-12: 41121 rank and agreement, 41176–78 production
+
+[Spread](../experiments/2026-12-12_discovery_retrieval-frame.md) raised effective rank from 131/110 to 454/426 while losing .01390 native RR. Agree gained .02019 on 1,721 sparse supplied TRAIN owners. [Production](../experiments/2026-12-12_discovery_retrieval-agree.md) sparse .25 within-formula v13 ranking lost .01021/.00554/.00383 on W1/H1/NP500. Axis and literal audits passed.
+
+Failure locus: objective and comparison. More directions need not be informative. Supplied-formula native and exposed cross-source product reranking are different decisions.

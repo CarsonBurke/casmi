@@ -19,3 +19,9 @@ A weak loss, isotope pair or intact fragment can be diagnostic while the dominan
 [Response trial](../experiments/2026-12-12_discovery_retrieval-response.md). Learn one curve per pathway, then per physical channel, then conditional on soft support of the full observed vector. Preserve the signed Duplex map at initialization and the candidate path throughout.
 
 Failure locus: pending
+
+### 2026-12-12: 41083 response transfer
+
+[Global, physical and conditional curves](../experiments/2026-12-12_discovery_retrieval-response.md) all lost against Duplex on 18,038 supplied TRAIN owners (−.01643, −.03464 and −.03701), also in the 1,265 sparse owners without negative contact.
+
+Failure locus: objective. Amplitude curves optimized against training draws amplified near-threshold ions and transferred poorly. The causal role of that amplification remains unresolved.

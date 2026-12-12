@@ -20,3 +20,9 @@ Learn a molecular space from the component of the spectral geometry reproducible
 [Split moment](../experiments/2026-12-12_discovery_split-moment.md) compares the regularized quadratic and cross moment against a one-view penalty.
 
 Failure locus: pending.
+
+### 2026-12-12: 41230 regularized comparison
+
+[Paired](../experiments/2026-12-12_discovery_split-moment.md) gained .00753 standalone versus Duplex. Neither cross versus paired nor paired versus single separated. Weak exposures show a joint advantage from the single control.
+
+Failure locus: comparison. Shared inputs, centering and dropout prevent interpreting the result as independent noise removal.

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-v13
-status: running
-result: unknown
+status: completed
+result: "41123 W1 845 mixed RR@25 v13 .78051, +.25 Duplex .77408 (−.00643 simultaneous [−.01313,.00028]). 41138 portable 421417 exact scores."
 topics: inverse, kaggle-serving, dev-panels
 code: scripts/discovery/retrieval_v13.py
 scratch: data/tmp/discovery_retrieval_v13_20261212/
@@ -46,3 +46,7 @@ Build [standalone provider](../../scripts/discovery/retrieval_v13_provider.py) p
 ### 2026-12-12: 41135 query roster and 41136 frozen imports
 
 The standalone source passed with archived v13 imports on H1 154 queries and 71,706 sparse coordinates. 41135 verifier constructed the query map from surviving offer rows, omitting the 25 questions with no offers. Use the full label-free ledger columns (qid, uid) as the source, same as 41112. No change to provider, prices or denoms. Retry with same resources.
+
+### 2026-12-12: 41138 frozen verifier
+
+All 421,417 raw scores exactly matched under the generated standalone provider. Maximum absolute difference 0. 9.80 CPU-s 2.61 GiB RSS/1.50 anonymous. See [source preservation](2026-12-12_discovery_v13-source-impact.md) for the independent channel diagnosis.

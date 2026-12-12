@@ -6350,3 +6350,15 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_v13_scalar_audit_20261212/` | 305,299,996 | Historical 845 scalar and v13 common order, S2 and residual comparisons | v13_scalar_audit, swap, s2, residual, minimal |
 | `discovery_atom_measurement_20261212/` | 879,598,230 | 424,020 FIT scans, 2,053 historical and 8,369 supported prospective scans with raw measured peaks | atom_measurement_issue → atom_measurement_release → atom_ion |
 | `discovery_valence_legacy_20261212/` | 9.2 kB | Historical guided reach census | valence_legacy → valence_guided |
+| `discovery_atom_context_20261212/` | 1,408,386,826 | FIT, history, prospective and W1 owner- and slot-bound graph CSR | atom_context_build, atom_context_w1 → atom_context_store |
+| `discovery_physical_list_calibration_20261212/` | 552,372,690 | 39785 FIT and 41019 raw 845/1,438 comparisons | list_calibration_data, fit, issue → list_calibration_grade |
+| `discovery_valence_guided_20261212/` | 1,320,506,954 | 2,930,192 exposed owner–graph alternatives | valence_guided* → 41214 |
+| `discovery_retrieval_response_20261212/` | 3,490,908,734 | 70,902 FIT, 18,038 TRAIN prices | retrieval_response, issue, shapes → retrieval_occupancy_grade |
+| `discovery_retrieval_frame_20261212/` | 3,490,863,766 | 70,902 FIT, 18,038 TRAIN prices | retrieval_frame, moments, issue → retrieval_support_grade |
+| `discovery_retrieval_v13_20261212/` | 477,955,219 | 421,417 W1 prices and standalone discovery provider | retrieval_v13, bits, issue, provider → retrieval_v13_grade and Stage B |
+| `discovery_retrieval_agree_20261212/` | 1,196,782,240 | W1/H1/NP500 raw queries and exact literals for Duplex and Agree | retrieval_agree, inputs, issue → retrieval_agree_grade, audit, retrieval_free_issue |
+| `discovery_split_moment_20261212/` | 3,490,796,862 | 70,902 FIT single, paired and cross fits and 18,038 supplied prices | split_moment → split_moment_issue → retrieval_support_grade |
+| `discovery_inverse_edit_v13_20261212/` | 3,905,934 | 20,414 v13 literal positions on 845 histories, 945 FIT links and 12,652 scan pairs | inverse_edit_v13, donors, movement, siblings, adjacent, all_scans → grades |
+| `discovery_retrieval_free_20261212/` | 813,421,322 | Balanced 141,564 production fit and 751,943 prices | retrieval_free, issue → retrieval_free_grade |
+| `discovery_ion_measure_20261212/` | 3,490,922,743 | Three 70,902 FIT high-weight decoder fits and 18,038 TRAIN prices | ion_measure → ion_measure_issue → retrieval_support_grade |
+| `discovery_v13_portable_20261212/` | 155 kB | 59392985-compatible private launcher, hooks and local eight-query replay | v13_portable → provider verification |

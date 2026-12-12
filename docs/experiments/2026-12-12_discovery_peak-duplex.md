@@ -38,3 +38,11 @@ First reconstruct only the six deleted virtual packs from signed columns and men
 | Prospective NP examples, 38 | .746812 | .761184 | .761404 |
 
 All cells except DB refer to the external operating point. Directed external vs scalar +.00550 [−.00537,.01636] and +.00102 [−.00367,.00570]. Counts external vs scalar +.00268 [−.00574,.01110] and +.00369 [−.00129,.00866]. Simultaneous intervals span zero on each of six contrasts per role, with 8,192 family draws. Directed gains on N-free O≥4 and NP example strata remain descriptive. No release decision under the preregistered rule. Directed did better on the original menu. Roster replacement, changes to the prior calibration and C/W support all changed in this intervention. The reduced correction already appears in Duplex database-only historical decisions. Retain the recreated geometry tiles for follow-up positional chemistry while they have a live research consumer.
+
+### 2026-12-12 · Follow-up geometry custody
+
+Removed four reissued C/W geometry tiles after checking their hashes and readers. Both db.npz tiles and geometry.json remain live inputs to [physical list calibration](2026-12-12_discovery_physical-list-calibration.md). Readers and grades retain every arm.
+
+### 2026-12-12 · Geometry scratch retired
+
+41210 and 41261 finished. Removed the remaining two recreated database tiles after confirmation from their final reader, no active file users and matching payload digests. Retained 50,662,830 bytes including geometry and issue receipts, evaluated scores and paired grades.

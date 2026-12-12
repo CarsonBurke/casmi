@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: split-moment
-status: running
-result: unknown
+status: completed
+result: "41230 TRAIN 18,038 RR@25 paired .60968 vs Duplex .60215, Δ+.00753 [.00170,.01337], cross .60767. Fixed joint paired .78992 vs .79070."
 topics: inverse, training-recipe, instrument-shift
 code: scripts/discovery/split_moment.py
 scratch: data/tmp/discovery_split_moment_20261212/
@@ -26,3 +26,16 @@ Profile from 41055/62/81. Fixture and plan via cpujob 2 CPUs 3 GiB 28s each .002
 ### 2026-12-12 · 41163
 
 21.21s profile 21.56 CPU-s 2.82 GiB RSS 2.14 anon, 16.54/22.87 GiB device. Warm epochs 1.542/2.056/2.055s, project 135.7s replay plus 16s setup, .044 CPU-h, 4.6 GiB worker RSS. Use 7 GiB host 25 GiB device 2 CPUs 191s, allowing for staging variation and file cache pressure.
+
+### 2026-12-12 · 41185/41203/41215/41230
+
+[Fit](../../data/tmp/discovery_split_moment_20261212/fit/fit.json) 31f36f112584c19c9256da68a3ee2d4e44652ee95db39c24e62a9eeeafe99879, 38.40/49.38/49.41s replay, 146.43 worker CPU-s, 3.96 GiB worker RSS 4.07 anon across scope. Release profile 9.22 CPU-s, 3.46 GiB RSS and 1.35 anon, 7.41 device reserved. [Issue](../../data/tmp/discovery_split_moment_20261212/issue/scores.json) b8ba630749ec77a2f5c96f495b82f627b28f9519ad7ac631fe79c045bee6deec, 44.31s sweep incl 4.15s reads, 51.22 CPU-s 3.52 GiB RSS and 1.35 anon. [41230](../../data/tmp/discovery_split_moment_20261212/grade.json) 6d98a7426fff3731e66eb259ed248de27d80e3fc616bcb02c127909a8b7123b0, 10.71 CPU-s 1.73 GiB RSS 1.18 anon.
+
+|Arm|RR|First|Recall@128|Fixed joint|5,003 contacts|13,035 clear|1,721 sparse|449 weak fixed joint|
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+|Duplex|.60215|.48373|.93569|.79070|.65701|.58109|.35733|.53269|
+|Single|.60657|.48575|.94013|.78963|.65798|.58684|.37847|.56365|
+|Paired|.60968|.48988|.94029|.78992|.66065|.59012|.37365|.55390|
+|Cross|.60767|.48631|.94013|.78978|.66265|.58656|.37596|.55941|
+
+Cross minus paired −.00201 [−.00594,.00191]. Paired minus single +.00311 [−.00164,.00786]. The only resolved full-denominator gain is against Duplex, which confounds views and regularization. Weak single joint +.03096 [.00629,.05562], secondary subgroup and multiple subgroup reads. The centered matrices share observations for rows retaining the full bundle, and two half-bundles differ in instrument and entropy. Neither the randomized measurements nor the feature centering imply conditional independence. No joint advantage established over the full panel.

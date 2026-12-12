@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-agree
-status: running
-result: unknown
+status: completed
+result: "41176–78 within formula .25 Agree RR@25 W1 .77706 vs .78051, H1 .55698 vs .55442, NP500 .83053 vs .83485. No consistent sparse transfer."
 topics: inverse, training-recipe, kaggle-serving
 code: scripts/discovery/retrieval_agree.py
 scratch: data/tmp/discovery_retrieval_agree_20261212/
@@ -47,3 +47,7 @@ Standalone provider JIT cache recorded the canonical discovery_provider module n
 | NP500 sparse 108 | .72276 | .72273 | .71893 | [−.01564,.00493] | .05554 | .05454 |
 
 Grade used 8.91/9.97/13.57 CPU-s and 1.33/2.44/2.85 GiB RSS. W1 C2 with truth in NP database (381) .76426/.75749/.75888. No reliable sparse improvement or reason to replace v13 at these slopes. Very low standalone order on H1 and NP500 requires a mapping and source audit. [38597](2026-12-12_discovery_rel-live-swap.md) comparable W1 historical absolute range. Check all input-to-price indices and signed sparse vectors, 256 literal witnesses against the original CSR packer, and separate the correct-source and listed-only native ranking opportunities. Predict much of the loss on listed answers arises from competing hypotheses. No new claims about a public query. cpujob 2 CPUs 5 GiB 64s per panel .009 CPU-h 3.5 GiB mapped RSS vs 41176–78 reads plus 2s synthetic verification and CSR page requests, <2.0 GiB anonymous.
+
+### 2026-12-12: 41189 and 41190 independent axis checks
+
+[H1 audit](../../data/tmp/discovery_retrieval_agree_20261212/h1_audit.json) 929269704b8a48221f0b656d46ab29f978e808b54a0e536d23ba7509113d86ac, 7.78 CPU-s 2.54 GiB RSS. [NP500 audit](../../data/tmp/discovery_retrieval_agree_20261212/np500_audit.json) 972e00ef681270e1072a2380f802927a176f16b5a9e70f653a4453811b9c9aaa, 10.07 CPU-s 3.12 GiB RSS/1.72 anonymous. Reordered raw sparse encodings, exact literal associations and 256 distinct fingerprint witnesses per panel matched. Among 145 H1 member hits, ignoring other-source competitors raises Duplex native RR .0530→.2442. Median 11 listed and 101 hypotheses above truth. On 478 NP500 member hits .05593→.3002, median 6 listed and 84 hypotheses above truth. Four additional NP500 answers in hypotheses. These use strictly higher scores after canonical deduplication and are optimistic conditional diagnostics. Preserving source positions in the [free decoder trial](2026-12-12_discovery_retrieval-free.md) tests actual ranking benefit without truth-dependent exclusions.

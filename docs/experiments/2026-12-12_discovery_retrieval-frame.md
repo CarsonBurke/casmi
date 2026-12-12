@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-frame
-status: running
-result: unknown
+status: completed
+result: "41121 TRAIN 18,038 RR@25 Duplex .60215, spread .58825, agree .60408. Agree sparse 1721 +.02019 [.00185,.03852] native."
 topics: inverse, training-recipe, architecture
 code: scripts/discovery/retrieval_frame_moments.py
 scratch: data/tmp/discovery_retrieval_frame_20261212/
@@ -36,3 +36,16 @@ From 41001/07. Tests and plan cpujob 2 CPUs 3 GiB 26s each, .002 CPU-h, 1 GiB RS
 ### 2026-12-12: 41109 issue profile
 
 Three windows .619/.595/.546s per 262,144 rows, 7.81 CPU-s 3.34 GiB mapped RSS and 7.41 GiB reserved. Full mlq 2 CPUs 4 GiB host 9 GiB device 117s, ~55–95 GPU-s .024 CPU-h and 3.5 GiB RSS vs 46.5s isolated sweep and ~7s fixed.
+
+### 2026-12-12: 41110 directions, 41116 issue and 41121 grade
+
+[Directions](../../data/tmp/discovery_retrieval_frame_20261212/directions.json) 1faa3d95f12786acf338cff3fca3802c72d40fc0ab0c23270d12a011842d0d18. 7.40 CPU-s, 3.40 GiB mapped RSS/1.57 anonymous. [Tape](../../data/tmp/discovery_retrieval_frame_20261212/issue/scores.json) 9e43dda11844a4ec0b4fd8004c308986234c82c3b30bab0037cd7abc44bfeaaf. 47.78 CPU-s 3.40 GiB RSS/1.24 anonymous. [Grade](../../data/tmp/discovery_retrieval_frame_20261212/grade.json) 3ef46c32b974ee8e500adb0cee8c1ed0e1743efdbbaa34cda5be88d671d82154. 9.95 CPU-s 1.76 GiB RSS/1.16 anonymous. Supplied TRAIN 18,038.
+
+| Arm | Centered query/molecule effective ranks | Native | Native change vs Duplex, simultaneous 95% | Fixed joint |
+|---|---:|---:|---:|---:|
+| Duplex | 131/110 | .60215 | — | .79070 |
+| Spread | 454/426 | .58825 | −.01390 [−.01937,−.00843] | .78711 |
+| Agree | 265/277 | .60408 | +.00193 [−.00353,.00740] | .79142 |
+| Both | 587/584 | .59587 | −.00627 [−.01206,−.00048] | .78721 |
+
+Agree sparse 1,721 +.02019 [.00185,.03852] native and +.01386 [.00115,.02656] joint, subset 1,265 without negative contact +.02541 [.00426,.04655] and +.01740 [.00207,.03272]. Simultaneous by endpoint and slice, with no adjustment across slices. Spreading increases rank without improving native ordering. Independent [production transfer](2026-12-12_discovery_retrieval-agree.md) did not reproduce the sparse advantage on fixed v13 slates.

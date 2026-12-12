@@ -64,3 +64,27 @@ Failure locus: inputs
 [Guided pass](../experiments/2026-12-12_discovery_valence-guided.md) uses all 80.77M measured donor equations with independent orderings by physical score and proximity to generated or retrieved hypotheses, with additional uncatalogued producers from the broad 40475 prefix.
 
 Failure locus: pending
+
+### 2026-12-12: Conditional transfers on directly edited structures
+
+[41214](../experiments/2026-12-12_discovery_valence-guided.md) max Tanimoto to 12 initial proposals raises measured parent support 33→76/97 synthetic NP holes under a fixed 32-source budget. Across the union of arms, five new masked NP, six new masked Enveda and one genuinely missing reached. Only the six Enveda additions remain inside 128 after physical ranking. [Transfer the earlier training law](../experiments/2026-12-12_discovery_valence-guided-law.md) to this much noisier generated support.
+
+Failure locus: objective
+
+### 2026-12-12: Repeat the ranking comparison on a common composition prior
+
+[41234](../experiments/2026-12-12_discovery_valence-guided-law.md) improved generated NP paid answers from 24 to 37 without recovering any of the five new targets under a mixture of price offsets. The earlier counts stand but the union ordering mixed adjusted and unadjusted precursors. [A corrected comparison](../experiments/2026-12-12_discovery_valence-guided-align.md) assigns a common increment across all parents yielding the same composition.
+
+Failure locus: comparison
+
+### 2026-12-12: Common-precursor control
+
+[41255](../experiments/2026-12-12_discovery_valence-guided-align.md) unified all precursor terms at fixed support. On masked NP generated-only firsts 9→17 using raw mass for all sources and up to 22 applying learned chemistry and ions. Of five new NP four now survive at 128. No new firsts among them, and the lone new genuinely unlisted target never reaches 128. More reliable parent selection does not automatically provide reliable site or source selection.
+
+Failure locus: objective
+
+### 2026-12-12: Entire archived hypothesis comparison
+
+[Transfer](../experiments/2026-12-12_discovery_valence-guided-v13.md) the owner-specific evidence from 41255 to the v13 generated source by exact child graph. Measure ranking, conditional importance of support and how many absent keys can actually be supplied.
+
+Failure locus: pending

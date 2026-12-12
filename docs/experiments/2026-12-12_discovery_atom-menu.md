@@ -32,3 +32,7 @@ Accept only signed atom, ion and joint raw logits with the full menu identity an
 ### 2026-12-12 · Primary comparison and support
 
 41216 passed five fixtures including empty menus, disjoint family routing, literal ties, source conservation, signed publication and altered-position rejection, .44 GiB anonymous. [Training](2026-12-12_discovery_atom-ion.md) predicts standalone joint over ion +.016 and +.020 on the two DB exposures. Include these contrasts in the same simultaneous bands, also ion over atom and the same two contrasts on all W1 sources. Record RR conditional on true source availability separately from full-denominator scores, including unweighted per-cell RR and reach for interpretation. All exposures remain descriptive. Repeat the fixtures on this read after final edits, same resource bounds.
+
+### 2026-12-12 · Checks before prediction
+
+41222 passed all six fixtures in 7s with .55 GiB anonymous, including independent source adjustments on an artificial 845-owner historical split. [Measurement](2026-12-12_discovery_atom-measurement.md) and [graph](2026-12-12_discovery_atom-context-store.md) producers share signed owner axes. The W1 graph inventory receipt confirms all 421,417 physical offers, including names unavailable in the first graph cache.
