@@ -93,3 +93,24 @@ def test_locked_menu():
     z[~allowed] = 1
     with pytest.raises(ValueError):
         chem.apply(market, groups, allowed, z, 0.05, market, public)
+
+
+def test_written_calibration_excludes_duplicates_and_unreachable():
+    from scripts.discovery.selection_chemistry_grade import calibration, similarity
+
+    z = np.full((3, 256), -np.inf)
+    z[0, :2] = 0.0
+    z[1, [0, 128]] = 0.0
+    truth = np.zeros_like(z, bool)
+    truth[0, [0, 128]] = True
+    truth[1, 128] = True
+    truth[2, 0] = True
+    s = calibration(z, truth)
+    assert s["all"]["n"] == 2 and s["all"]["observed"] == 1
+    assert s["all"]["mass"] == pytest.approx(0.5)
+    assert s["generated"]["nll"] == pytest.approx(np.log(2))
+    assert s["split"]["n"] == 1
+    x = np.ones((2, 19), np.uint16)
+    x[1, 0] = 14
+    x[1, 16] = 2
+    assert similarity(x, np.array([0]), np.array([1]))[0] == pytest.approx(0.75)
