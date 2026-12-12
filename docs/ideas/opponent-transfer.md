@@ -22,3 +22,7 @@ Failure locus: comparison. This fixed discriminator can be fooled even without i
 ### 2026-12-12: Condition on the same leader
 [42023](../experiments/2026-12-12_discovery_opponent-transfer.md) keeps 344 identical spectra and leader metric keys. Choosing a closer listed challenger reduces v13 bridge overlap gap +.0895→+.0040, exact runner-up matches 38→50. A retrained classifier still detects matched FIT vs W1 at .642 AUC and matched raw product identification worsens.
 Failure locus: inputs. Matching inventories by overlap does not supply the same candidates or force identical competing reaction sites.
+
+### 2026-12-12: Corrected clock draws for nominated rivals
+[42007–34](../experiments/2026-12-12_discovery_opponent-race.md) preferentially presented unresolved listed rivals, improving selected internal RR by .00852 ±.00370 family SE. On matched 3,911 owners, nominee pair accuracy moved +.00021 ±.00217, NLL worsened .01367. The conditional update trailed the rank-only control on all five exposed panels within paired uncertainty.
+Failure locus: training-signal. The eight-way objective can improve joint ranks without improving judgments against the chosen rivals. Selection around a wrong leader can spend capacity resolving unrelated alternatives. Target the evidence that separates competing reactions under matched shared support and check the learned odds directly.

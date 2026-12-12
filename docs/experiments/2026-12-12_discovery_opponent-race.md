@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: opponent-race
-status: running
-result: unknown
+status: completed
+result: "42032 balanced vs rank DB128 internal RR .79554→.80406 ±.00370 paired SE, nominee NLL worsens .01367. 42034 weaker .25 incremental update on five exposed panels, all paired intervals include zero."
 topics: training-recipe, neural-ranker, inverse
 code: scripts/discovery/opponent_race.py
 scratch: data/tmp/discovery_opponent_20261212/
@@ -44,3 +44,35 @@ After initial training observation (.53427 balanced vs .55093 rank first pass) a
 ### 2026-12-12 · Runtime calibration
 
 42027 internal assay fixture passed .60 GiB anon. Independent static review found no matching or masking discrepancy. Pair margins condition on full-menu competition, so restoring observations also changes context. The same-formula pair control matches counts and takes earliest other alternatives. The separate leader comparison includes all formulas. 41969/42012 used 3.42/3.38 device reserved and 1.93/1.87 anon while issuing this model. Reduce issuance reservation to 5 GiB device 4G host per arm. 42010 capture and backward at 8.42 GiB upper-bounds the forward-only internal replay except for the second readout and retained scores (<100 MiB), reduce assay to 10 GiB device 5G host. No change to the evaluation rules.
+
+### 2026-12-12 · 42015/16 and 42032 internal evidence
+
+Balanced 42015 c2d44b35a583742d04ab1ec4c979c4f9cafe2d88c41cefb4780da05e13e785a3 selected 22, rank 42016 88c4b181762fcdebbd0229eb242704052fae1613984e153d563bebe85900dcb8 selected 21. Shared card, 479.85/482.09s elapsed, 470.06/472.14 process CPU-s, 3.09/2.97 GiB RSS, 2.30/2.24 anon, both 8.55 GiB reserved. Common L24/32 medians ~30/32 ms shared vs 13.67/15.27 profile, validation ~4s instead of ~9s estimated from extremes. Steady step throughput matches the combined-work forecast within ~10%. Both completed 24 passes with 484 updates/pass. Selected advantage partly depends on checkpoint choice. At pass 24 balanced .80100 vs rank .79748 (+.00352).
+
+[Held comparison](../../scripts/discovery/opponent_assay.py) 42032 internal.json 00ffb52edc6926908fdd49d899b14023e2ab57dfad93f0a1ed4ccc452204fb1e. 16.86 process CPU-s, 3.53 GiB RSS/1.74 anon, 5.04 reserved. Maximum replay drift 2.99e−8. Internal retained validation after selecting minimum full NLL. Effects balanced minus rank, family-cluster SE treats selected models as fixed.
+
+| Score on 4,008 | rank | balanced | effect ±SE |
+|---|---:|---:|---:|
+| Full RR | .79554 | .80406 | +.00852 ±.00370 |
+| Full first | .68388 | .69885 | +.01497 ±.00609 |
+| Full NLL | .96012 | .95520 | −.00492 ±.01767 |
+| Strong RR | .76768 | .77442 | +.00673 |
+| Restored RR gain | .02786 | .02965 | +.00179 ±.00377 |
+
+The mechanism prediction failed. With scores fixed in 128-way competition, compare to equal counts of nontruth nominees versus earliest available same-formula nonnominees on 3,911 owners excluding the leader as an opponent. Rank already beats nominees .93412 of the time vs .97074 for others. Balanced changes these by +.00021 ±.00217 and +.00047 ±.00149. Nominee binary NLL worsens .14429→.15796 (+.01367 ±.00581), relative change versus other opponents +.00914 ±.00562. Among 1,754 correct leaders nominee accuracy moves +.00390 ±.00319 and NLL −.00109 ±.00522, among 2,157 incorrect −.00278 ±.00312 and +.02567 ±.00978. Versus all 2,243 incorrect leaders (including cross-formula) accuracy changes +.00022 ±.00622. The higher full RR does not establish a specific improvement at resolving these closer alternatives. It may involve the other tail competitors or a redistribution of errors across owners, since RR depends on the joint rank and gives substantial weight to the last inversion.
+
+### 2026-12-12 · 42030/31 sealed issues and 42034 paired grades
+
+42030 balanced d58643732d8016a1e5e5361331d949697d78879730e66f514358534ec30176c8 and 42031 rank abad32186dcad3e249addec8657b21caec6a641473a24677e98181d3b63121b2, 13.96/14.36 process CPU-s, 2.81 GiB RSS both, 1.92/2.01 anon and 3.42 reserved each. [Paired grading](../../scripts/discovery/opponent_compare.py) 42034 14.72 CPU-s 2.56 GiB RSS/1.00 anon. compare.json 79b93b6362428cd3f2e2044c3860a479cf3b9efb4aceccc2d546e489db27e83a, balanced grade 064467738a2d636f0d552cacd2fc3c1d50087d9fad30985874816a172f7a3bda, rank 975463e4e51ee1371201a08f4edf7564e3a2e0533c94a4664bf361ec413873c6. All 15 address and response alignment checks pass. Marginal 95% paired family intervals per exposed role. All owners included, including missing. First two columns are changes from incumbent with .25 × (full − strong), computed with provisional external prices. Blind removes prices during the update calculation. Full uses .25 × (full − provisional external price).
+
+| Panel | rank | balanced | balanced − rank [95%] | blind rank / balanced | full rank / balanced |
+|---|---:|---:|---|---|---|
+| history | +.000635 | −.000007 | −.000641 [−.004091,+.002481] | +.000663 / +.000006 | −.001563 / +.002589 |
+| prospective | +.005283 | +.004199 | −.001084 [−.003817,+.001580] | +.005283 / +.004547 | +.007093 / +.007237 |
+| W1 | +.000391 | +.000246 | −.000146 [−.001241,+.001081] | +.000391 / +.000277 | −.007573 / −.004987 |
+| H1 | +.004420 | −.003133 | −.007553 [−.017943,+.000005] | +.001173 / −.003133 | −.004603 / −.014479 |
+| NP500 | −.000432 | −.000606 | −.000175 [−.003330,+.002996] | −.000432 / −.000606 | −.018031 / −.014533 |
+
+W1 N-free O≥4 (253) conditional −.000552 rank and −.000822 balanced. On correct-within-top-two same-formula pairs with mean Dice ≥.90 and exclusive ≤.01, balanced − rank blind binary NLL relative to other pairs is mixed. In the table order near counts 163/314/397/34/232 and Δ NLL −.00111/−.00212/−.00056/+.00676/−.00133. Other counts 225/767/264/52/181, Δ −.00670/−.00122/−.00278/+.00243/+.00109. A small conditional loss reduction need not change ranks. These exposed panels have overlap and selection effects, especially W1 and history sharing spectra. Five directional losses cannot be interpreted as independent trials.
+
+No promotion. Sampling more high-overlap rivals made the training comparisons harder and improved internal full rank. It did not demonstrate better incremental v13 judgment. The existing exposures distinguish a useful prospective increment from an accurate production correction only weakly. A stronger intervention should target discriminating reaction evidence directly and measure its incremental likelihood at matched existing support.
