@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: compass-stub
-status: running
-result: unknown
+status: completed
+result: "42133 local Compass entry point took 43.952s on 5090 BF16, reordered 2 of 2 mixed slates, retained 1 short control and wrote the exact 400-row visible stub. Hosted execution untested."
 topics: kaggle-serving, release
 code: scripts/kaggle/v13_compass_stub*.py
 scratch: data/tmp/discovery_compass_stub_20261212/
@@ -26,3 +26,9 @@ Final revision uses the time remaining after the 60s inherited preflight instead
 ### 2026-12-12 · Offline receipt audit plan
 
 Check the local integration stamp and reject drift in downloaded source, fixture, receipt, runtime or placeholders before using a future rehearsal as evidence. No network or predictions. Budget .002 CPU-h, .25 GiB peak for one pytest file, one thread 2 GiB 29s cap, no GPU. Minimum work is one receipt and a few hundred KiB of local source plus synthetic mutations.
+
+### 2026-12-12 · Exact local entry point
+
+[42133](../../data/tmp/discovery_compass_stub_20261212/final/integration.json) ran the [generated kernel](../../data/tmp/discovery_compass_stub_20261212/final/kernel/v13_discovery.py) without calling Kaggle. Release c2783950a0d2fe5328954b703a2b0c45ec3951d36d07f937e9ec0090ff724cb8, script f42b53cf664cfacd712a7dbec37152a3b1546bd886b4f28ad298f44861cbe8b2, integration b573ecb146f8e1ff475abb6a41c23d36569aaaead4e35a48da109fa7d709177f. In 43.952s including extraction, the exact Compass fixture reordered both mixed 25-slot lists (2 firsts, 30 positions) and left one short 10-slot list unchanged. 232 paths and 30 atoms maximum, 1 block, no missing flags, unchanged list membership. Only receipt and placeholder CSV published. Torch 2.14.1+cu130 / Triton 3.8.0, RDKit 2026.03.3, Polars 1.44.2, one RTX 5090 BF16. Measured 39.57 CPU-s, 1.87 GiB anonymous, 2.37 GiB peak child RSS, .066 GiB reserved device. The earlier split included colder file reads. The launcher reads manifest sizes in the inherited preflight. The overlay does not carry an optional inverse catalogue pin. This local execution cannot establish Kaggle base-image or FP16 compatibility, cold mount throughput or hidden runtime.
+
+42135 passed 12 tests and 42159 passed all 13 with a synthetic hosted log and mutations in .34s (.01 GiB anonymous sampled on a short job). Offline `python -m scripts.kaggle.v13_compass_stub_check --local` passed. To compare already downloaded evidence use `--remote PULLED_KERNEL_DIR --output DOWNLOADED_OUTPUT_DIR` in place of `--local`. Requires two T4s, FP16, exact mounted model declaration, pinned source, receipt, stub digest, and one consistent set of log markers. The checker does not establish server-side version or status. Separate live scoring rehearsal evidence is required to test upstream engines. No uploads, protected reads or scoring actions in this experiment.

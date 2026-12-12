@@ -37,3 +37,9 @@ Failure locus: none in these fixtures. Measured byte limits apply to reaction pr
 [41898 Compass](../experiments/2026-12-12_discovery_v13-compass.md) merged conditional weak ions and a .5 member preference in native score space before applying one stable permutation. Independent joining and sorting reproduced all H1 live8 scores. 77 of 120 leading positions changed, no winners.
 
 Failure locus: none for the eight-query implementation. [Exposed portfolio sensitivity](../experiments/2026-12-12_discovery_portfolio-treatment.md) still permits reversal under small changes to population weights.
+
+### 2026-12-12: Visible-only Compass preflight
+
+[42133](../experiments/2026-12-12_discovery_compass-stub.md) kept the original scoring path and checked the mounted runtime and actual Compass merger on synthetic slates with three visible acquisitions. Two eligible lists changed and the short control was preserved. The local 5090 BF16 entry point finished in 43.952s.
+
+Failure locus: implementation. An earlier nested alarm could extend the intended deadline. The final wrapper deducts the inherited check from the whole budget. Hosted cold mounts, T4 FP16 and full upstream scoring remain outside the local measurement.

@@ -7,6 +7,10 @@ import pytest
 
 from scripts.kaggle import v13_compass_stub as stub
 
+pytestmark = pytest.mark.skipif(
+    not (stub.COMPASS / "release.json").exists(), reason="needs signed 41898 Compass release"
+)
+
 
 @pytest.fixture
 def code(monkeypatch, tmp_path):
@@ -119,3 +123,56 @@ def test_score_path_and_meta_are_unchanged():
         assert before[key] == after[key]
     assert meta["is_private"] and not meta["enable_internet"]
     assert meta["model_sources"] == [spec["mount"]]
+
+
+@pytest.mark.skipif(not (stub.ROOT / "integration.json").exists(), reason="needs local 42133 evidence")
+def test_offline_audit_rejects_mismatched_host(tmp_path):
+    import json
+
+    from scripts.kaggle import v13_compass_stub_check as checker
+
+    assert checker.check()["hosted"] is False
+    remote, output = tmp_path / "remote", tmp_path / "output"
+    remote.mkdir()
+    output.mkdir()
+    kernel = stub.ROOT / "kernel"
+    meta = json.loads((kernel / "kernel-metadata.json").read_bytes())
+    meta["code_file"] = stub.SLUG + ".py"
+    (remote / meta["code_file"]).symlink_to(kernel / "v13_discovery.py")
+    (remote / "kernel-metadata.json").write_text(json.dumps(meta))
+    (output / "submission.csv").symlink_to(stub.ROOT / "verify/output/submission.csv")
+    record = json.loads((stub.ROOT / "integration.json").read_bytes())["record"]
+    receipt = output / "commit_stub_receipt.json"
+    receipt.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="two T4"):
+        checker.check(remote, output)
+    record["cuda"].update(device_count=2, devices=[{"name": "Tesla T4"}] * 2)
+    fixture = record["fixture"]
+    fixture["runtime"]["device"] = "Tesla T4"
+    receipt.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="FP16"):
+        checker.check(remote, output)
+    fixture["ion"]["dtype"] = "torch.float16"
+    receipt.write_text(json.dumps(record))
+    spec = stub.material()[0]
+    log = output / (stub.SLUG + ".log")
+    lines = ["v13 evidence " + spec["stage"] + " " + spec["provider"]]
+    for marker, key in [
+        ("Ion result ", "ion"),
+        ("Compass result ", "policy"),
+        ("v13 contrasts ", "contrast"),
+        ("Fixture runtime ", "runtime"),
+    ]:
+        lines.append(marker + json.dumps(fixture[key]))
+    lines.append("Compass preflight complete " + str(record["total_seconds"]))
+    entries = [dict(stream_name="stdout", data=line + "\n") for line in lines]
+    log.write_text(json.dumps(entries))
+    assert checker.check(remote, output)["hosted"]
+    log.write_text(json.dumps(entries + entries))
+    with pytest.raises(ValueError, match="wrong v13 evidence"):
+        checker.check(remote, output)
+    log.write_text(json.dumps(entries))
+    fixture["policy"]["vs_weak_positions"] += 1
+    receipt.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="disagree"):
+        checker.check(remote, output)
