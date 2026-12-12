@@ -12,6 +12,7 @@ from threadpoolctl import threadpool_limits
 from casmi import usage
 from casmi.eval.transfer import checked
 from scripts.discovery import analog_memory_presence_isolate as issue
+from scripts.discovery import analog_memory_presence_late as late
 from scripts.discovery import inverse_writer as io
 from scripts.discovery import novel_physical_grade as judge
 from scripts.discovery.frontier_real import require
@@ -20,6 +21,7 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 ROOT = issue.ROOT
 PIN = "36e1c834c03df1a39798459f2635979b3f572284c733a44cfa43d0cbc212d89b"
 GRADE = "5609c346875163a49f81cbe70265e9813944b4c8756ff4dcfa82360a6695045e"
+LATE = "881e3561705e22592b53b6868d0127b79101f8c84acf067e5debefa40f99f220"
 MATCH = dict(
     history="1fdea6d0ca595aabd7ea19fbf2902b15d403c3a39efab7db7888081f659ef9fc",
     prospective="04dcfb01dcd282ac51d7ac726a15d1e595db525d4e7cbe73f43c392cab60be92",
@@ -61,6 +63,8 @@ def read_report(path, pin):
 def binding():
     return dict(
         lock=PIN,
+        late=LATE,
+        verified=late.binding(),
         permissions=GRADE,
         matched=MATCH,
         orders=issue.binding(),
@@ -96,11 +100,7 @@ def openings(role, x):
 
 
 def evaluation(role, x, sealed):
-    cross = issue.issued.policy.Classes.build(x.alias, x.alias.shape[1])
-    code = x.index[:, 128:].ravel()[cross.repeated]
-    mixed = np.maximum.reduceat(code, cross.starts) != np.minimum.reduceat(code, cross.starts)
-    print(role, "alias formulas", int(mixed.sum()), "of", len(mixed), flush=True)
-    require(not mixed.any(), "metric winner may change after precursor correction")
+    altered, variants = late.locked(LATE, role, x)
     y, previous = openings(role, x)
     masks = judge.split(y, "mask_")
     correct = y["physical"]
@@ -122,6 +122,18 @@ def evaluation(role, x, sealed):
     strict = masks["outside" if role == "history" else "train_and_v13_clear"]
     summary = {}
     for a, arm in enumerate(ARMS):
+        alternative = {}
+        for name, z in variants.get(arm, {}).items():
+            p = POLICIES.index(name)
+            corrected, corrected_loss = base.decompose(
+                z, target[altered], x.group[altered], y["known"][altered]
+            )
+            delta = corrected - credit[a, p, altered]
+            alternative[name] = dict(
+                changed=int((delta != 0).any(1).sum()),
+                delta=delta.sum(0).tolist(),
+                decomposition=(corrected_loss - loss[a, p, altered]).sum(0).tolist(),
+            )
         scores = {k: dict(rr=credit[a, p, :, 0]) for p, k in enumerate(POLICIES)}
         points, conf = base.control.compare(role, y["family"], masks, scores, PAIRS)
         clear, cconf = base.control.compare(
@@ -154,7 +166,12 @@ def evaluation(role, x, sealed):
                 decomposition=conflict.sum(1).tolist(),
             )
         summary[arm] = dict(
-            points=points, confidence=conf, clear=clear, clear_confidence=cconf, detail=detail
+            alternative=alternative,
+            points=points,
+            confidence=conf,
+            clear=clear,
+            clear_confidence=cconf,
+            detail=detail,
         )
         print(role, arm, {k: round(v, 6) for k, v in points.items()}, flush=True)
     return summary, dict(credits=credit, loss=loss, top=top)
