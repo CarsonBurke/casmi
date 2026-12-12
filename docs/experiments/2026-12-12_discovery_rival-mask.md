@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rival-mask
-status: running
-result: unknown
+status: completed
+result: 41700, 41707, 41716. Exact K4 returns 7398/57850 withdrawn and 100/1790 natural FIT targets. At 20% withdrawals on 4339 owners in held families raw within-formula RR .20837, fitted H penalty .38546, H-last .38459.
 topics: inverse, generation, training-recipe, eval-protocol
 code: scripts/discovery/rival_mask*.py
 scratch: data/tmp/discovery_rival_mask_20261212/
@@ -98,3 +98,17 @@ Additional fixtures for alias precedence, ties, compact lookup and refill. .003 
 [41707](../../data/tmp/discovery_rival_mask_20261212/verified.json) f6616ea49873b478f9ddf7a41f3a6502dc35d5f1bf3f493f103392ba868886e9 checked all concatenated graph, bridge and ring payloads, all 25,342,995 active positions and 513 explicit gathers. 5.14s 5.80 scope CPU-s 1.77 GiB RSS/1.13 anonymous, 5.74 GiB device. Gpulog shared 430W/14.8. Independent review confirmed masking, visible-only alias priority, active consumer role and sentinel handling. Convert invalid View.position to −1 before graph gathering. Keep positions, class tokens and original labels out of features. bank.train and .validation follow original K128 evaluability, bank.held is the full family mask required when H can recover absent answers. No claims about domain transfer or stack fit.
 
 Search source penalty and intervene found 39844 [analog odds](2026-12-12_discovery_analog-odds.md), [current learned attempt](2026-12-12_discovery_atom-intervene.md). Quantify source-price requirement independently on the exact bank. Same-formula native-only oracle formula grade. Absent labels earn zero. Fit the optimal constant logit penalty to H on training families within each upstream receiving fold independently. Sweep every crossing exactly for mixture p=.0625,.20,.50 of the withdrawn world (delete original K15 truth, all other owners unchanged) and 1−p intact. These are counterfactual weights, not a distribution inferred from v13. Source-last guard +∞ (still pays generated when last), no H, raw, and per-answer source priority ceiling are separate. Predict ≥10k intact DB firsts lost to generated at raw price, positive fitted penalties for all folds, ≥.02 restored RR on full held at p=.20 vs unadjusted. Report family-clustered conditional uncertainty, intact and natural/withdrawn denominators, conditional payable and validation strata. Not independent of earlier decisions on these same families. 2 CPUs 3 GiB 38s .004 CPU-h 1.4 GiB RSS/1.0 anonymous, 2×1.63M visible comparisons, ≤.6M native crossings, 8192 family multipliers vs .5 GiB imports. No graph computation.
+
+### 2026-12-12: 41716 source penalty
+
+41715 passed all six fixtures including simultaneous breakpoint ties and comparison against complete literal reranks. [41716 response](../../data/tmp/discovery_rival_mask_20261212/frontier.json) 9f6d57aaadef67bab92cb94a2cfab60ca94687d296f217a1832048c3f77963b1 3.90 process CPU-s 1.03 GiB RSS/.59 anonymous. Every query has one view in each world, with weight p for the forced withdrawal world. Formula given at evaluation. Adjusted subtracts the separately trained penalty for each of four receiver folds. Interval is 95% Rademacher family multiplier on conditional held gain vs raw using fixed prices and no refit. No learned ranking model involved.
+
+| p | Full held n | Raw | Adjusted | DB alone | H always last | Correct source given | Gain vs raw interval |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| .0625 | 4339 | .23462 | .44973 | .44913 | .44960 | .45378 | [.20553,.22476] |
+| .20 | 4339 | .20837 | .38546 | .38326 | .38459 | .39740 | [.16874,.18535] |
+| .50 | 4339 | .15109 | .24683 | .23954 | .24276 | .27440 | [.09009,.10135] |
+
+A raw H offer beats 16,362 intact native DB winners. At p=.20 the fitted penalty spans 5.377–5.793. Held listed winners rise from 498 to 1515 of 3531, conditional RR .30265→.58820. Held payable withdrawals fall from 147 to 1 first of 456, conditional RR .52693→.11546. Only 5 of 136 held natural absences are payable. No first under either arm. Much of the apparent gain against raw is available by assigning H last. Even p=.50 gives 4/456 firsts after calibration. These exact optima are for one constant H penalty and the raw ordering within each source. The exposed evidence supports explicitly testing whether a learned reader can detect an opportunity to overturn a plausible listed winner. These results do not estimate the competition's missing fraction.
+
+The frozen release supplies [atom-intervene](2026-12-12_discovery_atom-intervene.md). Regenerate with rival_mask, geometry, products, bits, price, rank, draw, render (profile then worker), collision, public via keys_cli, alias, physical, release. Grades run separately via grade, judge and frontier. Keep the signed payloads under data/tmp/discovery_rival_mask_20261212 (1.112 GB). Transient descriptor files were removed.
