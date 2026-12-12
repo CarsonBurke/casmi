@@ -28,6 +28,8 @@ from casmi.chem import metric_key  # noqa: E402
 from casmi.e2s.kpack import PackedSpectra  # noqa: E402
 from casmi.molstore import Heavy3CutMolStore, mol_cache  # noqa: E402
 from casmi.v33.serve_pipeline import (  # noqa: E402
+    empty_slate_digest,
+    full_slate_inference,
     load_joint_v33_checkpoint,
     rank_joint_predictions_top_k,
     resolve_serve_amp_dtype,
@@ -44,12 +46,14 @@ from scripts.v33.eval_joint_v33_panel import (  # noqa: E402
 )
 
 
-def verify_export(root: Path, ckpt: Path) -> dict[str, Any]:
+def verify_export(root: Path, ckpt: Path, *, training_cache: dict[str, str] | None = None) -> dict[str, Any]:
     """Verify all files, including mutable store indices and data, before deserializing."""
     path = root / "receipt.json"
     receipt = json.loads(path.read_text())
     if receipt["version"] != 1 or receipt["assembly_only"] is not True:
         raise ValueError("Expected a stage-6 export")
+    if receipt.get("training_cache") != training_cache:
+        raise ValueError("Training cache binding differs or is ineligible for isolated replay")
     if receipt["provenance"]["checkpoint_sha256"] != slate_file_sha256(ckpt):
         raise ValueError("Checkpoint differs from the Forward used to seed Pass-2")
     files = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p != path}
@@ -69,6 +73,25 @@ def _check_shard(bags, metas, cache, spectra, receipt) -> None:
     for bag, m in zip(bags, metas, strict=True):
         if semantic_slate_digest(bag, m, spectra, rows) != receipt["digests"].get(m["query_id"]):
             raise ValueError(f"{m['query_id']}: semantic slate digest mismatch")
+
+
+def _verified_empty_support(receipt: dict[str, Any], spectra: PackedSpectra) -> list[str]:
+    """Only an explicitly attested catalogue miss may lack a scored bag."""
+    if "catalogue_exclusions_sha256" not in receipt["provenance"]:
+        if "empty_support" in receipt or "empty_scan_ids" in receipt:
+            raise ValueError("Empty support requires catalogue replay")
+        return []
+    empty = receipt["empty_support"]
+    scans = receipt["empty_scan_ids"]
+    if empty != list(scans) or empty != [uid for uid in receipt["roster"] if uid in scans]:
+        raise ValueError("Empty support differs from the capture roster")
+    for uid, sids in scans.items():
+        if not isinstance(sids, list) or any(type(i) is not int for i in sids):
+            raise ValueError(f"{uid}: invalid empty support scan IDs")
+        actual = empty_slate_digest(uid, np.asarray(sids, dtype=np.int64), spectra)
+        if actual != receipt["digests"][uid]:
+            raise ValueError(f"{uid}: empty support digest mismatch")
+    return empty
 
 
 def _offline_ranking(g: pl.DataFrame, meta: dict[str, Any]) -> dict[str, Any]:
@@ -113,9 +136,7 @@ def score_shard(model, bags, metas, ms, spectra, key_rows, *, check_serving: boo
     """Use the panel reference scorer with full slates. Never pass targets into either model."""
     if any(b.target != -1 or np.any(m["is_true"]) for b, m in zip(bags, metas, strict=True)):
         raise ValueError("Replay scoring requires unlabelled bags")
-    default_cfg = model.joint_cfg
-    try:
-        model.joint_cfg = replace(default_cfg, fast_eval_kernels=False)
+    with full_slate_inference(model, bags, fast_eval_kernels=False):
         df = run_joint_inference(
             model,
             bags,
@@ -125,8 +146,6 @@ def score_shard(model, bags, metas, ms, spectra, key_rows, *, check_serving: boo
             batch_size=1,
             use_bf16=resolve_serve_amp_dtype("auto", model._device()) == torch.bfloat16,
         )
-    finally:
-        model.joint_cfg = default_cfg
     df = bind_issued_keys(df, key_rows).drop("is_true")
     checks = {}
     groups = df.partition_by("qid", maintain_order=True)
@@ -135,15 +154,16 @@ def score_shard(model, bags, metas, ms, spectra, key_rows, *, check_serving: boo
         if check_serving:
             checks[m["query_id"]] = ref
     if check_serving:
-        outs, stats = score_joint_bags_v33(
-            model,
-            bags,
-            ms,
-            spectra,
-            batch_size=1,
-            amp_dtype=amp_dtype,
-            strict_no_failsafe=True,
-        )
+        with full_slate_inference(model, bags):
+            outs, stats = score_joint_bags_v33(
+                model,
+                bags,
+                ms,
+                spectra,
+                batch_size=1,
+                amp_dtype=amp_dtype,
+                strict_no_failsafe=True,
+            )
         if stats["n_fp32_fallbacks"]:
             raise ValueError("Unexpected fallback in same-slate scorer")
         for m, g, out in zip(metas, groups, outs, strict=True):
@@ -187,11 +207,13 @@ def main(argv=None) -> int:
         raise ValueError("Duplicate query in replay roster")
     dev = torch.device(args.device)
     amp_dtype = resolve_serve_amp_dtype(args.amp_dtype, dev)
-    model, _, _ = load_joint_v33_checkpoint(
-        args.joint_ckpt, device=dev, min_k_total=640, fast_eval_kernels=True
-    )
+    model, _, _ = load_joint_v33_checkpoint(args.joint_ckpt, device=dev, fast_eval_kernels=True)
     ms = Heavy3CutMolStore(cache)
     spectra = PackedSpectra.load(root / "spectra")
+    empty = _verified_empty_support(receipt, spectra) if receipt is not None else []
+    requested.difference_update(empty)
+    if empty and pl.scan_parquet(key_path).filter(pl.col("uid").is_in(empty)).select(pl.len()).collect().item():
+        raise ValueError("Unexpected issued drawings for empty support")
     args.output_dir.mkdir(parents=True, exist_ok=False)
     seen: dict[str, None] = {}
     checks = {}
@@ -231,10 +253,11 @@ def main(argv=None) -> int:
         df.write_parquet(args.output_dir / f"scores_{i:05d}.parquet")
         checks.update(same)
         del bags, metas, df
-    if seen.keys() != requested or (receipt is not None and list(seen) != roster):
+    if seen.keys() != requested or (receipt is not None and list(seen) != [u for u in roster if u in requested]):
         raise ValueError("Missing or reordered query")
     summary = {
         "roster": roster,
+        "empty_support": empty,
         "checks": checks,
         "receipt_sha256": slate_file_sha256(root / "receipt.json") if receipt is not None else None,
     }

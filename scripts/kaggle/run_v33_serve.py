@@ -20,9 +20,11 @@ Unified single-model serving pipeline (NO stale Forward-v8 checkpoint or detache
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 from collections.abc import Callable, Sequence
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -56,8 +58,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     replay = p.add_mutually_exclusive_group()
     replay.add_argument("--export-slates", type=Path, help="Export unlabelled stage-6 inputs only to a new directory")
-    replay.add_argument("--slate-digests", type=Path, help="Write ordered input hashes during a normal raw rerun")
-    p.add_argument("--reference-exclusions", type=Path, help="Rule-4 numeric reference indices by raw query ID")
+    replay.add_argument(
+        "--slate-digests", type=Path, help="Write ordered input hashes during a normal raw rerun"
+    )
+    p.add_argument(
+        "--reference-exclusions",
+        type=Path,
+        help="Numeric reference rows per raw ID for Rule 4, or globally withheld for catalogue replay",
+    )
+    p.add_argument(
+        "--catalogue-exclusions",
+        type=Path,
+        help="Development replay only. One global mask of isomer and curated row ordinals, with input hashes",
+    )
+    p.add_argument(
+        "--training-export-cache",
+        type=Path,
+        help="Existing CSR cache root for a step-zero, masked training export only",
+    )
+    p.add_argument("--writer-offers", type=Path, help="Pinned raw V5 proposals for masked development only")
 
     # Core v33 joint checkpoint (or Forward-v10 init for dry/verification runs)
     p.add_argument("--joint-ckpt", type=Path, default=None, help="Path to JointForwardPairformerV33 checkpoint (.pt)")
@@ -145,8 +164,53 @@ def _load_isorefine_runner(ckpt: Path | None, trunk_ckpt: Path | None, *, device
     return IsoRefineServeRunner.load(ckpt, specuni_ckpt_path=trunk_ckpt, device=device)
 
 
-def _read_exclusions(path: Path, uids: list[str], n_spec: int) -> dict[str, np.ndarray]:
-    masks = json.loads(path.read_text(encoding="utf-8"))
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate field in exclusion file")
+    return result
+
+
+def _global_rows(rows: Any, name: str, *, limit: int = 2**63) -> np.ndarray:
+    if (
+        not isinstance(rows, list)
+        or any(type(i) is not int or not 0 <= i < limit for i in rows)
+        or any(i >= j for i, j in pairwise(rows))
+    ):
+        raise ValueError(f"{name}: expected strictly increasing integer row indices in range")
+    ids = np.asarray(rows, dtype=np.int64)
+    ids.setflags(write=False)
+    return ids
+
+
+def _read_exclusions(
+    path: Path,
+    uids: list[str],
+    n_spec: int,
+    *,
+    expected_sha256: str | None = None,
+    require_global: bool = False,
+) -> dict[str, np.ndarray]:
+    raw = path.read_bytes()
+    if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("Reference exclusions changed during replay")
+    masks = json.loads(raw, object_pairs_hook=_unique_fields)
+    global_fields = {"version", "roster", "global_rows"}
+    global_mask = isinstance(masks, dict) and set(masks) == global_fields
+    if require_global:
+        if (
+            not global_mask
+            or type(masks["version"]) is not int
+            or masks["version"] != 1
+            or not uids
+            or len(set(uids)) != len(uids)
+            or masks["roster"] != uids
+        ):
+            raise ValueError("Expected one global reference mask with the exact raw query roster")
+        shared = _global_rows(masks["global_rows"], "global_rows", limit=n_spec)
+        return dict.fromkeys(uids, shared)
+    if global_mask:
+        raise ValueError("Global reference mask requires catalogue exclusions")
     if not isinstance(masks, dict) or set(masks) != set(uids) or len(masks) != len(uids):
         raise ValueError("Reference masks and raw query roster differ")
     for uid, ids in masks.items():
@@ -157,36 +221,176 @@ def _read_exclusions(path: Path, uids: list[str], n_spec: int) -> dict[str, np.n
     return {uid: np.asarray(ids, dtype=np.int64) for uid, ids in masks.items()}
 
 
+def catalogue_input_hashes(
+    test_pq: Path,
+    reference_exclusions: Path,
+    isomers_index_dir: Path,
+    curated_prior: Path,
+    curated_missing: Path,
+    reflib_v2: Path,
+) -> dict[str, str]:
+    """Bind row ordinals to the exact query, library and catalogue identity tables.
+
+    This verifies the source row spaces. The external judge owns alias closure
+    and the decision which rows to withhold. No answers enter this process.
+    """
+    paths = {
+        "test_pq": test_pq,
+        "reference_exclusions": reference_exclusions,
+        "curated_prior": curated_prior,
+        "curated_missing": curated_missing,
+    }
+    for prefix, root, names in (
+        ("isomers", isomers_index_dir, ("ik14", "group_off", "group_mass", "key_rows", "key")),
+        ("reflib", reflib_v2, ("mol_metric_key", "mol_ik14", "spec_mol", "spec_orig_row")),
+    ):
+        paths.update({f"{prefix}/{name}.npy": root / f"{name}.npy" for name in names})
+    return {name: slate_file_sha256(path) for name, path in paths.items()}
+
+
+def _read_catalogue_exclusions(path: Path, expected: dict[str, str]) -> tuple[dict[str, np.ndarray], str]:
+    """Read global numeric masks only. The loaders check bounds against the original row counts."""
+    raw = path.read_bytes()
+    payload = json.loads(raw, object_pairs_hook=_unique_fields)
+    columns = ("isomer_rows", "curated_prior_rows", "curated_missing_rows")
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"version", "sha256", *columns}
+        or type(payload["version"]) is not int
+        or payload["version"] != 1
+    ):
+        raise ValueError("Unexpected catalogue mask schema")
+    if payload["sha256"] != expected:
+        raise ValueError("Catalogue mask and input fingerprints differ")
+    masks = {name: _global_rows(payload[name], name) for name in columns}
+    return masks, hashlib.sha256(raw).hexdigest()
+
+
+def _require_masked_assets(args: argparse.Namespace) -> None:
+    """Optional inference assets must not disappear silently from the masked comparison."""
+    required = {
+        "--spec2fp-ckpt": args.spec2fp_ckpt,
+        "--brics-index": args.brics_index,
+        "--isorefine-ckpt": args.isorefine_ckpt,
+        "--isorefine-trunk-ckpt": args.isorefine_trunk_ckpt,
+        "--a1-priors": args.a1_priors,
+        "isomer fp.npy": (args.isomers_morgan2_dir or args.isomers_index_dir) / "fp.npy",
+    }
+    for name, path in required.items():
+        if path is None or not path.is_file():
+            raise FileNotFoundError(f"Catalogue replay requires {name} ({path})")
+    if args.templates_store is None or not args.templates_store.is_dir():
+        raise FileNotFoundError(f"Catalogue replay requires --templates-store ({args.templates_store})")
+
+
 def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = build_parser().parse_args(argv)
-    eff_dev_str = ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else str(args.device)
+    replay = args.export_slates is not None or args.slate_digests is not None
+    writer = None
+    if args.writer_offers is not None and (
+        args.catalogue_exclusions is None or args.slate_digests is None or args.training_export_cache is not None
+    ):
+        raise ValueError("Writer offers require a full masked development replay")
+    if args.training_export_cache is not None and (
+        args.export_slates is None or args.catalogue_exclusions is None
+    ):
+        raise ValueError("Shared training cache is restricted to masked assembly-only exports")
+    if args.catalogue_exclusions is not None and (
+        not replay
+        or args.reference_exclusions is None
+        or args.reflib_v2 is None
+        or args.isomers_index_dir is None
+        or args.curated_prior is None
+        or args.curated_missing is None
+        or args.analog_store is not None
+        or args.max_queries is not None
+    ):
+        raise ValueError(
+            "Catalogue masks require full replay, reference exclusions and explicit catalogue files"
+        )
+    eff_dev_str = (
+        ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else str(args.device)
+    )
     eff_device = torch.device(eff_dev_str)
     amp_dtype = resolve_serve_amp_dtype(args.amp_dtype, eff_device)
 
     test_pq = args.test_parquet or discover_input_file(args.input_dir, "test.parquet")
     if test_pq is None or not test_pq.is_file():
-        raise FileNotFoundError(f"Could not locate test.parquet (checked {args.test_parquet} and {args.input_dir})")
+        raise FileNotFoundError(
+            f"Could not locate test.parquet (checked {args.test_parquet} and {args.input_dir})"
+        )
 
     bags = load_test_bags(test_pq, max_queries=args.max_queries)
     logger.info("Loaded %d sanitized query bags from %s", len(bags), test_pq)
 
     capture = None
-    if args.export_slates is not None or args.slate_digests is not None:
-        if (args.joint_ckpt is None or not args.joint_ckpt.is_file() or args.no_ema
-                or not args.strict_no_failsafe or not args.pin_ppm_cal or args.mol_store is not None
-                or reflib_exclude_fn is not None):
-            raise ValueError("Replay requires a joint checkpoint, default EMA, strict pinned ppm and a fresh store")
-        skip = {"export_slates", "slate_digests", "output_csv", "report_json", "input_dir",
-                "test_parquet", "joint_ckpt", "reference_exclusions"}
-        capture = ServeSlateCapture(
-            export_dir=args.export_slates, digest_path=args.slate_digests,
-            provenance={
-                "test_sha256": slate_file_sha256(test_pq),
-                "checkpoint_sha256": slate_file_sha256(args.joint_ckpt),
-                "exclusions_sha256": slate_file_sha256(args.reference_exclusions) if args.reference_exclusions else None,
-                "policy": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items() if k not in skip},
+    excluded = None
+    if replay:
+        if (
+            args.joint_ckpt is None
+            or not args.joint_ckpt.is_file()
+            or args.no_ema
+            or not args.strict_no_failsafe
+            or not args.pin_ppm_cal
+            or args.mol_store is not None
+            or reflib_exclude_fn is not None
+        ):
+            raise ValueError(
+                "Replay requires a joint checkpoint, default EMA, strict pinned ppm and a fresh store"
+            )
+        skip = {
+            "export_slates",
+            "slate_digests",
+            "output_csv",
+            "report_json",
+            "input_dir",
+            "test_parquet",
+            "joint_ckpt",
+            "reference_exclusions",
+            "catalogue_exclusions",
+            "training_export_cache",
+            "writer_offers",
+        }
+        provenance = {
+            "checkpoint_sha256": slate_file_sha256(args.joint_ckpt),
+            "policy": {
+                k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items() if k not in skip
             },
+        }
+        if args.catalogue_exclusions is not None:
+            _require_masked_assets(args)
+            hashes = catalogue_input_hashes(
+                test_pq,
+                args.reference_exclusions,
+                args.isomers_index_dir,
+                args.curated_prior,
+                args.curated_missing,
+                args.reflib_v2,
+            )
+            excluded, digest = _read_catalogue_exclusions(args.catalogue_exclusions, hashes)
+            if args.writer_offers is not None:
+                from casmi.v33.writer_union import RECEIPT_SHA256, WriterOffers
+
+                writer = WriterOffers.load(args.writer_offers, test_pq)
+                provenance["writer_offers_sha256"] = RECEIPT_SHA256
+            provenance.update(
+                test_sha256=hashes["test_pq"],
+                exclusions_sha256=hashes["reference_exclusions"],
+                catalogue_exclusions_sha256=digest,
+            )
+        else:
+            provenance.update(
+                test_sha256=slate_file_sha256(test_pq),
+                exclusions_sha256=slate_file_sha256(args.reference_exclusions)
+                if args.reference_exclusions
+                else None,
+            )
+        capture = ServeSlateCapture(
+            export_dir=args.export_slates,
+            digest_path=args.slate_digests,
+            provenance=provenance,
+            training_cache=args.training_export_cache,
         )
     min_k = int(args.max_candidates) + max(0, int(args.isorefine_max_candidates))
     if args.joint_ckpt is not None and args.joint_ckpt.is_file():
@@ -204,6 +408,14 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         )
     else:
         raise FileNotFoundError("Provide --joint-ckpt (or --init-from-forward-ckpt for verification)")
+    if excluded is not None:
+        # Stage-6 training exports also wrap a trained OOF Forward at joint step zero.
+        if not ckpt_meta.get("used_ema") or (args.slate_digests and (ckpt_meta.get("step") or 0) <= 0):
+            raise ValueError("Catalogue replay requires EMA and raw scoring requires a trained joint model")
+        if args.training_export_cache is not None and ckpt_meta.get("step") != 0:
+            raise ValueError("Shared training cache requires a step-zero OOF Forward wrapper")
+        if not joint_model.pairformer.cfg.use_template_track or joint_model.joint_cfg.max_templates <= 0:
+            raise ValueError("Catalogue replay requires a template-enabled checkpoint")
     logger.info("Loaded JointForwardPairformerV33: %s (amp=%s)", json.dumps(ckpt_meta), amp_dtype)
 
     spec2fp_scorer = (
@@ -211,17 +423,35 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         if (args.spec2fp_ckpt is not None and args.spec2fp_ckpt.is_file())
         else None
     )
-    curated = CuratedCatalogue.load(args.curated_prior, args.curated_missing)
+    if excluded is None:
+        curated = CuratedCatalogue.load(args.curated_prior, args.curated_missing)
+    else:
+        curated = CuratedCatalogue.load(
+            args.curated_prior,
+            args.curated_missing,
+            exclude_prior_rows=excluded["curated_prior_rows"],
+            exclude_missing_rows=excluded["curated_missing_rows"],
+        )
     retriever = WholeDBRetriever.load(
         args.isomers_index_dir,
         isomers_morgan2_dir=args.isomers_morgan2_dir,
         a1_priors_path=args.a1_priors,
     )
+    if excluded is not None:
+        if retriever is None or retriever.fp_u64 is None or retriever.a1_u8 is None:
+            raise ValueError("Catalogue masking requires a complete isomer index")
+        retriever = retriever.without_rows(excluded["isomer_rows"])
     reflib = _load_reflib_v2(args.reflib_v2)
     if args.reference_exclusions is not None:
         if reflib_exclude_fn is not None or reflib is None or capture is None:
             raise ValueError("Rule-4 reference masks require a library, one mask source and replay mode")
-        masks = _read_exclusions(args.reference_exclusions, [b.molecule_id for b in bags], reflib.n_spec)
+        masks = _read_exclusions(
+            args.reference_exclusions,
+            [b.molecule_id for b in bags],
+            reflib.n_spec,
+            expected_sha256=capture.provenance["exclusions_sha256"],
+            require_global=excluded is not None,
+        )
 
         def _exclude(bag, scans):
             return masks[bag.molecule_id]
@@ -241,6 +471,11 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         else None
     )
     isorefine_runner = _load_isorefine_runner(args.isorefine_ckpt, args.isorefine_trunk_ckpt, device=eff_dev_str)
+    if excluded is not None:
+        if any(asset is None for asset in (spec2fp_scorer, brics_index, isorefine_runner, sketch_store)):
+            raise ValueError("Missing catalogue replay asset")
+        if sketch_store.n_spectra != reflib.n_spec:
+            raise ValueError("Template and reference spectrum row counts differ")
 
     report = run_v33_serving(
         bags=bags,
@@ -289,7 +524,9 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         stage_deadline_s=args.stage_deadline_s,
         strict_no_failsafe=args.strict_no_failsafe,
         slate_capture=capture,
+        **({"writer_offers": writer} if writer is not None else {}),
     )
+    ckpt_meta["effective_k_total"] = max(ckpt_meta["effective_k_total"], report["max_slate_size"])
     report["checkpoint_meta"] = ckpt_meta
     if args.report_json is not None:
         args.report_json.parent.mkdir(parents=True, exist_ok=True)

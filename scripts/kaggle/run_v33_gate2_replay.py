@@ -438,7 +438,9 @@ def _reference_exclusions(
     return masks
 
 
-def _write_raw_test_parquet(chosen: list[tuple[str, str]], data_root: Path, out_pq: Path) -> None:
+def _write_raw_test_parquet(
+    chosen: list[tuple[str, str]], data_root: Path, out_pq: Path, *, aliases: dict[str, str] | None = None,
+) -> None:
     q_df = pl.read_parquet(data_root / "data/splits/queries.parquet", columns=["mol_id", "spectra"])
     mid_to_sids = dict(zip(q_df["mol_id"].to_list(), q_df["spectra"].to_list(), strict=True))
     sstore = SpectrumStore(data_root / "data/corpus/spectra_store")
@@ -464,8 +466,8 @@ def _write_raw_test_parquet(chosen: list[tuple[str, str]], data_root: Path, out_
                 ce_list = []
             rows.append(
                 {
-                    "molecule_id": uid,
-                    "spectrum_id": f"s_{si}",
+                    "molecule_id": uid if aliases is None else aliases[uid],
+                    "spectrum_id": f"s_{si}" if aliases is None else f"r{len(rows)}",
                     "ms2_mzs": mzs.astype(np.float64).tolist(),
                     "ms2_normalized_intensities": ints.astype(np.float64).tolist(),
                     "base_peak_intensity": 1.0,

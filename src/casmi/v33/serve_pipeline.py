@@ -35,11 +35,11 @@ import resource
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import polars as pl
@@ -107,6 +107,9 @@ from casmi.v33.joint_forward_pairformer import (
     pack_mol_scan_instances,
     score_bag_candidates_differentiable,
 )
+
+if TYPE_CHECKING:
+    from casmi.v33.writer_union import WriterOffers
 
 logger = logging.getLogger(__name__)
 
@@ -538,6 +541,9 @@ def _cand_fp_u8_for_bag(
     db_pos: list[int] = []
     db_rows: list[int] = []
     for i, c in enumerate(cands):
+        if "_writer_fp" in c:
+            out[i] = c["_writer_fp"]
+            continue
         r_abs = c.get("_isomer_row")
         if fp_u64 is not None and r_abs is not None and 0 <= int(r_abs) < n_fp:
             db_pos.append(i)
@@ -733,6 +739,24 @@ class ServeSpectraPacker:
         return packed, bag_sids, bag_raw_mzs, bag_inst_ids
 
 
+def training_cache_binding(store: MolStore) -> dict[str, str]:
+    """Bind append-only row identities and the full graph/fragment feature recipe.
+
+    The first immutable index part fixes the row space, including across
+    retries that added rows. The overlay digest includes the featuriser,
+    selection algorithm, fragment limits and base layout.
+    """
+    overlay = getattr(store, "_overlay", None)
+    if overlay is None or store.root is None:
+        raise ValueError("Training export requires the generation-bound persistent heavy overlay")
+    overlay.check(store)
+    return {
+        "root": str(store.root.resolve(strict=True)),
+        "generation": overlay.generation,
+        "heavy_3cut_v1": overlay.digest.hex(),
+    }
+
+
 class ServeMolCache:
     """On-the-fly ``MolStore`` backed by ``GraphRecordCache`` (zero RDKit on already-cached SMILES)."""
 
@@ -742,6 +766,7 @@ class ServeMolCache:
         *,
         workers: int = 4,
         use_heavy_3cut: bool = True,
+        training_export: bool = False,
     ) -> None:
         self._tmp_dir: tempfile.TemporaryDirectory[str] | None = None
         if store_root is None:
@@ -753,6 +778,7 @@ class ServeMolCache:
             self.cache = mol_cache(p)
         self.workers = max(1, int(workers))
         self.use_heavy_3cut = bool(use_heavy_3cut)
+        self.training_export = training_export
         self.smi_to_row: dict[str, int] = {}
         self._ms: MolStore | None = None
         self._ms_len: int = -1
@@ -785,7 +811,10 @@ class ServeMolCache:
     def view(self) -> MolStore:
         cur_n = len(self.cache)
         if self._ms is None or self._ms_len != cur_n:
-            self._ms = Heavy3CutMolStore(self.cache) if self.use_heavy_3cut else MolStore(self.cache)
+            if self.training_export:
+                self._ms = Heavy3CutMolStore(self.cache, persistent=True)
+            else:
+                self._ms = Heavy3CutMolStore(self.cache) if self.use_heavy_3cut else MolStore(self.cache)
             self._ms_len = cur_n
         return self._ms
 
@@ -1199,6 +1228,7 @@ def score_pass1_forward_v10(
                 identical_numerics=identical_numerics,
                 return_pred_ions=False,
                 return_absent_state=False,
+                likelihood_only=True,
             )
         ll_vals = res["ll_fwd"][: hi - lo].detach().float().cpu().numpy()
         if not np.isfinite(ll_vals).all():
@@ -1238,6 +1268,33 @@ def score_pass1_forward_v10(
 # ---------------------------------------------------------------------------
 
 
+@contextmanager
+def full_slate_inference(
+    model: JointForwardPairformerV33,
+    bags: Sequence[JointBagSpec],
+    *,
+    fast_eval_kernels: bool | None = None,
+) -> Iterator[int]:
+    """Allow every assembled candidate through the training-time truncation guard.
+
+    A multi-precursor union can exceed even max_candidates + IsoRefine. Use
+    its observed width. Packing still pads only to each microbatch's widest
+    bag, and the checkpoint configuration is restored even on scoring errors.
+    """
+    cfg = model.joint_cfg
+    width = max((len(b.cand_mc_rows) for b in bags), default=0)
+    active = replace(
+        cfg,
+        k_total=max(cfg.k_total, width),
+        fast_eval_kernels=cfg.fast_eval_kernels if fast_eval_kernels is None else fast_eval_kernels,
+    )
+    try:
+        model.joint_cfg = active
+        yield active.k_total
+    finally:
+        model.joint_cfg = cfg
+
+
 @torch.no_grad()
 def score_joint_bags_v33(
     model: JointForwardPairformerV33,
@@ -1270,6 +1327,14 @@ def score_joint_bags_v33(
         lp = out["ll_phys"].detach().float().cpu().numpy()
         dc = out["delta_ctx"].detach().float().cpu().numpy()
         lf = out["ll_fwd"].detach().float().cpu().numpy()
+        sizes = np.asarray([len(b.cand_mc_rows) for b in sub_bags])
+        shape = (len(idxs), int(sizes.max()))
+        if any(a.shape != shape for a in (lt, lp, dc, lf)):
+            raise ValueError("Score shape differs from the full serving slate")
+        if "cand_valid" in out and not np.array_equal(
+            out["cand_valid"].detach().cpu().numpy(), np.arange(shape[1]) < sizes[:, None]
+        ):
+            raise ValueError("Scored candidate mask differs from the full serving slate")
         for li, orig_i in enumerate(idxs):
             k_b = len(bags[orig_i].cand_mc_rows)
             lt_i = lt[li, :k_b].copy()
@@ -1504,14 +1569,26 @@ def semantic_slate_digest(
     inputs = {k: v for k, v in vars(bag).items() if k not in ("cand_mc_rows", "scan_ids")}
     h = hashlib.sha256()
     _hash_value(h, (inputs, meta))
-    if not len(bag.scan_ids) or np.any((bag.scan_ids < 0) | (bag.scan_ids >= len(spectra.kept))):
+    _hash_packed_scans(h, uid, bag.scan_ids, spectra)
+    return h.hexdigest()
+
+
+def _hash_packed_scans(h: Any, uid: str, scan_ids: np.ndarray, spectra: PackedSpectra) -> None:
+    if not len(scan_ids) or np.any((scan_ids < 0) | (scan_ids >= len(spectra.kept))):
         raise ValueError(f"{uid}: missing or invalid scan")
-    for sid in bag.scan_ids:
+    for sid in scan_ids:
         lo, hi = spectra.off[sid:sid + 2]
         _hash_value(h, {
             k: None if v is None else v[lo:hi] if k in ("mz", "w", "feat") else v[sid:sid + 1]
             for k, v in vars(spectra).items() if k != "off"
         })
+
+
+def empty_slate_digest(uid: str, scan_ids: np.ndarray, spectra: PackedSpectra) -> str:
+    """Bind a genuine retrieval miss to its input without inventing a model candidate."""
+    h = hashlib.sha256()
+    _hash_value(h, ("empty_support", uid))
+    _hash_packed_scans(h, uid, scan_ids, spectra)
     return h.hexdigest()
 
 
@@ -1525,6 +1602,8 @@ def _served_metadata(bag: JointBagSpec, cands: Sequence[dict[str, Any]], mk_fn: 
         "ADM": "in_analog_delta_m", "BRICS": "in_brics", "move_regio": "in_move_regio",
         "beam2step": "in_beam2step", "guided": "in_guided", "isorefine": "in_isorefine",
     }
+    if any(c.get("in_writer") for c in cands):
+        routes["writer"] = "in_writer"
     return {
         "query_id": bag.owner_id, "metric_keys": keys, "issued_keys": issued, "smiles": smiles,
         "formulas": [str(c.get("formula") or "") for c in cands],
@@ -1541,10 +1620,18 @@ class ServeSlateCapture:
     """Observe stage 6 of the real runner. Only the offline writer bypasses stages 7–9."""
 
     def __init__(self, *, export_dir: Path | None = None, digest_path: Path | None = None,
-                 provenance: Mapping[str, Any] | None = None):
+                 provenance: Mapping[str, Any] | None = None, training_cache: Path | None = None):
         if (export_dir is None) == (digest_path is None):
             raise ValueError("Choose exactly one of export_dir and digest_path")
         self.export_dir = export_dir
+        self.training_cache = training_cache
+        self.binding: dict[str, str] | None = None
+        if training_cache is not None:
+            if export_dir is None or "catalogue_exclusions_sha256" not in (provenance or {}):
+                raise ValueError("Shared training cache is restricted to masked assembly-only exports")
+            root = training_cache.resolve(strict=True)
+            if not root.is_dir() or root.is_relative_to(export_dir.resolve()) or export_dir.resolve().is_relative_to(root):
+                raise ValueError("Training cache and export must be disjoint directories")
         if export_dir is not None:
             export_dir.mkdir(parents=True, exist_ok=False)
             digest_path = export_dir / "receipt.json"
@@ -1555,6 +1642,7 @@ class ServeSlateCapture:
         self.digest_path = digest_path
         self.provenance = dict(provenance or {})
         self.digests: dict[str, str] = {}
+        self.empty_scan_ids: dict[str, list[int]] = {}
         self._spectra: list[PackedSpectra] = []
         self._scan_offset = 0
         self._keys: list[pl.DataFrame] = []
@@ -1562,18 +1650,52 @@ class ServeSlateCapture:
     def add_chunk(
         self, bags: Sequence[JointBagSpec], candidates: Sequence[list[dict[str, Any]]],
         spectra: PackedSpectra, mk_fn: Callable, smi_to_row: Mapping[str, int], *, k_cap: int,
+        empty_scans: Mapping[int, tuple[str, np.ndarray]] | None = None,
     ) -> None:
+        empty_scans = empty_scans or {}
+        size = len(bags) + len(empty_scans)
+        if len(bags) != len(candidates) or not empty_scans.keys() <= set(range(size)):
+            raise ValueError("Misaligned slate capture")
+        if empty_scans and not self.masked:
+            raise ValueError("Only catalogue replay can certify empty support")
         metas = []
-        for bag, cands in zip(bags, candidates, strict=True):
+        supported = zip(bags, candidates, strict=True)
+        for i in range(size):
+            if i in empty_scans:
+                uid, sids = empty_scans[i]
+                if not uid or uid in self.digests:
+                    raise ValueError(f"{uid}: missing or duplicate query")
+                self.digests[uid] = empty_slate_digest(uid, sids, spectra)
+                self.empty_scan_ids[uid] = (sids + self._scan_offset).tolist()
+                continue
+            bag, cands = next(supported)
             if len(cands) > k_cap or bag.owner_id in self.digests:
                 raise ValueError(f"{bag.owner_id}: truncated slate or duplicate query")
             m = _served_metadata(bag, cands, mk_fn)
+            if self.masked:
+                # The judge permits a withheld key only if it was generated.
+                # Reject a relabelled lookup even before the support file is written.
+                generated = np.flatnonzero(m["is_c3"])
+                routed = np.logical_or.reduce(tuple(m["c3_routes"].values()))
+                if (
+                    not np.array_equal(routed, m["is_c3"])
+                    or any(cands[i].get("_isomer_row") is not None for i in generated)
+                    or np.any(bag.ctx_feat[generated, 1:12])
+                ):
+                    raise ValueError(f"{bag.owner_id}: inconsistent generated candidate provenance")
             self.digests[bag.owner_id] = semantic_slate_digest(bag, m, spectra, smi_to_row)
             if self.export_dir is not None:
                 metas.append(m)
                 self._keys.append(pl.DataFrame({
                     "uid": bag.owner_id, "metric_key": m["metric_keys"], "smiles": m["smiles"],
                     "mk": m["issued_keys"],
+                }))
+            elif self.masked:
+                # The external judge must distinguish scored proposals from
+                # output padding and check catalogue absence across all bags.
+                self._keys.append(pl.DataFrame({
+                    "id": bag.owner_id, "source_key": m["metric_keys"],
+                    "mk": m["issued_keys"], "is_c3": m["is_c3"],
                 }))
         if self.export_dir is not None:
             # Never retain per-candidate tensors, templates or graph records between chunks.
@@ -1584,6 +1706,10 @@ class ServeSlateCapture:
             self._scan_offset += len(spectra.kept)
             self._spectra.append(spectra)
 
+    @property
+    def masked(self) -> bool:
+        return "catalogue_exclusions_sha256" in self.provenance
+
     def finish(self, roster: Sequence[str]) -> None:
         if not roster or list(self.digests) != list(roster):
             raise ValueError("Incomplete or reordered query roster")
@@ -1591,7 +1717,15 @@ class ServeSlateCapture:
             "version": 1, "provenance": self.provenance, "roster": list(roster),
             "digests": self.digests, "assembly_only": self.export_dir is not None,
         }
+        if self.masked:
+            receipt["empty_support"] = list(self.empty_scan_ids)
+        if self.training_cache is not None:
+            if not self.binding:
+                raise ValueError("Missing training cache binding")
+            receipt["training_cache"] = self.binding
         if self.export_dir is not None:
+            if self.masked:
+                receipt["empty_scan_ids"] = self.empty_scan_ids
             # Only compact query spectra and columnar key bindings survive across chunks.
             dst = self.export_dir / "spectra"
             dst.mkdir()
@@ -1605,13 +1739,25 @@ class ServeSlateCapture:
                 else:
                     arr = np.concatenate(parts)
                 np.save(dst / f"{key}.npy", arr)
-            pl.concat(self._keys).write_parquet(self.export_dir / "issued_keys.parquet")
+            keys = pl.concat(self._keys) if self._keys else pl.DataFrame(
+                schema=dict.fromkeys(("uid", "metric_key", "smiles", "mk"), pl.String)
+            )
+            keys.write_parquet(self.export_dir / "issued_keys.parquet")
             self._spectra.clear()
             self._keys.clear()
             receipt["files"] = {
                 str(p.relative_to(self.export_dir)): slate_file_sha256(p)
                 for p in self.export_dir.rglob("*") if p.is_file()
             }
+        elif self.masked:
+            support = self.digest_path.with_suffix(".support.parquet")
+            keys = pl.concat(self._keys) if self._keys else pl.DataFrame(
+                schema={"id": pl.String, "source_key": pl.String, "mk": pl.String, "is_c3": pl.Boolean}
+            )
+            with support.open("xb") as f:
+                keys.write_parquet(f)
+            receipt["support_sha256"] = slate_file_sha256(support)
+            self._keys.clear()
         # Write the completion marker only after every shard, store file, key and spectrum is bound.
         with self.digest_path.open("x", encoding="utf-8") as f:
             json.dump(receipt, f, indent=2, allow_nan=False)
@@ -1670,6 +1816,7 @@ def run_v33_serving(
     filter_query_copies: bool = False,
     per_query_diag_out: list[dict[str, Any]] | None = None,
     slate_capture: ServeSlateCapture | None = None,
+    writer_offers: WriterOffers | None = None,
 ) -> dict[str, Any]:
     """Execute the full end-to-end ``v33`` serving pipeline (``test.parquet -> submission.csv``)."""
     t_start = time.perf_counter()
@@ -1682,6 +1829,15 @@ def run_v33_serving(
     jc = joint_model.joint_cfg
     pc = joint_model.pairformer.cfg
     mk_fn = cached_metric_key_fn()
+    n_writer_added = 0
+    if writer_offers is not None:
+        from casmi.v33.writer_union import WriterOffers
+
+        if type(writer_offers) is not WriterOffers or reflib_exclude_fn is None or not strict_no_failsafe:
+            raise ValueError("Writer offers require a strict globally masked replay")
+        mk_fn = writer_offers.bind(bags, slate_capture, mk_fn)
+    elif slate_capture is not None and "writer_offers_sha256" in slate_capture.provenance:
+        raise ValueError("Declared writer release missing from masked replay")
     hyp_cfg = PrecursorHypConfig(enable_alt_hypotheses=enable_alt_hypotheses)
     spec_packer = ServeSpectraPacker(adduct_vocab=adduct_vocab, max_peaks=int(max_peaks_pack), power=0.5)
 
@@ -1690,7 +1846,7 @@ def run_v33_serving(
         if not (strict_no_failsafe and pin_ppm_cal and use_heavy_3cut) or mol_store_dir is not None:
             raise ValueError("Slate replay requires strict pinned-ppm inference and a fresh Heavy3Cut store")
         if assembly_only:
-            mol_store_dir = slate_capture.export_dir / "molstore"
+            mol_store_dir = slate_capture.training_cache or slate_capture.export_dir / "molstore"
 
     if reflib_exclude_fn is not None:
         if not pin_ppm_cal:
@@ -1720,7 +1876,10 @@ def run_v33_serving(
         ppm_n_matches,
     )
 
-    mol_cache_mgr = ServeMolCache(mol_store_dir, workers=workers, use_heavy_3cut=use_heavy_3cut)
+    shared = slate_capture is not None and slate_capture.training_cache is not None
+    mol_cache_mgr = ServeMolCache(mol_store_dir, workers=workers, use_heavy_3cut=use_heavy_3cut, training_export=shared)
+    if shared:
+        slate_capture.binding = training_cache_binding(mol_cache_mgr.view())
 
     timings: dict[str, float] = {
         "ppm_cal_wall_s": ppm_cal_wall_s,
@@ -1742,6 +1901,7 @@ def run_v33_serving(
     n_oom_bisections = 0
     n_deadline_skips = 0
     n_cands_total = 0
+    max_slate_size = 0
     n_c3_total = 0
     n_templates_total = 0
     n_pass1_instances = 0
@@ -2056,13 +2216,31 @@ def run_v33_serving(
                     timings["mol_featurise_wall_s"] += mol_cache_mgr.ensure_smiles(p2_smis_new)
                     ms_view = mol_cache_mgr.view()
 
+            # Append only after every native source (including Pass 2) has finished.
+            # This also covers a genuinely empty base slate and leaves Pass-1 seeds unchanged.
+            if writer_offers is not None:
+                writer_smiles = []
+                for bag, asm in zip(chunk_bags, assembled_list, strict=True):
+                    if asm is None:
+                        raise ValueError(f"{bag.molecule_id}: incomplete writer union")
+                    writer_smiles.extend(writer_offers.append(bag.molecule_id, asm, mk_fn, spec2fp_scorer))
+                if writer_smiles:
+                    n_writer_added += len(writer_smiles)
+                    timings["mol_featurise_wall_s"] += mol_cache_mgr.ensure_smiles(writer_smiles)
+                    ms_view = mol_cache_mgr.view()
+
             # 6. Pure-similarity M=8 template retrieval + Context Tokens + JointBagSpec assembly
             joint_bags: list[JointBagSpec] = []
             joint_bag_local_idxs: list[int] = []
             joint_bag_valid_cands: list[list[dict[str, Any]]] = []
+            empty_scans: dict[int, tuple[str, np.ndarray]] = {}
 
             for i, (bag, asm) in enumerate(zip(chunk_bags, assembled_list, strict=True)):
-                if asm is None or not asm["cands"] or bag_sids[i].size == 0:
+                if asm is None or bag_sids[i].size == 0:
+                    continue
+                if not asm["cands"]:
+                    if slate_capture is not None and slate_capture.masked:
+                        empty_scans[i] = (bag.molecule_id, bag_sids[i])
                     continue
 
                 # Pure-similarity M=8 templates from reflib_v2 + reflib_v2_v10_sketches
@@ -2100,6 +2278,8 @@ def run_v33_serving(
                     if mr >= 0:
                         valid_cands.append(c)
                         mc_rows_l.append(mr)
+                if slate_capture is not None and len(valid_cands) != len(cands_all):
+                    raise ValueError(f"{bag.molecule_id}: missing molecule row during replay")
                 if not valid_cands:
                     timings["context_pack_wall_s"] += time.perf_counter() - t_ctx
                     continue
@@ -2158,42 +2338,49 @@ def run_v33_serving(
                 joint_bag_local_idxs.append(i)
                 joint_bag_valid_cands.append(valid_cands)
                 n_cands_total += len(valid_cands)
+                max_slate_size = max(max_slate_size, len(valid_cands))
                 n_c3_total += int(np.sum(is_gen))
                 timings["context_pack_wall_s"] += time.perf_counter() - t_ctx
 
-            if slate_capture is not None:
-                if past_deadline or joint_bag_local_idxs != list(range(len(chunk_bags))):
-                    raise ValueError("Slate capture requires a complete query roster without deadline skips")
-                slate_capture.add_chunk(
-                    joint_bags, joint_bag_valid_cands, packed_spec, mk_fn, mol_cache_mgr.smi_to_row,
-                    k_cap=jc.k_total,
-                )
-                if assembly_only:
-                    continue
+            with full_slate_inference(joint_model, joint_bags) as k_cap:
+                if slate_capture is not None:
+                    required = [i for i in range(len(chunk_bags)) if i not in empty_scans]
+                    if past_deadline or joint_bag_local_idxs != required:
+                        raise ValueError("Slate capture requires a complete query roster without deadline skips")
+                    slate_capture.add_chunk(
+                        joint_bags, joint_bag_valid_cands, packed_spec, mk_fn, mol_cache_mgr.smi_to_row,
+                        k_cap=k_cap, empty_scans=empty_scans,
+                    )
+                    if assembly_only:
+                        continue
 
-            # 7. JointForwardPairformerV33 eval() no_grad() full-slate scoring
-            scored_by_local: dict[int, tuple[list[dict[str, Any]], dict[str, np.ndarray]]] = {}
-            if joint_bags and not past_deadline:
-                t_js = time.perf_counter()
-                j_outs, j_stats = score_joint_bags_v33(
-                    joint_model,
-                    joint_bags,
-                    ms_view,
-                    packed_spec,
-                    batch_size=joint_batch_size,
-                    amp_dtype=amp_dtype,
-                    strict_no_failsafe=strict_no_failsafe,
-                )
-                timings["joint_score_wall_s"] += time.perf_counter() - t_js
-                n_fp32_fallbacks += int(j_stats["n_fp32_fallbacks"])
-                n_oom_bisections += int(j_stats["n_oom_bisections"])
-                for loc_i, v_cands, res_i in zip(joint_bag_local_idxs, joint_bag_valid_cands, j_outs, strict=True):
-                    if res_i is not None:
-                        scored_by_local[loc_i] = (v_cands, res_i)
+                # 7. JointForwardPairformerV33 eval() no_grad() full-slate scoring
+                scored_by_local: dict[int, tuple[list[dict[str, Any]], dict[str, np.ndarray]]] = {}
+                if joint_bags and not past_deadline:
+                    t_js = time.perf_counter()
+                    j_outs, j_stats = score_joint_bags_v33(
+                        joint_model,
+                        joint_bags,
+                        ms_view,
+                        packed_spec,
+                        batch_size=joint_batch_size,
+                        amp_dtype=amp_dtype,
+                        strict_no_failsafe=strict_no_failsafe,
+                    )
+                    timings["joint_score_wall_s"] += time.perf_counter() - t_js
+                    n_fp32_fallbacks += int(j_stats["n_fp32_fallbacks"])
+                    n_oom_bisections += int(j_stats["n_oom_bisections"])
+                    for loc_i, v_cands, res_i in zip(joint_bag_local_idxs, joint_bag_valid_cands, j_outs, strict=True):
+                        if res_i is not None:
+                            scored_by_local[loc_i] = (v_cands, res_i)
 
             # 8. Finalize top-25 unique canonical metric_keys per query (or fail-safe if needed)
             for i, (bag, asm) in enumerate(zip(chunk_bags, assembled_list, strict=True)):
-                if i in scored_by_local:
+                if i in empty_scans:
+                    # The CSV still needs 25 guesses. None is a scored proposal.
+                    padding = guarantee_unique_top_k([], top_k=top_k, mk_fn=mk_fn, strip_stereo=True)
+                    rows_out.append((bag.molecule_id, padding))
+                elif i in scored_by_local:
                     v_cands, res_i = scored_by_local[i]
                     lt = res_i["ll_total"]
                     lp = res_i["ll_phys"]
@@ -2245,6 +2432,8 @@ def run_v33_serving(
             t_csv = time.perf_counter()
             written_path = write_submission_csv_atomic(rows_out, output_csv, top_k=top_k)
             timings["csv_write_wall_s"] = time.perf_counter() - t_csv
+        if shared and training_cache_binding(mol_cache_mgr.view()) != slate_capture.binding:
+            raise ValueError("Training cache changed during export")
     finally:
         mol_cache_mgr.close()
 
@@ -2261,6 +2450,9 @@ def run_v33_serving(
         "n_oom_bisections": int(n_oom_bisections),
         "n_deadline_skips": int(n_deadline_skips),
         "n_cands_total": int(n_cands_total),
+        **({"n_writer_added": n_writer_added} if writer_offers is not None else {}),
+        "max_slate_size": max_slate_size,
+        "n_empty_support": len(slate_capture.empty_scan_ids) if slate_capture is not None else 0,
         "n_c3_total": int(n_c3_total),
         "n_templates_total": int(n_templates_total),
         "n_pass1_instances": int(n_pass1_instances),

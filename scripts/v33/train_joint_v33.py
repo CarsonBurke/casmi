@@ -80,6 +80,7 @@ from casmi.v33.bilateral_pairformer import (
     V33OptimizerBundle,
     compute_lr_scale,
 )
+from casmi.v33.exchange import ExchangeEpoch, ExchangePool
 from casmi.v33.forward_scoring import _extract_excluded_folds_from_cfg
 from casmi.v33.joint_forward_pairformer import (
     ForwardL2SPAnchor,
@@ -184,10 +185,25 @@ def _coerce_bag(raw: Any) -> JointBagSpec:
     )
 
 
-def load_joint_bags(shard_path: Path) -> list[JointBagSpec]:
+def load_joint_bags(
+    shard_path: Path, *, exchange_pool: ExchangePool | None = None, reach_audit: Any = None,
+    audit_training_input: bool = False,
+) -> list[JointBagSpec]:
     blob = torch.load(shard_path, map_location="cpu", weights_only=False)
+    if audit_training_input and isinstance(blob, dict) and blob.get("training_cache") is not None:
+        if reach_audit is None or reach_audit.binding != blob["training_cache"]:
+            raise ValueError("Shared full-slate training requires its matching --reach-manifest even at --w-outside=0")
     items = blob["bags"] if isinstance(blob, dict) and "bags" in blob else blob
-    return [_coerce_bag(item) for item in items]
+    bags = [_coerce_bag(item) for item in items]
+    meta = blob.get("bag_meta") if isinstance(blob, dict) else None
+    if reach_audit is not None:
+        reach_audit.observe(shard_path, bags, meta)
+    if exchange_pool is not None:
+        if meta is None or len(meta) != len(bags):
+            raise ValueError(f"Exchange requires aligned bag_meta in {shard_path}")
+        for bag, details in zip(bags, meta, strict=True):
+            exchange_pool.add(bag, details)
+    return bags
 
 
 def load_packed_spectra(path: str | Path) -> PackedSpectra:
@@ -395,6 +411,7 @@ def verify_joint_split_and_forward_ckpt_disjointness(
     allow_unverified_forward_ckpt: bool = False,
     allow_in_sample_forward_train: bool = False,
     val_panel_excluded_in_ckpt: bool = False,
+    reach_truths: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Fail-closed owner / ik14 / skeleton disjointness + Forward checkpoint fold/panel audit.
 
@@ -432,6 +449,12 @@ def verify_joint_split_and_forward_ckpt_disjointness(
             if not ik_b:
                 raise RuntimeError(f"FAIL-CLOSED: train bag #{idx} (owner={oid!r}) has empty truth cand_ik14!")
             train_ik14_list.append(ik_b)
+        if reach_truths is not None:
+            # A missed answer still supervises the model. Audit raw and
+            # competition identities without putting the truth in its inputs.
+            canonical = norm_ik14_bytes(reach_truths[oid])
+            train_ik14_list.append(canonical)
+            ik_b = ik_b or canonical
         train_bag_meta.append((int(b.fold_id), ik_b))
 
     val_owners: set[str] = set()
@@ -781,6 +804,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         use_template_track=not bool(args.no_templates),
         use_candidate_axis=not bool(args.no_candidate_axis),
         context_mode=str(args.context_mode),
+        source_odds=bool(args.source_odds),
         sketch_dim=int(args.sketch_dim),
         frag_post_dim=int(args.frag_post_dim),
         cand_phys_dim=int(args.cand_phys_dim),
@@ -806,6 +830,8 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         max_scans_per_bag=int(args.max_scans_per_bag),
         max_obs_peaks=int(args.max_obs_peaks),
         max_absent_peaks=0 if args.no_absent_peaks else int(args.max_absent_peaks),
+        absent_min_p_pred=float(args.absent_min_p_pred),
+        absent_rank_mode=str(args.absent_rank_mode),
         max_templates=int(args.max_templates),
         max_tmpl_peaks=int(args.max_tmpl_peaks),
         separate_precursor_peak=not bool(args.no_separate_precursor),
@@ -813,6 +839,8 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         w_sf=float(args.w_sf),
         w_aux_nll=float(args.w_aux_nll),
         w_occ_bce=float(args.w_occ_bce),
+        w_outside=float(args.w_outside),
+        detach_outside=bool(args.detach_outside),
         w_l2sp=float(args.w_l2sp),
         l2sp_mode=str(args.l2sp_mode),
         l2sp_gnn_mult=float(args.l2sp_gnn_mult),
@@ -958,6 +986,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     source = p.add_mutually_exclusive_group()
     source.add_argument("--mol-store", type=str, default=None, help="Path to MolStore directory (defaults to mol_cache())")
     source.add_argument(
+        "--served-mol-cache", type=Path, help="Export's CSR mol_cache root, e.g. EXPORT/molstore",
+    )
+    source.add_argument(
         "--persistent-heavy-overlay", action="store_true",
         help="Share selected heavy three-cut records between host training runs under mol_cache()",
     )
@@ -986,9 +1017,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # Joint loss weights (all CLI ablation axes)
     p.add_argument("--w-phys", type=float, default=1.0)
+    p.add_argument("--w-exchange", type=float, default=0.0, help="Matched-isomer assignment CE on ll_phys")
+    p.add_argument("--w-exchange-single", type=float, default=0.0, help="Mean CE on both individual isomer decisions")
+    p.add_argument("--exchange-batch-pairs", type=int, default=4, help="Max pairs per auxiliary forward call")
     p.add_argument("--w-sf", type=float, default=0.5)
     p.add_argument("--w-aux-nll", type=float, default=0.1)
     p.add_argument("--w-occ-bce", type=float, default=0.05)
+    p.add_argument("--w-outside", type=float, default=0.0, help="Loss weight for unreached truth probability")
+    p.add_argument("--detach-outside", action="store_true", help="Read-only representation for absence fitting")
+    p.add_argument("--reach-manifest", type=Path, help="Bind full training slates to issued keys and missing targets")
     p.add_argument("--w-l2sp", type=float, default=2.0)
     p.add_argument("--l2sp-mode", type=str, default="decoupled", choices=("decoupled", "additive"))
     p.add_argument("--l2sp-gnn-mult", type=float, default=5.0)
@@ -1003,6 +1040,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--dropout", type=float, default=0.1)
     p.add_argument("--max-obs-peaks", type=int, default=DEFAULT_MAX_OBS_PEAKS)
     p.add_argument("--max-absent-peaks", type=int, default=DEFAULT_MAX_ABSENT_PEAKS)
+    p.add_argument("--absent-min-p-pred", type=float, default=0.02, help="Use 0 to include all positive discovery ions")
+    p.add_argument(
+        "--absent-rank-mode", choices=("max_minus_median", "std", "two_sided_median", "occupancy_range"),
+        default="max_minus_median",
+        help="Use occupancy_range with --absent-min-p-pred 0 for learned non-observation contrasts",
+    )
     p.add_argument("--max-templates", type=int, default=DEFAULT_N_TEMPLATES)
     p.add_argument("--max-tmpl-peaks", type=int, default=DEFAULT_MAX_TMPL_PEAKS)
     p.add_argument("--sketch-dim", type=int, default=DEFAULT_SKETCH_DIM)
@@ -1012,6 +1055,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--np-likeness-col-idx", type=int, default=1)
     p.add_argument("--prior-clear-cols", type=str, default="1,2,3,4,5,6,7,8,9,10,11")
     p.add_argument("--prior-clear-prob", type=float, default=0.5)
+    p.add_argument("--source-odds", action="store_true", help="Factor catalogue and generated source probabilities")
     p.add_argument("--context-mode", type=str, default="dual_stream", choices=CONTEXT_MODES)
     p.add_argument("--no-templates", action="store_true")
     p.add_argument(
@@ -1093,6 +1137,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
 
     if args.mol_store:
         ms: MolStore = MolStore(args.mol_store)
+    elif args.served_mol_cache is not None:
+        if not args.served_mol_cache.is_dir():
+            raise ValueError(f"No served mol_cache at {args.served_mol_cache}")
+        ms = Heavy3CutMolStore(mol_cache(args.served_mol_cache))
     else:
         raw_mc = mol_cache()
         if args.persistent_heavy_overlay:
@@ -1139,12 +1187,27 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     # disjointness audit. Avoid a second full read of all bag shards.
     audited_truths: set[str] = set()
     shard_work: dict[Path, list[int]] = {}
+    weights = (args.w_exchange, args.w_exchange_single)
+    if any(not math.isfinite(w) or w < 0 for w in weights):
+        raise ValueError("Exchange weights must be finite and nonnegative")
+    exchange_pool = ExchangePool(spectra) if any(weights) else None
+    if exchange_pool is not None and (j_cfg.k_total == 1 or args.exchange_batch_pairs < 1):
+        raise ValueError("Exchange requires two candidate slots and positive --exchange-batch-pairs")
+
+    from scripts.v33.reach_audit import ReachAudit
+
+    if j_cfg.w_outside and not args.reach_manifest:
+        raise ValueError("--w-outside requires --reach-manifest to distinguish misses from unlabelled bags")
+    reach_audit = ReachAudit(
+        args.reach_manifest, train_shards, j_cfg.k_total, mol_store=ms, spectra_root=Path(args.spectra_store),
+        forward_ckpt=Path(args.forward_ckpt), max_scans=j_cfg.max_scans_per_bag,
+    ) if args.reach_manifest else None
 
     def _iter_train_bags() -> Iterable[JointBagSpec]:
         for sp in train_shards:
             if sp in shard_work:
                 raise ValueError(f"Duplicate training shard: {sp}")
-            bags = load_joint_bags(sp)
+            bags = load_joint_bags(sp, exchange_pool=exchange_pool, reach_audit=reach_audit, audit_training_input=True)
             if not bags:
                 continue
             work = []
@@ -1163,7 +1226,11 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         allow_unverified_forward_ckpt=bool(args.allow_unverified_forward_ckpt),
         allow_in_sample_forward_train=bool(args.allow_in_sample_forward_train),
         val_panel_excluded_in_ckpt=bool(args.val_panel_excluded_in_ckpt),
+        reach_truths=reach_audit.truths if reach_audit is not None else None,
     )
+    if reach_audit is not None:
+        disjointness_report["reach_audit"] = reach_audit.finish()
+        audited_truths.update(reach_audit.truths.values())
     disjointness_report["blind_split_sha256"] = blind_split_sha256
     print(json.dumps({"event": "disjointness_audit", **disjointness_report}), flush=True)
 
@@ -1281,8 +1348,18 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         shard_order = list(train_shards)
         rng.shuffle(shard_order)
         ep_loss_sum = 0.0
+        ep_outside_sum = 0.0
         ep_micro_steps = 0
         ep_steps = 0
+        ep_bags = 0
+        exchange = None
+        if exchange_pool is not None:
+            exchange = ExchangeEpoch(exchange_pool, seed=int(args.seed) + epoch * 65537)
+            print(json.dumps({
+                "event": "exchange_roster", "epoch": epoch,
+                "train_bags": exchange_pool.n_bags, "positives": exchange_pool.n_positives,
+                "eligible_scans": exchange_pool.n_known_ce, "pairs": len(exchange.pairs),
+            }), flush=True)
         micro_in_accum = 0
         window: dict[str, float] = {}
         opt_bundle.zero_grad(set_to_none=True)
@@ -1290,6 +1367,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         for shard_idx, shard_path in enumerate(shard_order):
             if stop_early:
                 break
+            if reach_audit is not None:
+                reach_audit.check_file(shard_path)
             bags = load_joint_bags(shard_path)
             use_async_pack = int(args.async_pack_workers) > 0 or int(args.max_cand_scans) > 0
             if len(bags) != len(shard_work[shard_path]):
@@ -1349,6 +1428,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                             w_sf=j_cfg.w_sf,
                             w_aux_nll=j_cfg.w_aux_nll,
                             w_occ_bce=j_cfg.w_occ_bce,
+                            w_outside=j_cfg.w_outside,
                             w_l2sp=j_cfg.w_l2sp,
                             l2sp_anchor=l2sp_anchor,
                             l2sp_mode=j_cfg.l2sp_mode,
@@ -1362,7 +1442,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                     (loss / float(accum)).backward()
                     micro_in_accum += 1
                     ep_micro_steps += 1
+                    ep_bags += len(sub_bags)
                     ep_loss_sum += m["loss"]
+                    if j_cfg.w_outside:
+                        ep_outside_sum += m["l_outside"] * len(sub_bags)
                     for key, value in m.items():
                         window[key] = window.get(key, 0.0) + value
 
@@ -1373,6 +1456,16 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                             for p in model.parameters():
                                 if p.requires_grad and p.grad is not None:
                                     p.grad.mul_(rescale)
+                        if exchange is not None:
+                            exchange.backward(
+                                model, ms, spectra,
+                                processed_bags=ep_bags,
+                                w_single=args.w_exchange_single,
+                                w_exchange=args.w_exchange,
+                                batch_pairs=args.exchange_batch_pairs,
+                                temperature=j_cfg.temperature,
+                                use_bf16=use_bf16,
+                            )
                         lr_scale = compute_lr_scale(
                             global_step,
                             total_opt_steps,
@@ -1418,6 +1511,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                                 "grad_norm": [round(float(n), 4) for n in norms],
                                 "rss_mb": round(_peak_rss_mb(), 1),
                             }
+                            if "l_outside" in m:
+                                log_rec["l_outside"] = round(m["l_outside"], 4)
                             print(json.dumps(log_rec), flush=True)
 
                         if int(args.max_steps) > 0 and global_step >= int(args.max_steps):
@@ -1439,6 +1534,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             "train_loss": round(ep_loss_sum / max(1, ep_micro_steps), 4),
             "rss_mb": round(_peak_rss_mb(), 1),
         }
+        if exchange is not None:
+            ep_rec["exchange"] = exchange.report()
+        if j_cfg.w_outside:
+            ep_rec["l_outside"] = ep_outside_sum / max(1, ep_bags)
         if l2sp_anchor is not None:
             ep_rec["l2sp_drift"] = l2sp_anchor.relative_drift()
 

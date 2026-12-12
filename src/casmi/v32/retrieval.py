@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
 import logging
 import math
+from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
+from copy import copy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -925,6 +927,37 @@ def estimate_batch_ppm_offset(
 # ---------------------------------------------------------------------------
 
 
+def _excluded_ordinals(rows: Sequence[int] | np.ndarray, size: int) -> np.ndarray:
+    """Validate positions in an original source file, before any sorting or filtering."""
+    if not isinstance(rows, np.ndarray):
+        if not isinstance(rows, Sequence) or any(
+            isinstance(r, bool) or not isinstance(r, (int, np.integer)) for r in rows
+        ):
+            raise ValueError("Expected integer row ordinals")
+        if not rows:
+            return np.empty(0, dtype=np.int64)
+    ids = np.asarray(rows)
+    if ids.ndim != 1 or ids.dtype.kind not in "iu":
+        raise ValueError("Expected one-dimensional integer row ordinals")
+    if ids.size and (ids.min() < 0 or ids.max() >= size):
+        raise ValueError("Row ordinals out of bounds")
+    ordered = np.sort(ids.astype(np.int64, copy=False))
+    if np.any(ordered[1:] == ordered[:-1]):
+        raise ValueError("Duplicate row ordinals")
+    return ordered
+
+
+def _drop_curated_rows(df: pl.DataFrame, rows: Sequence[int] | np.ndarray | None) -> pl.DataFrame:
+    if rows is None:
+        return df
+    ids = _excluded_ordinals(rows, df.height)
+    if not ids.size:
+        return df
+    keep = np.ones(df.height, dtype=np.bool_)
+    keep[ids] = False
+    return df.filter(keep)
+
+
 class CuratedCatalogue:
     """In-memory index over ``curated_prior_v2`` (or ``v1``) + ``curated_missing_structures_v2`` (or ``v1``)."""
 
@@ -963,22 +996,35 @@ class CuratedCatalogue:
         cls,
         curated_prior_path: Path | None,
         curated_missing_path: Path | None = None,
+        *,
+        exclude_prior_rows: Sequence[int] | np.ndarray | None = None,
+        exclude_missing_rows: Sequence[int] | np.ndarray | None = None,
     ) -> CuratedCatalogue:
+        """Masked replay binds ordinals to both explicit, unsorted source parquets."""
+        if exclude_prior_rows is not None or exclude_missing_rows is not None:
+            if exclude_prior_rows is None or exclude_missing_rows is None:
+                raise ValueError("Masked catalogue requires both curated row masks")
+            if not all(p is not None and p.is_file() for p in (curated_prior_path, curated_missing_path)):
+                raise ValueError("Masked catalogue requires both explicit curated files")
         prior_by_mk: dict[str, tuple[bool, float]] = {}
         prior_by_ik14: dict[str, tuple[bool, float]] = {}
         ik14_to_mk: dict[str, str] = {}
 
-        if curated_prior_path is not None and not curated_prior_path.is_file():
-            if curated_prior_path.name == "curated_prior_v2.parquet":
-                v1_prior = curated_prior_path.parent / "curated_prior_v1.parquet"
-                if v1_prior.is_file():
-                    curated_prior_path = v1_prior
+        if (
+            curated_prior_path is not None
+            and not curated_prior_path.is_file()
+            and curated_prior_path.name == "curated_prior_v2.parquet"
+        ):
+            v1_prior = curated_prior_path.parent / "curated_prior_v1.parquet"
+            if v1_prior.is_file():
+                curated_prior_path = v1_prior
 
         if curated_prior_path is not None and curated_prior_path.is_file():
             df = pl.read_parquet(
                 curated_prior_path,
                 columns=["metric_key", "ik14", "in_coconut", "in_lotus", "n_curated_dbs"],
             )
+            df = _drop_curated_rows(df, exclude_prior_rows)
             for mk_v, ik_v, inc, inl, ncur in zip(
                 df["metric_key"].to_list(),
                 df["ik14"].to_list(),
@@ -1009,18 +1055,21 @@ class CuratedCatalogue:
                 if auto_miss.is_file():
                     curated_missing_path = auto_miss
                     break
-        elif curated_missing_path is not None and not curated_missing_path.is_file():
-            if curated_missing_path.name == "curated_missing_structures_v2.parquet":
-                v1_miss = curated_missing_path.parent / "curated_missing_structures_v1.parquet"
-                if v1_miss.is_file():
-                    curated_missing_path = v1_miss
+        elif (
+            curated_missing_path is not None
+            and not curated_missing_path.is_file()
+            and curated_missing_path.name == "curated_missing_structures_v2.parquet"
+        ):
+            v1_miss = curated_missing_path.parent / "curated_missing_structures_v1.parquet"
+            if v1_miss.is_file():
+                curated_missing_path = v1_miss
 
         missing_masses = np.zeros(0, dtype=np.float64)
         missing_rows: list[dict[str, Any]] = []
         missing_charge_adj_masses = np.zeros(0, dtype=np.float64)
         missing_charge_adj_indices = np.zeros(0, dtype=np.int64)
         if curated_missing_path is not None and curated_missing_path.is_file():
-            mdf = pl.read_parquet(curated_missing_path).sort("exact_mass")
+            mdf = _drop_curated_rows(pl.read_parquet(curated_missing_path), exclude_missing_rows).sort("exact_mass")
             missing_masses = mdf["exact_mass"].to_numpy().astype(np.float64)
             has_cam_col = "charge_adj_mass" in mdf.columns
             has_charge_col = "charge" in mdf.columns
@@ -1108,6 +1157,79 @@ class CuratedCatalogue:
 # ---------------------------------------------------------------------------
 
 
+class _RowDeletion:
+    """Sparse coordinate transform for a stable deletion from a sorted table."""
+
+    def __init__(self, removed: np.ndarray):
+        self.removed = removed
+        # Adjacent deletions have the same insertion point in the compact view.
+        self.breaks = removed - np.arange(removed.size, dtype=np.int64)
+
+    def source(self, index):
+        if np.isscalar(index):
+            return int(index) + bisect_right(self.breaks, index)
+        return np.asarray(index, dtype=np.int64) + self.breaks.searchsorted(index, side="right")
+
+    def compact(self, index):
+        if np.isscalar(index):
+            return int(index) - bisect_left(self.removed, index)
+        return np.asarray(index, dtype=np.int64) - self.removed.searchsorted(index)
+
+
+class _CompactColumn:
+    """Subset of ndarray indexing used by retrieval, including sorted index lookups.
+
+    Read untouched ranges directly from mmap. Materialize only the requested
+    window if it crosses a deletion. Offset and sparse-key columns also store
+    row *values*, which need the inverse coordinate transform.
+    """
+
+    def __init__(self, array: np.ndarray, rows: _RowDeletion, values: _RowDeletion | None = None):
+        self._array = array
+        self._rows = rows
+        self._values = values
+        self.shape = (len(array) - len(rows.removed), *array.shape[1:])
+        self.size = math.prod(self.shape)
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+    def __array__(self, *args, **kwargs):
+        raise TypeError("Slice the compact catalogue before array conversion")
+
+    def __getitem__(self, index):
+        if isinstance(index, tuple):
+            index, *rest = index
+        else:
+            rest = []
+        if isinstance(index, slice):
+            start, stop, step = index.indices(len(self))
+            first = self._rows.source(start)
+            if step == 1 and (stop <= start or self._rows.source(stop - 1) == first + stop - start - 1):
+                pos = slice(first, first + max(0, stop - start))
+            else:
+                pos = self._rows.source(np.arange(start, stop, step, dtype=np.int64))
+        elif isinstance(index, (int, np.integer)):
+            if index < 0:
+                index += len(self)
+            if not 0 <= index < len(self):
+                raise IndexError("Compact catalogue row out of bounds")
+            pos = self._rows.source(index)
+        else:
+            ids = np.asarray(index)
+            if ids.dtype.kind not in "iu" or (ids.size and (ids.min() < 0 or ids.max() >= len(self))):
+                raise IndexError("Invalid compact catalogue ordinals")
+            pos = self._rows.source(ids.astype(np.int64, copy=False))
+        result = self._array[(pos, *rest)]
+        return result if self._values is None else self._values.compact(result)
+
+    def searchsorted(self, value, side="left", sorter=None):
+        if sorter is not None:
+            raise ValueError("Compact catalogue only supports presorted indexes")
+        raw = value if self._values is None else self._values.source(value)
+        return self._rows.compact(self._array.searchsorted(raw, side=side))
+
+
 class WholeDBRetriever:
     """Memory-mapped retriever over ``casmi-isomers-index`` + ``casmi-isomers-morgan2`` + ``a1_priors_u8``."""
 
@@ -1137,6 +1259,7 @@ class WholeDBRetriever:
         self.a1_u8 = a1_u8
         self.key_rows = key_rows
         self.key_vals = key_vals
+        self._deletion: _RowDeletion | None = None
         self._u8_to_count = np.expm1(np.arange(256, dtype=np.float64) / 255.0 * 15.0)
         self._u8_to_count[0] = 0.0
 
@@ -1186,7 +1309,63 @@ class WholeDBRetriever:
             key_vals=key_vals,
         )
 
+    def without_rows(self, rows: Sequence[int] | np.ndarray) -> WholeDBRetriever:
+        """Remove original isomer rows before formula, candidate and donor selection.
+
+        The caller owns alias closure and binding the row mask to this index.
+        Returned rows (including _isomer_row) address the compact view, exactly
+        as after rebuilding the catalogue. Use physical_row for source audits.
+        """
+        if self._deletion is not None:
+            raise ValueError("Apply all row exclusions once to the original retriever")
+        removed = _excluded_ordinals(rows, len(self.ik14))
+        if not removed.size:
+            return self
+        if int(self.group_off[-1]) != len(self.ik14) or len(self.smiles_off) != len(self.ik14) + 1:
+            raise ValueError("Inconsistent isomer offsets")
+        view = copy(self)
+        deletion = _RowDeletion(removed)
+        view._deletion = deletion
+        for name in ("flags", "ik14", "fp_u64", "a1_u8"):
+            column = getattr(self, name)
+            if column is not None:
+                if len(column) != len(self.ik14):
+                    raise ValueError(f"Wrong catalogue row count for {name}")
+                setattr(view, name, _CompactColumn(column, deletion))
+
+        # Drop empty formula groups as well. Even an empty group would alter the
+        # formula posterior, top formula budget and the normalization of ppm.
+        groups, counts = np.unique(self.group_off.searchsorted(removed, side="right") - 1, return_counts=True)
+        empty = groups[self.group_off[groups + 1] - self.group_off[groups] == counts]
+        group_deletion = _RowDeletion(empty)
+        if empty.size:
+            view.group_mass = _CompactColumn(self.group_mass, group_deletion)
+            view.group_formula = _CompactColumn(self.group_formula, group_deletion)
+        view.group_off = _CompactColumn(self.group_off, group_deletion, deletion)
+
+        # key_rows is a sparse sorted map of *original* row ordinals to keys.
+        if (self.key_rows is None) != (self.key_vals is None):
+            raise ValueError("Incomplete isomer key index")
+        if self.key_rows is not None:
+            if len(self.key_rows) != len(self.key_vals):
+                raise ValueError("Mismatched isomer key index")
+            positions = self.key_rows.searchsorted(removed)
+            in_range = positions < len(self.key_rows)
+            hits = positions[in_range]
+            key_deletion = _RowDeletion(hits[self.key_rows[hits] == removed[in_range]])
+            view.key_rows = _CompactColumn(self.key_rows, key_deletion, deletion)
+            view.key_vals = _CompactColumn(self.key_vals, key_deletion)
+        return view
+
+    def physical_row(self, row: int) -> int:
+        """Return the original source ordinal for a selected row."""
+        if not 0 <= row < len(self.ik14):
+            raise IndexError("Isomer row out of bounds")
+        return row if self._deletion is None else self._deletion.source(row)
+
     def _read_smiles(self, row: int) -> str:
+        if self._deletion is not None:
+            row = self.physical_row(row)
         a = int(self.smiles_off[row])
         b = int(self.smiles_off[row + 1])
         return bytes(self.smiles_heap[a:b]).decode("ascii", errors="ignore")

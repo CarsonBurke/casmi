@@ -104,6 +104,14 @@ from casmi.v33.bilateral_pairformer import (
     compute_truth_occupancy_bce,
     partition_v33_parameters,
 )
+from casmi.v33.ion_index import IonIndex, bin_sparse_ions, peak_edges
+from casmi.v33.weak_ions import (
+    AbsenceContext,
+    PositiveBins,
+    positive_ion_bins,
+    select_occupancy_bins,
+    select_positive_bins,
+)
 
 # ---------------------------------------------------------------------------
 # Configuration & Bag Spec
@@ -154,7 +162,7 @@ class JointForwardPairformerConfig:
     max_absent_peaks: int = DEFAULT_MAX_ABSENT_PEAKS
     max_templates: int = DEFAULT_N_TEMPLATES
     max_tmpl_peaks: int = DEFAULT_MAX_TMPL_PEAKS
-    absent_min_p_pred: float = 0.02
+    absent_min_p_pred: float = 0.02  # zero removes both the lane and post-binning floors
     absent_bin_width_da: float = 0.01
     absent_tol_da: float = 0.015
     absent_ppm_tol: float = 20.0
@@ -175,13 +183,26 @@ class JointForwardPairformerConfig:
     w_sf: float = 0.5
     w_aux_nll: float = 0.1
     w_occ_bce: float = 0.05
+    w_outside: float = 0.0
+    detach_outside: bool = False
     w_l2sp: float = 2.0
     l2sp_mode: str = "decoupled"  # "decoupled" (direct pull toward theta0 after opt.step) or "additive"
     l2sp_gnn_mult: float = 5.0
     residual_l2: float = 1e-3
     temperature: float = 1.0
+    # Additional no-grad state kept only until this slate's peak axis is known.
+    # Zero restores recomputation of all but the last chunk.
+    eval_reuse_max_bytes: int = 512 << 20
 
     def __post_init__(self) -> None:
+        if not 0.0 <= self.absent_min_p_pred <= 1.0:
+            raise ValueError(f"absent_min_p_pred must be in [0, 1], got {self.absent_min_p_pred}")
+        if self.absent_rank_mode not in ("max_minus_median", "std", "two_sided_median", "occupancy_range"):
+            raise ValueError(f"Unknown absent_rank_mode: {self.absent_rank_mode!r}")
+        if self.absent_rank_mode == "occupancy_range" and self.absent_min_p_pred != 0:
+            raise ValueError("occupancy_range requires absent_min_p_pred=0")
+        if not math.isfinite(self.absent_bin_width_da) or self.absent_bin_width_da <= 0.0:
+            raise ValueError("absent_bin_width_da must be positive and finite")
         if self.k_total < 1:
             raise ValueError(f"k_total must be >= 1, got {self.k_total}")
         if self.k_grad < 0:
@@ -201,6 +222,10 @@ class JointForwardPairformerConfig:
             raise ValueError(f"max_scans_per_bag must be >= 1, got {self.max_scans_per_bag}")
         if self.l2sp_gnn_mult < 0.0:
             raise ValueError(f"l2sp_gnn_mult must be >= 0, got {self.l2sp_gnn_mult}")
+        if not math.isfinite(self.w_outside) or self.w_outside < 0 or (self.detach_outside and not self.w_outside):
+            raise ValueError("Invalid outside loss weight or disabled detached head")
+        if self.eval_reuse_max_bytes < 0:
+            raise ValueError("eval_reuse_max_bytes must be nonnegative")
 
 
 # ---------------------------------------------------------------------------
@@ -505,8 +530,14 @@ def _identical_fragment_context(
     use_ckpt = model.cfg.checkpoint_cascade and model.training and torch.is_grad_enabled()
     for block in model.frag_set:
         if use_ckpt:
+            # Backward recomputation runs after the caller's SDPA context
+            # exits. Keep exactly the same packed attention graph there.
+            def _replay(t, _b=block):
+                with sdpa_kernel(SDPBackend.MATH):
+                    return _b(t, ctx)
+
             x = rematerialize(
-                lambda t, _b=block: _b(t, ctx),
+                _replay,
                 x,
                 use_reentrant=False,
                 preserve_rng_state=False,
@@ -645,16 +676,19 @@ def _identical_combine_energies_and_observe(
     presorted: bool = True,
     is_count: torch.Tensor | None = None,
     spec_bpi: torch.Tensor | None = None,
+    item_valid: torch.Tensor | None = None,
+    trans: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Observation step executing the EXACT same ops for ``torch.enable_grad()`` and ``torch.no_grad()``."""
     dev = row_logits_k.device
     K, R, n_items = row_logits_k.shape
     S = domain_id.shape[0]
     rs = row_spec.long()
-    j = torch.arange(n_items, device=dev, dtype=torch.int64)
-    item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
-
-    trans = model.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)
+    if item_valid is None:
+        j = torch.arange(n_items, device=dev, dtype=torch.int64)
+        item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
+    if trans is None:
+        trans = model.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)
     row_lse_base = safe_row_lse(row_logits_k, item_valid[None, :, :])
     row_lse_k = torch.where(torch.isfinite(row_lse_base), row_lse_base + trans[None, :], -torch.inf)
     spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), rs, S, presorted=presorted, all_finite=False)
@@ -1230,7 +1264,7 @@ def pack_mol_scan_instances(
 
 
 def _match_absent_queries(
-    ion_mz: torch.Tensor,        # (R, n_items) float64
+    ion_mz: torch.Tensor | IonIndex,
     item_valid: torch.Tensor,    # (R, n_items) bool
     row_spec: torch.Tensor,      # (R,) int64
     absent_inst: torch.Tensor,   # (A,) int64 instance indices
@@ -1242,17 +1276,18 @@ def _match_absent_queries(
     """Match valid predicted items ``(r, j)`` to per-instance absent-bin queries ``(absent_inst, absent_mz)``.
 
     Strictly detached coordinate matching (zero gradient through m/z coordinates; bitwise identical
-    for grad and no_grad). Returns ``(e_q (Ea,), e_row (Ea,), e_col (Ea,))`` on ``ion_mz.device``.
+    for grad and no_grad). Returns ``(e_q (Ea,), e_row (Ea,), e_col (Ea,))`` on the input device.
     """
+    if isinstance(ion_mz, IonIndex):
+        return ion_mz.match(item_valid, row_spec, absent_inst, absent_mz, tol_da=tol_da, ppm_tol=ppm_tol)
     dev = ion_mz.device
     A = int(absent_inst.shape[0])
     if A == 0 or ion_mz.shape[0] == 0:
         empty = torch.zeros(0, device=dev, dtype=torch.long)
         return empty, empty, empty
 
-    R, n_items = int(ion_mz.shape[0]), int(ion_mz.shape[1])
     with torch.no_grad():
-        # Pure device-resident vectorized matching (ZERO GPU->CPU sync, ~390x faster than CPU argsort loop!).
+        # Dense reference for callers supplying a precomputed coordinate table.
         # Composite float64 key = spec * 1e5 + mz keeps ~1e-6 Da precision for S <= 1e5 and mz < 9.9e4 Da.
         stride = 1.0e5
         valid_rc = torch.nonzero(item_valid, as_tuple=False)
@@ -1305,9 +1340,16 @@ def _match_absent_queries(
 def _build_row_pair_csr(
     pair_row: torch.Tensor,
     n_rows: int,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    *,
+    presorted: bool = False,
+) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor]:
     """Build CSR row -> pair lookup ONCE from ``pair_row`` (handles sorted or unsorted inputs)."""
     dev = pair_row.device
+    if presorted:
+        # gpumatch.expand already packs complete runs of each row. No
+        # identity permutation, re-sort or bincount host barrier needed.
+        row_off = torch.searchsorted(pair_row, torch.arange(n_rows + 1, device=dev))
+        return None, row_off, row_off.diff()
     P_pairs = int(pair_row.shape[0])
     if P_pairs == 0 or n_rows == 0:
         return (
@@ -1346,7 +1388,7 @@ def _project_fragment_moments(moments: torch.Tensor, projection: nn.Sequential) 
 def _compute_channel_conditioned_row_col_states(
     ei_indices: torch.Tensor,            # (E,) int64 flat (row * n_items + col)
     pair_chan_logit: torch.Tensor,       # (P_pairs, n_items) float32
-    pair_orig_idx: torch.Tensor,         # (P_pairs,) int64 CSR -> original pair index
+    pair_orig_idx: torch.Tensor | None,  # None when the CSR already has original order
     row_off: torch.Tensor,               # (R + 1,) int64 CSR offsets
     row_counts: torch.Tensor,            # (R,) int64 pairs per row
     pair_frag: torch.Tensor,             # (P_pairs,) int64 pair -> frag slot
@@ -1387,7 +1429,7 @@ def _compute_channel_conditioned_row_col_states(
     u_idx = torch.repeat_interleave(torch.arange(n_u, device=dev, dtype=torch.long), u_cnt, output_size=total_exp)
     u_exp_off = torch.cumsum(u_cnt, dim=0) - u_cnt
     csr_pos = (row_off[u_row] - u_exp_off)[u_idx] + torch.arange(total_exp, device=dev, dtype=torch.long)
-    p_idx = pair_orig_idx[csr_pos]
+    p_idx = csr_pos if pair_orig_idx is None else pair_orig_idx[csr_pos]
     c_idx = u_col[u_idx]
 
     logits_exp = pair_chan_logit[p_idx, c_idx]
@@ -1408,7 +1450,7 @@ def _compute_channel_conditioned_row_col_states(
 def _evaluate_absent_from_state(
     lp: torch.Tensor,
     item_valid: torch.Tensor,
-    ion_mz: torch.Tensor,
+    ion_mz: torch.Tensor | IonIndex,
     row_spec: torch.Tensor,
     z_s_safe: torch.Tensor,
     chan_state: Mapping[str, Any],
@@ -1541,12 +1583,18 @@ def score_bag_candidates_differentiable(
     return_pred_ions: bool = False,
     return_absent_state: bool = False,
     discovery_only: bool = False,
+    likelihood_only: bool = False,
+    compact_ions: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Run ONE differentiable ``ForwardPhysicsV5`` pass returning all bilateral & ``h_post`` tensors.
 
     When ``identical_numerics=True`` (default), BOTH ``torch.enable_grad()`` and ``torch.no_grad()``
     execute the **EXACT SAME forward code path** (zero inference-only Triton/BF16 shortcuts),
     guaranteeing **bitwise-identical (`max_abs_diff == 0.0`)** outputs between ``K_grad`` and ``K_nograd``.
+
+    With likelihood_only, only ll_fwd is returned. This is sufficient for
+    seed selection and the auxiliary truth NLL. With compact_ions, the m/z
+    table becomes an IonIndex over packed, mass-sorted formula rows.
 
     Returns dict containing:
       - Per-instance ``(S,)``: ``ll_fwd``, ``ll_obs``, ``unmatched_mass``, ``smooth_log_m``, ``ce_aux_loss``
@@ -1559,7 +1607,13 @@ def score_bag_candidates_differentiable(
       - Optional ``(R, n_items)`` (when ``return_pred_ions=True``):
         ``row_ion_mz``, ``row_log_p_det``, ``row_item_valid``, ``row_spec``
     """
+    if likelihood_only and (
+        discovery_only or return_absent_state or return_pred_ions
+        or absent_inst is not None or absent_mz is not None or frag_post_proj is not None
+    ):
+        raise ValueError("likelihood_only cannot return peak or fragment features")
     full = batch | matching
+    need_channels = not (discovery_only or likelihood_only)
     indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
     dev = indexed["row_spec"].device
     dev_type = dev.type
@@ -1659,7 +1713,7 @@ def score_bag_candidates_differentiable(
 
     # Differentiable projected fragment state per unique fragment slot: (SL, frag_post_dim)
     d_fp = int(frag_post_dim)
-    if d_fp > 0 and frag_post_proj is not None:
+    if need_channels and d_fp > 0 and frag_post_proj is not None:
         with torch.autocast(dev_type, enabled=False):
             h_slot_proj = frag_post_proj(projected.float())  # (SL, d_fp)
     else:
@@ -1746,10 +1800,11 @@ def score_bag_candidates_differentiable(
 
         j_ar = torch.arange(n_items, device=dev, dtype=torch.int64)
         item_valid_m = ((iv_m[:, None] >> j_ar[None, :]) & 1) != 0  # (R, n_items)
-        trans_r = forward_model.obs.transmission(
-            full["row_mass"], full["spec_pmz"], row_spec, full["domain_id"], presorted=presorted
-        )  # (R,)
-        pair_iv = item_valid_m[pair_row]  # (P_pairs, n_items)
+        if need_channels:
+            trans_r = forward_model.obs.transmission(
+                full["row_mass"], full["spec_pmz"], row_spec, full["domain_id"], presorted=presorted
+            )  # (R,)
+            pair_iv = item_valid_m[pair_row]  # (P_pairs, n_items)
 
     # 4. Energy-conditioned pair logits -> row_logits_k (K, R, n_items) + channel- & energy-conditioned
     #    pair_chan_logit (P_pairs, n_items) using Forward's exact per-energy partition z_s_k!
@@ -1803,8 +1858,9 @@ def score_bag_candidates_differentiable(
         else:
             rk, ck32 = _eval_k(h_in, gk, bk, pair_spec, fg_pair_bias)
         per_k_rows.append(rk)
-        if discovery_only:
-            # Ion selection needs row intensities, never fragment responsibilities.
+        if not need_channels:
+            # Selection and auxiliary NLL consume row intensities only.
+            del ck32
             continue
 
         # Online NaN-safe logaddexp across live energies k with Forward's exact per-energy partition z_s_k!
@@ -1843,14 +1899,26 @@ def score_bag_candidates_differentiable(
     row_logits_k = per_k_rows[0].unsqueeze(0) if K == 1 else torch.stack(per_k_rows)
     del per_k_rows, rk
 
-    t = forward_model.noise_logits(
-        indexed,
-        cond_base,
-        ce_eff=ce_eff,
-        live=live,
-        has_ce=has_ce,
-        peak_valid=peak_keep if denoise_on else None,
-    )
+    if not discovery_only:
+        t = forward_model.noise_logits(
+            indexed,
+            cond_base,
+            ce_eff=ce_eff,
+            live=live,
+            has_ce=has_ce,
+            peak_valid=peak_keep if denoise_on else None,
+        )
+
+    @torch.no_grad()
+    def _ions() -> torch.Tensor | IonIndex:
+        if compact_ions and presorted and "row_order" not in full:
+            return IonIndex(full["row_mass"], full["spec_charge"], full["spec_carrier_mass"], n_items)
+        return gpumatch.item_table(
+            full["row_mass"], full["row_h"], full["row_o"],
+            full["spec_charge"][row_spec], full["spec_carrier_mass"][row_spec],
+            full["spec_carrier_h"][row_spec], full["spec_pmz"][row_spec],
+            n_items=n_items, c=m_c, n=m_n,
+        )[0]
 
     # 5. Differentiable observation, likelihood, channel-conditioned h_post(c, p), and 6-ch attribution.
     with torch.autocast(dev_type, enabled=False):
@@ -1868,6 +1936,9 @@ def score_bag_candidates_differentiable(
             presorted=presorted,
             is_count=is_count,
             spec_bpi=spec_bpi,
+            item_valid=item_valid_m,
+            # Preserve independent gradient accumulation order when training.
+            trans=trans_r if need_channels and not torch.is_grad_enabled() else None,
         )
 
         # Normalize per-spectrum valid item distribution cleanly in FP32.
@@ -1876,43 +1947,38 @@ def score_bag_candidates_differentiable(
         z_s_safe = torch.where(torch.isfinite(z_s), z_s, torch.zeros_like(z_s))
 
         if discovery_only:
-            ion_mz, _ = gpumatch.item_table(
-                full["row_mass"], full["row_h"], full["row_o"],
-                full["spec_charge"][row_spec], full["spec_carrier_mass"][row_spec],
-                full["spec_carrier_h"][row_spec], full["spec_pmz"][row_spec],
-                n_items=n_items, c=m_c, n=m_n,
-            )
             return dict(
-                row_ion_mz=ion_mz, row_log_p_det=lp, row_item_valid=item_valid,
+                row_ion_mz=_ions(), row_log_p_det=lp, row_item_valid=item_valid,
                 row_spec=row_spec, z_s_safe=z_s_safe,
             )
 
-        # Channel- & energy-conditioned pair log-weights (including row transmission so logsumexp over
-        # pairs in row r at channel c recovers Forward's unnormalized pre-floor log_p_raw[r, c]!).
-        if pcl_acc is not None and pcl_valid is not None:
-            pair_chan_logit = torch.where(
-                pcl_valid,
-                pcl_acc + trans_r[pair_row][:, None],
-                torch.full_like(pcl_acc, -torch.inf),
-            )
-        else:
-            pair_chan_logit = torch.full((P_pairs, n_items), -torch.inf, device=dev, dtype=torch.float32)
+        if need_channels:
+            # Channel- & energy-conditioned pair log-weights (including row transmission so logsumexp over
+            # pairs in row r at channel c recovers Forward's unnormalized pre-floor log_p_raw[r, c]!).
+            if pcl_acc is not None and pcl_valid is not None:
+                pair_chan_logit = torch.where(
+                    pcl_valid,
+                    pcl_acc + trans_r[pair_row][:, None],
+                    torch.full_like(pcl_acc, -torch.inf),
+                )
+            else:
+                pair_chan_logit = torch.full((P_pairs, n_items), -torch.inf, device=dev, dtype=torch.float32)
 
-        pair_orig_idx, row_off, row_counts = _build_row_pair_csr(pair_row, R)
-        fc_norm = (indexed["frag_cuts"][pair_frag].float() / 3.0).clamp(0.0, 1.0)
-        chan_state: dict[str, Any] = {
-            "pair_chan_logit": pair_chan_logit,
-            "pair_orig_idx": pair_orig_idx,
-            "row_off": row_off,
-            "row_counts": row_counts,
-            "pair_frag": pair_frag,
-            "h_slot_proj": h_slot_proj,
-            "fc_norm": fc_norm,
-        }
+            pair_orig_idx, row_off, row_counts = _build_row_pair_csr(pair_row, R, presorted=presorted)
+            fc_norm = (indexed["frag_cuts"][pair_frag].float() / 3.0).clamp(0.0, 1.0)
+            chan_state: dict[str, Any] = {
+                "pair_chan_logit": pair_chan_logit,
+                "pair_orig_idx": pair_orig_idx,
+                "row_off": row_off,
+                "row_counts": row_counts,
+                "pair_frag": pair_frag,
+                "h_slot_proj": h_slot_proj,
+                "fc_norm": fc_norm,
+            }
 
-        # Per-lane physical indicators
-        is_h2o_lane = (((j_ar < ITEMS_V8) & (((j_ar // 2) % 3) > 0)) | (j_ar == 60)).float()
-        is_nl64_lane = (j_ar >= ITEMS_V8).float()
+            # Per-lane physical indicators
+            is_h2o_lane = (((j_ar < ITEMS_V8) & (((j_ar // 2) % 3) > 0)) | (j_ar == 60)).float()
+            is_nl64_lane = (j_ar >= ITEMS_V8).float()
 
         ps_long = full["peak_spec"].long()
         log_range_f = full["log_range"].float()
@@ -1939,65 +2005,69 @@ def score_bag_candidates_differentiable(
                 forward_model.obs.log_sigma_abs.float(),
             )
             log_a = log_p_edge + log_gauss
-            q_edge, log_u, matched = _safe_scatter_softmax(log_a, ep_r, Q)
+            if likelihood_only:
+                log_u, matched = _safe_scatter_lse(log_a, ep_r, Q)
+            else:
+                q_edge, log_u, matched = _safe_scatter_softmax(log_a, ep_r, Q)
 
-            u_h_obs, u_cuts_obs, inv_obs = _compute_channel_conditioned_row_col_states(
-                ei_r,
-                pair_chan_logit,
-                pair_orig_idx,
-                row_off,
-                row_counts,
-                pair_frag,
-                h_slot_proj,
-                fc_norm,
-                n_items=n_items,
-                d_fp=d_fp,
-            )
+                u_h_obs, u_cuts_obs, inv_obs = _compute_channel_conditioned_row_col_states(
+                    ei_r,
+                    pair_chan_logit,
+                    pair_orig_idx,
+                    row_off,
+                    row_counts,
+                    pair_frag,
+                    h_slot_proj,
+                    fc_norm,
+                    n_items=n_items,
+                    d_fp=d_fp,
+                )
 
             peak_signal_raw = log_u + F.logsigmoid(-t_f)
             safe_sig = torch.where(matched, peak_signal_raw, peak_noise - 100.0)
             obs_peak_ll = torch.where(matched, torch.logaddexp(safe_sig, peak_noise), peak_noise)
-            obs_peak_llr = torch.where(matched, (safe_sig - peak_noise).clamp(-15.0, 25.0), torch.full_like(peak_noise, -15.0))
-            obs_peak_explained = torch.where(matched, torch.sigmoid(safe_sig - peak_noise), torch.zeros_like(peak_noise))
-            obs_peak_matched = matched.float()
+            if need_channels:
+                obs_peak_llr = torch.where(matched, (safe_sig - peak_noise).clamp(-15.0, 25.0), torch.full_like(peak_noise, -15.0))
+                obs_peak_explained = torch.where(matched, torch.sigmoid(safe_sig - peak_noise), torch.zeros_like(peak_noise))
+                obs_peak_matched = matched.float()
 
-            log_p_pred_obs, has_pp = _safe_scatter_lse(log_p_edge, ep_r, Q)
-            has_pp_ok = matched & has_pp
-            obs_p_pred = torch.where(
-                has_pp_ok,
-                torch.exp(torch.where(has_pp_ok, log_p_pred_obs, torch.zeros_like(log_p_pred_obs)).clamp(min=-40.0, max=0.0)),
-                torch.zeros_like(peak_noise),
-            ).clamp(0.0, 1.0 - 1e-5)
+                log_p_pred_obs, has_pp = _safe_scatter_lse(log_p_edge, ep_r, Q)
+                has_pp_ok = matched & has_pp
+                obs_p_pred = torch.where(
+                    has_pp_ok,
+                    torch.exp(torch.where(has_pp_ok, log_p_pred_obs, torch.zeros_like(log_p_pred_obs)).clamp(min=-40.0, max=0.0)),
+                    torch.zeros_like(peak_noise),
+                ).clamp(0.0, 1.0 - 1e-5)
 
-            # 6-ch differentiable posterior attribution matching serve_scorer.POST_ATTR_CHANNELS
-            p_ll_norm = torch.where(
-                matched,
-                ((obs_peak_ll - peak_noise) / log_range_f[ps_long].clamp(min=1.0)).clamp(-10.0, 20.0),
-                torch.zeros_like(peak_noise),
-            )
-            p_int_resid = torch.where(
-                has_pp_ok,
-                (torch.log(w_safe.float().clamp(min=1e-6)) - torch.where(has_pp_ok, log_p_pred_obs, torch.zeros_like(log_p_pred_obs))).clamp(-10.0, 10.0),
-                torch.zeros_like(peak_noise),
-            )
-            p_post_h2o = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * is_h2o_lane[e_col]).clamp(0.0, 1.0)
-            p_post_nl64 = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * is_nl64_lane[e_col]).clamp(0.0, 1.0)
-            p_post_cuts = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * u_cuts_obs[inv_obs]).clamp(0.0, 1.0)
-            q_safe = q_edge.clamp(min=1e-7)
-            ent_edge = torch.where(q_edge > 1e-7, -q_edge * torch.log(q_safe), torch.zeros_like(q_edge))
-            p_post_ent = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, ent_edge).clamp(min=0.0)
+                # 6-ch differentiable posterior attribution matching serve_scorer.POST_ATTR_CHANNELS
+                p_ll_norm = torch.where(
+                    matched,
+                    ((obs_peak_ll - peak_noise) / log_range_f[ps_long].clamp(min=1.0)).clamp(-10.0, 20.0),
+                    torch.zeros_like(peak_noise),
+                )
+                p_int_resid = torch.where(
+                    has_pp_ok,
+                    (torch.log(w_safe.float().clamp(min=1e-6)) - torch.where(has_pp_ok, log_p_pred_obs, torch.zeros_like(log_p_pred_obs))).clamp(-10.0, 10.0),
+                    torch.zeros_like(peak_noise),
+                )
+                p_post_h2o = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * is_h2o_lane[e_col]).clamp(0.0, 1.0)
+                p_post_nl64 = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * is_nl64_lane[e_col]).clamp(0.0, 1.0)
+                p_post_cuts = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * u_cuts_obs[inv_obs]).clamp(0.0, 1.0)
+                q_safe = q_edge.clamp(min=1e-7)
+                ent_edge = torch.where(q_edge > 1e-7, -q_edge * torch.log(q_safe), torch.zeros_like(q_edge))
+                p_post_ent = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, ent_edge).clamp(min=0.0)
 
-            obs_attrib_6 = torch.stack(
-                (p_ll_norm, p_int_resid, p_post_h2o, p_post_nl64, p_post_cuts, p_post_ent), dim=-1
-            )
-            obs_attrib_6 = torch.where(matched[:, None], obs_attrib_6, torch.zeros_like(obs_attrib_6))
+                obs_attrib_6 = torch.stack(
+                    (p_ll_norm, p_int_resid, p_post_h2o, p_post_nl64, p_post_cuts, p_post_ent), dim=-1
+                )
+                obs_attrib_6 = torch.where(matched[:, None], obs_attrib_6, torch.zeros_like(obs_attrib_6))
 
-            if u_h_obs is not None:
-                obs_h_post = torch.zeros((Q, d_fp), device=dev, dtype=torch.float32)
-                obs_h_post.index_add_(0, ep_r, q_edge.unsqueeze(-1) * u_h_obs[inv_obs])
-                obs_h_post = torch.where(matched[:, None], obs_h_post, torch.zeros_like(obs_h_post))
-            else:
-                obs_h_post = torch.zeros((Q, 0), device=dev, dtype=torch.float32)
+                if u_h_obs is not None:
+                    obs_h_post = torch.zeros((Q, d_fp), device=dev, dtype=torch.float32)
+                    obs_h_post.index_add_(0, ep_r, q_edge.unsqueeze(-1) * u_h_obs[inv_obs])
+                    obs_h_post = torch.where(matched[:, None], obs_h_post, torch.zeros_like(obs_h_post))
+                else:
+                    obs_h_post = torch.zeros((Q, 0), device=dev, dtype=torch.float32)
         else:
             obs_peak_ll = peak_noise
             obs_peak_llr = torch.full_like(peak_noise, -15.0)
@@ -2022,6 +2092,8 @@ def score_bag_candidates_differentiable(
             peak_keep=peak_keep if denoise_on else None,
         )
         bilateral_ll = spec_ll + forward_model.cfg.absence_weight * smooth_log_m
+        if likelihood_only:
+            return {"ll_fwd": bilateral_ll}
 
         out: dict[str, torch.Tensor] = {
             "ll_fwd": bilateral_ll,
@@ -2042,21 +2114,9 @@ def score_bag_candidates_differentiable(
         # 6. Optional ion table for absent-peak discovery and/or differentiable absent-peak evaluation.
         need_ion_mz = bool(return_pred_ions or return_absent_state or (absent_inst is not None and absent_mz is not None))
         if need_ion_mz:
-            with torch.no_grad():
-                ion_mz, _ = gpumatch.item_table(
-                    full["row_mass"],
-                    full["row_h"],
-                    full["row_o"],
-                    full["spec_charge"][row_spec],
-                    full["spec_carrier_mass"][row_spec],
-                    full["spec_carrier_h"][row_spec],
-                    full["spec_pmz"][row_spec],
-                    n_items=n_items,
-                    c=m_c,
-                    n=m_n,
-                )
+            ion_mz = _ions()
             if return_pred_ions or return_absent_state:
-                out["row_ion_mz"] = ion_mz.detach()
+                out["row_ion_mz"] = ion_mz
                 out["row_log_p_det"] = lp if return_absent_state else lp.detach()
                 out["row_item_valid"] = item_valid.detach()
                 out["row_spec"] = row_spec.detach()
@@ -2584,21 +2644,43 @@ def _select_bag_obs_peaks(
     }
 
 
+def _deferred_score_bytes(shape: RaggedShape, n_items: int, moment_dim: int) -> int:
+    """Upper bound on packed no-grad tensor payload retained until whole-slate selection.
+
+    The current chunk, model workspace, final grid and host metadata are separate.
+    Account for padding in all four ragged axes. The mass index stores no ion table.
+    """
+    return (
+        shape.item_rows * (5 * n_items + 32)  # lp, valid, mass, row_spec, CSR offsets/counts
+        + 8  # final CSR offset
+        + shape.pairs * (4 * n_items + 12)  # conditional logits, fragment indices and cuts
+        + shape.chunks * shape.chunk_len * 4 * moment_dim
+        + shape.peaks * 4 * (6 + ATTRIB_DIM + moment_dim)
+        + shape.spectra * 64  # charge, carrier, per-spectrum likelihoods and normalizers
+    )
+
+
 @torch.no_grad()
 def _sparse_discovery_ions(
-    disc_out: Mapping[str, torch.Tensor], offset: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Select normalized high-probability ions before D2H. Offsets index the global scan instances."""
+    disc_out: Mapping[str, torch.Tensor], offset: int, cfg: JointForwardPairformerConfig,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | PositiveBins:
+    """Normalize and compact ions before D2H. Offsets index the global scan instances."""
+    if cfg.absent_min_p_pred == 0:
+        return positive_ion_bins(disc_out, offset, cfg.absent_bin_width_da)
     rs = disc_out["row_spec"].long()
     lp = disc_out["row_log_p_det"].float()
     z = disc_out.get("z_s_safe")
     if z is not None:
         lp = lp - z.float()[rs, None]
     row, col = torch.nonzero(disc_out["row_item_valid"] & torch.isfinite(lp) & (lp > -6.0), as_tuple=True)
+    spec = rs[row]
+    ions = disc_out["row_ion_mz"]
+    mz = ions.at(row, col, spec) if isinstance(ions, IonIndex) else ions[row, col]
+    probability = torch.exp(lp[row, col].clamp(-40.0, 0.0))
     return (
-        rs[row].cpu().numpy() + offset,
-        disc_out["row_ion_mz"][row, col].cpu().numpy().astype(np.float64, copy=False),
-        torch.exp(lp[row, col].clamp(-40.0, 0.0)).cpu().numpy().astype(np.float64),
+        spec.cpu().numpy() + offset,
+        mz.cpu().numpy().astype(np.float64, copy=False),
+        probability.cpu().numpy().astype(np.float64),
     )
 
 
@@ -2616,7 +2698,8 @@ def _discover_bag_absent_bins(
     obs_info: dict[str, Any],
     cfg: JointForwardPairformerConfig,
     *,
-    sparse_state: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
+    sparse_state: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | PositiveBins | None = None,
+    occupancy_head: nn.Module | None = None,
 ) -> dict[str, Any]:
     """Candidate-permutation-invariant disagreement-ranked ``P_pred_absent`` discovery from all ``K_total`` candidates."""
     K_b, S_b = cand_scan_inst.shape
@@ -2635,15 +2718,25 @@ def _discover_bag_absent_bins(
 
     sp_off = np.asarray(spectra.off)
     sp_mz = np.asarray(spectra.mz)
-    if sparse_state is not None:
-        sp_starts, sp_ends, sp_mz_all, sp_p_all = sparse_state
-        row_starts = row_ends = None
-    else:
+    if sparse_state is None and cfg.absent_min_p_pred == 0:
+        # The dense compatibility entry point already receives normalized logits.
+        sparse_state = positive_ion_bins({
+            "row_spec": torch.as_tensor(row_spec), "row_log_p_det": torch.as_tensor(row_log_p_det),
+            "row_item_valid": torch.as_tensor(row_item_valid), "row_ion_mz": torch.as_tensor(row_ion_mz),
+        }, 0, cfg.absent_bin_width_da)
+    if sparse_state is None:
         assert row_spec is not None and row_ion_mz is not None and row_log_p_det is not None and row_item_valid is not None
-        n_spec_tot = int(max(int(row_spec.max()) + 1, int(cand_scan_inst.max()) + 1))
-        row_starts = np.searchsorted(row_spec, np.arange(n_spec_tot), side="left")
-        row_ends = np.searchsorted(row_spec, np.arange(n_spec_tot), side="right")
-        sp_starts = sp_ends = sp_mz_all = sp_p_all = None
+        # Dense compatibility path. Traverse lanes in the same row-major
+        # order and use float64 exponentiation as in the original packer.
+        rows, cols = np.nonzero(row_item_valid & np.isfinite(row_log_p_det) & (row_log_p_det > -6.0))
+        selected_spec = row_spec[rows]
+        keys = np.arange(int(cand_scan_inst.max()) + 1)
+        sparse_state = (
+            np.searchsorted(selected_spec, keys, side="left"),
+            np.searchsorted(selected_spec, keys, side="right"),
+            row_ion_mz[rows, cols],
+            np.exp(np.clip(row_log_p_det[rows, cols].astype(np.float64), -40.0, 0.0)),
+        )
 
     abs_candidates: list[dict[str, Any]] = []
     bw = float(cfg.absent_bin_width_da)
@@ -2665,85 +2758,6 @@ def _discover_bag_absent_bins(
             else np.zeros(0, dtype=np.float64)
         )
 
-        # Collect predicted (bin_id, p) per candidate for scan s_idx.
-        cand_bids: list[np.ndarray] = []
-        cand_ps: list[np.ndarray] = []
-        all_bids: list[np.ndarray] = []
-        for c in range(K_b):
-            if not bool(cand_valid_b[c]):
-                cand_bids.append(np.zeros(0, dtype=np.int64))
-                cand_ps.append(np.zeros(0, dtype=np.float64))
-                continue
-            inst_i = int(cand_scan_inst[c, s_idx])
-            if sparse_state is not None:
-                assert sp_starts is not None and sp_ends is not None and sp_mz_all is not None and sp_p_all is not None
-                if inst_i >= len(sp_starts):
-                    cand_bids.append(np.zeros(0, dtype=np.int64))
-                    cand_ps.append(np.zeros(0, dtype=np.float64))
-                    continue
-                k0, k1 = int(sp_starts[inst_i]), int(sp_ends[inst_i])
-                if k1 <= k0:
-                    cand_bids.append(np.zeros(0, dtype=np.int64))
-                    cand_ps.append(np.zeros(0, dtype=np.float64))
-                    continue
-                mzs_c = sp_mz_all[k0:k1]
-                ps_c = sp_p_all[k0:k1]
-            else:
-                assert row_starts is not None and row_ends is not None and row_item_valid is not None and row_log_p_det is not None and row_ion_mz is not None
-                r0, r1 = int(row_starts[inst_i]), int(row_ends[inst_i])
-                if r1 <= r0:
-                    cand_bids.append(np.zeros(0, dtype=np.int64))
-                    cand_ps.append(np.zeros(0, dtype=np.float64))
-                    continue
-                sub_iv = row_item_valid[r0:r1]
-                sub_lp = row_log_p_det[r0:r1]
-                sub_mz = row_ion_mz[r0:r1]
-                # Keep items with p >= 0.005 (well below absent_min_p_pred) for fast binning
-                ok = sub_iv & np.isfinite(sub_lp) & (sub_lp > -6.0)
-                if not np.any(ok):
-                    cand_bids.append(np.zeros(0, dtype=np.int64))
-                    cand_ps.append(np.zeros(0, dtype=np.float64))
-                    continue
-                mzs_c = sub_mz[ok]
-                ps_c = np.exp(np.clip(sub_lp[ok].astype(np.float64), -40.0, 0.0))
-            bids_c = np.round(mzs_c / bw).astype(np.int64)
-            cand_bids.append(bids_c)
-            cand_ps.append(ps_c)
-            all_bids.append(bids_c)
-
-        if not all_bids:
-            continue
-        uniq_ids = np.unique(np.concatenate(all_bids, axis=0))
-        B_bins = int(uniq_ids.size)
-        bin_mz = uniq_ids.astype(np.float64) * bw
-        p_mat = np.zeros((K_b, B_bins), dtype=np.float64)
-        for c in range(K_b):
-            if cand_bids[c].size == 0:
-                continue
-            pos = np.searchsorted(uniq_ids, cand_bids[c])
-            np.add.at(p_mat[c], pos, cand_ps[c])
-        p_mat = np.clip(p_mat, 0.0, 1.0)
-
-        in_window = (bin_mz > 0.0) & (bin_mz <= pmz + float(cfg.absent_max_above_pmz_da))
-        is_present = _has_match_within_tol(all_present, bin_mz, cfg.absent_tol_da, cfg.absent_ppm_tol)
-        was_sup = _has_match_within_tol(sup_sorted, bin_mz, cfg.absent_tol_da, cfg.absent_ppm_tol)
-
-        score, p_max, p_std = _exact_perm_invariant_disagreement(
-            p_mat.astype(np.float32),
-            cand_valid_b,
-            formula_ids=formula_ids_b,
-            mode=cfg.absent_rank_mode,
-            use_sf_disagreement=True,
-            std_tiebreak=cfg.absent_std_tiebreak,
-        )
-        keep_idx = np.flatnonzero(in_window & (~is_present) & (p_max >= float(cfg.absent_min_p_pred)))
-        if keep_idx.size == 0:
-            continue
-        # Pre-prune per scan to top max_absent_peaks before constructing Python dicts.
-        if keep_idx.size > int(cfg.max_absent_peaks):
-            ord_k = np.lexsort((bin_mz[keep_idx], -p_max[keep_idx], -p_std[keep_idx], -score[keep_idx]))
-            keep_idx = keep_idx[ord_k[: int(cfg.max_absent_peaks)]]
-
         ce_arr = np.asarray(spectra.ce[sid], dtype=np.float64)
         fin_ce = ce_arr[np.isfinite(ce_arr)]
         has_ce_f = 1.0 if fin_ce.size > 0 else 0.0
@@ -2760,22 +2774,63 @@ def _discover_bag_absent_bins(
         surv_s = obs_info["per_scan_surv"][s_idx]
         min_obs_s = obs_info["per_scan_min_obs"][s_idx]
 
-        for bi in keep_idx.tolist():
-            mz_v = float(bin_mz[bi])
-            feat_v = np.zeros(PEAK_STATIC_DIM, dtype=np.float32)
-            feat_v[0] = np.float32(np.clip(mz_v / pmz, 0.0, 2.0))
-            feat_v[1] = np.float32(np.clip((pmz - mz_v) / pmz, -1.0, 2.0))
-            feat_v[4] = np.float32(ce_val)
-            feat_v[5] = np.float32(has_ce_f)
-            feat_v[6] = 1.0  # is_absent_col == 1
-            feat_v[7] = np.float32(scan_frac)
-            feat_v[8] = np.float32(pmz / 1000.0)
-            feat_v[9] = np.float32(math.log(pmz / 300.0))
-            feat_v[10] = np.float32(surv_s)
-            feat_v[11] = np.float32(math.log1p(abs(mz_v - pmz) / max(pmz, 1.0) * 1e4) / 10.0)
-            feat_v[12] = np.float32(np.clip((mz_v - min_obs_s) / pmz, -2.0, 2.0))
-            feat_v[14] = 1.0 if bool(was_sup[bi]) else 0.0
+        context = AbsenceContext(pmz, ce_val, has_ce_f, inst_id, scan_frac, surv_s, min_obs_s)
+        learned_scores = None
+        if cfg.absent_rank_mode == "occupancy_range":
+            if occupancy_head is None or not isinstance(sparse_state, PositiveBins):
+                raise ValueError("Learned discovery requires the live occupancy head and all-positive bins")
+            uniq_ids, p_mat, learned_scores = select_occupancy_bins(
+                sparse_state, cand_scan_inst[:, s_idx], cand_valid_b, all_present, sup_sorted, cfg, context,
+                occupancy_head,
+            )
+        elif isinstance(sparse_state, PositiveBins):
+            uniq_ids, p_mat = select_positive_bins(
+                sparse_state, cand_scan_inst[:, s_idx], cand_valid_b, formula_ids_b, all_present, pmz, cfg,
+            )
+        else:
+            uniq_ids, p_mat = bin_sparse_ions(sparse_state, cand_scan_inst[:, s_idx], cand_valid_b, bw)
+        if not uniq_ids.size:
+            continue
+        bin_mz = uniq_ids.astype(np.float64) * bw
+        in_window = (bin_mz > 0.0) & (bin_mz <= pmz + float(cfg.absent_max_above_pmz_da))
+        is_present = _has_match_within_tol(all_present, bin_mz, cfg.absent_tol_da, cfg.absent_ppm_tol)
+        was_sup = _has_match_within_tol(sup_sorted, bin_mz, cfg.absent_tol_da, cfg.absent_ppm_tol)
 
+        # Discard only bins that cannot pass the original eligibility
+        # test. Keep the full candidate axis for median, std and formula
+        # comparisons. Cast to float32 before comparing the floor, as before.
+        values = p_mat.astype(np.float32)
+        p_max = values.max(axis=0).astype(np.float64)
+        keep_idx = np.flatnonzero(in_window & (~is_present) & (p_max > 0) & (p_max >= float(cfg.absent_min_p_pred)))
+        if keep_idx.size == 0:
+            continue
+        # With one remaining column, reducing a contiguous vector instead
+        # of a strided matrix can alter NumPy's summation order.
+        if keep_idx.size > 1:
+            values = np.ascontiguousarray(values[:, keep_idx])
+            bin_mz, uniq_ids, p_max, was_sup = (a[keep_idx] for a in (bin_mz, uniq_ids, p_max, was_sup))
+            keep_idx = np.arange(len(keep_idx))
+        if learned_scores is not None:
+            if len(learned_scores) != len(keep_idx):
+                raise ValueError("Learned discovery returned an ineligible bin")
+            score, p_std = learned_scores, np.zeros_like(learned_scores)
+        else:
+            score, _, p_std = _exact_perm_invariant_disagreement(
+                values,
+                cand_valid_b,
+                formula_ids=formula_ids_b,
+                mode=cfg.absent_rank_mode,
+                use_sf_disagreement=True,
+                std_tiebreak=cfg.absent_std_tiebreak,
+            )
+        # Pre-prune per scan to top max_absent_peaks before constructing Python dicts.
+        if keep_idx.size > int(cfg.max_absent_peaks):
+            ord_k = np.lexsort((bin_mz[keep_idx], -p_max[keep_idx], -p_std[keep_idx], -score[keep_idx]))
+            keep_idx = keep_idx[ord_k[: int(cfg.max_absent_peaks)]]
+
+        features = context.features(bin_mz[keep_idx], was_sup[keep_idx])
+        for bi, feat_v in zip(keep_idx.tolist(), features, strict=True):
+            mz_v = float(bin_mz[bi])
             abs_candidates.append(
                 {
                     "score": float(score[bi]),
@@ -2859,6 +2914,13 @@ class JointForwardPairformerV33(nn.Module):
         else:
             self.frag_post_proj = None
 
+        if jc.w_outside:
+            from casmi.v33.outside import OutsideHead
+
+            if pairformer_cfg.context_mode == "context_in_trunk":
+                raise ValueError("Outside supervision requires a prior-free physical representation")
+            self.pairformer.outside_head = OutsideHead(pairformer_cfg.d_model, detach=jc.detach_outside)
+
         if jc.freeze_forward:
             self.set_freeze_forward(True)
         elif jc.freeze_gnn_embed:
@@ -2887,7 +2949,7 @@ class JointForwardPairformerV33(nn.Module):
         cand_map: list[tuple[int, int, int, int]],  # (inst_idx, bag_idx, cand_idx, scan_idx)
         obs_infos: list[dict[str, Any]],
         abs_infos: list[dict[str, Any]],
-        abs_query_map: list[tuple[int, int, int]],  # (bag_idx, cand_idx, abs_col_idx) aligned to absent_inst
+        abs_query_map: tuple[torch.Tensor, ...],  # (bag, candidate, grid column) aligned to absent_inst
         *,
         B: int,
         C_max: int,
@@ -2895,118 +2957,58 @@ class JointForwardPairformerV33(nn.Module):
         n_scans_per_bag: list[int],
         d_fp: int,
         device: torch.device,
+        into: dict[str, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Scatter differentiable Forward-v10 outputs for any candidate subset into ``(B, C_max, P_max, ...)``."""
-        ll_fwd = torch.zeros((B, C_max), device=device, dtype=torch.float32)
-        ll_obs = torch.zeros((B, C_max), device=device, dtype=torch.float32)
-        unmatched = torch.zeros((B, C_max), device=device, dtype=torch.float32)
-        smooth_lm = torch.zeros((B, C_max), device=device, dtype=torch.float32)
+        """Write the unique peak slots for this subset and reduce per-scan scalars.
 
-        peak_ll = torch.zeros((B, C_max, P_max), device=device, dtype=torch.float32)
-        peak_exp = torch.zeros((B, C_max, P_max), device=device, dtype=torch.float32)
-        peak_llr = torch.zeros((B, C_max, P_max), device=device, dtype=torch.float32)
-        peak_mat = torch.zeros((B, C_max, P_max), device=device, dtype=torch.float32)
-        p_pred = torch.zeros((B, C_max, P_max), device=device, dtype=torch.float32)
-        attrib = torch.zeros((B, C_max, P_max, ATTRIB_DIM), device=device, dtype=torch.float32)
-        frag_post = torch.zeros((B, C_max, P_max, d_fp), device=device, dtype=torch.float32)
+        A peak belongs to one scan and hence one chunk. During no-grad
+        evaluation all chunks write directly into one grid. Candidate-level
+        scalars can span chunks, so preserve their original addition order.
+        """
+        if into is not None and torch.is_grad_enabled():
+            raise ValueError("Shared score grids require no-grad evaluation")
+        grid = into if into is not None else {}
 
+        coords = np.asarray(cand_map, dtype=np.int64).reshape(-1, 4)
+        scan_counts = np.maximum(1, np.asarray(n_scans_per_bag, dtype=np.int64))
+        inst_ids, bc_flat, scan_div = torch.from_numpy(np.stack((
+            coords[:, 0], coords[:, 1] * C_max + coords[:, 2], scan_counts[coords[:, 1]],
+        ))).to(device).unbind()
+        for key in ("ll_fwd", "ll_obs", "unmatched_mass", "smooth_log_m"):
+            reduced = torch.zeros(B * C_max, device=device, dtype=torch.float32)
+            if cand_map:
+                values = fwd_out[key][inst_ids]
+                if key == "unmatched_mass":
+                    values = values / scan_div.float()
+                reduced.index_add_(0, bc_flat, values)
+            reduced = reduced.view(B, C_max)
+            if into is None:
+                grid[key] = reduced
+            else:
+                grid[key].add_(reduced)
+        if into is None:
+            tails = {"attrib": (ATTRIB_DIM,), "frag_post": (d_fp,)}
+            for name in ("peak_ll", "peak_explained", "peak_llr", "peak_matched", "p_pred", "attrib", "frag_post"):
+                grid[name] = torch.zeros((B, C_max, P_max, *tails.get(name, ())), device=device, dtype=torch.float32)
         if not cand_map:
-            return {
-                "ll_fwd": ll_fwd,
-                "ll_obs": ll_obs,
-                "unmatched_mass": unmatched,
-                "smooth_log_m": smooth_lm,
-                "peak_ll": peak_ll,
-                "peak_explained": peak_exp,
-                "peak_llr": peak_llr,
-                "peak_matched": peak_mat,
-                "p_pred": p_pred,
-                "attrib": attrib,
-                "frag_post": frag_post,
-            }
+            return grid
 
-        # 1. Per-candidate scalar aggregation across scans (exact sum for ll_fwd/ll_obs/smooth_log_m, mean for unmatched).
-        inst_ids = torch.tensor([m[0] for m in cand_map], device=device, dtype=torch.long)
-        bc_flat = torch.tensor([m[1] * C_max + m[2] for m in cand_map], device=device, dtype=torch.long)
-        scan_div = torch.tensor([float(max(1, n_scans_per_bag[m[1]])) for m in cand_map], device=device, dtype=torch.float32)
+        src, _, observed = peak_edges(cand_map, obs_infos, device, observed_starts=meta["inst_peak_starts"])
+        if observed:
+            for name in ("peak_ll", "peak_explained", "peak_llr", "peak_matched", "p_pred"):
+                grid[name].index_put_(observed, fwd_out["obs_" + name][src])
+            grid["attrib"].index_put_(observed, fwd_out["obs_attrib_6"][src])
+            if d_fp:
+                grid["frag_post"].index_put_(observed, fwd_out["obs_h_post"][src])
 
-        ll_fwd = ll_fwd.view(-1).index_add(0, bc_flat, fwd_out["ll_fwd"][inst_ids]).view(B, C_max)
-        ll_obs = ll_obs.view(-1).index_add(0, bc_flat, fwd_out["ll_obs"][inst_ids]).view(B, C_max)
-        smooth_lm = smooth_lm.view(-1).index_add(0, bc_flat, fwd_out["smooth_log_m"][inst_ids]).view(B, C_max)
-        unmatched = unmatched.view(-1).index_add(0, bc_flat, fwd_out["unmatched_mass"][inst_ids] / scan_div).view(B, C_max)
-
-        # 2. Vectorized gather -> scatter for observed peaks into (B, C_max, P_max) using out-of-place index_put!
-        inst_starts = meta["inst_peak_starts"]
-        src_q_l: list[int] = []
-        dst_b_l: list[int] = []
-        dst_c_l: list[int] = []
-        dst_p_l: list[int] = []
-
-        # Map (bag_idx, scan_idx) -> list of (grid_col_p, local_pk_idx)
-        bag_scan_obs: list[dict[int, tuple[np.ndarray, np.ndarray]]] = []
-        for b_i, oi in enumerate(obs_infos):
-            sc_map: dict[int, tuple[list[int], list[int]]] = {}
-            for col_p in range(oi["n_obs"]):
-                si = int(oi["obs_scan_idx"][col_p])
-                lp = int(oi["obs_local_pk"][col_p])
-                entry = sc_map.setdefault(si, ([], []))
-                entry[0].append(col_p)
-                entry[1].append(lp)
-            bag_scan_obs.append({si: (np.asarray(cols, dtype=np.int64), np.asarray(lps, dtype=np.int64)) for si, (cols, lps) in sc_map.items()})
-
-        for inst_i, b_i, c_i, s_i in cand_map:
-            pair = bag_scan_obs[b_i].get(s_i)
-            if pair is None:
-                continue
-            cols_arr, lps_arr = pair
-            base_q = int(inst_starts[inst_i])
-            src_q_l.extend((base_q + lps_arr).tolist())
-            n_k = int(cols_arr.size)
-            dst_b_l.extend([b_i] * n_k)
-            dst_c_l.extend([c_i] * n_k)
-            dst_p_l.extend(cols_arr.tolist())
-
-        if src_q_l:
-            sq = torch.tensor(src_q_l, device=device, dtype=torch.long)
-            db = torch.tensor(dst_b_l, device=device, dtype=torch.long)
-            dc = torch.tensor(dst_c_l, device=device, dtype=torch.long)
-            dp = torch.tensor(dst_p_l, device=device, dtype=torch.long)
-            peak_ll = peak_ll.index_put((db, dc, dp), fwd_out["obs_peak_ll"][sq])
-            peak_exp = peak_exp.index_put((db, dc, dp), fwd_out["obs_peak_explained"][sq])
-            peak_llr = peak_llr.index_put((db, dc, dp), fwd_out["obs_peak_llr"][sq])
-            peak_mat = peak_mat.index_put((db, dc, dp), fwd_out["obs_peak_matched"][sq])
-            p_pred = p_pred.index_put((db, dc, dp), fwd_out["obs_p_pred"][sq])
-            attrib = attrib.index_put((db, dc, dp), fwd_out["obs_attrib_6"][sq])
-            if d_fp > 0:
-                frag_post = frag_post.index_put((db, dc, dp), fwd_out["obs_h_post"][sq])
-
-        # 3. Vectorized scatter for absent peaks into (B, C_max, P_max) using out-of-place index_put!
-        if abs_query_map and "absent_p_pred" in fwd_out and fwd_out["absent_p_pred"].numel() > 0:
-            ab = torch.tensor([t[0] for t in abs_query_map], device=device, dtype=torch.long)
-            ac = torch.tensor([t[1] for t in abs_query_map], device=device, dtype=torch.long)
-            ap = torch.tensor([obs_infos[t[0]]["n_obs"] + t[2] for t in abs_query_map], device=device, dtype=torch.long)
-            a_pp = fwd_out["absent_p_pred"]
-            a_ll = fwd_out["absent_peak_ll"]
-            peak_ll = peak_ll.index_put((ab, ac, ap), a_ll)
-            peak_llr = peak_llr.index_put((ab, ac, ap), a_ll)
-            p_pred = p_pred.index_put((ab, ac, ap), a_pp)
-            attrib = attrib.index_put((ab, ac, ap), fwd_out["absent_attrib_6"])
-            if d_fp > 0:
-                frag_post = frag_post.index_put((ab, ac, ap), fwd_out["absent_h_post"])
-
-        return {
-            "ll_fwd": ll_fwd,
-            "ll_obs": ll_obs,
-            "unmatched_mass": unmatched,
-            "smooth_log_m": smooth_lm,
-            "peak_ll": peak_ll,
-            "peak_explained": peak_exp,
-            "peak_llr": peak_llr,
-            "peak_matched": peak_mat,
-            "p_pred": p_pred,
-            "attrib": attrib,
-            "frag_post": frag_post,
-        }
+        if abs_query_map:
+            for name in ("peak_ll", "peak_llr"):
+                grid[name].index_put_(abs_query_map, fwd_out["absent_peak_ll"])
+            grid["p_pred"].index_put_(abs_query_map, fwd_out["absent_p_pred"])
+            grid["attrib"].index_put_(abs_query_map, fwd_out["absent_attrib_6"])
+            if d_fp:
+                grid["frag_post"].index_put_(abs_query_map, fwd_out["absent_h_post"])
+        return grid
 
     def forward(
         self,
@@ -3098,7 +3100,6 @@ class JointForwardPairformerV33(nn.Module):
             and eff_k_grad > 0
         )
         full_grad_mode = run_fwd_with_grad and (eff_k_grad >= max_valid_cands)
-        hybrid_mode = run_fwd_with_grad and (not full_grad_mode)
 
         use_absent = bool(pc.use_absent_peaks and jc.max_absent_peaks > 0)
         is_in_k_grad = torch.zeros((B, C_max), device=dev, dtype=torch.bool)
@@ -3106,51 +3107,20 @@ class JointForwardPairformerV33(nn.Module):
         pre_sub_max_abs = 0.0
         pre_sub_max_rel = 0.0
 
-        def _build_absent_queries_for_subset(
-            cand_map_sub: list[tuple[int, int, int, int]],
-            abs_infos_list: list[dict[str, Any]],
-        ) -> tuple[torch.Tensor | None, torch.Tensor | None, list[tuple[int, int, int]]]:
+        observed_counts = np.asarray([oi["n_obs"] for oi in obs_infos], dtype=np.int64)
+
+        def _build_absent_queries_for_subset(cand_map_sub, abs_infos_list):
             if not use_absent:
-                return None, None, []
-            a_inst_l: list[int] = []
-            a_mz_l: list[float] = []
-            a_qmap: list[tuple[int, int, int]] = []
-            # Map (bag_idx, scan_idx) -> list of (abs_col_idx, mz)
-            bs_abs: list[dict[int, list[tuple[int, float]]]] = []
-            for ai in abs_infos_list:
-                m_s: dict[int, list[tuple[int, float]]] = {}
-                for col_a in range(ai["n_abs"]):
-                    si = int(ai["abs_scan_idx"][col_a])
-                    m_s.setdefault(si, []).append((col_a, float(ai["abs_mz"][col_a])))
-                bs_abs.append(m_s)
-            for inst_i, b_i, c_i, s_i in cand_map_sub:
-                entries = bs_abs[b_i].get(s_i)
-                if not entries:
-                    continue
-                for col_a, mz_v in entries:
-                    a_inst_l.append(inst_i)
-                    a_mz_l.append(mz_v)
-                    a_qmap.append((b_i, c_i, col_a))
-            if not a_inst_l:
-                return (
-                    torch.zeros(0, device=dev, dtype=torch.long),
-                    torch.zeros(0, device=dev, dtype=torch.float64),
-                    [],
-                )
-            return (
-                torch.tensor(a_inst_l, device=dev, dtype=torch.long),
-                torch.tensor(a_mz_l, device=dev, dtype=torch.float64),
-                a_qmap,
-            )
+                return None, None, ()
+            return peak_edges(cand_map_sub, abs_infos_list, dev, observed_counts=observed_counts)
 
         if run_fwd_with_grad:
             all_batch, all_matching, all_meta = _pack_chunk(0, len(all_mc))
 
         if not run_fwd_with_grad:
-            # Bound resident Forward state by one chunk, even for many heavy molecules.
-            # Peak selection is a *whole-slate* operation. Retain just sparse discovery
-            # ions for earlier chunks; score them against the common axis once known.
-            # The last chunk (usually the only one) reuses its exact Forward state.
+            # Peak selection remains a whole-slate operation. Keep earlier
+            # scores only within this call and the additional byte budget.
+            # Replay overflow chunks with unchanged batch shapes and order.
             if prepacked_all is not None:
                 host = prepacked_all.host_all
                 chunks = _fragment_chunks_from_sizes(
@@ -3163,25 +3133,39 @@ class JointForwardPairformerV33(nn.Module):
             if not chunks:
                 raise ValueError("No molecule/scan instances to score")
             mode1_ident = jc.identical_numerics and (self.training or not jc.fast_eval_kernels)
+
+            def _score_chunk(chunk, matching, meta, *, discovery_only=False):
+                return score_bag_candidates_differentiable(
+                    self.forward_model, chunk, matching, edges=meta["edges_cap"], hits=jc.hits,
+                    frag_post_proj=_fragment_slot_moments, frag_post_dim=moment_dim,
+                    identical_numerics=mode1_ident, return_absent_state=use_absent and not discovery_only,
+                    discovery_only=discovery_only, compact_ions=True,
+                )
+
             with torch.no_grad():
+                # A training-mode Forward may use dropout. Never elide an RNG draw.
+                free_bytes = 0 if self.forward_model.training else jc.eval_reuse_max_bytes
+                deferred = {}
                 previous_ions = []
                 if use_absent:
                     for lo, hi in chunks[:-1]:
                         chunk, matching, meta = _pack_chunk(lo, hi)
-                        pred = score_bag_candidates_differentiable(
-                            self.forward_model, chunk, matching, edges=meta["edges_cap"], hits=jc.hits,
-                            identical_numerics=mode1_ident, discovery_only=True,
-                        )
-                        previous_ions.append(_sparse_discovery_ions(pred, lo))
+                        cost = _deferred_score_bytes(meta["shape"], self.forward_model.n_items, moment_dim)
+                        pred = _score_chunk(chunk, matching, meta, discovery_only=cost > free_bytes)
+                        previous_ions.append(_sparse_discovery_ions(pred, lo, jc))
+                        if cost <= free_bytes:
+                            deferred[lo] = (pred, meta)
+                            free_bytes -= cost
                         del pred, chunk, matching
 
+                grid = None
                 for index, (lo, hi) in enumerate(reversed(chunks)):
-                    chunk, matching, meta = _pack_chunk(lo, hi)
-                    full_out = score_bag_candidates_differentiable(
-                        self.forward_model, chunk, matching, edges=meta["edges_cap"], hits=jc.hits,
-                        frag_post_proj=_fragment_slot_moments, frag_post_dim=moment_dim,
-                        identical_numerics=mode1_ident, return_absent_state=use_absent,
-                    )
+                    if lo in deferred:
+                        full_out, meta = deferred.pop(lo)
+                    else:
+                        chunk, matching, meta = _pack_chunk(lo, hi)
+                        full_out = _score_chunk(chunk, matching, meta)
+                        del chunk, matching
                     if index == 0:
                         abs_infos = self._discover_all_bags_absent(
                             eff_bags, spectra, bag_scans, bag_cands, bag_fids, cand_scan_inst_per_bag,
@@ -3203,17 +3187,13 @@ class JointForwardPairformerV33(nn.Module):
                                 tol_da=jc.absent_tol_da, ppm_tol=jc.absent_ppm_tol,
                             )
                         )
-                    local = self._scatter_subset_to_grid(
+                    grid = self._scatter_subset_to_grid(
                         full_out, meta, cand_map, obs_infos, abs_infos, a_qmap,
                         B=B, C_max=C_max, P_max=P_max, n_scans_per_bag=n_scans_per_bag, d_fp=moment_dim, device=dev,
+                        into=grid,
                     )
-                    if index == 0:
-                        grid = local
-                    else:
-                        for key, tensor in local.items():
-                            grid[key].add_(tensor)
-                        del tensor
-                    del chunk, matching, full_out, local
+                    del full_out
+                assert grid is not None
             aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
 
         elif full_grad_mode:
@@ -3229,6 +3209,7 @@ class JointForwardPairformerV33(nn.Module):
                 frag_post_dim=moment_dim,
                 identical_numerics=jc.identical_numerics,
                 return_absent_state=use_absent,
+                compact_ions=True,
             )
             abs_infos = self._discover_all_bags_absent(
                 eff_bags, spectra, bag_scans, bag_cands, bag_fids, cand_scan_inst_per_bag, full_out, obs_infos, use_absent
@@ -3255,7 +3236,7 @@ class JointForwardPairformerV33(nn.Module):
                     )
                 )
             else:
-                a_qmap = []
+                a_qmap = ()
             grid = self._scatter_subset_to_grid(
                 full_out,
                 all_meta,
@@ -3285,26 +3266,12 @@ class JointForwardPairformerV33(nn.Module):
                     frag_post_dim=moment_dim,
                     identical_numerics=jc.identical_numerics,
                     return_absent_state=use_absent,
+                    compact_ions=True,
                 )
                 abs_infos = self._discover_all_bags_absent(
                     eff_bags, spectra, bag_scans, bag_cands, bag_fids, cand_scan_inst_per_bag, disc_out, obs_infos, use_absent
                 )
                 P_max = max(1, max(oi["n_obs"] + ai["n_abs"] for oi, ai in zip(obs_infos, abs_infos, strict=True)))
-
-                # Compute no_grad ll_fwd per (bag, cand) for dynamic label-blind K_grad selection!
-                ll_fwd_ng = torch.zeros((B, C_max), device=dev, dtype=torch.float32)
-                inst_all_t = torch.tensor([m[0] for m in all_cand_map], device=dev, dtype=torch.long)
-                bc_all_t = torch.tensor([m[1] * C_max + m[2] for m in all_cand_map], device=dev, dtype=torch.long)
-                ll_fwd_ng = ll_fwd_ng.view(-1).index_add(0, bc_all_t, disc_out["ll_fwd"][inst_all_t]).view(B, C_max)
-
-                is_in_k_grad = select_k_grad_indices(
-                    ll_fwd_ng,
-                    cand_valid,
-                    k_grad=eff_k_grad,
-                    k_top_frac=jc.k_top_frac,
-                    truth_policy=jc.k_grad_truth_policy,
-                    generator=generator,
-                )
 
                 # Reuse disc_out directly for ALL candidates (both K_nograd features AND bitwise exact
                 # all-batch value reference for K_grad under identical_numerics=True!).
@@ -3329,7 +3296,7 @@ class JointForwardPairformerV33(nn.Module):
                         )
                     )
                 else:
-                    all_a_qmap = []
+                    all_a_qmap = ()
                 grid_ng = self._scatter_subset_to_grid(
                     disc_out,
                     all_meta,
@@ -3345,6 +3312,19 @@ class JointForwardPairformerV33(nn.Module):
                     device=dev,
                 )
 
+                # Select on the exact same sum already computed by the grid.
+                is_in_k_grad = select_k_grad_indices(
+                    grid_ng["ll_fwd"],
+                    cand_valid,
+                    k_grad=eff_k_grad,
+                    k_top_frac=jc.k_top_frac,
+                    truth_policy=jc.k_grad_truth_policy,
+                    generator=generator,
+                )
+
+            # Only the compact ranking grid is needed past selection. Release
+            # all-candidate pair logits and fragment states before backprop.
+            del disc_out, all_batch, all_matching
             # Now run WITH GRAD on ONLY K_grad selected candidates (EXACT SAME code path!).
             g_mask_cpu = (cand_valid & is_in_k_grad).cpu().numpy()
             g_mc_l: list[int] = []
@@ -3378,6 +3358,7 @@ class JointForwardPairformerV33(nn.Module):
                 absent_tol_da=jc.absent_tol_da,
                 absent_ppm_tol=jc.absent_ppm_tol,
                 return_pred_ions=False,
+                compact_ions=True,
             )
             grid_g = self._scatter_subset_to_grid(
                 g_out,
@@ -3440,6 +3421,7 @@ class JointForwardPairformerV33(nn.Module):
                     frag_post_dim=0,
                     identical_numerics=jc.identical_numerics,
                     return_pred_ions=False,
+                    likelihood_only=True,
                 )
                 for inst_j, slot_k in enumerate(miss_bag_idx):
                     aux_terms[slot_k] = aux_terms[slot_k] - t_out["ll_fwd"][inst_j]
@@ -3676,26 +3658,29 @@ class JointForwardPairformerV33(nn.Module):
         obs_infos: list[dict[str, Any]],
         use_absent: bool,
         *,
-        previous_ions: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]] = (),
+        previous_ions: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray] | PositiveBins] = (),
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         B = len(bags)
         if not use_absent:
             return [self._empty_abs_info() for _ in range(B)]
-        ions = _sparse_discovery_ions(disc_out, offset)
-        if previous_ions:
-            ions = tuple(np.concatenate(parts) for parts in zip(*previous_ions, ions, strict=True))
-        sp_np, mz_np, p_np = ions
-        if not sp_np.size:
-            return [self._empty_abs_info() for _ in range(B)]
-        # Ensure sorted by instance index for O(log N) slicing per instance.
-        if sp_np.size > 1 and not bool(np.all(sp_np[:-1] <= sp_np[1:])):
-            ord_s = np.argsort(sp_np, kind="mergesort")
-            sp_np, mz_np, p_np = sp_np[ord_s], mz_np[ord_s], p_np[ord_s]
-        n_spec_tot = int(max(int(sp_np.max()) + 1, max(int(x.max()) + 1 for x in cand_scan_inst_per_bag if x.size > 0)))
-        sp_starts = np.searchsorted(sp_np, np.arange(n_spec_tot), side="left")
-        sp_ends = np.searchsorted(sp_np, np.arange(n_spec_tot), side="right")
-        sparse_state = (sp_starts, sp_ends, mz_np, p_np)
+        ions = _sparse_discovery_ions(disc_out, offset, self.joint_cfg)
+        if isinstance(ions, PositiveBins):
+            sparse_state = PositiveBins.merge((*previous_ions, ions)) if previous_ions else ions
+        else:
+            if previous_ions:
+                ions = tuple(np.concatenate(parts) for parts in zip(*previous_ions, ions, strict=True))
+            sp_np, mz_np, p_np = ions
+            if not sp_np.size:
+                return [self._empty_abs_info() for _ in range(B)]
+            # Ensure sorted by instance index for O(log N) slicing per instance.
+            if sp_np.size > 1 and not bool(np.all(sp_np[:-1] <= sp_np[1:])):
+                ord_s = np.argsort(sp_np, kind="mergesort")
+                sp_np, mz_np, p_np = sp_np[ord_s], mz_np[ord_s], p_np[ord_s]
+            n_spec_tot = int(max(int(sp_np.max()) + 1, max(int(x.max()) + 1 for x in cand_scan_inst_per_bag if x.size > 0)))
+            sp_starts = np.searchsorted(sp_np, np.arange(n_spec_tot), side="left")
+            sp_ends = np.searchsorted(sp_np, np.arange(n_spec_tot), side="right")
+            sparse_state = (sp_starts, sp_ends, mz_np, p_np)
         out_list: list[dict[str, Any]] = []
         for b_i, bag in enumerate(bags):
             cv_b = np.ones(int(bag_cands[b_i].shape[0]), dtype=np.bool_)
@@ -3714,6 +3699,9 @@ class JointForwardPairformerV33(nn.Module):
                     obs_infos[b_i],
                     self.joint_cfg,
                     sparse_state=sparse_state,
+                    occupancy_head=(
+                        self.pairformer.peak_det_head if self.joint_cfg.absent_rank_mode == "occupancy_range" else None
+                    ),
                 )
             )
         return out_list
@@ -3745,6 +3733,7 @@ def joint_v33_loss(
     w_sf: float = 0.5,
     w_aux_nll: float = 0.1,
     w_occ_bce: float = 0.05,
+    w_outside: float = 0.0,
     w_l2sp: float = 2.0,
     l2sp_anchor: ForwardL2SPAnchor | None = None,
     l2sp_mode: str = "decoupled",
@@ -3768,7 +3757,15 @@ def joint_v33_loss(
         phys_aux_weight=float(w_phys),
         residual_l2=float(residual_l2),
         temperature=float(temperature),
+        union_all_bags=bool(w_outside),
     )
+
+    if w_outside:
+        from casmi.v33.outside import outside_loss
+
+        missing = outside_loss(outputs["outside_logit"], outputs["target"], outputs["cand_valid"])
+        loss = loss + float(w_outside) * missing
+        metrics["l_outside"] = float(missing.detach())
 
     aux_nll_val = 0.0
     if float(w_aux_nll) > 0.0 and "aux_nll_truth" in outputs:
@@ -4591,6 +4588,7 @@ def evaluate_joint_v33_cleared_prior(
     # The diagnostic only needs same-formula status relative to the truth.
     sf = np.zeros_like(cv)
     tgt = np.full(n, -1, dtype=np.int64)
+    outside = np.full(n, np.nan, dtype=np.float32) if joint_model.joint_cfg.w_outside else None
     decoy_abs_spearmans: list[float] = []
     try:
         for start, sub, host in _validation_batches(joint_model, val_bags, ms, spectra, step, prefetch):
@@ -4620,6 +4618,8 @@ def evaluate_joint_v33_cleared_prior(
             sf[rows, :w] = sf_row.cpu().numpy()
             cv[rows, :w] = full["cand_valid"].cpu().numpy()
             tgt[rows] = target.cpu().numpy()
+            if outside is not None:
+                outside[rows] = full["outside_logit"].float().cpu().numpy()
             values = [
                 cleared[k.removeprefix("cleared_")] if k.startswith("cleared_") else full[k]
                 for k in fields
@@ -4633,12 +4633,19 @@ def evaluate_joint_v33_cleared_prior(
         full_scores_out.update(scores)
         full_scores_out["cand_valid"] = cv
         full_scores_out["cleared_ll_phys"] = scores.get("cleared_ll_phys", scores["ll_phys"])
-    return {
+    report = {
         **{name: _eval_ranking_metrics(scores[k], cv, sf, tgt) for name, k in metrics.items()},
         "decoy_abs_penalty_npred_spearman": (
             round(float(np.mean(decoy_abs_spearmans)), 4) if decoy_abs_spearmans else 0.0
         ),
     }
+    if outside is not None and n:
+        from casmi.v33.outside import outside_metrics
+
+        report["outside"] = outside_metrics(outside, tgt)
+        if full_scores_out is not None:
+            full_scores_out["outside_logit"] = outside
+    return report
 
 
 def audit_hybrid_vs_full_gradient_parity(
@@ -4734,6 +4741,7 @@ def audit_hybrid_vs_full_gradient_parity(
                     w_sf=orig_cfg.w_sf,
                     w_aux_nll=orig_cfg.w_aux_nll,
                     w_occ_bce=orig_cfg.w_occ_bce,
+                    w_outside=orig_cfg.w_outside,
                     w_l2sp=0.0,
                     residual_l2=orig_cfg.residual_l2,
                     temperature=orig_cfg.temperature,

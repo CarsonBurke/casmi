@@ -25,9 +25,8 @@ Replaces the detached v31/v32 stack with a Protenix/AF3-style unified bilateral 
 
 from __future__ import annotations
 
-import copy
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -48,6 +47,7 @@ from casmi.v33.bilateral_packer import (
     PEAK_STATIC_DIM,
     TMPL_PEAK_FEAT_DIM,
 )
+from casmi.v33.source_odds import SourceOdds
 
 # Exact monoisotopic neutral-loss & isotope spacings (Da), including 0.0 for cross-scan alignment.
 EXACT_DELTA_M_SPACINGS: tuple[float, ...] = (
@@ -158,6 +158,7 @@ class BilateralPairformerConfig:
     center_output: bool = True
     learn_fwd_scale: bool = False
     grad_checkpoint: bool = False
+    source_odds: bool = False
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads != 0:
@@ -172,6 +173,8 @@ class BilateralPairformerConfig:
             raise ValueError(f"max_absent_peaks must be >= 0, got {self.max_absent_peaks}")
         if self.context_mode not in CONTEXT_MODES:
             raise ValueError(f"context_mode must be one of {CONTEXT_MODES}, got {self.context_mode!r}")
+        if self.source_odds and self.context_mode != "dual_stream":
+            raise ValueError("source_odds requires dual_stream")
         if self.ctx_dim < 1:
             raise ValueError(f"ctx_dim must be >= 1, got {self.ctx_dim}")
         if not (0.0 <= self.prior_clear_prob <= 1.0):
@@ -1195,6 +1198,7 @@ class StreamBContextHead(nn.Module):
         np_likeness_col_idx: int = 1,
         prior_clear_col_indices: Sequence[int] = (2, 3, 4, 5),
         prior_clear_prob: float = 0.5,
+        source_odds: bool = False,
     ) -> None:
         super().__init__()
         self.ctx_dim = int(ctx_dim)
@@ -1216,9 +1220,18 @@ class StreamBContextHead(nn.Module):
         self.ctx_fc1 = nn.Linear(ctx_in, hidden)
         self.ctx_drop = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
         self.ctx_fc2 = nn.Linear(hidden, 1)
-        # Zero-init output so untrained Stream B adds exact 0.0.
+        # The local residual starts at zero. Optional source normalization
+        # changes the initial odds between routes while preserving their order within.
         nn.init.zeros_(self.ctx_fc2.weight)
         nn.init.zeros_(self.ctx_fc2.bias)
+        if source_odds and (
+            self.ctx_dim != 24
+            or self.is_c3_col_idx != 0
+            or self.np_likeness_col_idx != 1
+            or sorted(self.prior_clear_col_indices) != list(range(1, 12))
+        ):
+            raise ValueError("source_odds requires the v33 24-channel context and prior columns 1 through 11")
+        self.source = SourceOdds(hidden) if source_odds else None
 
     def forward(
         self,
@@ -1234,6 +1247,12 @@ class StreamBContextHead(nn.Module):
         cv = cand_valid.bool()
         B, C = cv.shape
         with torch.autocast(cv.device.type, enabled=False):
+            if self.source is not None:
+                if ctx_feat is None or ctx_feat.shape != (B, C, self.ctx_dim):
+                    raise ValueError("source_odds requires complete v33 candidate context")
+                ll_phys_detached = ll_phys_detached.detach()
+                if precursor_survival is not None:
+                    precursor_survival = precursor_survival.detach()
             sa_stats = compute_stream_a_summary_stats(ll_phys_detached, cv, same_formula)
             # max_E in the unexplained fraction depends on live Forward logits.
             # Stream B may inspect that statistic but must not optimize it.
@@ -1257,6 +1276,10 @@ class StreamBContextHead(nn.Module):
                 training=self.training,
             )
             ctx_comp = compute_comparative_cand_features(ctx_clean, cv, same_formula, self.ctx_dim, clip_val=10.0)
+            if self.source is not None:
+                # Hide even relative catalogue prior channels on generated keys.
+                generated = ctx_clean[..., :1] > 0.5
+                ctx_comp = ctx_comp.masked_fill(generated & self.prior_clear_mask.repeat(3), 0.0)
 
             gate = torch.sigmoid(self.gate_fc2(F.gelu(self.gate_fc1(self.gate_norm(phys_state))))).squeeze(-1)
             raw_in = torch.cat((phys_state, ctx_comp), dim=-1)
@@ -1266,6 +1289,10 @@ class StreamBContextHead(nn.Module):
             if self.residual_clip > 0.0:
                 delta = self.residual_clip * torch.tanh(delta / self.residual_clip)
             delta = torch.where(cv, delta, torch.zeros_like(delta))
+            if self.source is not None:
+                # The two log partitions set the score gauge. Further centering
+                # would shift the generated logits when only DB priors changed.
+                return self.source(ll_phys_detached, delta, ctx_clean, phys_state[..., STREAM_A_STAT_DIM:], cv)
             if self.center_output:
                 n_v = cv.float().sum(dim=1, keepdim=True).clamp(min=1.0)
                 mean_d = delta.sum(dim=1, keepdim=True) / n_v
@@ -1364,6 +1391,7 @@ class BilateralPairformerV33(nn.Module):
         self.head_out = nn.Linear(c.d_model, 1)
         nn.init.zeros_(self.head_out.weight)
         nn.init.zeros_(self.head_out.bias)
+        self.outside_head: nn.Module | None = None
 
         # Anchor weight w_0 on ll_fwd (exact 1.0 at init).
         if c.learn_fwd_scale:
@@ -1383,6 +1411,7 @@ class BilateralPairformerV33(nn.Module):
                 np_likeness_col_idx=c.np_likeness_col_idx,
                 prior_clear_col_indices=c.prior_clear_col_indices,
                 prior_clear_prob=c.prior_clear_prob,
+                source_odds=c.source_odds,
             )
         else:
             self.stream_b = None
@@ -1736,8 +1765,8 @@ class BilateralPairformerV33(nn.Module):
                 delta_ctx = torch.zeros_like(ll_phys)
                 ll_total_stream_b = ll_phys
 
-            ll_total = ll_phys + delta_ctx
-            return {
+            ll_total = ll_total_stream_b if c.source_odds else ll_phys + delta_ctx
+            result = {
                 "ll_total": ll_total,
                 "ll_total_stream_b": ll_total_stream_b,
                 "ll_phys": ll_phys,
@@ -1748,6 +1777,9 @@ class BilateralPairformerV33(nn.Module):
                 "p_occ": p_occ,
                 "absent_log_1m_p": absent_log_1m_p,
             }
+            if self.outside_head is not None:
+                result["outside_logit"] = self.outside_head(out_h, ll_phys, cv, bag_unexp)
+            return result
 
 
 # ---------------------------------------------------------------------------
@@ -1861,6 +1893,7 @@ def bilateral_listwise_loss(
     residual_l2: float = 1e-3,
     temperature: float = 1.0,
     stream_b_only: bool = False,
+    union_all_bags: bool = False,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Compute unified loss with EXACT Rule-5 gradient isolation between Stream A and Stream B.
 
@@ -1881,6 +1914,9 @@ def bilateral_listwise_loss(
         # Strict gradient isolation: Stream B uses detached ll_phys!
         ll_sb = outputs.get("ll_total_stream_b", ll_phys.detach() + delta_ctx)
         l_union = _masked_listwise_ce(ll_sb, cv, target, temperature=temperature)
+        if union_all_bags:
+            # In the joint likelihood a miss has no conditional identity term.
+            l_union = l_union * (target >= 0).float().mean()
         l_sf = _same_formula_listwise_ce(ll_sb, cv, same_formula, target, temperature=temperature)
         loss = l_union + float(sf_ce_weight) * l_sf
 
@@ -1895,6 +1931,8 @@ def bilateral_listwise_loss(
         # Single-stream modes (context_in_trunk / posthoc_pi_only): compute loss ONCE (no double counting!).
         ll_total = outputs["ll_total"]
         l_union = _masked_listwise_ce(ll_total, cv, target, temperature=temperature)
+        if union_all_bags:
+            l_union = l_union * (target >= 0).float().mean()
         l_sf = _same_formula_listwise_ce(ll_total, cv, same_formula, target, temperature=temperature)
         loss = l_union + float(sf_ce_weight) * l_sf
         l_phys_val = float(loss.detach().item())

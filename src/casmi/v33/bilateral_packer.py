@@ -81,7 +81,7 @@ class BilateralPackConfig:
 
     max_obs_peaks: int = DEFAULT_MAX_OBS_PEAKS
     max_absent_peaks: int = DEFAULT_MAX_ABSENT_PEAKS
-    absent_min_p_pred: float = 0.02
+    absent_min_p_pred: float = 0.02  # zero admits every positive prediction
     absent_bin_width_da: float = 0.01
     absent_tol_da: float = 0.015
     absent_ppm_tol: float = 20.0
@@ -108,7 +108,9 @@ class BilateralPackConfig:
             raise ValueError(f"max_obs_peaks must be >= 1, got {self.max_obs_peaks}")
         if self.max_absent_peaks < 0:
             raise ValueError(f"max_absent_peaks must be >= 0, got {self.max_absent_peaks}")
-        if self.absent_bin_width_da <= 0.0:
+        if not 0.0 <= self.absent_min_p_pred <= 1.0:
+            raise ValueError(f"absent_min_p_pred must be in [0, 1], got {self.absent_min_p_pred}")
+        if not math.isfinite(self.absent_bin_width_da) or self.absent_bin_width_da <= 0.0:
             raise ValueError(f"absent_bin_width_da must be > 0, got {self.absent_bin_width_da}")
         if self.absent_rank_mode not in ("max_minus_median", "std", "two_sided_median"):
             raise ValueError(f"Unknown absent_rank_mode: {self.absent_rank_mode!r}")
@@ -907,10 +909,16 @@ def build_bilateral_peak_grid(
                 std_tiebreak=c_cfg.absent_std_tiebreak,
             )
 
-            keep = in_window & (~is_present) & (p_max >= float(c_cfg.absent_min_p_pred))
+            keep = in_window & (~is_present) & (p_max > 0) & (p_max >= float(c_cfg.absent_min_p_pred))
             keep_idx = np.flatnonzero(keep)
             if keep_idx.size == 0:
                 continue
+            # At most K bins from any scan can survive the global top K.
+            if keep_idx.size > c_cfg.max_absent_peaks:
+                order = np.lexsort(
+                    (bin_ids[keep_idx], -p_max[keep_idx], -p_std[keep_idx], -score[keep_idx])
+                )
+                keep_idx = keep_idx[order[: c_cfg.max_absent_peaks]]
 
             ce_val = float(sc.ce_norm) if (sc.has_ce and np.isfinite(sc.ce_norm)) else 0.0
             has_ce_f = 1.0 if sc.has_ce else 0.0
