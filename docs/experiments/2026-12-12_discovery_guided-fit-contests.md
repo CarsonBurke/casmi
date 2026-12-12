@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: guided-fit-contests
-status: running
-result: unknown
+status: completed
+result: "41869 guided FIT 3077 withdrawn and 44 natural paid, 41883 H union 9236 and 133. 3214 held direct K1 RR .532 DB, .431 H, .486 guided, .330 strongest joint tail."
 topics: inverse, generation, training-recipe, eval-protocol
 code: scripts/discovery/guided_fit*.py
 scratch: data/tmp/discovery_guided_fit_20261212/
@@ -60,3 +60,7 @@ Estimate source likelihood and within-guide price from same selection algorithm 
 ### 2026-12-12: Complementarity and saturation
 
 Search reaction-shift, 41871. Hold the same first seven DB anchors fixed. For each held top-seven answer compare best observed eight rivals by this direct K1 teacher from the remaining DB plus H and guided. Mask public aliases within each view and all H/G metric duplicates via exact keys after skeleton lookup. Ranking its own strongest rivals bounds how far measured direct competition can go on this support. No claim of independent model accuracy or that teacher optimism transfers. Measure orthogonal withdrawn answer overlap and natural support separately using complete 41700 and 41869 banks. Predict ≥600 additional paid withdrawals vs H alone, oracle direct hard tail RR >.30, still much higher than .20610 W1. Cost .015 CPU-h 2 CPUs 5 GiB 91s 4.1 RSS/1.9 anonymous vs ~100k K1 challenge values (prior published summary only), shared metric-key lookups, one 71k join. No learned parameters.
+
+[41872 GPU](../../data/tmp/discovery_guided_fit_20261212/verified.json) 4769061d90fddc3e469a40e140011c2b68de8fd7c9f6564f1d7bdff25acfa8fe all 25,449,707 active positions plus 513 gathers matched. 8.60 process CPU-s 1.78 RSS/1.14 anonymous, 5.93 device. [41883 joint ceiling](../../data/tmp/discovery_guided_fit_20261212/union.json) 98518287babfec9749fcc5ecf6c015db49fd36033aa1670dadd837c326f2aa88 39.14 CPU-s 3.29 RSS/2.07 anonymous. H and guided have 1,239 common successful withdrawals, union 9,236 (+1,838), held 456+174−70=560. Natural 100+44−11=133, indexed outside K15 28+47−7=68. 1,021 same active H/G keys among top-seven-answer held sample. Choose strongest K1 tail after exact alias resolution, keeping seven listed. Direct .32968 vs .53172 listed Δ−.20204 [−.21107,−.19274]. 25,712 hard tail winners, 6,439 listed/10,652 H/8,621 guided. Tail-only true pair win .51009 vs exposed W1 .50855, but ties .040 vs .378, active .571 vs .509. This is ranking its own adversaries, not an estimate of independent performance.
+
+Use guided_fit_store.load(release) and append(base,release) on unextended FIT graphs. .view and .target match rival_mask_store, masked positions converted to −1 by consumer. .provenance gives eight parent classes (0-based shift ×2 + neighbor), consensus, similarity and evidence. guided_fit_offset.load(prior, role, owners, target, position, price) matches atom_intervene.examples and supplies centered conditional prices. Programs under scripts/discovery/guided_fit_*.py and signed arrays under data/tmp/discovery_guided_fit_20261212. Removed transient 9.24 GB product descriptors. Use this as a complementary training source. It does not dominate H or cover the chemistry shift.

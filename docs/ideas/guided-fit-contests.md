@@ -19,3 +19,21 @@ The incumbent's search selects structures that look credible under several spect
 [Guided FIT](../experiments/2026-12-12_discovery_guided-fit-contests.md) tests support and difficulty.
 
 Failure locus: pending.
+
+### 2026-12-12: Joint hard opportunities
+
+[41869–41883](../experiments/2026-12-12_discovery_guided-fit-contests.md) add 1,838 masked and 33 naturally absent FIT answers beyond H. Tail competition in the top seven retained-answer experiment is strongest by pooling the teacher's own hard negatives. Against the chosen tail its pair win is .510 vs .509 on W1, with much lower tie rate. W1 full slate transfer remains uncertain.
+
+Failure locus: comparison. Selection and chemistry both differ. Guided alone is easier for direct K1 than H. The teacher recognizes FIT answers much more readily than exposed W1. Source calibration is conditional on synthetic missingness.
+
+### 2026-12-12: Complete joint competition
+
+[Full bank](../experiments/2026-12-12_discovery_guided-joint.md) resolves both edit portfolios against the complete listed 128 so a reader can see either source or both in the same softmax.
+
+Failure locus: pending.
+
+### 2026-12-12: Exact 144-slot support
+
+[41899, 41902](../experiments/2026-12-12_discovery_guided-joint.md) verified all 160,315,034 active positions across intact and single-omission views. Retaining all listed candidates still gives 140 additional payable owners and 9,236 successful withdrawals.
+
+Failure locus: none. The eligibility and address contract passed. The visible count differs on deletion because rank 129 is unavailable. Mixed losses need nontruth omission controls.
