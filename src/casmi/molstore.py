@@ -48,6 +48,8 @@ N_ATOM_FEAT = 9
 N_BOND_FEAT = 3
 MAX_K = 3
 MAX_FRAGMENTS = 8192
+RAW_3CUT_CAP = 1 << 17  # 131,072 raw 3-cut fragments before formula-deduped selection
+_C_INDEX = ELEMENT_INDEX["C"]
 
 _HYB = {
     Chem.HybridizationType.SP: 1,
@@ -486,6 +488,7 @@ class MolStore:
 
     HELD_BYTES = 256 << 20
     computed = False  # a store that holds its records (`kpack.PackedStore` too); set per store below
+    has_overlay = False  # True when `fill()` overrides fragment/formula columns (e.g. `Heavy3CutMolStore`)
 
     def __init__(self, source: Path | CSRCache):
         if isinstance(source, CSRCache):
@@ -626,6 +629,12 @@ class MolStore:
     def atoms(self, i: int) -> np.ndarray:
         return self.atom_feat[self.atom_off[i] : self.atom_off[i + 1]]
 
+    def group_sizes(self, group: str, rows: np.ndarray) -> np.ndarray:
+        """Per-row entry counts for `group` (`atom_off`, `bond_off`, `frag_off`, `formula_off`)."""
+        rows = np.asarray(rows, np.int64)
+        off = getattr(self, group)
+        return (off[rows + 1] - off[rows]).astype(np.int64)
+
     def bond_arrays(self, i: int) -> tuple[np.ndarray, np.ndarray]:
         s = slice(self.bond_off[i], self.bond_off[i + 1])
         return self.bonds[s], self.bond_feat[s]
@@ -751,7 +760,7 @@ class MolStore:
         rows = np.asarray(rows, np.int64)
         for k in range(0, len(rows), chunk):
             t = rows[k : k + chunk]
-            if not self.computed:
+            if not self.computed or self.has_overlay:
                 yield _columns([self.record(i) for i in t.tolist()])
                 continue
             lengths = {g: getattr(self, g)[t + 1] - getattr(self, g)[t] for g in GROUPS if g is not None}
@@ -868,6 +877,442 @@ def record_digest(rec: MolRecord) -> str:
 
 def _record_bytes(rec: MolRecord) -> int:
     return sum(x.nbytes for x in vars(rec).values() if isinstance(x, np.ndarray)) + 512
+
+
+@njit(cache=True, nogil=True)
+def _cut_lability_scores(
+    cuts: np.ndarray,
+    cut_bonds: np.ndarray,
+    bonds: np.ndarray,
+    bond_types: np.ndarray,
+    bond_in_ring: np.ndarray,
+    elements: np.ndarray,
+    c_index: int,
+) -> np.ndarray:
+    """Chemical cleavage lability penalty per fragment (lower = more labile = kept first).
+
+    Prioritizes acyclic single heteroatom bonds (glycosidic C-O, ester C-O, amide C-N = 0)
+    over C-C (+2), ring bonds (+4), and multiple/aromatic bonds (+2..+4).
+    """
+    nf = len(cuts)
+    out = np.zeros(nf, np.int32)
+    width = cut_bonds.shape[1]
+    for f in range(nf):
+        k = int(cuts[f])
+        if k > width:
+            k = width
+        score = 0
+        for t in range(k):
+            b = int(cut_bonds[f, t])
+            if b < 0:
+                continue
+            if bond_in_ring[b]:
+                score += 4
+            bt = int(bond_types[b])
+            if bt == 2:
+                score += 2
+            elif bt == 4:
+                score += 3
+            elif bt == 3:
+                score += 4
+            u, v = int(bonds[b, 0]), int(bonds[b, 1])
+            if int(elements[u]) == c_index and int(elements[v]) == c_index:
+                score += 2
+        out[f] = score
+    return out
+
+
+@njit(cache=True, nogil=True)
+def _select_formula_deduped_indices(
+    cuts: np.ndarray,
+    frag_formula: np.ndarray,
+    n_unique: int,
+    lability: np.ndarray,
+    max_fragments: int,
+) -> np.ndarray:
+    """Select up to `max_fragments` fragment indices, retaining all `k <= 2` cuts and
+    formula-deduplicating `k == 3` cuts by `(rank_within_formula, lability, orig_idx)`.
+
+    Every unique 3-cut formula gets its most labile representative first (`rank == 0`),
+    guaranteeing 100% unique 3-cut formula coverage whenever `n_k012 + n_unique_k3 <= max_fragments`,
+    then remaining budget is filled round-robin across formulas by lability.
+    """
+    nf = len(cuts)
+    if nf <= max_fragments:
+        out = np.empty(nf, np.int64)
+        for i in range(nf):
+            out[i] = i
+        return out
+
+    # Count k <= 2 fragments; if even k <= 2 exceeds max_fragments, keep k <= 1 and dedupe k >= 2.
+    keep_cut_le = 2
+    n_base = 0
+    for i in range(nf):
+        if cuts[i] <= 2:
+            n_base += 1
+    if n_base >= max_fragments:
+        keep_cut_le = 1
+        n_base = 0
+        for i in range(nf):
+            if cuts[i] <= 1:
+                n_base += 1
+
+    base_idx = np.empty(n_base, np.int64)
+    cand_idx = np.empty(nf - n_base, np.int64)
+    bi, ci = 0, 0
+    for i in range(nf):
+        if cuts[i] <= keep_cut_le:
+            base_idx[bi] = i
+            bi += 1
+        else:
+            cand_idx[ci] = i
+            ci += 1
+
+    rem = max_fragments - n_base
+    if rem <= 0:
+        return base_idx[:max_fragments]
+
+    # Sort candidates by (lability, orig_idx) using composite int64 key
+    n_cand = len(cand_idx)
+    lab_key = np.empty(n_cand, np.int64)
+    for j in range(n_cand):
+        orig = cand_idx[j]
+        lab_key[j] = (np.int64(lability[orig]) << np.int64(32)) | np.int64(orig)
+    lab_ord = np.argsort(lab_key, kind="mergesort")
+
+    # Assign rank within each unique formula (0 = most labile representative for that formula)
+    f_count = np.zeros(n_unique, np.int32)
+    prio_key = np.empty(n_cand, np.int64)
+    for pos in range(n_cand):
+        orig = cand_idx[lab_ord[pos]]
+        uf = int(frag_formula[orig])
+        rk = int(f_count[uf])
+        f_count[uf] = rk + 1
+        # Pack (rank: 20 bits, lability: 12 bits, orig_idx: 31 bits) into non-negative int64
+        lab_clamped = int(lability[orig])
+        if lab_clamped > 4095:
+            lab_clamped = 4095
+        prio_key[pos] = (np.int64(rk) << np.int64(43)) | (np.int64(lab_clamped) << np.int64(31)) | np.int64(orig)
+
+    take = rem if rem < n_cand else n_cand
+    prio_ord = np.argsort(prio_key, kind="mergesort")
+    out = np.empty(n_base + take, np.int64)
+    for i in range(n_base):
+        out[i] = base_idx[i]
+    for i in range(take):
+        out[n_base + i] = cand_idx[lab_ord[prio_ord[i]]]
+    out.sort()
+    return out
+
+
+def fragment_3cut_deduped(
+    graph: fragments.MolGraph,
+    max_k: int = MAX_K,
+    max_fragments: int = MAX_FRAGMENTS,
+    raw_cap: int = RAW_3CUT_CAP,
+) -> fragments.Fragments:
+    """Enumerate up to `max_k` cuts with a high raw cap (`raw_cap`), then apply
+    lability-prioritized formula deduplication when raw fragments exceed `max_fragments`.
+
+    Preserves all `k <= 2` cuts and 100% of unique 3-cut formulas (for all realistic heavy NPs)
+    within the `max_fragments` budget instead of dropping to `max_k - 1` (2 cuts).
+    """
+    cap = max(int(max_fragments), int(raw_cap))
+    frags = fragments.fragment(graph, max_k, cap)
+    return _select_3cut(graph, frags, max_fragments)
+
+
+def _select_3cut(
+    graph: fragments.MolGraph, frags: fragments.Fragments, max_fragments: int
+) -> fragments.Fragments:
+    """Same selection for freshly enumerated fragments and stored exact depth-three extensions."""
+    if len(frags.lo) <= max_fragments and not frags.overflowed:
+        return frags
+    if len(frags.lo) <= max_fragments:
+        return fragments.Fragments(
+            frags.lo, frags.hi, frags.n_cuts, frags.cut_bonds, frags.formulas, frags.masses, overflowed=False
+        )
+    uniq, inverse = unique_formulas(frags.formulas)
+    lability = _cut_lability_scores(
+        frags.n_cuts,
+        frags.cut_bonds,
+        graph.bonds,
+        graph.bond_types,
+        graph.bond_in_ring,
+        graph.elements,
+        _C_INDEX,
+    )
+    keep = _select_formula_deduped_indices(
+        frags.n_cuts,
+        inverse.astype(np.int32).ravel(),
+        len(uniq),
+        lability,
+        int(max_fragments),
+    )
+    return fragments.Fragments(
+        frags.lo[keep],
+        frags.hi[keep],
+        frags.n_cuts[keep],
+        frags.cut_bonds[keep],
+        frags.formulas[keep],
+        frags.masses[keep],
+        overflowed=False,
+    )
+
+
+def process_smiles_3cut_deduped(
+    smiles: str,
+    max_k: int = MAX_K,
+    max_fragments: int = MAX_FRAGMENTS,
+    raw_cap: int = RAW_3CUT_CAP,
+) -> MolRecord:
+    """`process_smiles` with 3-cut formula-deduped heavy-NP retention instead of 2-cut fallback."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return _empty_record()
+    graph = mol_graph(mol)
+    if graph is None:
+        return _empty_record()
+    frags = fragment_3cut_deduped(graph, max_k=max_k, max_fragments=max_fragments, raw_cap=raw_cap)
+    bonds, bfeat = bond_features(mol)
+    return _fragment_record(0, atom_features(mol), graph, bfeat, frags)
+
+
+def record_from_graph_3cut_deduped(
+    atom_feat: np.ndarray,
+    bonds: np.ndarray,
+    bond_feat: np.ndarray,
+    hydrogens: np.ndarray,
+    max_k: int = MAX_K,
+    max_fragments: int = MAX_FRAGMENTS,
+    raw_cap: int = RAW_3CUT_CAP,
+) -> MolRecord:
+    """`record_from_graph` with 3-cut formula-deduped heavy-NP retention instead of 2-cut fallback."""
+    n = len(atom_feat)
+    if not 0 < n <= fragments.MAX_ATOMS:
+        return _empty_record()
+    graph = _graph_of(atom_feat, bonds, bond_feat, hydrogens)
+    frags = fragment_3cut_deduped(graph, max_k=max_k, max_fragments=max_fragments, raw_cap=raw_cap)
+    return _fragment_record(0, atom_feat, graph, bond_feat, frags)
+
+
+class Heavy3CutMolStore(MolStore):
+    """`MolStore` view that transparently upgrades `status == 1` (2-cut-truncated) molecules
+    to 3-cut formula-deduped records (`fragment_3cut_deduped`) while keeping `status == 0`
+    rows zero-copy against the shared base store.
+
+    Compatible with `kpack.gather_into` (`has_overlay = True` + `group_sizes` + `fill`),
+    thread-safe, and bounded to `max_cache_bytes` LRU memory. Host training can opt into
+    a sparse, shared disk cache of selected rows with `persistent=True`.
+    """
+
+    has_overlay = True
+
+    def __init__(
+        self,
+        source: Path | CSRCache,
+        *,
+        max_fragments: int = MAX_FRAGMENTS,
+        raw_cap: int = RAW_3CUT_CAP,
+        max_cache_bytes: int = 512 << 20,
+        persistent: bool = False,
+    ):
+        if persistent and not isinstance(source, CSRCache):
+            raise ValueError("Persistent heavy rows require a generation-bound CSRCache")
+        generation = source.generation() if persistent else None
+        super().__init__(source)
+        self.max_fragments = int(max_fragments)
+        self.raw_cap = int(raw_cap)
+        self.max_cache_bytes = int(max_cache_bytes)
+        self._overlay = None
+        if persistent:
+            from casmi.heavy_overlay import HeavyOverlay
+
+            self._overlay = HeavyOverlay(self, generation)
+        # Warm numba dispatchers on init so worker threads never contend on compile lock
+        self._warm_numba()
+
+    def _process_state(self, shared: bool = False) -> None:
+        super()._process_state(shared)
+        self._up_lock = threading.Lock()
+        self._upgraded: OrderedDict[int, MolRecord] = OrderedDict()
+        self._upgraded_sizes: OrderedDict[int, tuple[int, int]] = OrderedDict()
+        self._upgraded_bytes = 0
+
+    def __getstate__(self) -> dict:
+        if self._overlay is not None:
+            # Spawned workers reopen the mappings. Serialising the base arrays would copy the entire store.
+            self._overlay.check(self)
+            return {
+                "_persistent_source": (self.root, self._overlay.generation, self.computed),
+                "max_fragments": self.max_fragments,
+                "raw_cap": self.raw_cap,
+                "max_cache_bytes": self.max_cache_bytes,
+            }
+        state = super().__getstate__()
+        for name in ("_up_lock", "_upgraded", "_upgraded_sizes", "_upgraded_bytes"):
+            state.pop(name, None)
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        if "_persistent_source" not in state:
+            super().__setstate__(state)
+            return
+        root, generation, computed = state.pop("_persistent_source")
+        source = CSRCache(root, None, STORED_GROUPS if computed else GROUPS)
+        if source.generation() != generation:
+            raise ValueError(f"{root}: molstore generation changed before worker start")
+        self.__init__(source, persistent=True, **state)
+
+    @staticmethod
+    @functools.cache
+    def _warm_numba() -> None:
+        process_smiles_3cut_deduped("CC(=O)O")
+
+    def _upgrade_row(self, i: int) -> MolRecord:
+        i = int(i)
+        self._own()
+        if self._overlay is not None:
+            self._overlay.check(self)
+        with self._up_lock:
+            rec = self._upgraded.get(i)
+            if rec is not None:
+                self._upgraded.move_to_end(i)
+                return rec
+        a = slice(int(self.atom_off[i]), int(self.atom_off[i + 1]))
+        b = slice(int(self.bond_off[i]), int(self.bond_off[i + 1]))
+        af = np.asarray(self.atom_feat[a], np.int8)
+        bd = np.asarray(self.bonds[b], np.int16).reshape(-1, 2)
+        bf = np.asarray(self.bond_feat[b], np.int8)
+        hy = np.asarray(self.hydrogens[a], np.int8) if self.computed else af[:, 2]
+        if self._overlay is None:
+            rec = record_from_graph_3cut_deduped(
+                af, bd, bf, hy, max_k=MAX_K, max_fragments=self.max_fragments, raw_cap=self.raw_cap
+            )
+        else:
+            rec = self._overlay.get(self, i, af, bd, bf, hy)
+        for x in vars(rec).values():
+            if isinstance(x, np.ndarray):
+                x.flags.writeable = False
+        sz = _record_bytes(rec)
+        nf_nu = (len(rec.frag_lo), len(rec.formulas))
+        with self._up_lock:
+            self._remember_sizes(i, nf_nu)
+            if sz > self.max_cache_bytes:
+                return rec
+            if i not in self._upgraded:
+                self._upgraded[i] = rec
+                self._upgraded_bytes += sz
+                while self._upgraded_bytes > self.max_cache_bytes and len(self._upgraded) > 1:
+                    self._upgraded_bytes -= _record_bytes(self._upgraded.popitem(last=False)[1])
+            else:
+                self._upgraded.move_to_end(i)
+                rec = self._upgraded[i]
+        return rec
+
+    def _remember_sizes(self, i: int, sizes: tuple[int, int]) -> None:
+        # Under _up_lock. Persistent rows have cheap headers after a sizing pass evicts records.
+        self._upgraded_sizes[i] = sizes
+        if self._overlay is not None and len(self._upgraded_sizes) > 16384:
+            self._upgraded_sizes.popitem(last=False)
+
+    def precompute_rows(self, rows: np.ndarray, threads: int | None = None) -> int:
+        """Warm the 3-cut cache for all `status == 1` entries in `rows`."""
+        rows = np.unique(np.asarray(rows, np.int64))
+        s1 = rows[(rows >= 0) & (rows < len(self)) & (self.status[np.clip(rows, 0, len(self) - 1)] == 1)]
+        if not len(s1):
+            return 0
+        n_thr = max(1, min(grant() if threads is None else int(threads), len(s1)))
+        if n_thr == 1:
+            for r in s1.tolist():
+                self._upgrade_row(r)
+        else:
+            # Do not keep upgraded records alive in the executor's completed futures.
+            def warm(i: int) -> None:
+                self._upgrade_row(i)
+
+            with ThreadPoolExecutor(n_thr) as pool:
+                for start in range(0, len(s1), 1024):
+                    list(pool.map(warm, s1[start : start + 1024].tolist()))
+        return int(len(s1))
+
+    def group_sizes(self, group: str, rows: np.ndarray) -> np.ndarray:
+        rows = np.asarray(rows, np.int64)
+        sizes = super().group_sizes(group, rows)
+        if group not in ("frag_off", "formula_off") or not len(rows):
+            return sizes
+        s1_pos = np.flatnonzero(self.status[rows] == 1)
+        if not len(s1_pos):
+            return sizes
+        self._own()
+        if self._overlay is not None:
+            self._overlay.check(self)
+        idx_col = 0 if group == "frag_off" else 1
+        for k in s1_pos.tolist():
+            r_i = int(rows[k])
+            with self._up_lock:
+                cached_sz = self._upgraded_sizes.get(r_i)
+            if cached_sz is None and self._overlay is not None:
+                cached_sz = self._overlay.sizes(r_i)
+                if cached_sz is not None:
+                    with self._up_lock:
+                        self._remember_sizes(r_i, cached_sz)
+            if cached_sz is not None:
+                sizes[k] = cached_sz[idx_col]
+            else:
+                rec = self._upgrade_row(r_i)
+                sizes[k] = len(rec.frag_lo) if idx_col == 0 else len(rec.formulas)
+        return sizes
+
+    def record(self, i: int) -> MolRecord:
+        i = int(i)
+        if int(self.status[i]) == 1:
+            return self._upgrade_row(i)
+        return super().record(i)
+
+    def fragments(self, i: int):
+        i = int(i)
+        if int(self.status[i]) == 1:
+            r = self._upgrade_row(i)
+            return r.frag_lo, r.frag_hi, r.frag_cuts, r.frag_cut_bonds, r.frag_formula
+        return super().fragments(i)
+
+    def formula_table(self, i: int) -> tuple[np.ndarray, np.ndarray]:
+        i = int(i)
+        if int(self.status[i]) == 1:
+            r = self._upgrade_row(i)
+            return r.formulas, r.formula_mass
+        return super().formula_table(i)
+
+    def fill(self, rows: np.ndarray, out: dict[str, np.ndarray], at: dict[str, np.ndarray], threads: int = 1) -> None:
+        rows = np.asarray(rows, np.int64)
+        if not len(rows):
+            return
+        fa = np.asarray(at["frag_off"], np.int64)
+        ua = np.asarray(at["formula_off"], np.int64)
+        is_s1 = self.status[rows] == 1
+        if not is_s1.any():
+            super().fill(rows, out, at, threads=threads)
+            return
+        s0_pos = np.flatnonzero(~is_s1)
+        if len(s0_pos):
+            super().fill(
+                rows[s0_pos],
+                out,
+                {"frag_off": fa[s0_pos], "formula_off": ua[s0_pos]},
+                threads=threads,
+            )
+        for k in np.flatnonzero(is_s1).tolist():
+            rec = self._upgrade_row(int(rows[k]))
+            f0, u0 = int(fa[k]), int(ua[k])
+            nf, nu = len(rec.frag_lo), len(rec.formulas)
+            out["frag_lo"][f0 : f0 + nf] = rec.frag_lo
+            out["frag_hi"][f0 : f0 + nf] = rec.frag_hi
+            out["frag_cuts"][f0 : f0 + nf] = rec.frag_cuts
+            out["frag_cut_bonds"][f0 : f0 + nf] = rec.frag_cut_bonds
+            out["frag_formula"][f0 : f0 + nf] = rec.frag_formula
+            out["formulas"][u0 : u0 + nu] = rec.formulas
+            out["formula_mass"][u0 : u0 + nu] = rec.formula_mass
 
 
 _CANARY_LOCK = threading.RLock()  # one canary check at a time in a process: a reader waits for its verdict

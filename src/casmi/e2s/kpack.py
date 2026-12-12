@@ -232,8 +232,11 @@ class _Layout:
             sel = src == k
             r = row[sel]
             for g in list(sizes):
-                off = getattr(st, g)
-                sizes[g][sel] = off[r + 1] - off[r]
+                if hasattr(st, "group_sizes"):
+                    sizes[g][sel] = st.group_sizes(g, r)
+                else:
+                    off = getattr(st, g)
+                    sizes[g][sel] = off[r + 1] - off[r]
             status[sel] = st.status[r]
         sizes[CODE_GROUP] = sizes["atom_off"] ** 2
         offs = {g: np.r_[0, np.cumsum(s)].astype(np.int64) for g, s in sizes.items()}
@@ -400,7 +403,7 @@ def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads:
                         np.asarray(arrays[name][a:b])
             tasks = []
             for st, src_rows, dst_rows in sources:
-                computed = getattr(st, "computed", False)
+                computed = getattr(st, "computed", False) or getattr(st, "has_overlay", False)
                 for run in np.array_split(np.arange(len(src_rows)), threads):
                     if not len(run):
                         continue
