@@ -92,6 +92,7 @@ class FormulaIndex:
         hi = _bounds(upper)
         if np.any(lo > hi):
             raise ValueError("lower bounds exceed upper bounds")
+        self._max_count = int(hi.max())
         widths = {i: int(n) + 1 for i, n in enumerate(hi - lo) if n}
         indexed, self._probe = _split(widths, self._page)
         self.index_rows = math.prod(indexed.values())
@@ -102,6 +103,11 @@ class FormulaIndex:
         # rounding error of both 16-term sums and the boundary subtraction.
         # The final inclusive comparison uses the original interval.
         self._guard = 64 * np.finfo(np.float64).eps * max(1.0, _masses(hi[None])[0])
+
+    @property
+    def max_count(self) -> int:
+        """Largest class index the caller must represent without saturation."""
+        return self._max_count
 
     def _pages(self) -> Iterator[tuple[np.ndarray, np.ndarray]]:
         if self._cached is not None:
@@ -145,6 +151,7 @@ class FormulaIndex:
 
     def writer_window(self, measured: float, *, chunk_size: int = 4096) -> Iterator[np.ndarray]:
         """Use the live V5 half-width, without a nearest-bank substitution or cap."""
+        measured = float(measured)
         if math.isfinite(measured) and measured > 0:
             radius = max(measured * 15e-6, 0.005)
             yield from self.interval(measured - radius, measured + radius, chunk_size=chunk_size)
@@ -164,7 +171,42 @@ class FormulaIndex:
         every additional composition has been exposed to the scorer. The caller
         allocates draws for added routes separately from the native schedule.
         """
+        return self._augment(measured, routes, score, extra, chunk_size)
+
+    def augment_bounded(
+        self,
+        measured: float,
+        routes: np.ndarray,
+        *,
+        prefix_lp: np.ndarray,
+        tail_lp: Callable[[np.ndarray], np.ndarray],
+        extra: int,
+        chunk_size: int = 32768,
+        score_batch: int = 128,
+    ) -> np.ndarray:
+        """Exact augmentation for score(x) = prefix_lp[C,H] + tail_lp(x).
+
+        The caller supplies a fixed joint log P(C,H) table and the remaining
+        conditional log probabilities summed over the other fourteen elements.
+        Every such tail must be nonpositive. Both arms must use this same
+        decomposition for bitwise comparisons with dense scoring. A catalogue
+        bonus, temperature change or reranking requires its own valid bound.
+        """
+        prefix = np.asarray(prefix_lp, dtype=np.float64)
+        if (
+            prefix.ndim != 2
+            or prefix.shape[0] != prefix.shape[1]
+            or self.max_count >= len(prefix)
+            or not np.isfinite(prefix).all()
+            or np.any(prefix > 0)
+        ):
+            raise ValueError("expected a square finite nonpositive prefix table covering every count class")
+        batch = _integer(score_batch, "score_batch", 1)
+        return self._augment(measured, routes, tail_lp, extra, chunk_size, prefix, batch)
+
+    def _augment(self, measured, routes, score, extra, chunk_size, prefix=None, batch=None):
         extra = _integer(extra, "extra")
+        chunk_size = _integer(chunk_size, "chunk_size", 1)
         native = np.asarray(routes)
         if native.shape == (0,):
             native = np.empty((0, len(ELEMENTS)), np.int16)
@@ -174,25 +216,56 @@ class FormulaIndex:
             or native.dtype.kind not in "iu"
             or np.any(native < 0)
             or np.any(native > _MAX_COUNT)
+            or (prefix is not None and np.any(native >= len(prefix)))
         ):
             raise ValueError("expected native integer count vectors")
-        native = native.astype(np.int16, copy=False)
+        native = np.ascontiguousarray(native, dtype=np.int16)
         if not extra:
             return native.copy()
         best = native[:0]
         values = np.empty(0, np.float64)
+        floor = -np.inf
+        # All coordinates participate in identity, including zero counts.
+        key = np.dtype((np.void, native.itemsize * len(ELEMENTS)))
+        native_keys = native.view(key).ravel()
         for rows in self.writer_window(measured, chunk_size=chunk_size):
-            for old in native:
-                rows = rows[np.any(rows != old, axis=1)]
-            if not len(rows):
-                continue
-            scores = np.asarray(score(rows), np.float64)
-            if scores.shape != (len(rows),) or not np.isfinite(scores).all():
-                raise ValueError("expected one finite score per additional composition")
-            pool = np.concatenate([best, rows])
-            values = np.concatenate([values, scores])
-            take = np.lexsort((*pool.T[::-1], -values))[:extra]
-            best, values = pool[take], values[take]
+            if len(native_keys):
+                routed = np.isin(rows.view(key).ravel(), native_keys)
+                if routed.all():
+                    continue
+                if routed.any():
+                    rows = rows[~routed]
+            n = len(rows)
+            if prefix is not None:
+                upper = prefix[rows[:, 0], rows[:, 1]]
+                eligible = np.flatnonzero(upper >= floor)
+                order = eligible[np.argsort(-upper[eligible], kind="stable")]
+                n = len(order)
+            for start in range(0, n, batch or chunk_size):
+                candidates = rows
+                if prefix is not None:
+                    # The kth best score only increases. Keep equality so
+                    # count-vector ties have the same outcome in every page.
+                    ids = order[start : start + batch]
+                    ids = ids[upper[ids] >= floor]
+                    if not len(ids):
+                        break
+                    candidates = rows[ids]
+                scores = np.asarray(score(candidates), np.float64)
+                if scores.shape != (len(candidates),) or not np.isfinite(scores).all():
+                    raise ValueError("expected one finite score per additional composition")
+                if prefix is not None:
+                    if np.any(scores > 0):
+                        raise ValueError("tail log probabilities must be nonpositive")
+                    scores = scores + upper[ids]
+                    if not np.isfinite(scores).all():
+                        raise ValueError("nonfinite joint log probability")
+                pool = np.concatenate([best, candidates])
+                values = np.concatenate([values, scores])
+                take = np.lexsort((*pool.T[::-1], -values))[:extra]
+                best, values = pool[take], values[take]
+                if len(best) == extra:
+                    floor = values[-1]
         return np.concatenate([native, best])
 
 
