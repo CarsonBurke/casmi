@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: rank-objective
-status: running
-result: unknown
+status: completed
+result: "37994. Full .786137 vs .786987 on 839 held libraries. Dropping inherited order costs .19204 members and gains .10687 masked. RR loss vs retained likelihood +.002414 full, negative on ordinary folds."
 topics: neural-ranker, decision-layer-2q, writer, forward-model
 code: scripts/discovery/rank_objective.py
 ---

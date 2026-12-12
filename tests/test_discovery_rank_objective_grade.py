@@ -182,3 +182,31 @@ def test_digest_fit_and_control_score_drift_fail_closed():
     paired["scores"]["exact"]["panel/canonical/native"] = 7.0
     with pytest.raises(ValueError, match="control drift"):
         judge.verify_controls(paired, previous)
+
+
+def test_prior_source_binding_uses_full_digest_objects(monkeypatch):
+    from pathlib import Path
+
+    bindings = dict(
+        raw=judge.prior.V8,
+        slots=judge.system_grade.SLOTS,
+        trainer=judge.CONTROL,
+        judge=judge.receipt.file_digest(Path(judge.prior.__file__)),
+        metrics=judge.receipt.file_digest(Path(judge.metrics.__file__)),
+    )
+    assert bindings["judge"]["sha256"] == judge.JUDGE
+    assert bindings["metrics"]["sha256"] == judge.AUDIT
+    old = dict(
+        bindings=bindings,
+        prepared=dict(payload="fixed", design="old"),
+        reports=dict(refit="approved"),
+    )
+    monkeypatch.setattr(judge.prior, "archived", lambda path, digest: old)
+    current = dict(payload="fixed", design="new")
+    assert judge.verify_previous(current) == "approved"
+    for altered in (dict(payload="bad"), dict(payload="fixed", slots=3)):
+        with pytest.raises((ValueError, KeyError)):
+            judge.verify_previous(altered)
+    bindings["judge"]["bytes"] += 1
+    with pytest.raises(ValueError, match="changed 37958 inputs"):
+        judge.verify_previous(current)

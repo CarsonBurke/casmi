@@ -87,8 +87,8 @@ def verify_previous(prepared):
         pins["raw"] == prior.V8
         and pins["slots"] == system_grade.SLOTS
         and pins["trainer"] == CONTROL
-        and pins["judge"] == JUDGE
-        and pins["metrics"] == AUDIT
+        and pins["judge"] == receipt.file_digest(Path(prior.__file__))
+        and pins["metrics"] == receipt.file_digest(Path(metrics.__file__))
         and all(prepared[k] == previous["prepared"][k] for k in prepared if k != "design"),
         "changed 37958 inputs",
     )
