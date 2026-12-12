@@ -178,6 +178,7 @@ class JointForwardPairformerConfig:
     max_scans_per_bag: int = 4
     max_obs_peaks: int = DEFAULT_MAX_OBS_PEAKS
     max_absent_peaks: int = DEFAULT_MAX_ABSENT_PEAKS
+    measured_first: bool = field(default=False, kw_only=True)
     max_templates: int = DEFAULT_N_TEMPLATES
     max_tmpl_peaks: int = DEFAULT_MAX_TMPL_PEAKS
     absent_min_p_pred: float = 0.02  # zero removes both the lane and post-binning floors
@@ -219,6 +220,20 @@ class JointForwardPairformerConfig:
     cleavage_mode: str = "off"
     observations: str | None = field(default=None, kw_only=True)
     matched_k_grad_replay: bool = False
+
+    def peak_limits(self, pc: BilateralPairformerConfig, n_obs: int = 0) -> tuple[int, int]:
+        """Observed capacity and remaining absence capacity after selecting n_obs.
+
+        With measured_first, only observations may borrow from the other
+        quota. Sparse bags keep their existing predicted-absence limit.
+        """
+        observed = min(self.max_obs_peaks, pc.max_obs_peaks)
+        absent = self.max_absent_peaks if pc.use_absent_peaks else 0
+        if not self.measured_first:
+            return observed, absent
+        absent = min(absent, pc.max_absent_peaks)
+        total = observed + absent
+        return total, min(absent, max(0, total - n_obs))
 
     def __post_init__(self) -> None:
         if self.matched_k_grad_replay and (not self.identical_numerics or self.fast_eval_kernels):
@@ -3284,6 +3299,10 @@ class JointForwardPairformerV33(nn.Module):
         matched = run_fwd_with_grad and jc.matched_k_grad_replay
 
         use_absent = bool(pc.use_absent_peaks and jc.max_absent_peaks > 0)
+        if use_absent and jc.measured_first:
+            # A full measured axis needs neither the discovery pass in chunked
+            # scoring nor the retained channel state for rematching absences.
+            use_absent = any(jc.peak_limits(pc, oi["n_obs"])[1] for oi in obs_infos)
         is_in_k_grad = torch.zeros((B, C_max), device=dev, dtype=torch.bool)
         aux_nll_truth = torch.zeros((), device=dev, dtype=torch.float32)
         truth_ll_control = None
@@ -3879,6 +3898,14 @@ class JointForwardPairformerV33(nn.Module):
             sparse_state = (sp_starts, sp_ends, mz_np, p_np)
         out_list: list[dict[str, Any]] = []
         for b_i, bag in enumerate(bags):
+            cfg = self.joint_cfg
+            if cfg.measured_first:
+                _, remaining = cfg.peak_limits(self.pairformer.cfg, obs_infos[b_i]["n_obs"])
+                if remaining == 0:
+                    out_list.append(self._empty_abs_info())
+                    continue
+                if remaining < cfg.max_absent_peaks:
+                    cfg = replace(cfg, max_absent_peaks=remaining)
             cv_b = np.ones(int(bag_cands[b_i].shape[0]), dtype=np.bool_)
             out_list.append(
                 _discover_bag_absent_bins(
@@ -3893,7 +3920,7 @@ class JointForwardPairformerV33(nn.Module):
                     None,
                     None,
                     obs_infos[b_i],
-                    self.joint_cfg,
+                    cfg,
                     sparse_state=sparse_state,
                     occupancy_head=(
                         self.pairformer.peak_det_head if self.joint_cfg.absent_rank_mode == "occupancy_range" else None

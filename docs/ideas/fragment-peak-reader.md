@@ -148,3 +148,9 @@ addition, candidate-independent peak-only `ScanCEEncoder` loses `~0.04` on `0%-C
 drags down both ranking and SwapGuard. Next attempt (`FragAttr v2`) should preserve exact cut-set +
 charged-item/transition + CE intact via `src/casmi/forward/path_ion.py` with legal-edit value
 supervision while carrying forward Arm 2's anchored unfreezing recipe and zero-prior invariants.
+
+### 2026-12-11: Measured peaks first at fixed bilateral capacity
+
+[Measurement coverage](../experiments/2026-12-11_v33_measured-first.md) tests giving observed peaks priority on the combined bilateral peak axis. Forward already receives every packed observation. On 5,355 fold-1 training questions, the bilateral reader exposed 197,001/266,953 packed measurements. Prioritizing measured ions gives 246,347 at unchanged capacity and removes all absence slots from 389 questions. Test ranking with paired training before changing defaults.
+
+Failure locus: inputs

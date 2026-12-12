@@ -912,6 +912,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         freeze_gnn_embed=bool(args.freeze_gnn_embed),
         shuffle_template_correspondence=bool(args.shuffle_template_correspondence),
         max_scans_per_bag=int(args.max_scans_per_bag),
+        measured_first=getattr(args, "measured_first", False),
         max_obs_peaks=int(args.max_obs_peaks),
         max_absent_peaks=0 if args.no_absent_peaks else int(args.max_absent_peaks),
         absent_min_p_pred=float(args.absent_min_p_pred),
@@ -1202,6 +1203,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--dropout", type=float, default=0.1)
     p.add_argument("--max-obs-peaks", type=int, default=DEFAULT_MAX_OBS_PEAKS)
     p.add_argument("--max-absent-peaks", type=int, default=DEFAULT_MAX_ABSENT_PEAKS)
+    p.add_argument(
+        "--measured-first", action="store_true",
+        help="Give measured peaks first claim on the combined peak budget, keeping the absence ceiling",
+    )
     p.add_argument("--absent-min-p-pred", type=float, default=0.02, help="Use 0 to include all positive discovery ions")
     p.add_argument(
         "--absent-rank-mode", choices=("max_minus_median", "std", "two_sided_median", "occupancy_range"),

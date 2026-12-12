@@ -200,10 +200,14 @@ def trace_model(model, bags, uids, output):
                 raise ValueError(f"{uid}: changed fresh measurements at Pairformer input")
         elif (ctx is not None and (ctx[..., 12:19].any() or ctx[..., 23:24].any())) or phys[..., 6:].any():
             raise ValueError(f"{uid}: unexpected nonzero masked features at Pairformer input")
+        axis = (cfg.absent_min_p_pred, cfg.absent_rank_mode, cfg.max_absent_peaks)
+        if cfg.measured_first:
+            # Record the policy even when this sparse query leaves both axes unchanged.
+            axis += ("measured_first", cfg.peak_limits(_pf.cfg))
         output[uid] = {
             "precision": str(torch.get_autocast_dtype(kind)) if torch.is_autocast_enabled(kind) else "none",
             "fast_kernels": bool(cfg.fast_eval_kernels),
-            "axis_policy": fingerprint(cfg.absent_min_p_pred, cfg.absent_rank_mode, cfg.max_absent_peaks),
+            "axis_policy": fingerprint(*axis),
             "effective_context": fingerprint(ctx),
             "effective_static_physics": fingerprint(phys[..., 4:]),
             "ll_fwd": fingerprint(kw["ll_fwd"]),

@@ -716,6 +716,7 @@ def prepare_joint_inputs(
     bag_scans: list[np.ndarray] = []
     bag_targets: list[int] = []
     obs_infos: list[dict[str, Any]] = []
+    obs_limit, _ = jc.peak_limits(pc)
 
     for bag in eff_bags:
         cands = np.asarray(bag.cand_mc_rows, dtype=np.int64)
@@ -731,7 +732,7 @@ def prepare_joint_inputs(
                 bag,
                 spectra,
                 sids,
-                max_obs_peaks=min(jc.max_obs_peaks, pc.max_obs_peaks),
+                max_obs_peaks=obs_limit,
                 separate_precursor_peak=jc.separate_precursor_peak,
                 precursor_ppm_tol=jc.precursor_ppm_tol,
                 precursor_min_da=jc.precursor_min_da,
