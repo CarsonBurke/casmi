@@ -40,8 +40,12 @@ def install(work, seal, *, release=RELEASE, inverse=None):
         proof["reader"]["id"],
         *(proof["extras"][k]["id"] for k in EXTRA),
     ]
+    model = proof.get("model")
+    if model:
+        expected.pop(1)
     require(
-        metadata["dataset_sources"] == expected
+        metadata["model_sources"] == ([model] if model else [])
+        and metadata["dataset_sources"] == expected
         and metadata["kernel_sources"] == stamp["outputs"]
         and metadata["is_private"]
         and not metadata["enable_internet"]
@@ -70,6 +74,8 @@ def install(work, seal, *, release=RELEASE, inverse=None):
             (directory / leaf).symlink_to(source / leaf)
     for key, src in (("reader", release / "reader"), ("inverse", inverse)):
         directory = inputs / "datasets" / proof[key]["id"] / key
+        if model and key == "inverse":
+            directory = inputs / "models" / model
         directory.mkdir(parents=True)
         for leaf in {Path(p).parts[0] for p in proof[key]["members"]}:
             (directory / ("serve.bin" if leaf == "serve.zip" else leaf)).symlink_to(src / leaf)

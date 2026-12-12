@@ -42,6 +42,26 @@ def sources():
     )
 
 
+EXPECTED = "871dc1c069cd753b870872ce3f11ce8b4e1dc6fcce6de0ab4cff4e94ca0798d2"
+
+
+def contrast(part, field, x, y):
+    """Only the two 40923 entropy-dependent FP64 fields admit finite roundoff."""
+    import numpy as np
+
+    if x.shape != y.shape:
+        return dict(exact=False, accepted=False, shapes=[x.shape, y.shape])
+    different = x != y
+    count = int(np.count_nonzero(different))
+    result = dict(exact=not count, accepted=not count, count=count)
+    if count and (part, field) in (("c", "before"), ("decision", "price")):
+        a, b = x[different], y[different]
+        if a.dtype == b.dtype == np.float64 and np.isfinite(a).all() and np.isfinite(b).all():
+            maximum = float(np.max(np.abs(a - b)))
+            result.update(maximum=maximum, accepted=maximum <= 1e-10)
+    return result
+
+
 def verify(work):
     paths = sources()
     start = perf_counter()
@@ -58,10 +78,7 @@ def verify(work):
             result = {}
             for k, x in data.items():
                 y = src[k]
-                count = int(np.count_nonzero(x != y))
-                if count:
-                    print("mismatch", part, k, count, x.shape, y.shape, flush=True)
-                result[k] = count
+                result[k] = contrast(part, k, x, y)
         valid.setdefault(part, {}).update(result)
         print("verified", part, result, perf_counter() - start, flush=True)
 
@@ -109,14 +126,18 @@ def verify(work):
         "absolute",
         RAW / "sample_submission.csv",
     )
-    require(
-        all(not sum(fields.values()) for fields in valid.values()) and set(valid) == set(paths),
-        "changed issue",
+    stamp = digest(output)
+    accepted = (
+        all(r["accepted"] for fields in valid.values() for r in fields.values())
+        and set(valid) == set(paths)
+        and "order" in valid["decision"]
+        and stamp == EXPECTED
     )
     return dict(
+        accepted=accepted,
         verified=valid,
         summary=report,
-        sha256=digest(output),
+        sha256=stamp,
         elapsed=perf_counter() - start,
         reserved=torch.cuda.max_memory_reserved() / 2**30,
     )
@@ -131,3 +152,4 @@ if __name__ == "__main__":
     with target.open("x") as f:
         json.dump(result, f, indent=2, allow_nan=False)
     print(digest(target), result)
+    require(result["accepted"], "changed issue")
