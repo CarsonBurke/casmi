@@ -85,7 +85,7 @@ def test_assembly_reorders_opaque_ids_before_certifying_each_owners_keys():
             mk=[B, None, B, C] + [None] * 21 + [A] * 25,
         )
     )
-    assembly, charged = grade.assembly_ranking(["zz", "aa"], df)
+    assembly, charged = grade.assembly_positions(["zz", "aa"], df)
     assert assembly[0, :3].tolist() == [A, "", ""] and assembly[1, :3].tolist() == [B, C, ""]
     np.testing.assert_array_equal(grade.paid(assembly, np.array([A, C])), [1, 0.5])
     np.testing.assert_array_equal(grade.paid(charged, np.array([A, C])), [1, 0.25])
@@ -160,10 +160,10 @@ def test_full_aggregate_pipeline_uses_all_owners_and_checks_captured_controls(mo
     owners = np.arange(n)
     member = owners < 607
     direct = np.full((n, grade.DEPTH), "", dtype="U14")
-    direct[:, 0] = ["A"*11 + "".join(chr(65+i//k%26) for k in (676,26,1)) for i in range(n)]
-    answers = direct[:,0].copy()
+    direct[:, 0] = ["A" * 11 + "".join(chr(65 + i // k % 26) for k in (676, 26, 1)) for i in range(n)]
+    answers = direct[:, 0].copy()
     answers[-1] = B
-    truth = answers == direct[:,0]
+    truth = answers == direct[:, 0]
     trial = direct.copy()
     trial[-1, 0] = B
     issued = dict.fromkeys(grade.ARMS, direct)

@@ -33,14 +33,17 @@ def test_invalid_key_below_cutoff_cannot_be_hidden_by_truncation(bad):
         system_grade.order(np.array([0]), keys, -np.arange(26, dtype=float))
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="unsigned negation places zero above one")
-def test_unsigned_scores_must_be_rejected_or_ordered_without_wraparound():
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint64, np.int64, np.bool_, np.complex64])
+def test_nonfloating_scores_are_rejected_before_negation(dtype):
     keys = np.array(["A" * 14, "B" * 14])
-    try:
-        ranked = system_grade.order(np.array([0]), keys, np.array([0, 1], dtype=np.uint8))
-    except ValueError:
-        return
-    assert ranked[0, :2].tolist() == keys[::-1].tolist()
+    with pytest.raises(ValueError, match="invalid incumbent slots"):
+        system_grade.order(np.array([0]), keys, np.array([0, 1], dtype=dtype))
+
+
+@pytest.mark.parametrize("start", [np.array([0.0]), np.array([0], np.uint64), np.array([[0]])])
+def test_invalid_start_axis_rejected_before_indexing(start):
+    with pytest.raises(ValueError, match="invalid incumbent slots"):
+        system_grade.order(start, np.array(["A" * 14]), np.array([1.0]))
 
 
 def test_negative_logits_are_descending_per_owner_and_never_broadcast():

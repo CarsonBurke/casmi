@@ -94,6 +94,9 @@ def order(start, keys, score):
     """Use the portable tie convention on every retained key before taking rank 25."""
     require(
         start.ndim == 1
+        and start.dtype.kind == "i"
+        and score.dtype.kind == "f"
+        and keys.ndim == 1
         and len(start) > 0
         and start[0] == 0
         and (np.diff(np.r_[start, len(keys)]) > 0).all()
@@ -137,7 +140,7 @@ def check_controls(uid, rankings):
     return d, keys
 
 
-def assembly_ranking(ids, tape):
+def assembly_positions(ids, tape):
     """Return both the compact policy and the original charged proposal positions."""
     require(len(set(ids)) == len(ids) and tape.height == len(ids) * DEPTH, "assembly roster mismatch")
     perm = np.argsort(ids)
@@ -156,6 +159,11 @@ def assembly_ranking(ids, tape):
         row = list(dict.fromkeys(key for key in entries if key is not None))
         out[i, : len(row)] = row
     return out, charged
+
+
+def assembly_ranking(ids, tape):
+    """Return the compact first-appearance order in Direct UID order."""
+    return assembly_positions(ids, tape)[0]
 
 
 def support_counts(start, keys, rankings, assembly):
@@ -189,7 +197,7 @@ def verify_assembly(meta, uid, d, keys, rankings):
     raw = (ASSEMBLY / "top25.parquet").read_bytes()
     require(len(raw) == output["bytes"] and sha(raw) == output["sha256"], "changed assembly output")
     tape = pl.read_parquet(io.BytesIO(raw), columns=["molecule_id", "rank", "mk"])
-    assembly, charged = assembly_ranking([opaque(uid_i) for uid_i in uid], tape)
+    assembly, charged = assembly_positions([opaque(uid_i) for uid_i in uid], tape)
     return dict(
         receipt=meta["assembly"],
         file=output["sha256"],

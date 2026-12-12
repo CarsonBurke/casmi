@@ -30,7 +30,8 @@ def _check_ballot(assembly_keys, joint, direct_keys, direct, library):
             "mk": [k or None for k in assembly_keys],
         }
     )
-    graded = system_grade.assembly_ranking(["opaque"], tape)
+    graded, charged = system_grade.assembly_positions(["opaque"], tape)
+    assert charged[0].tolist() == [k or "" for k in assembly_keys]
     system_grade.support_counts(np.array([0]), np.asarray(direct_keys), padded, graded)
     return offered
 
