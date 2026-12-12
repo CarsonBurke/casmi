@@ -177,7 +177,15 @@ def probe(root):
             restored = live.score(ids, rows).margin.numpy()
             require(np.allclose(restored, scores[arm], atol=1e-6, rtol=1e-6), "grid reader alignment")
     check_margins(scores, swapped)
-    return {"scores": {k: v.tolist() for k, v in scores.items()}, "forward": load_forward(root)}
+    return {
+        "scores": {k: v.tolist() for k, v in scores.items()},
+        "forward": load_forward(root),
+        "cpu_environment": {
+            "torch": torch.__version__,
+            "numpy": np.__version__,
+            "python": sys.version.split()[0],
+        },
+    }
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ A candidate is a separate directory. Its receipts are technical evidence only.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -25,7 +26,7 @@ CONFIG = "545185cdbf6deda6c6d452c8158ea4e3bf5ff2cd8647760eafb338e459d33a3c"
 CALIBRATION = "82065f5997e7d04b5d74f5dca0d0a2ab6b3efaaccbb64a328a7fe96e2bf727eb"
 ISSUE = "b35f36adcdb1962c768e3950420b917f24d5271dadffca4391751ed4beaee8b7"
 GRID = "3bce61c2d94917aff37328fdae785dc4a605e1ff0960d414388e3c59c5fbedd5"
-BACKEND = "a9a22b3c37e40442657b3233ebd92a9473f22970e3fcf8312385af0cd53d852e"
+BACKEND = "57e7028ec5c7c51c2fbd2f1bbbd47c02d1dbf8f06b144625122bf677895868b3"
 MODEL_DIR = "data/tmp/v34_model_20261211"
 ISSUE_DIR = "data/tmp/v34_issue_physical_20261211"
 FOLD = "runs/forward_v10_oof2fold/full/foldA/stage1"
@@ -77,12 +78,8 @@ def assets(root):
     for arm in ARMS:
         file = f"{arm}.pt"
         files[file] = (f"{MODEL_DIR}/{file}", fit["files"][file])
-    for name, key in (
-        ("response", "input"),
-        ("intensity", "intensity"),
-        ("physics", "physics"),
-        ("edit", "edit"),
-    ):
+    for name in ("response", "intensity", "physics", "edit"):
+        key = "input" if name == "response" else name
         files[f"{name}.json"] = (f"data/tmp/v34_{name}_20261211/receipt.json", fit[f"{key}_sha256"])
     return files
 
@@ -177,7 +174,8 @@ def stage(root, directory):
         for name in ("package_probe.py", "preflight.py"):
             _reflink_copy(snap / "scripts/v34" / name, package / name)
         require(digest(package / "preflight.py") == digest(Path(__file__)), "commit preflight before staging")
-        for name, (path, _) in assets(root).items():
+        inputs = assets(root)
+        for name, (path, _) in inputs.items():
             _reflink_copy(root / path, package / "assets" / name)
         _reflink_copy(root / "scripts/v33/issue_physical.py", package / "issue_physical.py")
         # The separately pinned backend and grid may come from a later revision.
@@ -207,6 +205,8 @@ def stage(root, directory):
             "source_revision": head,
             "files": inventory(package),
         }
+        for name, (_, pin) in inputs.items():
+            require(meta["files"][f"assets/{name}"] == pin, f"changed inference asset {name}")
         (package / MANIFEST).write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n")
         identity = digest(package / MANIFEST)
         result = inspect(package, identity)
@@ -263,6 +263,7 @@ def check_parity(report):
         "failed input or ranking parity",
     )
     for key in ("raw_e2e_parity", "same_slate_scorer_parity"):
+        require(parity[key]["passed"] is True, f"{key} failed")
         groups = parity[key]["by_group"]
         require(set(groups) == set(REPLAY_GROUPS), f"{key} must cover all three groups")
         for name, row in groups.items():
@@ -272,6 +273,17 @@ def check_parity(report):
                 and 0.99 <= row["mean_top25_overlap"] <= 1,
                 f"{key} failed for {name}",
             )
+    raw = parity["raw_e2e_parity"]
+    rows = raw["per_query"]
+    require(len(rows) == len({row["uid"] for row in rows}) == 30, "expected 30 distinct raw queries")
+    for name, group in raw["by_group"].items():
+        values = [row["top25_overlap"] for row in rows if row["group"] == name]
+        require(
+            len(values) == 10
+            and all(type(v) in (int, float) and v in {k / 25 for k in range(26)} for v in values)
+            and round(sum(values) / 10, 4) == group["mean_top25_overlap"],
+            f"raw aggregate differs from individual overlaps for {name}",
+        )
     for key in ("heavy_stress_10q", "comp_test_e2e"):
         data = report[key]
         runner, valid, n = data["runner_report"], data["validation"], data["n_queries"]
@@ -308,13 +320,59 @@ def check_runtime(candidate, runtime, reader_id, assets):
     require(readers and readers <= set(ARMS) | {"raw", "conditional", "shared"}, "invalid selected readers")
     required = {f"assets/{name}.pt" for name in readers.intersection(ARMS)}
     if readers - {"paths"}:
-        required.update(("assets/forward.pt", "assets/config.json"))
+        required.update(
+            (
+                "assets/forward.pt",
+                "assets/config.json",
+                "casmi/v34/physical_grid.py",
+                "scripts/v33/physical_grid.py",
+            )
+        )
     if readers.intersection({"conditional", "shared"}):
         required.update(("assets/conditional.json", "issue_physical.py"))
     if readers.intersection(ARMS):
         required.add("casmi/v34/response.py")
     for name in sorted(required):
         require(assets[name] in recorded.values(), f"missing or stale runtime asset {name}")
+
+
+def check_ranks(candidate, data):
+    """Read only the unlabelled issuance and the matched population's exclusion summary."""
+    n = data["n_queries"]
+    require(
+        data["schema"] == "casmi.v34.raw-ranks.v1"
+        and data["allow_promotion"] is True
+        and data["diagnostic_only"] is False
+        and data["oof_verified"] is True
+        and type(n) is int
+        and n == data["n_valid_25_unique"] == data["n_eligible"] > 0
+        and data["n_fallbacks"] == 0,
+        "ineligible, diagnostic or incomplete ranks",
+    )
+    issued, roster, exclusion = (candidate / name for name in ("issued.csv", "roster.json", "oof.json"))
+    require(
+        all(p.is_file() and not p.is_symlink() for p in (issued, roster, exclusion)), "missing rank assets"
+    )
+    require(digest(issued) == data["issued_sha256"], "different issuance")
+    ids = read(roster, data["roster_sha256"])["molecule_ids"]
+    require(isinstance(ids, list) and len(ids) == len(set(ids)) == n, "wrong or duplicate raw roster")
+    audit = read(exclusion, data["oof_sha256"])
+    require(
+        audit["runtime_manifest_sha256"] == data["runtime_manifest_sha256"]
+        and audit["roster_sha256"] == data["roster_sha256"]
+        and audit["n_checked"] == n
+        and audit["owner_overlap"] == audit["ik14_overlap"] == audit["skeleton_overlap"] == 0,
+        "missing OOF coverage or detected overlap",
+    )
+    # The digest-bound chemical key validation comes from the issuer. Separately
+    # verify the actual row count, ordering, nonempty slots and distinct strings.
+    with issued.open(encoding="utf-8", newline="") as stream:
+        rows = csv.reader(stream)
+        require(next(rows, None) == ["molecule_id", "smiles"], "wrong rank columns")
+        for index, (uid, row) in enumerate(zip(ids, rows, strict=True)):
+            require(len(row) == 2 and row[0] and row[0] == uid, f"wrong owner at row {index}")
+            names = [s.strip() for s in row[1].split(";")]
+            require(len(names) == len(set(names)) == 25 and all(names), f"incomplete top 25 at row {index}")
 
 
 def deployment_gaps(candidate, result, files):
@@ -345,26 +403,11 @@ def deployment_gaps(candidate, result, files):
                 continue
             require(runtime_id and data["runtime_manifest_sha256"] == runtime_id, "different runtime")
             if name == "eligible_ranks.json":
-                require(
-                    data["schema"] == "casmi.v34.raw-ranks.v1"
-                    and data["allow_promotion"] is True
-                    and data["diagnostic_only"] is False
-                    and data["oof_verified"] is True
-                    and data["n_queries"] == data["n_valid_25_unique"] == data["n_eligible"] > 0
-                    and type(data["n_queries"]) is int
-                    and data["n_fallbacks"] == 0,
-                    "ineligible, diagnostic or incomplete ranks",
-                )
-                for file, key in (("issued.csv", "issued_sha256"), ("roster.json", "roster_sha256")):
-                    source = candidate / file
-                    require(
-                        not source.is_symlink() and source.stat().st_size and digest(source) == data[key],
-                        f"missing or stale {file}",
-                    )
+                check_ranks(candidate, data)
             else:
                 require(data["schema"] == "casmi.v34.raw-gate2.v1", "wrong raw replay scope")
                 check_parity(data)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as exc:
             errors.append(f"{name}: {exc}")
     return errors
 
