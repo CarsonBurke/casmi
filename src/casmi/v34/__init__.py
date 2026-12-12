@@ -1,0 +1,1 @@
+"""Paired spectral response models."""
