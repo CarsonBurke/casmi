@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>CASMI · What would it take to reach 0.70?</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152f40;--green:#006758;--rust:#a03c17;--line:#cdd9d6}
+body{margin:auto;padding:clamp(14px,4vw,50px);max-width:1170px;background:#f6f7f2;color:var(--ink);font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header small{font-weight:750;letter-spacing:.12em;color:var(--green)}
+h1{font:normal clamp(32px,5vw,56px)/1.08 Georgia,serif;margin:.3em 0}
+p{margin:.5em 0 1em;max-width:82ch}
+main{display:grid;grid-template-columns:minmax(275px,1fr) 2.1fr;background:white;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+section,form{min-width:0;padding:clamp(14px,2.1vw,28px)}
+form{background:#eef2ed}
+fieldset{padding:0;border:0;margin:0 0 16px}
+legend,label,summary{font-weight:650}
+fieldset label{display:inline-flex;gap:4px;align-items:center;padding:7px 16px 6px 0}
+input{accent-color:var(--green)}
+input[type=range]{display:block;width:100%;height:26px;margin:4px 0 14px}
+output{float:right;color:var(--green);font-weight:750}
+button{font:inherit;font-size:14px;min-height:36px;border:1px solid #839893;border-radius:7px;padding:5px 10px;background:white;color:inherit;margin:3px 0}
+button:hover{background:#dcf1e8}
+button,summary,input{cursor:pointer}
+:focus-visible{outline:3px solid #2850a0;outline-offset:3px}
+h2{font-size:clamp(20px,2.3vw,28px);line-height:1.25;margin:0 0 .3em}
+svg{display:block;width:100%;font:17px system-ui;fill:var(--ink)}
+.key{display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:center;font-size:14px}
+.key span:before{content:"";display:inline-block;width:23px;vertical-align:middle;border-top:3px solid var(--green);margin-right:6px}
+.key span:last-child:before{border-top:3px dashed var(--rust)}
+aside{margin:1em 0 0;border-left:4px solid var(--green);padding:10px 14px;background:#eff7f4}
+details{padding:15px 0;border-bottom:1px solid var(--line)}
+small,footer{font-size:14px}
+footer{margin-top:16px}
+@media(max-width:790px){main{display:flex;flex-direction:column}form{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px}fieldset,.presets{grid-column:1/-1;margin:0}input[type=range]{margin-bottom:0}label{font-size:14px}}
+@media(max-width:460px){form{display:block}input[type=range]{margin-bottom:10px}svg{font-size:21px}section{padding:14px 10px}}
+</style>
+<header>
+<small>CASMI &nbsp; / &nbsp; SENSITIVITY ANALYSIS &nbsp; / &nbsp; 11 DEC 2026</small>
+<h1>How far can absent answers take us?</h1>
+<p>Start at the historical public result of <b>0.529</b>. Split that score between truths in the catalogue and truths absent from it. Both group averages include misses. The split is unknown. These scenarios show requirements, not forecasts.</p>
+</header>
+<noscript>Enable JavaScript for the chart. At 15% absent weight, even a full point of improvement on absent truths adds only 0.150, short of the 0.171 needed for 0.70.</noscript>
+<main>
+<form id="controls">
+<fieldset><legend>Target mean RR@25</legend>
+<label><input type="radio" name="target" value=".65">0.65</label>
+<label><input type="radio" name="target" value=".70" checked>0.70</label>
+</fieldset>
+<div><output id="ow" for="w"></output><label for="w">Absent weight</label>
+<input type="range" id="w" min="15" max="39" value="25"></div>
+<div><output id="oa" for="a"></output><label for="a">Starting absent score</label>
+<input type="range" id="a" min="0" max="100" value="30"></div>
+<div><output id="ob" for="b"></output><label for="b">Proposed absent score</label>
+<input type="range" id="b" min="0" max="100" value="60"></div>
+<div><output id="od" for="d"></output><label for="d">Residual damage</label>
+<input type="range" id="d" min="0" max="100" value="0"></div>
+<div class="presets"><small>Damage is a separate loss in overall score after both changes. Count each loss once.</small>
+<p><b>Stress cases</b><br>
+<button type="button" data-case="15,0,100,0">15% · perfect rescue</button>
+<button type="button" data-case="25,30,60,20">25% · 0.020 damage</button>
+<button type="button" data-case="39,10,15,40">39% · weak recovery</button></p>
+<button type="button" data-case="25,30,60,0" id="reset">Reset all</button></div>
+</form>
+<section aria-label="Score requirements">
+<div aria-live="polite" aria-atomic="true"><h2 id="headline"></h2><div id="change"></div></div>
+<svg viewBox="0 0 560 335" role="img" aria-labelledby="title description">
+<title id="title">Member score required by proposed absent score</title>
+<desc id="description"></desc>
+<defs><clipPath id="plot"><rect x="62" y="36" width="472" height="234"/></clipPath></defs>
+<text x="62" y="23">Member score before damage</text>
+<g clip-path="url(#plot)">
+<path id="region" fill="#d5efe5"/>
+<path stroke="#b5c9c6" fill="none" d="M62 36H534V270H62Z M62 94.5H534 M62 153H534 M62 211.5H534 M180 36V270 M298 36V270 M416 36V270"/>
+<path id="other" stroke="#a03c17" stroke-width="3" stroke-dasharray="9 6" fill="none"/>
+<path id="line" stroke="#006758" stroke-width="4" fill="none"/>
+<path id="guide" stroke="#152f40" stroke-width="2" stroke-dasharray="4 4" fill="none"/>
+</g>
+<circle id="start" r="6" fill="white" stroke="#152f40" stroke-width="3"/>
+<circle id="end" r="7" fill="#006758" stroke="white" stroke-width="2"/>
+<g text-anchor="end"><text x="53" y="42">1</text><text x="53" y="101">0.75</text><text x="53" y="159">0.5</text><text x="53" y="218">0.25</text><text x="53" y="276">0</text></g>
+<g text-anchor="middle"><text x="62" y="295">0</text><text x="180" y="295">0.25</text><text x="298" y="295">0.5</text><text x="416" y="295">0.75</text><text x="534" y="295">1</text><text x="298" y="326">Proposed absent score</text></g>
+</svg>
+<div class="key"><span id="chosen"></span><span id="alternate"></span></div>
+<small>Shading meets the selected target. The open dot is the assumed start. The filled dot marks the minimum if feasible.</small>
+<aside aria-live="polite" id="bound"></aside>
+</section>
+</main>
+<details><summary>How the bounds work</summary>
+<p>Let w be the absent weight, A the absent score and M the member score. Subscripts 0 and 1 mark starting and proposed scores. The starting split satisfies M₀ = (0.529 − wA₀)/(1 − w). Every A₀ from zero to one is compatible across this weight range.</p>
+<p>For target T and damage D, require (1 − w)M₁ + wA₁ ≥ T + D. With M fixed, the required absent gain g = (T + D − 0.529)/w fits exactly when A₀ ≤ 1 − g. With perfect absent answers the smallest nonnegative member gain is max(0, (T + D − 0.529 − w(1 − A₀))/(1 − w)). Its extremes occur at A₀ = 0 and 1. These bounds are sharp for freely varying population means because mixtures of hits at rank one and misses realize every score in [0,1]. Actual systems may couple the groups.</p>
+<p>Each score is truth reach × mean expected reciprocal rank among reached truths, with zero beyond rank 25. For example, 60% reach at 0.50 conditional ordering gives 0.30. Conditional ordering can change with reach.</p>
+</details>
+<footer>Historical v13 public point treated as exact for illustration. The 15–39% range explores uncertainty about hidden composition. The 607 member and 238 masked development cases weighted 85% and 15% supply no public calibration. No model scores are loaded.</footer>
+<script>
+"use strict";
+const base = .529;
+function frontier(w, a, b, d, t) {
+  const gap = t + d - base;
+  const required = x => (t + d - w*x)/(1-w);
+  const start = (base - w*a)/(1-w);
+  return {
+    start, need: required(b), left: required(0), right: required(1),
+    only: gap/w, ceiling: 1-gap/w,
+    best: Math.max(0,(gap-w)/(1-w)), worst: gap/(1-w),
+    perfect: Math.max(0,required(1)-start)
+  };
+}
+const eps = 1e-12;
+function checkMath() {
+  const f = frontier(.15,0,1,0,.70);
+  const h = frontier(.25,.30,.60,.02,.70);
+  if (Math.abs(f.best-21/850)>eps || Math.abs(h.ceiling-.236)>eps ||
+      Math.abs(h.need-.76)>eps) throw Error("Frontier arithmetic check failed");
+}
+checkMath();
+const el = id => document.getElementById(id);
+const fmt = x => (Math.abs(x)<eps ? 0 : x).toFixed(4);
+const X = x => 62+472*x, Y = y => 270-234*y;
+const curve = f => 'M62 '+Y(f.left)+' L534 '+Y(f.right);
+function draw() {
+  const t = Number(el('controls').elements.target.value);
+  const [w,a,b,d] = ['w','a','b','d'].map(id => {
+    const input = el(id);
+    const n = Number(input.value)/(id==='d'?1000:100);
+    const label = id==='w' ? input.value+'%' : n.toFixed(3);
+    el('o'+id).value = label;
+    input.setAttribute('aria-valuetext',label);
+    return n;
+  });
+  const alt = t===.70 ? .65 : .70;
+  const f = frontier(w,a,b,d,t);
+  const feasible = f.need <= 1+eps;
+  const delta = f.need-f.start;
+  el('headline').textContent = feasible ? 'Members need at least '+fmt(f.need) :
+    'Even perfect members fall short';
+  el('change').textContent = 'Starting member score '+fmt(f.start)+'. '+
+    (!feasible ? 'Absent score must reach at least '+fmt(1-(1-t-d)/w)+'.' :
+    delta>eps ? 'Required member gain +'+fmt(delta)+'.' :
+    'Members can lose up to '+fmt(-delta)+' and still meet the target.');
+  el('chosen').textContent = t.toFixed(2)+' target';
+  el('alternate').textContent = alt.toFixed(2)+' comparison';
+  el('line').setAttribute('d',curve(f));
+  el('other').setAttribute('d',curve(frontier(w,a,b,d,alt)));
+  el('region').setAttribute('d',curve(f)+' L534 36 H62 Z');
+  el('guide').setAttribute('d','M'+X(b)+' 270 V'+Y(f.need)+' H62');
+  for (const [id,x,y] of [['start',a,f.start],['end',b,f.need]]) {
+    el(id).setAttribute('cx',X(x));
+    el(id).setAttribute('cy',Y(y));
+  }
+  el('end').style.display = feasible ? '' : 'none';
+  el('description').textContent = 'At absent score '+fmt(b)+', target '+t.toFixed(2)+
+    ' requires member score '+fmt(f.need)+' and '+alt.toFixed(2)+' requires '+
+    fmt(frontier(w,a,b,d,alt).need)+'. Values over one are impossible.';
+  el('bound').textContent = 'With members fixed, absent score must gain '+fmt(f.only)+'. '+
+    (f.ceiling < -eps ? 'Impossible from any start.' :
+    'Possible only from '+fmt(f.ceiling)+' or below. '+(a<=f.ceiling+eps?'This start qualifies.':'This start is too high.'))+
+    ' With perfect absent answers, members still need +'+fmt(f.perfect)+
+    ' at this start (range +'+fmt(f.best)+' to +'+fmt(f.worst)+' across all starts).';
+}
+el('controls').addEventListener('input',draw);
+for (const button of document.querySelectorAll('[data-case]')) {
+  button.addEventListener('click',() => {
+    if (button.id==='reset') el('controls').elements.target.value='.70';
+    button.dataset.case.split(',').forEach((v,i)=>{el(['w','a','b','d'][i]).value=v;});
+    draw();
+  });
+}
+draw();
+</script>
+</html>
