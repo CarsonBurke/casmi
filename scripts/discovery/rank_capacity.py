@@ -7,6 +7,7 @@ wins on the whole support under one linear score.
 
 from __future__ import annotations
 
+import time
 import warnings
 from fractions import Fraction
 
@@ -25,7 +26,9 @@ def _lp(c, **kw):
     # Thread count is a native HiGHS option. SciPy forwards it after warning.
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="Unrecognized options.*", category=OptimizeWarning)
-        return linprog(c, method="highs-ds", options={"threads": 1, "parallel": False, "time_limit": 1.8}, **kw)
+        return linprog(
+            c, method="highs-ds", options={"threads": 1, "parallel": False, "time_limit": 1.8}, **kw
+        )
 
 
 def dyadic(x):
@@ -175,9 +178,9 @@ def incidence(sets, n):
     )
 
 
-def min_failures(sets, owner):
+def min_failures(sets, owner, deadline=float("inf")):
     """A fractional disjoint packing gives a lower bound on failed owner count."""
-    if not sets:
+    if not sets or time.process_time() >= deadline:
         return 0
     m = incidence([owner[a] for a in sets], owner.max() + 1)
     sol = _lp(-np.ones(len(sets)), A_ub=m, b_ub=np.ones(m.shape[0]))
@@ -189,7 +192,7 @@ def min_failures(sets, owner):
     return (int(units.sum()) + high - 1) // high if high else 0
 
 
-def packed_loss(sets, owner, weights, steps=6):
+def packed_loss(sets, owner, weights, steps=6, deadline=float("inf")):
     """Allow multiple failures per owner using sorted-prefix loss constraints.
 
     Every positive circuit needs at least one nonpositive margin. A failed
@@ -197,7 +200,7 @@ def packed_loss(sets, owner, weights, steps=6):
     bound paid mass by the m largest incident edge loads. No independence
     across repeated owners or across circuits is assumed.
     """
-    if not sets:
+    if not sets or time.process_time() >= deadline:
         return Fraction()
     ids = np.unique(np.concatenate(sets))
     q = owner[ids]
@@ -216,6 +219,8 @@ def packed_loss(sets, owner, weights, steps=6):
     bounds = np.array([caps[j][1] for j in inv])
     best = Fraction()
     for _ in range(steps):
+        if time.process_time() >= deadline:
+            break
         sol = _lp(-np.ones(len(sets)), A_ub=constraints, b_ub=bounds)
         if not sol.success:
             break
