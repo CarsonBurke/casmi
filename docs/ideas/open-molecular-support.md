@@ -46,3 +46,15 @@ Failure locus: comparison
 [37708](../experiments/2026-12-11_discovery_free-pricing.md) lost .08310 on 31 masked writer-only answers in whole-library evaluation. [37744 and 37753](../experiments/2026-12-11_discovery_density-grade.md) instead used next-token scores on every retained structure the decoder could spell. Standalone native RR was .60457 on those 31 with 14 firsts. The combined fit scored .08546, with zero firsts. This particular pricing method cannot transfer the writer evidence reliably between the measured libraries.
 
 Failure locus: objective
+
+### 2026-12-11: Change the candidate traversal while preserving its graph
+
+[37801 and 37804](../experiments/2026-12-11_discovery_uniform.md) moved the masked formula-only generated-over-catalogue decoy preference from .9947 to .5070. On 839 development owners the fitted joint score improved .01511 over the original spelling but landed within .00021 of Direct. [Matched spectrum swaps](../experiments/2026-12-11_discovery_reciprocal-grade.md) correctly resolved 21 of 22 assignments while solving both individual decisions on only 13.
+
+Failure locus: inputs. Each traversal names one event in sequence space. Neither guarantees a representative drawing or accounts for the search that selected it.
+
+### 2026-12-11: Restore the training traversal on each drawn graph
+
+[37818 and 37820](../experiments/2026-12-11_discovery_canonical.md) matched 34,452 slots across three spellings. Canonical raised standalone member and masked RR by .197 and .393 relative to the common traversal. Whole-library combined RR added .00072 [−.00203,+.00357] over Direct on 839 owners. The decoder alone ranked 13 writer-only answers first. The fitted joint choice ranked zero of them first.
+
+Failure locus: objective. Large effects on likelihood rank can disappear after fitting a price over selected alternatives. Compare direct supervision against the actual competing isomers, while measuring displacement at fixed search support.

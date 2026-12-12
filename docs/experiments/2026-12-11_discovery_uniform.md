@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: uniform
-status: planned
-result: unknown
+status: completed
+result: "37801 matched 30,676 changed slots. Whole-library 839 RR .765858→.780973, simultaneous Δ[+.00265,+.02758]. Versus Direct −.000204 [−.00338,+.00355]."
 topics: writer, generation, likelihood-q, shortcut-leakage, eval-protocol
 code: scripts/discovery/uniform.py
 scratch: data/tmp/discovery_uniform_20261211/
@@ -43,3 +43,9 @@ Reuse the verified 126.6 MB of transient evidence from 37736 rather than running
 ### 2026-12-11 · Signed preparation
 
 37799 fixed the matched traversal issue 53218449d80f3296637284a33324d8b7b86b1bbc20427af7bb83fbd42eafcbec after checking every label and bond. 37800 verified both preparations and registered 34,452 joint slots, 30,676 changed, 3,776 reusable. Across 2,801 owner-formula rows, 22 blocks and 331 reads per arm yield 9,979,467 target tokens from 10,929,108 positions. 1.689 process CPU-s, .780 GiB peak RSS. 37794 passed the nine joint and cross-assignment tests in 4.05s with .51 GB anonymous. The shared issue uses scripts.discovery.reciprocal --sha with this projection and the stated 58s cap.
+
+### 2026-12-11 · Issue and test of the spelling prediction
+
+37801 published [f5fac7d7](../../data/tmp/discovery_uniform_20261211/receipt.json). Decoder 17.647s, 9,979,467 useful targets, 1.81 GiB peak allocated, 4.53 GiB reserved, exceeding the 3.2 GiB prediction. BF16 replay on changed inputs shifted the same original string by as much as 4.149, 2.765 and 2.678 nats across P, F and N respectively, RMS .297, .258 and .256. Compare within each read. The joint lease including the reciprocal study used 22.205 process CPU-s, 2.018 GiB peak RSS, 1.314 GiB anonymous. The three GPU log windows touching it, including start and end, averaged 319 W with 4.38 GiB maximum sampled board memory.
+
+[37804](2026-12-11_discovery_uniform-grade.md) changed 543/604 member answer traversals (.899 of all, .954 of retained). This missed the .90 all-member diagnostic threshold by a single answer. Masked formula-only preference for a generated decoy over a catalogue decoy fell from .9947 to .5070. Full writer standalone moved .02410→.17264 on members and .70304→.23713 masked. I overestimated both [point forecasts](2026-12-11_discovery_prediction-check.md). The joint whole-library deficit against Direct disappeared but the new result was indistinguishable from equality. A different traversal changes the event a generative model is trained to predict. Next [canonical control](2026-12-11_discovery_canonical.md) tests the training convention on exactly those drawn graphs.
