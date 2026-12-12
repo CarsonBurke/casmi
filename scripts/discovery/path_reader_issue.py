@@ -6,7 +6,7 @@ import sys
 
 import torch
 
-from scripts.discovery import event_issue, transfer_prior
+from scripts.discovery import event_issue, observed_two_channel, observed_two_channel_issue, transfer_prior
 from scripts.discovery import path_reader_fit as TRAIN
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
@@ -37,6 +37,16 @@ COMPARISONS = (
 )
 PRIMARY = ("coupled", "paired")
 Table = TRAIN.Table
+EVENT_AXES = True
+DEPENDENCIES = (observed_two_channel, observed_two_channel_issue)
+
+
+class EventTable(TRAIN.Physical):
+    """Complete raw product assignments follow the signed virtual owner map."""
+
+    def __init__(self, virtual, *, role, policy):
+        two = observed_two_channel.load(role, policy, bridge=virtual)
+        super().__init__(virtual, two, virtual.sites)
 
 
 def binding(fit, role):
@@ -64,9 +74,8 @@ def corrections(nets, table, ids, cap):
         chain = coupled(*args, remove="chain")
         solo = coupled(*args, remove="all")
         flip = coupled(*args, flip=True)
-    return torch.stack((one, two, ring, chain, solo, flip, one, two)), args[0][0].overflow | args[
-        3
-    ].batch.overflow
+    invalid = args[0][0].overflow | args[3].batch.overflow
+    return torch.stack((one, two, ring, chain, solo, flip, one, two)), invalid
 
 
 def load(pin, fit, role):

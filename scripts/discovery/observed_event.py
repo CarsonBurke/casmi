@@ -6,6 +6,7 @@ import argparse
 import importlib
 import json
 import os
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -62,6 +63,7 @@ def trial(name):
         __file__=mod.__file__,
         DEPENDENCIES=getattr(mod, "DEPENDENCIES", ()),
         name=name,
+        event_axes=getattr(mod, "EVENT_AXES", False),
         root=ROOT / name,
     )
 
@@ -122,6 +124,12 @@ def splice(computed, delta, prior, new, virtual):
     return physical.merge(matched, delta, shared, new.sid >= 0, virtual.source.index)
 
 
+def apply(run, nets, virtual, role, policy):
+    if run.event_axes:
+        run = SimpleNamespace(**dict(vars(run), Table=partial(run.Table, role=role, policy=policy)))
+    return physical.apply(run, nets, virtual)
+
+
 def project(run, nets, role, menus, owner, first, second):
     virtual = physical.observed_bridge_channel_issue.load(role)
     source = virtual.source
@@ -136,14 +144,14 @@ def project(run, nets, role, menus, owner, first, second):
         "misaligned physical axes",
     )
     report = {}
-    values, report["late"] = physical.apply(run, nets, virtual)
+    values, report["late"] = apply(run, nets, virtual, role, "late")
     old = unique(run, values)
     print(role, "profile", report["late"], flush=True)
     del values, source, virtual
 
     def additional(name, pair, previous):
         prior, v = pair
-        delta, timing = physical.apply(run, nets, v)
+        delta, timing = apply(run, nets, v, role, name)
         result, audit = splice(previous, unique(run, delta), prior, menus[name], v)
         report[name] = dict(timing, audit=audit)
         return result
