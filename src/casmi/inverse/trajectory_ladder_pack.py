@@ -130,12 +130,12 @@ def _pack(
         n = tl.load(OFFSET + key + 1, live, 0) - begin
         target = hp + tl.cumsum(n, 0) - n
         for rank in tl.range(0, tl.max(n, 0)):
-            k = target + rank
-            keep = (rank < n) & (k < he) & (k < H)
+            dst = target + rank
+            keep = (rank < n) & (dst < he) & (dst < H)
             value = tl.load(HITS + begin + rank, keep, 0)
             value = value | (local.to(tl.int64) << 8)
-            tl.store(HIT + k, value, keep)
-            tl.store(EDGE + k, j, keep)
+            tl.store(HIT + dst, value, keep)
+            tl.store(EDGE + dst, j, keep)
         hp += tl.sum(n, 0)
     if (hp != he) | (ce > C) | (he > H):
         tl.atomic_or(ERROR, 1, sem="relaxed")
@@ -210,7 +210,7 @@ class Store:
             self.hits,
             cut.view(torch.int64),
             parent.view(torch.int64),
-            roots.view(torch.int64),
+            roots.flatten(1).view(torch.int64),
             candidate,
             key,
             hit.view(torch.int64),

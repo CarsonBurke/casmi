@@ -51,3 +51,31 @@ def test_reject_crossed_addresses():
     f["entry"][0, 3] = 0
     with pytest.raises(ValueError, match="crossed owner"):
         plan.validate(f["entry"], 6, starts, drawing)
+
+
+def test_one_machine_word_holds_both_endpoint_fields():
+    row = torch.arange(24, dtype=torch.uint8).view(3, 2, 4)
+    words = row.flatten(1).view(torch.int64)
+    assert words.shape == (3, 1)
+    torch.testing.assert_close(words.view(torch.uint8).view_as(row), row)
+
+
+def test_packed_kernel_offline_typecheck():
+    # Explicit architecture, no device access. Reject constexpr collisions,
+    # pointer-width mismatches and unrepresentable packed reductions.
+    import triton
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+
+    names = pack._pack.arg_names
+    types = (
+        ["*i32"] * 5
+        + ["*i64", "*i32", "*i32", "*i64"]
+        + ["*i64"] * 3
+        + ["*i32", "*i32", "*i64", "*i32", "*i32", "constexpr", "constexpr"]
+    )
+    src = ASTSource(
+        pack._pack, signature=dict(zip(names, types, strict=True)), constexprs={"C": 162048, "H": 139264}
+    )
+    compiled = triton.compile(src, target=GPUTarget("cuda", 120, 32), options={"num_warps": 1})
+    assert compiled.asm["ptx"]
