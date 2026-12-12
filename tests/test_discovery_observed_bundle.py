@@ -118,3 +118,23 @@ def test_empty_and_stable_menu_selection():
     sid = np.array([[-1, -1, -1], [4, 28, -1], [2, 3, 4]])
     x = select(SimpleNamespace(sid=sid), np.array([[0.0, 0.0, 0.0], [-1.0, -1.0, 0.0], [-4.0, -1.0, 0.0]]))
     assert x.tolist() == [[-1, -1, -1], [4, 28, -1], [4, 3, 2]]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_kaggle_paths(tmp_path, monkeypatch, legacy):
+    from scripts.discovery import observed_bundle_kaggle as kernel
+
+    root = tmp_path / ("asset" if legacy else "datasets/owner/asset")
+    comp = tmp_path / ("casmi" if legacy else "competitions/casmi")
+    root.mkdir(parents=True)
+    comp.mkdir(parents=True)
+    (comp / "test.parquet").touch()
+    launcher = root / "run.py"
+    launcher.write_bytes(b"predict")
+    manifest = json.dumps({"pins": {"launcher": hashlib.sha256(launcher.read_bytes()).hexdigest()}}).encode()
+    (root / "manifest.json").write_bytes(manifest)
+    monkeypatch.setattr(kernel, "PIN", hashlib.sha256(manifest).hexdigest())
+    assert kernel.paths(tmp_path) == (launcher, comp / "test.parquet")
+    launcher.write_bytes(b"different")
+    with pytest.raises(ValueError, match="launcher"):
+        kernel.paths(tmp_path)
