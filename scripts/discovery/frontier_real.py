@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -15,6 +16,7 @@ from scripts.discovery import panel_nested, panel_targets, refit_structure
 PLAN = "a635b0832480ca9054a0f75e5356bd12b99860e37757a28659e9767e94f083b0"
 FORMULAS = "73a914f256f883e4a37cfead018570a40784c17dfb6def3f520c51fa734bbc79"
 SPECTRA = "1749ccdc3289b2d3fb28036f78e7ce365a465101e45be1805e0aa1fc659ef611"
+TARGETS = "c662d70045abe932a790137c155a7cee05e06c766e1e8865a8eef4178035e4fe"
 
 
 def require(ok, message):
@@ -44,7 +46,7 @@ class Role:
 
 def split(plan, targets, *, train_hi=7, query_hi=7):
     """Graph labels stay in their own projection. Return only formula and owner index."""
-    require(plan.sha256 == PLAN, "wrong TRAIN plan")
+    require(plan.sha256 == PLAN and targets.sha256 == TARGETS, "wrong TRAIN plan")
     pack = refit_structure.load(FORMULAS)
     require(np.array_equal(pack.owners, targets.owners), "unaligned targets")
     tr = targets.teacher(plan, (0,))
@@ -75,11 +77,49 @@ def counts(role, targets):
     )
 
 
+def profile(fit, targets):
+    from scripts.discovery import frontier_real_model as model, frontier_real_search as search
+
+    subset = np.linspace(0, len(fit.idx) - 1, min(512, len(fit.idx)), dtype=int)
+    start = time.process_time()
+    _, diff, stats = model.examples(targets.rows[fit.idx[subset]], fit.formulas[subset])
+    end = time.process_time()
+    weights = model.fit(diff)
+    fitted = time.process_time()
+    print(dict(total=len(fit.idx), fit_slice=stats, prepare_s=end - start, fit_s=fitted - end), flush=True)
+    for n in range(9, 15):
+        f = next(f for f in fit.inventory if sum(f) - f[1] == n)
+        t = time.process_time()
+        z, init, candidates, accepted, attempts = search.draw(
+            f, weights, trajectories=512, steps=192, seed=model.seed(f)
+        )
+        drawn = time.process_time()
+        for sequence in (init, candidates):
+            for g in sequence:
+                model.key(z, g)
+                model.key(z, g, skeleton=True)
+        print(
+            dict(
+                n=n,
+                draw_s=drawn - t,
+                cert_s=time.process_time() - drawn,
+                accepted=accepted,
+                attempts=attempts,
+            ),
+            flush=True,
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("count", "inventory"))
+    parser.add_argument("action", choices=("count", "inventory", "profile"))
     args = parser.parse_args()
     plan, targets = panel_nested.Plan(), panel_targets.load()
+    if args.action == "profile":
+        fit, _ = split(plan, targets, train_hi=22, query_hi=14)
+        profile(fit, targets)
+        print(usage.process())
+        return
     hi = 18 if args.action == "inventory" else 7
     fit, query = split(plan, targets, train_hi=hi, query_hi=hi)
     if args.action == "count":
