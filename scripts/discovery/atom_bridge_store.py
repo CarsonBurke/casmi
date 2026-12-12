@@ -25,7 +25,7 @@ PINS = dict(
     prospective="ef21b10fade3fe9f58cb6fc84a881b1f6df82196488f50466e746d13a5bf1955",
     w1="78fd46103d7d8d99c5e29b9b97d2ebdf87c0a0292b5cd54b55b1e03492c46adc",
 )
-DEPLOYMENT = ""
+DEPLOYMENT = "09721c81c952b5ecd3c118b2f890b74bbc5b1953e6760cdf49cbcc696d41c66a"
 
 
 class BridgeTable(NamedTuple):
@@ -35,12 +35,41 @@ class BridgeTable(NamedTuple):
     mass: torch.Tensor
     total: torch.Tensor
 
+    def check(self, graph):
+        """Before graph capture, ensure candidate IDs and bridge rows share a device and extent."""
+        require(
+            graph.atom_off.shape == self.offsets.shape
+            and all(x.device == graph.index.device and x.is_contiguous() for x in self),
+            "different bridge and drawing axes",
+        )
+        return self
+
+
+class _Sink:
+    def __init__(self, tensor):
+        self.data = tensor.view(torch.uint8)
+        self.cursor = 0
+
+    def write(self, offset, block):
+        require(offset == self.cursor, "misaligned bridge read")
+        self.cursor += len(block)
+        self.data[offset : self.cursor].copy_(torch.from_numpy(block), non_blocking=False)
+
 
 def _read(role, pin, graph_pin):
     path = ROOT / role
     doc = read_receipt(path / "receipt.json", pin)
+    if role == "deployment":
+        from scripts.discovery.atom_menu_deployment import ROOT as extra
+
+        count = read_receipt(extra / "receipt.json", graph_pin)["counts"]["atom_off"]
+    else:
+        count = read_receipt(graphs.ROOT / role / "receipt.json", graph_pin)["counts"]["atom_off"] - 1
     require(
-        path.resolve() == path.absolute()
+        doc["drawings"] == count
+        and sum(doc["hist"]) == count
+        and sum(i * n for i, n in enumerate(doc["hist"])) == doc["bridges"]
+        and path.resolve() == path.absolute()
         and doc["role"] == role
         and doc["graph"] == graph_pin
         and doc["masses"] == chem.ELEMENT_MASSES.tolist()
@@ -51,7 +80,7 @@ def _read(role, pin, graph_pin):
 
 
 def _stage(parts, device):
-    from scripts.discovery import path_archive, path_device
+    from scripts.discovery import path_archive
 
     def stage(name):
         dtype, tensor_type = dict(
@@ -79,15 +108,15 @@ def _stage(parts, device):
             chunk = x[start : start + size]
 
             def transfer(col, chunk=chunk):
-                out = path_device._Bytes(0, device)
-                out.data = chunk.view(torch.uint8)
-                return out
+                return _Sink(chunk)
 
             _, copy, _ = column.read(transfer)
             require(copy.cursor == column.size, "short bridge read")
             if name == "offsets":
                 if prior:
                     chunk.add_(prior)
+                    if chunk.is_cuda:
+                        torch.cuda.current_stream(chunk.device).synchronize()
                 prior += doc["bridges"]
                 start += size - 1
             else:
@@ -96,7 +125,15 @@ def _stage(parts, device):
 
     with ThreadPoolExecutor(max_workers=min(3, grant())) as pool:
         arrays = dict(pool.map(stage, ("mass", "u", "v", "total", "offsets")))
-    return BridgeTable(**arrays)
+    table = BridgeTable(**arrays)
+    bounds = table.offsets[[0, 1, -1]].tolist()
+    require(
+        bounds == [0, 0, len(table.u)]
+        and table.mass.shape == (len(table.v), 2)
+        and table.total[0].item() == 0,
+        "invalid bridge sentinel or extent",
+    )
+    return table
 
 
 def load(role, pin, device="cuda"):
