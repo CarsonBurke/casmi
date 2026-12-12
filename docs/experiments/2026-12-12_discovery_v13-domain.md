@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: v13-domain
-status: running
-result: unknown
+status: completed
+result: "41970/73/74/77 W1 held QTOF changes 205/337 top-five refs but zero ± top-500 truths. 7,398 new guided seeds add no masked answer. NP 96/97 unchanged, E180 37→34/141 (Δ−.0213 [−.0494,0])."
 topics: domain-token, inverse, generation, kaggle-serving
 code: scripts/discovery/v13_domain_*.py
 scratch: data/tmp/discovery_v13_domain_20261212/
@@ -83,3 +83,24 @@ Red-team review identified an existing-key merge condition. The grading step now
 ### 2026-12-12: Read-only W1 availability inventory
 
 Search token_axis and u_other found the [22971 projection](2026-11-22_inverse2_inverse5-is-the-inverse-s-np-qtof-minus-own-gain-a-structure.md) paired to 22968. Before designing a treatment, count availability by qid and structure for native top 15 distinct keys on 845 exposed owners only. Expect most listed rows coincide with original OOF proposal tape, inserted structures do not. Do not access outcomes. CPU read 2 cores 3G, expected 3–10 CPU-s (.003 CPU-h), .9 RSS / .65 anonymous vs required 421k projected slots, aligned shortlist and 12.7k retained keys, no new cache.
+
+### 2026-12-12: The inverse advantage mostly disappears in the stack
+
+[41970 forests](../../data/tmp/discovery_v13_domain_20261212/rank-full.json) (9d54bb96) + [41946 profile](../../data/tmp/discovery_v13_domain_20261212/rank-profile.json) restored one unique exact held-fold native prediction for all **4,820,758** rows. 41970 36.68 CPU-s, 1.63 RSS / 1.00 anonymous, .32 reserved GiB. [41973 paired prices](../../data/tmp/discovery_v13_domain_20261212/rank-grade.json) (8da7a702), 7.60 CPU-s .40 RSS / .31 anonymous. A held tree here means the correct booster held the query out of supervised ranker training. This historical benchmark still has selection and upstream exposure and is not an independent performance estimate.
+
+| Group | Held native RR | QTOF Δ [95%] | Midpoint Δ [95%] | Translation Δ | All-fold QTOF Δ | Held changed refs / additional placements |
+|---|---:|---:|---:|---:|---:|---:|
+| NP C1 | .9224 | −.0345 [−.0893,0] | −.0172 [−.0556,0] | .0000 | −.0217 | 16 / 23 |
+| NP C2 | .8881 | +.0314 [−.0059,.0752] | +.0393 [.0060,.0809] | +.0071 | +.0010 | 41 / 67 |
+| NP masked | .2955 | +.0059 [−.0195,.0319] | +.0125 [−.0096,.0366] | +.0028 | −.0216 | 61 / 89 |
+| E180 masked | 0 | 0 | 0 | 0 | 0 | 87 / 145 |
+
+QTOF alters 205/337 held reference sets versus 4/337 for archive precision. No fifth-place tree ties on either side. 13,206 extra held top-500 positions displace zero truths and rescue zero. Held first formula gains/losses 0/0, 1/0, 1/0, 1/3. Held top five wins/losses 0/0, 0/0, 3/2, 0/0. The held changes are much smaller than the standalone inverse gains. Even the one nominally positive midpoint interval is among several correlated comparisons and the same C2 change is +.0021 under the deployed five-fold stack. The translation arm applies a drawing's query-dependent shift, retaining both cross scores and the max-minus-mean gap. It does not directly remove the fixed 22971 axis.
+
+[41974 guided reissue](../../data/tmp/discovery_v13_domain_20261212/guided-full.json), [41977 support](../../data/tmp/discovery_v13_domain_20261212/delta.json) (8204ae24), [41979 midpoint](../../data/tmp/discovery_v13_domain_20261212/guided-mid.json), [41982 counts](../../data/tmp/discovery_v13_domain_20261212/delta-mid.json) (22d5863b). Observe the 154 initially missing owners only for seed churn, then restore all 84 initially covered masked NP owners when counting final support. Native archive, paired native, QTOF, midpoint on E180 masked yield 36, 37, 34, 36 of 141. QTOF changed 6,758/31,020 E180 seed placements vs paired native, losing three owners and gaining none (Δ−.0213 [−.0494,0]). Relative to archived native it loses two (Δ−.0142 [−.0368,0]). Midpoint changed 3,115/31,020, losing one vs paired and none vs archived. NP support identical at 96/97 throughout, even after changing 640/2,860 QTOF or 400/2,860 midpoint seed placements on the 13 initially absent owners. None of the guided truth keys collided with an old row. Even the envelope retaining every separately collapsed arm adds no true structure vs paired native. 41979 44.12 CPU-s, 2.55 RSS / .61 anonymous, 41982 .74 CPU-s .65 RSS / .56 anonymous.
+
+**Decision.** Keep native acquisition for v13. An alternate domain token or seed union has no observed support benefit on these historical queries. A treatment could change later ranking via route metadata or score interactions. No evidence here prices that effect. To change support on these failures test additional transformations, alternative source families or non-edit writing, rather than more candidates from the same mass and edit system. Retain signed score receipts and per-owner decision tables under the scratch root, including domain-*, rank-*, seeds-*, guided-*, *-grade*, truth and prior. Transient address tables, projected source copies, window hits and feature matrices are disposable after this read.
+
+### 2026-12-12: Inventory result
+
+41983 used .57 CPU-s, .40 RSS / .35 anonymous. Of the 845 W1 owners, 820 have a native ship_raw slot. Exact 22971 coverage is 7,429/12,254 top-15 positions including 4/4,686 writer, 4,658/4,717 listed and 2,767/2,851 other. 16 additional key matches use a different spelling. Cross-owner lookup by literal did not improve coverage. 758/820 top positions and 2,828/4,093 top-five positions are covered, only 105/820 owners have all their offered prefix slots measured. See the [full-coverage follow-up](2026-12-12_discovery_v13-domain-axis.md).
