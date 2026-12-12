@@ -50,12 +50,28 @@ SIGNED = {
     "signed_update": (False, True, True, True, True, False, False),
     "full": (True, True, True, True, True, False, False),
 }
-STUDIES = {"factorial": ARMS, "shift": SHIFT, "signed": SIGNED}
+# Formula, outside, generator support, separate source, catalogue loss balance,
+# omit mass, omit retrieval. Inputs and evidence objective match across cells.
+GROUPS = {
+    "source_open": (False, True, False, True, False, False, False),
+    "formula": (True, True, False, True, False, False, False),
+    "support": (False, True, True, True, False, False, False),
+    "balance": (False, True, False, True, True, False, False),
+    "formula_support": (True, True, True, True, False, False, False),
+    "formula_balance": (True, True, False, True, True, False, False),
+    "support_balance": (False, True, True, True, True, False, False),
+    "full": (True, True, True, True, True, False, False),
+}
+STUDIES = {"factorial": ARMS, "shift": SHIFT, "signed": SIGNED, "groups": GROUPS}
 
 TENSORS = {
     "train.npz": TRAIN_SHA,
     "test.npz": "1da4c2c3b2a3a149ed36d1cdf92b4dcba2826be5c93139eaa2d2ee64238ecd9e",
     "rows.parquet": "7f82ac8d353be821585105679ac77ea5e063a614406b7f9643dae6f17466e0b1",
+}
+GROUP_INPUTS = {
+    "train.npz": "1bd9e619d8148b31fafe11046372b9bf086476b23a93bcafc3b430ee17a4b482",
+    "test.npz": "bd7105064c909c27390091faf35668aecdbca8d28a306b727d60b06a6bd65a87",
 }
 ARTIFACTS = {"scores.npz", *(f"{name}.pt" for name in ARMS)}
 
@@ -71,6 +87,17 @@ def verify_inputs(root: Path) -> tuple[dict, str]:
     return meta, hashlib.sha256(raw).hexdigest()
 
 
+def verify_group_inputs(root: Path, receipt: str) -> None:
+    meta = json.loads((root / "group_inputs/audit.json").read_bytes())
+    require(
+        meta["receipt"] == receipt
+        and meta["source_sha256"] == digest(Path(__file__).with_name("prepare_groups.py"))
+        and meta["outputs"] == GROUP_INPUTS
+        and meta["train"]["n_unknown"] == meta["test"]["n_unknown"] == 0,
+        "different formula or proposal data",
+    )
+
+
 def recipe(study: str = "factorial") -> dict:
     settings = {
         "arms_config": {k: list(v) for k, v in STUDIES[study].items()},
@@ -83,6 +110,18 @@ def recipe(study: str = "factorial") -> dict:
         settings["source_sha256"] = {
             k: digest(root / k)
             for k in ("scripts/posterior/train.py", "src/casmi/rival.py", "src/casmi/rival_v2.py")
+        }
+    if study == "groups":
+        root = Path(__file__).resolve().parents[2]
+        settings["group_inputs"] = GROUP_INPUTS
+        settings["source_sha256"] = {
+            k: digest(root / k)
+            for k in (
+                "scripts/posterior/train.py",
+                "scripts/posterior/prepare_groups.py",
+                "src/casmi/rival.py",
+                "src/casmi/rival_v3.py",
+            )
         }
     return settings
 

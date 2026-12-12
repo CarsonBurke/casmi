@@ -12,7 +12,7 @@ from casmi.eval.screen import anchors, stress
 from casmi.eval.transfer import checked
 from casmi.usage import process
 from scripts.posterior.prepare import CANON, INPUTS, digest
-from scripts.posterior.protocol import SHIFT, SIGNED, STUDIES, bind_slots, verify_inputs, verify_run
+from scripts.posterior.protocol import STUDIES, bind_slots, verify_inputs, verify_run
 
 CONTRASTS = [
     ("rivals", "local"),
@@ -36,7 +36,8 @@ CONTRASTS = [
 
 
 def cube_contrasts(study):
-    arms, primary = {"shift": (SHIFT, "residual_no_mass"), "signed": (SIGNED, "full")}[study]
+    arms = STUDIES[study]
+    primary = {"shift": "residual_no_mass", "signed": "full", "groups": "full"}[study]
     edges = [
         (a, b)
         for a, x in arms.items()
@@ -95,7 +96,7 @@ def judge(data: Path, root: Path, run: Path):
     base = 1 - audit["train_supported"] / audit["train"]
     absence = {}
     rr = {"archive": judge.rr(raw["score"].to_numpy())}
-    if study in ("shift", "signed"):
+    if study != "factorial":
         rr.update(anchors(data, panel))
         require(np.allclose(rr["archive"], rr["v32"], rtol=0, atol=1e-7), "v32 readback mismatch")
     with np.load(run / "scores.npz", allow_pickle=False) as z:
@@ -103,7 +104,7 @@ def judge(data: Path, root: Path, run: Path):
         controls = {}
         for arm, flags in arms.items():
             outside = flags[1]
-            encoder = (flags[2],) if study == "signed" else (flags[2], *flags[4:])
+            encoder = {"signed": (flags[2],), "groups": ()}.get(study, (flags[2], *flags[4:]))
             for suffix in ("", "_clear", "_evidence"):
                 name = arm + suffix
                 values = z[name]
@@ -118,7 +119,7 @@ def judge(data: Path, root: Path, run: Path):
                     p.shape == miss.shape and np.all((p >= 0) & (p <= 1)), "invalid outside probabilities"
                 )
                 absence[arm] = {"brier": float(((miss - p) ** 2).mean()), "mean_prediction": float(p.mean())}
-        drift = control_drift(root, receipt, z, rr, judge, ix) if study == "signed" else None
+        drift = control_drift(root, receipt, z, rr, judge, ix) if study in {"signed", "groups"} else None
 
     report = paired(
         panel["family"].to_numpy(),

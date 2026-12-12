@@ -13,7 +13,16 @@ import torch
 from casmi.eval.transfer import checked
 from casmi.rival import RivalPosterior, objective
 from casmi.usage import process
-from scripts.posterior.protocol import BATCH, EPOCHS, STUDIES, recipe, seal, verify_inputs
+from scripts.posterior.protocol import (
+    BATCH,
+    EPOCHS,
+    GROUP_INPUTS,
+    STUDIES,
+    recipe,
+    seal,
+    verify_group_inputs,
+    verify_inputs,
+)
 
 
 def load(path: Path, sha: str):
@@ -33,7 +42,7 @@ def features(data, flags):
     return {**data, "x": x}
 
 
-def fit(model, net, train, flags, batches):
+def fit(model, net, train, flags, batches, group_loss=None):
     attend, include, reference, separate, residual = flags
     lr = torch.tensor(0.003, device="cuda")
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01, fused=True, capturable=True)
@@ -44,17 +53,19 @@ def fit(model, net, train, flags, batches):
         opt.zero_grad(set_to_none=True)
         x = train["x"].index_select(0, idx)
         x[..., 8:] *= keep
+        gen = train["gen"].index_select(0, idx)
+        valid = train["valid"].index_select(0, idx)
+        target = train["target"].index_select(0, idx)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            result = net(
-                x,
-                train["gen"].index_select(0, idx),
-                train["valid"].index_select(0, idx),
-                attend,
-                reference,
-                separate,
-                residual,
-            )
-            loss = objective(*result, train["target"].index_select(0, idx), include)
+            if group_loss is None:
+                result = net(x, gen, valid, attend, reference, separate, residual)
+                loss = objective(*result, target, include)
+            else:
+                group = train["group"].index_select(0, idx)
+                extra = train["extra"].index_select(0, idx)
+                weight = train["weight"].index_select(0, idx)
+                result = net(x, gen, valid, group, extra, attend, reference)
+                loss = group_loss(*result, target, include, gen, weight, keep, residual)
         loss.backward()
         opt.step()
         return loss.detach()
@@ -100,6 +111,17 @@ def main(root: Path, out: Path, study: str):
     train = load(root / "train.npz", hashes["train.npz"])
     test = load(root / "test.npz", hashes["test.npz"])
     n = len(train["target"])
+    group_loss = None
+    if study == "groups":
+        from casmi.rival_v3 import RivalPosteriorV3, grouped_objective, member_weights
+
+        verify_group_inputs(root, receipt)
+        for file, split in (("train.npz", train), ("test.npz", test)):
+            details = load(root / "group_inputs" / file, GROUP_INPUTS[file])
+            split["extra"] = details["extra"]
+            split["group"] = details["group"].long()
+        train["weight"] = member_weights(train["x"], train["gen"], train["target"])
+        group_loss = torch.compile(grouped_objective, dynamic=False, fullgraph=True)
     torch.manual_seed(2026)
     # Last batch is padded with ignored rows. The fixed-size graph always sees BATCH rows.
     batches = []
@@ -111,7 +133,9 @@ def main(root: Path, out: Path, study: str):
             batches.append((ids, torch.rand((BATCH, 1, 1), device="cuda") > 0.5))
     train = {k: torch.cat((v, v[:1]), dim=0) for k, v in train.items()}
     train["target"][-1] = -100
-    if study == "signed":
+    if study == "groups":
+        model = RivalPosteriorV3().cuda()
+    elif study == "signed":
         from casmi.rival_v2 import RivalPosteriorV2
 
         model = RivalPosteriorV2().cuda()
@@ -135,7 +159,7 @@ def main(root: Path, out: Path, study: str):
         model.load_state_dict(initial)
         model.train()
         switches = torch.tensor((*flags[:4], len(flags) > 4 and flags[4]), device="cuda").unbind()
-        report = fit(model, net, features(train, flags), switches, batches)
+        report = fit(model, net, features(train, flags), switches, batches, group_loss)
         print(name, report, flush=True)
         info["arms"][name] = report
         torch.save(model.state_dict(), out / f"{name}.pt")
@@ -155,9 +179,14 @@ def main(root: Path, out: Path, study: str):
                 x = test_x.clone() if clear else test_x
                 if clear:
                     x[..., 8:] = 0
-                scores, spectral, outside = net(
-                    x, test["gen"], test["valid"], attend, reference, separate, residual
-                )
+                if study == "groups":
+                    scores, spectral, outside = net(
+                        x, test["gen"], test["valid"], test["group"], test["extra"], attend, reference
+                    )
+                else:
+                    scores, spectral, outside = net(
+                        x, test["gen"], test["valid"], attend, reference, separate, residual
+                    )
                 key = name + ("_clear" if clear else "")
                 outputs[key] = scores[test["valid"]].cpu().numpy()
                 if not clear:
