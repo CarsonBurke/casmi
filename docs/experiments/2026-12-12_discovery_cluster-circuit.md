@@ -34,3 +34,15 @@ Build remaining circuits using 1 CPU 3G 39s .003 CPU-h .45 GiB RSS vs 6.2 CPU-s 
 ### 2026-12-12 · Counterfactuals
 
 For each of 55,919 positions with scans integrate all actual acquisition log scores. Four-way crossing of fitted parameters (42041 or cluster) with integration path (mean of four tree probabilities, or exact cycles). Reuse authenticated 42044 scores when both are original. Order fine, nominal, joint, exact with transfer disabled at inference, exact with tree weights, trees with cluster weights, trees with original weights. Three new exact laws and four trees per acquisition, coefficient .25×8 as 42044. Report all panels, freeze complete affected queries. Predict W1 +.001 and prospective +.004 with new fit. Cost 5G host 6 GiB device 2 CPUs 122s .016 CPU-h 38 GPU-s 2.8 GiB RSS vs 42044 setup ~6s plus ~200k acquisitions × 3× ~15μs + tree views, per-candidate graph reuse. Profile first 128 per shape 5G 6 GiB device 2 CPUs 61s .007 CPU-h ~13 GPU-s 2.8 GiB RSS vs 42043 setup and 42061. Grade as 42047 5G 2 CPUs 54s .004 CPU-h 2.55 GiB RSS.
+
+### 2026-12-12 · 42097, 42109 and isolated validation
+
+42097 selected epoch 32, 5.634747 held NLL vs 42041 5.75979, 170.50s, process 174.52 CPU-s 2.99 GiB RSS 2.14 anon. 42109 profile passed. Hold additive tests while isolating 41400 collapse. Validate raw detector on the identical 4008 held FIT owners of 42050, forced head 15. Predict +.010 RR over tree .84986. Reuse all previously compiled ordered topologies in 42085 and assign every unseen topology a new contiguous slot. CPUjob 3G 1 CPU 38s .003 CPU-h .35 GiB RSS vs ~3 CPU-s actual schedule generation plus 250k signature matches and 80 MB resident indices. Forecast GPU 18s 7 GiB device, 5G host 2 CPUs 62s .007 CPU-h 3 GiB RSS vs ~6s 42109 setup + 240k acquisitions ×3 integrations. No inference about LB.
+
+42187 reused 8100 plus 2776 repeated unsigned entries. 49244 new topologies, 3.62 CPU-s, .15 GiB RSS. 42198 stopped before prediction with wrong int64 range indices. Use checked int32 ranges as required in the CUDA contract. Same cost forecast, 4G cap vs 1.5 anon observed through loading.
+
+42207 archived paired likelihoods. Held validation read only, 4G 2 CPUs 45s .003 CPU-h 2.2 GiB RSS vs imports plus validation arrays and FIT labels, .95 GiB anon expected.
+
+### 2026-12-12 · 42207/42212 direct detector
+
+On 4008 held FIT validation queries paired top-15, canonical ties .866061 vs tree .848872 (+.01719 family SE .00368), natural 3531 .866767 vs .853693 (+.01307 SE .00386), forced 477 .860834 vs .813189 (+.04765 SE .01102). Stable tie read .866196 vs .849858. Control reads stored half precision tree values, treatment FP32. 42207 12.27 CPU-s scoped 2.94 GiB process RSS, 1.74 anon 1.88 device. 42212 7.39 process CPU-s 1.46 GiB RSS .57 anon. No evidence yet for deployment. With the frozen counterfactual issuance above, evaluate standalone ranking conditional on eligible answers in actual prefix, expect W1 +.005 over raw tree conditional and still below v13. Hold .25 tests.
