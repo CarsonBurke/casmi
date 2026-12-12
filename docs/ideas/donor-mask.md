@@ -79,3 +79,15 @@ Failure locus: pending.
 41712/38 view-zero RR .29677→.64053 intact, .52603→.66086 recovered. 41737/41 W1 −.00561 and H1 −.01922.
 
 Failure locus: training-signal. Recovery improves relative to the common native score but more than a third of intact cases select a generated winner. Role mixture differs across real slates.
+
+### 2026-12-12: [Atom repriced](../experiments/2026-12-12_discovery_atom-repriced.md)
+
+41740/56 .64441→.84147 intact, .27062→.44498 withdrawn. 41755/57 W1 −.00272, prospective +.00503, H1 −.00658, NP500 −.00705.
+
+Failure locus: comparison. The price supplied to the training objective changes which problems the model solves. No consistent transfer to incumbent menus.
+
+### 2026-12-12: [Atom routing](../experiments/2026-12-12_discovery_atom-routing.md)
+
+41746/61 holding channel positions fixed recovers .00378 W1 [−.00038,.00835] on 41712, still −.00182 to anchor. 41740 residual −.00101 W1, −.00066 H1, −.00199 NP500.
+
+Failure locus: comparison. Origin displacement explains part of the losses, but constrained reranking still fails to beat v13 for both mixed readers on all three exposed panels.
