@@ -32,7 +32,7 @@ from scripts.posterior import domains
 RESOLUTION = "21bffec33ea0d78295dc5bbba14d3dc0afca25ebac8cde42c10d812aeb150a5a"
 OUT = Path("data/tmp/discovery_free_pricing_20261211/receipt.json")
 SOURCES = {
-    free_resolve: "502abba376c4d9c7004729d4646a346569766965e6f4abacf1eadcbe9bd0382f",
+    free_resolve: "73305ee0f0b8d6eb8e821166e0d22c58ce7849ef931efb6bf9db79c3294962ff",
     free_grade: "356b2e6d34ac26502f10a1d7f811262900b58f79666b5f31f2fd0e611e8089d1",
     c3_survival: "f0d613c0fecae97f5cd33dec7e30af128404a22d62b865c82501ef5314bfa495",
 }

@@ -15,7 +15,7 @@ from scripts.discovery import inverse_live_grade as base
 from scripts.discovery import system_grade as judge
 from scripts.posterior import domains
 
-MEAN = "2f2792d5346d4467bcfabec97d9f1ca3497ce79c48fcaa9c99e25ddae3d5b788"
+MEAN = "643d253a84c25c2a8891ab5b2ed220de2e938be66b15659187ab4b60c8a31457"
 PRIMARY = "476ae63b21a14b9936b677365f033c63a2b521c7199cd5b34df0e34840f59bf9"
 ROOT = base.src.ROOT
 STANDALONE = [("all_seven", name) for name in ("catalogue", "spec2fp")]

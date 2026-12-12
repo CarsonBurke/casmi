@@ -17,7 +17,7 @@ from scripts.discovery import common_choice_grade_metrics as metrics
 from scripts.discovery import rank_objective_grade as objective
 
 ROOT = Path("data/tmp/discovery_rank_interaction_grade_20261211")
-JUDGE = "7dd3273cb44b013a87b1edb0a514600b1e66d47a9ed4124e4560c3e09f5e7315"
+JUDGE = "d1da8ba3bdaf55cc53bc65eb74fa0846f29df40f5a7626c4a937119d51240503"
 ARMS = ("conditional", "one_product", "all_products", "reliability", "isomers")
 PAIRS = (
     *((arm, "conditional") for arm in ARMS[1:]),

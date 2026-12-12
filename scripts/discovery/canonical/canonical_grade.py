@@ -18,7 +18,7 @@ from scripts.discovery import uniform_grade as paired
 
 ROOT = Path("data/tmp/discovery_canonical_20261211")
 UNIFORM = "f5fac7d74c7af97d65100ec5e306edfad50f1833feab610f8df05a2b0355aaad"
-PAIRED = "c67ca410af579a1f152a80caeedae5905a6542bf5e5137e4985ef73577bfec2a"
+PAIRED = "c756fa8e844e14473d97d2547ed25237e9560f59b84bee44f2f85340203e216f"
 DRAWINGS = (*paired.SPELLINGS, "canonical")
 MIX = ("uniform", "canonical", "mixture")
 PRIMARY = "libraries/canonical/joint - libraries/direct"

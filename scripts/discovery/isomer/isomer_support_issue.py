@@ -20,7 +20,7 @@ SOURCES = {
     "refit_catalogue_build.py": "fefb624fbf378b54f91a70dd135bcbaef8a7494387fa5ea2e1241ae3b91edec5",
     "panel_targets_issue.py": "9d959bdad1aa378250f50123aa1fe9573f1ea8078070d756da6839f0cb61cc18",
     "refit_structure.py": "f73acb910d8a75851cffbaa24984ebee3868685b4efa9a906106c7818360626e",
-    "refit_model_data.py": "f6a6da3277da4283e1abeac6ee5b65521b7f975ed449b89cea5d81b46366f7f9",
+    "refit_model_data.py": "7159545cd0ebd2dec57a905112afecb115c37ede6be6f2bd522a1eaa9149a24b",
 }
 
 

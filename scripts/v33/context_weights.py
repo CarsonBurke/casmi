@@ -323,7 +323,7 @@ def _verified(live):
 
         for module, sha in (
             (async_pack, "c28961963a3bece6b00efe5b2d8ecefb250306f8dfcbf9fb5dbb5f3fda8f2653"),
-            (molstore, "a8015b042cdb363c72ecd299893e890261daf60ac59e8f8154c9a4be47db4253"),
+            (molstore, "891056411a67a91044fa54ea24864b26a3e0fa1a6681187c0d5edf7a9837d791"),
             (physics_v5, "354a53b5db0ec2bb8ff4131df71af82ceaaea6584854c987d2688103fc99d4dd"),
         ):
             _check_hash(Path(module.__file__), sha)

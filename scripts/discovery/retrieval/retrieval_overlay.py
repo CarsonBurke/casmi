@@ -18,13 +18,14 @@ from scripts.discovery.refit_model_data import digest, require, sha
 from scripts.discovery.rotation_grade_issue import read_receipt
 
 ROOT = production.ROOT
+BASELINE = "04ff382caf542348a3347a594a44fd51e68b0b2df3b4efdbfa8a4dfcbf4b3576"
 
 
 def render():
     code = observed_runtime.render()
-    require(hashlib.sha256(code.encode()).hexdigest() == parent.RUNTIME, "changed baseline runtime")
+    require(hashlib.sha256(code.encode()).hexdigest() == BASELINE, "changed baseline runtime")
     marker = inspect.getsource(observed_runtime.restore)
-    start = marker.index("    # The catalogue arm")
+    start = marker.index('    with torch.device("meta"):')
     end = marker.index("    expected =")
     constructor = """
     with torch.device("meta"):

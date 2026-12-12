@@ -34,7 +34,7 @@ SOURCE = {
     "src/casmi/models/denovo/fast_decode.py": "5f439de8a1a535075a1e815e321e8a35b196838ce25455008836afb305c03c5e",
     "src/casmi/models/aligned/writer.py": "6a68ac845a8c5cde5dd4083b6e4a6a200798a45493073c92b6d51db0266fd45b",
     "src/casmi/models/inverse/annotate.py": "f49a94efc27ef86a250629eee494d898d1ed9a4425c46e3cc87b377848760fb4",
-    "src/casmi/core/chem.py": "6f11daba4227332c51de91d8dd44af2f3b7331667bfead1d91c4f96a58d2bcbf",
+    "src/casmi/core/chem.py": "63ea725c860ef49aa63c63cecd26dd2344a1f6c479e447b298ff22e6490bf7fd",
 }
 COLUMNS = [ELEMENT_INDEX[e] for e in HEAVY]
 SUFFIX = re.compile(r"([+-])(\d*)$")

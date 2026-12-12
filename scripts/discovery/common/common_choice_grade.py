@@ -44,8 +44,8 @@ V10 = "0c073975f09571d381103ade8ac6a9c41f97d79c9615b6b53659468ba7d80ab5"
 FORWARD = "879662f99ef89d5bc97ae2bd9610f17425f9c43c2f7aec994bd74a6dbc5c30ea"
 PINS = {
     common_e: "ecaaaf58b07b7bcc879b69da49bc770c6b34eb6850f9defed3ce6d2332fb0298",
-    reference: "0dd53bc9fe827562e0737c9d6f68fd7578a6c4180361feb07e6d0a0aa8210fa1",
-    source_mask_grade: "a7bf9299477980620f30231a8c8ece57533633332c9cafa7f919e49aaa39dc18",
+    reference: "5d8357377734b561d99af5f2db6d1fcc24709533e343b03250c44a23960cd871",
+    source_mask_grade: "7e0e88b98bcb64dbc035cf1b2394a46a28aa126804fe58019b522b4789d82431",
     **reference.PINS,
     **source_mask_grade.PINS,
     choice: "c6d1ac12819d99eaade69d50860a94d6e6d6ab4c140f949b1112cc4378e2569e",
@@ -56,7 +56,7 @@ PINS = {
     uniform_spelling: "6af16ac6e570d68176cf4a84dd4e1938a6a3795ad77c0185ffa93d7510c3eb99",
     uniform_spelling.archive: "bddcdead2f93fd19bc0f67e74a8dd79c7949dbdcb515287ae605541888622fe2",
     density_inputs: "41fd888a6c8a3f63d44e9626f4c98083fac5194bfaea3e267779069ad6f1a760",
-    density_grade: "ebf6c01f70ba1a65bd0c6b6197887396beeffa17f8701f1d7574a57a6d30aa2a",
+    density_grade: "379c20e578caca857264ba684e231c824a3fa9182cb311ac230429caacca9747",
     system_policy: "68f4efe2ce327eb96da814a96f2b042a59a25472af31bbd7a946d6ff3659307b",
     system_reach: "6822b5b2b5d82dfad176dadc0bae6271d950d1bbc194614442542f4e63159961",
     anchor: "30cc31b8aa971d6425da12dd67448078382ab55cd077e119e31e9ec8b7c95427",

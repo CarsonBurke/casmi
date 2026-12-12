@@ -40,7 +40,7 @@ N = 96
 
 def verify_code():
     for module, digest in (
-        (source, "78bed1b35ef2cf9acafb903536b74d44128ff47423c22aa0a5c67a4fb9f82658"),
+        (source, "a1f0b1af406104758d15d0924986cf7809737a4da52b123bb72c90627efa54be"),
         (reciprocal_swap, "81769b79b285738b4935db0156fe777b2eb8f9bcb10f1b76744165b8af2f0e5e"),
         (joint, "6abb39e1351b510de31f19405ca70f6ec3514fd269a81cf4bc7cbeb314868bf3"),
         (pair, "b8258ad7aa9a74ec03005a06381ca6929be2eff8543084847caa721399876e91"),
@@ -48,7 +48,7 @@ def verify_code():
         (async_pack, "e0adc64b1f22d32916afefa2ceddb6669cc2d49118e6689fb7ee074e0af9d71b"),
         (static_batch, "58142be5fdd0c786f059d9bf62752d2e2e0383deee04f0f92203b47d2031eb92"),
         (metric, "5851dbe1d2c8feb650d43ed66c7fc96605ccebd165000fa653b4073f6239852a"),
-        (molstore, "a8015b042cdb363c72ecd299893e890261daf60ac59e8f8154c9a4be47db4253"),
+        (molstore, "891056411a67a91044fa54ea24864b26a3e0fa1a6681187c0d5edf7a9837d791"),
         (physics_v5, "354a53b5db0ec2bb8ff4131df71af82ceaaea6584854c987d2688103fc99d4dd"),
     ):
         _check_hash(Path(module.__file__), digest)

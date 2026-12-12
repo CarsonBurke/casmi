@@ -1,9 +1,3 @@
-"""Issue candidate-conditioned V5 spelling log probabilities on the frozen development roster.
-
-This producer has no grade path. Run prepare on CPU. Issue on GPU with the
-resulting preparation digest, then hand the independent grader the issue digest.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -58,7 +52,7 @@ def _binding():
     hashes = dict(_moved.recorded(p, file_digest(p)["sha256"]) for p in source)
     require(
         hashes["scripts/discovery/density_inputs.py"]
-        == "acbf076bee2328253ead11e485485dba3392fff16f13f95a4abcdf5c227b5b39"
+        == "b74ed9a2e41893f9bfe5c572af08990375e28efed8f1b2a231166708792048f7"
         and hashes["scripts/discovery/density_evidence.py"]
         == "645ab038440d25657cd8a8653530602b63960fa264cc274a8204f0a06e581e94",
         "different V5 adapters",
@@ -76,7 +70,6 @@ def _binding():
 
 
 def _groups(data):
-    """Gather once per distinct hypothesis. Invalid slots have no memory address."""
     active = data.length > 0
     pairs, group = np.unique(
         np.column_stack((data.owner[active], data.formula[active])), axis=0, return_inverse=True
@@ -110,7 +103,6 @@ def _response_change(before, after):
 
 
 def _annotate(evidence, inputs, dest):
-    """Verify matched interventions while writing a single copy of the common fields."""
     from casmi.aligned.writer import evidence_fields
 
     expected = {*evidence_fields(evidence.model.config), *CONTEXT}
@@ -222,7 +214,6 @@ def _validated_inputs(sha):
 
 
 def _plan(index, length, changed, group_batch, row_batch):
-    """Group by repair eligibility, then minimize decoder padding per block."""
     valid = np.flatnonzero(index >= 0)
     order = valid[np.argsort(index[valid], kind="stable")]
     ptr = np.r_[0, np.bincount(index[valid], minlength=len(changed)).cumsum()]
@@ -274,7 +265,6 @@ def _check(output, n):
 
 
 def score(model, arrays, *, group_batch=128, row_batch=192):
-    """Return log p(spelling including EOS | formula, condition) at original slot positions."""
     import torch
 
     from casmi.aligned.writer import evidence_fields
@@ -344,7 +334,6 @@ def score(model, arrays, *, group_batch=128, row_batch=192):
 
 
 def load(sha):
-    """Read only an explicitly authorized release from this exact implementation."""
     meta = json.loads(authenticated(ROOT / "receipt.json", sha))
     binding = _binding()
     require(

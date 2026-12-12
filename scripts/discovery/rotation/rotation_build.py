@@ -19,7 +19,7 @@ def signed_sources():
     hashes = {Path(m.__file__).name: catalogue.sha(Path(m.__file__)) for m in (fixed, old, plan, catalogue)}
     require(
         hashes["isomer_support_issue.py"]
-        == "1b4c597751973ff605dfd47786e5ceed8081a660d2d3377c2a24df6dc10b9112"
+        == "d1ac695620778ed7d3c3a030c9e6e733ddd08d090340981d075644575e7e4751"
         and hashes["isomer_support.py"] == "aace8dd9abda88ab5d2bbe31a7b81995ec3d878b76ec504082c10bcd976807ee"
         and hashes["refit_catalogue_build.py"] == old.SOURCES["refit_catalogue_build.py"],
         "changed source contract",
