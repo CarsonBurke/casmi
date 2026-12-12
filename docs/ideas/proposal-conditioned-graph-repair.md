@@ -100,3 +100,9 @@ Failure locus: inputs
 [Check actual joint ordinal positions](../experiments/2026-12-12_discovery_valence-inserts.md) against v13 and against both unmasked Duplex baselines. Preserve the incumbent head in the primary intervention, admit only generated keys the other reader ranks high enough to justify a paid position.
 
 Failure locus: pending
+
+### 2026-12-12: Displacement relative to v13 and Duplex
+
+[41304](../experiments/2026-12-12_discovery_valence-inserts.md) measured actual paid positions. Half-speed C interleave on v13 brought four new answers but the loss on earlier positions outweighed their credit. On unmasked Duplex with generation there was no additional genuine answer available at the donor top25. The same C-only interleave on catalogue-only Duplex gained .002603 [.000493,.004712]. Shared methods limit what this overlap says about an independent generator.
+
+Failure locus: inputs

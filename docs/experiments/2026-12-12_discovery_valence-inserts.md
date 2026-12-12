@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: valence-inserts
-status: running
-result: unknown
+status: completed
+result: "41304 paid C inserts on v13 −.000402 simultaneous 95% [−.001120,+.000315]. Unmasked Duplex catalogue +.002603 [.000493,.004712], joint +.000037 [−.000144,+.000217]. No new genuine answers beyond joint."
 topics: generation, writer, dev-panels, decision-layer-2q
 code: scripts/discovery/valence_inserts*.py
 scratch: data/tmp/discovery_valence_inserts_20261212/
@@ -20,3 +20,19 @@ Fixture tests CPUjob one CPU 3 GiB 42s .003 CPU-h RSS 1.1 GiB vs .001 CPU-h .6 i
 ### 2026-12-12 · Align archive by signed order
 
 41291 two insertion fixtures passed 5.98s .55 GiB anonymous. 41292 spent 36s wall resolving 77 batches of previously uncached historical keys, 2.42 GiB peak anonymous, before failing on noncontiguous archived owner columns. No rankings written. Independent review noted the same ordering bug and recommended using the signed 41090 list directly. Adopt that exact source, check catalogue metric table hashes, record blanks and grade using stable score order for exact paid lists (expected-tie means checked separately). On a short incumbent order, a new entry is placed at the earlier of proposed position and first vacancy, so first is protected only on nonempty controls. The leader policy admits only generated joint rank one at position two. Increase forecast for remaining cold prospective keys to .045–.10 CPU-h and 2.8 GiB anonymous, 3.6 GiB RSS, CPUjob three CPUs 5 GiB 192s vs .025 CPU-h extrapolating 41292 to the remaining distinct structures, after warm history.
+
+### 2026-12-12 · Price and displacement
+
+41299 [issue](../../data/tmp/discovery_valence_inserts_20261212/receipt.json) f5afd6b44d6770fafee4ab927131061e79e49e0bcfdb522549814560a18e5a83 consumed 278.47 scope CPU-s and 2.73 GiB anonymous with 3.09 GiB main process peak RSS. The two 40890 interventions share 8,439 distinct generated addresses on historical and 19,788 prospective. In the Duplex control another 18,254 distinct generated addresses were resolved. No missing metric keys. 41304 [grade](../../data/tmp/discovery_valence_inserts_20261212/grade.json) 2683fccf9f5df8f596cdd07ccf25f85469b60a18a1d382f71fe6f62ae8ccc1a7 used 7.70 scope CPU-s, 11.98 process CPU-s, 2.58 GiB main process RSS and 1.00 anonymous. All control credits reproduced exactly within 1e−8, including the expected-tie Duplex controls and all stable target positions. Family intervals are simultaneous 95% across ten alternatives within each row. C-only and C+W are the signed 40890 DB+C and external interventions. Controls and all served positions are at RR@25.
+
+| Exposed reference | RR | Primary C double ordinal change | C+W ordinal change | C+W ordinal new / lost firsts |
+|---|---:|---:|---:|---:|
+| Historical v13 .85/.15 | .780506 | −.000402 [−.001120,+.000315] | −.005478 [−.009199,−.001757] | 0 / 5 |
+| Prospective Duplex DB | .770387 | +.002603 [+.000493,+.004712] | +.007125 [+.001474,+.012776] | 9 / 3 |
+| Prospective Duplex with generation | .778364 | +.000037 [−.000144,+.000217] | −.000430 [−.001366,+.000507] | 0 / 1 |
+
+On historical, five of the six available new E180 are in either donor top25. No new NP or member targets, nor any new firsts. Even perfect insertion at first without collateral on those five gains only .15×5/238 = .00315 mixed. Holding their actual ordinal ranks, the total available credit is .8162 across all five, .000514 mixed. C double ordinal admits four new paid with zero evictions, but across unweighted owners .3881 recovered credit costs .9578 in lost relative position. C four times ordinal +.000081 was the best of ten. C+W ordinal added five, evicted seven. Of 25 empty v13 lists none gained credit.
+
+Against the unmasked DB control C double ordinal gained 14 payments without evictions. Gain +.004654 on 738 tims. C+W ordinal adds 23 paid, loses one, gains +.007953 on tims (five acquired and two lost firsts). On 89 genuinely unindexed it adds 22 including nine firsts. The 40 with unknown composition gain eight including four firsts, while C alone earns none there. The separate 26 empty DB controls also gain eight including four firsts from C+W. These groups can overlap. Gain on the 1,367 screened clear of training and archive contacts is +.007513.
+
+On top of Duplex with generation both donor top25s have one additional answer, at rank five. Zero additional tims or genuinely unindexed answers. Perfect insertion at first adds at most 1/1438 = .000695. Additional menus are redundant here. The two modern rankings share retrieval supervision, generation rules and physical evidence. The genuine chemistry comparison measures overlap under those dependencies and cannot stand in for an independent unmasked evaluation of v13. Deployment would require the second retriever, proposals and scalar paths to price the interleave, far above the marginal cost of inserting already ranked lists. No recommendation to add the second writer. The full 41019 joint order remains stronger on prospective than the tested DB-plus-insert approximations.

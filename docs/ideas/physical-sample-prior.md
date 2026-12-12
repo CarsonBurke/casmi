@@ -67,3 +67,9 @@ Failure locus: data
 [Source selection](../experiments/2026-12-12_discovery_source-selection.md) separates registration and word-form features from allowlisted suppliers and excludes recognized source plates. Performance by collection remains descriptive, with an additional family-isolated FIT test.
 
 Failure locus: pending
+
+### 2026-12-12: Opposite supplier effects under real isomer competition
+
+[41339–42](../experiments/2026-12-12_discovery_source-selection.md) full FIT supplier-aware odds change v13 W1 −.00991, H1 +.03381, NP500 −.01531, all three simultaneous intervals exclude zero. Doubling odds on ChemFaces, BioCrick or TargetMol presence alone gives +.00118, +.01160 and −.00082, plus prospective Duplex +.00316 [.00007,.00626]. Both prospective Enveda cells unchanged by the three-supplier cue.
+
+Failure locus: data. The enrichment on analytical standards does not bound acquisition effects for natural isolates. Even the three-supplier cue's small prospective gain comes from other sources. Public registrations do not identify who actually held a sample.

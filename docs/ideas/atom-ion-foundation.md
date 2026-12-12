@@ -56,3 +56,33 @@ Failure locus: pending.
 [41290](../experiments/2026-12-12_discovery_atom-uniform.md) restored positive local contributions at inference. Historical .18129→.21261 and prospective .39891→.44566. Both simultaneous intervals clear zero. W1 still .05287, .32176 among members conditional on a member answer.
 
 Failure locus: inputs. W1 contains many generated competitors absent from the FIT menus. The within-member deficit also persists.
+
+### 2026-12-12: Vary which scans are available during learning
+
+[Crop](../experiments/2026-12-12_discovery_atom-crop.md) requires a partial exposure to identify the graph behind the full spectrum.
+
+Failure locus: pending.
+
+### 2026-12-12: Transfer the switch learner
+
+[Partners](../experiments/2026-12-12_discovery_atom-partners.md) initializes the chemistry encoder with a model of which molecular sites pair in real drawings.
+
+Failure locus: pending.
+
+### 2026-12-12: Measured attachment context across decreasing visible asymmetry
+
+[41316/41330](../experiments/2026-12-12_discovery_masked-partners.md) learns held connected re-pairing at .88528 on 26,709 selected catalogue drawings vs .76721 at a detached one-layer probe, .79342 on 3,011 equal-neighbor sites and .74130 on 460 equal through two shells. The selected graph trunk transfers 1,801,796 parameters without its pretext heads.
+
+Failure locus: none for this conditional masking test. Spectral transfer remains unresolved. Assignment counts concentrate in a few compositions and the alternate pairing need not be an independently viable molecule.
+
+### 2026-12-12: Transferred sites accelerate early learning
+
+[41334/46](../experiments/2026-12-12_discovery_atom-partners.md) internal e12 .58353 vs .51666 from scratch. Selected e16 .62990 vs .65065 and no improvement in historical or prospective raw ranking.
+
+Failure locus: training-signal. The matched supervised loss provides no continuing site-reconstruction pressure, and the initial gain disappears as calibration degrades.
+
+### 2026-12-12: Reinstate the measured partners behind failed searches
+
+[Supply](../experiments/2026-12-12_discovery_atom-supply.md) learns chemical and ion representations even when an earlier search missed the labelled molecule.
+
+Failure locus: pending.

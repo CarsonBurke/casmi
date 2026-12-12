@@ -6352,7 +6352,7 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_valence_legacy_20261212/` | 9.2 kB | Historical guided reach census | valence_legacy → valence_guided |
 | `discovery_atom_context_20261212/` | 1,408,386,826 | FIT, history, prospective and W1 owner- and slot-bound graph CSR | atom_context_build, atom_context_w1 → atom_context_store |
 | `discovery_physical_list_calibration_20261212/` | 552,372,690 | 39785 FIT and 41019 raw 845/1,438 comparisons | list_calibration_data, fit, issue → list_calibration_grade |
-| `discovery_valence_guided_20261212/` | 1,320,506,954 | 2,930,192 exposed owner–graph alternatives | valence_guided* → 41214 |
+| `discovery_valence_guided_20261212/` | 1,351,316,329 | 2,930,192 exposed owner–graph alternatives | valence_guided* → 41214 |
 | `discovery_retrieval_response_20261212/` | 3,490,908,734 | 70,902 FIT, 18,038 TRAIN prices | retrieval_response, issue, shapes → retrieval_occupancy_grade |
 | `discovery_retrieval_frame_20261212/` | 3,490,863,766 | 70,902 FIT, 18,038 TRAIN prices | retrieval_frame, moments, issue → retrieval_support_grade |
 | `discovery_retrieval_v13_20261212/` | 477,955,219 | 421,417 W1 prices and standalone discovery provider | retrieval_v13, bits, issue, provider → retrieval_v13_grade and Stage B |
@@ -6370,3 +6370,12 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_retrieval_blockage_20261212/` | 43,141 | 751,943 slots on W1, H1 and NP500 | retrieval_blockage → aggregate diagnostics |
 | `discovery_atom_uniform_20261212/` | 66,126,541 | uniform rivals, 61,952 FIT + 4,008 internal | atom_transfer → uniform issue |
 | `discovery_atom_menu_20261212/uniform/` | 9,957,839 | 709,093 slots history/prospective/W1 | atom_transfer → atom_menu_grade |
+| `discovery_valence_inserts_20261212/` | 16,045,421 | sealed paid lists, W1 and Duplex insert comparison | valence_inserts → grade |
+| `discovery_atom_measurement_deployment_20261212/` | 2,892 | receipt for signed B4 70,662 owner measurements and decoder targets | atom_measurement_deployment_issue → atom_measurement_deployment.load |
+| `discovery_masked_partners_20261212/` | 52,981,418 | 5,719,427 FIT drawings, matched bridge masks and 1,801,796-parameter graph trunk | masked_partners_build, masked_partners_fit → masked_partners_release |
+| `discovery_atom_{race,naive}_20261212/` | 66,126,538 and 66,126,502 | K8 conditional race and uncorrected control | atom_race → atom_menu_issue |
+| `discovery_atom_menu_20261212/{race,naive}/` | 9,968,020 and 9,957,802 | 709,093 slots per reader | atom_race → atom_menu_grade, atom_contrasts |
+| `discovery_atom_deployment_20261212/` | 870,420,067 | B4-only 4,092,291 new graphs and 9,115,398 positions | atom_deployment_build → atom_menu_deployment.graphs |
+| `discovery_source_selection_20261212/` | 113,628,250 | 1,333,060 listed IK14s for FIT leading 16, W1, H1, NP500 and 41019 | source_selection_data, fit, issue → grade |
+| `discovery_atom_{crop,partners}_20261212/` | 66,126,806 and 66,127,007 | 61,952 FIT owners with scan corruption or graph transfer | atom_lab → atom_menu_issue |
+| `discovery_atom_menu_20261212/{crop,partners}/` | 9,958,195 and 9,958,298 | 709,093 signed graph slots each | atom_lab → atom_menu_grade |
