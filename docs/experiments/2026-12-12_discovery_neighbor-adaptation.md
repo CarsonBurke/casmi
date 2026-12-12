@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: neighbor-adaptation
-status: running
-result: unknown
+status: completed
+result: "41818 gradient .25 +.00633 on 4008 FIT-held, +.00089 prospective, +.00017 W1. Direct W1 .2579 loses to raw neighbor vote .3026. Generated rival control prospective +.00330 simultaneous [.000073,.00652]."
 topics: analogs, library-matching, inverse, eval-protocol
 code: scripts/discovery/neighbor_adaptation*.py
 scratch: data/tmp/discovery_neighbor_adaptation_20261212/
@@ -30,3 +30,20 @@ Use a unit-diagonal Tanimoto kernel on the set of rooted native environments (un
 Grader names and controls. Graph pure truth similarity weighted by donor teacher error probability, global replace each selected training donor with another training tuple shifted by 17431 positions within strict train retaining affinity, joint as above, independent pure truth vote, uniform equal affinity within same selected and screened bag preserving total, isolated hardest cases where teacher wrong, blind contrast without solvability attenuation. Extra arms correct-only, unscreened, screened all contacts ≥.60, donor true minus top generated rival at same composition (if present in 41451), nearest only, reversed gradient, uniform rival weights at fixed error mass. Global is a nonlocal negative control, no assertion it estimates the full population gradient. Check opportunity and gradients with fixtures. Predict primary .25 positive +.003 to +.014 held, ±.004 prospective, near-zero historical and literal panels. Pure vote may rival gradient, especially near selected reference-like chemistry. No deployment or promotion.
 
 CPU only. One-file fixtures 1 CPU 3 GiB 32s .002 CPU-h/.7 anonymous vs 41758. Issuance 4 CPUs 6 GiB 98s .009 CPU-h 4.1 GiB mapped RSS/1.6 anonymous vs 41760 11 CPU-s 3.36 RSS, authenticated 41451 graphs and projection of ≤310k unique donors × 100 rooted tokens plus ~8 million kernel intersections. Grade 3 CPUs 6 GiB 88s .007 CPU-h and 2.7 RSS/1.1 anonymous vs 41764 ~15 CPU-s 2.45 RSS/.98 anonymous. Preserve aggregate, signed receiver evidence and donor addresses only.
+
+### 2026-12-12 · Gradient attenuates a useful analogy
+
+41814 passed rooted permutation and exact gradient fixtures, 9s/.61 GiB anonymous. [41816 issue](../../data/tmp/discovery_neighbor_adaptation_20261212/issue.json) e4a4bbf5, 15.26 process CPU-s, 3.02 GiB RSS/1.17 anonymous. 225,867 distinct teacher and native rival graph addresses and 16,633 generated drawing addresses incl padding. An environment-identity contact with any receiver was excluded on 186 held menus and 10/1/39/0/1 for history, W1, prospective, H1 and NP500. W1 has 28 at ≥.60 contact, H1 one. [41818 grade](../../data/tmp/discovery_neighbor_adaptation_20261212/grade.json) f6b856a5, 15.87 CPU-s 2.42 GiB RSS/.87 anonymous sampled. Primary Δ at .25 vs incumbent with pointwise paired family intervals, held normal approximation from SE .00097. Direct means use retained targets only under random ties. Gradient is locally weighted by posterior error, vote K on the measured structure only, blind removes gradient attenuation, shuffled uses nonlocal donor tuples.
+
+| Panel | Primary Δ [95%] | Vote Δ | Direct gradient | Vote | Blind | Shuffled |
+|---|---:|---:|---:|---:|---:|---:|
+| FIT-held | +.00633 [.00443,.00823] | +.02106 | .51532 | .63418 | .59133 | .21769 |
+| History | +.00045 [−.00167,.00261] | +.00161 | .31685 | .32866 | .34224 | .21827 |
+| W1 | +.00017 [.000016,.000396] | −.00055 | .25792 | .30262 | .27576 | .20163 |
+| Prospective | +.00089 [−.00078,.00270] | +.00304 | .43962 | .46671 | .47200 | .21635 |
+| H1 | .00000 [.00000,.00000] | +.00001 | .20118 | .22060 | .21813 | .19886 |
+| NP500 | .00000 [.00000,.00000] | −.00100 | .22202 | .20692 | .21959 | .19244 |
+
+No exposed simultaneous primary interval excludes zero. On prospective, gradient gains 4 firsts and loses 2, vote gains 9 and loses 2. The generated rival control substitutes the first admitted same-formula non-DB drawing and takes an unattenuated contrast. Its +.00330 simultaneous [.000073,.00652] compares to the original incumbent. This single contrast does not demonstrate improvement against the raw vote +.00304 which has simultaneous [−.00076,.00683]. Teacher-error weighting alone applied to the vote reduces direct held .6342→.6035 and prospective .4667→.4465. Correct-only .4982 held vs wrong-only .4455. The direct gradient loses to the pure vote held −.11886 SE .00683, W1 −.04470 SE .01058 and prospective −.02709 SE .00960. Removing teacher weight and using full donor contrast improves history and prospective. Learned reader mistakes on raw offers often do not describe this new competition.
+
+On the same 496 historical answers, direct gradient/vote .32124/.33156 history vs .24787/.30694 W1. Against 4,646 W1 generated competitors only, .36595/.43720 vs .31474 chance. W1 retained generated targets .2780/.3176 versus member targets .2500/.2967. Top similarity ≥.6 W1 .3045/.4280, below .4 .2071/.2041. Real nearby spectra convey information but the actual errors being transported must correspond to the relevant choice. Probe common changed environments. No promotion.
