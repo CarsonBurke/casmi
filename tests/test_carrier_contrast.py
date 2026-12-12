@@ -44,3 +44,29 @@ def test_contacts_require_same_composition_both_depths_and_two_positions():
     count.zero_()
     result = model.loss(values * 0, count, prior, groups, y, top=4)
     assert not result[2:].any() and torch.isfinite(result).all()
+
+
+def test_paired_projection_reproduces_two_way_odds_and_centers_larger_menus():
+    from casmi.inverse.carrier_projection import corrections
+
+    score = torch.randn(1, 7, dtype=torch.float64)
+    group = torch.tensor([[5, 5, 7, 7, 7, 9, -1]])
+    counts = torch.ones((1, 7, 4, 2), dtype=torch.int32)
+    counts[:, 1, 2:, 1] += 1
+    x = torch.randn(2, 1, 7, 4)
+    d = corrections(x, counts, score, group)
+    expected = (x[:, :, 0, :2] - x[:, :, 1, :2]).double().sum(-1) / 2**0.5
+    torch.testing.assert_close(d[:, :, 0] - d[:, :, 1], expected, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close((d[:, :, 2:5] * score[:, 2:5].softmax(-1)).sum(-1), torch.zeros_like(expected))
+    assert not d[:, :, 5:].any()
+    p = torch.tensor([1, 5, 4, 2, 0, 3, 6])
+    torch.testing.assert_close(corrections(x[:, :, p], counts[:, p], score[:, p], group[:, p]), d[:, :, p])
+    assert not corrections(x, counts * 0, score, group).any()
+
+
+def test_all_native_charge_fractions_recover_exactly():
+    from casmi.inverse.carrier_fraction import reconstruct
+
+    n, m = torch.tril_indices(129, 129, -1)
+    ratio = m.float() / n.float()
+    torch.testing.assert_close(reconstruct(ratio.bfloat16(), n), ratio, atol=0, rtol=0)
