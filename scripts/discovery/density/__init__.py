@@ -17,7 +17,7 @@ from time import perf_counter
 
 import numpy as np
 
-from casmi import usage
+from casmi import _moved, usage
 from casmi.eval.replay import require
 from casmi.receipt import file_digest
 from casmi.v34.receipt import authenticated
@@ -55,16 +55,17 @@ def _binding():
         aligned.parent / "denovo/tokens.py",
         aligned.parents[1] / "nn/transformer.py",
     )
-    hashes = {str(p.relative_to(here.parents[3])): file_digest(p)["sha256"] for p in source}
+    # Keyed and digested as before the layout, so receipts issued then still bind (`casmi._moved.recorded`).
+    hashes = dict(_moved.recorded(p, file_digest(p)["sha256"]) for p in source)
     require(
-        hashes["scripts/discovery/density/density_inputs.py"]
+        hashes["scripts/discovery/density_inputs.py"]
         == "b74ed9a2e41893f9bfe5c572af08990375e28efed8f1b2a231166708792048f7"
-        and hashes["scripts/discovery/density/density_evidence.py"]
-        == "69a023d6fab438e5e66b7a574a0f22657eb3275e371ada0cc30f52bf72fa6825",
+        and hashes["scripts/discovery/density_evidence.py"]
+        == "645ab038440d25657cd8a8653530602b63960fa264cc274a8204f0a06e581e94",
         "different V5 adapters",
     )
     return dict(
-        code=hashes["scripts/discovery/density/__init__.py"],
+        code=hashes["scripts/discovery/density.py"],
         sources=hashes,
         raw_manifest=MANIFEST,
         checkpoint=FIT,

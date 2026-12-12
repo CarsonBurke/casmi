@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import nnls
 
+from casmi import _moved
+
 TABLE = Path("tmp/t235_board_transfer_20261211/table.json")
 TABLE_HASH = "08df42f6d8a994464b3468d90d9a67e2a6e449f4d6c8e4d15d5062dc89428441"
 # One observation per non-probe release, in lineage blocks. Keep failures.
@@ -63,9 +65,11 @@ MODELS = {
 
 
 def checked(path: Path, expected: str) -> Path:
+    """`path` once its sha256 is `expected`, or was before the layout and only the layout's edits changed it."""
     with path.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != expected:
-            raise ValueError(f"protocol input changed: {path}")
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    if expected not in (digest, _moved.recorded(path, digest)[1]):
+        raise ValueError(f"protocol input changed: {path}")
     return path
 
 

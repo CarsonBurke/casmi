@@ -484,8 +484,8 @@
   "former": "scripts/discovery/density.py",
   "base_sha256": "1b8c0a7cda54ff01fd7d767d09ec2b86b853abea3b5dbbe1e2e0f3ce1d0e8538",
   "base_bytes": 17318,
-  "sha256": "031f9560f3d6ee09a86e629cb5d26f00911581d26365337f15b33787816f7485",
-  "bytes": 17381
+  "sha256": "873413b764f8ce27759511d4686d0f12505f173bd05c5fb3356f9efb87a7976f",
+  "bytes": 17460
  },
  {
   "path": "scripts/discovery/density/density_evidence.py",

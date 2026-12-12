@@ -22,6 +22,7 @@ from __future__ import annotations
 import importlib
 import importlib.abc
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -241,6 +242,27 @@ def former_paths(path: str) -> list[str]:
     elif parts[:2] == ["docs", "history"] and len(parts) == 3:
         out.append(f"docs/{parts[2]}")
     return out
+
+
+_LEDGER: dict[str, dict] | None = None
+
+
+def recorded(path: Path | str, digest: str) -> tuple[str, str]:
+    """The repository path and sha256 a record from before the layout names the file at `path` by, given `digest`,
+    its sha256 now: its former path, and its former digest when the layout's edits are all that changed it (the
+    ledger `docs/history/layout-repin.json`). A file edited since keeps its digest, which no old record matches."""
+    global _LEDGER
+    root = Path(__file__).resolve().parents[2]
+    if _LEDGER is None:
+        ledger = root / "docs/history/layout-repin.json"
+        _LEDGER = {e["path"]: e for e in json.loads(ledger.read_text())} if ledger.is_file() else {}
+    try:
+        rel = Path(path).resolve().relative_to(root).as_posix()
+    except ValueError:
+        return str(path), digest  # not a file of this tree
+    entry = _LEDGER.get(rel)
+    former = (former_paths(rel) or [rel])[0]
+    return former, entry["base_sha256"] if entry is not None and entry["sha256"] == digest else digest
 
 
 def current_path(path: str) -> str | None:
