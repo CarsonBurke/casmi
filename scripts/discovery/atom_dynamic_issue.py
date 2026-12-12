@@ -12,11 +12,24 @@ layout = source.layout
 literal = source.literal
 archive = source.archive
 base = layout.base
-PANELS = source.PANELS
+
+
+def deployment(model):
+    return getattr(model, "DEPLOYMENT_ONLY", False)
+
+
+def roster(model):
+    return ("history", "prospective", "w1") if deployment(model) else source.PANELS
 
 
 def binding(model, pin):
-    return dict(source.binding(model, pin), adapter=digest(__file__), semantics=list(model.UPDATES))
+    return dict(
+        source.binding(model, pin),
+        adapter=digest(__file__),
+        semantics=list(model.UPDATES),
+        roster=list(roster(model)),
+        deployment_only=deployment(model),
+    )
 
 
 def encode(model, net, x):
@@ -45,6 +58,8 @@ def panels(model, net):
             yield role, menu, views, table, pos, np.where(pos >= 0, price.ravel()[pos], 0.0)
             del table
         del views
+    if deployment(model):
+        return
     for role, (x, menu, table, loc, _) in literal.issued.inputs.axes(literal.issued.PAIRS).items():
         a = literal.incumbent(role)
         require(
@@ -95,17 +110,20 @@ def run(model, pin, scope):
     fit = read_receipt(root / "fit.json", pin)
     path = root / "model.pt"
     require(fit["binding"] == spec["spec"] and fit["model"] == digest(path), "unbound reader")
+    require(fit.get("deployment_only", False) == deployment(model), "wrong training scope")
+    if deployment(model):
+        require(not fit["allow_evaluation"] and not fit["allow_promotion"], "deployment fit permissions")
     net = model.model()
     net.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
     net.eval().requires_grad_(False).cuda()
     records, arrays = {}, {}
     for role, menu, views, table, pos, anchor in panels(model, net):
-        require(role in PANELS and role not in arrays, "unexpected panel")
+        require(role in roster(model) and role not in arrays, "unexpected panel")
         records[role] = source.panel_identity(pos, anchor)
         arrays[role] = predict(model, net, menu, views, table, pos, anchor)
         print(role, records[role], flush=True)
         del views, table
-    require(set(arrays) == set(PANELS) and binding(model, pin) == spec, "missing panel or drift")
+    require(set(arrays) == set(roster(model)) and binding(model, pin) == spec, "missing panel or drift")
     archive.publish(
         root / "issue.json",
         scope,
@@ -114,6 +132,7 @@ def run(model, pin, scope):
         sha256=archive.save(root / "prices.npz", **arrays),
         reserved=torch.cuda.max_memory_reserved() / 2**30,
         allow_evaluation=False,
+        deployment_only=deployment(model),
         allow_promotion=False,
     )
 

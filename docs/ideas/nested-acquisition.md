@@ -19,3 +19,9 @@ Model the whole measurement as nested observations. Each ion belongs to an acqui
 Learn full and strong-only posterior odds with identical encoders, query, candidate menu and initial prices, recomputing scan summaries.
 
 Failure locus: pending
+
+### 2026-12-12: [Expanded acquisition training](../experiments/2026-12-12_discovery_atom-horizon.md)
+
+Complement the selected mixed contest with broad sampled rivals and spectra containing underrepresented chemistry. Joint physical matching at two observations on 136,622 owners.
+
+Failure locus: pending
