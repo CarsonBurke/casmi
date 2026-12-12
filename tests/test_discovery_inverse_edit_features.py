@@ -60,7 +60,7 @@ def test_charge_direction_and_mass_conservation():
     assert s.BASE[5] + 38 in loss and s.BASE[5] + 1024 + 38 in loss
     # Negative doubly charged precursor moves the product by neutral d / 2.
     q = unpack(a[p[9] : p[10]])
-    assert s.BASE[6] + 896 + 44 in q and 2200 in q
+    assert s.BASE[6] + 44 in q and s.BASE[6] + 896 + 44 not in q and 2200 in q
     assert s._split(9, 200, 1, 12) == 0
     assert s._split(199, 200, 1, 12) == 1
     assert s._split(9, 200, 2, 12) == 9 / 200

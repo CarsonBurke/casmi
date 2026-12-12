@@ -87,8 +87,10 @@ def axes(h, arm, skel):
     events = np.r_[0, np.bincount(local, minlength=n).cumsum()]
     base = row[:-1]
     start = np.flatnonzero(np.r_[True, (local[1:] != local[:-1]) | (sid[row[1:]] != sid[base])])
-    require(np.array_equal(sid[row[start]], sid[use]) and np.array_equal(local[start], ordinal[use]),
-            "lost donor after displacement selection")
+    require(
+        np.array_equal(sid[row[start]], sid[use]) and np.array_equal(local[start], ordinal[use]),
+        "lost donor after displacement selection",
+    )
     sizes = np.diff(np.r_[start, len(row)])
     group = np.repeat(np.arange(len(start), dtype=np.int32), sizes)
     multi = np.flatnonzero(sizes[group] > 1)
@@ -243,8 +245,10 @@ def parent_metrics(h, axis, positive, scores):
     z = np.asarray(scores, dtype=np.float64)
     row, who, start, group = axis.row, axis.owner, axis.start, axis.donor
     n = len(axis.ptr) - 1
-    require(z.shape == row.shape == positive.shape and positive.dtype == bool and np.isfinite(z).all(),
-            "mispriced axis")
+    require(
+        z.shape == row.shape == positive.shape and positive.dtype == bool and np.isfinite(z).all(),
+        "mispriced axis",
+    )
     target = h["target"][row]
     observed = np.full(n, -1, np.int64)
     observed[who[positive]] = target[positive]
@@ -322,17 +326,17 @@ def compact(axis, positive):
     donor = axis.donor[use]
     start = np.flatnonzero(np.r_[True, donor[1:] != donor[:-1]])
     index = np.repeat(np.arange(len(start), dtype=np.int32), np.diff(np.r_[start, len(use)]))
-    return Axis(axis.row[use],np.r_[0,count.cumsum()],owner,start,index), group, use
+    return Axis(axis.row[use], np.r_[0, count.cumsum()], owner, start, index), group, use
 
 
 def evaluate_parents(h, raw, axis, truth, held):
-    a, covered, use = compact(axis,truth[axis.row])
+    a, covered, use = compact(axis, truth[axis.row])
     positive = truth[a.row]
-    rows = (len(h["who"]),len(ARMS))
-    ranks, vals = np.zeros((*rows,3), np.int32), np.zeros((*rows,len(METRICS)))
+    rows = (len(h["who"]), len(ARMS))
+    ranks, vals = np.zeros((*rows, 3), np.int32), np.zeros((*rows, len(METRICS)))
     for j, name in enumerate(ARMS):
         z = raw[name][a.row] + h["evidence"][a.row, 1] if name in RAW else held[use, j - len(RAW)]
-        ranks[covered,j], vals[covered,j] = parent_metrics(h, a, positive, z)
+        ranks[covered, j], vals[covered, j] = parent_metrics(h, a, positive, z)
     return ranks, vals
 
 
@@ -428,7 +432,7 @@ def archived(q, y, prices):
     with np.load(checked(mix.fit.ROOT / "values.npz", primary["sha"]), allow_pickle=False) as f:
         uniform = f["values"][:, primary["arms"].index("uniform"), 1:5]
     require(np.array_equal(uniform, old[:, -1]), "40604 control drift")
-    verify = judge.outcomes(q, y["assigned"], prices[:, :mix.PRIMARY + 1:mix.PRIMARY])
+    verify = judge.outcomes(q, y["assigned"], prices[:, : mix.PRIMARY + 1 : mix.PRIMARY])
     require(np.array_equal(verify, old[:, :2]), "40683 grade drift")
     return old
 
@@ -516,7 +520,7 @@ def lock(root, binding, h, a, raw, labels, y, q, archive):
         path = Path(tmp)
         np.save(path / "held.npy", held, allow_pickle=False)
         delta = np.column_stack((features[:, 1], held[:, 1] - held[:, 0]))
-        worst = graph_scores(q, a, delta, path,archive)
+        worst = graph_scores(q, a, delta, path, archive)
         graph_time = perf_counter() - start - timing
         receipt = dict(
             binding=binding,
