@@ -69,3 +69,38 @@ def test_forecast_excludes_power_and_can_learn_oriented_evidence():
     out.square().sum().backward()
     assert all(torch.isfinite(v.grad).all() for v in r.parameters())
     assert r.site.weight.grad.norm() > 0
+
+
+def test_matched_removes_only_equal_formula_and_multiplicity_contrasts():
+    from scripts.discovery.directed_peak_issue import matched
+
+    sites = torch.arange(2 * 5 * 3 * 2 * 16).float().reshape(2, 5, 3, 2, 16)
+    counts = torch.ones(2, 5, 3, 2)
+    counts[:, 2, 0, 1] = 2
+    counts[:, 4, 0, 0] = 2
+    groups = torch.tensor([[7, 9, 7, 9, 7], [7, 7, 7, 7, 7]])
+    means = matched(sites, counts, groups)
+    for i in range(len(sites)):
+        for j in range(5):
+            for k in range(3):
+                mask = (groups[i] == groups[i, j]) & (counts[i, :, k] == counts[i, j, k]).all(1)
+                torch.testing.assert_close(means[i, j, k], sites[i, mask, k].mean(0))
+
+
+def test_multiplicity_initialization_exactly_matches_zeroed_contacts():
+    from casmi.inverse import directed_peak, peak_multiplicity
+
+    ions = torch.rand(2, 5, 16)
+    ions[..., 1] += 10
+    count = torch.rand(2, 5, 5, 2)
+    marks = torch.rand(2, 5, 5)
+    x = torch.randn(*count.shape, 16)
+    r = directed_peak.Reader(64, 1)
+    r.outputs.weight.data.normal_(std=0.05)
+    m = peak_multiplicity.Reader(64, 1)
+    m.load_state_dict({k: v for k, v in r.state_dict().items() if k != "site.weight"})
+    expected = r(ions, x, count, marks, mode="no_sites")
+    got = m(ions, None, count, marks)
+    torch.testing.assert_close(got, expected)
+    got[0].sum().backward()
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in m.parameters())
