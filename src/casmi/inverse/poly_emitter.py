@@ -88,7 +88,7 @@ def factors(paths, graph, tree, mode):
 class Emitter(nn.Module):
     def __init__(self, carriers, d=192, h=128):
         super().__init__()
-        self.stack = False
+        self.stack = True
         self.atom = nn.Embedding(9 * 32, 16)
         self.start = nn.Linear(144, d, bias=False)
         self.link = nn.Embedding(17, 4, padding_idx=0)

@@ -2,7 +2,7 @@
 date: 2026-12-12
 line: discovery
 arm: fragment-polynomial
-status: planned
+status: running
 result: unknown
 topics: architecture, neural-ranker, forward-model
 code: src/casmi/inverse/poly_cuda.py
@@ -29,3 +29,8 @@ Sample an actual scan uniformly per owner, 128 systematic peak draws at original
 42026 confirms register stack maximum five. Replace per-lane shared memory of all atom states with a bounded shift register of live child messages. Save multiplication operands consecutively at each merge and recover primal and adjoint without division on reverse traversal. Only use with authenticated molecular postorder, one component with trailing padding. Repeat GPU tests with stack variants through L128 and 2050 frequencies. Same fixture CPU/GPU costs and 4 GiB limits. Profile full molecular path as 42025 alongside shared-memory implementation. Prefer the faster numerically matched one.
 
 42028 10 tests pass, including 2050-frequency CUDA complex VJP at nonaligned tile sizes and max live stack. Pair 42025 real-path profile for the shared implementation with an interleaved comparison of captured detector gradients at L24/32/48 via scripts.discovery.poly_benchmark on up to 128 FIT examples each. Check max density error <1e−5 and gradient relative error <.01. Predict at least 1.6× from the stack implementation, 16 GPU-s .008 CPU-h 3 GiB RSS vs ≥6s staging, each path captures fixed buffers, 11 GiB device 5G host 2 CPUs 76s. Shared occupancy and backward memory traffic measured at the same batch and weights, with initial CUDA compilation excluded.
+
+### 2026-12-12 · 42025/29
+
+Corrected collision energy mean over up to six positive entries before profile. Shared profile 33 batches 3.58s incl capture, 14.73 process CPU-s and 3.97 GiB RSS, 3.32 reserved. Medians 6.57/7.87ms L24/32. Shared vs stack interleaved at equal weights median ratios 1.058×, 1.148×, 1.218× (L24/32/48). 8.94s, 13.98 CPU-s, 3.76 GiB RSS 2.21 anon and 5.32 reserved. Density error ≤1.87e−8, parameter gradient relative error ≤.000522. Use stack. Nominal atomic rounding can differ by one bin from final rounding. Fine projection has no nominal rounding. Main remaining analytic gap is memory traffic writing two complex pairs per merge, moving repeated atom phases across latent regimes and rereading both in the reverse pass.
+Fit scripts.discovery.atom_lab poly. 32 × 242 updates expect 65 GPU-s .021 CPU-h 4.0 GiB RSS vs measured common concurrent ~46s work plus ~10s init and ~5s validation. At least 61,952×32×23×2050×3×64 bytes ~18 TB for current adjoint, ~10s at peak bandwidth. Device 7 GiB, 6G host 2 CPUs, 123s limit. Issue profile via scripts.discovery.poly_issue profile on all scheduled shapes ≤128 positions per bucket. Controls include rolling four trees under mean edge and equal initial charges separately. Host 5G 2 CPUs 9 GiB device 68s .007 CPU-h ~19 GPU-s 2.8 GiB RSS vs 41978 setup 6s and sparse unpadded single-acquisition transforms, largest 8192 candidate-atoms live.
