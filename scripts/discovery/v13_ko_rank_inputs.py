@@ -64,7 +64,7 @@ def readers():
     return *out, slotfill.Weights.load(weights)
 
 
-def acquire(name):
+def acquire(name, *, corrected=False):
     from scripts.kaggle import refit_v13_ko as d1
 
     if name == "live8":
@@ -87,9 +87,15 @@ def acquire(name):
     from scripts.v13_gate.fit_eval_v13_v8contract_cleanlib import _attach_fwd_lce_col
 
     checked(Path(d1.__file__), "4096e2d240457baae359fce69702ab49a7c5247893e4f87fb0c3e466c4fe7440")
-    p = d1.panel(name)
-    slots = _attach_fwd_lce_col(p.slots, d1.V12_CACHE / f"fwd5_lce_{name}.parquet", dst_prefix="fwd5")
-    slots = d1._mask_scores_to_union64(slots, ["fwd5_lce_bilat", "fwd5_stock_bilat"])
+    if corrected:
+        from scripts.kaggle import v13_replay
+
+        p = v13_replay.panel(name, forward5=True)
+        slots = p.slots
+    else:
+        p = d1.panel(name)
+        slots = _attach_fwd_lce_col(p.slots, d1.V12_CACHE / f"fwd5_lce_{name}.parquet", dst_prefix="fwd5")
+        slots = d1._mask_scores_to_union64(slots, ["fwd5_lce_bilat", "fwd5_stock_bilat"])
     keep = {*slotfill.RAW, "ik14", "formula", "smiles", "s2", "pmi", *d1.STAGE_B}
     return slots.select(c for c in slots.columns if c in keep), p.owners, None
 
@@ -140,8 +146,8 @@ class Judge:
         return Grade(result["head"].to_numpy(), result["rr"].to_numpy())
 
 
-def load(name):
-    slots, owners, expected = acquire(name)
+def load(name, *, corrected=False):
+    slots, owners, expected = acquire(name, corrected=corrected)
     require(len(owners) == N[name], "wrong panel")
     keys = MetricKeys().keys(slots["smiles"], require_cached=True)
     judge = Judge(slots, owners, np.char.decode(keys, "ascii"))

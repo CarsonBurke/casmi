@@ -75,3 +75,64 @@ RSS peak, the extra residency being mapped key pages released after reads.
 37972 used .098 CPU-s and .087 GiB. Hold only projected columns for the
 controlled comparison, release the text column after the key lookup and
 reuse a single loaded panel at a time. Keep the .03 CPU-h total.
+
+### 2026-12-11 · Matched TreeCross correction
+
+**On NP500 the old +.00257 advantage of the refit falls to +.00120
+with the same TreeCross columns as W1.** H1 is unchanged. The incorrect
+aliases are in [the H1/NP500 archive reader](../../scripts/v11_unify/fit_eval_v11_unify.py#L339).
+Both [W1 fitting](../../scripts/v13_gate/fit_eval_v13_v8contract_r2.py#L141) and
+the [live merger](../../data/kaggle/casmi-v13-v8contract/scripts/v8_release/serve_v8_on_v7fix.py#L1370)
+have the real input names. The packaged model required no change. Job 37975
+used the weights and scorer of **each** version and the same owners and
+offers within each pair. The first repair reads the missed TTA columns only
+on rows already carrying a finite TreeCross score. The second allows the
+TTA-only fallback on the unchanged union as in W1. Both hold the rest fixed.
+
+| Panel and condition | TC-TTA rows | v13 RR25 | KO RR25 | Difference | KO improves / worsens RR | KO gains / loses a correct head |
+|---|---:|---:|---:|---:|---:|---:|
+| Eight widest H1, live FP16 archive | 863 | .788690 | .788690 | .000000 | 0 / 0 | 0 / 0 |
+| H1-154 original | 0 | .557669 | .557812 | +.000144 | 4 / 2 | 0 / 0 |
+| H1-154 either repair | 9,310 | .557669 | .557812 | +.000144 | 4 / 2 | 0 / 0 |
+| NP500 original | 0 | .833682 | .836248 | +.002566 | 8 / 3 | 1 / 0 |
+| NP500 existing coverage | 3,287 | .834682 | .836288 | +.001606 | 9 / 4 | 1 / 1 |
+| NP500 union coverage | 3,784 | .835131 | .836334 | +.001203 | 8 / 3 | 1 / 1 |
+
+The repaired shift mostly helps the parent (+.001449 vs +.000086).
+Only four NP500 leaders differ between the two final versions. No inference
+about the sign on new owners follows from this small, repeatedly graded set.
+
+### 2026-12-11 · Structural bounds and a second interference check
+
+37996 found that [partial coverage alignment](2026-12-03_v11-unify_c3-safe-architecture.md)
+depends on a reference chosen across the full table. Grouping questions
+by which engines tie for maximum coverage reproduces the reference and
+alignment exceptions each would receive alone. On KO this changes 27,388
+H1 scores and 10,099 NP scores by more than 1e−10, with one and two
+different leaders. No change on the eight complete-coverage cases. Check
+the matched parent and KO under this grouping before and after the same
+union repair. Expect less movement on the matched delta than in each arm.
+Verify primary tape owner joins directly before attributing candidate
+effects. Synthetic control toggles the alignment itself. Use remaining
+CPU allowance, expected 17–26 CPU-s with a 10 CPU-s floor to reproduce
+the archive and grade the three masked and aligned paths, 2.8 GiB peak RSS.
+
+### 2026-12-11 · Verified archive reader before remeasuring geometry
+
+38005 and 38010 bound all 154 / 500 TreeCross qid and bag identifiers to the
+primary variants. The qid and target joins agree on every owner. Both columns
+are finite and distinct on all 19,703 / 43,359 rows with no duplicate key pair.
+38006's synthetic counterexample changed two candidates' relative order when
+adding an unrelated question with the opposite missing engine. Removing
+partial-coverage alignment removed the coupling.
+
+Add an opt-in two-panel corrected loader, preserving D1 and deployment bytes.
+Reject missing sources, ambiguous joins, non-finite TTA exports and missing
+effective engine inputs. Verify the exact two union scores from 37975, recover
+the original D1 comparison by removing those two columns and repeat structural
+and batch checks under each corrected panel. I expect the counts of within-
+formula and scalar obstructions to move by fewer than five per panel. Target
+3–6 CPU-s for fixtures, 20–40 for paired replay, 2.8 GiB process peak and
+1.4 GiB anonymous. Minimum approximately 10 CPU-s and .7 GiB. The lead
+approved 50 extra CPU-s if needed for this check or recovery. No outputs
+written to an existing panel or changed source used by 37902.
