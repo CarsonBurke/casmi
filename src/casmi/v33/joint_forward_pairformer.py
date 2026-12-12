@@ -197,6 +197,7 @@ class JointForwardPairformerConfig:
     # Shape-based allowance per joint autograd graph. Zero keeps the
     # Forward checkpoint's original activation rematerialization policy.
     grad_reuse_bytes: int = 0
+    k_grad_estimator: str = "subset"
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.absent_min_p_pred <= 1.0:
@@ -218,6 +219,10 @@ class JointForwardPairformerConfig:
                 f"k_grad_truth_policy={self.k_grad_truth_policy!r} is forbidden (leak risk); "
                 f"only 'label_blind' is allowed!"
             )
+        if self.k_grad_estimator not in ("subset", "importance", "importance_cv"):
+            raise ValueError(f"Unknown k_grad_estimator: {self.k_grad_estimator!r}")
+        if self.k_grad_estimator != "subset" and not self.identical_numerics:
+            raise ValueError("Importance sampling requires identical_numerics for selection-independent scores")
         if self.l2sp_mode not in ("decoupled", "additive"):
             raise ValueError(f"l2sp_mode must be 'decoupled' or 'additive', got {self.l2sp_mode!r}")
         if self.frag_post_dim < 0:
@@ -240,20 +245,20 @@ class JointForwardPairformerConfig:
 
 
 class _BitwiseValueReplace(torch.autograd.Function):
-    """Preserve exact forward value from ``val_exact`` while routing 100% exact gradient to ``grad_src``.
+    """Preserve ``val_exact`` while routing the (optionally weighted) gradient to ``grad_src``.
 
     Call only after checking drift on every row being substituted.
     """
 
     @staticmethod
-    def forward(ctx, val_exact: torch.Tensor, grad_src: torch.Tensor) -> torch.Tensor:
-        del ctx, grad_src
+    def forward(ctx, val_exact: torch.Tensor, grad_src: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
+        ctx.save_for_backward(weight)
         return val_exact
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
-        del ctx
-        return None, grad_out
+        (weight,) = ctx.saved_tensors
+        return None, grad_out if weight is None else grad_out * weight, None
 
 
 @torch.no_grad()
@@ -362,7 +367,7 @@ def bitwise_value_replace_checked(
         nontrivial_thresh=nontrivial_thresh,
     )
     pre_abs, pre_rel = _check_replacement_drift([name], stats)
-    return _BitwiseValueReplace.apply(val_exact, grad_src), pre_abs, pre_rel
+    return _BitwiseValueReplace.apply(val_exact, grad_src, None), pre_abs, pre_rel
 
 
 def truncate_bag_candidates_unbiased(
@@ -2193,13 +2198,34 @@ def select_k_grad_indices(
         raise ValueError(
             f"truth_policy={truth_policy!r} is forbidden (leak risk); only 'label_blind' is allowed!"
         )
-    B, C = cand_valid.shape
-    dev = cand_valid.device
-    sel = torch.zeros((B, C), device=dev, dtype=torch.bool)
-    if k_grad <= 0 or C == 0:
-        return sel
+    selected, _ = _sample_k_grad_rows(
+        ll_fwd_nograd, cand_valid, k_grad=k_grad, k_top_frac=k_top_frac, generator=generator, importance=False,
+    )
+    return selected.to(cand_valid.device)
 
-    ll_cpu = ll_fwd_nograd.detach().float().cpu()
+
+def _sample_k_grad_rows(
+    scores: torch.Tensor,
+    cand_valid: torch.Tensor,
+    *,
+    k_grad: int,
+    k_top_frac: float,
+    generator: torch.Generator | None,
+    importance: bool,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Host selection and optional Horvitz-Thompson weights for the same draw.
+
+    Conditional on the full slate, top rows have inclusion probability one.
+    The random tail is sampled without replacement. Every tail row must have
+    positive probability when estimating the full-slate gradient.
+    """
+    B, C = cand_valid.shape
+    sel = torch.zeros((B, C), dtype=torch.bool)
+    weight = torch.zeros((B, C), dtype=torch.float32) if importance else None
+    if k_grad <= 0 or C == 0:
+        return sel, weight
+
+    ll_cpu = scores.detach().float().cpu()
     cv_cpu = cand_valid.detach().bool().cpu()
 
     for b in range(B):
@@ -2208,25 +2234,25 @@ def select_k_grad_indices(
         if nv == 0:
             continue
         if nv <= k_grad:
-            sel[b, v_idx.to(dev)] = True
+            sel[b, v_idx] = True
+            if weight is not None:
+                weight[b, v_idx] = 1.0
             continue
 
         k_top = min(nv, max(1, int(round(k_grad * float(k_top_frac))))) if k_top_frac > 0.0 else 0
-        k_top = min(k_top, k_grad)
+        k_top = min(k_top, k_grad - int(importance))
         k_rand = k_grad - k_top
 
-        chosen: list[int] = []
-        v_scores = ll_cpu[b, v_idx]
-        order = torch.argsort(v_scores, descending=True, stable=True)
-        if k_top > 0:
-            chosen.extend(v_idx[order[:k_top]].tolist())
-        rem = v_idx[order[k_top:]]
-        if k_rand > 0 and rem.numel() > 0:
-            perm = torch.randperm(int(rem.numel()), generator=generator)
-            chosen.extend(rem[perm[:k_rand]].tolist())
-
-        sel[b, torch.tensor(chosen, device=dev, dtype=torch.long)] = True
-    return sel
+        order = v_idx[torch.argsort(ll_cpu[b, v_idx], descending=True, stable=True)]
+        top, rem = order[:k_top], order[k_top:]
+        sel[b, top] = True
+        if k_rand:
+            tail = rem[torch.randperm(nv - k_top, generator=generator)[:k_rand]]
+            sel[b, tail] = True
+            if weight is not None:
+                weight[b, top] = 1.0
+                weight[b, tail] = (nv - k_top) / k_rand
+    return sel, weight
 
 
 def audit_k_grad_leak(
@@ -2917,6 +2943,8 @@ class JointForwardPairformerV33(nn.Module):
         super().__init__()
         self.joint_cfg = joint_cfg if joint_cfg is not None else JointForwardPairformerConfig()
         jc = self.joint_cfg
+        if jc.k_grad_estimator != "subset" and forward_model.cfg.dropout:
+            raise ValueError("Importance sampling requires deterministic Forward scores (dropout=0)")
 
         # Ensure BilateralPairformerV33 matches joint_cfg.frag_post_dim seamlessly!
         if pairformer_cfg.frag_post_dim != jc.frag_post_dim:
@@ -3124,6 +3152,7 @@ class JointForwardPairformerV33(nn.Module):
         use_absent = bool(pc.use_absent_peaks and jc.max_absent_peaks > 0)
         is_in_k_grad = torch.zeros((B, C_max), device=dev, dtype=torch.bool)
         aux_nll_truth = torch.zeros((), device=dev, dtype=torch.float32)
+        truth_ll_control = None
         pre_sub_max_abs = 0.0
         pre_sub_max_rel = 0.0
 
@@ -3347,20 +3376,22 @@ class JointForwardPairformerV33(nn.Module):
                 )
 
                 # Select on the exact same sum already computed by the grid.
-                is_in_k_grad = select_k_grad_indices(
+                selected_cpu, weight_cpu = _sample_k_grad_rows(
                     grid_ng["ll_fwd"],
                     cand_valid,
                     k_grad=eff_k_grad,
                     k_top_frac=jc.k_top_frac,
-                    truth_policy=jc.k_grad_truth_policy,
                     generator=generator,
+                    importance=jc.k_grad_estimator != "subset",
                 )
+                is_in_k_grad = selected_cpu.to(dev)
+                grad_weight = None if weight_cpu is None else weight_cpu.to(dev)
 
             # Only the compact ranking grid is needed past selection. Release
             # all-candidate pair logits and fragment states before backprop.
             del disc_out, all_batch, all_matching
             # Now run WITH GRAD on ONLY K_grad selected candidates (EXACT SAME code path!).
-            g_mask_cpu = (cand_valid & is_in_k_grad).cpu().numpy()
+            g_mask_cpu = selected_cpu.numpy()
             g_mc_l: list[int] = []
             g_sid_l: list[int] = []
             g_map: list[tuple[int, int, int, int]] = []
@@ -3417,15 +3448,22 @@ class JointForwardPairformerV33(nn.Module):
             grid = {}
             for name, sampled in grid_g.items():
                 exact = grid_ng[name]
+                shape = (B, C_max, *([1] * (sampled.ndim - 2)))
+                if grad_weight is not None:
+                    # Zero weight on unselected rows. Only the sampled Forward
+                    # Jacobian is reweighted, before any trainable projection.
+                    grid[name] = _BitwiseValueReplace.apply(exact, sampled, grad_weight.view(shape))
+                    continue
                 if jc.identical_numerics and sampled.requires_grad:
-                    sampled = _BitwiseValueReplace.apply(exact, sampled)
-                mask = is_in_k_grad.view(B, C_max, *([1] * (sampled.ndim - 2)))
+                    sampled = _BitwiseValueReplace.apply(exact, sampled, None)
+                mask = is_in_k_grad.view(shape)
                 grid[name] = torch.where(mask, sampled, exact)
 
-            # Unbiased auxiliary generative NLL on truth (without leaking truth into Pairformer K_grad!):
-            # Reuse truth's K_grad score if selected; for any bag where truth wasn't in K_grad, run
-            # a tiny truth-only pass strictly for aux_nll_truth (never touching Pairformer inputs).
+            # Reuse the truth score if selected. A separate pass on missed
+            # truths serves the supervised objectives only.
             aux_terms: list[torch.Tensor] = []
+            control = jc.k_grad_estimator == "importance_cv"
+            truth_rows: list[int] = []
             miss_mc: list[int] = []
             miss_sid: list[int] = []
             miss_bag_idx: list[int] = []
@@ -3433,9 +3471,11 @@ class JointForwardPairformerV33(nn.Module):
                 t_i = bag_targets[b_i]
                 if t_i < 0 or t_i >= int(bag_cands[b_i].shape[0]):
                     continue
+                if control:
+                    truth_rows.append(b_i)
                 if bool(g_mask_cpu[b_i, t_i]):
                     aux_terms.append(-grid_g["ll_fwd"][b_i, t_i])
-                elif jc.w_aux_nll > 0.0:
+                elif jc.w_aux_nll > 0.0 or control:
                     mc_r = int(bag_cands[b_i][t_i])
                     for sid in bag_scans[b_i].tolist():
                         miss_mc.append(mc_r)
@@ -3461,7 +3501,19 @@ class JointForwardPairformerV33(nn.Module):
                 )
                 for inst_j, slot_k in enumerate(miss_bag_idx):
                     aux_terms[slot_k] = aux_terms[slot_k] - t_out["ll_fwd"][inst_j]
-            aux_nll_truth = torch.stack(aux_terms).mean() if aux_terms else torch.zeros((), device=dev, dtype=torch.float32)
+            if aux_terms:
+                truth_nll = torch.stack(aux_terms)
+                aux_nll_truth = truth_nll.mean()
+                if control:
+                    # The exact and sampled truth derivatives have the same
+                    # expectation. Their difference removes sampling noise on
+                    # the direct Forward logit in CE. Never feed it to the judge.
+                    row = torch.tensor(truth_rows, device=dev)
+                    col = target_t[row]
+                    diff = (-truth_nll - grid["ll_fwd"][row, col]) * self.pairformer.fwd_scale.detach()
+                    truth_ll_control = torch.zeros_like(grid["ll_fwd"]).index_put(
+                        (row, col), diff - diff.detach(),
+                    )
 
         if self.frag_post_proj is not None:
             grid["frag_post"] = _project_fragment_moments(grid["frag_post"], self.frag_post_proj)
@@ -3653,6 +3705,8 @@ class JointForwardPairformerV33(nn.Module):
             "same_formula": same_formula,
             "target": target_t,
         }
+        if truth_ll_control is not None:
+            result["truth_ll_control"] = truth_ll_control
         if return_debug:
             # Sufficient inputs to rescore context on the same physical state during validation.
             if ctx_feat is not None:
@@ -3784,6 +3838,11 @@ def joint_v33_loss(
 
     Preserves EXACT Rule-5 gradient isolation in ``dual_stream`` mode via ``bilateral_listwise_loss``.
     """
+    if "truth_ll_control" in outputs:
+        # Adjust only the direct likelihood term in the supervised physical
+        # loss. The detached context stream and all prediction values are intact.
+        control = outputs["truth_ll_control"]
+        outputs = {**outputs, "ll_phys": outputs["ll_phys"] + control, "ll_total": outputs["ll_total"] + control}
     loss, metrics = bilateral_listwise_loss(
         outputs,
         cand_valid=outputs["cand_valid"],

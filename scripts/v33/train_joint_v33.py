@@ -823,6 +823,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         grad_reuse_bytes=int(args.grad_reuse_mib) << 20,
         k_top_frac=float(args.k_top_frac),
         k_grad_truth_policy=str(args.k_grad_truth_policy),
+        k_grad_estimator=str(args.k_grad_estimator),
         frag_post_dim=int(args.frag_post_dim),
         identical_numerics=not bool(args.no_identical_numerics),
         freeze_forward=bool(args.freeze_forward),
@@ -1010,6 +1011,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--k-grad", type=int, default=32)
     p.add_argument("--k-top-frac", type=float, default=0.5)
     p.add_argument("--k-grad-truth-policy", type=str, default="label_blind", choices=("label_blind",))
+    p.add_argument(
+        "--k-grad-estimator", choices=("subset", "importance", "importance_cv"), default="subset",
+        help="Weight sampled Forward gradients by inverse inclusion. importance_cv also uses the exact "
+             "auxiliary truth pass for the direct likelihood part of the ranking loss. Both reserve "
+             "at least one random slot on truncated gradient subsets.",
+    )
     p.add_argument("--frag-post-dim", type=int, default=32, help="Dimension of differentiable h_post(c,p) (0 disables)")
     p.add_argument("--max-scans-per-bag", type=int, default=4)
     p.add_argument("--freeze-forward", action="store_true", help="Freeze Forward-v10 (exact detached-vs-joint ablation)")
