@@ -87,6 +87,10 @@ The [answer-aware choice](../experiments/2026-12-11_discovery_rival-ceiling.md) 
 
 **What changes next.** The [margin audit](../experiments/2026-12-11_discovery_rival-pressure.md) rules out a single writer-only first through changing shared attention weights over the same partners within each formula, holding pair features, fitted slopes, Direct starting scores and formula totals fixed. The intervening model closed a median 3.2% of the deficit. A uniform bonus to writer-only candidates would sacrifice at least 21 correct member heads before the first strict rescue. A decision that replaces the inherited source penalty needs evidence measured on both alternatives, including the molecules that search never nominated. The 6/31 forecast above applies to that full reader. Report member firsts lost alongside writer wins.
 
+### How much do six new firsts buy?
+
+Under the fixed 839-owner mix, taking one masked answer from zero credit to first is worth .15 / 235 = .000638. Moving one member from first to second costs .85 × .5 / 604 = .000704. Six perfect rescues can therefore pay for at most five such member drops, with everything else fixed. Raising masked RR from .60521 to my .650 forecast needs 10.53 units of reciprocal rank. Even six zero-to-first rescues leave **at least 4.53 units** to recover from other rankings. Perfecting all 31 writer-only answers from their current .12887 would add only .01724 overall. These are development weights, and the public split is unknown.
+
 Reproduce both versions of the public forecast and the traversal error calculations from the pinned aggregates without a new grade.
 
 ```sh
