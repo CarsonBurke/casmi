@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v35
 arm: relation-input
-status: running
-result: unknown
+status: completed
+result: "On 845 owners, 1,755 of 691,871 pairs identical after V35 normalization and masking, spanning 132 slots and 6 owners. All lacked active matches. Float32 added 3 ties, clipping and weight masking added zero."
 topics: architecture, forward-model, neural-ranker, eval-protocol
 code: scripts/v35/relation_input.py, tests/test_v35_relation_input.py
 scratch: data/tmp/v35_relation_input_20261211/
@@ -60,3 +60,21 @@ The examples test three distinct paths. Two residuals of 11 and 12 saturate iden
 The three extra normalization ties may come from clipping, masking unsupported cells or float32 operation rounding. Recompute a lossless representation of normalized values before finite arithmetic, keeping pre-scaled values under monotonic transforms and applying their exact saturation limits. Report input channels that vary inside newly identical classes. Independently reconstruct the masks per acquisition without padding. [Earlier BF16 witness](2026-11-20_legacy_frozen-f-step-4737-precision-on-the-21961-fixture.md) concerns Forward itself. Here [the relation fit](../../scripts/v35/relation_fit.py) autocasts the learned projections to BF16 and the [relation](../../src/casmi/v35/relational.py) adds a float32 raw likelihood skip. Stress the observed Direct inputs by BF16 rounding the candidate-specific learned inputs, and separately retain the unrounded skip. Predict a larger number of BF16 learned-input collisions than exact, especially for candidates lacking any observed match. This is a precision sensitivity diagnostic on the same issued Direct grid, no fit or training-grid claim. Record anonymous class multiplicities, no identifiers. Secondary comparison only.
 
 CPUjob for [precision](../../scripts/v35/relation_input_precision.py) under two CPUs / 2G / 28s. Floor .9 CPU-s/.6 GiB RSS from the mapped evidence and one complete preprocessing pass, forecast 2–7 CPU-s and .95 GiB RSS. Combined tests, one CPU/2G/27s, floor .8 CPU-s/.35 GiB imports, expect 2–5 CPU-s and .7 GiB. Zero GPU.
+
+### 2026-12-11 · Attribution and interpretation
+
+37655 passed all 20 fixtures, 1.45 test seconds and .41 GB sampled anonymous. 37656 produced [precision.json](../../data/tmp/v35_relation_input_20261211/precision.json), SHA-256 d56380b43dccbf072a3e334c74da2ed335224c68c386be17c029f35373f5bada, 6,208 bytes. Process 1.86 CPU-s, .78 GiB RSS. Scope 1.21 CPU-s and .31 GiB anonymous. Independent unpadded per-scan comparisons reproduced the shared-weight, normalized and active counts and class summaries in 37642.
+
+The 34,496 active classes include 34,483 singletons, three doublets, one triplet, two quadruplets, two groups of five, one group of seven, two of eight, and two of 41. The two complete collapses account for 1,640 / 1,755 pairs. No structure, role, source, rank or key bias was used to break any tie. Only 352 of the 34,615 slots lack an active explanation in all acquisitions. They form 5,606 within-owner pairs with each other.
+
+The lossless monotone control applies the same masks and saturation points, retaining unscaled coordinates under one-to-one transforms. It adds zero collisions after sharing the measured weights, at both scan and owner levels. All 54 additional scan-level ties, including the three that survived all scans, arise under float32 arithmetic. Among those three, the original peak log likelihood differs on three pairs and the global observed log likelihood on one of the same three. Maximum raw channel span 4.76837e−7. No other original coordinate differs there.
+
+| Precision stress on Direct inputs | Owners with ties | Slots with rivals | Pairs | Classes |
+| --- | ---: | ---: | ---: | ---: |
+| Normalized float32 active evidence | 6 | 132 | 1,755 | 34,496 |
+| If both learned input projections read BF16 | 9 | 163 | 2,342 | 34,467 |
+| BF16 learned inputs and original raw skip | 7 | 139 | 1,967 | 34,486 |
+
+The BF16 branch adds 587 exact ties across acquisitions. In 586 of the 587 neither endpoint has a matched active observation. Keeping the float32 likelihood skip eliminates 375 of the additional ties. The remaining set coincides exactly with the scalar-only equivalence relation, since scalar equality is required and its count is the same. These are counterfactual input collisions on development slates. No model calculation, fitted precision effect, actual training population or GPU numerical matching is asserted.
+
+A larger network preserving the same symmetries cannot restore missing distinctions for identical ordered inputs. The primary exact-collision failure on this tape precedes normalization and concentrates in unmatched evidence. The tape cannot identify whether the lost distinction first vanished in scoring, centroid selection or extraction. Candidate relations may make better use of differences already present. Even perfect exploitation of the common-weight raw distinctions would only separate three further pairs here. The 11,464 pairs separated by another acquisition make keeping every real scan a much stronger protection against ties on this sample. No actual answer or leaderboard effect follows from these counts.

@@ -56,3 +56,9 @@ prefix normalization still spends candidate budget on less useful formulas.
 Perfect removal of strictly higher wrong-formula keys adds .00493 on the archived class-weighted W1 slate and .00440 on H1 K128. The truth formula adds .00149 of potential W1 rank-one rescue beyond four supported lanes at K128 per formula after the C3 catalogue mask. This localizes the low ceiling of late formula filtering and of a fifth oracle lane on these tapes. [Oracle reduction](../experiments/2026-11-28_ideate-system_tape-headroom.md)
 
 Failure locus: inputs
+
+### 2026-12-11: Share blind V5 memory across additional compositions
+
+[37728](../experiments/2026-12-11_discovery_open-formula-score.md) scored 6,057 synthetic compositions using conditional log probabilities and an optional carbon and hydrogen prefix bound. Both methods selected the same seven extras. A deliberately concentrated head required 1,644 full tails and a diffuse head required all 6,057. This tests score computation and pruning. No trained probabilities, draw allocation or final ranks were evaluated.
+
+Failure locus: implementation

@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: board
 arm: panel-grade
-status: running
-result: unknown
+status: completed
+result: "8 synthetic tests passed on a signed 2,600-owner, 36,094-scan fixture. RR at a 25/26 tie was .02, all four intervals survived bag reordering exactly and a re-signed equal-size scan swap failed. No real grade."
 topics: eval-protocol, dev-panels, shortcut-leakage
 code: scripts/discovery/panel_grade.py, tests/test_discovery_panel_grade.py
 ---
@@ -37,3 +37,71 @@ Synthetic cpujob only, 1 CPU, 2G, 24s, zero GPU. Minimum about .7 CPU-s and .15 
 one linear pass through the fixture and 21.3 million paired family draws per complete test.
 Forecast 1–6 CPU-s (≤.0017 CPU-h) and .7 GiB RSS. Stream draw blocks to avoid panel-sized
 resampling matrices. The tests write no persistent data.
+
+### 2026-12-11 · Binding before synthetic issuance
+
+Counts alone cannot distinguish equal-size scan bags reassigned between two owners.
+Commit both the independent acquisition release digest and the exact ordered opaque
+groups in the private receipt, before any proposals. Require both to match the
+[issuer](2026-12-11_board_panel-issue.md), which rehashes every ordered scan tuple.
+A separately re-signed equal-count swap must fail before private target access.
+Whole-bag permutations preserve arithmetic once the correct order is independently
+committed. They must fail against the old commitment. Check each realized delta against
+the [blind bounds](2026-12-11_board_panel-opportunity.md) before returning aggregates.
+
+Include a signed synthetic issue with all 2,600 owners and 36,094 synthetic scan IDs,
+plus a re-signed swapped axis. Allow a second fixture invocation for integration with
+the concurrent issuer. Per invocation estimate 2–9 CPU-s (.0025 CPU-h), .9 GiB RSS.
+Floor ~1 CPU-s and .3 GiB for the extra code imports, hashes and in-memory issue.
+Same cpujob limits. No real custody or source authentication is claimed by these tests.
+
+### 2026-12-11 · Synthetic results
+
+37713 passed eight [fixtures](../../tests/test_discovery_panel_grade.py), including the
+re-signed equal-size swap. 37721 passed all eight again with a second legal whole-bag order
+and a stronger mixture check. One member lost .5 RR and one absent owner gained .5. Full
+prior change was exactly the weighted combination of −.5/2338 and +.5/262 to test precision.
+The cleared contrast had zero width at zero and prevented a positive joint decision.
+Each signed complete issue had one empty owner, one nonempty fallback, two offered answers
+and 2,597 nonempty slates missing their target. Reversing both private row order and
+independently committed query groups reproduced all score summaries and percentile endpoints
+exactly. The separate small dense reference reproduced both priors at both weights.
+The two-way metric tie across the cutoff earned .02. Fully empty cases retained every owner.
+
+The [grader](../../scripts/discovery/panel_grade.py) receives verified predictions, private
+targets and the independently frozen acquisition and grouping digests. `target_digest` binds
+the private rows and both acquisition commitments to the locked plan. `grade` requires separate
+issue and target SHA-256 digests. Blind opportunity calculation verifies the production issue
+format and score exchange before joining targets. Output contains only aggregate results.
+The synthetic producer mocked upstream training verification. Independent private reconstruction,
+physical byte and alias checks, authentic refitted ancestry, code pinning and a one-use grading
+release remain external obligations. No real evaluation or promotion is authorized.
+
+CPUjob 37713 used 1.224 process CPU-s and .212 GiB peak RSS. 37721 used 1.517 CPU-s and
+.213 GiB. Both reported .11 GB peak anonymous. The shared fixture uses a synthetic projection
+and a two-key control, so it avoids full model imports. Resampling holds just 128 draws at a time.
+Ruff passed. No GPU or retained products.
+
+### 2026-12-11 · Before the independent pipeline fixture
+
+Can authenticated physical TRAIN role consumption, producer ancestry, issue, blind bounds and
+private scoring work together without replacing any verifier? Records search for panel-ancestry,
+panel-training, panel-issue, panel-grade and panel-pipeline found [37705](2026-12-11_board_panel-ancestry.md),
+[37724](2026-12-11_board_panel-issue.md) and the above fixtures. No integrated panel-pipeline
+record appeared. Reuse the [small synthetic spectra stores](../../tests/test_discovery_panel_spectra.py),
+pin the plan, fit a toy linear calibration to allowed physical peaks and derive the six required
+producer artifacts. Keep direct and cleared Direct on the same search and writer menu.
+Exercise real key, formula and fingerprint creation for a few distinct fixtures and the production
+inverse projection, ranking exchange, receipt, load, opportunity and grade APIs. No patch of
+verification or input filtering. Synthetic paths, counts and expected digests stand in for real data.
+
+Generate 2,600 opaque owner groups, 36,094 scan identifiers, an empty owner and one owner
+with zero support. Predict one full-prior half-point gain and one half-point loss in opposite
+strata, plus an unchanged writer-only hit on fallback. Cleared treatment should retain its
+incumbent and block the joint decision. Test interrupted publication, substitution of the shared
+parent and stale receipts. No real data, model or grading authorization. All temporary files in
+pytest isolation. Targeted cpujob 1 CPU, 3G, 29s. Forecast 3–10 CPU-s (≤.0028 CPU-h), 1.1 GiB
+RSS per integration pass, up to two invocations if necessary. Floor ~2 CPU-s, .45 GiB import cost
+including the writer type, one physical pass over three scans, about 8 billion floating-point
+operations for the batched synthetic inverse projections plus 21.3 million family selections.
+Zero GPU.

@@ -16,3 +16,15 @@ For every interface ask which correct identities can still be returned with a pe
 The [open posterior](open-support-key-posterior.md) defines the decision. Here the goal is to keep viable continuations available to the computation and distinguish losing a satisfiable solution from merely making it less likely.
 
 ## Attempts
+
+### 2026-12-11: An independent route from a blank structure
+
+[37620–37654](../experiments/2026-12-11_discovery_free-writer.md) ran the learned formula and token decoders without donor context on every query. At 256 draws a question the independent arm found 191/238 masked answers vs 201 with analogs. The five free-only answers were already recovered by search. Both menus covered 236 questions. [The previous legal-path audit](../experiments/2026-12-11_discovery_writer-grammar.md) found 236/236 compatible answers representable, so the vocabulary alone does not explain most losses.
+
+Failure locus: objective
+
+### 2026-12-11: Measured-window routes outside the formula bank
+
+[37728](../experiments/2026-12-11_discovery_open-formula-score.md) added a composition absent from a synthetic V5 bank without displacing any of the three native slots. The adapter scores the caller's inclusive count box around the measured neutral mass. It still depends on the precursor interpretation, box and head vocabulary. Generating a valid graph and choosing among such routes remain unmeasured.
+
+Failure locus: implementation

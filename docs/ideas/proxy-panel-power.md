@@ -38,3 +38,9 @@ Failure locus: data
 [Training allowlist](../experiments/2026-12-11_board_panel-allowlist.md) reproduced the locked roles and verified the 530,024 allowed acquisition–owner pairs after publication. Downstream producers still need to verify every input and derived training ancestor. The physical pairing alone cannot demonstrate an independently fitted comparison.
 
 Failure locus: comparison
+
+### 2026-12-11: Approved physical input for a prospective refit
+
+[Training sampler](../experiments/2026-12-11_board_panel-spectra.md) verified 87,000,214 raw peaks and 530,024 approved acquisitions in both stores. Every approved spec_id differs from its physical row. Pinning the positive physical projection before forming owner bags prevents expansion through non-approved recordings in this adapter. Fresh fitted producers and their downstream identity handling remain untested.
+
+Failure locus: data

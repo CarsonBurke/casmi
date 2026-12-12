@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: bridge-supervision
-status: running
-result: unknown
+status: completed
+result: 32 synthetic checks. Identical endpoint marginals give additive max gradient <1e−14 vs joint 1/3. Equivalent paths bias flat odds 2:1 vs 1:1 after balancing. No measured spectra.
 topics: architecture, generation, writer, training-recipe
 code: src/casmi/v35/bridge.py, tests/test_v35_bridge.py
 ---
@@ -22,3 +22,30 @@ Use two constructed intensity vectors with opposite bin preferences as a control
 
 Run CPUjob under 3G, two CPUs, 48s per targeted pass. Zero GPU. Minimum ~2 CPU-s, .45 GiB for imports and cached canonicalization. Expect 4–14 CPU-s (.004 CPU-h), ~.9 GiB resident including PyTorch and possible cold Numba. Unit fixtures consume only tiny arrays. No persistent data.
 
+### 2026-12-11 · Sharper interaction control before tests
+
+Add two indistinguishable propane pieces. Contrast terminal–terminal and central–central answers under one channel with the two mixed answers under another. Both channels have the same marginal endpoint counts. The product classes have 4, 1 and 4 equivalent actions respectively. At a neutral start under balanced product likelihood, predict exactly zero gradient for a head additive over endpoints, a nonzero gradient for a lookup on unordered pairs of the same endpoint types, and different odds after a single update. This sharpens the question from whether a conditional site signal can propagate to whether a joint label retains information absent in both marginal labels.
+
+### 2026-12-11 · Parameter-space caveat before tests
+
+If the head ties equivalent actions by construction, a representative loss and the raw marginal differ by log orbit size but can have identical parameter gradients. Compare the derivatives in both action and parameter space. The meaningful distinction for such a head is the product base measure. Predict equality of the two tied parameter gradients on the alcohol example, even when the individual action derivatives differ.
+
+### 2026-12-11 · Results on constructed graphs
+
+[Module](../../src/casmi/v35/bridge.py) and [tests](../../tests/test_v35_bridge.py). CPUjob 37672 passed 29 checks, 3 s wall and .42 GB resident. After splitting the chain lengths, adding explicit broadcast and channel checks and fixing test lint, 37694 passed 32 checks, 1.62 s pytest, 3 s wall and .41 GB resident. Reproduce with `scripts/host/cpujob --mem 3G --threads 2 --name v35-bridge-supervision --time-limit 48s -- env CUDA_VISIBLE_DEVICES='' .venv/bin/python -m pytest -q tests/test_v35_bridge.py`. No production entry point changed.
+
+- Three distinct C-C-O plus N-C completions each produce the identical unmarked input under all 120 atom permutations, with edge order, edge orientation and cut order reversed. The class label stays stable within each answer. Poisoning the class vector leaves action logits bitwise unchanged. Malformed input channels, excess components, closed rings masquerading as bridges, insufficient valence, and missing labels fail. Two singleton pieces are valid.
+- The terminal alcohol has two correct actions and one wrong action. At tied logits, a representative gives the other correct action derivative +1/3. The raw marginal gives −1/6. When the head ties aliases by construction the representative and marginal **parameter** gradients coincide as predicted. At zero scores the raw marginal assigns 2/3 to the terminal drawing. The balanced objective subtracts log class size per action before normalization and gives each complete drawing 1/2. This removes the combinatorial prior. A separate population prior, if justified, belongs on distinct products.
+- A copied .75 label on all three actions has zero gradient at a common logit of log 3. At that point the local balanced target still has maximum absolute derivative .5. This is a toy scalar example. It makes no claim about the effect of the historical auxiliary loss.
+- On the two artificial queries, one step changes terminal-versus-internal log odds to +.32 and −.32, exchanges signs when the evidence swaps and ties at its mean. The same scores hold on the four-carbon chain because the local endpoint types recur. This exercises the data path and says little about extrapolation to different chemistry.
+- On two propane pieces the same-type and mixed-type populations each have one terminal and one central endpoint on average. Additive and joint heads start at equal product odds. The additive maximum gradient is below 1e−14 while the joint maximum is 1/3. A unit step places each same-type product +.25 log odds above the mixed product on channel one and −.50 below on channel two. Both the event label and a function able to represent dependence matter.
+
+### What would justify using it
+
+Use the **probability of the complete bond assignment** given an unmarked graph and measured spectra as the local target. Compare equal-action and equal-product base measures explicitly. For an actual two-way ambiguity require opposite assignments on matched spectra of different products with the exact same masked graph. Score individual product log loss as well as the margin under exchanging the measurements. A high exchange margin can coexist with a systematic preference for one product. Hold out scaffold, product, acquisition-copy and repeated-hole groups together. Preserve the full common action set across scans and keep hidden atom maps, original H counts, proposal routes and full-graph features out of the question. Generate real targets from graph identities only in the label builder.
+
+[One-end alternatives](2026-12-11_discovery_frontier-ions.md) share their entire one-cut formula set in 36/50 examples versus only 3/50 through two cuts. Put per-hypothesis changes in ion support, co-detection and intensity at those boundaries into the endpoint score. Supervise those channels with matched measurements where available. Differences in possible fragment formulas alone do not show the instrument resolves them. The current element-and-valence lookup cannot resolve sites with identical local types. Compare to exchanged, erased and chemistry-only controls on that subset before larger training.
+
+The synthetic builder supports two supplied pieces, one single bond, integral orders and neutral C/N/O. The cached exact certificate identifies drawn graphs only. Production needs the stored charge, aromaticity and valence conventions, eligible metric-key equivalences, and shared product/fragment indexing before batching. No source identity, atom map or product count should be learned as an auxiliary label. Materialize group indices once per partial graph and keep gradient reductions on device.
+
+In **blind search**, learn whether and where to cut on out-of-fold natural failures, include the unchanged product and an outside event for missing pieces, and compare issued distinct keys at fixed budget including misses. [A prior intervention](2026-12-11_discovery_site-choice.md) lost 94 correct V5 firsts under direct promotion. [Protected positions](2026-12-11_discovery_site-choice-issue.md) added two missing keys but ΔMRR was +.000442 [−.000320,+.001303]. Both-end scoring is useful as an interaction control. [The known 50 recoverable drawings](2026-12-11_discovery_frontier-attach.md) already need only one endpoint movement each. The next discriminant is retaining the right movement without breaking correct choices. True de novo reach also needs generation of absent components and multiple attachments. None of those outcomes is measured by this fixture.

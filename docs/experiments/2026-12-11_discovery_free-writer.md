@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: free-writer
-status: running
-result: unknown
+status: completed
+result: "845 paired blind owners, 432,640 draws. 201/238 masked answers with analogs vs 191/238 without. Five unique to the latter already covered by search. Equal-draw mix 195. GPU 227.18 s, shared chemistry 337.03 CPU-s."
 topics: writer, generation, c3-absent-truth, retrieval-recall, eval-protocol
 scratch: data/tmp/discovery_free_writer_20261211
 ---
@@ -35,3 +35,9 @@ Historical 29100 peak 4.03 GiB at 16×64. Use B32 × 32 rather than the 36038 me
 ### 2026-12-11 · Paired issuance
 
 37620 finished all 432,640 planned draws on all 845 opaque inputs. [Native 635d7bbd](../../data/tmp/discovery_free_writer_20261211/native/receipt.json) and [free 1c778006](../../data/tmp/discovery_free_writer_20261211/free/receipt.json) bind 81 token files and one route table each. Zero donor nominations reached the second arm. Combined elapsed 227.18 s including 1.80 s analog search and the cold graph build. Scope CPU 235.79 s, 2.19 GiB peak anonymous, 3.27 GiB with mapped files and pages, 3.71 GiB reserved CUDA. The receipts repeat the shared elapsed and memory figures. Summed per-arm sampling times are 110.92 and 105.10 s, with first-use costs charged to native. The old 36038 run took 457.7 s at the same total draw count with different grouping and memory pressure. This is a cost observation, not a controlled treatment ratio. The new run exceeded the upper 210 s estimate by 8% while sharing hardware with 37632 and 37635.
+
+### 2026-12-11 · Exact prefix and rank outcome
+
+37644 bound [resolution 21bffec3](../../data/tmp/discovery_free_writer_20261211/resolution.json). The four prefix questions share 306,869 distinct eligible strings. Of these 22,861 had prior cache entries, 38,131 required a description on the active fronts, 7,117 were skipped by the formula check and 14,184 new keys entered the shared cache. These counts overlap. 337.03 scope CPU-s, 89s wall, 1.81 GiB process RSS and .88 GB anonymous under cpujob. Native offers c01c7b25 and free offers b9b76cda have complete rosters.
+
+[37654 independent evaluation](2026-12-11_discovery_free-grade.md) found 201 native and 191 independent masked answers in the first 16 positions. Both found 186. The free arm gained five and lost fifteen, paired Δ−.04202 [−.07984,−.00769]. All five additional answers already appeared in ordinary search. Splitting the budget between the two arms reached 195. Both menu sets covered 236/238. Only one new answer beyond the 512-draw historical union appeared, from the stochastic native arm. These development positions show that generation can work without any retrieved example but do not support dropping analogs from this model. A separate [full-spelling comparison](2026-12-11_discovery_density.md) supplies the writer probabilities for ranking even when a key does not appear in its 16 selected entries.
